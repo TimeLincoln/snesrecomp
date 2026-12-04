@@ -20,6 +20,8 @@ int snes_runahead_active(void) { return 0; }
 void snes_catchupApu(Snes *snes) { (void)snes; }
 bool snes_refresh_at_beam(void) { return false; }
 uint64_t snes_next_refresh(const Snes *snes, uint64_t after) { (void)snes; return after; }
+uint32_t snes_refresh_stall(const Snes *snes, uint64_t start, uint32_t lead) { (void)snes; (void)start; (void)lead; return 0; }
+void snes_refresh_charge(void) {}
 /* Region speed of a bank-0 $2100-$3FFF access (cpu_state.c cpu_region_speed). */
 uint32_t cpu_region_speed(uint32_t adr) { (void)adr; return 6; }
 

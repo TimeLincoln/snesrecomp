@@ -22,6 +22,7 @@ void debug_on_wram_write_byte(uint32_t addr, uint8_t old_val, uint8_t new_val) {
 int snes_runahead_active(void) { return 0; }
 uint8_t cart_read(Cart *cart, uint8_t bank, uint16_t adr) { (void)cart; (void)bank; (void)adr; return 0; }
 uint8_t ppu_read(Ppu *ppu, uint8_t adr) { (void)ppu; (void)adr; return 0; }
+bool ppu_reg_drives_bus(uint8_t adr) { (void)adr; return true; }
 void ppu_write(Ppu *ppu, uint8_t adr, uint8_t val) { (void)ppu; (void)adr; (void)val; }
 void ppu_runLineState(Ppu *ppu, int line) { (void)ppu; (void)line; }
 bool ppu_checkOverscan(Ppu *ppu) { (void)ppu; return false; }
@@ -32,6 +33,7 @@ uint8_t joypad_read_port(struct Snes *snes, unsigned port) { (void)snes; (void)p
 void joypad_auto_read(struct Snes *snes) { (void)snes; }
 uint8_t joypad_auto_read_reg_addr(struct Snes *snes, uint16_t reg) { (void)snes; (void)reg; return 0; }
 void apu_cycle(Apu *apu) { (void)apu; }
+bool apu_reference_mesen(void) { return false; }
 void apu_runCycles(Apu *apu, uint32_t clocks) { (void)apu; (void)clocks; }
 bool apu_enqueuePortWriteAt(Apu *apu, uint8_t port, uint8_t val, uint64_t at) { (void)apu; (void)port; (void)val; (void)at; return true; }
 bool apu_runThroughCycle(Apu *apu, uint64_t cycle, uint32_t cap) { (void)apu; (void)cycle; (void)cap; return true; }
