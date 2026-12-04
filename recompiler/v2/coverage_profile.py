@@ -43,6 +43,11 @@ def canonical_pc(value, mapper):
         bank, addr = value >> 16, value & 0xFFFF
         if bank not in (0x7E, 0x7F) and ((bank & 0x7F) >= 0x40 or addr >= 0x8000):
             return ((bank & 0x3F) | 0xC0) << 16 | addr
+    if mapper == "exhirom":
+        # Physical alias key: bank bit 7 (the 4 MiB half) is part of identity.
+        bank, addr = value >> 16, value & 0xFFFF
+        if bank not in (0x7E, 0x7F) and ((bank & 0x7F) >= 0x40 or addr >= 0x8000):
+            return ((bank & 0x3F) | (0xC0 if bank & 0x80 else 0x40)) << 16 | addr
     return execution_pc(value, mapper)
 
 

@@ -1,10 +1,15 @@
 //! Authored contracts shared by physical HiROM aliases; every execution bank
 //! remains a separate analysis context. Mirrors v2/hirom_cfg.py.
 use crate::cfg::BankCfg;
-use crate::rom::hirom_bank_aliases;
+use crate::rom::{rom_bank_aliases, RomMapping};
 use std::collections::HashSet;
 
 pub fn expand(cfgs: Vec<BankCfg>) -> Vec<BankCfg> {
+    expand_for(RomMapping::HiRom, cfgs)
+}
+
+/// Share contracts between the physical aliases of a HiROM-family map.
+pub fn expand_for(mapping: RomMapping, cfgs: Vec<BankCfg>) -> Vec<BankCfg> {
     let explicit_exits: HashSet<_> = cfgs
         .iter()
         .flat_map(|c| c.exit_mx_at.iter().map(|&(b, pc, _, _)| (b, pc)))
@@ -28,7 +33,7 @@ pub fn expand(cfgs: Vec<BankCfg>) -> Vec<BankCfg> {
     let mut result = cfgs.clone();
     for src in &cfgs {
         let bank = src.bank as u32;
-        for target in hirom_bank_aliases(bank, 0x8000) {
+        for target in rom_bank_aliases(mapping, bank, 0x8000) {
             if target == bank {
                 continue;
             }
@@ -43,7 +48,7 @@ pub fn expand(cfgs: Vec<BankCfg>) -> Vec<BankCfg> {
                 }
             };
             let dst = &mut result[index];
-            let aliases = |pc: u32| hirom_bank_aliases(bank, pc).contains(&target);
+            let aliases = |pc: u32| rom_bank_aliases(mapping, bank, pc).contains(&target);
             let span = |start: u32, end: u32| {
                 let floor = if bank & 0x7f < 0x40 || target & 0x7f < 0x40 {
                     0x8000
@@ -134,7 +139,7 @@ pub fn expand(cfgs: Vec<BankCfg>) -> Vec<BankCfg> {
             .force_lle
             .iter()
             .flat_map(|&pc| {
-                let mut banks = hirom_bank_aliases(pc >> 16, pc & 0xffff);
+                let mut banks = rom_bank_aliases(mapping, pc >> 16, pc & 0xffff);
                 if banks.is_empty() {
                     banks.push(pc >> 16);
                 }
@@ -145,7 +150,7 @@ pub fn expand(cfgs: Vec<BankCfg>) -> Vec<BankCfg> {
             ($field:ident, ($bank:ident, $pc:ident, $($rest:ident),+), $explicit:ident, $key:expr) => {{
                 let mut rows = Vec::new();
                 for ($bank, $pc, $($rest),+) in &cfg.$field {
-                    let mut banks = hirom_bank_aliases(*$bank as u32, *$pc);
+                    let mut banks = rom_bank_aliases(mapping, *$bank as u32, *$pc);
                     if banks.is_empty() { banks.push(*$bank as u32); }
                     for b in banks {
                         let row = (b as u8, *$pc, $($rest.clone()),+);
@@ -178,7 +183,7 @@ pub fn expand(cfgs: Vec<BankCfg>) -> Vec<BankCfg> {
         );
         let mut regions = Vec::new();
         for &(bank, start, end) in &cfg.data_regions {
-            let mut banks = hirom_bank_aliases(bank, start.max(0x8000));
+            let mut banks = rom_bank_aliases(mapping, bank, start.max(0x8000));
             if banks.is_empty() {
                 banks.push(bank);
             }
@@ -198,7 +203,7 @@ pub fn expand(cfgs: Vec<BankCfg>) -> Vec<BankCfg> {
 mod tests {
     use super::*;
     use crate::cfg::parse_bank_cfg;
-    use crate::rom::{execution_mirror_bank, RomMapping};
+    use crate::rom::{execution_mirror_bank, hirom_bank_aliases, RomMapping};
 
     #[test]
     fn contracts_inherit_only_into_valid_windows_and_preserve_explicit_exits() {

@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::insn::{decode_insn, Insn, Mode};
 use crate::rom::{
-    addr_in_reloc_region, addr_to_rom_offset, execution_mirror_bank, is_rom_address, RelocRegion,
-    RomMapping,
+    addr_in_reloc_region, addr_to_rom_offset, execution_mirror_bank, is_hirom_family,
+    is_rom_address, RelocRegion, RomMapping,
 };
 
 pub const PHP_STACK_MAX_DEPTH: usize = 8;
@@ -720,7 +720,7 @@ fn resolve_indirect_dispatch_targets(
                     // Preserve an explicit null slot instead of turning it
                     // into bank:$0000; every downstream consumer skips zero.
                     Some(0)
-                } else if mapping == RomMapping::HiRom && !is_long_dispatch(insn, bases) {
+                } else if is_hirom_family(mapping) && !is_long_dispatch(insn, bases) {
                     // A copied physical contract may name its authored bank;
                     // a near transfer still executes in this bank's PB.
                     Some((bank << 16) | (target & 0xFFFF))

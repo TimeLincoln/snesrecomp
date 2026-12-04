@@ -13,6 +13,8 @@ from typing import Optional, List
 
 ROM_MAP_LOROM = 'lorom'
 ROM_MAP_HIROM = 'hirom'
+ROM_MAP_EXHIROM = 'exhirom'
+ROM_MAP_EXLOROM = 'exlorom'
 ROM_MAP_SA1 = 'sa1'
 ROM_MAP_SDD1_EXLOROM = 'sdd1_exlorom'
 SDD1_MMC_DEFAULT_PAGES = (0, 1, 2, 3)
@@ -84,8 +86,35 @@ def _header_score(data: bytes, base: int, expected_low_nibble: int) -> int:
     return score
 
 
+# HiROM-style full-bank maps: $40-$7D and $C0-$FF are whole 64 KiB banks, while
+# $00-$3F and $80-$BF expose the upper half of the same pages.
+HIROM_FAMILY = (ROM_MAP_HIROM, ROM_MAP_EXHIROM)
+
+
+def _is_exlorom_header(data: bytes, lorom_score: int, hirom_score: int) -> bool:
+    base = 0x407FC0
+    map_nibble = data[base + 0x15] & 0x0F
+    coprocessor = data[base + 0x16] >> 4
+    if not (map_nibble == 0 or (map_nibble == 2 and coprocessor != 4)):
+        return False
+    if (data[base + 0x3C] | (data[base + 0x3D] << 8)) < 0x8000:
+        return False
+    if data[0x7FD6] >> 4 != 0 and lorom_score > 0:
+        return False  # the normal header names a coprocessor board
+    score = _header_score(data, base, map_nibble)
+    return score + 4 > max(lorom_score, hirom_score)
+
+
 def detect_rom_mapping(data: bytes) -> str:
-    """Detect standard LoROM versus HiROM from their internal headers.
+    """Detect LoROM, HiROM or ExHiROM from their internal headers.
+
+    ExHiROM keeps its header in the second 4 MiB half (file offset $40FFC0)
+    and is only a candidate with map mode $x5. ExLoROM keeps a LoROM-type
+    header at $407FC0 (map mode $x0, or $x2 without the S-DD1 coprocessor
+    field) and is refused when the normal LoROM header names a coprocessor,
+    so S-DD1 images keep their own bank-switched map. Both get a small
+    preference and a usable reset vector, and must outscore the other
+    locations.
 
     A LoROM-header ROM larger than 4 MiB cannot be fully addressed by plain
     LoROM. Star Ocean is a 6 MiB S-DD1 ExLoROM cart whose banks $C0-$FF are
@@ -95,6 +124,12 @@ def detect_rom_mapping(data: bytes) -> str:
         return ROM_MAP_SA1
     lorom_score = _header_score(data, 0x7FC0, 0)
     hirom_score = _header_score(data, 0xFFC0, 1)
+    if len(data) >= 0x410000 and (data[0x40FFD5] & 0x0F) == 5:
+        exhirom_score = _header_score(data, 0x40FFC0, 5)
+        if exhirom_score > 0 and exhirom_score + 4 > max(lorom_score, hirom_score):
+            return ROM_MAP_EXHIROM
+    if len(data) >= 0x408000 and _is_exlorom_header(data, lorom_score, hirom_score):
+        return ROM_MAP_EXLOROM
     if hirom_score > lorom_score:
         return ROM_MAP_HIROM
     if len(data) > 0x400000:
@@ -104,7 +139,8 @@ def detect_rom_mapping(data: bytes) -> str:
 
 def set_rom_mapping(mapping: str) -> None:
     global _active_rom_mapping
-    if mapping not in (ROM_MAP_LOROM, ROM_MAP_HIROM, ROM_MAP_SDD1_EXLOROM, ROM_MAP_SA1):
+    if mapping not in (ROM_MAP_LOROM, ROM_MAP_HIROM, ROM_MAP_EXHIROM,
+                       ROM_MAP_EXLOROM, ROM_MAP_SDD1_EXLOROM, ROM_MAP_SA1):
         raise ValueError(f"unsupported ROM mapping: {mapping}")
     _active_rom_mapping = mapping
 
@@ -153,6 +189,18 @@ def rom_offset(bank: int, addr: int) -> int:
         assert canonical_bank >= 0x40 or addr >= 0x8000, (
             f"address ${bank:02X}:{addr:04X} is not in a HiROM ROM window")
         return ((canonical_bank & 0x3F) << 16) | addr
+    if _active_rom_mapping == ROM_MAP_EXHIROM:
+        # Address bit 23 selects the 4 MiB half (inverted into ROM offset bit
+        # 22); the bank's low six bits select the 64 KiB page within it.
+        assert (bank & 0x7F) >= 0x40 or addr >= 0x8000, (
+            f"address ${bank:02X}:{addr:04X} is not in an ExHiROM ROM window")
+        return (0 if bank & 0x80 else 0x400000) | ((bank & 0x3F) << 16) | addr
+    if _active_rom_mapping == ROM_MAP_EXLOROM:
+        # LoROM pages (32 KiB) with CPU address bit 23 inverted into offset
+        # bit 22: $80-$FF reach the first 4 MiB, $00-$7D the second.
+        assert 0x8000 <= addr <= 0xFFFF, (
+            f"addr ${addr:04X} not in ExLoROM range $8000-$FFFF")
+        return (0 if bank & 0x80 else 0x400000) | ((bank & 0x7F) << 15) | (addr & 0x7FFF)
     assert 0x8000 <= addr <= 0xFFFF, (
         f"addr ${addr:04X} not in LoROM range $8000-$FFFF")
     return (bank & 0x7F) * 0x8000 + (addr - 0x8000)
@@ -171,9 +219,11 @@ def is_rom_address(bank: int, addr: int) -> bool:
         if 0xC0 <= bank <= 0xFF:
             return True
         return addr >= 0x8000 and ((bank & 0xFF) < 0x40 or bank >= 0x80)
-    if _active_rom_mapping == ROM_MAP_HIROM:
+    if _active_rom_mapping in HIROM_FAMILY:
         canonical_bank = bank & 0x7F
         return canonical_bank >= 0x40 or addr >= 0x8000
+    if _active_rom_mapping == ROM_MAP_EXLOROM:
+        return addr >= 0x8000
     return addr >= 0x8000 and ((bank & 0xFF) < 0x40 or bank >= 0x80)
 
 
@@ -185,6 +235,9 @@ def rom_bank_mirror(bank: int):
     """
     if _active_rom_mapping == ROM_MAP_HIROM:
         return bank ^ 0x80 if bank not in (0x7E, 0x7F, 0xFE, 0xFF) else None
+    if _active_rom_mapping in (ROM_MAP_EXHIROM, ROM_MAP_EXLOROM):
+        # Bank bit 7 selects the other 4 MiB half: XOR $80 never aliases.
+        return None
     if _active_rom_mapping != ROM_MAP_SA1 and (bank < 0x40 or 0x80 <= bank < 0xC0):
         return bank ^ 0x80
     return None
@@ -199,7 +252,9 @@ def rom_bank_aliases(bank: int, addr: int) -> tuple[int, ...]:
     bank, addr = bank & 0xFF, addr & 0xFFFF
     if not is_rom_address(bank, addr) or _reloc_lookup(bank, addr) is not None:
         return ()
-    if _active_rom_mapping == ROM_MAP_HIROM:
+    if _active_rom_mapping in HIROM_FAMILY:
+        # Equal physical offsets are kept below, so on ExHiROM only the
+        # banks that share bank bit 7 survive.
         candidates = [(bank & 0x3F) | high for high in (0, 0x40, 0x80, 0xC0)]
     else:
         mirror = rom_bank_mirror(bank)
@@ -213,6 +268,10 @@ def rom_bank_aliases(bank: int, addr: int) -> tuple[int, ...]:
 def vector_table_offset(data: bytes) -> int:
     """Return the physical offset of the $FFE0-$FFFF vector table."""
     mapping = detect_rom_mapping(data)
+    if mapping == ROM_MAP_EXHIROM:
+        return 0x40FFE0
+    if mapping == ROM_MAP_EXLOROM:
+        return 0x407FE0
     return 0xFFE0 if mapping == ROM_MAP_HIROM else 0x7FE0
 
 def rom_slice(rom: bytes, bank: int, addr: int, length: int) -> bytes:

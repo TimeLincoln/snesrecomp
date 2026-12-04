@@ -13,6 +13,10 @@ pub enum RomMapping {
     #[default]
     LoRom,
     HiRom,
+    /// Map mode $x5: 23-bit ROM address, CPU address bit 23 selects the 4 MiB half.
+    ExHiRom,
+    /// LoROM pages over 4 MiB: bit 23 inverted into offset bit 22, like ExHiRom.
+    ExLoRom,
     Sa1,
     Sdd1ExLoRom,
 }
@@ -27,6 +31,10 @@ pub fn execution_mirror_bank(mapping: RomMapping, bank: u32) -> Option<u32> {
     if mapping == RomMapping::Sa1 {
         return None;
     }
+    if matches!(mapping, RomMapping::ExHiRom | RomMapping::ExLoRom) {
+        // Bank bit 7 selects the other 4 MiB half: XOR $80 never aliases.
+        return None;
+    }
     let bank = bank & 0xFF;
     if bank < 0x40 || (0x80..0xC0).contains(&bank) {
         Some(bank ^ 0x80)
@@ -38,15 +46,31 @@ pub fn execution_mirror_bank(mapping: RomMapping, bank: u32) -> Option<u32> {
 /// Physical HiROM byte aliases. These do not imply identical execution-bank
 /// semantics or permit sharing inferred callee exits across low/full banks.
 pub fn hirom_bank_aliases(bank: u32, addr: u32) -> Vec<u32> {
+    rom_bank_aliases(RomMapping::HiRom, bank, addr)
+}
+
+/// True for the full-bank maps ($40-$7D / $C0-$FF are whole 64 KiB pages).
+pub fn is_hirom_family(mapping: RomMapping) -> bool {
+    matches!(mapping, RomMapping::HiRom | RomMapping::ExHiRom)
+}
+
+/// Physical ROM byte aliases of a HiROM-family map, requested bank first.
+/// Only banks that reach the same file offset are returned, so on ExHiROM
+/// the banks of the other 4 MiB half are never aliases.
+pub fn rom_bank_aliases(mapping: RomMapping, bank: u32, addr: u32) -> Vec<u32> {
     let bank = bank & 0xff;
     let addr = addr & 0xffff;
-    if !is_rom_address(RomMapping::HiRom, bank, addr) {
+    if !is_hirom_family(mapping) || !is_rom_address(mapping, bank, addr) {
         return Vec::new();
     }
+    let offset = rom_offset(mapping, bank, addr);
     let mut result = vec![bank];
     for high in [0, 0x40, 0x80, 0xc0] {
         let candidate = (bank & 0x3f) | high;
-        if candidate != bank && is_rom_address(RomMapping::HiRom, candidate, addr) {
+        if candidate != bank
+            && is_rom_address(mapping, candidate, addr)
+            && rom_offset(mapping, candidate, addr) == offset
+        {
             result.push(candidate);
         }
     }
@@ -73,12 +97,42 @@ fn header_score(data: &[u8], base: usize, expected_low_nibble: u8) -> i32 {
     score
 }
 
+/// ExLoROM keeps a LoROM-type header at $407FC0 (map mode $x0, or $x2 without
+/// the S-DD1 coprocessor field). It is refused when the normal LoROM header
+/// names a coprocessor, so S-DD1 images keep their own bank-switched map.
+fn is_exlorom_header(data: &[u8], lorom_score: i32, hirom_score: i32) -> bool {
+    let base = 0x407FC0;
+    let map_nibble = data[base + 0x15] & 0x0F;
+    let coprocessor = data[base + 0x16] >> 4;
+    if !(map_nibble == 0 || (map_nibble == 2 && coprocessor != 4)) {
+        return false;
+    }
+    if u16::from_le_bytes([data[base + 0x3C], data[base + 0x3D]]) < 0x8000 {
+        return false;
+    }
+    if data[0x7FD6] >> 4 != 0 && lorom_score > 0 {
+        return false;
+    }
+    header_score(data, base, map_nibble) + 4 > lorom_score.max(hirom_score)
+}
+
 pub fn detect_rom_mapping(data: &[u8]) -> RomMapping {
     if data.len() >= 0x8000 && data[0x7fd5] == 0x23 && matches!(data[0x7fd6], 0x34 | 0x35) {
         return RomMapping::Sa1;
     }
     let lorom_score = header_score(data, 0x7FC0, 0);
     let hirom_score = header_score(data, 0xFFC0, 1);
+    // ExHiROM keeps its header in the second 4 MiB half and is only a
+    // candidate with map mode $x5; it must outscore the other locations.
+    if data.len() >= 0x410000 && data[0x40FFD5] & 0x0F == 5 {
+        let exhirom_score = header_score(data, 0x40FFC0, 5);
+        if exhirom_score > 0 && exhirom_score + 4 > lorom_score.max(hirom_score) {
+            return RomMapping::ExHiRom;
+        }
+    }
+    if data.len() >= 0x408000 && is_exlorom_header(data, lorom_score, hirom_score) {
+        return RomMapping::ExLoRom;
+    }
     if hirom_score > lorom_score {
         RomMapping::HiRom
     } else if data.len() > 0x400000 {
@@ -92,6 +146,8 @@ pub fn vector_table_offset(data: &[u8]) -> usize {
     match detect_rom_mapping(data) {
         RomMapping::LoRom | RomMapping::Sdd1ExLoRom | RomMapping::Sa1 => 0x7FE0,
         RomMapping::HiRom => 0xFFE0,
+        RomMapping::ExHiRom => 0x40FFE0,
+        RomMapping::ExLoRom => 0x407FE0,
     }
 }
 
@@ -143,6 +199,16 @@ pub fn rom_offset(mapping: RomMapping, bank: u32, addr: u32) -> usize {
             let addr24 = ((bank as usize) << 16) | addr as usize;
             (page << 20) | (addr24 & 0xFFFFF)
         }
+        RomMapping::ExLoRom => {
+            assert!(
+                (0x8000..=0xFFFF).contains(&addr),
+                "addr ${addr:04X} not in ExLoROM range $8000-$FFFF"
+            );
+            // CPU address bit 23 is inverted into ROM offset bit 22.
+            (if bank & 0x80 != 0 { 0 } else { 0x40_0000 })
+                | (((bank & 0x7F) as usize) << 15)
+                | (addr as usize & 0x7FFF)
+        }
         RomMapping::Sdd1ExLoRom | RomMapping::LoRom => lorom_offset(bank, addr),
         RomMapping::HiRom => {
             let canonical_bank = bank & 0x7F;
@@ -151,6 +217,17 @@ pub fn rom_offset(mapping: RomMapping, bank: u32, addr: u32) -> usize {
                 "address ${bank:02X}:{addr:04X} is not in a HiROM ROM window"
             );
             (((canonical_bank & 0x3F) as usize) << 16) | addr as usize
+        }
+        RomMapping::ExHiRom => {
+            let canonical_bank = bank & 0x7F;
+            assert!(
+                canonical_bank >= 0x40 || addr >= 0x8000,
+                "address ${bank:02X}:{addr:04X} is not in an ExHiROM ROM window"
+            );
+            // CPU address bit 23 is inverted into ROM offset bit 22.
+            (if bank & 0x80 != 0 { 0 } else { 0x40_0000 })
+                | (((bank & 0x3F) as usize) << 16)
+                | addr as usize
         }
     }
 }
@@ -164,10 +241,11 @@ pub fn is_rom_address(mapping: RomMapping, bank: u32, addr: u32) -> bool {
     match mapping {
         RomMapping::Sa1 => bank >= 0xc0 || ((bank & 0x7f) < 0x40 && addr >= 0x8000),
         RomMapping::Sdd1ExLoRom if (0xC0..=0xFF).contains(&bank) => true,
+        RomMapping::ExLoRom => addr >= 0x8000,
         RomMapping::Sdd1ExLoRom | RomMapping::LoRom => {
             addr >= 0x8000 && !(0x40..0x80).contains(&bank)
         }
-        RomMapping::HiRom => (bank & 0x7F) >= 0x40 || addr >= 0x8000,
+        RomMapping::HiRom | RomMapping::ExHiRom => (bank & 0x7F) >= 0x40 || addr >= 0x8000,
     }
 }
 
@@ -303,5 +381,145 @@ mod tests {
         assert_eq!(rom_offset(RomMapping::Sdd1ExLoRom, 0xD0, 0x0000), 0x100000);
         assert_eq!(rom_offset(RomMapping::Sdd1ExLoRom, 0xFF, 0xFFFF), 0x3FFFFF);
         assert_eq!(rom_offset(RomMapping::Sdd1ExLoRom, 0x80, 0x8000), 0);
+    }
+
+    fn exhirom_image(size: usize, map_mode: u8) -> Vec<u8> {
+        let mut rom = vec![0xFFu8; size];
+        let header = 0x40FFC0;
+        rom[header + 0x15] = map_mode;
+        rom[header + 0x1C..header + 0x20].copy_from_slice(&[0xCB, 0xED, 0x34, 0x12]);
+        rom[header + 0x3C..header + 0x3E].copy_from_slice(&[0x00, 0x80]);
+        rom
+    }
+
+    #[test]
+    fn exhirom_detection_and_vector_table() {
+        let rom = exhirom_image(0x600000, 0x25);
+        assert_eq!(detect_rom_mapping(&rom), RomMapping::ExHiRom);
+        assert_eq!(vector_table_offset(&rom), 0x40FFE0);
+        // Fast ROM variant of the map mode.
+        assert_eq!(
+            detect_rom_mapping(&exhirom_image(0x600000, 0x35)),
+            RomMapping::ExHiRom
+        );
+        // A different map mode at the third location is not a candidate.
+        assert_ne!(
+            detect_rom_mapping(&exhirom_image(0x600000, 0x21)),
+            RomMapping::ExHiRom
+        );
+        // Too short to hold the third header.
+        let mut short = exhirom_image(0x410000, 0x25);
+        short.truncate(0x410000 - 0x10);
+        assert_ne!(detect_rom_mapping(&short), RomMapping::ExHiRom);
+    }
+
+    #[test]
+    fn exhirom_offsets_follow_address_bit_23() {
+        let m = RomMapping::ExHiRom;
+        // Banks with CPU bit 23 set reach the first half.
+        assert_eq!(rom_offset(m, 0xC0, 0x0000), 0x000000);
+        assert_eq!(rom_offset(m, 0xC1, 0x1234), 0x011234);
+        assert_eq!(rom_offset(m, 0x80, 0x8000), 0x008000);
+        assert_eq!(rom_offset(m, 0xFF, 0xFFFF), 0x3FFFFF);
+        // Banks with it clear reach the second half.
+        assert_eq!(rom_offset(m, 0x40, 0x0000), 0x400000);
+        assert_eq!(rom_offset(m, 0x7D, 0xFFFF), 0x7DFFFF);
+        assert_eq!(rom_offset(m, 0x00, 0x8000), 0x408000);
+        assert_eq!(rom_offset(m, 0x00, 0xFFC0), 0x40FFC0);
+        assert_eq!(rom_offset(m, 0x3F, 0xFFFF), 0x7FFFFF);
+        assert!(is_rom_address(m, 0xC1, 0x1234));
+        assert!(is_rom_address(m, 0x40, 0x1234));
+        assert!(!is_rom_address(m, 0x01, 0x1234));
+        assert!(!is_rom_address(m, 0x7E, 0x8000));
+        assert!(!is_rom_address(m, 0x7F, 0xFFFF));
+    }
+
+    #[test]
+    fn exhirom_aliases_stay_within_one_half() {
+        let m = RomMapping::ExHiRom;
+        assert_eq!(rom_bank_aliases(m, 0x00, 0x9000), [0x00, 0x40]);
+        assert_eq!(rom_bank_aliases(m, 0x80, 0x9000), [0x80, 0xC0]);
+        assert_eq!(rom_bank_aliases(m, 0xC0, 0x1000), [0xC0]);
+        assert_eq!(rom_bank_aliases(m, 0x40, 0x1000), [0x40]);
+        assert!(rom_bank_aliases(m, 0x00, 0x1000).is_empty());
+        assert!(rom_bank_aliases(m, 0x7E, 0x9000).is_empty());
+        // XOR $80 is not an execution mirror: the bytes differ.
+        assert_eq!(execution_mirror_bank(m, 0x00), None);
+        assert_eq!(execution_mirror_bank(m, 0x80), None);
+        assert_eq!(execution_mirror_bank(m, 0xC0), None);
+    }
+
+    fn header_image(size: usize, at: usize, map_mode: u8, chipset: u8) -> Vec<u8> {
+        let mut rom = vec![0xFFu8; size];
+        put_header(&mut rom, at, map_mode, chipset);
+        rom
+    }
+
+    fn put_header(rom: &mut [u8], at: usize, map_mode: u8, chipset: u8) {
+        rom[at + 0x15] = map_mode;
+        rom[at + 0x16] = chipset;
+        rom[at + 0x1C..at + 0x20].copy_from_slice(&[0xCB, 0xED, 0x34, 0x12]);
+        rom[at + 0x3C..at + 0x3E].copy_from_slice(&[0x00, 0x80]);
+    }
+
+    #[test]
+    fn exlorom_detection_and_vector_table() {
+        for mode in [0x20, 0x30, 0x22] {
+            let rom = header_image(0x600000, 0x407FC0, mode, 0x02);
+            assert_eq!(detect_rom_mapping(&rom), RomMapping::ExLoRom);
+            assert_eq!(vector_table_offset(&rom), 0x407FE0);
+        }
+        let mut both = header_image(0x600000, 0x7FC0, 0x20, 0x02);
+        put_header(&mut both, 0x407FC0, 0x20, 0x02);
+        assert_eq!(detect_rom_mapping(&both), RomMapping::ExLoRom);
+    }
+
+    #[test]
+    fn exlorom_is_not_confused_with_sdd1_or_other_layouts() {
+        let sdd1 = header_image(0x600000, 0x7FC0, 0x22, 0x45);
+        assert_eq!(detect_rom_mapping(&sdd1), RomMapping::Sdd1ExLoRom);
+        let mut both = sdd1.clone();
+        put_header(&mut both, 0x407FC0, 0x20, 0x02);
+        assert_eq!(detect_rom_mapping(&both), RomMapping::Sdd1ExLoRom);
+        let mut other = header_image(0x600000, 0x7FC0, 0x20, 0x02);
+        put_header(&mut other, 0x407FC0, 0x22, 0x45);
+        assert_ne!(detect_rom_mapping(&other), RomMapping::ExLoRom);
+        assert_ne!(
+            detect_rom_mapping(&header_image(0x600000, 0x407FC0, 0x21, 0x02)),
+            RomMapping::ExLoRom
+        );
+        let mut short = header_image(0x408000, 0x407FC0, 0x20, 0x02);
+        short.truncate(0x408000 - 0x10);
+        assert_ne!(detect_rom_mapping(&short), RomMapping::ExLoRom);
+        assert_eq!(
+            detect_rom_mapping(&header_image(0x400000, 0x7FC0, 0x20, 0x02)),
+            RomMapping::LoRom
+        );
+        assert_eq!(
+            detect_rom_mapping(&header_image(0x600000, 0x40FFC0, 0x25, 0x02)),
+            RomMapping::ExHiRom
+        );
+    }
+
+    #[test]
+    fn exlorom_offsets_follow_address_bit_23() {
+        let m = RomMapping::ExLoRom;
+        assert_eq!(rom_offset(m, 0x80, 0x8000), 0x000000);
+        assert_eq!(rom_offset(m, 0x81, 0x8000), 0x008000);
+        assert_eq!(rom_offset(m, 0xFF, 0xFFFF), 0x3FFFFF);
+        assert_eq!(rom_offset(m, 0x00, 0x8000), 0x400000);
+        assert_eq!(rom_offset(m, 0x01, 0x8000), 0x408000);
+        assert_eq!(rom_offset(m, 0x00, 0xFFC0), 0x407FC0);
+        assert_eq!(rom_offset(m, 0x7D, 0xFFFF), 0x400000 + 0x7D * 0x8000 + 0x7FFF);
+        assert!(is_rom_address(m, 0x00, 0x8000));
+        assert!(is_rom_address(m, 0x70, 0x8000));
+        assert!(!is_rom_address(m, 0x00, 0x7FFF));
+        assert!(!is_rom_address(m, 0x7E, 0x8000));
+        assert!(!is_rom_address(m, 0x7F, 0xFFFF));
+        // Banks differing in bit 7 reach different bytes: no mirror, no alias.
+        for bank in [0x00, 0x3F, 0x80, 0xC0, 0xFF] {
+            assert_eq!(execution_mirror_bank(m, bank), None);
+        }
+        assert!(rom_bank_aliases(m, 0x00, 0x9000).is_empty());
     }
 }
