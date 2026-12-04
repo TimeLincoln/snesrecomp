@@ -351,6 +351,10 @@ def test_framework_ref_defaults_to_this_checkouts_branch():
     normal state while a feature is in progress."""
     text = SETUP.read_text(encoding="utf-8")
     assert "symbolic-ref --quiet --short HEAD" in text
+    # A checkout detached at a commit pins that commit, not main: the commit
+    # is taken from the checkout, and no branch is asked of the remote.
+    assert "rev-parse --verify --quiet HEAD" in text
+    assert '"$FRAMEWORK_REF_UNPUSHED" -eq 1 ] || [ "$FRAMEWORK_REF_IS_COMMIT" -eq 1' in text
     # and a branch the remote does not have must still yield a working tree
     assert "FRAMEWORK_REF_UNPUSHED" in text
     # The local commit has to be staged before `submodule update` runs, or it

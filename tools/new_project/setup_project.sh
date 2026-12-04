@@ -171,9 +171,16 @@ DO_GENERATE=0; DO_BUILD=0; CREATE_GITHUB=0; GITHUB_VISIBILITY="private"
 # framework that checkout actually has. Hard-coding "main" silently produced
 # projects that could not generate or build whenever the work lived on a
 # branch.
+# A checkout detached at a commit (a pinned framework) has no branch: pin
+# that commit, not main.
 SNESRECOMP_REF=""
+FRAMEWORK_REF_IS_COMMIT=0
 if [ "$FRAMEWORK_IS_CHECKOUT" -eq 1 ]; then
     SNESRECOMP_REF=$(git -C "$FRAMEWORK_ROOT" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+    if [ -z "$SNESRECOMP_REF" ]; then
+        SNESRECOMP_REF=$(git -C "$FRAMEWORK_ROOT" rev-parse --verify --quiet HEAD 2>/dev/null || true)
+        [ -n "$SNESRECOMP_REF" ] && FRAMEWORK_REF_IS_COMMIT=1
+    fi
 fi
 [ -n "$SNESRECOMP_REF" ] || SNESRECOMP_REF="main"
 # recomp-ui is not a submodule of the framework, but the framework's lobby
@@ -617,6 +624,7 @@ if [ "$ADD_SUBMODULES" -eq 1 ]; then
         if git ls-remote --exit-code "$_url" HEAD >/dev/null 2>&1; then
             echo "  ok  $_what -> $_url"
             if [ "$_what" = "snesrecomp" ] && [ "$FRAMEWORK_IS_CHECKOUT" -eq 1 ] &&
+               [ "$FRAMEWORK_REF_IS_COMMIT" -eq 0 ] &&
                ! git ls-remote --exit-code --heads "$_url" "$SNESRECOMP_REF" \
                    >/dev/null 2>&1; then
                 echo "warning: the framework branch '$SNESRECOMP_REF' is not on" >&2
@@ -834,9 +842,13 @@ if [ "$ADD_SUBMODULES" -eq 0 ]; then
     echo "snesrecomp=<not added>" > framework_pins.txt
 else
 echo "== Adding submodules =="
-git submodule add -q -b "$SNESRECOMP_REF" "$SNESRECOMP_URL" snesrecomp 2>/dev/null ||
+if [ "$FRAMEWORK_REF_IS_COMMIT" -eq 1 ]; then
     git submodule add -q "$SNESRECOMP_URL" snesrecomp
-if [ "$FRAMEWORK_REF_UNPUSHED" -eq 1 ]; then
+else
+    git submodule add -q -b "$SNESRECOMP_REF" "$SNESRECOMP_URL" snesrecomp 2>/dev/null ||
+        git submodule add -q "$SNESRECOMP_URL" snesrecomp
+fi
+if [ "$FRAMEWORK_REF_UNPUSHED" -eq 1 ] || [ "$FRAMEWORK_REF_IS_COMMIT" -eq 1 ]; then
     # Take the commit from the local checkout so generate/build work now.
     # The pin is recorded either way; pushing the branch later makes it
     # resolvable for everyone else without changing this project.
