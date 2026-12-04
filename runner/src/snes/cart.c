@@ -19,6 +19,8 @@ static uint8_t cart_readLorom(Cart* cart, uint8_t bank, uint16_t adr);
 static void cart_writeLorom(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val);
 static uint8_t cart_readHirom(Cart* cart, uint8_t bank, uint16_t adr);
 static void cart_writeHirom(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val);
+static uint8_t cart_readExhirom(Cart* cart, uint8_t bank, uint16_t adr);
+static void cart_writeExhirom(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val);
 
 Cart* cart_init(Snes* snes) {
   Cart* cart = calloc(1, sizeof(Cart));  /* zero padding: saveload/co-sim hash determinism */
@@ -193,6 +195,17 @@ uint8_t *cart_getRomPtr(Cart *cart, uint8_t bank, uint16_t adr) {
       off = ((uint32_t)(canonical & 0x3f) << 16) | adr;
       break;
     }
+    case CART_EXLOROM: {
+      if (adr < 0x8000 && (bank & 0x7f) < 0x40) return NULL;
+      if (cart->ramSize > 0 && cart_is_lorom_sram_window(bank, adr)) return NULL;
+      off = cart_exlorom_rom_offset(bank, adr);
+      break;
+    }
+    case CART_EXHIROM: {
+      if (adr < 0x8000 && (bank & 0x7f) < 0x40) return NULL;
+      off = cart_exhirom_rom_offset(bank, adr);
+      break;
+    }
 case CART_CX4: {
       /* Cx4 carts are LoROM. The $6000-$7FFF window in banks $00-$3F/$80-$BF
        * belongs to the coprocessor, not the ROM — return NULL so callers route
@@ -262,6 +275,8 @@ uint8_t cart_read(Cart* cart, uint8_t bank, uint16_t adr) {
       return 0;
     case CART_LOROM: return cart_readLorom(cart, bank, adr);
     case CART_HIROM: return cart_readHirom(cart, bank, adr);
+    case CART_EXHIROM: return cart_readExhirom(cart, bank, adr);
+    case CART_EXLOROM: return cart_readLorom(cart, bank, adr);
     case CART_DSP1:
     case CART_DSP1_HIROM:
       cart_sync_coprocessors(cart, cart_master_clock(cart));
@@ -346,6 +361,11 @@ void cart_write(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val) {
     case 0: break;
     case CART_LOROM: cart_writeLorom(cart, bank, adr, val); break;
     case CART_HIROM: cart_writeHirom(cart, bank, adr, val); break;
+    case CART_EXHIROM: cart_writeExhirom(cart, bank, adr, val); break;
+    case CART_EXLOROM:
+      if (cart->ramSize > 0 && cart_is_lorom_sram_window(bank, adr))
+        cart->ram[(((bank & 0xf) << 15) | adr) & (cart->ramSize - 1)] = val;
+      break;
     case CART_DSP1:
     case CART_DSP1_HIROM:
       cart_sync_coprocessors(cart, cart_master_clock(cart));
@@ -436,4 +456,18 @@ static void cart_writeHirom(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val)
     // banks 00-3f and 80-bf, adr 6000-7fff
     cart->ram[(((bank & 0x3f) << 13) | (adr & 0x1fff)) & (cart->ramSize - 1)] = val;
   }
+}
+
+static uint8_t cart_readExhirom(Cart* cart, uint8_t bank, uint16_t adr) {
+  if (cart->ramSize > 0 && cart_is_exhirom_sram_window(bank, adr))
+    return cart->ram[cart_exhirom_sram_index(bank, adr) & (cart->ramSize - 1)];
+  uint8_t *rom = cart_getRomPtr(cart, bank, adr);
+  if (rom) return *rom;
+  cpu_trace_offrails("cart_readExhirom", (uint32_t)bank << 16 | adr);
+  return 0;
+}
+
+static void cart_writeExhirom(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val) {
+  if (cart->ramSize > 0 && cart_is_exhirom_sram_window(bank, adr))
+    cart->ram[cart_exhirom_sram_index(bank, adr) & (cart->ramSize - 1)] = val;
 }

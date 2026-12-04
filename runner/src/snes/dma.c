@@ -563,7 +563,8 @@ bool dma_cycle(Dma* dma) {
 bool dma_source_is_offmap(int cart_type, bool from_b, uint8_t a_bank,
                           uint16_t a_adr) {
   if (from_b) return false;                 /* PPU -> CPU; no A-bus source */
-  if (cart_type != CART_LOROM && cart_type != CART_DSP1) return false;
+  if (cart_type != CART_LOROM && cart_type != CART_EXLOROM &&
+      cart_type != CART_DSP1) return false;
   return (a_bank & 0x80) != 0 && (a_adr & 0x8000) == 0;
 }
 

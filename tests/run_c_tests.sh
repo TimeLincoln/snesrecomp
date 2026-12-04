@@ -264,6 +264,44 @@ echo "=== DSP-1 bus/core shell ==="
     -o "$OUT/dsp1_header_test"
 "$OUT/dsp1_header_test"
 
+echo "=== ExHiROM / ExLoROM header detection ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/exhirom/exhirom_header_test.c" \
+    "$ROOT/runner/src/snes/snes_other.c" \
+    -o "$OUT/exhirom_header_test"
+"$OUT/exhirom_header_test"
+
+echo "=== ExHiROM address mapping ==="
+"$CC" -std=c11 -Wall -Wextra -O1 -ffunction-sections -fdata-sections \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/exhirom/exhirom_map_test.c" \
+    "$ROOT/runner/src/snes/snes_other.c" \
+    "$ROOT/runner/src/snes/cart.c" \
+    "$ROOT/runner/src/snes/sdd1.c" \
+    "$ROOT/runner/src/snes/cx4.c" \
+    "$ROOT/runner/src/snes/dsp1.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" \
+    "$ROOT/runner/src/snes/sa1.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    $GC_SECTIONS_LINKER -lm -o "$OUT/exhirom_map_test"
+
+echo "=== ExLoROM address mapping ==="
+"$CC" -std=c11 -Wall -Wextra -O1 -ffunction-sections -fdata-sections \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/exhirom/exlorom_map_test.c" \
+    "$ROOT/runner/src/snes/snes_other.c" \
+    "$ROOT/runner/src/snes/cart.c" \
+    "$ROOT/runner/src/snes/sdd1.c" \
+    "$ROOT/runner/src/snes/cx4.c" \
+    "$ROOT/runner/src/snes/dsp1.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" \
+    "$ROOT/runner/src/snes/sa1.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    $GC_SECTIONS_LINKER -lm -o "$OUT/exlorom_map_test"
+"$OUT/exlorom_map_test"
+"$OUT/exhirom_map_test"
+
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/cart/chip_header_test.c" \

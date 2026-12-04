@@ -284,7 +284,8 @@ static int cpu_sram_offset(uint8 bank, uint16 addr) {
     if (g_sram_size == 0 || g_sram == NULL) return -1;
     int cart_type = g_snes && g_snes->cart ? g_snes->cart->type : 0;
     /* LoROM SRAM (LoROM DSP boards too): banks $70-$7D + $F0-$FD, addr $0000-$7FFF. */
-    if ((cart_type == CART_LOROM || cart_type == CART_DSP1) &&
+    if ((cart_type == CART_LOROM || cart_type == CART_DSP1 ||
+         cart_type == CART_EXLOROM) &&
         ((bank >= 0x70 && bank < 0x7E) || (bank >= 0xF0 && bank < 0xFE))
         && addr < 0x8000) {
         return (int)((((bank & 0xF) << 15) | addr) & (g_sram_size - 1));
@@ -299,6 +300,10 @@ static int cpu_sram_offset(uint8 bank, uint16 addr) {
         && addr >= 0x6000 && addr < 0x8000) {
         return (int)((((bank & 0x3F) << 13) | (addr & 0x1FFF))
                      & (g_sram_size - 1));
+    }
+    /* ExHiROM SRAM: banks $20-$3F + $A0-$BF, addr $6000-$7FFF. */
+    if (cart_type == CART_EXHIROM && cart_is_exhirom_sram_window(bank, addr)) {
+        return (int)(cart_exhirom_sram_index(bank, addr) & (g_sram_size - 1));
     }
     return -1;
 }
@@ -430,7 +435,8 @@ bool cpu_read8_plain_rom(CpuState *cpu, uint8 bank, uint16 addr, uint8 *out) {
      * banks, LoROM mirrors) unless SRAM claims the address. In the system
      * banks WRAM, MMIO and SRAM take precedence; coprocessors can own even
      * vectors. Always resolve the live mapping: no retained pointer state. */
-    if (!cart || (cart->type != CART_LOROM && cart->type != CART_HIROM) ||
+    if (!cart || (!cart_is_lorom_map(cart) && cart->type != CART_HIROM &&
+         cart->type != CART_EXHIROM) ||
         bank == 0x7E || bank == 0x7F) return false;
     if (addr < 0x8000 && ((bank & 0x7F) < 0x40 || cpu_sram_offset(bank, addr) >= 0))
         return false;
@@ -441,11 +447,12 @@ bool cpu_read8_plain_rom(CpuState *cpu, uint8 bank, uint16 addr, uint8 *out) {
     return true;
 }
 
-/* $00-$3F/$80-$BF:$6000-$7FFF on a plain LoROM or HiROM cartridge. Nothing
+/* $00-$3F/$80-$BF:$6000-$7FFF on a plain LoROM/ExLoROM or HiROM/ExHiROM cartridge. Nothing
  * drives the bus there unless cart RAM is mapped (callers test SRAM first). */
 static bool cpu_cart_open_bus_window(uint8 bank, uint16 addr) {
     const Cart *cart = g_snes ? g_snes->cart : NULL;
-    return cart && (cart->type == CART_LOROM || cart->type == CART_HIROM) &&
+    return cart && (cart_is_lorom_map(cart) || cart->type == CART_HIROM ||
+                    cart->type == CART_EXHIROM) &&
            (bank & 0x7f) < 0x40 && addr >= 0x6000 && addr < 0x8000;
 }
 

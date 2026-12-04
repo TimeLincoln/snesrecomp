@@ -64,19 +64,55 @@ bool snes_loadRom(Snes* snes, const uint8_t* data, int length) {
     return false;
   }
   // check headers
-  CartHeader headers[4];
+  /* Candidate headers: LoROM, HiROM, ExHiROM and ExLoROM locations, each
+   * followed by its copier-headered (+$200) variant. Odd indices are the
+   * headered ones. */
+  enum { kHeaderCount = 8 };
+  CartHeader headers[kHeaderCount];
   memset(headers, 0, sizeof(headers));
-  for(int i = 0; i < 4; i++) {
+  for(int i = 0; i < kHeaderCount; i++) {
     headers[i].score = -50;
   }
   if(length >= 0x8000) readHeader(data, length, 0x7fc0, &headers[0]);
   if(length >= 0x8200) readHeader(data, length, 0x81c0, &headers[1]);
   if(length >= 0x10000) readHeader(data, length, 0xffc0, &headers[2]);
   if(length >= 0x10200) readHeader(data, length, 0x101c0, &headers[3]);
+  /* ExHiROM keeps its header in the second 4 MB half, at CPU $00:FFC0. Only
+   * a map mode of $25/$35 makes it a candidate; it then gets the same small
+   * preference the other known scorers give it, since the first half of such
+   * an image can also hold a plausible-looking block at $FFC0. */
+  if(length >= 0x410000) readHeader(data, length, 0x40ffc0, &headers[4]);
+  if(length >= 0x410200) readHeader(data, length, 0x4101c0, &headers[5]);
+  for(int i = 4; i < 6; i++) {
+    if(headers[i].score == -50) continue;
+    if(headers[i].type != 5) headers[i].score = -50;
+    else if(headers[i].score > 0) headers[i].score += 4;
+  }
+  /* ExLoROM is LoROM addressing over 4 MB with the same bit-23 inversion as
+   * ExHiROM; its second-half header sits at file offset $407FC0. It has no
+   * map mode of its own, so a candidate needs a LoROM-type one: low nibble 0,
+   * or 2 (some tools write $22/$32 for it) as long as the coprocessor field
+   * is not the S-DD1's. A normal-location header that names any coprocessor
+   * (S-DD1, SA-1, Super FX, Cx4 ...) means the image is that board's, not
+   * ExLoROM, so those images never reach this mapper. Preference as ExHiROM. */
+  if(length >= 0x408000) readHeader(data, length, 0x407fc0, &headers[6]);
+  if(length >= 0x408200) readHeader(data, length, 0x4081c0, &headers[7]);
+  for(int i = 6; i < kHeaderCount; i++) {
+    if(headers[i].score == -50) continue;
+    const CartHeader *first = &headers[i - 6];
+    bool lorom_type = headers[i].type == 0 ||
+                      (headers[i].type == 2 && headers[i].coprocessor != 4);
+    if(!lorom_type || (first->score > 0 && first->coprocessor != 0)) {
+      headers[i].score = -50;
+      continue;
+    }
+    headers[i].cartType = CART_LOROM;
+    if(headers[i].score > 0) headers[i].score += 4;
+  }
   // see which it is
   int max = 0;
   int used = 0;
-  for(int i = 0; i < 4; i++) {
+  for(int i = 0; i < kHeaderCount; i++) {
     if(headers[i].score > max) {
       max = headers[i].score;
       used = i;
@@ -142,6 +178,27 @@ if (headers[used].coprocessor == 0xf && !has_cx4) {
 
    if (has_sdd1)
        headers[used].cartType = CART_SDD1;
+
+   /* An ExHiROM header selects the ExHiROM mapper. No coprocessor board is
+    * modeled on this map, so a header that asks for one is refused instead of
+    * being mapped as a different layout. */
+   if (used >= 6) {
+     if (headers[used].cartType != CART_LOROM) {
+       printf("Failed to load rom: unsupported ExLoROM coprocessor board "
+              "(cartridge type=%02x)\n",
+              (headers[used].coprocessor << 4) | headers[used].chips);
+       return false;
+     }
+     headers[used].cartType = CART_EXLOROM;
+   } else if (used >= 4) {
+     if (headers[used].cartType != CART_HIROM) {
+       printf("Failed to load rom: unsupported ExHiROM coprocessor board "
+              "(cartridge type=%02x)\n",
+              (headers[used].coprocessor << 4) | headers[used].chips);
+       return false;
+     }
+     headers[used].cartType = CART_EXHIROM;
+   }
 
    printf("[snes_load] name=%s coproc=%d chips=%d maker=%02x -> cartType=%d\n",
           headers[used].name,

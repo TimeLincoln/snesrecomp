@@ -43,6 +43,54 @@ struct Cart {
 #define CART_DSP1_HIROM   6
 #define CART_SA1          7
 #define CART_SDD1 8
+#define CART_EXHIROM      9
+#define CART_EXLOROM      10
+
+/* ExHiROM (map mode $25/$35): the ROM is addressed with 23 bits, where CPU
+ * address bit 23 is inverted into bit 22 of the ROM offset. Banks $80-$BF
+ * ($8000-$FFFF) and $C0-$FF reach the first 4 MB; banks $00-$3F ($8000-$FFFF)
+ * and $40-$7D reach the second 4 MB. Within a half the bank's low six bits
+ * select the 64 KB page, as on HiROM. WRAM banks $7E-$7F are never ROM.
+ * The caller must have excluded addresses below $8000 in banks $00-$3F/$80-$BF
+ * (SRAM and I/O) and banks $7E-$7F. */
+static inline uint32_t cart_exhirom_rom_offset(uint8_t bank, uint16_t adr) {
+  return ((bank & 0x80) ? 0u : 0x400000u) | ((uint32_t)(bank & 0x3f) << 16) |
+         adr;
+}
+
+/* ExHiROM battery SRAM: banks $20-$3F / $A0-$BF, addresses $6000-$7FFF
+ * (8 KB window; the bank's low six bits extend the index for larger SRAM,
+ * as on HiROM). Banks $00-$1F carry no SRAM on this board. */
+static inline bool cart_is_exhirom_sram_window(uint8_t bank, uint16_t adr) {
+  return adr >= 0x6000 && adr < 0x8000 &&
+         ((bank >= 0x20 && bank < 0x40) || (bank >= 0xa0 && bank < 0xc0));
+}
+
+static inline uint32_t cart_exhirom_sram_index(uint8_t bank, uint16_t adr) {
+  return ((uint32_t)(bank & 0x3f) << 13) | (adr & 0x1fff);
+}
+
+/* ExLoROM (LoROM-type map, image over 4 MB): the LoROM layout with the same
+ * inversion of CPU address bit 23 as ExHiROM. Banks $80-$FF reach the first
+ * 4 MB and banks $00-$7D the second; the bank's low seven bits give the
+ * 32 KB page and the low 15 address bits the byte, so $40-$7D/$C0-$FF
+ * below $8000 repeat the bank's upper half exactly as on LoROM.
+ * Callers exclude banks $7E-$7F, addresses below $8000 in banks
+ * $00-$3F/$80-$BF, and the LoROM SRAM window. */
+static inline uint32_t cart_exlorom_rom_offset(uint8_t bank, uint16_t adr) {
+  return ((bank & 0x80) ? 0u : 0x400000u) | ((uint32_t)(bank & 0x7f) << 15) |
+         (adr & 0x7fffu);
+}
+
+/* LoROM-type maps keep battery SRAM in banks $70-$7D / $F0-$FF,
+ * $0000-$7FFF; it takes precedence over the ROM mirror there. */
+static inline bool cart_is_lorom_sram_window(uint8_t bank, uint16_t adr) {
+  return adr < 0x8000 && ((bank >= 0x70 && bank < 0x7e) || bank >= 0xf0);
+}
+
+static inline bool cart_is_lorom_map(const Cart *cart) {
+  return cart && (cart->type == CART_LOROM || cart->type == CART_EXLOROM);
+}
 
 /* NEC uPD7725 DSP family. The boards are wired alike; the firmware differs.
  * The variant comes from the header alone: map mode ($FFD5), cartridge type
