@@ -1572,6 +1572,7 @@ bool interp_bridge_guest_scope_idle(void) {
 }
 void interp_bridge_guest_scope_unwind(void) {
     s_interp_bridge_depth = s_lle_sched_depth = 0;
+    s_run_rings_depth = 0; /* the unwound runs skipped their wrappers' decrement */
     s_interp_bounce_owner_depth = 0;
     s_interp_bounce_recomp_base = -1;
     s_interp_owner_exit_s = 0;
