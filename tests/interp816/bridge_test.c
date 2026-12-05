@@ -38,6 +38,7 @@
 #endif
 #include "tier2_capture.h"
 #include "snes.h"            /* Snes storage for the bridge's APU clock hook */
+#include "sa1.h"             /* S-CPU cycle kinds (S34) */
 #include "apu.h"
 #include "sa1.h"
 #include "interp816.h"
@@ -312,13 +313,14 @@ void snes_sync_master_clock_parked(Snes *snes, uint64_t master_clock) {
 void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) {
     (void)cart; (void)master_clock;
 }
-/* The SA-1's view of the S-CPU's sync points (S34): logged when a test turns the log on. */
-static struct { uint64_t clock; uint32_t address; } g_sync_log[16];
+/* The S-CPU cycles the SA-1 is given (S34): logged when a test puts this on the cart. */
+static struct { uint64_t start; uint32_t length, address; int kind; } g_sync_log[16];
 static unsigned g_sync_n;
-void cart_note_cpu_bus_cycle(Cart *cart, uint64_t clock, uint32_t address) {
+static void note_cpu_cycle(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind) {
     (void)cart;
     if (g_sync_n < sizeof g_sync_log / sizeof *g_sync_log) {
-        g_sync_log[g_sync_n].clock = clock; g_sync_log[g_sync_n].address = address;
+        g_sync_log[g_sync_n].start = start; g_sync_log[g_sync_n].length = length;
+        g_sync_log[g_sync_n].address = address; g_sync_log[g_sync_n].kind = kind;
     }
     g_sync_n++;
 }
@@ -3006,22 +3008,27 @@ int main(int argc, char **argv) {
       }
       g_hdma_probe_n = -1; }
 
-    /* S34: the S-CPU's sync points the SA-1 is given (bsnes runs the SA-1 only at the first part of
-     * a read cycle and at the end of a write; internal cycles pass without one). STZ $7F48,X from
-     * slow ROM: the three fetches are reads (sync 4 into each cycle), the index cycle is internal,
-     * the write syncs at its end; then the next opcode's fetch is predicted for the SA-1 that is
-     * brought up to the instruction's end. A refresh point stalls 40 clocks at the first sync it
-     * reaches, and every sync after. */
-    { static const struct { uint64_t refresh; uint64_t sync[5]; } cases[] = {
-        { UINT64_MAX, { 4, 12, 20, 38, 42 } },
-        { 10,         { 4, 52, 60, 78, 0 } },    /* the lo fetch's sync reaches it (the fixture charges no stall at the end) */
+    /* S34: the S-CPU cycles the SA-1 is given, for its shared-memory conflicts: each cycle's
+     * start, length and address. STZ $7F48,X from slow ROM: three 8-clock fetches, the index
+     * cycle (6 clocks, the address before it stays on the bus), the 8-clock write; then the next
+     * opcode's fetch is predicted for an SA-1 brought up to the instruction's end. A refresh
+     * point runs its 40-clock stall, logged as a refresh, before the first cycle whose bus
+     * access reaches it (a read's first part, a write's end), and every cycle after moves. */
+    { typedef struct { uint16_t start, length; uint32_t address; int kind; } Cyc;
+      static const struct { uint64_t refresh; unsigned n; Cyc c[7]; } cases[] = {
+        { UINT64_MAX, 6, { {0, 8, 0x008000, SA1_CPU_CYCLE_BUS}, {8, 8, 0x008001, SA1_CPU_CYCLE_BUS},
+                           {16, 8, 0x008002, SA1_CPU_CYCLE_BUS}, {24, 6, 0x008002, SA1_CPU_CYCLE_BUS},
+                           {30, 8, 0x007f49, SA1_CPU_CYCLE_BUS}, {38, 8, 0x008003, SA1_CPU_CYCLE_BUS} } },
+        { 10, 6, { {0, 8, 0x008000, SA1_CPU_CYCLE_BUS}, {8, 40, 0x008000, SA1_CPU_CYCLE_REFRESH},
+                   {48, 8, 0x008001, SA1_CPU_CYCLE_BUS}, {56, 8, 0x008002, SA1_CPU_CYCLE_BUS},
+                   {64, 6, 0x008002, SA1_CPU_CYCLE_BUS}, {70, 8, 0x007f49, SA1_CPU_CYCLE_BUS} } },
       };
-      static const uint32_t adr[5] = { 0x008000, 0x008001, 0x008002, 0x007f49, 0x008003 };
-      printf("S34 sync points for the SA-1\n");
+      printf("S34 S-CPU cycles for the SA-1\n");
       g_snes_hdma_edge_hook = NULL;
       Cart *const saved_cart = g_test_snes.cart;
       g_test_snes.cart = &g_test_cart;
       g_test_cart.sa1 = (Sa1 *)(void *)&g_test_cart_sa1_placeholder;
+      g_test_cart.noteCpuCycle = note_cpu_cycle;
       for (unsigned k = 0; k < sizeof cases / sizeof *cases; k++) {
           memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
           g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; g_c.X = 1; cpu_mirrors_to_p(&g_c);
@@ -3034,17 +3041,20 @@ int main(int argc, char **argv) {
           g_sync_n = 0;
           (void)interp_bridge_run(&g_c, 0x008000);
           g_test_refresh_point = UINT64_MAX;
-          bool ok = g_sync_n >= 5;
-          for (unsigned i = 0; ok && i < 5; i++)
-              ok = (!cases[k].sync[i] || g_sync_log[i].clock == base + cases[k].sync[i]) && g_sync_log[i].address == adr[i];
-          CHECK(ok, "refresh %s: %u points, first five %llu/%06X %llu/%06X %llu/%06X %llu/%06X %llu/%06X",
-                cases[k].refresh == UINT64_MAX ? "none" : "+10", g_sync_n,
-                (unsigned long long)(g_sync_log[0].clock - base), g_sync_log[0].address,
-                (unsigned long long)(g_sync_log[1].clock - base), g_sync_log[1].address,
-                (unsigned long long)(g_sync_log[2].clock - base), g_sync_log[2].address,
-                (unsigned long long)(g_sync_log[3].clock - base), g_sync_log[3].address,
-                (unsigned long long)(g_sync_log[4].clock - base), g_sync_log[4].address);
+          bool ok = g_sync_n >= cases[k].n;
+          unsigned bad = 0;
+          for (unsigned i = 0; ok && i < cases[k].n; i++) {
+              const Cyc *c = &cases[k].c[i];
+              ok = g_sync_log[i].start == base + c->start && g_sync_log[i].length == c->length &&
+                   g_sync_log[i].address == c->address && g_sync_log[i].kind == c->kind;
+              bad = i;
+          }
+          CHECK(ok, "refresh %s: %u cycles, cycle %u is %llu+%u %06X kind %d",
+                cases[k].refresh == UINT64_MAX ? "none" : "+10", g_sync_n, bad,
+                (unsigned long long)(g_sync_log[bad].start - base), g_sync_log[bad].length,
+                g_sync_log[bad].address, g_sync_log[bad].kind);
       }
+      g_test_cart.noteCpuCycle = NULL;
       g_test_cart.sa1 = NULL;
       g_test_snes.cart = saved_cart; }
 

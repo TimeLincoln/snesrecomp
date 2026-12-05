@@ -145,47 +145,88 @@ static uint64_t clocks_of(const uint8_t *code, size_t size, uint32_t cpu_bus_add
   return clocks;
 }
 
-/* Clocks one instruction takes when the S-CPU's sync points are logged: the register the SA-1 sees at a
- * clock is the one at the first logged sync point after it (bsnes runs the SA-1 only at S-CPU sync
- * points, and the S-CPU has set the register for the cycle it syncs in), not the address of its latest
- * access at the sync (`sticky`). */
-typedef struct SyncPoint { uint64_t clock; uint32_t address; } SyncPoint;
-static uint64_t clocks_with_syncs(const uint8_t *code, size_t size, uint32_t sticky,
-                                  const SyncPoint *points, size_t count) {
+/* SA-1 cycles one pass of a loop at `org` takes, once settled, while the S-CPU runs `length`-clock
+ * cycles on `cpu_address` (`kind`; none logged for length 0, the S-CPU then in WRAM). The loop
+ * is entered with a JMP from the boot code. */
+static unsigned loop_cycles(const uint8_t *code, size_t size, uint16_t org, uint32_t cpu_address,
+                            uint32_t length, Sa1CpuCycleKind kind) {
   static uint8_t bwram[BWRAM_SIZE];
-  uint8_t saved[16];
-  memcpy(saved, rom, size);
-  memcpy(rom, code, size);
-  Sa1 *chip = boot(bwram, sticky);
-  for (size_t i = 0; i < count; i++) sa1_note_cpu_bus_cycle(chip, points[i].clock, points[i].address);
-  uint64_t t = 0;
-  while (chip->instructions == 0) sa1_sync(chip, ++t);
-  uint64_t clocks = chip->master_clock;
+  static uint8_t saved[ROM_SIZE];
+  memcpy(saved, rom, ROM_SIZE);
+  memset(rom, 0, ROM_SIZE);
+  static const uint8_t entry[] = {0x18, 0xfb, 0xc2, 0x20, 0xe2, 0x10, 0xa2, 0xff, 0x9a, 0x4c};
+  memcpy(rom, entry, sizeof entry);   /* CLC; XCE; REP #$20; SEP #$10; LDX #$FF; TXS; JMP org */
+  rom[sizeof entry] = (uint8_t)org;
+  rom[sizeof entry + 1] = (uint8_t)(org >> 8);
+  memcpy(rom + (org - 0x8000u), code, size);
+  Sa1 *chip = boot(bwram, length ? cpu_address : 0x7e0000);
+  uint64_t logged = 0, t = 0, starts[8];
+  unsigned n = 0;
+  while (n < 8 && t < 100000) {
+    if (length)
+      for (; logged < t + 256; logged += length) sa1_note_cpu_cycle(chip, logged, length, cpu_address, kind);
+    sa1_sync(chip, t += 2);
+    const uint64_t start = chip->step.partial ? chip->step.start : chip->master_clock;
+    if (chip->cpu->pc == org && (n == 0 || start != starts[n - 1])) starts[n++] = start;
+  }
   sa1_destroy(chip);
-  memcpy(rom, saved, size);
-  return clocks;
+  memcpy(rom, saved, ROM_SIZE);
+  if (n < 8) return 0;
+  /* Settled: the last passes agree (an odd period alternates, so take two). */
+  return (unsigned)((starts[7] - starts[5]) / 2 / SA1_MASTER_CLOCKS_PER_CPU_CYCLE);
 }
 
-static void sync_points(bool accurate) {
-  const uint32_t wram = 0x7e0000, iram = 0x003000, bwram = 0x400000;
-  /* LDA $3000: three ROM fetches, then the I-RAM read at clock 6, checked at 8 and, after a wait, at 10. */
-  static const uint8_t lda_iram[] = {0xad, 0x00, 0x30};
-  { const SyncPoint p[] = {{9, iram}, {14, wram}};
-    check(clocks_with_syncs(lda_iram, 3, wram, p, 2) == (accurate ? 10 : 8), "I-RAM read: S-CPU on I-RAM at the first check only"); }
-  { const SyncPoint p[] = {{9, iram}, {11, iram}, {30, wram}};
-    check(clocks_with_syncs(lda_iram, 3, wram, p, 3) == (accurate ? 12 : 8), "I-RAM read: S-CPU on I-RAM at both checks"); }
-  { const SyncPoint p[] = {{8, iram}, {12, wram}};
-    check(clocks_with_syncs(lda_iram, 3, wram, p, 2) == 8, "I-RAM read: a sync point at the check's clock is not after it"); }
-  { const SyncPoint p[] = {{9, wram}, {20, wram}};
-    check(clocks_with_syncs(lda_iram, 3, iram, p, 2) == 8, "I-RAM read: the logged points win over the latest access"); }
-  /* LDA $400000: four ROM fetches, then the BW-RAM read at clock 8, checked at 12 and, after a wait, at 14. */
-  static const uint8_t lda_bwram[] = {0xaf, 0x00, 0x00, 0x40};
-  { const SyncPoint p[] = {{13, bwram}, {15, wram}, {40, wram}};
-    check(clocks_with_syncs(lda_bwram, 4, wram, p, 3) == (accurate ? 14 : 12), "BW-RAM read: S-CPU on BW-RAM at the first check only"); }
-  { const SyncPoint p[] = {{13, bwram}, {15, bwram}, {40, wram}};
-    check(clocks_with_syncs(lda_bwram, 4, wram, p, 3) == (accurate ? 16 : 12), "BW-RAM read: S-CPU on BW-RAM at both checks"); }
-  { const SyncPoint p[] = {{12, bwram}, {14, wram}, {40, wram}};
-    check(clocks_with_syncs(lda_bwram, 4, wram, p, 3) == 12, "BW-RAM read: S-CPU left it by the check"); }
+static unsigned loop_on(const uint8_t *code, size_t size, uint16_t org, uint32_t cpu_address,
+                        uint32_t length) {
+  return loop_cycles(code, size, org, cpu_address, length, SA1_CPU_CYCLE_BUS);
+}
+
+/* The accurate model's rules, from hardware (the SA-1 speed test's published results and
+ * logic-analyzer captures of a cartridge running it). Loop lengths are in SA-1 cycles. */
+static void hardware_rules(void) {
+  char what[160];
+#define EXPECT(got, want, ...) do { unsigned g_ = (got); snprintf(what, sizeof what, __VA_ARGS__); \
+    if (g_ != (want)) { fprintf(stderr, "  got %u, want %u: ", g_, (unsigned)(want)); } check(g_ == (want), what); } while (0)
+  /* ADC #$0000 x4 (16-bit), JMP back: 15 one-cycle bytes. The ROM is read a 16-bit word per
+   * two cycles, ahead of use; a jump re-reads, so the JMP costs one more cycle. */
+  static const uint8_t adc4[] = {0x69,0,0, 0x69,0,0, 0x69,0,0, 0x69,1,0, 0x4c,0x00,0x81};
+  EXPECT(loop_on(adc4, sizeof adc4, 0x8100, 0, 0), 16, "ROM loop, S-CPU off ROM");
+  /* From an odd address: the first byte waits on the word read, the rest is ahead. */
+  static const uint8_t adc4_odd[] = {0x69,0,0, 0x69,0,0, 0x69,0,0, 0x69,1,0, 0x4c,0x01,0x81};
+  EXPECT(loop_on(adc4_odd, sizeof adc4_odd, 0x8101, 0, 0), 17, "ROM loop at an odd address");
+  /* S-CPU on ROM in 8-clock cycles: it has the ROM for the last 4 clocks of each, the SA-1 one
+   * word per 8 clocks: one byte per two cycles. */
+  EXPECT(loop_on(adc4, sizeof adc4, 0x8100, 0x008000, 8), 32, "ROM loop, S-CPU on ROM (8-clock cycles)");
+  /* In DRAM refresh (five 8-clock cycles) with the S-CPU's address on ROM, the SA-1 has the
+   * ROM only in each first half; with it on WRAM, all of it (the speed test's ROM loop with the
+   * S-CPU in WRAM runs at its full 15/16 speed on hardware, refreshes and all). */
+  EXPECT(loop_cycles(adc4, sizeof adc4, 0x8100, 0x008000, 40, SA1_CPU_CYCLE_REFRESH), 32,
+         "ROM loop through refresh, S-CPU address on ROM");
+  EXPECT(loop_cycles(adc4, sizeof adc4, 0x8100, 0x7e0000, 40, SA1_CPU_CYCLE_REFRESH), 16,
+         "ROM loop through refresh, S-CPU address on WRAM");
+  /* A general DMA on ROM: 8-clock slots held like the S-CPU's. */
+  EXPECT(loop_cycles(adc4, sizeof adc4, 0x8100, 0x008000, 8, SA1_CPU_CYCLE_DMA), 32,
+         "ROM loop, DMA reading ROM");
+  /* BRA back: a taken branch reads its target during its internal cycle. */
+  static const uint8_t bra[] = {0x80,0, 0x80,0, 0x80,0, 0x69,1,0, 0x80,0xf5};
+  EXPECT(loop_on(bra, sizeof bra, 0x8100, 0, 0), 15, "BRA loop");
+  EXPECT(loop_on(bra, sizeof bra, 0x8100, 0x008000, 8), 24, "BRA loop, S-CPU on ROM");
+  /* RTS and RTL return through I-RAM pushes. */
+  static const uint8_t rts[] = {0x62,0xfc,0xff, 0x69,0x01,0x00, 0x60};   /* PER *+2; ADC #1; RTS */
+  EXPECT(loop_on(rts, sizeof rts, 0x8100, 0, 0), 16, "RTS loop");
+  EXPECT(loop_on(rts, sizeof rts, 0x8100, 0x008000, 8), 20, "RTS loop, S-CPU on ROM");
+  /* I-RAM: the S-CPU holds it for the last 4 clocks of its cycle. LDA $3000 x4 (16-bit), JMP. */
+  static const uint8_t lda_iram[] = {0xad,0,0x30, 0xad,0,0x30, 0xad,0,0x30, 0xad,0,0x30, 0x4c,0x00,0x81};
+  const unsigned iram_free = loop_on(lda_iram, sizeof lda_iram, 0x8100, 0, 0);
+  EXPECT(iram_free, 24, "I-RAM loads, S-CPU off I-RAM");
+  EXPECT(loop_on(lda_iram, sizeof lda_iram, 0x8100, 0x003000, 8), 28,
+         "I-RAM loads, S-CPU on I-RAM (8-clock cycles)");
+  /* BW-RAM: two SA-1 cycles in a row, free of the S-CPU's last 4 clocks. */
+  static const uint8_t lda_bw[] = {0xaf,0,0,0x40, 0xaf,0,0,0x40, 0x4c,0x00,0x81};
+  EXPECT(loop_on(lda_bw, sizeof lda_bw, 0x8100, 0, 0), 20, "BW-RAM loads, S-CPU off BW-RAM");
+  /* Each byte waits for the first half of an S-CPU cycle: 4 cycles a byte. */
+  EXPECT(loop_on(lda_bw, sizeof lda_bw, 0x8100, 0x400000, 8), 28, "BW-RAM loads, S-CPU on BW-RAM");
+#undef EXPECT
 }
 
 int main(void) {
@@ -203,40 +244,60 @@ int main(void) {
   stepping(0x008000, "S-CPU on ROM");
   stepping(0x003000, "S-CPU on I-RAM");
 
-  /* Bus cycles: ROM one SA-1 cycle (2 clocks), BW-RAM two; in the accurate
-   * model ROM waits one more while the S-CPU is on ROM. */
-  static const uint8_t nop[] = {0xea};
-  check(clocks_of(nop, 1, 0x7e0000) == 4, "NOP: 2 cycles");
-  check(clocks_of(nop, 1, 0x008000) == (accurate ? 6 : 4), "NOP with the S-CPU on ROM");
-  static const uint8_t lda_bwram[] = {0xaf, 0x00, 0x00, 0x40};
-  check(clocks_of(lda_bwram, 4, 0x7e0000) == 2 * (4 + 2), "LDA long from BW-RAM");
-  check(clocks_of(lda_bwram, 4, 0x006000) == 2 * (4 + (accurate ? 4 : 2)),
-        "LDA long from BW-RAM with the S-CPU on BW-RAM");
-  /* A jump into ROM ends with one more cycle; into I-RAM it does not. */
-  static const uint8_t jmp_rom[] = {0x4c, 0x10, 0x80};
-  static const uint8_t jmp_iram[] = {0x4c, 0x00, 0x30};
-  check(clocks_of(jmp_rom, 3, 0x7e0000) == 2 * 4, "JMP into ROM");
-  check(clocks_of(jmp_iram, 3, 0x7e0000) == 2 * 3, "JMP into I-RAM");
-
-  sync_points(accurate);
+  /* Fast model: bus cycles only, ROM one SA-1 cycle (2 clocks), BW-RAM two, and a jump into
+   * ROM one more; no waits on the S-CPU. */
+  if (!accurate) {
+    static const uint8_t nop[] = {0xea};
+    check(clocks_of(nop, 1, 0x7e0000) == 4, "NOP: 2 cycles");
+    check(clocks_of(nop, 1, 0x008000) == 4, "NOP with the S-CPU on ROM");
+    static const uint8_t lda_bwram[] = {0xaf, 0x00, 0x00, 0x40};
+    check(clocks_of(lda_bwram, 4, 0x006000) == 2 * (4 + 2), "LDA long from BW-RAM");
+    static const uint8_t jmp_rom[] = {0x4c, 0x10, 0x80};
+    static const uint8_t jmp_iram[] = {0x4c, 0x00, 0x30};
+    check(clocks_of(jmp_rom, 3, 0x7e0000) == 2 * 4, "JMP into ROM");
+    check(clocks_of(jmp_iram, 3, 0x7e0000) == 2 * 3, "JMP into I-RAM");
+  } else {
+    hardware_rules();
+  }
 
   /* The interrupt is polled at the start of an instruction's last cycle:
    * one raised after that is taken an instruction later. */
   {
     static uint8_t bwram[BWRAM_SIZE];
     static const uint8_t nops[] = {0xea, 0xea, 0xea, 0xea};
+    char what_irq[64];
     uint8_t saved[4];
     memcpy(saved, rom, 4);
     memcpy(rom, nops, 4);
+    const uint64_t nop = clocks_of(nops, 1, 0x7e0000);
     Sa1 *chip = boot(bwram, 0x7e0000);
     chip->cpu->i = false;
     io_write_sa1(chip, 0x220a, 0x80);       /* SA-1 IRQ from the S-CPU */
-    sa1_sync(chip, 3);                      /* NOP 1: its poll at clock 2 */
-    sa1_cpu_write(chip, 0, 0x2200, 0x80);   /* S-CPU raises the IRQ at clock 3 */
-    sa1_sync(chip, 8);                      /* NOP 2 runs */
+    sa1_sync(chip, nop - 1);                /* NOP 1: its poll at its last cycle's start */
+    sa1_cpu_write(chip, 0, 0x2200, 0x80);   /* S-CPU raises the IRQ just after */
+    sa1_sync(chip, nop + 4);                /* NOP 2 runs */
     check(chip->cpu->pc == 0x8002, "IRQ raised after the poll waits one instruction");
     sa1_sync(chip, 40);
     check(chip->cpu->pc >= 0x8100 && chip->cpu->pc < 0x8110, "IRQ then taken");
+    if (accurate) {
+      /* The interrupt entry: the program counter's read (a ROM word read, 2 cycles: the
+       * controller does not have it ahead), an internal cycle, four pushes to I-RAM and two
+       * cycles for the vector (logic-analyzer captures; the speed test's RTI loops). */
+      sa1_destroy(chip);
+      chip = boot(bwram, 0x7e0000);
+      chip->cpu->i = false;
+      io_write_sa1(chip, 0x220a, 0x80);
+      sa1_cpu_write(chip, 0, 0x2200, 0x80);
+      uint64_t t = 0, entry = 0;
+      while (chip->cpu->pc != 0x8100 && t < 400) {
+        sa1_sync(chip, ++t);
+        if (chip->step.partial && chip->step.interrupt && !entry) entry = chip->step.start;
+      }
+      while ((chip->step.partial || chip->master_clock == entry) && t < 400) sa1_sync(chip, ++t);
+      const uint64_t done = chip->step.partial ? chip->step.start : chip->master_clock;
+      snprintf(what_irq, sizeof what_irq, "IRQ entry: %llu cycles", (unsigned long long)(done - entry) / 2);
+      check(done - entry == 18, what_irq);
+    }
     sa1_destroy(chip);
     memcpy(rom, saved, 4);
   }

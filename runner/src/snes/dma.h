@@ -85,6 +85,8 @@ void dma_doDma(Dma* dma);
  * Legacy dma_cycle callers retain the two-clock timer interface. */
 typedef void (*DmaMasterClockSlotHook)(Snes *snes, uint32_t clocks);
 void dma_runDmaTimed(Dma *dma, DmaMasterClockSlotHook slot);
+/* The A-bus address of the general DMA byte whose slot `slot` is charging. */
+uint32_t dma_slot_address(const Dma *dma);
 void dma_initHdma(Dma* dma);
 void dma_doHdma(Dma* dma);
 /* Execute the same live unit and return the work clocks for this event.
@@ -97,6 +99,11 @@ uint32_t dma_doHdmaWithClocks(Dma* dma);
  * line-counter slot, 8 per byte, the indirect address on a reload): the
  * caller adds the CPU's synchronization around them. 0 when nothing ran. */
 uint32_t dma_doHdmaWork(Dma* dma);
+/* The bus slots of the last dma_initHdmaWork / dma_doHdmaWork, in order: clocks from the start
+ * of the work, length and the A-bus address (a slot that reads nothing keeps the address before
+ * it), for the SA-1's memory conflicts. */
+typedef struct DmaBusSlot { uint32_t offset, length, address; } DmaBusSlot;
+unsigned dma_hdma_bus_slots(const DmaBusSlot **slots);
 void dma_primeHdmaFirstLine(Dma* dma);
 uint64_t dma_hdmaMasterEstimate(Dma* dma);
 /* Per-scanline HDMA. A frame-model host owns these edges: call dma_initHdma()

@@ -37,9 +37,17 @@ Sa1 *sa1_create(uint8_t *rom, uint32_t rom_size,
 void sa1_destroy(Sa1 *sa1);
 void sa1_reset(Sa1 *sa1);
 void sa1_set_cpu_bus_address(Sa1 *sa1, uint32_t address);
-/* The S-CPU reached a sync point at this master clock with this address in its address register
- * (timed SA-1 models: the S-CPU runs the SA-1 only at such points, so the SA-1 sees the register as it is there). In order. */
-void sa1_note_cpu_bus_cycle(Sa1 *sa1, uint64_t clock, uint32_t address);
+/* A cycle of the S-CPU's bus, for the accurate model's memory conflicts: from master clock
+ * `start`, `length` clocks, `address` on the bus (an internal cycle: the address of the access
+ * before it).
+ *   SA1_CPU_CYCLE_BUS: one CPU cycle; it holds shared memory for its last 4 clocks.
+ *   SA1_CPU_CYCLE_REFRESH: DRAM refresh (40 clocks): ROM and BW-RAM as five 8-clock cycles,
+ *     I-RAM free.
+ *   SA1_CPU_CYCLE_DMA: DMA or HDMA transfers from `address`, 8 clocks each.
+ * Logged in about the order they happen; cycles may be logged again. */
+typedef enum { SA1_CPU_CYCLE_BUS, SA1_CPU_CYCLE_REFRESH, SA1_CPU_CYCLE_DMA } Sa1CpuCycleKind;
+void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t address,
+                        Sa1CpuCycleKind kind);
 void sa1_sync(Sa1 *sa1, uint64_t master_clock);
 /* True when SNESRECOMP_SA1_TIMING selects the hybrid model. */
 bool sa1_timing_is_hybrid(void);

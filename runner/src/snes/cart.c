@@ -118,9 +118,11 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
   }
   if (type == CART_SDD1)
     cart->sdd1 = sdd1_create(cart->rom, cart->romSize, cart->ram, cart->ramSize);
-  if (type == CART_SA1)
+  if (type == CART_SA1) {
     cart->sa1 = sa1_create(cart->rom, cart->romSize,
                            cart->ram, cart->ramSize);
+    cart->noteCpuCycle = cart_note_cpu_cycle;
+  }
 }
 
 void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) {
@@ -145,9 +147,9 @@ void cart_note_cpu_bus(Cart *cart, uint8_t bank, uint16_t address) {
     cart->cpuBusAddress = ((uint32_t)bank << 16) | address;
 }
 
-void cart_note_cpu_bus_cycle(Cart *cart, uint64_t clock, uint32_t address) {
+void cart_note_cpu_cycle(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind) {
   if (cart && cart->sa1)
-    sa1_note_cpu_bus_cycle(cart->sa1, clock, address);
+    sa1_note_cpu_cycle(cart->sa1, start, length, address, (Sa1CpuCycleKind)kind);
 }
 
 static uint64_t cart_master_clock(const Cart *cart) {

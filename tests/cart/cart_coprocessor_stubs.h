@@ -48,6 +48,9 @@ void sa1_cpu_write(Sa1 *s, uint8_t b, uint16_t a, uint8_t d) {
   STUB_UNUSED(s); STUB_UNUSED(b); STUB_UNUSED(a); STUB_UNUSED(d);
 }
 void sa1_set_cpu_bus_address(Sa1 *s, uint32_t a) { STUB_UNUSED(s); STUB_UNUSED(a); }
+void sa1_note_cpu_cycle(Sa1 *s, uint64_t t, uint32_t n, uint32_t a, Sa1CpuCycleKind k) {
+  STUB_UNUSED(s); STUB_UNUSED(t); STUB_UNUSED(n); STUB_UNUSED(a); STUB_UNUSED(k);
+}
 void sa1_sync(Sa1 *s, uint64_t t) { STUB_UNUSED(s); STUB_UNUSED(t); }
 
 Sdd1 *sdd1_create(const uint8_t *r, uint32_t n, uint8_t *m, uint32_t s) {

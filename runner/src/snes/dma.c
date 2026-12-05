@@ -260,6 +260,13 @@ void dma_write(Dma* dma, uint16_t adr, uint8_t val) {
   }
 }
 
+/* The A-bus address of the general DMA byte whose slot is being charged. */
+static uint32_t s_slot_address;
+uint32_t dma_slot_address(const Dma *dma) {
+  (void)dma;
+  return s_slot_address;
+}
+
 static void dma_transferNextByte(Dma *dma, DmaMasterClockSlotHook slot,
                                  int *last_channel) {
   // figure out first channel that is active
@@ -275,6 +282,7 @@ static void dma_transferNextByte(Dma *dma, DmaMasterClockSlotHook slot,
     return;
   }
 
+  s_slot_address = ((uint32_t)dma->channel[i].aBank << 16) | dma->channel[i].aAdr;
   if (slot) {
     if (*last_channel != i) {
       *last_channel = i;
@@ -395,12 +403,29 @@ uint64_t dma_hdmaMasterEstimate(Dma* dma) {
   return any ? (18u + perLine) * 224u + 128u : 0;
 }
 
-static uint32_t dma_hdmaLoadDescriptor(Dma* dma, DmaChannel* ch) {
+enum { kHdmaBusSlots = 160 };
+static DmaBusSlot s_hdma_bus[kHdmaBusSlots];
+static unsigned s_hdma_bus_n;
+static uint32_t s_hdma_mar;
+static void hdma_bus(uint32_t offset, uint32_t length, uint32_t address) {
+  if (s_hdma_bus_n < kHdmaBusSlots)
+    s_hdma_bus[s_hdma_bus_n++] = (DmaBusSlot){offset, length, address & 0xffffffu};
+  s_hdma_mar = address;
+}
+unsigned dma_hdma_bus_slots(const DmaBusSlot **slots) {
+  if (slots) *slots = s_hdma_bus;
+  return s_hdma_bus_n;
+}
+
+/* `at`: clocks into the work where the descriptor's first read starts. */
+static uint32_t dma_hdmaLoadDescriptor(Dma* dma, DmaChannel* ch, uint32_t at) {
   uint32_t clocks = 8;
+  hdma_bus(at, 8, (ch->aBank << 16) | ch->tableAdr);
   ch->repCount = snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++);
   ch->terminated = ch->repCount == 0;
   if (ch->indirect && !ch->terminated) {
     clocks += 16;
+    hdma_bus(at + 8, 16, (ch->aBank << 16) | ch->tableAdr);
     ch->size = snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++);
     ch->size |= snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++) << 8;
   }
@@ -422,12 +447,13 @@ uint32_t dma_initHdmaWithClocks(Dma* dma) {
 
 uint32_t dma_initHdmaWork(Dma* dma) {
   uint32_t clocks = 0;
+  s_hdma_bus_n = 0;
   for (int i = 0; i < 8; i++) {
     DmaChannel* ch = &dma->channel[i];
     if (!ch->hdmaActive) continue;
     dma->hdmaPendingInit &= (uint8_t)~(1u << i);
     ch->tableAdr = ch->aAdr;
-    clocks += dma_hdmaLoadDescriptor(dma, ch);
+    clocks += dma_hdmaLoadDescriptor(dma, ch, clocks);
     ch->offIndex = 0;
   }
   return clocks;
@@ -463,6 +489,7 @@ uint32_t dma_doHdmaWithClocks(Dma* dma) {
 
 uint32_t dma_doHdmaWork(Dma* dma) {
   uint32_t clocks = 0;
+  s_hdma_bus_n = 0;
   for (int i = 0; i < 8; i++) {
     DmaChannel* ch = &dma->channel[i];
     if (!ch->hdmaActive) continue;
@@ -473,7 +500,7 @@ uint32_t dma_doHdmaWork(Dma* dma) {
     if (dma->hdmaPendingInit & (1u << i)) {
       dma->hdmaPendingInit &= (uint8_t)~(1u << i);
       ch->tableAdr = ch->aAdr;
-      clocks += dma_hdmaLoadDescriptor(dma, ch);
+      clocks += dma_hdmaLoadDescriptor(dma, ch, clocks);
       ch->offIndex = 0;
       continue;
     }
@@ -481,13 +508,18 @@ uint32_t dma_doHdmaWork(Dma* dma) {
 
     /* Every live channel has a line-counter/descriptor bus slot even on
      * non-repeat lines. Indirect address reads are charged only on reload. */
+    hdma_bus(clocks, 8, s_hdma_mar);
     clocks += 8;
 
     if (ch->doTransfer) {
       int len = transferLength[ch->mode & 7];
+      const uint32_t first = clocks;
       clocks += 8u * (uint32_t)len;
       for (int j = 0; j < len; j++) {
         uint8_t bAdr = (uint8_t)(ch->bAdr + bAdrOffsets[ch->mode & 7][j]);
+        hdma_bus(first + 8u * (uint32_t)j, 8,
+                 ch->indirect ? ((uint32_t)ch->indBank << 16) | ch->size
+                              : ((uint32_t)ch->aBank << 16) | ch->tableAdr);
         g_ppu_wlog_src = kPpuWlogHdma;
         if (ch->indirect)
           dma_transferByte(dma, ch->size++, ch->indBank, bAdr, false, i);
@@ -500,7 +532,7 @@ uint32_t dma_doHdmaWork(Dma* dma) {
     ch->repCount--;
     ch->doTransfer = (ch->repCount & 0x80) != 0;
     if ((ch->repCount & 0x7f) == 0)
-      clocks += dma_hdmaLoadDescriptor(dma, ch) - 8;
+      clocks += dma_hdmaLoadDescriptor(dma, ch, clocks) - 8;
   }
   return clocks;
 }

@@ -28,6 +28,9 @@ struct Cart {
   uint32_t ramSize;
   const uint64_t* masterClock;
   uint32_t cpuBusAddress;
+  /* cart_note_cpu_cycle where a coprocessor times itself against the S-CPU's cycles, else
+   * NULL: the console calls it through here, with no link dependency on the cart. */
+  void (*noteCpuCycle)(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind);
   SuperFx* superfx;
   Cx4* cx4;
   Dsp1* dsp1;
@@ -211,7 +214,8 @@ static inline bool cart_is_sdd1_window(const Cart* cart, uint8_t bank,
 void cart_sync_coprocessors(Cart *cart, uint64_t master_clock);
 void cart_set_master_clock_source(Cart *cart, const uint64_t *master_clock);
 void cart_note_cpu_bus(Cart *cart, uint8_t bank, uint16_t address);
-void cart_note_cpu_bus_cycle(Cart *cart, uint64_t clock, uint32_t address);
+/* An S-CPU bus cycle for the SA-1's memory conflicts (sa1_note_cpu_cycle; kind: Sa1CpuCycleKind). */
+void cart_note_cpu_cycle(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind);
 
 // TODO: how to handle reset & load? (especially where to init ram)
 

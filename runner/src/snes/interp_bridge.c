@@ -217,16 +217,31 @@ static void bridge_note_cycle(unsigned speed, bool read) {
     s_ncycles++;
 }
 
+/* The S-CPU cycle that starts `off` clocks into the instruction begun at `i0`, for the SA-1's
+ * memory conflicts: `sync` is where it reaches the bus (a read's first part, a write's or an
+ * internal cycle's end); a DRAM refresh that falls before that runs before the cycle (logged
+ * once). An internal cycle keeps the address of the access before it on the bus. */
+static uint32_t s_sa1_bus_adr;
+static uint64_t s_sa1_refresh_i0 = UINT64_MAX;
+static void bridge_note_sa1_cycle(uint32_t off, uint32_t sync, unsigned length, const uint32_t *adr) {
+    if (!g_snes || !g_snes->cart || !g_snes->cart->noteCpuCycle) return;
+    const uint64_t i0 = s_interp_bus_cpu->master_cycles;
+    const uint32_t stall = snes_refresh_stall(g_snes, i0, sync);
+    if (stall && s_sa1_refresh_i0 != i0) {
+        s_sa1_refresh_i0 = i0;
+        g_snes->cart->noteCpuCycle(g_snes->cart, i0 + off, stall, s_sa1_bus_adr, SA1_CPU_CYCLE_REFRESH);
+    }
+    if (adr) s_sa1_bus_adr = *adr;
+    g_snes->cart->noteCpuCycle(g_snes->cart, i0 + off + stall, length, s_sa1_bus_adr, SA1_CPU_CYCLE_BUS);
+}
+
 static void bridge_timing_bus(uint32_t adr, bool read) {
     if (!s_interp_bus_timing_active) return;
     s_interp_bus_cycles++;
     const unsigned speed = bridge_region_speed(adr);
-    /* The cycle is a sync point for the SA-1 (a read's first part, a write's end), with the
-     * refresh stall that falls before it. */
-    if (g_snes && g_snes->cart && g_snes->cart->sa1) {
-        const uint64_t i0 = s_interp_bus_cpu->master_cycles;
-        const uint32_t sync = (uint32_t)(s_interp_bus_master + s_interp_idle_master) + (read ? speed - 4u : speed);
-        cart_note_cpu_bus_cycle(g_snes->cart, i0 + sync + snes_refresh_stall(g_snes, i0, sync), adr);
+    {
+        const uint32_t off = (uint32_t)(s_interp_bus_master + s_interp_idle_master);
+        bridge_note_sa1_cycle(off, off + (read ? speed - 4u : speed), speed, &adr);
     }
     s_interp_bus_master+=speed;
     bridge_note_cycle(speed, read);
@@ -249,6 +264,10 @@ static const Interp816 *s_interp_running;
 static void bridge_idle(void *mem) {
     (void)mem;
     if (!s_interp_bus_timing_active) return;
+    {
+        const uint32_t off = (uint32_t)(s_interp_bus_master + s_interp_idle_master);
+        bridge_note_sa1_cycle(off, off + 6u, 6u, NULL);
+    }
     s_interp_idle_master += 6u;
     bridge_note_cycle(6u, false);
 }
@@ -3992,11 +4011,12 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             snes_refresh_charge();
             cpu->coprocessor_master_cycles = cpu->master_cycles;
             if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
-            if (g_snes && g_snes->cart && g_snes->cart->sa1) {
-                /* The SA-1 may be brought up to here before the next instruction runs: the next
-                 * sync point is its opcode fetch's first part. */
+            if (g_snes && g_snes->cart && g_snes->cart->noteCpuCycle) {
+                /* The SA-1 may be brought up to here before the next instruction runs: the
+                 * next cycle is its opcode fetch. */
                 const uint32_t next_pc = ((uint32_t)in.k << 16) | in.pc;
-                cart_note_cpu_bus_cycle(g_snes->cart, cpu->master_cycles + bridge_region_speed(next_pc) - 4u, next_pc);
+                g_snes->cart->noteCpuCycle(g_snes->cart, cpu->master_cycles, bridge_region_speed(next_pc),
+                                           next_pc, SA1_CPU_CYCLE_BUS);
             }
             if (g_snes && g_snes->cart)
                 cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);

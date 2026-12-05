@@ -13,6 +13,7 @@
 #include "dma.h"
 #include "ppu.h"
 #include "cart.h"
+#include "sa1.h"
 #include "joypad.h"
 #include "sdd1.h"
 #include "variables.h"
@@ -651,14 +652,20 @@ static void snes_picture_field_boundary(Snes *snes) {
  * saved in those few clocks loses the halt. */
 static uint32_t s_hdma_setup_work, s_hdma_setup_h;
 
+static void snes_note_hdma_cycles(const Snes *snes, uint64_t base);
+
 /* The CPU halt for HDMA work requested at `trigger`: placed by the host, or a
  * fixed 18 clocks of synchronization where it cannot place it. */
 static uint32_t snes_hdma_halt(const Snes *snes, uint64_t trigger, uint32_t work) {
-  uint64_t start;
+  uint64_t start, startup;
   uint32_t preempted;
   if (work && g_snes_hdma_edge_hook && !snes->dma->dmaBusy &&
-      g_snes_hdma_edge_hook(trigger, &start, &preempted))
-    return (uint32_t)snes_dma_halt_clocks(start, work, preempted, NULL, NULL);
+      g_snes_hdma_edge_hook(trigger, &start, &preempted)) {
+    const uint32_t halt = (uint32_t)snes_dma_halt_clocks(start, work, preempted, &startup, NULL);
+    snes_note_hdma_cycles(snes, start + startup);
+    return halt;
+  }
+  if (work) snes_note_hdma_cycles(snes, trigger + 18u);
   return work ? work + 18u : 0u;
 }
 
@@ -1034,11 +1041,38 @@ void snes_sync_master_clock_boundary(Snes *snes, uint64_t master_clock) {
   snes_sync_clock(snes, master_clock, true, false);
 }
 
+/* Clocks from the CPU clock to the master clock while a general DMA's slots are charged:
+ * the slots go onto the clock of the instruction that started it, which the host advances
+ * by the instruction's own cycles only after it. */
+static uint64_t s_dma_note_lead;
+
+
+/* The bus slots of the HDMA work just done, starting at `base`, for the SA-1. */
+static void snes_note_hdma_cycles(const Snes *snes, uint64_t base) {
+  if (!snes->cart || !snes->cart->noteCpuCycle) return;
+  const DmaBusSlot *slots;
+  const unsigned n = dma_hdma_bus_slots(&slots);
+  for (unsigned i = 0; i < n; i++)
+    snes->cart->noteCpuCycle(snes->cart, base + slots[i].offset, slots[i].length, slots[i].address,
+                        SA1_CPU_CYCLE_DMA);
+}
+
 static void snes_charge_dma_slot(Snes *snes, uint32_t clocks) {
   if (!clocks) return;
   g_snes_dma_charged += clocks;
   if (s_master_clock_charge_hook) s_master_clock_charge_hook(snes, clocks);
   else snes_sync_master_clock(snes, snes->beamMasterLast + clocks);
+}
+
+/* A general DMA byte slot: charged, and noted at the A-bus address it uses. */
+static void snes_dma_byte_slot(Snes *snes, uint32_t clocks) {
+  snes_charge_dma_slot(snes, clocks);
+  if (!snes->cart || !snes->cart->noteCpuCycle) return;
+  extern uint64_t rtl_cpu_master_now(void);
+  const uint64_t end = s_master_clock_charge_hook ? rtl_cpu_master_now() + s_dma_note_lead
+                                                  : snes->beamMasterLast;
+  snes->cart->noteCpuCycle(snes->cart, end - clocks, clocks, dma_slot_address(snes->dma),
+                           SA1_CPU_CYCLE_DMA);
 }
 
 /* The bits a CPU read of an internal register drives. The others are not
@@ -1535,6 +1569,7 @@ static void snes_write_reg_apply(Snes *snes, uint16_t adr, uint8_t val) {
           if (dma_lead_env >= 0) lead = (uint64_t)dma_lead_env;
           if (dma_end_speed_env > 0) preempted = (uint32_t)dma_end_speed_env;
           uint64_t start = now + lead;
+          s_dma_note_lead = 0;
           /* MesenCE's HDMA init event (line 0, H = 12 + (line start & 7))
            * takes a CPU cycle start of its own, then another for the HDMA
            * init itself, even with no HDMA channel on; a pending DMA waits
@@ -1553,6 +1588,7 @@ static void snes_write_reg_apply(Snes *snes, uint16_t adr, uint8_t val) {
           /* The cycles up to `start` are the instruction's and the next
            * cycle's own, charged as they run; only the halt is charged here. */
           dma_master = snes_dma_halt_clocks(start, body, preempted, &dma_startup, &dma_tail);
+          s_dma_note_lead = start - now;
         }
         { static int dma_log = -1;
           if (dma_log < 0) dma_log = getenv("SNESRECOMP_DMA_LOG") != NULL;
@@ -1570,7 +1606,7 @@ static void snes_write_reg_apply(Snes *snes, uint16_t adr, uint8_t val) {
            * edges. Retain the established startup/alignment/tail convention. */
           dma_startDma(snes->dma, val, false);
           snes_charge_dma_slot(snes, (uint32_t)dma_startup);
-          dma_runDmaTimed(snes->dma, snes_charge_dma_slot);
+          dma_runDmaTimed(snes->dma, snes_dma_byte_slot);
           snes_charge_dma_slot(snes, (uint32_t)dma_tail);
           break;
         }

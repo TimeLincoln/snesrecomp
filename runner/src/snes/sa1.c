@@ -25,9 +25,32 @@ enum {
   SA1_IRAM_SIZE = 2048,
   SA1_MASTER_CLOCKS_PER_CPU_CYCLE = 2,
   SA1_EVENT_LOG = 16,
-  SA1_CPU_BUS_RING = 64,
-  SA1_CPU_BUS_GAP = 64,     /* clocks from `at` to the next logged sync point beyond which it is not used */
+  SA1_CPU_RING = 256,       /* S-CPU cycles kept for the conflict checks */
+  SA1_CPU_RING_REACH = 512, /* clocks a logged cycle may lie out of order */
+  SA1_WAIT_LIMIT = 64,      /* SA-1 cycles one access waits at most */
 };
+
+/* Memory the SA-1 and the S-CPU contend for. */
+enum { SA1_MEM_OTHER, SA1_MEM_ROM, SA1_MEM_BWRAM, SA1_MEM_IRAM };
+
+typedef struct Sa1CpuCycle {
+  uint64_t start;
+  uint32_t length;
+  uint32_t address;
+  uint8_t kind;               /* Sa1CpuCycleKind */
+} Sa1CpuCycle;
+
+typedef struct Sa1RomWord {
+  uint32_t word;              /* address of the word's even byte */
+  uint64_t start;             /* master clock its read may start */
+  uint64_t ready;             /* master clock its read ends (`current` only) */
+  bool valid;
+} Sa1RomWord;
+typedef struct Sa1RomPrefetch {
+  Sa1RomWord current, next;
+  uint64_t branch_read;
+  bool branch;
+} Sa1RomPrefetch;
 
 typedef struct Sa1Io {
   /* $2200-$220f: CPU control and interrupt communication. */
@@ -99,13 +122,19 @@ struct Sa1 {
   uint8_t interrupt_vector_kind; /* 1=NMI, 2=IRQ */
   uint32_t extra_cycles;
   uint32_t cpu_bus_address;
-  /* The S-CPU's sync points as the interpreter ran them (timed models): the master clock of
-   * each and the address the S-CPU's register holds there, in order. bsnes' conflict checks
-   * read that register at the clock they are made; the one address above (the latest access
-   * when the SA-1 is synced) cannot give that. Not saved: where the ring does not reach, that
-   * address stands. */
-  struct { uint64_t clock; uint32_t address; } cpu_bus_ring[SA1_CPU_BUS_RING];
-  uint32_t cpu_bus_ring_count;
+  /* The S-CPU's cycles as its interpreter, DRAM refresh and DMA ran them (accurate model):
+   * where each starts, how long it is and the address on the bus. The S-CPU takes memory it
+   * shares with the SA-1 for the high phase of SYSCLK, the last 4 clocks of a cycle; see
+   * cpu_holds(). Not saved: where the ring does not reach, the address above stands. */
+  Sa1CpuCycle cpu_ring[SA1_CPU_RING];
+  uint32_t cpu_ring_count;
+  /* The SA-1's ROM controller (accurate model): it reads the ROM a 16-bit word at a time, in
+   * two SA-1 cycles, and holds the word the program is running from (`current`) and the one
+   * after it (`next`), which it starts to read as soon as the program starts on the current
+   * one. `branch_read` is the start of a taken branch's last cycle, in which it already reads
+   * the branch target. Part of the instruction snapshot; not saved (a loaded state reads
+   * again). */
+  Sa1RomPrefetch fetch;
   /* Timed models (accurate, fast): the instruction in progress. A sync that
    * reaches the S-CPU's clock part-way through it stops before the first bus
    * access that has not happened yet by then; the instruction is rewound and
@@ -127,12 +156,15 @@ struct Sa1 {
     uint8_t pending;
     bool pending_polled;
     Interp816 snapshot;        /* the CPU at the instruction's start */
+    Sa1RomPrefetch fetch;      /* the ROM controller there */
+    Sa1RomPrefetch fetch_resume; /* and after the events already made */
   } step;
   /* Per run of an instruction (not saved). */
   uint32_t ev_index;
   uint64_t ev_clock;
   uint64_t ev_target;
   bool ev_stopped;
+  bool ev_resumed;             /* the ROM controller is past the replayed events */
   uint32_t ev_events;          /* bus and internal cycles, for the self-check */
   uint64_t ev_last_start;      /* start of the latest bus or internal cycle */
   uint8_t first_read;
@@ -188,64 +220,194 @@ static bool sa1_iram_address(uint32_t address) {
          (address & 0x40f800u) == 0x003000u;
 }
 
-/* The S-CPU's address register as the SA-1 sees it at clock `at`. bsnes runs the SA-1 only
- * when the S-CPU reaches a sync point (the first part of each read cycle, the end of each
- * write; internal cycles, the rest of a read and DRAM refresh pass without one), and the S-CPU
- * has set the register for the cycle it syncs in by then: the SA-1 sees the address of the
- * first sync point after `at`. The interpreter logs those points; for an S-CPU that ran
- * without logging, the address of its latest access at the sync stands. */
-static uint32_t cpu_bus_at(const Sa1 *sa1, uint64_t at) {
-  const uint32_t n = sa1->cpu_bus_ring_count;
-  const uint32_t oldest = n > SA1_CPU_BUS_RING ? n - SA1_CPU_BUS_RING : 0;
-  uint32_t next = n;                 /* the first entry after `at`, if any */
-  bool reaches = oldest == 0;        /* the ring holds every point since the start */
-  for (uint32_t i = n; i > oldest; --i) {
-    if (sa1->cpu_bus_ring[(i - 1) % SA1_CPU_BUS_RING].clock > at) { next = i - 1; continue; }
-    reaches = true;
-    break;
+/* Which shared memory an S-CPU bus address is on. */
+static int cpu_memory(uint32_t cpu) {
+  if (sa1_rom_address(cpu)) return SA1_MEM_ROM;
+  if ((cpu & 0x40e000u) == 0x006000u || (cpu & 0xf00000u) == 0x400000u) return SA1_MEM_BWRAM;
+  if ((cpu & 0x40f800u) == 0x003000u) return SA1_MEM_IRAM;
+  return SA1_MEM_OTHER;
+}
+
+void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t address,
+                        Sa1CpuCycleKind kind) {
+  if (!sa1 || !length) return;
+  /* A DMA's run of slots on one memory is one entry (a transfer outlasts the ring). */
+  if (kind == SA1_CPU_CYCLE_DMA && sa1->cpu_ring_count) {
+    Sa1CpuCycle *last = &sa1->cpu_ring[(sa1->cpu_ring_count - 1) % SA1_CPU_RING];
+    if (last->kind == SA1_CPU_CYCLE_DMA && last->start + last->length == start &&
+        cpu_memory(last->address) == cpu_memory(address)) {
+      last->length += length;
+      return;
+    }
   }
-  /* A long gap is the S-CPU waiting or running unlogged code. */
-  if (next == n || !reaches ||
-      sa1->cpu_bus_ring[next % SA1_CPU_BUS_RING].clock - at > SA1_CPU_BUS_GAP)
-    return sa1->cpu_bus_address;
-  return sa1->cpu_bus_ring[next % SA1_CPU_BUS_RING].address;
+  Sa1CpuCycle *c = &sa1->cpu_ring[sa1->cpu_ring_count++ % SA1_CPU_RING];
+  c->start = start;
+  c->length = length;
+  c->address = address & 0xffffffu;
+  c->kind = (uint8_t)kind;
 }
 
-void sa1_note_cpu_bus_cycle(Sa1 *sa1, uint64_t clock, uint32_t address) {
-  if (!sa1) return;
-  const uint32_t k = sa1->cpu_bus_ring_count++ % SA1_CPU_BUS_RING;
-  sa1->cpu_bus_ring[k].clock = clock;
-  sa1->cpu_bus_ring[k].address = address & 0xffffffu;
+/* Whether S-CPU cycle `c` holds `memory` at some clock in [t0, t1). The S-CPU has I-RAM while
+ * SYSCLK is high, the last 4 clocks of its cycle (hardware: an 8-clock DMA cycle on I-RAM
+ * leaves the SA-1 two of its four cycles, a 6-clock S-CPU cycle one of three). ROM and BW-RAM
+ * go to the SA-1 for the first 4 clocks of each S-CPU cycle, time for one ROM word or BW-RAM
+ * access, and to the S-CPU for the rest (logic-analyzer captures of ROM sharing; MiSTer SA1.vhd
+ * WINDOW), whenever the S-CPU's address is on them, a read or not. DRAM refresh runs SYSCLK as
+ * five 8-clock cycles, in which the SA-1 reads ROM only in the first half (captures of the
+ * speed test); I-RAM is free then. */
+static bool cycle_holds(const Sa1CpuCycle *c, int memory, uint64_t t0, uint64_t t1) {
+  if (cpu_memory(c->address) != memory) return false;
+  const uint64_t end = c->start + c->length;
+  if (c->kind == SA1_CPU_CYCLE_BUS) {
+    const uint64_t from = c->length <= 4 ? c->start : memory == SA1_MEM_IRAM ? end - 4 : c->start + 4;
+    return from < t1 && t0 < end;
+  }
+  if (c->kind == SA1_CPU_CYCLE_REFRESH && memory == SA1_MEM_IRAM) return false;
+  uint64_t slot = c->start;
+  if (t0 > slot) slot += (t0 - slot) / 8 * 8;
+  for (; slot < end && slot < t1; slot += 8) {
+    const uint64_t from = slot + 4, to = slot + 8 < end ? slot + 8 : end;
+    if (from < t1 && t0 < to) return true;
+  }
+  return false;
 }
 
-static bool cpu_on_rom(uint32_t cpu) { return sa1_rom_address(cpu); }
-static bool cpu_on_bwram(uint32_t cpu) {
-  return (cpu & 0x40e000u) == 0x006000u || (cpu & 0xf00000u) == 0x400000u;
+/* Whether the S-CPU holds `memory` at some clock in [t0, t1). Past the latest logged cycle,
+ * the S-CPU is taken to go on with cycles like it; where nothing is logged (unlogged code, a
+ * wait) its latest address stands, as 8-clock cycles. */
+static bool cpu_holds(const Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
+  const uint32_t n = sa1->cpu_ring_count;
+  const uint32_t oldest = n > SA1_CPU_RING ? n - SA1_CPU_RING : 0;
+  bool logged = false;
+  const Sa1CpuCycle *latest = NULL;
+  for (uint32_t i = n; i > oldest; --i) {
+    const Sa1CpuCycle *c = &sa1->cpu_ring[(i - 1) % SA1_CPU_RING];
+    const uint64_t end = c->start + c->length;
+    if (c->kind == SA1_CPU_CYCLE_BUS && (!latest || end > latest->start + latest->length))
+      latest = c;
+    if (end + SA1_CPU_RING_REACH < t0) break;
+    if (c->start >= t1 || end <= t0) continue;
+    logged = true;
+    if (cycle_holds(c, memory, t0, t1)) return true;
+  }
+  if (logged) return false;
+  if (latest && t0 >= latest->start + latest->length) {
+    if (cpu_memory(latest->address) != memory) return false;
+    const uint64_t length = latest->length, end = latest->start + length;
+    const uint64_t first = end + (t0 - end) / length * length;
+    for (uint64_t c = first; c < t1; c += length)
+      if (c + length - 4 < t1 && t0 < c + length) return true;
+    return false;
+  }
+  if (cpu_memory(sa1->cpu_bus_address) != memory) return false;
+  for (uint64_t t = t0; t < t1; t += 2)
+    if ((t & 7u) >= 4u) return true;
+  return false;
 }
-static bool cpu_on_iram(uint32_t cpu) { return (cpu & 0x40f800u) == 0x003000u; }
+
+/* The first SA-1 cycle start at or after `at` whose cycle the S-CPU leaves `memory` free. */
+static uint64_t free_cycle(const Sa1 *sa1, int memory, uint64_t at) {
+  const uint64_t step = SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+  for (int n = 0; n < SA1_WAIT_LIMIT && cpu_holds(sa1, memory, at, at + step); n++) at += step;
+  return at;
+}
+
+/* The first SA-1 clock at or after `at` from which the S-CPU leaves `memory` free for two SA-1
+ * cycles in a row. */
+static uint64_t free_pair(const Sa1 *sa1, int memory, uint64_t at) {
+  const uint64_t step = SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+  for (int n = 0; n < SA1_WAIT_LIMIT; n++) {
+    at = free_cycle(sa1, memory, at);
+    if (!cpu_holds(sa1, memory, at + step, at + 2 * step)) break;
+    at += step;
+  }
+  return at;
+}
+
+/* The end of a ROM word read that starts no earlier than `at`: two SA-1 cycles in a row. */
+static uint64_t rom_read_end(const Sa1 *sa1, uint64_t at) {
+  return free_pair(sa1, SA1_MEM_ROM, at) + 2 * SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+}
+
+static uint32_t rom_next_word(uint32_t word) {
+  return (word & 0xff0000u) | ((word + 2u) & 0xfffeu);
+}
+
+/* SA-1 cycles a program fetch of the ROM byte at `address` takes from `at` (accurate model):
+ * one when its word has been read by then, else until its read ends. The even byte of a word
+ * comes with its read; the odd byte is kept for a later fetch. A word not held is read now
+ * (after a taken branch: from the branch's last cycle); the next word's read starts as soon
+ * as the program starts on a word. Hardware (logic-analyzer captures, MiSTer issue 350):
+ * a jump to an even address costs one cycle and to an odd one two, a taken branch nothing to
+ * an even address and one to an odd one (bsnes charges one cycle for every jump, and for a
+ * branch to an odd address). */
+static uint32_t fetch_cycles(Sa1 *sa1, uint32_t address, uint64_t at) {
+  const uint64_t step = SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+  Sa1RomPrefetch *rom = &sa1->fetch;
+  const uint32_t word = address & 0xfffffeu;
+  if (!(address & 1u) || !rom->current.valid || rom->current.word != word) {
+    uint64_t from = rom->branch && rom->branch_read < at ? rom->branch_read : at;
+    if (rom->next.valid && rom->next.word == word) from = rom->next.start;
+    rom->current = (Sa1RomWord){word, from, rom_read_end(sa1, from), true};
+    const uint64_t start = rom->current.ready > at ? rom->current.ready : at;
+    rom->next = (Sa1RomWord){rom_next_word(word), start, 0, true};
+  }
+  rom->branch = false;
+  const uint64_t done = rom->current.ready > at + step ? rom->current.ready : at + step;
+  return (uint32_t)((done - at) / step);
+}
 
 /* SA-1 cycles a bus access at `address` takes, waits for the S-CPU included, for an access
- * that begins at the SA-1 clock `at`. bsnes steps one cycle, then asks whether the S-CPU is on
- * the same memory (by its address register, caught up to the SA-1 by then) and steps one more
- * if so; BW-RAM takes two base cycles first, and BW-RAM and I-RAM ask a second time after the
- * extra cycle, when the S-CPU may have moved on. */
-static uint32_t access_cycles(const Sa1 *sa1, uint32_t address, uint64_t at) {
-  const uint32_t step = SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+ * that begins at the SA-1 clock `at`. Accurate model (hardware; MiSTer SA1.vhd for the
+ * arbitration): an I-RAM access takes one SA-1 cycle the S-CPU leaves I-RAM free, a BW-RAM
+ * access two such cycles in a row, a ROM data access one, a program fetch from ROM goes
+ * through the ROM controller (fetch_cycles). `fetch` marks a program fetch. */
+static uint32_t access_cycles_at(Sa1 *sa1, uint32_t address, uint64_t at, bool fetch) {
+  const uint64_t step = SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
   if (sa1_timing() != SA1_TIMING_ACCURATE) {
     if (sa1_bwram_address(address)) return 2;
     return 1;
   }
-  if (sa1_rom_address(address))
-    return 1 + cpu_on_rom(cpu_bus_at(sa1, at + step));
-  if (sa1_bwram_address(address)) {
-    if (!cpu_on_bwram(cpu_bus_at(sa1, at + 2 * step))) return 2;
-    return 3 + cpu_on_bwram(cpu_bus_at(sa1, at + 3 * step));
+  if (sa1_rom_address(address)) {
+    if (fetch) return fetch_cycles(sa1, address, at);
+    return (uint32_t)((free_cycle(sa1, SA1_MEM_ROM, at) - at) / step) + 1;
   }
-  if (sa1_iram_address(address)) {
-    if (!cpu_on_iram(cpu_bus_at(sa1, at + step))) return 1;
-    return 2 + cpu_on_iram(cpu_bus_at(sa1, at + 2 * step));
-  }
+  if (sa1_bwram_address(address))
+    return (uint32_t)((free_pair(sa1, SA1_MEM_BWRAM, at) - at) / step) + 2;
+  if (sa1_iram_address(address))
+    return (uint32_t)((free_cycle(sa1, SA1_MEM_IRAM, at) - at) / step) + 1;
   return 1;
+}
+
+/* Whether a read at `address` is a program fetch of the instruction being run: one of the
+ * bytes from its start to the program counter (interp816 advances it past an opcode or operand
+ * byte before reading it, past both bytes of an immediate operand before either). */
+static bool program_fetch(const Sa1 *sa1, uint32_t address) {
+  const Interp816 *cpu = sa1->cpu, *start = &sa1->step.snapshot;
+  if ((address >> 16) != cpu->k || start->k != cpu->k) return false;
+  return (uint16_t)((uint16_t)address - start->pc) < (uint16_t)(cpu->pc - start->pc);
+}
+
+static uint32_t access_cycles(Sa1 *sa1, uint32_t address, uint64_t at) {
+  return access_cycles_at(sa1, address, at, false);
+}
+
+static int sa1_event(Sa1 *sa1, uint32_t cycles, bool access);
+
+/* A bus access of the instruction being run, as sa1_event. Its cycles are worked out, and the
+ * ROM controller moved on, only when it is made: not when a rerun of the instruction replays
+ * it, nor when it has to wait. */
+static int sa1_access(Sa1 *sa1, uint32_t address, bool fetch, bool access) {
+  if (sa1->ev_stopped) return 2;
+  if (sa1->ev_index < sa1->step.count) return sa1_event(sa1, 0, access);
+  if (!sa1->ev_resumed) {
+    sa1->fetch = sa1->step.fetch_resume;
+    sa1->ev_resumed = true;
+  }
+  const Sa1RomPrefetch before = sa1->fetch;
+  const int made = sa1_event(sa1, access_cycles_at(sa1, address, sa1->ev_clock, fetch), access);
+  if (made == 2) sa1->fetch = before;
+  return made;
 }
 
 /* One bus or internal cycle of the instruction being run (timed models).
@@ -1132,11 +1294,16 @@ static void sa1_bus_write_raw(Sa1 *sa1, uint32_t address, uint8_t data) {
 static uint8_t sa1_bus_read(void *opaque, uint32_t address) {
   Sa1 *sa1 = (Sa1 *)opaque;
   uint8_t value;
-  /* The interrupt vector comes from SA-1 registers: no bus cycle. */
+  /* The interrupt vector comes from SA-1 registers: no bus access. On hardware each of its two
+   * bytes still takes a cycle (logic-analyzer capture of an SA-1 IRQ: 8 cycles from the
+   * entry's first to the handler's first fetch); bsnes takes none. */
   if (sa1_timing() == SA1_TIMING_HYBRID || sa1_vector_address(sa1, address)) {
+    if (sa1_timing() == SA1_TIMING_ACCURATE && sa1_vector_address(sa1, address))
+      sa1_event(sa1, 1, false);
     value = sa1_bus_read_raw(sa1, address);
   } else {
-    switch (sa1_event(sa1, access_cycles(sa1, address, sa1->ev_clock), true)) {
+    const bool fetch = program_fetch(sa1, address);
+    switch (sa1_access(sa1, address, fetch, true)) {
     case 0:
       value = sa1_bus_read_raw(sa1, address);
       sa1->step.value[sa1->ev_index - 1] = value;
@@ -1161,10 +1328,37 @@ static void sa1_bus_write(void *opaque, uint32_t address, uint8_t data) {
     sa1_bus_write_raw(sa1, address, data);
     return;
   }
-  switch (sa1_event(sa1, access_cycles(sa1, address, sa1->ev_clock), true)) {
+  switch (sa1_access(sa1, address, false, true)) {
   case 0: sa1_bus_write_raw(sa1, address, data); break;
   case 1: sa1->open_bus = data; break;
   default: break;
+  }
+}
+
+/* Whether an opcode always moves the program elsewhere: jumps, calls, returns, BRK, COP. */
+static bool changes_flow(uint8_t op) {
+  switch (op) {
+  case 0x4c: case 0x5c: case 0x6c: case 0x7c: case 0xdc:  /* JMP, JML */
+  case 0x20: case 0x22: case 0xfc:                        /* JSR, JSL */
+  case 0x40: case 0x60: case 0x6b:                        /* RTI, RTS, RTL */
+  case 0x00: case 0x02:                                   /* BRK, COP */
+    return true;
+  default:
+    return false;
+  }
+}
+
+/* Whether the instruction just run is a taken branch (Bxx, BRA, BRL), which ends with an
+ * internal cycle. */
+static bool ends_in_taken_branch(const Sa1 *sa1, int cycles_run) {
+  switch (sa1->first_read) {
+  case 0x10: case 0x30: case 0x50: case 0x70: case 0x80:
+  case 0x90: case 0xb0: case 0xd0: case 0xf0:
+    return cycles_run > 2;
+  case 0x82:
+    return true;
+  default:
+    return false;
   }
 }
 
@@ -1268,7 +1462,8 @@ void sa1_reset(Sa1 *sa1) {
   sa1->interrupt_vector_kind = 0;
   sa1->extra_cycles = 0;
   sa1->cpu_bus_address = 0;
-  sa1->cpu_bus_ring_count = 0;
+  sa1->cpu_ring_count = 0;
+  memset(&sa1->fetch, 0, sizeof(sa1->fetch));
 }
 
 void sa1_set_cpu_bus_address(Sa1 *sa1, uint32_t address) {
@@ -1309,8 +1504,9 @@ static void check_cycles(const Sa1 *sa1, bool interrupt, int cycles) {
   static int on = -1, reports;
   if (on < 0) on = getenv("SNESRECOMP_SA1_CYCLE_CHECK") ? 1 : 0;
   if (!on) return;
-  /* An interrupt entry reads no vector from the bus (2 cycles). */
-  int expected = interrupt ? cycles - 2 : cycles;
+  /* An interrupt entry reads no vector from the bus (2 cycles; the accurate model takes a
+   * cycle for each byte all the same). */
+  int expected = interrupt && sa1_timing() != SA1_TIMING_ACCURATE ? cycles - 2 : cycles;
   s_cycle_checks++;
   if ((int)sa1->ev_events == expected) return;
   s_cycle_mismatches++;
@@ -1360,6 +1556,9 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
       sa1->step.start = sa1->master_clock;
       sa1->step.count = 0;
       sa1->step.snapshot = *sa1->cpu;
+      /* An interrupt entry does not take the branch target read before it (capture). */
+      if (sa1->step.interrupt) sa1->fetch.branch = false;
+      sa1->step.fetch = sa1->step.fetch_resume = sa1->fetch;
       if (sa1->observer) observe_instruction(sa1);
     }
     sa1->interrupt_vector_kind = sa1->step.vector_kind;
@@ -1378,9 +1577,10 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
     uint32_t capture_pc = ((uint32_t)sa1->cpu->k << 16) | sa1->cpu->pc;
     uint8_t capture_mx = ((uint8_t)sa1->cpu->mf << 1) | (uint8_t)sa1->cpu->xf;
     uint8_t capture_e = sa1->cpu->e;
+    sa1->ev_resumed = false;
     if (interrupt) {
       /* The entry reads the program counter's byte, then an internal cycle. */
-      sa1_event(sa1, access_cycles(sa1, capture_pc, sa1->ev_clock), false);
+      sa1_access(sa1, capture_pc, true, false);
       sa1_event(sa1, 1, false);
     }
     int cycles = interp816_runOpcode(sa1->cpu);
@@ -1388,6 +1588,7 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
       /* Reached the S-CPU's clock: rewind to the instruction's start and
        * finish it at a later sync. */
       *sa1->cpu = sa1->step.snapshot;
+      if (sa1->ev_resumed) sa1->step.fetch_resume = sa1->fetch;
       sa1->step.partial = true;
       return;
     }
@@ -1408,8 +1609,23 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
     } else {
       sa1->step.pending_polled = false;
     }
-    if (ends_in_rom_jump(sa1, interrupt, cycles))
+    if (!sa1->ev_resumed) sa1->fetch = sa1->step.fetch_resume;
+    if (sa1_timing() == SA1_TIMING_ACCURATE) {
+      /* The ROM controller reads the target of a jump, call, return, interrupt or taken
+       * branch again, even a word it holds (hardware: a jump to the next instruction costs as
+       * much as any other); a taken branch reads it from its last cycle on. */
+      const bool branch = !interrupt && ends_in_taken_branch(sa1, cycles);
+      if (interrupt || branch || changes_flow(sa1->first_read)) {
+        sa1->fetch.current.valid = false;
+        sa1->fetch.next.valid = false;
+      }
+      if (branch) {
+        sa1->fetch.branch = true;
+        sa1->fetch.branch_read = sa1->ev_last_start;
+      }
+    } else if (ends_in_rom_jump(sa1, interrupt, cycles)) {
       sa1_event(sa1, access_cycles(sa1, ((uint32_t)sa1->cpu->k << 16) | sa1->cpu->pc, sa1->ev_clock), false);
+    }
     sa1->step.partial = false;
     if (g_tier2_capture_active)
       tier2_capture_cpu_instruction(1, capture_pc, capture_mx, capture_e, (unsigned)cycles);
