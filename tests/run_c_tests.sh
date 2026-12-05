@@ -258,6 +258,7 @@ echo "=== WAI wake clock (6-clock idle grid, IRQ and NMI phases) ==="
     $GC_SECTIONS_LINKER -lm -o "$OUT/wai_wake_test"
 "$OUT/wai_wake_test" exact
 "$OUT/wai_wake_test" plain
+"$OUT/wai_wake_test" refresh
 
 echo "=== beam frame driver: interrupt entry cost and poll timing ==="
 for t in interrupt_entry_test exact_rules_test; do
