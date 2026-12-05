@@ -170,12 +170,14 @@ struct Sa1 {
   uint8_t interrupt_vector_kind; /* 1=NMI, 2=IRQ */
   uint32_t extra_cycles;
   uint32_t cpu_bus_address;
+  uint8_t cpu_bus_memory;    /* cpu_memory(cpu_bus_address) */
   /* The S-CPU's cycles as its interpreter, DRAM refresh and DMA ran them (accurate model):
    * where each starts, how long it is and the address on the bus. The S-CPU takes memory it
    * shares with the SA-1 for the high phase of SYSCLK, the last 4 clocks of a cycle; see
    * cpu_holds(). Not saved: where the ring does not reach, the address above stands. */
   Sa1CpuCycle cpu_ring[SA1_CPU_RING];
   uint32_t cpu_ring_count;
+  uint32_t cpu_ring_on[4];   /* the cycles in the ring on each memory (SA1_MEM_*) */
   /* Lookup aids for cpu_holds(), kept as cycles are logged: the first log index from which the
    * cycles' starts and ends never decrease (the ring is searched by binary search from there),
    * and the log index of the latest BUS cycle (-1: none). */
@@ -309,6 +311,7 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
   }
   if (kind == SA1_CPU_CYCLE_BUS) sa1->cpu_ring_last_bus = index;
   Sa1CpuCycle *c = &sa1->cpu_ring[sa1->cpu_ring_count++ % SA1_CPU_RING];
+  if (sa1->cpu_ring_count > SA1_CPU_RING) sa1->cpu_ring_on[c->memory]--;   /* the cycle it replaces */
   {
     const uint32_t oldest = sa1->cpu_ring_count > SA1_CPU_RING ? sa1->cpu_ring_count - SA1_CPU_RING : 0;
     sa1->cpu_ring_lo = sa1->cpu_ring_sorted_from > oldest ? sa1->cpu_ring_sorted_from : oldest;
@@ -319,6 +322,7 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
   c->address = address & 0xffffffu;
   c->memory = (uint8_t)cpu_memory(c->address);
   c->kind = (uint8_t)kind;
+  sa1->cpu_ring_on[c->memory]++;
 }
 
 /* Whether S-CPU cycle `c` holds `memory` at some clock in [t0, t1). The S-CPU has I-RAM while
@@ -387,6 +391,9 @@ static bool cpu_holds_scan(const Sa1 *sa1, int memory, uint64_t t0, uint64_t t1)
 }
 
 static bool cpu_holds(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
+  /* No logged cycle is on `memory`, so none holds it, and what stands past the log (the latest
+   * BUS cycle's memory, or the address on the bus) is not it either. */
+  if (!sa1->cpu_ring_on[memory] && sa1->cpu_bus_memory != memory) return false;
   const uint32_t n = sa1->cpu_ring_count;
   const uint32_t oldest = n > SA1_CPU_RING ? n - SA1_CPU_RING : 0;
   const uint32_t lo = sa1->cpu_ring_lo;
@@ -1874,6 +1881,8 @@ void sa1_reset(Sa1 *sa1) {
   sa1->interrupt_vector_kind = 0;
   sa1->extra_cycles = 0;
   sa1->cpu_bus_address = 0;
+  sa1->cpu_bus_memory = SA1_MEM_OTHER;
+  memset(sa1->cpu_ring_on, 0, sizeof sa1->cpu_ring_on);
   sa1->cpu_ring_count = 0;
   sa1->cpu_ring_sorted_from = 0;
   sa1->cpu_ring_lo = 0;
@@ -1885,7 +1894,9 @@ void sa1_reset(Sa1 *sa1) {
 }
 
 void sa1_set_cpu_bus_address(Sa1 *sa1, uint32_t address) {
-  if (sa1) sa1->cpu_bus_address = address & 0xffffffu;
+  if (!sa1) return;
+  sa1->cpu_bus_address = address & 0xffffffu;
+  sa1->cpu_bus_memory = (uint8_t)cpu_memory(sa1->cpu_bus_address);
 }
 
 bool sa1_set_observer(Sa1 *sa1, const uint32_t *addresses, size_t count,
@@ -2154,6 +2165,7 @@ void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
             sizeof(sa1->interrupt_vector_kind));
   sli->func(sli, &sa1->extra_cycles, sizeof(sa1->extra_cycles));
   sli->func(sli, &sa1->cpu_bus_address, sizeof(sa1->cpu_bus_address));
+  sa1->cpu_bus_memory = (uint8_t)cpu_memory(sa1->cpu_bus_address);
   /* v13: an instruction a sync stopped part-way (timed SA-1 models). */
   if (snes_saveload_get_version() >= 13) {
     sli->func(sli, &sa1->step.partial, sizeof(sa1->step.partial));

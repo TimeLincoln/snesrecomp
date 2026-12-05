@@ -242,11 +242,14 @@ static void ring_lookup(void) {
   static const uint32_t lengths[] = {6, 8, 12, 40, 2, 4};
   static const uint32_t addresses[] = {0x7e0000, 0x008000, 0x003000, 0x400000, 0xc00000, 0x006000};
   uint64_t checks = 0, mismatches = 0;
-  for (int scenario = 0; scenario < 24; scenario++) {
+  for (int scenario = 0; scenario < 36; scenario++) {
     static uint8_t bwram[BWRAM_SIZE];
     Sa1 *chip = boot(bwram, addresses[rnd(6)]);
     const unsigned disorder = scenario % 4 ? 0 : 1 + rnd(3);    /* some scenarios log out of order */
     const bool dma_runs = scenario % 3 == 0;
+    /* Scenarios 24-35: the S-CPU stays off I-RAM and BW-RAM (and the bus address too, in half) for a while. */
+    const bool few = scenario >= 24;
+    if (few && scenario % 2) sa1_set_cpu_bus_address(chip, 0x7e0000);
     const unsigned wrap = scenario % 2 ? 100 : 700;             /* cycles logged: 700 wraps the ring */
     uint64_t clock = rnd(2) ? 0 : 1;                           /* odd clocks too */
     for (unsigned i = 0; i < wrap; i++) {
@@ -256,13 +259,19 @@ static void ring_lookup(void) {
       uint64_t start = clock;
       if (disorder && rnd(8) == 0) start = clock > 64 * disorder ? clock - rnd(64 * disorder) : clock;
       if (rnd(10) == 0) clock += rnd(300);                     /* a gap */
-      sa1_note_cpu_cycle(chip, start, length, addresses[rnd(6)], kind);
+      sa1_note_cpu_cycle(chip, start, length, addresses[few ? (unsigned[]){0, 1, 4}[rnd(3)] : rnd(6)], kind);
       clock = (start == clock ? clock : clock) + length;
       for (int q = 0; q < 6; q++) {
         const uint64_t from = clock > 900 ? clock - 900 : 0;
         const uint64_t t0 = from + rnd((uint32_t)(clock - from) + 300) + (rnd(4) ? 0 : rnd(900));
         const uint64_t step = rnd(5) ? 2 : 1 + rnd(40);
         const int memory = 1 + (int)rnd(3);
+        {   /* the per-memory counts are those of the ring */
+          unsigned on[4] = {0, 0, 0, 0};
+          const uint32_t n = chip->cpu_ring_count, oldest = n > SA1_CPU_RING ? n - SA1_CPU_RING : 0;
+          for (uint32_t i = oldest; i < n; i++) on[chip->cpu_ring[i % SA1_CPU_RING].memory]++;
+          for (int m = 0; m < 4; m++) if (on[m] != chip->cpu_ring_on[m]) mismatches++;
+        }
         checks++;
         if (cpu_holds(chip, memory, t0, t0 + step) != cpu_holds_scan(chip, memory, t0, t0 + step)) mismatches++;
       }

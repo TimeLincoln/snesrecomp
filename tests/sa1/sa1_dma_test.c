@@ -245,6 +245,7 @@ static void stepping(uint8_t dcnt, const uint8_t *body, size_t body_size, const 
       logged_c = logged_b;   /* the S-CPU's log is the host's, not saved */
       c->cpu_ring_count = b->cpu_ring_count;
       memcpy(c->cpu_ring, b->cpu_ring, sizeof(c->cpu_ring));
+      memcpy(c->cpu_ring_on, b->cpu_ring_on, sizeof(c->cpu_ring_on));
       snprintf(what, sizeof what, "%s: state after load", label);
       check(same(b, c), what);
     }
