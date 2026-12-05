@@ -25,6 +25,8 @@ enum {
   SA1_IRAM_SIZE = 2048,
   SA1_MASTER_CLOCKS_PER_CPU_CYCLE = 2,
   SA1_EVENT_LOG = 16,
+  SA1_CPU_BUS_RING = 64,
+  SA1_CPU_BUS_GAP = 64,     /* clocks from `at` to the next logged sync point beyond which it is not used */
 };
 
 typedef struct Sa1Io {
@@ -97,6 +99,13 @@ struct Sa1 {
   uint8_t interrupt_vector_kind; /* 1=NMI, 2=IRQ */
   uint32_t extra_cycles;
   uint32_t cpu_bus_address;
+  /* The S-CPU's sync points as the interpreter ran them (timed models): the master clock of
+   * each and the address the S-CPU's register holds there, in order. bsnes' conflict checks
+   * read that register at the clock they are made; the one address above (the latest access
+   * when the SA-1 is synced) cannot give that. Not saved: where the ring does not reach, that
+   * address stands. */
+  struct { uint64_t clock; uint32_t address; } cpu_bus_ring[SA1_CPU_BUS_RING];
+  uint32_t cpu_bus_ring_count;
   /* Timed models (accurate, fast): the instruction in progress. A sync that
    * reaches the S-CPU's clock part-way through it stops before the first bus
    * access that has not happened yet by then; the instruction is rewound and
@@ -179,17 +188,63 @@ static bool sa1_iram_address(uint32_t address) {
          (address & 0x40f800u) == 0x003000u;
 }
 
-/* SA-1 cycles a bus access at `address` takes, waits for the S-CPU included. */
-static uint32_t access_cycles(const Sa1 *sa1, uint32_t address) {
-  bool waits = sa1_timing() == SA1_TIMING_ACCURATE;
-  uint32_t cpu = sa1->cpu_bus_address;
+/* The S-CPU's address register as the SA-1 sees it at clock `at`. bsnes runs the SA-1 only
+ * when the S-CPU reaches a sync point (the first part of each read cycle, the end of each
+ * write; internal cycles, the rest of a read and DRAM refresh pass without one), and the S-CPU
+ * has set the register for the cycle it syncs in by then: the SA-1 sees the address of the
+ * first sync point after `at`. The interpreter logs those points; for an S-CPU that ran
+ * without logging, the address of its latest access at the sync stands. */
+static uint32_t cpu_bus_at(const Sa1 *sa1, uint64_t at) {
+  const uint32_t n = sa1->cpu_bus_ring_count;
+  const uint32_t oldest = n > SA1_CPU_BUS_RING ? n - SA1_CPU_BUS_RING : 0;
+  uint32_t next = n;                 /* the first entry after `at`, if any */
+  bool reaches = oldest == 0;        /* the ring holds every point since the start */
+  for (uint32_t i = n; i > oldest; --i) {
+    if (sa1->cpu_bus_ring[(i - 1) % SA1_CPU_BUS_RING].clock > at) { next = i - 1; continue; }
+    reaches = true;
+    break;
+  }
+  /* A long gap is the S-CPU waiting or running unlogged code. */
+  if (next == n || !reaches ||
+      sa1->cpu_bus_ring[next % SA1_CPU_BUS_RING].clock - at > SA1_CPU_BUS_GAP)
+    return sa1->cpu_bus_address;
+  return sa1->cpu_bus_ring[next % SA1_CPU_BUS_RING].address;
+}
+
+void sa1_note_cpu_bus_cycle(Sa1 *sa1, uint64_t clock, uint32_t address) {
+  if (!sa1) return;
+  const uint32_t k = sa1->cpu_bus_ring_count++ % SA1_CPU_BUS_RING;
+  sa1->cpu_bus_ring[k].clock = clock;
+  sa1->cpu_bus_ring[k].address = address & 0xffffffu;
+}
+
+static bool cpu_on_rom(uint32_t cpu) { return sa1_rom_address(cpu); }
+static bool cpu_on_bwram(uint32_t cpu) {
+  return (cpu & 0x40e000u) == 0x006000u || (cpu & 0xf00000u) == 0x400000u;
+}
+static bool cpu_on_iram(uint32_t cpu) { return (cpu & 0x40f800u) == 0x003000u; }
+
+/* SA-1 cycles a bus access at `address` takes, waits for the S-CPU included, for an access
+ * that begins at the SA-1 clock `at`. bsnes steps one cycle, then asks whether the S-CPU is on
+ * the same memory (by its address register, caught up to the SA-1 by then) and steps one more
+ * if so; BW-RAM takes two base cycles first, and BW-RAM and I-RAM ask a second time after the
+ * extra cycle, when the S-CPU may have moved on. */
+static uint32_t access_cycles(const Sa1 *sa1, uint32_t address, uint64_t at) {
+  const uint32_t step = SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+  if (sa1_timing() != SA1_TIMING_ACCURATE) {
+    if (sa1_bwram_address(address)) return 2;
+    return 1;
+  }
   if (sa1_rom_address(address))
-    return 1 + (waits && sa1_rom_address(cpu));
-  if (sa1_bwram_address(address))
-    return 2 + 2 * (waits && ((cpu & 0x40e000u) == 0x006000u ||
-                              (cpu & 0xf00000u) == 0x400000u));
-  if (sa1_iram_address(address))
-    return 1 + 2 * (waits && (cpu & 0x40f800u) == 0x003000u);
+    return 1 + cpu_on_rom(cpu_bus_at(sa1, at + step));
+  if (sa1_bwram_address(address)) {
+    if (!cpu_on_bwram(cpu_bus_at(sa1, at + 2 * step))) return 2;
+    return 3 + cpu_on_bwram(cpu_bus_at(sa1, at + 3 * step));
+  }
+  if (sa1_iram_address(address)) {
+    if (!cpu_on_iram(cpu_bus_at(sa1, at + step))) return 1;
+    return 2 + cpu_on_iram(cpu_bus_at(sa1, at + 2 * step));
+  }
   return 1;
 }
 
@@ -1081,7 +1136,7 @@ static uint8_t sa1_bus_read(void *opaque, uint32_t address) {
   if (sa1_timing() == SA1_TIMING_HYBRID || sa1_vector_address(sa1, address)) {
     value = sa1_bus_read_raw(sa1, address);
   } else {
-    switch (sa1_event(sa1, access_cycles(sa1, address), true)) {
+    switch (sa1_event(sa1, access_cycles(sa1, address, sa1->ev_clock), true)) {
     case 0:
       value = sa1_bus_read_raw(sa1, address);
       sa1->step.value[sa1->ev_index - 1] = value;
@@ -1106,7 +1161,7 @@ static void sa1_bus_write(void *opaque, uint32_t address, uint8_t data) {
     sa1_bus_write_raw(sa1, address, data);
     return;
   }
-  switch (sa1_event(sa1, access_cycles(sa1, address), true)) {
+  switch (sa1_event(sa1, access_cycles(sa1, address, sa1->ev_clock), true)) {
   case 0: sa1_bus_write_raw(sa1, address, data); break;
   case 1: sa1->open_bus = data; break;
   default: break;
@@ -1213,6 +1268,7 @@ void sa1_reset(Sa1 *sa1) {
   sa1->interrupt_vector_kind = 0;
   sa1->extra_cycles = 0;
   sa1->cpu_bus_address = 0;
+  sa1->cpu_bus_ring_count = 0;
 }
 
 void sa1_set_cpu_bus_address(Sa1 *sa1, uint32_t address) {
@@ -1324,7 +1380,7 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
     uint8_t capture_e = sa1->cpu->e;
     if (interrupt) {
       /* The entry reads the program counter's byte, then an internal cycle. */
-      sa1_event(sa1, access_cycles(sa1, capture_pc), false);
+      sa1_event(sa1, access_cycles(sa1, capture_pc, sa1->ev_clock), false);
       sa1_event(sa1, 1, false);
     }
     int cycles = interp816_runOpcode(sa1->cpu);
@@ -1353,7 +1409,7 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
       sa1->step.pending_polled = false;
     }
     if (ends_in_rom_jump(sa1, interrupt, cycles))
-      sa1_event(sa1, access_cycles(sa1, ((uint32_t)sa1->cpu->k << 16) | sa1->cpu->pc), false);
+      sa1_event(sa1, access_cycles(sa1, ((uint32_t)sa1->cpu->k << 16) | sa1->cpu->pc, sa1->ev_clock), false);
     sa1->step.partial = false;
     if (g_tier2_capture_active)
       tier2_capture_cpu_instruction(1, capture_pc, capture_mx, capture_e, (unsigned)cycles);

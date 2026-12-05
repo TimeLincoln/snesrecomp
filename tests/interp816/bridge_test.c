@@ -312,9 +312,23 @@ void snes_sync_master_clock_parked(Snes *snes, uint64_t master_clock) {
 void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) {
     (void)cart; (void)master_clock;
 }
+/* The SA-1's view of the S-CPU's sync points (S34): logged when a test turns the log on. */
+static struct { uint64_t clock; uint32_t address; } g_sync_log[16];
+static unsigned g_sync_n;
+void cart_note_cpu_bus_cycle(Cart *cart, uint64_t clock, uint32_t address) {
+    (void)cart;
+    if (g_sync_n < sizeof g_sync_log / sizeof *g_sync_log) {
+        g_sync_log[g_sync_n].clock = clock; g_sync_log[g_sync_n].address = address;
+    }
+    g_sync_n++;
+}
+uint32_t snes_refresh_stall(const Snes *snes, uint64_t start, uint32_t lead) {
+    return snes_refresh_at_beam() && snes_next_refresh(snes, start - 1u) <= start + lead ? 40u : 0u;
+}
 /* A plain LoROM cart over the flat RAM: $8000-$FFFF of every non-WRAM bank is
  * ROM. The stable-poll detector asks the cart which reads are ROM. */
 static Cart g_test_cart;
+static uint8_t g_test_cart_sa1_placeholder;  /* S34: a cart with an SA-1, only tested for presence */
 uint8_t *cart_getRomPtr(Cart *cart, uint8_t bank, uint16_t adr) {
     if (bank == 0x7E || bank == 0x7F) return NULL;
     /* HiROM: the full 64K of banks $40-$7D/$C0-$FF are ROM. */
@@ -2991,6 +3005,48 @@ int main(int argc, char **argv) {
                 g_hdma_probe_cc[0], cases[k].ok, (unsigned long long)cases[k].start, cases[k].cc);
       }
       g_hdma_probe_n = -1; }
+
+    /* S34: the S-CPU's sync points the SA-1 is given (bsnes runs the SA-1 only at the first part of
+     * a read cycle and at the end of a write; internal cycles pass without one). STZ $7F48,X from
+     * slow ROM: the three fetches are reads (sync 4 into each cycle), the index cycle is internal,
+     * the write syncs at its end; then the next opcode's fetch is predicted for the SA-1 that is
+     * brought up to the instruction's end. A refresh point stalls 40 clocks at the first sync it
+     * reaches, and every sync after. */
+    { static const struct { uint64_t refresh; uint64_t sync[5]; } cases[] = {
+        { UINT64_MAX, { 4, 12, 20, 38, 42 } },
+        { 10,         { 4, 52, 60, 78, 0 } },    /* the lo fetch's sync reaches it (the fixture charges no stall at the end) */
+      };
+      static const uint32_t adr[5] = { 0x008000, 0x008001, 0x008002, 0x007f49, 0x008003 };
+      printf("S34 sync points for the SA-1\n");
+      g_snes_hdma_edge_hook = NULL;
+      Cart *const saved_cart = g_test_snes.cart;
+      g_test_snes.cart = &g_test_cart;
+      g_test_cart.sa1 = (Sa1 *)(void *)&g_test_cart_sa1_placeholder;
+      for (unsigned k = 0; k < sizeof cases / sizeof *cases; k++) {
+          memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+          g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; g_c.X = 1; cpu_mirrors_to_p(&g_c);
+          static const uint8_t code[] = {0x9E,0x48,0x7F, 0xCA, 0x60};
+          load(0x8000, code, sizeof code);
+          cpu_push_jsr_return_frame(&g_c);
+          const uint64_t base = 1000;
+          g_c.master_cycles = base;
+          g_test_refresh_point = cases[k].refresh == UINT64_MAX ? UINT64_MAX : base + cases[k].refresh;
+          g_sync_n = 0;
+          (void)interp_bridge_run(&g_c, 0x008000);
+          g_test_refresh_point = UINT64_MAX;
+          bool ok = g_sync_n >= 5;
+          for (unsigned i = 0; ok && i < 5; i++)
+              ok = (!cases[k].sync[i] || g_sync_log[i].clock == base + cases[k].sync[i]) && g_sync_log[i].address == adr[i];
+          CHECK(ok, "refresh %s: %u points, first five %llu/%06X %llu/%06X %llu/%06X %llu/%06X %llu/%06X",
+                cases[k].refresh == UINT64_MAX ? "none" : "+10", g_sync_n,
+                (unsigned long long)(g_sync_log[0].clock - base), g_sync_log[0].address,
+                (unsigned long long)(g_sync_log[1].clock - base), g_sync_log[1].address,
+                (unsigned long long)(g_sync_log[2].clock - base), g_sync_log[2].address,
+                (unsigned long long)(g_sync_log[3].clock - base), g_sync_log[3].address,
+                (unsigned long long)(g_sync_log[4].clock - base), g_sync_log[4].address);
+      }
+      g_test_cart.sa1 = NULL;
+      g_test_snes.cart = saved_cart; }
 
     /* S33: a line's HDMA inside a compiled (region-paced) instruction takes
      * the bus where it would inside the same instruction interpreted. The

@@ -37,6 +37,9 @@ Sa1 *sa1_create(uint8_t *rom, uint32_t rom_size,
 void sa1_destroy(Sa1 *sa1);
 void sa1_reset(Sa1 *sa1);
 void sa1_set_cpu_bus_address(Sa1 *sa1, uint32_t address);
+/* The S-CPU reached a sync point at this master clock with this address in its address register
+ * (timed SA-1 models: the S-CPU runs the SA-1 only at such points, so the SA-1 sees the register as it is there). In order. */
+void sa1_note_cpu_bus_cycle(Sa1 *sa1, uint64_t clock, uint32_t address);
 void sa1_sync(Sa1 *sa1, uint64_t master_clock);
 /* True when SNESRECOMP_SA1_TIMING selects the hybrid model. */
 bool sa1_timing_is_hybrid(void);

@@ -165,6 +165,7 @@ static uint64_t s_interp_volatile_read_epoch;
 static uint64_t s_interp_bus_master;
 static unsigned s_interp_bus_cycles;
 static int s_interp_bus_timing_active;
+static const CpuState *s_interp_bus_cpu;   /* the CPU whose instruction is timed */
 typedef struct BridgeDynamicValue { uint32_t address; uint8_t value, valid; } BridgeDynamicValue;
 static BridgeDynamicValue s_bridge_dynamic_values[64];
 
@@ -220,6 +221,13 @@ static void bridge_timing_bus(uint32_t adr, bool read) {
     if (!s_interp_bus_timing_active) return;
     s_interp_bus_cycles++;
     const unsigned speed = bridge_region_speed(adr);
+    /* The cycle is a sync point for the SA-1 (a read's first part, a write's end), with the
+     * refresh stall that falls before it. */
+    if (g_snes && g_snes->cart && g_snes->cart->sa1) {
+        const uint64_t i0 = s_interp_bus_cpu->master_cycles;
+        const uint32_t sync = (uint32_t)(s_interp_bus_master + s_interp_idle_master) + (read ? speed - 4u : speed);
+        cart_note_cpu_bus_cycle(g_snes->cart, i0 + sync + snes_refresh_stall(g_snes, i0, sync), adr);
+    }
     s_interp_bus_master+=speed;
     bridge_note_cycle(speed, read);
 }
@@ -3910,6 +3918,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         s_last_insn.valid=false;
         s_aot_insn.cpu=NULL;
         s_interp_bus_timing_active=1;
+        s_interp_bus_cpu=cpu;
         s_access_adr=0;
         /* Optional first-divergence observability: bus callbacks receive only
          * CpuState, while the live interpreter registers normally stay in the
@@ -3983,6 +3992,12 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             snes_refresh_charge();
             cpu->coprocessor_master_cycles = cpu->master_cycles;
             if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
+            if (g_snes && g_snes->cart && g_snes->cart->sa1) {
+                /* The SA-1 may be brought up to here before the next instruction runs: the next
+                 * sync point is its opcode fetch's first part. */
+                const uint32_t next_pc = ((uint32_t)in.k << 16) | in.pc;
+                cart_note_cpu_bus_cycle(g_snes->cart, cpu->master_cycles + bridge_region_speed(next_pc) - 4u, next_pc);
+            }
             if (g_snes && g_snes->cart)
                 cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
 #ifdef SNES_COSIM

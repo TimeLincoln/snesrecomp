@@ -145,6 +145,11 @@ void cart_note_cpu_bus(Cart *cart, uint8_t bank, uint16_t address) {
     cart->cpuBusAddress = ((uint32_t)bank << 16) | address;
 }
 
+void cart_note_cpu_bus_cycle(Cart *cart, uint64_t clock, uint32_t address) {
+  if (cart && cart->sa1)
+    sa1_note_cpu_bus_cycle(cart->sa1, clock, address);
+}
+
 static uint64_t cart_master_clock(const Cart *cart) {
   return cart && cart->masterClock ? *cart->masterClock : 0;
 }

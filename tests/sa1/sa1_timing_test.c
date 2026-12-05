@@ -145,6 +145,49 @@ static uint64_t clocks_of(const uint8_t *code, size_t size, uint32_t cpu_bus_add
   return clocks;
 }
 
+/* Clocks one instruction takes when the S-CPU's sync points are logged: the register the SA-1 sees at a
+ * clock is the one at the first logged sync point after it (bsnes runs the SA-1 only at S-CPU sync
+ * points, and the S-CPU has set the register for the cycle it syncs in), not the address of its latest
+ * access at the sync (`sticky`). */
+typedef struct SyncPoint { uint64_t clock; uint32_t address; } SyncPoint;
+static uint64_t clocks_with_syncs(const uint8_t *code, size_t size, uint32_t sticky,
+                                  const SyncPoint *points, size_t count) {
+  static uint8_t bwram[BWRAM_SIZE];
+  uint8_t saved[16];
+  memcpy(saved, rom, size);
+  memcpy(rom, code, size);
+  Sa1 *chip = boot(bwram, sticky);
+  for (size_t i = 0; i < count; i++) sa1_note_cpu_bus_cycle(chip, points[i].clock, points[i].address);
+  uint64_t t = 0;
+  while (chip->instructions == 0) sa1_sync(chip, ++t);
+  uint64_t clocks = chip->master_clock;
+  sa1_destroy(chip);
+  memcpy(rom, saved, size);
+  return clocks;
+}
+
+static void sync_points(bool accurate) {
+  const uint32_t wram = 0x7e0000, iram = 0x003000, bwram = 0x400000;
+  /* LDA $3000: three ROM fetches, then the I-RAM read at clock 6, checked at 8 and, after a wait, at 10. */
+  static const uint8_t lda_iram[] = {0xad, 0x00, 0x30};
+  { const SyncPoint p[] = {{9, iram}, {14, wram}};
+    check(clocks_with_syncs(lda_iram, 3, wram, p, 2) == (accurate ? 10 : 8), "I-RAM read: S-CPU on I-RAM at the first check only"); }
+  { const SyncPoint p[] = {{9, iram}, {11, iram}, {30, wram}};
+    check(clocks_with_syncs(lda_iram, 3, wram, p, 3) == (accurate ? 12 : 8), "I-RAM read: S-CPU on I-RAM at both checks"); }
+  { const SyncPoint p[] = {{8, iram}, {12, wram}};
+    check(clocks_with_syncs(lda_iram, 3, wram, p, 2) == 8, "I-RAM read: a sync point at the check's clock is not after it"); }
+  { const SyncPoint p[] = {{9, wram}, {20, wram}};
+    check(clocks_with_syncs(lda_iram, 3, iram, p, 2) == 8, "I-RAM read: the logged points win over the latest access"); }
+  /* LDA $400000: four ROM fetches, then the BW-RAM read at clock 8, checked at 12 and, after a wait, at 14. */
+  static const uint8_t lda_bwram[] = {0xaf, 0x00, 0x00, 0x40};
+  { const SyncPoint p[] = {{13, bwram}, {15, wram}, {40, wram}};
+    check(clocks_with_syncs(lda_bwram, 4, wram, p, 3) == (accurate ? 14 : 12), "BW-RAM read: S-CPU on BW-RAM at the first check only"); }
+  { const SyncPoint p[] = {{13, bwram}, {15, bwram}, {40, wram}};
+    check(clocks_with_syncs(lda_bwram, 4, wram, p, 3) == (accurate ? 16 : 12), "BW-RAM read: S-CPU on BW-RAM at both checks"); }
+  { const SyncPoint p[] = {{12, bwram}, {14, wram}, {40, wram}};
+    check(clocks_with_syncs(lda_bwram, 4, wram, p, 3) == 12, "BW-RAM read: S-CPU left it by the check"); }
+}
+
 int main(void) {
   memcpy(rom, program, sizeof program);
   memcpy(rom + 0x40, subroutine, sizeof subroutine);
@@ -174,6 +217,8 @@ int main(void) {
   static const uint8_t jmp_iram[] = {0x4c, 0x00, 0x30};
   check(clocks_of(jmp_rom, 3, 0x7e0000) == 2 * 4, "JMP into ROM");
   check(clocks_of(jmp_iram, 3, 0x7e0000) == 2 * 3, "JMP into I-RAM");
+
+  sync_points(accurate);
 
   /* The interrupt is polled at the start of an instruction's last cycle:
    * one raised after that is taken an instruction later. */
