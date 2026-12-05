@@ -44,8 +44,17 @@ void sa1_set_cpu_bus_address(Sa1 *sa1, uint32_t address);
  *   SA1_CPU_CYCLE_REFRESH: DRAM refresh (40 clocks): ROM and BW-RAM as five 8-clock cycles,
  *     I-RAM free.
  *   SA1_CPU_CYCLE_DMA: DMA or HDMA transfers from `address`, 8 clocks each.
- * Logged in about the order they happen; cycles may be logged again. */
-typedef enum { SA1_CPU_CYCLE_BUS, SA1_CPU_CYCLE_REFRESH, SA1_CPU_CYCLE_DMA } Sa1CpuCycleKind;
+ *   SA1_CPU_CYCLE_NEXT: the S-CPU's next bus cycle (an opcode fetch) as the instruction just run
+ *     leaves it, a BUS cycle until the next instruction's own first cycle replaces it.
+ *   SA1_CPU_CYCLE_HALT: not a cycle: the S-CPU halted for `length` clocks from `start` (HDMA,
+ *     general DMA); the cycles logged for the instruction that was running and lie at or after
+ *     `start` move later by `length`; the halt's own slots (DMA cycles) and the NEXT cycle that follows are
+ *     logged after it, at their times.
+ * The log is kept in time order: the cycles of an instruction come as it runs, a halt's slots
+ * after it was placed inside the instruction (they are inserted in order). */
+typedef enum {
+  SA1_CPU_CYCLE_BUS, SA1_CPU_CYCLE_REFRESH, SA1_CPU_CYCLE_DMA, SA1_CPU_CYCLE_NEXT, SA1_CPU_CYCLE_HALT
+} Sa1CpuCycleKind;
 void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t address,
                         Sa1CpuCycleKind kind);
 void sa1_sync(Sa1 *sa1, uint64_t master_clock);

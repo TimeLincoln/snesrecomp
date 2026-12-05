@@ -3049,7 +3049,7 @@ int main(int argc, char **argv) {
       static const struct { uint64_t refresh; unsigned n; Cyc c[7]; } cases[] = {
         { UINT64_MAX, 6, { {0, 8, 0x008000, SA1_CPU_CYCLE_BUS}, {8, 8, 0x008001, SA1_CPU_CYCLE_BUS},
                            {16, 8, 0x008002, SA1_CPU_CYCLE_BUS}, {24, 6, 0x008002, SA1_CPU_CYCLE_BUS},
-                           {30, 8, 0x007f49, SA1_CPU_CYCLE_BUS}, {38, 8, 0x008003, SA1_CPU_CYCLE_BUS} } },
+                           {30, 8, 0x007f49, SA1_CPU_CYCLE_BUS}, {38, 8, 0x008003, SA1_CPU_CYCLE_NEXT} } },
         { 10, 6, { {0, 8, 0x008000, SA1_CPU_CYCLE_BUS}, {8, 40, 0x008000, SA1_CPU_CYCLE_REFRESH},
                    {48, 8, 0x008001, SA1_CPU_CYCLE_BUS}, {56, 8, 0x008002, SA1_CPU_CYCLE_BUS},
                    {64, 6, 0x008002, SA1_CPU_CYCLE_BUS}, {70, 8, 0x007f49, SA1_CPU_CYCLE_BUS} } },

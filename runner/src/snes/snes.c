@@ -666,6 +666,7 @@ static void snes_picture_field_boundary(Snes *snes) {
 static uint32_t s_hdma_setup_work, s_hdma_setup_h;
 
 static void snes_note_hdma_cycles(const Snes *snes, uint64_t base);
+static void snes_note_halt(const Snes *snes, uint64_t start, uint64_t length);
 
 /* The CPU halt for HDMA work requested at `trigger`: placed by the host, or a
  * fixed 18 clocks of synchronization where it cannot place it. */
@@ -675,10 +676,14 @@ static uint32_t snes_hdma_halt(const Snes *snes, uint64_t trigger, uint32_t work
   if (work && g_snes_hdma_edge_hook && !snes->dma->dmaBusy &&
       g_snes_hdma_edge_hook(trigger, &start, &preempted)) {
     const uint32_t halt = (uint32_t)snes_dma_halt_clocks(start, work, preempted, &startup, NULL);
+    snes_note_halt(snes, start, halt);
     snes_note_hdma_cycles(snes, start + startup);
     return halt;
   }
-  if (work) snes_note_hdma_cycles(snes, trigger + 18u);
+  if (work) {
+    snes_note_halt(snes, trigger, work + 18u);
+    snes_note_hdma_cycles(snes, trigger + 18u);
+  }
   return work ? work + 18u : 0u;
 }
 
@@ -1099,6 +1104,13 @@ void snes_sync_master_clock_boundary(Snes *snes, uint64_t master_clock) {
  * by the instruction's own cycles only after it. */
 static uint64_t s_dma_note_lead;
 
+
+/* The S-CPU halts for `length` clocks from `start` (the cycles it had logged after that move later). */
+static void snes_note_halt(const Snes *snes, uint64_t start, uint64_t length) {
+  if (!snes->cart || !snes->cart->noteCpuCycle) return;
+  snes->cart->noteCpuCycle(snes->cart, start, length > 0xffffffffu ? 0xffffffffu : (uint32_t)length, 0,
+                           SA1_CPU_CYCLE_HALT);
+}
 
 /* The bus slots of the HDMA work just done, starting at `base`, for the SA-1. */
 static void snes_note_hdma_cycles(const Snes *snes, uint64_t base) {
@@ -1646,6 +1658,7 @@ static void snes_write_reg_apply(Snes *snes, uint16_t adr, uint8_t val) {
            * cycle's own, charged as they run; only the halt is charged here. */
           dma_master = snes_dma_halt_clocks(start, body, preempted, &dma_startup, &dma_tail);
           s_dma_note_lead = start - now;
+          snes_note_halt(snes, start, dma_master);
         }
         { static int dma_log = -1;
           if (dma_log < 0) dma_log = getenv("SNESRECOMP_DMA_LOG") != NULL;

@@ -4041,7 +4041,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                  * next cycle is its opcode fetch. */
                 const uint32_t next_pc = ((uint32_t)in.k << 16) | in.pc;
                 g_snes->cart->noteCpuCycle(g_snes->cart, cpu->master_cycles, bridge_region_speed(next_pc),
-                                           next_pc, SA1_CPU_CYCLE_BUS);
+                                           next_pc, SA1_CPU_CYCLE_NEXT);
             }
             if (g_snes && g_snes->cart)
                 cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
