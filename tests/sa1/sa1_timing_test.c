@@ -229,6 +229,51 @@ static void hardware_rules(void) {
 #undef EXPECT
 }
 
+/* The ring lookup (binary search over the logged cycles, cursors kept between lookups) answers
+ * like the plain scan over the ring, for logs in order, out of order, merged DMA runs, a ring
+ * that has wrapped, odd clocks, and lookups before, among and after the logged cycles. */
+static uint32_t s_rand = 12345;
+static uint32_t rnd(uint32_t n) {
+  s_rand = s_rand * 1664525u + 1013904223u;
+  return (s_rand >> 8) % n;
+}
+
+static void ring_lookup(void) {
+  static const uint32_t lengths[] = {6, 8, 12, 40, 2, 4};
+  static const uint32_t addresses[] = {0x7e0000, 0x008000, 0x003000, 0x400000, 0xc00000, 0x006000};
+  uint64_t checks = 0, mismatches = 0;
+  for (int scenario = 0; scenario < 24; scenario++) {
+    static uint8_t bwram[BWRAM_SIZE];
+    Sa1 *chip = boot(bwram, addresses[rnd(6)]);
+    const unsigned disorder = scenario % 4 ? 0 : 1 + rnd(3);    /* some scenarios log out of order */
+    const bool dma_runs = scenario % 3 == 0;
+    const unsigned wrap = scenario % 2 ? 100 : 700;             /* cycles logged: 700 wraps the ring */
+    uint64_t clock = rnd(2) ? 0 : 1;                           /* odd clocks too */
+    for (unsigned i = 0; i < wrap; i++) {
+      const uint32_t length = lengths[rnd(6)];
+      Sa1CpuCycleKind kind = (Sa1CpuCycleKind)rnd(3);
+      if (dma_runs && rnd(4) == 0) kind = SA1_CPU_CYCLE_DMA;
+      uint64_t start = clock;
+      if (disorder && rnd(8) == 0) start = clock > 64 * disorder ? clock - rnd(64 * disorder) : clock;
+      if (rnd(10) == 0) clock += rnd(300);                     /* a gap */
+      sa1_note_cpu_cycle(chip, start, length, addresses[rnd(6)], kind);
+      clock = (start == clock ? clock : clock) + length;
+      for (int q = 0; q < 6; q++) {
+        const uint64_t from = clock > 900 ? clock - 900 : 0;
+        const uint64_t t0 = from + rnd((uint32_t)(clock - from) + 300) + (rnd(4) ? 0 : rnd(900));
+        const uint64_t step = rnd(5) ? 2 : 1 + rnd(40);
+        const int memory = 1 + (int)rnd(3);
+        checks++;
+        if (cpu_holds(chip, memory, t0, t0 + step) != cpu_holds_scan(chip, memory, t0, t0 + step)) mismatches++;
+      }
+    }
+    sa1_destroy(chip);
+  }
+  char what[96];
+  snprintf(what, sizeof what, "ring lookup = scan (%llu lookups)", (unsigned long long)checks);
+  check(mismatches == 0 && checks > 10000, what);
+}
+
 int main(void) {
   memcpy(rom, program, sizeof program);
   memcpy(rom + 0x40, subroutine, sizeof subroutine);
@@ -240,6 +285,7 @@ int main(void) {
     return 0;
   }
 
+  if (accurate) ring_lookup();
   stepping(0x7e0000, "S-CPU in WRAM");
   stepping(0x008000, "S-CPU on ROM");
   stepping(0x003000, "S-CPU on I-RAM");

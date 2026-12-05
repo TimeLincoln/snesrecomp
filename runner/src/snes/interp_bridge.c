@@ -166,6 +166,7 @@ static uint64_t s_interp_bus_master;
 static unsigned s_interp_bus_cycles;
 static int s_interp_bus_timing_active;
 static const CpuState *s_interp_bus_cpu;   /* the CPU whose instruction is timed */
+static int s_sa1_log;   /* the cart takes the S-CPU's cycles (SA-1); set at run start, so other games skip the logging */
 typedef struct BridgeDynamicValue { uint32_t address; uint8_t value, valid; } BridgeDynamicValue;
 static BridgeDynamicValue s_bridge_dynamic_values[64];
 
@@ -223,15 +224,17 @@ static void bridge_note_cycle(unsigned speed, bool read) {
  * once). An internal cycle keeps the address of the access before it on the bus. */
 static uint32_t s_sa1_bus_adr;
 static uint64_t s_sa1_refresh_i0 = UINT64_MAX;
-static void bridge_note_sa1_cycle(uint32_t off, uint32_t sync, unsigned length, const uint32_t *adr) {
-    if (!g_snes || !g_snes->cart || !g_snes->cart->noteCpuCycle) return;
+__attribute__((noinline))
+static void bridge_note_sa1_cycle(unsigned length, bool read, bool has_adr, uint32_t adr) {
+    const uint32_t off = (uint32_t)(s_interp_bus_master + s_interp_idle_master);
+    const uint32_t sync = off + (has_adr ? (read ? length - 4u : length) : 6u);
     const uint64_t i0 = s_interp_bus_cpu->master_cycles;
     const uint32_t stall = snes_refresh_stall(g_snes, i0, sync);
     if (stall && s_sa1_refresh_i0 != i0) {
         s_sa1_refresh_i0 = i0;
         g_snes->cart->noteCpuCycle(g_snes->cart, i0 + off, stall, s_sa1_bus_adr, SA1_CPU_CYCLE_REFRESH);
     }
-    if (adr) s_sa1_bus_adr = *adr;
+    if (has_adr) s_sa1_bus_adr = adr;
     g_snes->cart->noteCpuCycle(g_snes->cart, i0 + off + stall, length, s_sa1_bus_adr, SA1_CPU_CYCLE_BUS);
 }
 
@@ -239,10 +242,7 @@ static void bridge_timing_bus(uint32_t adr, bool read) {
     if (!s_interp_bus_timing_active) return;
     s_interp_bus_cycles++;
     const unsigned speed = bridge_region_speed(adr);
-    {
-        const uint32_t off = (uint32_t)(s_interp_bus_master + s_interp_idle_master);
-        bridge_note_sa1_cycle(off, off + (read ? speed - 4u : speed), speed, &adr);
-    }
+    if (__builtin_expect(s_sa1_log, 0)) bridge_note_sa1_cycle(speed, read, true, adr);
     s_interp_bus_master+=speed;
     bridge_note_cycle(speed, read);
 }
@@ -264,10 +264,7 @@ static const Interp816 *s_interp_running;
 static void bridge_idle(void *mem) {
     (void)mem;
     if (!s_interp_bus_timing_active) return;
-    {
-        const uint32_t off = (uint32_t)(s_interp_bus_master + s_interp_idle_master);
-        bridge_note_sa1_cycle(off, off + 6u, 6u, NULL);
-    }
+    if (__builtin_expect(s_sa1_log, 0)) bridge_note_sa1_cycle(6u, false, false, 0);
     s_interp_idle_master += 6u;
     bridge_note_cycle(6u, false);
 }
@@ -3938,6 +3935,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         s_aot_insn.cpu=NULL;
         s_interp_bus_timing_active=1;
         s_interp_bus_cpu=cpu;
+        s_sa1_log = g_snes && g_snes->cart && g_snes->cart->noteCpuCycle;
         s_access_adr=0;
         /* Optional first-divergence observability: bus callbacks receive only
          * CpuState, while the live interpreter registers normally stay in the
@@ -4011,7 +4009,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             snes_refresh_charge();
             cpu->coprocessor_master_cycles = cpu->master_cycles;
             if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
-            if (g_snes && g_snes->cart && g_snes->cart->noteCpuCycle) {
+            if (s_sa1_log) {
                 /* The SA-1 may be brought up to here before the next instruction runs: the
                  * next cycle is its opcode fetch. */
                 const uint32_t next_pc = ((uint32_t)in.k << 16) | in.pc;

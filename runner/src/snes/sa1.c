@@ -35,9 +35,11 @@ enum { SA1_MEM_OTHER, SA1_MEM_ROM, SA1_MEM_BWRAM, SA1_MEM_IRAM };
 
 typedef struct Sa1CpuCycle {
   uint64_t start;
+  uint64_t end;               /* start + length */
   uint32_t length;
   uint32_t address;
   uint8_t kind;               /* Sa1CpuCycleKind */
+  uint8_t memory;             /* SA1_MEM_* the address is on, worked out once */
 } Sa1CpuCycle;
 
 typedef struct Sa1RomWord {
@@ -128,6 +130,13 @@ struct Sa1 {
    * cpu_holds(). Not saved: where the ring does not reach, the address above stands. */
   Sa1CpuCycle cpu_ring[SA1_CPU_RING];
   uint32_t cpu_ring_count;
+  /* Lookup aids for cpu_holds(), kept as cycles are logged: the first log index from which the
+   * cycles' starts and ends never decrease (the ring is searched by binary search from there),
+   * and the log index of the latest BUS cycle (-1: none). */
+  uint32_t cpu_ring_sorted_from;
+  uint32_t cpu_ring_lo;      /* max(sorted_from, oldest logged cycle still in the ring) */
+  int64_t cpu_ring_last_bus;
+  uint32_t cpu_ring_hint_q, cpu_ring_hint_r;   /* where the last lookup's searches ended */
   /* The SA-1's ROM controller (accurate model): it reads the ROM a 16-bit word at a time, in
    * two SA-1 cycles, and holds the word the program is running from (`current`) and the one
    * after it (`next`), which it starts to read as soon as the program starts on the current
@@ -235,15 +244,28 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
   if (kind == SA1_CPU_CYCLE_DMA && sa1->cpu_ring_count) {
     Sa1CpuCycle *last = &sa1->cpu_ring[(sa1->cpu_ring_count - 1) % SA1_CPU_RING];
     if (last->kind == SA1_CPU_CYCLE_DMA && last->start + last->length == start &&
-        cpu_memory(last->address) == cpu_memory(address)) {
+        last->memory == cpu_memory(address)) {
       last->length += length;
+      last->end += length;
       return;
     }
   }
+  const uint32_t index = sa1->cpu_ring_count;
+  if (index) {
+    const Sa1CpuCycle *prev = &sa1->cpu_ring[(index - 1) % SA1_CPU_RING];
+    if (start < prev->start || start + length < prev->end) sa1->cpu_ring_sorted_from = index;
+  }
+  if (kind == SA1_CPU_CYCLE_BUS) sa1->cpu_ring_last_bus = index;
   Sa1CpuCycle *c = &sa1->cpu_ring[sa1->cpu_ring_count++ % SA1_CPU_RING];
+  {
+    const uint32_t oldest = sa1->cpu_ring_count > SA1_CPU_RING ? sa1->cpu_ring_count - SA1_CPU_RING : 0;
+    sa1->cpu_ring_lo = sa1->cpu_ring_sorted_from > oldest ? sa1->cpu_ring_sorted_from : oldest;
+  }
   c->start = start;
   c->length = length;
+  c->end = start + length;
   c->address = address & 0xffffffu;
+  c->memory = (uint8_t)cpu_memory(c->address);
   c->kind = (uint8_t)kind;
 }
 
@@ -256,8 +278,8 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
  * five 8-clock cycles, in which the SA-1 reads ROM only in the first half (captures of the
  * speed test); I-RAM is free then. */
 static bool cycle_holds(const Sa1CpuCycle *c, int memory, uint64_t t0, uint64_t t1) {
-  if (cpu_memory(c->address) != memory) return false;
-  const uint64_t end = c->start + c->length;
+  if (c->memory != memory) return false;
+  const uint64_t end = c->end;
   if (c->kind == SA1_CPU_CYCLE_BUS) {
     const uint64_t from = c->length <= 4 ? c->start : memory == SA1_MEM_IRAM ? end - 4 : c->start + 4;
     return from < t1 && t0 < end;
@@ -272,10 +294,28 @@ static bool cycle_holds(const Sa1CpuCycle *c, int memory, uint64_t t0, uint64_t 
   return false;
 }
 
+/* The answer where no logged cycle overlaps [t0, t1): from the latest BUS cycle seen (or NULL). */
+static bool cpu_holds_unlogged(const Sa1 *sa1, int memory, uint64_t t0, uint64_t t1,
+                               const Sa1CpuCycle *latest) {
+  if (latest && t0 >= latest->end) {
+    if (latest->memory != memory) return false;
+    const uint64_t length = latest->length, end = latest->end;
+    const uint64_t first = end + (t0 - end) / length * length;
+    for (uint64_t c = first; c < t1; c += length)
+      if (c + length - 4 < t1 && t0 < c + length) return true;
+    return false;
+  }
+  if (cpu_memory(sa1->cpu_bus_address) != memory) return false;
+  for (uint64_t t = t0; t < t1; t += 2)
+    if ((t & 7u) >= 4u) return true;
+  return false;
+}
+
+
 /* Whether the S-CPU holds `memory` at some clock in [t0, t1). Past the latest logged cycle,
  * the S-CPU is taken to go on with cycles like it; where nothing is logged (unlogged code, a
  * wait) its latest address stands, as 8-clock cycles. */
-static bool cpu_holds(const Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
+static bool cpu_holds_scan(const Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
   const uint32_t n = sa1->cpu_ring_count;
   const uint32_t oldest = n > SA1_CPU_RING ? n - SA1_CPU_RING : 0;
   bool logged = false;
@@ -291,41 +331,91 @@ static bool cpu_holds(const Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
     if (cycle_holds(c, memory, t0, t1)) return true;
   }
   if (logged) return false;
-  if (latest && t0 >= latest->start + latest->length) {
-    if (cpu_memory(latest->address) != memory) return false;
-    const uint64_t length = latest->length, end = latest->start + length;
-    const uint64_t first = end + (t0 - end) / length * length;
-    for (uint64_t c = first; c < t1; c += length)
-      if (c + length - 4 < t1 && t0 < c + length) return true;
-    return false;
+  return cpu_holds_unlogged(sa1, memory, t0, t1, latest);
+}
+
+static bool cpu_holds(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
+  const uint32_t n = sa1->cpu_ring_count;
+  const uint32_t oldest = n > SA1_CPU_RING ? n - SA1_CPU_RING : 0;
+  const uint32_t lo = sa1->cpu_ring_lo;
+  if (n <= lo) return cpu_holds_scan(sa1, memory, t0, t1);
+#define RING(i) (&sa1->cpu_ring[(i) % SA1_CPU_RING])
+  /* From `lo` the cycles' starts and ends do not decrease: the cycles the scan stops at (their
+   * end more than the reach before t0) are a prefix, and those that overlap [t0, t1) a run.
+   * Without a cycle within the reach before t0 the scan goes on below `lo`. */
+  if (lo > oldest) {
+    const Sa1CpuCycle *c = RING(lo);
+    if (c->end + SA1_CPU_RING_REACH >= t0) return cpu_holds_scan(sa1, memory, t0, t1);
   }
-  if (cpu_memory(sa1->cpu_bus_address) != memory) return false;
-  for (uint64_t t = t0; t < t1; t += 2)
-    if ((t & 7u) >= 4u) return true;
-  return false;
+  /* q: the first cycle from `lo` that ends after t0; r: the first at or after q that starts at or
+   * after t1. The SA-1 asks for clocks that move on slowly: the last answers are tried first. */
+  uint32_t q, r;
+  if (RING(n - 1)->end <= t0) {
+    q = r = n;   /* past the latest cycle */
+  } else {
+    q = sa1->cpu_ring_hint_q;
+    if (q < lo || q > n || (q > lo && RING(q - 1)->end > t0) || (q < n && RING(q)->end <= t0)) {
+      uint32_t a = lo, b = n;
+      while (a < b) {
+        const uint32_t m = a + (b - a) / 2;
+        if (RING(m)->end <= t0) a = m + 1; else b = m;
+      }
+      q = a;
+    }
+    sa1->cpu_ring_hint_q = q;
+    r = sa1->cpu_ring_hint_r;
+    if (r < q || r > n || (r > q && RING(r - 1)->start >= t1) || (r < n && RING(r)->start < t1)) {
+      uint32_t a = q, b = n;
+      while (a < b) {
+        const uint32_t m = a + (b - a) / 2;
+        if (RING(m)->start < t1) a = m + 1; else b = m;
+      }
+      r = a;
+    }
+    sa1->cpu_ring_hint_r = r;
+    for (uint32_t i = q; i < r; i++)
+      if (cycle_holds(RING(i), memory, t0, t1)) return true;
+    if (q < r) return false;
+  }
+  /* Nothing logged overlaps. The scan looked for the latest BUS cycle from where it stopped, the
+   * last cycle ending more than the reach before t0 (ends do not decrease from `lo`): the one
+   * after the latest BUS cycle tells whether that one was reached. */
+  const bool reached = sa1->cpu_ring_last_bus >= (int64_t)lo &&
+      (sa1->cpu_ring_last_bus + 1 >= (int64_t)n ||
+       RING((uint32_t)sa1->cpu_ring_last_bus + 1)->end + SA1_CPU_RING_REACH >= t0);
+  const Sa1CpuCycle *latest = reached ? RING((uint32_t)sa1->cpu_ring_last_bus) : NULL;
+#undef RING
+  return cpu_holds_unlogged(sa1, memory, t0, t1, latest);
 }
 
 /* The first SA-1 cycle start at or after `at` whose cycle the S-CPU leaves `memory` free. */
-static uint64_t free_cycle(const Sa1 *sa1, int memory, uint64_t at) {
-  const uint64_t step = SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
-  for (int n = 0; n < SA1_WAIT_LIMIT && cpu_holds(sa1, memory, at, at + step); n++) at += step;
-  return at;
-}
-
-/* The first SA-1 clock at or after `at` from which the S-CPU leaves `memory` free for two SA-1
- * cycles in a row. */
-static uint64_t free_pair(const Sa1 *sa1, int memory, uint64_t at) {
+static uint64_t free_cycle_from(Sa1 *sa1, int memory, uint64_t at, bool held_first) {
   const uint64_t step = SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
   for (int n = 0; n < SA1_WAIT_LIMIT; n++) {
-    at = free_cycle(sa1, memory, at);
-    if (!cpu_holds(sa1, memory, at + step, at + 2 * step)) break;
+    if (!(n == 0 && held_first) && !cpu_holds(sa1, memory, at, at + step)) break;
     at += step;
   }
   return at;
 }
 
+static uint64_t free_cycle(Sa1 *sa1, int memory, uint64_t at) { return free_cycle_from(sa1, memory, at, false); }
+
+/* The first SA-1 clock at or after `at` from which the S-CPU leaves `memory` free for two SA-1
+ * cycles in a row. */
+static uint64_t free_pair(Sa1 *sa1, int memory, uint64_t at) {
+  const uint64_t step = SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+  bool held = false;   /* the S-CPU is known to hold the cycle at `at` */
+  for (int n = 0; n < SA1_WAIT_LIMIT; n++) {
+    at = free_cycle_from(sa1, memory, at, held);
+    if (!cpu_holds(sa1, memory, at + step, at + 2 * step)) break;
+    at += step;
+    held = true;
+  }
+  return at;
+}
+
 /* The end of a ROM word read that starts no earlier than `at`: two SA-1 cycles in a row. */
-static uint64_t rom_read_end(const Sa1 *sa1, uint64_t at) {
+static uint64_t rom_read_end(Sa1 *sa1, uint64_t at) {
   return free_pair(sa1, SA1_MEM_ROM, at) + 2 * SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
 }
 
@@ -1463,6 +1553,10 @@ void sa1_reset(Sa1 *sa1) {
   sa1->extra_cycles = 0;
   sa1->cpu_bus_address = 0;
   sa1->cpu_ring_count = 0;
+  sa1->cpu_ring_sorted_from = 0;
+  sa1->cpu_ring_lo = 0;
+  sa1->cpu_ring_last_bus = -1;
+  sa1->cpu_ring_hint_q = sa1->cpu_ring_hint_r = 0;
   memset(&sa1->fetch, 0, sizeof(sa1->fetch));
 }
 
