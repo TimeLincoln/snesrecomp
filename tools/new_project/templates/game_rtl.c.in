@@ -54,7 +54,9 @@ void GameDrawPpuFrame(void)
  * and interrupts enter in no time, and the game runs ahead of the beam. Set before snes_reset. */
 static void GameInitialize(void)
 {
-    RtlApuUseMasterClock(true, 0);
+    /* The master-clock APU timeline is the runtime default. Do not call
+     * RtlApuUseMasterClock here: it overrides SNESRECOMP_APU_MASTER_CLOCK, so
+     * SNESRECOMP_APU_MASTER_CLOCK=0 (the legacy frame-quantized model) would do nothing. */
 }
 
 void GameSessionReset(void)

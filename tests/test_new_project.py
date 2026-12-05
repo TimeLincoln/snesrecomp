@@ -134,6 +134,17 @@ def test_scaffold_writes_the_expected_layout():
                 assert mode & 0o111, f"{script} is not executable"
 
 
+def test_scaffold_does_not_override_the_apu_timing_env():
+    """The master-clock APU timeline is the runtime default, so the generated
+    game must leave SNESRECOMP_APU_MASTER_CLOCK in charge: a RtlApuUseMasterClock
+    call in GameInitialize would silently turn the =0 legacy switch into a no-op."""
+    with tempfile.TemporaryDirectory() as directory:
+        project = _scaffold(pathlib.Path(directory))
+        source = (project / "src" / "game_rtl.c").read_text()
+        assert "RtlApuUseMasterClock(" not in source
+        assert "SNESRECOMP_APU_MASTER_CLOCK" in source
+
+
 def test_scaffold_leaves_no_unfilled_tokens():
     """An unsubstituted @TOKEN@ in a CMakeLists or a shell script fails much
     later and much more confusingly than it would here."""
