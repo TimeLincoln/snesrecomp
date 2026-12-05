@@ -78,6 +78,18 @@ int main(void) {
     joypad_auto_read(&snes);
     fails += check(joypad_auto_read_reg_addr(&snes, 0x4219) == 0x02,
                    "the next automatic read latches the new pad");
+    /* The host publishes the next frame's pads after the vblank read already ran: with automatic read enabled
+     * the registers take them; with it disabled the stale latch stays. */
+    snes.autoJoyRead = true;
+    snes.input1_currentState = 1u << 7; /* Right */
+    joypad_input_updated(&snes);
+    fails += check(joypad_auto_read_reg_addr(&snes, 0x4219) == 0x01,
+                   "new host input reaches the latch while automatic read is enabled");
+    snes.autoJoyRead = false;
+    snes.input1_currentState = 1u << 4; /* Up */
+    joypad_input_updated(&snes);
+    fails += check(joypad_auto_read_reg_addr(&snes, 0x4219) == 0x01,
+                   "a disabled automatic read keeps the stale latch");
   }
 
   if (fails) return 1;

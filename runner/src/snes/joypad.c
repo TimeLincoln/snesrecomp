@@ -371,6 +371,12 @@ void joypad_auto_read(Snes *snes)
     g_jp.auto_valid = 1;
 }
 
+void joypad_input_updated(Snes *snes)
+{
+    if (snes && snes->autoJoyRead && g_jp.auto_valid)
+        joypad_auto_read(snes);
+}
+
 uint8_t joypad_auto_read_reg_addr(Snes *snes, uint16_t reg)
 {
     int slot;
