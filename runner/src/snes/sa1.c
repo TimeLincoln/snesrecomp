@@ -413,7 +413,9 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
     kind = SA1_CPU_CYCLE_BUS;
     predicted = true;
     sa1->has_predicted = true;
-  } else if (sa1->has_predicted && kind != SA1_CPU_CYCLE_DMA) {
+  } else if (sa1->has_predicted && kind != SA1_CPU_CYCLE_DMA && kind != SA1_CPU_CYCLE_REFRESH) {
+    /* (A refresh at the instruction boundary leaves the predicted fetch where it was: the fetch the
+     * refresh delays is still on the bus's account, and the speed-test rows follow hardware closer.) */
     /* The instruction's own first cycle (or what comes before it) is where the S-CPU's next was
      * taken to be. */
     sa1->has_predicted = false;
