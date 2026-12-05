@@ -10,6 +10,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "common_cpu_infra.h"
@@ -324,6 +325,23 @@ static uint64_t next_refresh_stop(uint64_t now) {
   return snes_refresh_at_beam() ? snes_next_refresh(g_snes, now) + 1u : UINT64_MAX;
 }
 
+/* SNESRECOMP_NMI_LOG=FILE: one line per NMI entry, "N g<game frame being played> pc=<resume PC> m=<master clock at the
+ * handler's first instruction>", for tools/tas/nmicheck.sh (compared with BizHawk's exec hook on the NMI vector). */
+extern uint32_t HeadlessCapture_GameFramesDone(void) __attribute__((weak));
+static void log_nmi_entry(uint32_t resume_pc, uint64_t master) {
+  static FILE *f;
+  static int init;
+  if (!init) {
+    const char *p = getenv("SNESRECOMP_NMI_LOG");
+    init = 1;
+    if (p && p[0]) f = fopen(p, "w");
+  }
+  if (!f) return;
+  fprintf(f, "N g%u pc=%04X m=%llu\n", HeadlessCapture_GameFramesDone ? HeadlessCapture_GameFramesDone() + 1u : 0u,
+          (unsigned)(resume_pc & 0xFFFFu), (unsigned long long)master);
+  fflush(f);
+}
+
 static void take_interrupt(uint64_t frame_end, bool nmi) {
   if (s_hooks && s_hooks->interrupt_entry) s_hooks->interrupt_entry(nmi);
   const uint32_t vector_address = cpu_interrupt_vector_address(&g_cpu, nmi);
@@ -340,6 +358,7 @@ static void take_interrupt(uint64_t frame_end, bool nmi) {
   g_cpu.cycles += cycles;
   g_cpu.master_cycles += clocks;
   snes_refresh_charge(); /* a refresh point inside the sequence stalls it */
+  if (nmi) log_nmi_entry(s_resume_pc, g_cpu.master_cycles);
   if (nmi && s_hooks && s_hooks->nmi_taken) s_hooks->nmi_taken();
   if (nmi) {
     /* The NMI handler is an ordinary slice from its vector: it stops at the
