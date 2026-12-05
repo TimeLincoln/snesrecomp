@@ -1448,13 +1448,37 @@ typedef struct QuiescentState {
     uint64_t idle_live_epoch, volatile_read_epoch;
     long step;
     unsigned repeats, idle_repeats;
+    uint64_t run;      /* run epoch that wrote this slot (see qring_at) */
+    uint8_t bucket;    /* qbucket this state hashed to */
 } QuiescentState;
 /* What step `step` cost when it ran its opcode here. Every step records its
  * slot with its ring entry: -1 until the opcode's cost is in, so a step that
  * ran none here (a skip, a hook redirect, a bounce into compiled code) leaves
  * "no cost", never the cost of the step that used the slot before. */
-typedef struct IdleStepCost { uint64_t master; long step; uint8_t cyc, open_bus; } IdleStepCost;
+typedef struct IdleStepCost { uint64_t master; long step; uint8_t cyc, open_bus; uint64_t run; } IdleStepCost;
 
+/* Each _interp_run_core entry takes a fresh epoch instead of clearing the 64-slot
+ * rings (about 8 KB): a slot whose `run` is not the current epoch reads as the
+ * cleared state, all-zero states and steps of -1 ("no cost"). */
+static uint64_t s_interp_run_epoch;
+/* The two rings of one run. Runs nest (an AOT bounce can trap and re-enter), so
+ * each nesting level has its own, in static storage: zeroed, so a slot never
+ * written has run 0 and can never equal an epoch (they start at 1 and are 64-bit).
+ * A run nested deeper than the pool uses a stack copy it clears. */
+typedef struct RunRings { QuiescentState qring[64]; IdleStepCost idle_cost[64]; } RunRings;
+#define RUN_RINGS_POOL 8
+static RunRings s_run_rings_pool[RUN_RINGS_POOL];
+static int s_run_rings_depth;
+static const QuiescentState s_qring_empty;
+static const IdleStepCost s_idle_cost_empty = { 0, -1, 0, 0, 0 };
+static inline const QuiescentState *qring_at(const QuiescentState *ring, unsigned i,
+                                             uint64_t run) {
+    return ring[i & 63].run == run ? &ring[i & 63] : &s_qring_empty;
+}
+static inline const IdleStepCost *idle_cost_at(const IdleStepCost *cost, unsigned i,
+                                               uint64_t run) {
+    return cost[i & 63].run == run ? &cost[i & 63] : &s_idle_cost_empty;
+}
 static int quiescent_same_regs(const QuiescentState *a, const QuiescentState *b) {
     return a->pc == b->pc && a->a == b->a && a->x == b->x && a->y == b->y &&
            a->sp == b->sp && a->dp == b->dp && a->db == b->db && a->k == b->k &&
@@ -1475,7 +1499,8 @@ static int quiescent_same_regs(const QuiescentState *a, const QuiescentState *b)
 static long bridge_idle_ff_interp(CpuState *cpu, const Interp816 *in,
                                   uint32_t pc, long steps, long step_cap,
                                   const QuiescentState *ring,
-                                  const IdleStepCost *cost, uint64_t *retry_at) {
+                                  const IdleStepCost *cost, uint64_t run,
+                                  uint64_t *retry_at) {
     /* Compiled-resume records need no check (docs/IDLE_POLL.md, "Runtime
      * guards"): those above the loop's S wait until S reaches them, which a
      * wait loop never changes; one at or below it was taken or dropped at the
@@ -1486,7 +1511,7 @@ static long bridge_idle_ff_interp(CpuState *cpu, const Interp816 *in,
 #if SNESRECOMP_TRACE || defined(SNES_COSIM)
     return 0;
 #endif
-    const QuiescentState *now = &ring[steps & 63];
+    const QuiescentState *now = qring_at(ring, (unsigned)steps, run);
     if (now->step != steps || now->pc != pc) return 0;
     const IdleLoopEntry *first;
     const unsigned n = idle_loop_find(pc, (uint8_t)((in->mf << 1) | in->xf), &first);
@@ -1494,7 +1519,7 @@ static long bridge_idle_ff_interp(CpuState *cpu, const Interp816 *in,
         const IdleLoopEntry *e = &first[k];
         const long period = e->n_steps;
         if (steps < period || period > 63) continue;
-        const QuiescentState *old = &ring[(steps - period) & 63];
+        const QuiescentState *old = qring_at(ring, (unsigned)(steps - period), run);
         if (old->step != steps - period || !quiescent_same_regs(old, now) ||
             old->write_epoch != now->write_epoch ||
             old->volatile_read_epoch != now->volatile_read_epoch)
@@ -1510,8 +1535,8 @@ static long bridge_idle_ff_interp(CpuState *cpu, const Interp816 *in,
         for (long j = 0; j < period && same; j++) {
             const IdleLoopStep *st = &s_idle_loops->steps[e->first_step + (unsigned)j];
             const uint32_t at = (pc & 0xFF0000u) | (uint16_t)(pc + st->off);
-            const QuiescentState *q = &ring[(steps - period + j) & 63];
-            const IdleStepCost *sc = &cost[(steps - period + j) & 63];
+            const QuiescentState *q = qring_at(ring, (unsigned)(steps - period + j), run);
+            const IdleStepCost *sc = idle_cost_at(cost, (unsigned)(steps - period + j), run);
             if (q->step != steps - period + j || q->pc != at ||
                 sc->step != q->step)
                 same = 0;     /* not one interpreted iteration */
@@ -2753,14 +2778,14 @@ static uint32_t aot_resume_return_pc(CpuState *cpu, uint16_t entry_s, uint8_t hr
     return (bank << 16) | (uint16_t)(((hi << 8) | lo) + 1u);
 }
 
-static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
                                  uint16_t s_exit, uint32_t *out_landing,
                                  uint32_t *out_return_pc,
                                  uint32_t yield_pc, uint16_t yield_flag_addr,
                                  uint8_t yield_flag_value,
                                  int reset_cap_on_bounce,
                                  const uint32_t *stop_pcs, int n_stop,
-                                 int stop_on_rti) {
+                                 int stop_on_rti, RunRings *rings) {
     const int auto_quiescent = yield_pc == 0xFFFFFFFEu;
     const int compiled_resume = auto_quiescent && aot_resume_on();
     /* Local interpreter context → nesting (an AOT bounce that itself traps and
@@ -2776,7 +2801,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
     in.brkHookEnabled = true;
     g_snes_dma_edge_hook = bridge_dma_edge;
     g_snes_hdma_edge_hook = bridge_hdma_edge;
-    const int wlog_state_sync = getenv("SNESRECOMP_WLOG_STATE") != NULL;
+    static int wlog_state_sync = -1;
+    if (wlog_state_sync < 0) wlog_state_sync = getenv("SNESRECOMP_WLOG_STATE") != NULL;
 
     sync_cpu_to_interp(cpu, &in);
     in.k  = (uint8)((entry_pc24 >> 16) & 0xFF);
@@ -2827,13 +2853,12 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
     uint8_t edge_op = 0;
     interp_edge_note(0, entry_pc24, INTERP_EDGE_ENTRY, 0, (uint16_t)cpu->S);
 
-    QuiescentState qring[64];
-    memset(qring, 0, sizeof qring);
+    const uint64_t run = ++s_interp_run_epoch;
+    QuiescentState *const qring = rings->qring;   /* slots valid only when .run == run */
     /* What each step cost, parallel to qring, for replaying a declared idle
      * poll's cycle (interp_bridge_set_idle_poll). Recorded on every step, so
      * a poll declared while a run is live never replays a stale entry. */
-    IdleStepCost idle_cost[64];
-    for (int k = 0; k < 64; k++) idle_cost[k].step = -1;
+    IdleStepCost *const idle_cost = rings->idle_cost;   /* likewise */
     /* The quiescent detector's candidates, bucketed by a hash of every field
      * both matchers compare (PC, registers, flags, widths, write epoch and
      * idle-live read epoch). The ordinary matcher still compares its full
@@ -2841,16 +2866,15 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
      * An entry
      * that matches has the same hash, so it is in now's bucket: qbucket[b]
      * has bit s set while ring slot s holds a state hashing to b, and
-     * qslot_bucket[s] says which bucket that is (0xFF: slot still empty).
+     * the slot's `bucket` says which bucket that is (a slot not written this
+     * run is empty).
      * Every slot in the bucket is a candidate, not just the latest visit to
      * the PC -- a loop whose state at a PC alternates matches only an older
      * one -- and they are compared in full in ascending slot order, so the
      * entry chosen, and with it the repeat count, is the one the full
      * 64-entry scan chooses. A collision only costs a compare. */
     uint64_t qbucket[64];
-    uint8_t qslot_bucket[64];
     memset(qbucket, 0, sizeof qbucket);
-    memset(qslot_bucket, 0xFF, sizeof qslot_bucket);
     /* Stable-poll detector state: the architectural state at the last few
      * loop heads this frame branched back to (see the detector below). */
     typedef struct PollHeadState {
@@ -3265,6 +3289,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             now.c=in.c; now.z=in.z; now.v=in.v; now.n=in.n; now.i=in.i;
             now.d=in.d; now.mf=in.mf; now.xf=in.xf; now.e=in.e;
             now.write_epoch=g_interp_bridge_write_epoch; now.step=steps;
+            now.run = run;
+            idle_cost[steps & 63].run = run;
             idle_cost[steps & 63].step = -1;   /* until its opcode's cost is in */
             now.continuous_read_epoch=s_interp_continuous_read_epoch;
             now.idle_live_epoch=s_interp_idle_live_epoch;
@@ -3314,7 +3340,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                         const long period = steps - old->step;
                         int idle = 0, irq_unmasked = 0;
                         for (long j = 0; j < period; j++) {
-                            const QuiescentState *state = &qring[(first + j) & 63];
+                            const QuiescentState *state = qring_at(qring, (unsigned)(first + j), run);
                             idle |= bridge_is_idle_poll(state->pc);
                             irq_unmasked |= !state->i;
                         }
@@ -3328,7 +3354,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                                 !interp_bridge_use_absolute_apu_timeline(
                                     rtl_apu_frame_timeline_active(),
                                     cart_has_sa1(g_snes->cart), false);
-                            const QuiescentState *at = &qring[first & 63];
+                            const QuiescentState *at = qring_at(qring, (unsigned)first, run);
                             int capped = 0;
                             /* The beam walk an interpreted step makes after
                              * each opcode is made here only from the first
@@ -3341,7 +3367,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                             uint64_t beam_event = idle_beam_event(g_snes, 1);
                             for (long j = 0;; j++) {
                                 const long e = (first + j % period) & 63;
-                                at = &qring[e];
+                                at = qring_at(qring, (unsigned)e, run);
                                 /* The checks the interpreted loop makes before
                                  * each step, in its order: the step cap, then
                                  * the deadline. */
@@ -3349,17 +3375,17 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                                 if (cpu->master_cycles >= s_lle_master_deadline)
                                     break;
                                 g_interp_bridge_steps++;
-                                BRIDGE_CHARGE_REPLAYED(cpu, idle_cost[e].cyc);
-                                cpu->master_cycles += idle_cost[e].master;
+                                BRIDGE_CHARGE_REPLAYED(cpu, idle_cost_at(idle_cost, (unsigned)e, run)->cyc);
+                                cpu->master_cycles += idle_cost_at(idle_cost, (unsigned)e, run)->master;
                                 snes_refresh_charge();
-                                cpu->open_bus = idle_cost[e].open_bus;
+                                cpu->open_bus = idle_cost_at(idle_cost, (unsigned)e, run)->open_bus;
                                 if (cpu->master_cycles >= beam_event) {
                                     cpu->coprocessor_master_cycles = cpu->master_cycles;
                                     snes_sync_master_clock(g_snes, cpu->master_cycles);
                                     beam_event = idle_beam_event(g_snes, 1);
                                 }
                                 if (apu_pending) {
-                                    s_apu_pending_master += idle_cost[e].master;
+                                    s_apu_pending_master += idle_cost_at(idle_cost, (unsigned)e, run)->master;
                                     if (s_apu_pending_master >= bridge_bounce_flush_thresh()) {
                                         cpu->coprocessor_master_cycles = cpu->master_cycles;
                                         snes_sync_master_clock(g_snes, cpu->master_cycles);
@@ -3417,10 +3443,10 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             }
             {
                 const unsigned qs = (unsigned)(steps & 63);
-                if (qslot_bucket[qs] != 0xFF)
-                    qbucket[qslot_bucket[qs]] &= ~(1ull << qs);
+                if (qring[qs].run == run)
+                    qbucket[qring[qs].bucket] &= ~(1ull << qs);
                 qbucket[qb] |= 1ull << qs;
-                qslot_bucket[qs] = (uint8_t)qb;
+                now.bucket = (uint8_t)qb;
             }
             qring[steps & 63]=now;
         }
@@ -3435,7 +3461,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
             (uint16_t)((uint16_t)edge_from - (uint16_t)pc_before) < 64u &&
             idle_loop_head_bit(pc_before) && cpu->master_cycles >= idle_ff_retry) {
             const long skipped = bridge_idle_ff_interp(cpu, &in, pc_before, steps,
-                                                       step_cap, qring, idle_cost,
+                                                       step_cap, qring, idle_cost, run,
                                                        &idle_ff_retry);
             if (skipped > 0) {
                 steps += skipped - 1;   /* the loop's increment adds the last */
@@ -4065,6 +4091,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                     if (s_apu_pending_master >= bridge_bounce_flush_thresh()) bridge_apu_flush(cpu);
                 }
             }
+            idle_cost[steps & 63].run = run;
             idle_cost[steps & 63].master = _master;
             idle_cost[steps & 63].step = steps;
             idle_cost[steps & 63].cyc = (uint8_t)_cyc;
@@ -4287,7 +4314,9 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                             return 1;
                         }
                         if (s_lle_unwind_owner_depth == s_interp_bridge_depth) {
-                            if (getenv("SNESRECOMP_YIELD_STACK_DIAG") &&
+                            static int s_ysd = -1;
+                            if (s_ysd < 0) s_ysd = getenv("SNESRECOMP_YIELD_STACK_DIAG") != NULL;
+                            if (s_ysd &&
                                 snes_frame_counter >= 5390) {
                                 fprintf(stderr,
                                         "[yield_stack] frame=%d bounce=$%06X "
@@ -4535,6 +4564,31 @@ idle_replay_step_cap:
       g_interp_total_steps += (uint64_t)(steps > 0 ? steps : 0); }
 #endif
     return 0;
+}
+
+static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
+                                 uint16_t s_exit, uint32_t *out_landing,
+                                 uint32_t *out_return_pc,
+                                 uint32_t yield_pc, uint16_t yield_flag_addr,
+                                 uint8_t yield_flag_value,
+                                 int reset_cap_on_bounce,
+                                 const uint32_t *stop_pcs, int n_stop,
+                                 int stop_on_rti) {
+    RunRings spill;   /* only a run nested deeper than the pool touches it */
+    RunRings *rings;
+    if (s_run_rings_depth < RUN_RINGS_POOL) {
+        rings = &s_run_rings_pool[s_run_rings_depth];
+    } else {
+        memset(&spill, 0, sizeof spill);
+        rings = &spill;
+    }
+    s_run_rings_depth++;
+    const int r = _interp_run_core_impl(cpu, entry_pc24, s_exit, out_landing,
+                                        out_return_pc, yield_pc, yield_flag_addr,
+                                        yield_flag_value, reset_cap_on_bounce,
+                                        stop_pcs, n_stop, stop_on_rti, rings);
+    s_run_rings_depth--;
+    return r;
 }
 
 
