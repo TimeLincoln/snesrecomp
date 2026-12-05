@@ -239,8 +239,15 @@ static uint64_t s_sa1_insn_i0, s_sa1_early_next, s_sa1_early_at;
 uint32_t interp_bridge_sa1_log_shift(void) {
     return s_sa1_log && s_interp_bus_cpu && s_sa1_refresh_i0 == s_interp_bus_cpu->master_cycles ? s_sa1_refresh_len : 0u;
 }
-void interp_bridge_sa1_halt(uint64_t start, uint64_t length) {
-    if (s_sa1_log && length && s_sa1_halt_n < 4) { s_sa1_halts[s_sa1_halt_n].start = start; s_sa1_halts[s_sa1_halt_n].length = length; s_sa1_halt_n++; }
+/* Every halt (HDMA, general DMA) noted since the last interpreted instruction began, for the start of
+ * that instruction's last bus cycle (interp_bridge_last_cycle_start). More than 4 and the answer is off. */
+static struct { uint64_t start, length; } s_halts[4];
+static unsigned s_halt_n;
+void interp_bridge_note_halt(uint64_t start, uint64_t length) {
+    if (!length) return;
+    if (s_halt_n < 4) { s_halts[s_halt_n].start = start; s_halts[s_halt_n].length = length; }
+    s_halt_n++;
+    if (s_sa1_log && s_sa1_halt_n < 4) { s_sa1_halts[s_sa1_halt_n].start = start; s_sa1_halts[s_sa1_halt_n].length = length; s_sa1_halt_n++; }
 }
 __attribute__((noinline))
 static void bridge_note_sa1_cycle(unsigned length, bool read, bool has_adr, uint32_t adr) {
@@ -512,6 +519,24 @@ static bool bridge_hdma_edge(uint64_t trigger, uint64_t *start, uint32_t *preemp
     if (!s_last_insn.valid) return false;
     return bridge_hdma_place(s_last_insn.start, s_last_insn.cycles, s_last_insn.n,
                              s_last_insn.next_pc, trigger, start, preempted);
+}
+/* Where the last bus cycle of the interpreted instruction that just ran really started: its place in the
+ * instruction (the end of the cycle less its length), after a DRAM refresh the instruction stalled for
+ * before it, and after every halt that began at or before it. A halt that began after it (a general DMA
+ * the instruction's write started, an HDMA between the last cycle and the next instruction) is not in it.
+ * Works for every cart (it reads the instruction's cycles, not the SA-1's log). False where the
+ * instruction was compiled or its cycles were not all reported, and when more halts than are kept. */
+bool interp_bridge_last_cycle_start(uint64_t *start) {
+    if (!g_snes || s_aot_insn.cpu || !s_last_insn.valid || !s_last_insn.n || s_halt_n > 4) return false;
+    const BridgeCycle *c = &s_last_insn.cycles[s_last_insn.n - 1];
+    const uint64_t i0 = s_last_insn.start;
+    const uint64_t refresh = snes_refresh_at_beam() ? snes_next_refresh(g_snes, i0 - 1u) : UINT64_MAX;
+    uint64_t shift = 0;
+    uint64_t t = bridge_step_clock(i0, (uint32_t)(c->end - c->speed), refresh, &shift);
+    for (unsigned h = 0; h < s_halt_n; h++)
+        if (s_halts[h].start <= t) t += s_halts[h].length;
+    *start = t;
+    return true;
 }
 uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) {
     if (!s_interp_bus_timing_active || !s_access_adr) return fallback;
@@ -3988,6 +4013,7 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         s_interp_bus_cpu=cpu;
         s_sa1_log = g_snes && g_snes->cart && g_snes->cart->noteCpuCycle;
         s_sa1_halt_n = 0;
+        s_halt_n = 0;
         s_sa1_insn_i0 = cpu->master_cycles;
         s_access_adr=0;
         /* Optional first-divergence observability: bus callbacks receive only

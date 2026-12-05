@@ -8,6 +8,9 @@
  *
  * - A general DMA started by the instruction's write ($420B) runs after the write cycle, which was the last
  *   cycle: the DMA clocks come after the last cycle's start, are in g_snes_dma_charged and are subtracted.
+ * - An HDMA or refresh halt charged to the instruction also comes after its last cycle's start but is not in
+ *   g_snes_dma_charged: the last cycle's start is read from the bridge (interp_bridge_last_cycle_start), which
+ *   knows where each cycle and each halt began, so it is not derived from the end.
  */
 #define main hdma_harness_main
 #include "../dma/hdma_timing_test.c"
@@ -35,6 +38,11 @@ int ppu_rasterTakeHdmaen(uint8_t *out) { (void)out; return 0; }
 void ppu_rasterApplyLine(Ppu *ppu, int line) { (void)ppu; (void)line; }
 void snes_refresh_charge(void) {}
 void snes_refresh_exempt(void) {}
+/* The bridge's accessor: this instruction's last cycle starts at its own start clock + 0 (8 clock instructions
+ * whose last cycle is 8 long start it at the instruction's start + 0); halts come after it. */
+static uint64_t s_insn_start;
+static bool s_have_accessor = true;   /* false: a compiled instruction, the end less DMA less the last cycle */
+bool interp_bridge_last_cycle_start(uint64_t *start) { *start = s_insn_start; return s_have_accessor && s_insn_start != 0; }
 unsigned snes_last_cycle_clocks(uint32_t pc24, uint32_t next_pc24) { (void)pc24; (void)next_pc24; return 8; }
 bool snes_idle_cycle_reads_for_interrupt(uint32_t pc24) { (void)pc24; return false; }
 uint32_t cpu_region_speed(uint32_t adr) { return (uint32_t)snes_region_speed(adr, 0); }
@@ -55,6 +63,7 @@ int interp_bridge_run_until_quiescent(CpuState *cpu, uint32_t entry_pc24) {
   if (s_empty_slices > 0 && g_snes->inIrq) { s_empty_slices--; return 1; }   /* the approach slices */
   while (!s_bridge_deadline || cpu->master_cycles < s_bridge_deadline) {
     if (g_interp_bridge_pc_hook) g_interp_bridge_pc_hook(s_pc, 1, 1);
+    s_insn_start = cpu->master_cycles;
     cpu->master_cycles += 8;
     if (s_n++ == s_halt_instr) {
       cpu->master_cycles += 40;
@@ -113,6 +122,13 @@ int main(void) {
   /* The halt belongs to the instruction ending at L+18 (index 171: ends L+2, +10, +18 are 169..171). Its last cycle
    * started at L+10: not seen; the next instruction (last cycle at L+58) takes it, ending at L+66. */
   assert(irq_clock(171, 1) == 66);
+  /* The same with an HDMA or refresh halt (not in g_snes_dma_charged): it also comes after the last cycle's
+   * start, and the cycle's real start is read from the instruction, not derived from its end less the halts. */
+  assert(irq_clock(171, 0) == 66);
+  /* Without the accessor (a compiled instruction) the general DMA is still subtracted, an HDMA halt is not (the IRQ is early). */
+  s_have_accessor = false;
+  assert(irq_clock(171, 1) == 66);
+  assert(irq_clock(171, 0) != 66);
 
   puts("irq halt subtraction: a $420B DMA after the last cycle is subtracted PASS");
   return 0;

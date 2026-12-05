@@ -1107,11 +1107,11 @@ static uint64_t s_dma_note_lead;
 
 /* The S-CPU halts for `length` clocks from `start` (the cycles it had logged after that move later). */
 static void snes_note_halt(const Snes *snes, uint64_t start, uint64_t length) {
+  extern void interp_bridge_note_halt(uint64_t start, uint64_t length) __attribute__((weak));
+  if (interp_bridge_note_halt) interp_bridge_note_halt(start, length);
   if (!snes->cart || !snes->cart->noteCpuCycle) return;
   snes->cart->noteCpuCycle(snes->cart, start, length > 0xffffffffu ? 0xffffffffu : (uint32_t)length, 0,
                            SA1_CPU_CYCLE_HALT);
-  extern void interp_bridge_sa1_halt(uint64_t start, uint64_t length) __attribute__((weak));
-  if (interp_bridge_sa1_halt) interp_bridge_sa1_halt(start, length);
 }
 
 /* The bus slots of the HDMA work just done, starting at `base`, for the SA-1. The slots are the work's

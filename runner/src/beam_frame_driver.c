@@ -421,9 +421,14 @@ static void finish_nmi_approach(uint64_t frame_end) {
  * the match, so the instruction it stopped after may still run ahead of the
  * handler, and with a short instruction one more. A coprocessor's IRQ line keeps
  * its own rule, as does a CPU that ran no instruction (parked, WAI). */
+bool interp_bridge_last_cycle_start(uint64_t *start) __attribute__((weak));
 static bool irq_seen_by_last_instruction(void) {
   if (cart_irq_pending() || !g_snes->inIrq || !g_snes->irqMatchMaster || !s_last_pc) return true;
   const uint64_t seen = g_snes->irqMatchMaster + SNES_IRQ_SEEN_DELAY;
+  /* Where the last bus cycle really started, from the instruction's own cycles and the halts before it. */
+  uint64_t last_start;
+  if (interp_bridge_last_cycle_start && interp_bridge_last_cycle_start(&last_start)) return last_start >= seen;
+  /* A compiled instruction (no cycles kept): the end less the general DMA and the last cycle's length. */
   const uint64_t dma = g_snes_dma_charged - s_last_dma;
   const unsigned last = snes_last_cycle_clocks(s_last_pc, s_resume_pc);
   return g_cpu.master_cycles - dma - last >= seen;
