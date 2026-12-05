@@ -268,7 +268,7 @@ echo "=== WAI wake clock (6-clock idle grid, IRQ and NMI phases) ==="
 "$OUT/wai_wake_test" refresh
 
 echo "=== beam frame driver: interrupt entry cost and poll timing ==="
-for t in interrupt_entry_test exact_rules_test; do
+for t in interrupt_entry_test exact_rules_test irq_halt_test; do
 "$CC" -std=c11 -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
     -ffunction-sections -fdata-sections \
     -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
