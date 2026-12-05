@@ -417,17 +417,37 @@ unsigned dma_hdma_bus_slots(const DmaBusSlot **slots) {
   return s_hdma_bus_n;
 }
 
-/* `at`: clocks into the work where the descriptor's first read starts. */
-static uint32_t dma_hdmaLoadDescriptor(Dma* dma, DmaChannel* ch, uint32_t at) {
+/* Is a channel after `index` still taking part in HDMA? Terminated channels are out; at the field's set-up
+ * every enabled channel is (none has been read yet). */
+static bool dma_hdmaLaterChannelLive(const Dma* dma, int index, bool setup) {
+  for (int j = index + 1; j < 8; j++) {
+    const DmaChannel* c = &dma->channel[j];
+    if (c->hdmaActive && (setup || !c->terminated || (dma->hdmaPendingInit & (1u << j)))) return true;
+  }
+  return false;
+}
+
+/* `at`: clocks into the work where the descriptor's first read starts. A reload reads the counter byte (8); an
+ * indirect channel then reads its address, two bytes (16) -- but a terminating counter reads only the first
+ * (8) when no later channel is live, and both when one is. Same in bsnes (hdmaReload, hdmaFinished) and in the
+ * MiSTer core (HDS_INIT_IND). */
+static uint32_t dma_hdmaLoadDescriptor(Dma* dma, int index, uint32_t at, bool setup) {
+  DmaChannel* ch = &dma->channel[index];
   uint32_t clocks = 8;
   hdma_bus(at, 8, (ch->aBank << 16) | ch->tableAdr);
   ch->repCount = snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++);
   ch->terminated = ch->repCount == 0;
-  if (ch->indirect && !ch->terminated) {
-    clocks += 16;
-    hdma_bus(at + 8, 16, (ch->aBank << 16) | ch->tableAdr);
-    ch->size = snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++);
-    ch->size |= snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++) << 8;
+  if (ch->indirect) {
+    if (!ch->terminated) {
+      clocks += 16;
+      hdma_bus(at + 8, 16, (ch->aBank << 16) | ch->tableAdr);
+      ch->size = snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++);
+      ch->size |= snes_read(dma->snes, (ch->aBank << 16) | ch->tableAdr++) << 8;
+    } else {
+      const uint32_t reads = dma_hdmaLaterChannelLive(dma, index, setup) ? 2u : 1u;
+      hdma_bus(at + 8, 8 * reads, (ch->aBank << 16) | ch->tableAdr);
+      clocks += 8 * reads;
+    }
   }
   ch->doTransfer = !ch->terminated;
   return clocks;
@@ -453,7 +473,7 @@ uint32_t dma_initHdmaWork(Dma* dma) {
     if (!ch->hdmaActive) continue;
     dma->hdmaPendingInit &= (uint8_t)~(1u << i);
     ch->tableAdr = ch->aAdr;
-    clocks += dma_hdmaLoadDescriptor(dma, ch, clocks);
+    clocks += dma_hdmaLoadDescriptor(dma, i, clocks, true);
     ch->offIndex = 0;
   }
   return clocks;
@@ -500,7 +520,7 @@ uint32_t dma_doHdmaWork(Dma* dma) {
     if (dma->hdmaPendingInit & (1u << i)) {
       dma->hdmaPendingInit &= (uint8_t)~(1u << i);
       ch->tableAdr = ch->aAdr;
-      clocks += dma_hdmaLoadDescriptor(dma, ch, clocks);
+      clocks += dma_hdmaLoadDescriptor(dma, i, clocks, false);
       ch->offIndex = 0;
       continue;
     }
@@ -532,7 +552,7 @@ uint32_t dma_doHdmaWork(Dma* dma) {
     ch->repCount--;
     ch->doTransfer = (ch->repCount & 0x80) != 0;
     if ((ch->repCount & 0x7f) == 0)
-      clocks += dma_hdmaLoadDescriptor(dma, ch, clocks) - 8;
+      clocks += dma_hdmaLoadDescriptor(dma, i, clocks, false) - 8;
   }
   return clocks;
 }
