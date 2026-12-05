@@ -399,6 +399,29 @@ static void idle_wait(void) {
   sa1_destroy(chip);
 }
 
+/* A general DMA ($420B): the opcode fetch after the write runs before the DMA, and the CPU clock charges it
+ * after the halt, so the interpreter logs it, predicted and then for real, before the DMA's slots that
+ * were logged first; the log stays in order with no cycle inside the run. */
+static void dma_fetch_order(void) {
+  static uint8_t bwram[BWRAM_SIZE];
+  Sa1 *chip = boot(bwram, 0x7e0000);
+  note(chip, 1000, 6, 0x00420b, SA1_CPU_CYCLE_BUS);                      /* the write */
+  note(chip, 1020, 536, 0, SA1_CPU_CYCLE_HALT);                          /* halt from the end of the fetch + tail */
+  for (int k = 0; k < 4; k++) note(chip, 1032 + 8 * k, 8, 0xc00000 + k, SA1_CPU_CYCLE_DMA);
+  note(chip, 1012, 8, 0x008000, SA1_CPU_CYCLE_NEXT);                     /* the predicted fetch, before the run */
+  check(chip->cpu_ring_count == 3 && chip->cpu_ring[2 % SA1_CPU_RING].kind == SA1_CPU_CYCLE_DMA, "the predicted fetch goes in before the DMA run");
+  note(chip, 1012, 8, 0x008000, SA1_CPU_CYCLE_BUS);                      /* the instruction's own first cycle */
+  check(chip->cpu_ring_count == 3, "the first cycle replaces the predicted fetch that lies before the run");
+  note(chip, 1556, 8, 0x008001, SA1_CPU_CYCLE_BUS);                      /* the second cycle, after the DMA */
+  uint64_t overlaps = 0;
+  for (uint32_t i = 1; i < chip->cpu_ring_count; i++)
+    if (chip->cpu_ring[(i - 1) % SA1_CPU_RING].end > chip->cpu_ring[i % SA1_CPU_RING].start) overlaps++;
+  check(overlaps == 0 && chip->cpu_ring_count == 4, "no cycle overlaps the DMA run");
+  check(chip->cpu_ring[1].start == 1012 && chip->cpu_ring[2].start == 1032 && chip->cpu_ring[2].end == 1064, "fetch, run, second cycle in order");
+  check(cpu_holds(chip, SA1_MEM_ROM, 1016, 1018) && cpu_holds(chip, SA1_MEM_ROM, 1036, 1038) && !cpu_holds(chip, SA1_MEM_ROM, 1032, 1036), "lookups on both");
+  sa1_destroy(chip);
+}
+
 int main(void) {
   memcpy(rom, program, sizeof program);
   memcpy(rom + 0x40, subroutine, sizeof subroutine);
@@ -412,6 +435,7 @@ int main(void) {
 
   if (accurate) ring_lookup();
   if (accurate) idle_wait();
+  if (accurate) dma_fetch_order();
   stepping(0x7e0000, "S-CPU in WRAM");
   stepping(0x008000, "S-CPU on ROM");
   stepping(0x003000, "S-CPU on I-RAM");

@@ -197,6 +197,7 @@ struct Sa1 {
    * last lookup's search ended (the SA-1 asks for clocks that move on slowly). */
   int64_t cpu_ring_last_bus;
   uint32_t cpu_ring_hint_q;
+  bool has_predicted;                 /* a predicted NEXT cycle is in the log (a few entries from its end) */
   Sa1IdleSpan idle[SA1_IDLE_SPANS];   /* the latest waits, in time order */
   uint32_t idle_count;
   uint8_t idle_memories;              /* bit per memory (SA1_MEM_*) of the spans kept */
@@ -343,17 +344,20 @@ SA1_COLD static void log_check(const Sa1 *sa1, uint32_t index) {
   }
 }
 
-/* A cycle that no longer is the S-CPU's next: the NEXT cycle at the end of the log goes. */
-static void ring_pop(Sa1 *sa1) {
-  const uint32_t last = --sa1->cpu_ring_count;
-  sa1->cpu_ring_on[RING(last)->memory]--;
-  if (sa1->cpu_ring_last_bus == (int64_t)last) {
-    const uint32_t oldest = sa1->cpu_ring_first;
-    int64_t i = (int64_t)last - 1;
+/* A cycle that no longer is the S-CPU's next: the predicted NEXT cycle goes (`index`: it is at the end
+ * of the log, or a few entries before it when a general DMA's slots were logged after it). */
+static void ring_remove(Sa1 *sa1, uint32_t index) {
+  const uint32_t n = sa1->cpu_ring_count, oldest = sa1->cpu_ring_first;
+  sa1->cpu_ring_on[RING(index)->memory]--;
+  for (uint32_t i = index; i + 1 < n; i++) *RING(i) = *RING(i + 1);
+  sa1->cpu_ring_count = n - 1;
+  if (sa1->cpu_ring_last_bus >= (int64_t)index) {
+    int64_t i = (int64_t)n - 2;
     while (i >= (int64_t)oldest && RING((uint32_t)i)->kind != SA1_CPU_CYCLE_BUS) i--;
     sa1->cpu_ring_last_bus = i >= (int64_t)oldest ? i : -1;
   }
 }
+static void ring_pop(Sa1 *sa1) { ring_remove(sa1, sa1->cpu_ring_count - 1); }
 
 static void idle_close(Sa1 *sa1, uint64_t at) {
   if (!sa1->idle_count) return;
@@ -372,6 +376,7 @@ static void idle_open(Sa1 *sa1, uint64_t start, uint32_t length) {
     if (start + SA1_CPU_RING_JUMP < last->start) sa1->idle_count = 0;   /* the clock went back: a state was loaded */
   }
   if (sa1->cpu_ring_count > sa1->cpu_ring_first && RING(sa1->cpu_ring_count - 1)->predicted) ring_pop(sa1);
+  sa1->has_predicted = false;
   const uint32_t address = sa1->cpu_ring_last_bus >= (int64_t)sa1->cpu_ring_first
                                ? RING((uint32_t)sa1->cpu_ring_last_bus)->address : sa1->cpu_bus_address;
   Sa1IdleSpan *s = &sa1->idle[sa1->idle_count++ % SA1_IDLE_SPANS];
@@ -407,15 +412,24 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
   if (kind == SA1_CPU_CYCLE_NEXT) {
     kind = SA1_CPU_CYCLE_BUS;
     predicted = true;
-  } else if (sa1->cpu_ring_count && RING(sa1->cpu_ring_count - 1)->predicted &&
-             start < RING(sa1->cpu_ring_count - 1)->end) {
+    sa1->has_predicted = true;
+  } else if (sa1->has_predicted && kind != SA1_CPU_CYCLE_DMA) {
     /* The instruction's own first cycle (or what comes before it) is where the S-CPU's next was
      * taken to be. */
-    ring_pop(sa1);
+    sa1->has_predicted = false;
+    const uint32_t count = sa1->cpu_ring_count, first = sa1->cpu_ring_first;
+    for (uint32_t i = count; i > first && i + 6 > count; --i) {
+      const Sa1CpuCycle *p = RING(i - 1);
+      if (p->predicted) {
+        if (start < p->end) ring_remove(sa1, i - 1);
+        break;
+      }
+    }
   }
   uint32_t n = sa1->cpu_ring_count;
   if (n && start + SA1_CPU_RING_JUMP < RING(n - 1)->start) {   /* the clock went back: a state was loaded */
     sa1->cpu_ring_count = n = 0;
+    sa1->has_predicted = false;
     sa1->idle_count = 0;
     sa1->idle_memories = 0;
     sa1->cpu_ring_first = 0;
@@ -2035,6 +2049,7 @@ void sa1_reset(Sa1 *sa1) {
   sa1->cpu_ring_first = 0;
   sa1->cpu_ring_last_bus = -1;
   sa1->cpu_ring_hint_q = 0;
+  sa1->has_predicted = false;
   sa1->idle_count = 0;
   sa1->idle_memories = 0;
   memset(&sa1->fetch, 0, sizeof(sa1->fetch));

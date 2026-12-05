@@ -224,14 +224,38 @@ static void bridge_note_cycle(unsigned speed, bool read) {
  * once). An internal cycle keeps the address of the access before it on the bus. */
 static uint32_t s_sa1_bus_adr;
 static uint64_t s_sa1_refresh_i0 = UINT64_MAX;
+static uint32_t s_sa1_refresh_len;
+/* A halt (a general DMA, an HDMA) that starts after the running instruction's last cycle comes after
+ * the opcode fetch that follows it, which the CPU clock charges after the halt (it is the next
+ * instruction's first cycle). For the SA-1's log that fetch comes before the halt: the halts noted
+ * while the instruction runs and in the walk at its end are kept (`s_sa1_halts`); when one starts at or
+ * after the end of the instruction's own cycles, everything the CPU clock took beyond them (the halts,
+ * the DRAM refreshes charged in them) is how far back the next instruction's first cycle moves
+ * (`early_next`, valid only where the instruction ended, `early_at`). */
+static struct { uint64_t start, length; } s_sa1_halts[4];
+static unsigned s_sa1_halt_n;
+static uint64_t s_sa1_insn_i0, s_sa1_early_next, s_sa1_early_at;
+/* Clocks the running instruction's refresh stall logged so far has moved its later cycles by. */
+uint32_t interp_bridge_sa1_log_shift(void) {
+    return s_sa1_log && s_interp_bus_cpu && s_sa1_refresh_i0 == s_interp_bus_cpu->master_cycles ? s_sa1_refresh_len : 0u;
+}
+void interp_bridge_sa1_halt(uint64_t start, uint64_t length) {
+    if (s_sa1_log && length && s_sa1_halt_n < 4) { s_sa1_halts[s_sa1_halt_n].start = start; s_sa1_halts[s_sa1_halt_n].length = length; s_sa1_halt_n++; }
+}
 __attribute__((noinline))
 static void bridge_note_sa1_cycle(unsigned length, bool read, bool has_adr, uint32_t adr) {
     const uint32_t off = (uint32_t)(s_interp_bus_master + s_interp_idle_master);
     const uint32_t sync = off + (has_adr ? (read ? length - 4u : length) : 6u);
-    const uint64_t i0 = s_interp_bus_cpu->master_cycles;
+    uint64_t i0 = s_interp_bus_cpu->master_cycles;
     const uint32_t stall = snes_refresh_stall(g_snes, i0, sync);
+    if (!off && s_sa1_early_next) {
+        /* the first cycle after a general DMA ran before it */
+        if (s_sa1_early_at == i0 && !stall) i0 -= s_sa1_early_next;
+        s_sa1_early_next = 0;
+    }
     if (stall && s_sa1_refresh_i0 != i0) {
         s_sa1_refresh_i0 = i0;
+        s_sa1_refresh_len = stall;
         g_snes->cart->noteCpuCycle(g_snes->cart, i0 + off, stall, s_sa1_bus_adr, SA1_CPU_CYCLE_REFRESH);
     }
     if (has_adr) s_sa1_bus_adr = adr;
@@ -3963,6 +3987,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         s_interp_bus_timing_active=1;
         s_interp_bus_cpu=cpu;
         s_sa1_log = g_snes && g_snes->cart && g_snes->cart->noteCpuCycle;
+        s_sa1_halt_n = 0;
+        s_sa1_insn_i0 = cpu->master_cycles;
         s_access_adr=0;
         /* Optional first-divergence observability: bus callbacks receive only
          * CpuState, while the live interpreter registers normally stay in the
@@ -4040,7 +4066,22 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                 /* The SA-1 may be brought up to here before the next instruction runs: the
                  * next cycle is its opcode fetch. */
                 const uint32_t next_pc = ((uint32_t)in.k << 16) | in.pc;
-                g_snes->cart->noteCpuCycle(g_snes->cart, cpu->master_cycles, bridge_region_speed(next_pc),
+                const uint64_t end = cpu->master_cycles;
+                uint64_t next_at = end;
+                s_sa1_early_next = 0;
+                if (s_sa1_halt_n) {
+                    /* where the instruction's own cycles end in the log */
+                    const uint64_t own = s_sa1_insn_i0 + _master +
+                        (s_sa1_refresh_i0 == s_sa1_insn_i0 ? s_sa1_refresh_len : 0u);
+                    bool after = false;
+                    for (unsigned h = 0; h < s_sa1_halt_n; h++)
+                        if (s_sa1_halts[h].start >= own) after = true;
+                    /* everything the CPU clock took beyond those cycles (the halts, and the DRAM refreshes
+                     * charged in them) lies after the fetch */
+                    if (after && end > own) { s_sa1_early_next = end - own; s_sa1_early_at = end; next_at = own; }
+                    s_sa1_halt_n = 0;
+                }
+                g_snes->cart->noteCpuCycle(g_snes->cart, next_at, bridge_region_speed(next_pc),
                                            next_pc, SA1_CPU_CYCLE_NEXT);
             }
             if (g_snes && g_snes->cart)
