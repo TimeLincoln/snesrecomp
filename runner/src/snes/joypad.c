@@ -390,6 +390,13 @@ uint8_t joypad_auto_read_reg_addr(Snes *snes, uint16_t reg)
      * live data and would otherwise start getting zeroes).
      */
     if (!g_jp.tap[0] && !g_jp.tap[1]) {
+        /* Hardware: $4218-$421B hold what the last automatic read latched, not the live pad. Before any
+         * automatic read has happened (a game that only polls $4016/7, or has not enabled it yet) keep the
+         * live-pad answer. */
+        if (g_jp.auto_valid) {
+            if (slot > 1) return 0;
+            return (uint8_t)((reg & 1u) ? (g_jp.auto_word[slot] >> 8) : (g_jp.auto_word[slot] & 0xffu));
+        }
         switch (slot) {
         case 0:
             return joypad_auto_read_reg(
