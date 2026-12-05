@@ -21,6 +21,23 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Kept out of the hot paths they hang off (the DMA's: most accesses never see one). */
+#if defined(__GNUC__) || defined(__clang__)
+#define SA1_COLD __attribute__((noinline, cold))
+#elif defined(_MSC_VER)
+#define SA1_COLD __declspec(noinline)
+#else
+#define SA1_COLD
+#endif
+/* For the access-timing code made twice, with and without a DMA's checks (`dma` a constant). */
+#if defined(__GNUC__) || defined(__clang__)
+#define SA1_INLINE inline __attribute__((always_inline))
+#elif defined(_MSC_VER)
+#define SA1_INLINE __forceinline
+#else
+#define SA1_INLINE inline
+#endif
+
 enum {
   SA1_IRAM_SIZE = 2048,
   SA1_MASTER_CLOCKS_PER_CPU_CYCLE = 2,
@@ -53,6 +70,35 @@ typedef struct Sa1RomPrefetch {
   uint64_t branch_read;
   bool branch;
 } Sa1RomPrefetch;
+
+/* A shared-memory access the SA-1 CPU made while a DMA ran (accurate model). */
+typedef struct Sa1Claim {
+  uint64_t start, end;
+  uint8_t memory;
+} Sa1Claim;
+
+/* The kinds of normal DMA the accurate model runs as a bus master of its own. */
+enum { SA1_DMA_NONE, SA1_DMA_ROM_IRAM, SA1_DMA_ROM_BWRAM, SA1_DMA_IRAM_BWRAM, SA1_DMA_BWRAM_IRAM };
+enum { SA1_DMA_CLAIMS = 16 };
+
+/* Normal DMA (accurate model). It moves its bytes beside the SA-1 CPU, each in a slot of its own
+ * (dma_slot); a byte is made once the SA-1 has been brought past its slot's end. */
+typedef struct Sa1Dma {
+  uint8_t kind;               /* SA1_DMA_*: the transfer running or the latest one */
+  bool active;                /* bytes left to move */
+  uint32_t left;
+  uint64_t start;             /* clock it started (the end of the register write) */
+  uint64_t clock;             /* the end of the latest byte: the next one starts no earlier */
+  uint64_t end;               /* the end of its last byte (or the clock it was stopped) */
+  /* ROM source: the 16-bit word read latest, when its read ends, and the clock the read of the
+   * next may start (as soon as the transfer starts on this one). */
+  uint32_t rom_word;
+  bool rom_valid;
+  uint64_t rom_ready, rom_next;
+  /* The CPU's accesses to I-RAM and BW-RAM while it ran, which a byte's slot avoids. */
+  Sa1Claim claims[SA1_DMA_CLAIMS];
+  uint32_t claim_count;
+} Sa1Dma;
 
 typedef struct Sa1Io {
   /* $2200-$220f: CPU control and interrupt communication. */
@@ -141,7 +187,7 @@ struct Sa1 {
    * two SA-1 cycles, and holds the word the program is running from (`current`) and the one
    * after it (`next`), which it starts to read as soon as the program starts on the current
    * one. `branch_read` is the start of a taken branch's last cycle, in which it already reads
-   * the branch target. Part of the instruction snapshot; not saved (a loaded state reads
+   * the branch target. Part of the instruction snapshot; saved from v15 (an older state reads
    * again). */
   Sa1RomPrefetch fetch;
   /* Timed models (accurate, fast): the instruction in progress. A sync that
@@ -174,6 +220,8 @@ struct Sa1 {
   uint64_t ev_target;
   bool ev_stopped;
   bool ev_resumed;             /* the ROM controller is past the replayed events */
+  bool ev_running;             /* an instruction is being run (ev_* describe it) */
+  bool ev_blocked;             /* the access waits on a DMA that outlasts ev_target */
   uint32_t ev_events;          /* bus and internal cycles, for the self-check */
   uint64_t ev_last_start;      /* start of the latest bus or internal cycle */
   uint8_t first_read;
@@ -182,6 +230,10 @@ struct Sa1 {
   void *observer_context;
   uint32_t observer_addresses[4];
   size_t observer_count;
+  /* Normal DMA in progress (accurate model). Saved (v15). */
+  Sa1Dma dma;
+  /* The clock of the latest sync: the S-CPU's when it writes a register. Saved (v15). */
+  uint64_t sync_clock;
 };
 
 static uint8_t sa1_bus_read(void *opaque, uint32_t address);
@@ -414,9 +466,29 @@ static uint64_t free_pair(Sa1 *sa1, int memory, uint64_t at) {
   return at;
 }
 
+SA1_COLD static uint64_t dma_cpu_wait(Sa1 *sa1, int memory, uint64_t at, uint64_t clocks);
+
+/* The first clock at or after `at` from which a normal DMA leaves `memory` to the CPU for an
+ * access of `clocks` (dma_cpu_wait); at once without `dma` (no transfer to mind: sa1_access) or
+ * when none runs and the latest one ended by `at`. */
+static SA1_INLINE uint64_t dma_cpu_free(Sa1 *sa1, bool dma, int memory, uint64_t at,
+                                        uint64_t clocks) {
+  if (!dma || (!sa1->dma.active && at >= sa1->dma.end)) return at;
+  return dma_cpu_wait(sa1, memory, at, clocks);
+}
+
+/* Whether a DMA from ROM started between a ROM word's read (from `read`) and its use at `at`:
+ * the transfer reads through the ROM controller, which loses the words it held for the CPU. */
+static SA1_INLINE bool dma_took_rom(const Sa1 *sa1, bool dma, uint64_t read, uint64_t at) {
+  const uint8_t kind = sa1->dma.kind;
+  return dma && read < sa1->dma.start && sa1->dma.start <= at &&
+         (kind == SA1_DMA_ROM_IRAM || kind == SA1_DMA_ROM_BWRAM);
+}
+
 /* The end of a ROM word read that starts no earlier than `at`: two SA-1 cycles in a row. */
-static uint64_t rom_read_end(Sa1 *sa1, uint64_t at) {
-  return free_pair(sa1, SA1_MEM_ROM, at) + 2 * SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+static SA1_INLINE uint64_t rom_read_end(Sa1 *sa1, bool dma, uint64_t at) {
+  const uint64_t clocks = 2 * SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+  return free_pair(sa1, SA1_MEM_ROM, dma_cpu_free(sa1, dma, SA1_MEM_ROM, at, clocks)) + clocks;
 }
 
 static uint32_t rom_next_word(uint32_t word) {
@@ -431,14 +503,16 @@ static uint32_t rom_next_word(uint32_t word) {
  * a jump to an even address costs one cycle and to an odd one two, a taken branch nothing to
  * an even address and one to an odd one (bsnes charges one cycle for every jump, and for a
  * branch to an odd address). */
-static uint32_t fetch_cycles(Sa1 *sa1, uint32_t address, uint64_t at) {
+static SA1_INLINE uint32_t fetch_cycles(Sa1 *sa1, bool dma, uint32_t address, uint64_t at) {
   const uint64_t step = SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
   Sa1RomPrefetch *rom = &sa1->fetch;
   const uint32_t word = address & 0xfffffeu;
-  if (!(address & 1u) || !rom->current.valid || rom->current.word != word) {
+  if (!(address & 1u) || !rom->current.valid || rom->current.word != word ||
+      dma_took_rom(sa1, dma, rom->current.start, at)) {
     uint64_t from = rom->branch && rom->branch_read < at ? rom->branch_read : at;
     if (rom->next.valid && rom->next.word == word) from = rom->next.start;
-    rom->current = (Sa1RomWord){word, from, rom_read_end(sa1, from), true};
+    if (dma_took_rom(sa1, dma, from, at)) from = at;
+    rom->current = (Sa1RomWord){word, from, rom_read_end(sa1, dma, from), true};
     const uint64_t start = rom->current.ready > at ? rom->current.ready : at;
     rom->next = (Sa1RomWord){rom_next_word(word), start, 0, true};
   }
@@ -451,22 +525,33 @@ static uint32_t fetch_cycles(Sa1 *sa1, uint32_t address, uint64_t at) {
  * that begins at the SA-1 clock `at`. Accurate model (hardware; MiSTer SA1.vhd for the
  * arbitration): an I-RAM access takes one SA-1 cycle the S-CPU leaves I-RAM free, a BW-RAM
  * access two such cycles in a row, a ROM data access one, a program fetch from ROM goes
- * through the ROM controller (fetch_cycles). `fetch` marks a program fetch. */
-static uint32_t access_cycles_at(Sa1 *sa1, uint32_t address, uint64_t at, bool fetch) {
+ * through the ROM controller (fetch_cycles). `fetch` marks a program fetch. A normal DMA keeps
+ * some memories from the CPU until its end (dma_cpu_free; `dma`: a transfer may be running). */
+static SA1_INLINE uint32_t access_cycles_with(Sa1 *sa1, bool dma, uint32_t address, uint64_t at,
+                                              bool fetch) {
   const uint64_t step = SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
   if (sa1_timing() != SA1_TIMING_ACCURATE) {
     if (sa1_bwram_address(address)) return 2;
     return 1;
   }
   if (sa1_rom_address(address)) {
-    if (fetch) return fetch_cycles(sa1, address, at);
-    return (uint32_t)((free_cycle(sa1, SA1_MEM_ROM, at) - at) / step) + 1;
+    if (fetch) return fetch_cycles(sa1, dma, address, at);
+    const uint64_t from = dma_cpu_free(sa1, dma, SA1_MEM_ROM, at, step);
+    return (uint32_t)((free_cycle(sa1, SA1_MEM_ROM, from) - at) / step) + 1;
   }
-  if (sa1_bwram_address(address))
-    return (uint32_t)((free_pair(sa1, SA1_MEM_BWRAM, at) - at) / step) + 2;
-  if (sa1_iram_address(address))
-    return (uint32_t)((free_cycle(sa1, SA1_MEM_IRAM, at) - at) / step) + 1;
+  if (sa1_bwram_address(address)) {
+    const uint64_t from = dma_cpu_free(sa1, dma, SA1_MEM_BWRAM, at, 2 * step);
+    return (uint32_t)((free_pair(sa1, SA1_MEM_BWRAM, from) - at) / step) + 2;
+  }
+  if (sa1_iram_address(address)) {
+    const uint64_t from = dma_cpu_free(sa1, dma, SA1_MEM_IRAM, at, step);
+    return (uint32_t)((free_cycle(sa1, SA1_MEM_IRAM, from) - at) / step) + 1;
+  }
   return 1;
+}
+
+static uint32_t access_cycles_at(Sa1 *sa1, uint32_t address, uint64_t at, bool fetch) {
+  return access_cycles_with(sa1, false, address, at, fetch);
 }
 
 /* Whether a read at `address` is a program fetch of the instruction being run: one of the
@@ -483,6 +568,31 @@ static uint32_t access_cycles(Sa1 *sa1, uint32_t address, uint64_t at) {
 }
 
 static int sa1_event(Sa1 *sa1, uint32_t cycles, bool access);
+SA1_COLD static int sa1_access_dma(Sa1 *sa1, uint32_t address, bool fetch, bool access);
+SA1_COLD static void dma_advance(Sa1 *sa1, uint64_t limit);
+static void dma_claim(Sa1 *sa1, uint32_t address);
+
+/* sa1_access beside a normal DMA (accurate model). The transfer's bytes up to the access are made
+ * first: the access sees them, and they had the memories before it; the access, once made, is
+ * one the transfer's later bytes avoid. */
+SA1_COLD static int sa1_access_dma(Sa1 *sa1, uint32_t address, bool fetch, bool access) {
+  if (sa1->dma.active) dma_advance(sa1, sa1->ev_clock);
+  const Sa1RomPrefetch before = sa1->fetch;
+  const uint32_t cycles = access_cycles_with(sa1, true, address, sa1->ev_clock, fetch);
+  int made;
+  if (sa1->ev_blocked) {
+    /* Waits on the transfer past the clock the SA-1 is brought up to: stopped like an access
+     * that would end there (even one that does not stop for it, as the interrupt entry's). */
+    sa1->ev_blocked = false;
+    sa1->ev_stopped = true;
+    made = 2;
+  } else {
+    made = sa1_event(sa1, cycles, access);
+  }
+  if (made == 2) sa1->fetch = before;
+  else if (sa1->dma.active) dma_claim(sa1, address);
+  return made;
+}
 
 /* A bus access of the instruction being run, as sa1_event. Its cycles are worked out, and the
  * ROM controller moved on, only when it is made: not when a rerun of the instruction replays
@@ -494,6 +604,7 @@ static int sa1_access(Sa1 *sa1, uint32_t address, bool fetch, bool access) {
     sa1->fetch = sa1->step.fetch_resume;
     sa1->ev_resumed = true;
   }
+  if (sa1->dma.kind) return sa1_access_dma(sa1, address, fetch, access);
   const Sa1RomPrefetch before = sa1->fetch;
   const int made = sa1_event(sa1, access_cycles_at(sa1, address, sa1->ev_clock, fetch), access);
   if (made == 2) sa1->fetch = before;
@@ -892,6 +1003,202 @@ static uint8_t dma_source_read(Sa1 *sa1, uint32_t address) {
   return sa1->open_bus;
 }
 
+/* Normal DMA as a bus master beside the SA-1 CPU (accurate model). Hardware (the speed test's
+ * SA-1 DMA results; MiSTer SA1.vhd and its issue 350 for the bus): ROM to I-RAM moves a byte per
+ * SA-1 cycle, reading the ROM a 16-bit word per two cycles ahead of use; every transfer with
+ * BW-RAM a byte per BW-RAM access (two cycles), using I-RAM in one of them. The S-CPU always has
+ * the memories first (cpu_holds). The SA-1 CPU gets no ROM while ROM is the source; with the
+ * priority bit (DPRIO) it waits for the end on BW-RAM, and on I-RAM when the transfer writes it
+ * every cycle; without it, its access goes first and the transfer slips past (dma_claim). The CPU
+ * shares I-RAM with a BW-RAM transfer: it has the cycle the transfer does not use (hardware: the
+ * CPU's loop on I-RAM runs at full speed through an I-RAM/BW-RAM DMA, DPRIO or not, and the DMA
+ * no slower than ROM to BW-RAM). */
+static int dma_kind_of(const Sa1Io *io) {
+  if (io->dma_source == 0) return io->dma_dest_bwram ? SA1_DMA_ROM_BWRAM : SA1_DMA_ROM_IRAM;
+  if (io->dma_source == 1 && !io->dma_dest_bwram) return SA1_DMA_BWRAM_IRAM;
+  if (io->dma_source == 2 && io->dma_dest_bwram) return SA1_DMA_IRAM_BWRAM;
+  return SA1_DMA_NONE;
+}
+
+static bool dma_uses(int kind, int memory) {
+  switch (memory) {
+  case SA1_MEM_ROM: return kind == SA1_DMA_ROM_IRAM || kind == SA1_DMA_ROM_BWRAM;
+  case SA1_MEM_BWRAM: return kind != SA1_DMA_NONE && kind != SA1_DMA_ROM_IRAM;
+  case SA1_MEM_IRAM: return kind != SA1_DMA_NONE && kind != SA1_DMA_ROM_BWRAM;
+  default: return false;
+  }
+}
+
+/* Whether the transfer keeps `memory` from the SA-1 CPU until its end. */
+static bool dma_holds_for_cpu(const Sa1 *sa1, int memory) {
+  const int kind = sa1->dma.kind;
+  if (memory == SA1_MEM_ROM) return dma_uses(kind, memory);
+  if (!sa1->io.dma_priority) return false;
+  if (memory == SA1_MEM_BWRAM) return dma_uses(kind, memory);
+  return memory == SA1_MEM_IRAM && kind == SA1_DMA_ROM_IRAM;
+}
+
+static bool dma_claimed(const Sa1Dma *d, int memory, uint64_t t0, uint64_t t1) {
+  const uint32_t n = d->claim_count < SA1_DMA_CLAIMS ? d->claim_count : SA1_DMA_CLAIMS;
+  for (uint32_t i = 0; i < n; i++) {
+    const Sa1Claim *c = &d->claims[i];
+    if (c->memory == memory && c->start < t1 && t0 < c->end) return true;
+  }
+  return false;
+}
+
+/* The CPU access just made at `address` (it ended at ev_clock), for the transfer to avoid. */
+static void dma_claim(Sa1 *sa1, uint32_t address) {
+  Sa1Dma *d = &sa1->dma;
+  int memory;
+  uint64_t clocks;
+  if (sa1_iram_address(address)) memory = SA1_MEM_IRAM, clocks = SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+  else if (sa1_bwram_address(address)) memory = SA1_MEM_BWRAM, clocks = 2 * SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+  else return;
+  if (!dma_uses(d->kind, memory) || sa1->ev_clock <= d->clock) return;
+  Sa1Claim *c = &d->claims[d->claim_count++ % SA1_DMA_CLAIMS];
+  c->start = sa1->ev_clock - clocks;
+  c->end = sa1->ev_clock;
+  c->memory = (uint8_t)memory;
+}
+
+/* Whether the transfer may not use I-RAM for the SA-1 cycle at `t` / BW-RAM for the two. */
+static bool dma_iram_busy(Sa1 *sa1, uint64_t t) {
+  const uint64_t t1 = t + SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+  return cpu_holds(sa1, SA1_MEM_IRAM, t, t1) || dma_claimed(&sa1->dma, SA1_MEM_IRAM, t, t1);
+}
+static bool dma_bwram_busy(Sa1 *sa1, uint64_t t) {
+  const uint64_t t1 = t + 2 * SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+  return cpu_holds(sa1, SA1_MEM_BWRAM, t, t1) || dma_claimed(&sa1->dma, SA1_MEM_BWRAM, t, t1);
+}
+
+/* The slot of the transfer's next byte, as things stand. */
+typedef struct Sa1DmaSlot {
+  uint64_t start, end;
+  uint64_t rom_ready;         /* ROM source: the end of its word's read */
+  uint32_t word;
+  bool new_word;              /* the word is read for this byte */
+} Sa1DmaSlot;
+
+static Sa1DmaSlot dma_slot(Sa1 *sa1) {
+  const Sa1Dma *d = &sa1->dma;
+  const uint64_t step = SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+  Sa1DmaSlot s = {0};
+  uint64_t t = d->clock;
+  if (dma_uses(d->kind, SA1_MEM_ROM)) {
+    s.word = sa1->io.dma_source_address & 0xfffffeu;
+    if (d->rom_valid && d->rom_word == s.word) {
+      s.rom_ready = d->rom_ready;
+    } else {
+      s.new_word = true;
+      s.rom_ready = free_pair(sa1, SA1_MEM_ROM, d->rom_next) + 2 * step;
+    }
+    if (t < s.rom_ready) t = s.rom_ready;
+  }
+  for (int n = 0; n < 4 * SA1_WAIT_LIMIT; n++, t += step) {
+    if (d->kind == SA1_DMA_ROM_IRAM) {
+      if (!dma_iram_busy(sa1, t)) break;
+      continue;
+    }
+    if (dma_bwram_busy(sa1, t)) continue;
+    if (d->kind == SA1_DMA_ROM_BWRAM || !dma_iram_busy(sa1, t) || !dma_iram_busy(sa1, t + step))
+      break;
+  }
+  s.start = t;
+  s.end = t + (d->kind == SA1_DMA_ROM_IRAM ? step : 2 * step);
+  return s;
+}
+
+/* Move the next byte in its slot `s`. */
+static void dma_byte(Sa1 *sa1, const Sa1DmaSlot *s) {
+  Sa1Dma *d = &sa1->dma;
+  const uint32_t source = sa1->io.dma_source_address;
+  uint8_t data;
+  if (dma_uses(d->kind, SA1_MEM_ROM))
+    data = rom_cpu_read(sa1, (uint8_t)(source >> 16), (uint16_t)source, sa1->open_bus);
+  else if (d->kind == SA1_DMA_BWRAM_IRAM) data = bwram_read_raw(sa1, source);
+  else data = iram_read(sa1, source);
+  if (dma_uses(d->kind, SA1_MEM_BWRAM)) {
+    if (bwram_write_allowed(sa1, sa1->io.dma_dest_address))
+      bwram_write_raw(sa1, sa1->io.dma_dest_address, data);
+  } else {
+    sa1->iram[sa1->io.dma_dest_address & 0x07ff] = data;   /* DMA is not subject to CIWP. */
+  }
+  if (s->new_word) {
+    d->rom_word = s->word;
+    d->rom_valid = true;
+    d->rom_ready = s->rom_ready;
+    d->rom_next = s->start;
+  }
+  sa1->io.dma_source_address = (sa1->io.dma_source_address + 1u) & 0xffffffu;
+  sa1->io.dma_dest_address = (sa1->io.dma_dest_address + 1u) & 0xffffffu;
+  d->left--;
+  sa1->io.dma_count = (uint16_t)d->left;
+  d->clock = s->end;
+  if (!d->left) {
+    d->active = false;
+    d->end = s->end;
+    dma_finish(sa1);
+  }
+}
+
+/* Make the transfer's bytes whose slots end by `limit`. Every CPU access before then has been
+ * made (a byte's slot avoids them), so later calls do not change these bytes. */
+SA1_COLD static void dma_advance(Sa1 *sa1, uint64_t limit) {
+  Sa1Dma *d = &sa1->dma;
+  while (d->active && d->clock + SA1_MASTER_CLOCKS_PER_CPU_CYCLE <= limit) {
+    const Sa1DmaSlot s = dma_slot(sa1);
+    if (s.end > limit) break;
+    dma_byte(sa1, &s);
+  }
+}
+
+/* dma_cpu_free with a transfer running or ended after `at`. When the transfer holds `memory` past
+ * the clock the SA-1 is being brought up to, the access is not made yet (ev_blocked): the CPU
+ * waits, so the transfer's bytes up to there are made now. */
+SA1_COLD static uint64_t dma_cpu_wait(Sa1 *sa1, int memory, uint64_t at, uint64_t clocks) {
+  Sa1Dma *d = &sa1->dma;
+  if (d->kind == SA1_DMA_NONE || at + clocks <= d->start || !dma_holds_for_cpu(sa1, memory))
+    return at;
+  if (d->active) {
+    dma_advance(sa1, sa1->ev_target);
+    if (d->active) {
+      sa1->ev_blocked = true;
+      return at;
+    }
+  }
+  return at < d->end ? d->end : at;
+}
+
+/* The clock a register write happens at: the end of the SA-1's write cycle, or the S-CPU's. */
+static uint64_t sa1_now(const Sa1 *sa1) {
+  return sa1->ev_running ? sa1->ev_clock : sa1->sync_clock;
+}
+
+/* Forget a transfer the CPU is past (an instruction of its ended at or after the transfer's end):
+ * it no longer changes any access, and the words a ROM source took from the controller are
+ * dropped now. The accesses then take the fast way (sa1_access). */
+SA1_COLD static void dma_retire(Sa1 *sa1) {
+  Sa1Dma *d = &sa1->dma;
+  Sa1RomPrefetch *rom = &sa1->fetch;
+  if (dma_uses(d->kind, SA1_MEM_ROM)) {
+    if (rom->current.start < d->start) rom->current.valid = false;
+    if (rom->next.start < d->start) rom->next.valid = false;
+  }
+  d->kind = SA1_DMA_NONE;
+}
+
+static void dma_start(Sa1 *sa1) {
+  Sa1Dma *d = &sa1->dma;
+  const uint64_t now = sa1_now(sa1);
+  dma_advance(sa1, now);
+  memset(d, 0, sizeof(*d));
+  d->kind = (uint8_t)dma_kind_of(&sa1->io);
+  d->active = true;
+  d->left = sa1->io.dma_count ? sa1->io.dma_count : 0x10000u;
+  d->start = d->clock = d->rom_next = now;
+}
+
 static void dma_normal(Sa1 *sa1) {
   uint32_t count = sa1->io.dma_count ? sa1->io.dma_count : 0x10000u;
   /* ares' cycle-level core charges these clocks inside dmaNormal(). They are
@@ -914,6 +1221,13 @@ static void dma_normal(Sa1 *sa1) {
   }
   sa1->io.dma_count = 0;
   dma_finish(sa1);
+}
+
+/* A normal DMA's start: as a bus master of its own in the accurate model (the other kinds,
+ * I-RAM to I-RAM and BW-RAM to BW-RAM, and the other models move everything at once). */
+static void dma_begin(Sa1 *sa1) {
+  if (sa1_timing() == SA1_TIMING_ACCURATE && dma_kind_of(&sa1->io) != SA1_DMA_NONE) dma_start(sa1);
+  else dma_normal(sa1);
 }
 
 static void dma_cc1_begin(Sa1 *sa1) {
@@ -1006,7 +1320,7 @@ static void io_write_shared(Sa1 *sa1, uint16_t address, uint8_t data) {
           (sa1->io.dma_dest_address & 0xff00ffu) | ((uint32_t)data << 8);
       if (sa1->io.dma_enable) {
         if (!sa1->io.char_conversion_enable &&
-            !sa1->io.dma_dest_bwram) dma_normal(sa1);
+            !sa1->io.dma_dest_bwram) dma_begin(sa1);
         else if (sa1->io.char_conversion_enable &&
                  sa1->io.char_conversion_select) dma_cc1_begin(sa1);
       }
@@ -1015,7 +1329,7 @@ static void io_write_shared(Sa1 *sa1, uint16_t address, uint8_t data) {
       sa1->io.dma_dest_address =
           (sa1->io.dma_dest_address & 0x00ffffu) | ((uint32_t)data << 16);
       if (sa1->io.dma_enable && !sa1->io.char_conversion_enable &&
-          sa1->io.dma_dest_bwram) dma_normal(sa1);
+          sa1->io.dma_dest_bwram) dma_begin(sa1);
       break;
   }
 }
@@ -1177,6 +1491,14 @@ static void io_write_sa1(Sa1 *sa1, uint16_t address, uint8_t data) {
     case 0x2227: sa1->io.sa1_bwram_write_enable = (data & 0x80) != 0; break;
     case 0x222a: sa1->io.sa1_iram_write_mask = data; break;
     case 0x2230:
+      if (sa1->dma.active) {
+        /* The bytes before the write; clearing the enable stops the transfer (no interrupt). */
+        dma_advance(sa1, sa1_now(sa1));
+        if (!(data & 0x80) && sa1->dma.active) {
+          sa1->dma.active = false;
+          sa1->dma.end = sa1_now(sa1);
+        }
+      }
       sa1->io.dma_source = data & 3u;
       sa1->io.dma_dest_bwram = (data & 4) != 0;
       sa1->io.char_conversion_select = (data & 0x10) != 0;
@@ -1558,6 +1880,8 @@ void sa1_reset(Sa1 *sa1) {
   sa1->cpu_ring_last_bus = -1;
   sa1->cpu_ring_hint_q = sa1->cpu_ring_hint_r = 0;
   memset(&sa1->fetch, 0, sizeof(sa1->fetch));
+  memset(&sa1->dma, 0, sizeof(sa1->dma));
+  sa1->sync_clock = 0;
 }
 
 void sa1_set_cpu_bus_address(Sa1 *sa1, uint32_t address) {
@@ -1632,6 +1956,8 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
       continue;
     }
     if (!sa1->step.partial) {
+      /* A DMA's bytes up to the next instruction (or WAI cycle): it polls the end interrupt. */
+      if (sa1->dma.active) dma_advance(sa1, sa1->master_clock);
       sa1_request_interrupt(sa1);
       if (!sa1->cpu->waiting && !sa1->cpu->stopped) {
         /* As the 65816 (bsnes' lastCycle): the interrupt was polled at the
@@ -1672,18 +1998,21 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
     uint8_t capture_mx = ((uint8_t)sa1->cpu->mf << 1) | (uint8_t)sa1->cpu->xf;
     uint8_t capture_e = sa1->cpu->e;
     sa1->ev_resumed = false;
+    sa1->ev_running = true;
     if (interrupt) {
       /* The entry reads the program counter's byte, then an internal cycle. */
       sa1_access(sa1, capture_pc, true, false);
       sa1_event(sa1, 1, false);
     }
     int cycles = interp816_runOpcode(sa1->cpu);
+    sa1->ev_running = false;
     if (sa1->ev_stopped) {
       /* Reached the S-CPU's clock: rewind to the instruction's start and
-       * finish it at a later sync. */
+       * finish it at a later sync. A DMA runs up to the access not made. */
       *sa1->cpu = sa1->step.snapshot;
       if (sa1->ev_resumed) sa1->step.fetch_resume = sa1->fetch;
       sa1->step.partial = true;
+      if (sa1->dma.active) dma_advance(sa1, sa1->ev_clock < master_clock ? sa1->ev_clock : master_clock);
       return;
     }
     if (cycles < 1) cycles = 1;
@@ -1695,6 +2024,7 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
       sa1->step.pending = 0;
       sa1->step.pending_polled = true;
     } else if (sa1->ev_last_start < master_clock) {
+      if (sa1->dma.active) dma_advance(sa1, sa1->ev_last_start);
       uint8_t op = sa1->first_read;
       bool i = (op == 0x58 || op == 0x78 || op == 0x28 || op == 0xc2 || op == 0xe2)
              ? sa1->step.snapshot.i : sa1->cpu->i;
@@ -1725,16 +2055,24 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
       tier2_capture_cpu_instruction(1, capture_pc, capture_mx, capture_e, (unsigned)cycles);
     uint32_t clocks = (uint32_t)(sa1->ev_clock - sa1->step.start);
     sa1->master_clock = sa1->ev_clock;
+    if (sa1->dma.kind && !sa1->dma.active && sa1->master_clock >= sa1->dma.end) dma_retire(sa1);
     timer_advance(sa1, clocks);
     interp816_account(INTERP816_DOMAIN_SA1,
                       clocks / SA1_MASTER_CLOCKS_PER_CPU_CYCLE);
     sa1->instructions++;
     sa1->interrupt_vector_kind = 0;
   }
+  if (sa1->dma.active) dma_advance(sa1, master_clock);
 }
 
 void sa1_sync(Sa1 *sa1, uint64_t master_clock) {
-  if (!sa1 || master_clock <= sa1->master_clock) return;
+  if (!sa1) return;
+  if (master_clock > sa1->sync_clock) sa1->sync_clock = master_clock;
+  if (master_clock <= sa1->master_clock) {
+    /* The SA-1 is past this clock; a DMA catches up to it. */
+    if (sa1->dma.active && !sa1->step.partial) dma_advance(sa1, master_clock);
+    return;
+  }
   if (sa1_timing() != SA1_TIMING_HYBRID) {
     sa1_sync_timed(sa1, master_clock);
     return;
@@ -1836,5 +2174,17 @@ void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
   } else {
     sa1->step.partial = false;
     sa1->step.count = 0;
+  }
+  /* v15: a normal DMA in progress (accurate model; older states made a DMA at once) and the ROM
+   * controller's words (older states read them again). */
+  if (snes_saveload_get_version() >= 15) {
+    sli->func(sli, &sa1->dma, sizeof(sa1->dma));
+    sli->func(sli, &sa1->sync_clock, sizeof(sa1->sync_clock));
+    sli->func(sli, &sa1->fetch, sizeof(sa1->fetch));
+    sli->func(sli, &sa1->step.fetch, sizeof(sa1->step.fetch));
+    sli->func(sli, &sa1->step.fetch_resume, sizeof(sa1->step.fetch_resume));
+  } else {
+    memset(&sa1->dma, 0, sizeof(sa1->dma));
+    sa1->sync_clock = sa1->master_clock;
   }
 }

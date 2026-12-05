@@ -487,7 +487,10 @@ static uint64_t fp_fnv1a(const uint8_t *p, size_t n) {
  *      v11/v12 files load with none in progress. */
 /* v14: the multiply/divide in flight (kind, steps left, register, clock) after
  *      the field parity. Older files load with none running. */
-#define RTL_SAV_VERSION 14u /* In-flight multiply/divide. */
+/* v15: the SA-1's normal DMA in progress (accurate model), its latest sync clock and its ROM
+ *      controller's words, after the SA-1 instruction state. Older files load with no DMA running
+ *      and the words read again. */
+#define RTL_SAV_VERSION 15u /* SA-1 DMA in progress. */
 /* States are build-specific. Older blobs lack required live DSP phases. */
 #define RTL_SAV_VERSION_MIN 11u
 /* Independent of sizes supplied by an untrusted snapshot or title payload. */
