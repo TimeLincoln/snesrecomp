@@ -156,8 +156,23 @@ static uint64_t s_wai_done;
 /* Clock the IRQ comparator matched while parked in WAI, 0 when none. */
 static uint64_t s_wai_rise;
 
+/* The SA-1 is told where the S-CPU waits (one note when the wait starts, one at its wake): it idles in
+ * 6-clock cycles on the address of its last cycle from the end of WAI's own cycles. */
+static void wai_note_idle(uint64_t at, bool begin) {
+  if (!g_snes || !g_snes->cart || !g_snes->cart->noteCpuCycle) return;
+  g_snes->cart->noteCpuCycle(g_snes->cart, at, begin ? BFD_WAI_IDLE_CLOCKS : 0, 0,
+                             begin ? SA1_CPU_CYCLE_IDLE : SA1_CPU_CYCLE_IDLE_END);
+}
+
+/* The halt ends with the CPU at clock `at`. */
+static void wai_unhalt(uint64_t at) {
+  if (s_wai_halted && s_wai_done) wai_note_idle(at, false);
+  s_wai_halted = false;
+}
+
 static void wai_halt(void) {
   s_wai_halted = true;
+  wai_note_idle(g_cpu.master_cycles, true);
   s_wai_done = g_cpu.master_cycles;
   s_wai_rise = 0;
 }
@@ -198,9 +213,9 @@ static uint64_t wai_resume_clock(uint64_t done, uint64_t rise) {
 /* End the halt for a line that rose at `rise`, moving the CPU clock on to
  * where hardware resumes; the beam and coprocessors run on with it. */
 static void wai_wake(uint64_t rise) {
-  s_wai_halted = false;
-  if (!s_wai_done) return;
+  if (!s_wai_done) { s_wai_halted = false; return; }
   const uint64_t at = wai_resume_clock(s_wai_done, rise);
+  wai_unhalt(at > g_cpu.master_cycles ? at : g_cpu.master_cycles);
   if (at > g_cpu.master_cycles) advance_parked(at);
 }
 
@@ -383,7 +398,7 @@ static void take_interrupt(uint64_t frame_end, bool nmi) {
 
 static void take_nmi(uint64_t frame_end) {
   g_snes->inNmi = true;
-  s_wai_halted = false;
+  wai_unhalt(g_cpu.master_cycles);
   take_interrupt(frame_end, true);
   g_snes->inNmi = false;
 }
@@ -518,7 +533,7 @@ static void run_frame_exact(void) {
     if (g_cpu.master_cycles >= frame_end)
       break;
     if (irq_wanted()) {
-      s_wai_halted = false;
+      wai_unhalt(g_cpu.master_cycles);
       take_interrupt(frame_end, false);
       continue;
     }
@@ -592,7 +607,7 @@ void snes_beam_frame_driver_run_frame(void) {
   if (!booting && g_snes->nmiEnabled) {
     wai_wake_for_nmi();
     g_snes->inNmi = true;
-    s_wai_halted = false;
+    wai_unhalt(g_cpu.master_cycles);
     run_interrupt(nmi_vector(), frame_end);
     g_snes->inNmi = false;
   }
@@ -632,7 +647,7 @@ void snes_beam_frame_driver_run_frame(void) {
     if (g_cpu.master_cycles >= frame_end)
       break;
     if (irq_wanted()) {
-      s_wai_halted = false;
+      wai_unhalt(g_cpu.master_cycles);
       run_interrupt(irq_vector(), frame_end);
       continue;
     }

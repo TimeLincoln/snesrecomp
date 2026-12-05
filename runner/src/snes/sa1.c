@@ -46,6 +46,7 @@ enum {
   SA1_CPU_RING_REACH = 512, /* clocks a logged cycle is trusted to say what the S-CPU does on */
   SA1_CPU_RING_SKEW = 64,   /* clocks an entry's end may lie before an earlier entry's (a cycle inside a refresh) */
   SA1_CPU_RING_JUMP = 1 << 20,   /* clocks the log's time may go back before it is taken as a new start */
+  SA1_IDLE_SPANS = 8,       /* S-CPU waits (WAI) kept for the conflict checks */
   SA1_WAIT_LIMIT = 64,      /* SA-1 cycles one access waits at most */
 };
 
@@ -61,6 +62,16 @@ typedef struct Sa1CpuCycle {
   uint8_t memory;             /* SA1_MEM_* the address is on, worked out once */
   uint8_t predicted;          /* a NEXT cycle: replaced by the next instruction's own */
 } Sa1CpuCycle;
+
+/* A stretch in which the S-CPU uses no bus but idles on the address of its last cycle (WAI): one entry
+ * from the start of the wait to the wake clock, open (`open`) until the wake; its cycles are `length`
+ * clocks from `start`, never written out. */
+typedef struct Sa1IdleSpan {
+  uint64_t start, end;
+  uint32_t length;
+  uint8_t memory;
+  bool open;
+} Sa1IdleSpan;
 
 typedef struct Sa1RomWord {
   uint32_t word;              /* address of the word's even byte */
@@ -186,6 +197,9 @@ struct Sa1 {
    * last lookup's search ended (the SA-1 asks for clocks that move on slowly). */
   int64_t cpu_ring_last_bus;
   uint32_t cpu_ring_hint_q;
+  Sa1IdleSpan idle[SA1_IDLE_SPANS];   /* the latest waits, in time order */
+  uint32_t idle_count;
+  uint8_t idle_memories;              /* bit per memory (SA1_MEM_*) of the spans kept */
   /* The SA-1's ROM controller (accurate model): it reads the ROM a 16-bit word at a time, in
    * two SA-1 cycles, and holds the word the program is running from (`current`) and the one
    * after it (`next`), which it starts to read as soon as the program starts on the current
@@ -341,9 +355,42 @@ static void ring_pop(Sa1 *sa1) {
   }
 }
 
+static void idle_close(Sa1 *sa1, uint64_t at) {
+  if (!sa1->idle_count) return;
+  Sa1IdleSpan *s = &sa1->idle[(sa1->idle_count - 1) % SA1_IDLE_SPANS];
+  if (!s->open) return;
+  s->open = false;
+  s->end = at > s->start ? at : s->start;
+}
+
+/* The S-CPU waits from `start`: its latest cycle is the last it ran (a predicted next fetch is not),
+ * and it goes on idling on that address. */
+static void idle_open(Sa1 *sa1, uint64_t start, uint32_t length) {
+  idle_close(sa1, start);
+  if (sa1->idle_count) {
+    const Sa1IdleSpan *last = &sa1->idle[(sa1->idle_count - 1) % SA1_IDLE_SPANS];
+    if (start + SA1_CPU_RING_JUMP < last->start) sa1->idle_count = 0;   /* the clock went back: a state was loaded */
+  }
+  if (sa1->cpu_ring_count > sa1->cpu_ring_first && RING(sa1->cpu_ring_count - 1)->predicted) ring_pop(sa1);
+  const uint32_t address = sa1->cpu_ring_last_bus >= (int64_t)sa1->cpu_ring_first
+                               ? RING((uint32_t)sa1->cpu_ring_last_bus)->address : sa1->cpu_bus_address;
+  Sa1IdleSpan *s = &sa1->idle[sa1->idle_count++ % SA1_IDLE_SPANS];
+  s->start = start;
+  s->end = UINT64_MAX;
+  s->length = length ? length : 6;
+  s->memory = (uint8_t)cpu_memory(address);
+  s->open = true;
+  sa1->idle_memories = 0;
+  for (uint32_t i = sa1->idle_count > SA1_IDLE_SPANS ? sa1->idle_count - SA1_IDLE_SPANS : 0; i < sa1->idle_count; i++)
+    sa1->idle_memories |= (uint8_t)(1u << sa1->idle[i % SA1_IDLE_SPANS].memory);
+}
+
 void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t address,
                         Sa1CpuCycleKind kind) {
   if (!sa1) return;
+  if (kind == SA1_CPU_CYCLE_IDLE) { idle_open(sa1, start, length); return; }
+  if (kind == SA1_CPU_CYCLE_IDLE_END) { idle_close(sa1, start); return; }
+  if (kind == SA1_CPU_CYCLE_BUS || kind == SA1_CPU_CYCLE_NEXT) idle_close(sa1, start);   /* the S-CPU runs again */
   if (kind == SA1_CPU_CYCLE_HALT) {
     /* The cycles of the instruction that lie after the halt's start come after the halt. */
     if (!length) return;
@@ -369,6 +416,8 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
   uint32_t n = sa1->cpu_ring_count;
   if (n && start + SA1_CPU_RING_JUMP < RING(n - 1)->start) {   /* the clock went back: a state was loaded */
     sa1->cpu_ring_count = n = 0;
+    sa1->idle_count = 0;
+    sa1->idle_memories = 0;
     sa1->cpu_ring_first = 0;
     sa1->cpu_ring_last_bus = -1;
     memset(sa1->cpu_ring_on, 0, sizeof sa1->cpu_ring_on);
@@ -437,6 +486,19 @@ static bool cycle_holds(const Sa1CpuCycle *c, int memory, uint64_t t0, uint64_t 
 /* The answer where no logged cycle overlaps [t0, t1): from the latest BUS cycle seen (or NULL). */
 static bool cpu_holds_unlogged(const Sa1 *sa1, int memory, uint64_t t0, uint64_t t1,
                                const Sa1CpuCycle *latest) {
+  /* In a wait the S-CPU's idle cycles are known exactly: `length` clocks from the wait's start. */
+  for (uint32_t i = sa1->idle_count, n = 0; i > 0 && n < SA1_IDLE_SPANS; --i, ++n) {
+    const Sa1IdleSpan *s = &sa1->idle[(i - 1) % SA1_IDLE_SPANS];
+    if (t0 < s->start) continue;
+    if (t0 >= s->end) break;
+    if (s->memory != memory) return false;
+    for (uint64_t c = s->start + (t0 - s->start) / s->length * s->length; c < t1 && c < s->end; c += s->length) {
+      const Sa1CpuCycle cycle = {.start = c, .end = c + s->length, .length = s->length,
+                                 .memory = s->memory, .kind = SA1_CPU_CYCLE_BUS};
+      if (cycle_holds(&cycle, memory, t0, t1)) return true;
+    }
+    return false;
+  }
   if (latest && t0 >= latest->end) {
     if (latest->memory != memory) return false;
     const uint64_t length = latest->length, end = latest->end;
@@ -501,7 +563,7 @@ static bool cpu_holds(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
 static bool cpu_holds_fast(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
   /* No logged cycle is on `memory`, so none holds it, and what stands past the log (the latest
    * BUS cycle's memory, or the address on the bus) is not it either. */
-  if (!sa1->cpu_ring_on[memory] && sa1->cpu_bus_memory != memory) return false;
+  if (!sa1->cpu_ring_on[memory] && sa1->cpu_bus_memory != memory && !(sa1->idle_memories >> memory & 1)) return false;
   /* The log is in time order (sa1_note_cpu_cycle), so the cycles that end after t0 and start
    * before t1 are a run, found from where the last lookup ended: the SA-1 asks for clocks that
    * move on, a rewind takes it back by a few cycles. */
@@ -1973,6 +2035,8 @@ void sa1_reset(Sa1 *sa1) {
   sa1->cpu_ring_first = 0;
   sa1->cpu_ring_last_bus = -1;
   sa1->cpu_ring_hint_q = 0;
+  sa1->idle_count = 0;
+  sa1->idle_memories = 0;
   memset(&sa1->fetch, 0, sizeof(sa1->fetch));
   memset(&sa1->dma, 0, sizeof(sa1->dma));
   sa1->sync_clock = 0;

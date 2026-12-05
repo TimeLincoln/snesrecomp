@@ -361,6 +361,44 @@ static void ring_lookup(void) {
   check(order_faults == 0, "the log is in time order, one cycle at a time, as the instructions and halts give it");
 }
 
+/* A WAI: the S-CPU idles in 6-clock cycles on the address of its last cycle, from the end of the
+ * instruction's own cycles until its wake; one open entry, closed at the wake. The lookups inside
+ * are answered from it, not from the predicted next fetch or the latest cycle repeated. */
+static void idle_wait(void) {
+  static uint8_t bwram[BWRAM_SIZE];
+  Sa1 *chip = boot(bwram, 0x7e0000);
+  note(chip, 1000, 8, 0x008000, SA1_CPU_CYCLE_BUS);          /* WAI's opcode fetch, on ROM */
+  note(chip, 1008, 6, 0x008000, SA1_CPU_CYCLE_BUS);          /* its two internal cycles */
+  note(chip, 1014, 6, 0x008000, SA1_CPU_CYCLE_BUS);
+  note(chip, 1020, 8, 0x7e0000, SA1_CPU_CYCLE_NEXT);         /* the next fetch as predicted: WRAM */
+  note(chip, 1020, 6, 0, SA1_CPU_CYCLE_IDLE);
+  check(chip->cpu_ring_count == 3, "the wait takes the predicted next fetch out of the log");
+  /* ROM: the S-CPU holds the last 2 clocks of each 6-clock cycle (1020 + 6k) */
+  check(cpu_holds(chip, SA1_MEM_ROM, 1024, 1026) && !cpu_holds(chip, SA1_MEM_ROM, 1020, 1024), "wait: ROM held in each cycle's last 2 clocks");
+  check(cpu_holds(chip, SA1_MEM_ROM, 1020 + 6 * 500 + 4, 1020 + 6 * 500 + 6), "wait: open, far from its start");
+  check(!cpu_holds(chip, SA1_MEM_ROM, 1020 + 6 * 500, 1020 + 6 * 500 + 4), "wait: ROM free in the first 4 clocks");
+  check(!cpu_holds(chip, SA1_MEM_IRAM, 1030, 1050) && !cpu_holds(chip, SA1_MEM_BWRAM, 1030, 1050), "wait: other memories free");
+  /* HDMA in the wait: its slots are logged, and win inside their clocks */
+  note(chip, 1100, 8, 0x400000, SA1_CPU_CYCLE_DMA);
+  check(cpu_holds(chip, SA1_MEM_BWRAM, 1104, 1108) && !cpu_holds(chip, SA1_MEM_ROM, 1104, 1108), "wait: a DMA slot inside it holds its memory");
+  check(cpu_holds(chip, SA1_MEM_ROM, 1132, 1134), "wait: ROM held again after the slot");
+  note(chip, 1200, 0, 0, SA1_CPU_CYCLE_IDLE_END);
+  check(chip->idle_count == 1 && !chip->idle[0].open && chip->idle[0].end == 1200, "the wake closes the entry");
+  uint64_t mismatches = 0;
+  for (int q = 0; q < 4000; q++) {
+    const uint64_t t0 = 990 + rnd(300), step = rnd(3) ? 2 : 1 + rnd(30);
+    const int memory = 1 + (int)rnd(3);
+    if (cpu_holds(chip, memory, t0, t0 + step) != cpu_holds_scan(chip, memory, t0, t0 + step)) mismatches++;
+  }
+  check(mismatches == 0, "wait: lookup = scan");
+  /* a BUS cycle that follows a wait never closed ends it */
+  note(chip, 3000, 6, 0, SA1_CPU_CYCLE_IDLE);
+  check(chip->idle[1].open, "second wait open");
+  note(chip, 3100, 8, 0x7e0000, SA1_CPU_CYCLE_BUS);
+  check(!chip->idle[1].open && chip->idle[1].end == 3100, "the S-CPU running again closes the wait");
+  sa1_destroy(chip);
+}
+
 int main(void) {
   memcpy(rom, program, sizeof program);
   memcpy(rom + 0x40, subroutine, sizeof subroutine);
@@ -373,6 +411,7 @@ int main(void) {
   }
 
   if (accurate) ring_lookup();
+  if (accurate) idle_wait();
   stepping(0x7e0000, "S-CPU in WRAM");
   stepping(0x008000, "S-CPU on ROM");
   stepping(0x003000, "S-CPU on I-RAM");
