@@ -19,6 +19,7 @@
 #include "../../runner/src/beam_frame_driver.c"
 #include <assert.h>
 #include <stdlib.h>
+#include "snes_cycles.h"
 
 Snes *g_snes;
 void (*g_interp_bridge_pc_hook)(uint32_t pc24, int m_flag, int x_flag);
@@ -38,6 +39,13 @@ int ppu_rasterTakeHdmaen(uint8_t *out) { (void)out; return 0; }
 void ppu_rasterApplyLine(Ppu *ppu, int line) { (void)ppu; (void)line; }
 void snes_refresh_charge(void) {}
 void snes_refresh_exempt(void) {}
+/* Symbols the interrupt entry/poll change adds to the driver (cpu_state.c,
+ * interp_bridge.c): region speeds as hardware, and no poll record, so the
+ * driver polls the current I. */
+uint8 g_memsel; /* slow ROM ($420D bit 0 clear) */
+uint32_t cpu_region_speed(uint32_t adr) { return (uint32_t)snes_region_speed(adr, g_memsel); }
+uint8 interp_bridge_irq_poll_i(const CpuState *cpu) { return cpu->_flag_I; }
+void interp_bridge_irq_poll_reset(void) {}
 unsigned snes_last_cycle_clocks(uint32_t pc24, uint32_t next_pc24) { (void)pc24; (void)next_pc24; return 8; }
 /* The frame driver's save-state and render entry points are linked in with it
  * but not exercised here. */
