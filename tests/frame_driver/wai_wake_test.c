@@ -52,6 +52,7 @@ uint32_t cpu_region_speed(uint32_t adr) { return (uint32_t)snes_region_speed(adr
 uint8 interp_bridge_irq_poll_i(const CpuState *cpu) { return cpu->_flag_I; }
 void interp_bridge_irq_poll_reset(void) {}
 unsigned snes_last_cycle_clocks(uint32_t pc24, uint32_t next_pc24) { (void)pc24; (void)next_pc24; return 8; }
+bool snes_idle_cycle_reads_for_interrupt(uint32_t pc24) { (void)pc24; return false; }
 bool PpuPixelsRequested(void) { return false; }
 /* The driver's own state chunk is linked in (beam_frame_driver_state.c); what
  * it wraps besides the driver's cursor is not exercised here. */
