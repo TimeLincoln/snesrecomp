@@ -320,6 +320,37 @@ static void record_pc(uint32_t pc24, int m_flag, int x_flag) {
   s_last_dma = g_snes_dma_charged;
 }
 
+/* Refresh stops taken inside compiled code (SNESRECOMP_REFRESH_STOP_INPLACE=1, default off): what the field loop does
+ * between two slices that only a DRAM refresh point ended, done in place, so compiled code is not unwound for it.
+ * The bridge asks (interp_bridge_set_refresh_inplace_hook) when its deadline is reached; this answers true with the
+ * next deadline only when the field loop would have done nothing but run the next slice:
+ *   - the slice is a refresh slice (deadline before its hard stop: single-instruction and handler slices are not);
+ *   - no host slice-end hook (its time-back answer decides what happens next) and no halted WAI;
+ *   - after the stall is charged and the beam walked to the clock, no interrupt is due and no beam debt remains.
+ * The slice's own stall charge and beam sync are exactly the two calls run_slice_at makes after a slice. What stays
+ * different from an unwind: the SLICE/SLICE_END event lines are not written for the in-place stops (REFRESH_STOP is). */
+static uint64_t s_slice_cpu_end;
+static int refresh_inplace_enabled(void) {
+  static int on = -1;
+  if (on < 0) { const char *e = getenv("SNESRECOMP_REFRESH_STOP_INPLACE"); on = e && e[0] && e[0] != '0'; }
+  return on;
+}
+static uint64_t next_refresh_stop(uint64_t now);
+static bool refresh_stop_inplace(uint64_t *next_deadline) {
+  if (s_wai_halted || !s_deadline || s_deadline >= s_hard_deadline || (s_hooks && s_hooks->slice_end)) return false;
+  if (g_cpu.master_cycles >= s_hard_deadline) return false;
+  snes_refresh_charge();
+  snes_sync_master_clock(g_snes, g_cpu.master_cycles);
+  if (g_cpu.master_cycles >= s_hard_deadline || irq_wanted() || beam_debt()) return false;
+  uint64_t d = next_refresh_stop(g_cpu.master_cycles);
+  if (s_slice_cpu_end && d > s_slice_cpu_end) d = s_slice_cpu_end;
+  if (d <= g_cpu.master_cycles) return false;
+  s_deadline = d;
+  if (d >= s_hard_deadline) s_hard_deadline = d;   /* the next stop is the field end's: hard, as run_frame_exact makes it */
+  *next_deadline = d;
+  return true;
+}
+
 /* One CPU slice to `deadline`; `hard` is the first stop that is not a DRAM
  * refresh. True when the host's slice_end hook took its time back. */
 static bool run_slice_at(uint32_t entry, uint64_t deadline, uint64_t hard) {
@@ -329,7 +360,9 @@ static bool run_slice_at(uint32_t entry, uint64_t deadline, uint64_t hard) {
   EVLOG(g_cpu.master_cycles, SNES_EV_SLICE, deadline, hard);
   set_slice_deadline(deadline, hard);
   interp_bridge_set_irq_deadline(next_irq_latch);
+  interp_bridge_set_refresh_inplace_hook(refresh_inplace_enabled() ? refresh_stop_inplace : NULL);
   (void)interp_bridge_run_until_quiescent(&g_cpu, entry);
+  interp_bridge_set_refresh_inplace_hook(NULL);
   interp_bridge_set_irq_deadline(NULL);
   set_slice_deadline(0, 0);
   g_interp_bridge_pc_hook = s_prev_pc_hook;
@@ -526,6 +559,7 @@ static void run_frame_exact(void) {
     take_nmi(frame_end);
 
   uint64_t cpu_end = frame_end + BFD_NMI_SEEN_CLOCKS;
+  s_slice_cpu_end = cpu_end;
   bool extended = false;
   for (;;) {
   while (g_cpu.master_cycles < cpu_end && slices++ < BFD_MAX_SLICES_PER_FIELD) {
@@ -607,6 +641,7 @@ static void run_frame_exact(void) {
   EVLOG(frame_end, SNES_EV_FIELD_END, g_cpu.master_cycles, 0);
   if (extend_for_overscan(&frame_end, &extended)) {
     cpu_end = frame_end + BFD_NMI_SEEN_CLOCKS;
+    s_slice_cpu_end = cpu_end;
     continue;
   }
   break;

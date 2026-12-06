@@ -315,6 +315,15 @@ void interp_bridge_reset_dynamic_cache(void);
  * NULL disarms. The host that owns the comparator arms it around its run. */
 void interp_bridge_set_irq_deadline(uint64_t (*next_latch)(void));
 
+/* A DRAM refresh stop inside compiled code is not a reason to unwind (architecture rule 4): the refresh is a bus
+ * stall that changes only the clock. When the master deadline is reached, the host's hook is asked first: it
+ * charges the stall and does what its slice end would do (the beam walk), and returns true with the next deadline
+ * when the stop was only a refresh stop and nothing else is due (no interrupt, no hard stop, no host slice
+ * hook). Then compiled code goes on with the new deadline; false leaves the unwind as before. NULL = off.
+ * Host configuration, not guest state: not saved. The count is the number of stops taken in place. */
+void interp_bridge_set_refresh_inplace_hook(bool (*hook)(uint64_t *next_deadline));
+uint64_t interp_bridge_refresh_inplace_count(void);
+
 /* The I flag the interrupt poll at this instruction boundary uses: the one
  * recorded by interp_bridge_irq_poll_sampled (cpu_state.h) when the
  * instruction just completed was CLI, SEI, REP, SEP or PLP, else the live I.

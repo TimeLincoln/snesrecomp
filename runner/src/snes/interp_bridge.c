@@ -2134,6 +2134,10 @@ int interp_bridge_lle_took_quiescent(void) {
 void interp_bridge_set_master_deadline(uint64_t master_clock) {
     s_lle_master_deadline = master_clock;
 }
+static bool (*s_refresh_inplace)(uint64_t *next_deadline);
+static uint64_t s_refresh_inplace_n;
+void interp_bridge_set_refresh_inplace_hook(bool (*hook)(uint64_t *next_deadline)) { s_refresh_inplace = hook; }
+uint64_t interp_bridge_refresh_inplace_count(void) { return s_refresh_inplace_n; }
 void interp_bridge_set_irq_deadline(uint64_t (*next_latch)(void)) {
     s_irq_next_latch = next_latch;
     s_aot_boundary_marked = 0;
@@ -2746,6 +2750,19 @@ int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) {
                     s_lle_sched_depth, s_interp_bounce_owner_depth,
                     (unsigned long long)cpu->master_cycles,
                     (unsigned long long)s_lle_master_deadline);
+        }
+    }
+    /* A refresh stop (the host's own deadline is the next DRAM refresh point and nothing harder is due) is charged
+     * here and compiled code goes on: no unwind, no class-1 handback. The boundary mark follows the clock the
+     * stall moved, so the IRQ judgement below still sees this edge. */
+    if (__builtin_expect(s_refresh_inplace != NULL, 0) && cpu && !cpu_aot_resume_armed() && s_lle_sched_depth > 0 &&
+        s_interp_bounce_owner_depth > 0 && s_lle_master_deadline != 0 && cpu->master_cycles >= s_lle_master_deadline) {
+        const int marked = s_aot_boundary_marked && cpu->master_cycles == s_aot_boundary_master;
+        uint64_t next = 0;
+        if (s_refresh_inplace(&next) && next > cpu->master_cycles) {
+            s_lle_master_deadline = next;
+            s_refresh_inplace_n++;
+            if (marked) s_aot_boundary_master = cpu->master_cycles;
         }
     }
     const int reached =

@@ -504,7 +504,27 @@ RecompReturn cpu_dispatch_pc(CpuState *cpu, uint32 pc24, uint16 miss_restore) {
 }
 /* S8o's root: runs the NOP at S8O_PC, then an RTS that pops the return address the test pushed ($9000) and leaves
  * through the unwind to the owner, as generated code does for return contract 4. */
+/* S8b (task B): the root runs three 100-clock instructions, each ended by the generated edge (boundary, deadline poll).
+ * The host's refresh-stop hook (below) decides whether a deadline reached at the first edge is taken in place. */
+static int g_s8b_on, g_s8b_hook_calls, g_s8b_hook_takes, g_s8b_poll_fired;
+static bool s8b_hook(uint64_t *next) {
+    g_s8b_hook_calls++;
+    if (!g_s8b_hook_takes) return false;
+    g_c.master_cycles += 40;                      /* the refresh stall, charged in place */
+    *next = g_c.master_cycles + 100000;
+    return true;
+}
 static RecompReturn s8o_variant(CpuState *cpu) {
+    if (g_s8b_on) {
+        for (int i = 0; i < 3; i++) {
+            cpu->master_cycles += 100;
+            cpu_aot_instruction_boundary_at(cpu, S8O_PC);
+            if (interp_bridge_lle_master_deadline_reached(cpu)) {
+                g_s8b_poll_fired++;
+                return interp_bridge_lle_yield_unwind(cpu, S8O_PC);
+            }
+        }
+    }
     cpu->master_cycles += 12;
     cpu->A = 0x0042;
     const uint16 lo = cpu_read8(cpu, 0, (uint16)(cpu->S + 1)), hi = cpu_read8(cpu, 0, (uint16)(cpu->S + 2));
@@ -2408,6 +2428,47 @@ int main(int argc, char **argv) {
       }
       interp_bridge_set_master_deadline(0);
       g_test_owner_root = 0; g_test_resume_count = 0; g_test_snes.aluCtr = 0;
+    }
+
+    /* S8b (task B): a DRAM refresh stop inside compiled code. The deadline the driver armed is reached at the
+     * first edge of an owner-root frame. With the host's hook taking it (refresh charged in place, next deadline
+     * returned) the frame is not unwound: three instructions run, the clock is the instructions' plus exactly the
+     * stall, no deadline poll fires, one stop counted in place. With the hook refusing (an interrupt due, a hard
+     * stop) the poll fires and the frame unwinds as before. */
+    for (int takes = 1; takes >= 0; takes--) {
+      memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);
+      g_test_owner_root = 1; g_test_snes.aluCtr = 0; g_test_resume_count = 1;
+      g_s8o_calls = 0; g_s8b_on = 1; g_s8b_hook_calls = 0; g_s8b_hook_takes = takes; g_s8b_poll_fired = 0;
+      g_c.master_cycles = 900;
+      interp_bridge_set_master_deadline(1000);        /* the first edge (900 + 100) reaches it */
+      interp_bridge_set_refresh_inplace_hook(s8b_hook);
+      const uint64_t n0 = interp_bridge_refresh_inplace_count();
+      uint8_t prog[] = {0xEA, 0xEA, 0x4C,0x02,0x80};
+      load(0x8000, prog, sizeof prog);
+      uint8_t after[] = {0x1A, 0x4C,0x01,0x90};
+      load(0x9000, after, sizeof after);
+      RAM[0x0200] = 0xFF; RAM[0x0201] = 0x8F;
+      g_c.S = 0x01FF;
+      (void)interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      if (takes) {
+        CHECK(g_s8o_calls == 1 && g_s8b_hook_calls == 1 && g_s8b_poll_fired == 0 &&
+              interp_bridge_refresh_inplace_count() == n0 + 1 && g_c.master_cycles >= 900 + 300 + 40 &&
+              g_c.A == 0x0043 && interp_bridge_lle_resume_pc() == 0x009001,
+              "S8b in place: calls=%d hook=%d fired=%d count+=%llu master=%llu A=%04X resume=$%06X exp 1/1/0/1/>=1240/0043/$009001",
+              g_s8o_calls, g_s8b_hook_calls, g_s8b_poll_fired,
+              (unsigned long long)(interp_bridge_refresh_inplace_count() - n0), (unsigned long long)g_c.master_cycles,
+              g_c.A, (unsigned)interp_bridge_lle_resume_pc());
+        printf("S8b a refresh stop in compiled code is charged in place (no unwind)\n");
+      } else {
+        CHECK(g_s8b_hook_calls == 1 && g_s8b_poll_fired == 1 && interp_bridge_refresh_inplace_count() == n0,
+              "S8b refused: hook=%d fired=%d count+=%llu exp 1/1/0", g_s8b_hook_calls, g_s8b_poll_fired,
+              (unsigned long long)(interp_bridge_refresh_inplace_count() - n0));
+        printf("S8b a stop the host does not take in place still unwinds\n");
+      }
+      interp_bridge_set_refresh_inplace_hook(NULL);
+      interp_bridge_set_master_deadline(0);
+      g_s8b_on = 0; g_test_owner_root = 0; g_test_resume_count = 0;
     }
 
     /* S8v: the same suspended frame as S8r, but the resume table refuses its
