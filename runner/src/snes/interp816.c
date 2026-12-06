@@ -1365,6 +1365,7 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
     }
     case 0x1b: { // tcs imp
       cpu->sp = cpu->a;
+      interp816_stackFixE(cpu);
       break;
     }
     case 0x1c: { // trb abs
@@ -2174,6 +2175,7 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
     }
     case 0x9a: { // txs imp
       cpu->sp = cpu->x;
+      interp816_stackFixE(cpu);
       break;
     }
     case 0x9b: { // txy imp
