@@ -9,6 +9,7 @@
 #include "snes/spc.h"
 #include "snes/joypad.h"
 #include "snapshot_identity.h"
+#include "snes/msu1.h"
 
 static Snes machine;
 static Cpu cpu;
@@ -36,6 +37,13 @@ static unsigned audio_observations;
 static void rtl_reset_audio_delivery(void) { ++audio_resets; }
 void snes_mod_audio_stop_all(void) {}
 const RtlGameInfo *g_rtl_game_info;
+/* The save/load path carries an optional MSU-1 trailer and tells the replay session about every load.
+ * MSU-1 is off here, so no trailer is written and none is read; the session is not under test. */
+bool msu1_enabled(void) { return false; }
+void msu1_save_state(uint8_t out[MSU1_STATE_SIZE]) { memset(out, 0, MSU1_STATE_SIZE); }
+bool msu1_load_state(const uint8_t *state, size_t size) { (void)state; (void)size; return false; }
+void msu1_state_absent(void) {}
+void SnesReplaySessionStateLoaded(void) {}
 
 void RtlApuLock(void) { ++locks; }
 void RtlApuUnlock(void) {

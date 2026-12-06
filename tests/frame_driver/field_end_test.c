@@ -15,10 +15,25 @@
 #include "../dma/hdma_timing_test.c"
 #undef main
 #include "../../runner/src/beam_frame_driver.c"
+#include "../../runner/src/beam_frame_driver_state.c"
 #include <assert.h>
 #include <stdlib.h>
 
 Snes *g_snes;
+/* The driver's state chunk (beam_frame_driver_state.c) is linked in; what it wraps besides the
+ * driver's cursor is not exercised here, so the PPU raster and execution-state hooks are stubs. */
+bool PpuPixelsRequested(void) { return false; }
+size_t ppu_rasterStateSize(void) { return 0; }
+bool ppu_rasterStateValid(const void *in, size_t size) { (void)in; return size == 0; }
+bool ppu_rasterStateSave(SaveLoadInfo *s) { (void)s; return true; }
+bool ppu_rasterStateLoad(SaveLoadInfo *s) { (void)s; return true; }
+size_t RtlSnapshotGuestSize(uint32 *version) { *version = 10; return 8; }
+size_t RtlExecutionStateSize(void) { return 0; }
+bool RtlExecutionStateValid(const void *in, size_t size) { (void)in; return size == 0; }
+void RtlSaveExecutionState(SaveLoadInfo *s) { (void)s; }
+bool RtlLoadExecutionState(SaveLoadInfo *s) { (void)s; return true; }
+void RtlApplyExecutionState(void) {}
+void RtlStateStreamFail(SaveLoadInfo *s) { (void)s; assert(!"state stream failed"); }
 void (*g_interp_bridge_pc_hook)(uint32_t pc24, int m_flag, int x_flag);
 
 void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) { (void)cart; (void)master_clock; }

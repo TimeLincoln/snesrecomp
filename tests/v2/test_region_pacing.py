@@ -88,6 +88,12 @@ def run_region_cases(tmp_path, cases=None, *, extra_main="", extra_emitted="", c
 #include "snes/interp816.h"
 int snes_frame_counter;
 static int g_balanced_calls, s_interp_bounce_owner_depth;
+/* The handback counters (interp_handback_stats.c) the tail helper reports to: switched off here. */
+bool g_interp_hb_stats_on;
+void interp_hb_stats_tail(uint32_t site_pc24, uint32_t target_pc24) { (void)site_pc24; (void)target_pc24; }
+/* An MMIO access in paced code may run in place inside the frame (SNESRECOMP_HANDBACK_INPLACE, default
+ * off); 0 is "not done here", the default, and the guard hands the instruction back as these tests expect. */
+int interp_bridge_step_in_place(CpuState *cpu, uint32 pc24, unsigned len) { (void)cpu; (void)pc24; (void)len; return 0; }
 static uint64 credited_master;
 static void record_credit(CpuState *cpu, uint64 clocks) { (void)cpu; credited_master += clocks; }
 int cpu_interrupt_context_active(void) { return 0; }

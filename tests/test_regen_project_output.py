@@ -22,6 +22,8 @@ def test_framework_test_output_survives_no_console_launch(tmp_path, exit_code):
     )
     project = tmp_path / "game"
     project.mkdir()
+    # The engine tests run only with --tests (below). main() resolves the ROM from the identity's rom_file beside the project before it generates.
+    (project / "fixture.sfc").write_bytes(b"")
     driver = tmp_path / "driver.py"
     # Generation/ROM discovery are unrelated to child-process forwarding.
     # Keep the real main() and subprocess launch; only replace those stages.
@@ -34,7 +36,7 @@ def test_framework_test_output_survives_no_console_launch(tmp_path, exit_code):
         "regen.load_recipe = lambda cfg: None\n"
         "regen.parse = lambda path: {'rom_file': 'fixture.sfc'}\n"
         "regen.generate = lambda **options: None\n"
-        f"raise SystemExit(regen.main(['--project-root', {str(project)!r}]))\n",
+        f"raise SystemExit(regen.main(['--project-root', {str(project)!r}, '--tests']))\n",
         encoding="utf-8",
     )
     result = subprocess.run(
