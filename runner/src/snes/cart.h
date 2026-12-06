@@ -27,6 +27,8 @@ struct Cart {
   uint8_t* ram;
   uint32_t ramSize;
   const uint64_t* masterClock;
+  /* The S-CPU's open-bus latch (cpu_state.c), wired by the host next to masterClock; NULL = 0. */
+  const uint8_t* cpuOpenBus;
   uint32_t cpuBusAddress;
   /* Lazy coprocessor catch-up (cart.c): the S-CPU clock the SuperFX, Cx4 or
    * DSP-1 would have been synced to had every boundary run it; 0 = none

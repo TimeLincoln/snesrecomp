@@ -477,6 +477,12 @@ case CART_CX4: {
   return cart_rom_at(cart, off);
 }
 
+/* The S-CPU's data-bus latch, for reads the cartridge does not drive (Game Pak RAM while the GSU owns
+ * it); 0 where the host wired no source. */
+static inline uint8_t cart_cpu_open_bus(const Cart* cart) {
+  return cart->cpuOpenBus ? *cart->cpuOpenBus : 0;
+}
+
 uint8_t cart_read(Cart* cart, uint8_t bank, uint16_t adr) {
   switch(cart->type) {
     case 0:
@@ -542,7 +548,7 @@ case CART_CX4:
       if ((bank == 0x70 || bank == 0x71 || bank == 0xf0 || bank == 0xf1)) {
         if (cart->lazyTarget && cart_sfx_ram_depends(cart->superfx)) cart_catch_up_coprocessors(cart);
         return superfx_cpu_read_ram(cart->superfx,
-                                    ((uint32_t)(bank & 1) << 16) | adr, 0);
+                                    ((uint32_t)(bank & 1) << 16) | adr, cart_cpu_open_bus(cart));
       }
       /* The second CPU-visible view of Game Pak RAM: banks $00-$3F/$80-$BF,
        * $6000-$7FFF is an 8 KB mirror of the first 8 KB at $70:0000. Star Fox
@@ -555,7 +561,7 @@ case CART_CX4:
        * owns. */
       if (cart_is_superfx_ram_window(cart, bank, adr)) {
         if (cart->lazyTarget && cart_sfx_ram_depends(cart->superfx)) cart_catch_up_coprocessors(cart);
-        return superfx_cpu_read_ram(cart->superfx, adr & 0x1fff, 0);
+        return superfx_cpu_read_ram(cart->superfx, adr & 0x1fff, cart_cpu_open_bus(cart));
       }
       /* CPU-visible ROM uses the GSU LoROM/linear mappings and observes the
        * vector override while the coprocessor owns ROM. */

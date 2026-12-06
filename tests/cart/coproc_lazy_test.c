@@ -75,6 +75,12 @@ static void build_gsu_rom(void) {
   gsu_rom[n++] = 0x05;          /* BRA */
   gsu_rom[n++] = 0xfc;          /* -4 */
   gsu_rom[n++] = 0x01;          /* NOP (delay slot) */
+  /* $8200: RAM, ROM-buffer and PLOT traffic in a loop (what the fpga timing mode adds costs to):
+   * CACHE; IWT R1,#$100; IWT R14,#$8000; loop: INC R0; STW (R1); TO R3 LDW (R1); GETB; PLOT;
+   * INC R2; RPIX; STB (R1); BRA loop; NOP */
+  static const uint8_t mix[] = {0x02, 0xf1, 0x00, 0x01, 0xfe, 0x00, 0x80, 0xd0, 0x31, 0x13, 0x41, 0xef, 0x4c,
+                                0xd2, 0x3d, 0x4c, 0x3d, 0x31, 0x05, 0xf3, 0x01};
+  memcpy(&gsu_rom[0x200], mix, sizeof mix);
 }
 
 static uint8_t cx4_rom[0x8000];
@@ -215,7 +221,7 @@ static void run_twin(Kind k, const char *name, unsigned ticks, uint64_t max_step
       case 3:   /* start something */
       {
         if (k == K_GSU) {
-          const uint8_t hi = (op & 0x100) ? 0x81 : 0x80;
+          const uint8_t hi = (uint8_t)(0x80 + ((op >> 8) & 3));   /* $8000 STOP run, $8100 spin, $8200 RAM/PLOT mix, $8300 STOP */
           cart_write(&e.cart, 0, 0x3034, 0); cart_write(&l.cart, 0, 0x3034, 0);
           cart_write(&e.cart, 0, 0x301e, 0); cart_write(&l.cart, 0, 0x301e, 0);
           cart_write(&e.cart, 0, 0x301f, hi); cart_write(&l.cart, 0, 0x301f, hi);
@@ -283,21 +289,21 @@ static void run_twin(Kind k, const char *name, unsigned ticks, uint64_t max_step
 }
 
 /* ── long catch-up == stepwise, at chip level ───────────────────────────── */
-static void test_long_equals_steps(void) {
+static void test_gsu_long(uint8_t hi, uint64_t end) {
   /* SuperFX: a spinning program, 40M clocks (well past the chip's own 2M-quanta guard
    * for one call), then a short run. */
   {
     static uint8_t ra[0x10000], rb[0x10000];
+    memset(ra, 0, sizeof ra); memset(rb, 0, sizeof rb);
     SuperFx *a = superfx_create(gsu_rom, sizeof gsu_rom, ra, sizeof ra);
     SuperFx *b = superfx_create(gsu_rom, sizeof gsu_rom, rb, sizeof rb);
     SuperFx *fx[2] = {a, b};
     for (int i = 0; i < 2; i++) {
       superfx_cpu_write_io(fx[i], 0x3034, 0);
       superfx_cpu_write_io(fx[i], 0x301e, 0x00);
-      superfx_cpu_write_io(fx[i], 0x301f, 0x81);
+      superfx_cpu_write_io(fx[i], 0x301f, hi);
     }
     uint64_t t = 0;
-    const uint64_t end = 40000000ull;
     while (t < end) { t += 1 + rng() % 400; if (t > end) t = end; superfx_sync(a, t); }
     for (uint64_t u = 4000000; u < end; u += 4000000) superfx_sync(b, u);   /* a few long spans */
     superfx_sync(b, end);
@@ -305,7 +311,7 @@ static void test_long_equals_steps(void) {
     /* the cart's chunked catch-up, one 40M-clock span */
     static Twin tw;
     twin_init(&tw, K_GSU);
-    cart_write(&tw.cart, 0, 0x3034, 0); cart_write(&tw.cart, 0, 0x301e, 0); cart_write(&tw.cart, 0, 0x301f, 0x81);
+    cart_write(&tw.cart, 0, 0x3034, 0); cart_write(&tw.cart, 0, 0x301e, 0); cart_write(&tw.cart, 0, 0x301f, hi);
     tw.clock = 0; cart_sync_coprocessors(&tw.cart, end);
     cart_catch_up_coprocessors(&tw.cart);
     check(tw.cart.superfx->master_clock == end, "superfx: chunked catch-up reaches the target");
@@ -315,6 +321,11 @@ static void test_long_equals_steps(void) {
     twin_free(&tw);
     for (int i = 0; i < 2; i++) superfx_destroy(fx[i]);
   }
+}
+
+static void test_long_equals_steps(void) {
+  test_gsu_long(0x81, 40000000ull);
+  test_gsu_long(0x82, 8000000ull);
   /* Cx4 and DSP-1: spans of up to millions of clocks. */
   for (int round = 0; round < 3; round++) {
     static Twin a, b;
@@ -353,6 +364,47 @@ static void test_long_equals_steps(void) {
     check(!memcmp(&before, a.cart.sdd1, sizeof before), "sdd1: sync changes nothing");
     twin_free(&a);
   }
+}
+
+/* The S-CPU's open-bus value reaches a Super FX RAM read while the GSU owns the RAM (both windows),
+ * and the fpga timing reference drops an S-CPU RAM write then and takes the others. */
+static uint8_t rd_ob(Cart *c, uint8_t bank, uint16_t adr, uint8_t latch) {
+  static uint8_t bus;
+  bus = latch; c->cpuOpenBus = &bus;
+  return cart_read(c, bank, adr);
+}
+static void test_gsu_bus(void) {
+  static Twin tw;
+  twin_init(&tw, K_GSU);
+  SuperFx *f = tw.cart.superfx;
+  const int fpga = f->fpga;
+  tw.ram[0x1234] = 0x5a; tw.ram[0x0034] = 0x6b;
+  check(rd_ob(&tw.cart, 0x70, 0x1234, 0xa5) == 0x5a, "stopped: RAM window 70 reads RAM");
+  check(rd_ob(&tw.cart, 0x00, 0x6034, 0xa5) == 0x6b, "stopped: $6000 mirror reads RAM");
+  cart_write(&tw.cart, 0, 0x303a, 0x18 | 1);   /* RON, RAN */
+  f->sfr |= SFR_G;                              /* the GSU runs and owns RAM */
+  check(rd_ob(&tw.cart, 0x70, 0x1234, 0xa5) == 0xa5, "running: RAM window 70 returns the open bus");
+  check(rd_ob(&tw.cart, 0xf1, 0x1234, 0x3c) == 0x3c, "running: RAM window f1 returns the open bus");
+  check(rd_ob(&tw.cart, 0x00, 0x6034, 0xa5) == 0xa5, "running: $6000 mirror returns the open bus");
+  check(rd_ob(&tw.cart, 0x80, 0x6034, 0x11) == 0x11, "running: $80 $6000 mirror returns the open bus");
+  tw.cart.cpuOpenBus = NULL;
+  check(cart_read(&tw.cart, 0x70, 0x1234) == 0, "no wired open-bus source reads 0");
+  cart_write(&tw.cart, 0x70, 0x1234, 0x99);
+  cart_write(&tw.cart, 0x00, 0x6034, 0x98);
+  if (fpga) check(tw.ram[0x1234] == 0x5a && tw.ram[0x0034] == 0x6b, "fpga: S-CPU RAM writes while G && RAN are dropped");
+  else check(tw.ram[0x1234] == 0x99 && tw.ram[0x0034] == 0x98, "bsnes: S-CPU RAM writes while G && RAN are applied");
+  cart_write(&tw.cart, 0, 0x303a, 0x10 | 1);   /* RAN clear: the S-CPU owns RAM */
+  cart_write(&tw.cart, 0x70, 0x1234, 0x77);
+  check(tw.ram[0x1234] == 0x77, "RAN clear: S-CPU RAM write lands");
+  /* register writes while running */
+  f->r[3].data = 0x1111;
+  cart_write(&tw.cart, 0, 0x3006, 0x22);
+  check(fpga ? f->r[3].data == 0x1111 : (f->r[3].data & 0xff) == 0x22, fpga ? "fpga: R3 write while G is ignored" : "bsnes: R3 write while G lands");
+  cart_write(&tw.cart, 0, 0x3038, 0x44);
+  check(f->scbr == 0x44, "SCBR write while G lands");
+  cart_write(&tw.cart, 0, 0x3034, 0x05);
+  check(fpga ? f->pbr == 0 : f->pbr == 5, fpga ? "fpga: PBR write while G is ignored" : "bsnes: PBR write while G lands");
+  twin_free(&tw);
 }
 
 /* The lazy decisions of the chips themselves. */
@@ -446,9 +498,20 @@ int main(void) {
   test_irq_possible();
   test_long_equals_steps();
   test_cx4_status_samples();
+  test_gsu_bus();
   run_twin(K_GSU, "superfx", 4000, 40, 0);
   run_twin(K_GSU, "superfx (long ticks)", 600, 400000, 0);
   run_twin(K_GSU, "superfx (backwards clocks)", 3000, 60, 1);
+  /* SNESRECOMP_TIMING_REF=fpga: closed-form costs, background RAM unit, start latency: long catch-up == stepwise */
+  setenv("SNESRECOMP_TIMING_REF", "fpga", 1);
+  check(snes_timing_ref() == SNES_TIMING_REF_FPGA, "fpga mode selected");
+  test_gsu_long(0x81, 40000000ull);
+  test_gsu_long(0x82, 8000000ull);
+  test_gsu_bus();
+  run_twin(K_GSU, "superfx fpga", 4000, 40, 0);
+  run_twin(K_GSU, "superfx fpga (long ticks)", 600, 400000, 0);
+  run_twin(K_GSU, "superfx fpga (backwards clocks)", 3000, 60, 1);
+  unsetenv("SNESRECOMP_TIMING_REF");
   run_twin(K_CX4, "cx4", 4000, 60, 0);
   run_twin(K_CX4, "cx4 (long ticks)", 600, 100000, 0);
   run_twin(K_CX4, "cx4 (backwards clocks)", 3000, 60, 1);
