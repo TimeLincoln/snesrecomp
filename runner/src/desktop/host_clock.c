@@ -76,3 +76,13 @@ double snes_host_presentation_hz(unsigned fps, double display_refresh) {
   if (!isfinite(display_refresh) || display_refresh < 1) return 60;
   return fmin(display_refresh, 360);
 }
+
+bool snes_host_presentation_decoupled(int mode, double display_refresh,
+                                      double simulation_hz, bool variable_refresh) {
+  if (mode == 1) return false;
+  if (mode == 2) return true;
+  if (variable_refresh) return false;
+  if (!isfinite(display_refresh) || display_refresh < 1 ||
+      !isfinite(simulation_hz) || simulation_hz <= 0) return false;
+  return fabs(display_refresh - simulation_hz) > simulation_hz * SNES_HOST_PRESENT_TOLERANCE;
+}

@@ -513,14 +513,56 @@ static double DisplayRefresh(void) {
       ? mode.refresh_rate : 60;
 #endif
 }
-/* The presentation rate the title wants right now: 0 = lockstep with the
- * simulation. */
-static double WantedPresentationHz(double refresh) {
+/* The presentation rate the title's own hook wants right now: 0 = none. */
+static double TitlePresentationHz(double refresh) {
   if (!g_game->presentation_hz) return 0;
   double hz = g_game->presentation_hz(refresh);
   return hz > 0 ? hz : 0;
 }
+/* Decoupled presentation chosen by the host: the display refresh is not close
+ * to the emulated rate (or [Graphics] Presentation = decoupled), so each
+ * simulated frame is not shown once per refresh. Simulation is untouched; only
+ * when frames are presented changes. Re-evaluated as the window moves. */
+static bool g_pace_decoupled;
+static bool UpdatePaceDecoupled(void) {
+  bool want = !TitlePresentationHz(0) && !g_config.disable_frame_delay &&
+      snes_host_presentation_decoupled(g_config.presentation, DisplayRefresh(),
+                                       g_simulation_hz, false);
+  bool changed = want != g_pace_decoupled;
+  g_pace_decoupled = want;
+  return changed;
+}
+static bool TitleDecoupled(void) { return TitlePresentationHz(0) > 0; }
+static int VSyncInterval(void);
+/* The rate presentations are paced at by the host's own clock: 0 = lockstep.
+ * A decoupled host that also waits on the driver's swap (vsync on) is paced by
+ * that wait instead and needs no presentation clock. */
+static double WantedPresentationHz(double refresh) {
+  double hz = TitlePresentationHz(refresh);
+  if (hz > 0) return hz;
+  if (g_pace_decoupled && VSyncInterval() == 0)
+    return snes_host_presentation_hz(0, refresh);
+  return 0;
+}
 static bool PresentationDecoupled(void) { return WantedPresentationHz(0) > 0; }
+/* Decoupled and waiting on the driver's swap: presents are the pacer. */
+static bool PresentationVsyncDriven(void) {
+  return g_pace_decoupled && !TitleDecoupled() && VSyncInterval() != 0;
+}
+
+/* Present while waiting on the driver's swap. A driver that does not actually
+ * block (hidden window, no vsync honoured) would turn the loop into a spin, so
+ * a swap that returns much sooner than a refresh after the previous one is
+ * followed by a short deadline wait. */
+static void DrawPpuFrameWithPerf(void);
+static double g_last_swap_return;
+static void PresentVsyncDriven(double refresh_period) {
+  DrawPpuFrameWithPerf();
+  double now = MonotonicSeconds();
+  if (g_last_swap_return > 0 && now - g_last_swap_return < 0.4 * refresh_period)
+    WaitUntil(g_last_swap_return + 0.9 * refresh_period);
+  g_last_swap_return = MonotonicSeconds();
+}
 
 /* The swap interval this host wants: 0 immediate, 1 wait for the panel, -1
  * late-swap-tearing ("adaptive" in the launcher -- sync above the refresh,
@@ -528,7 +570,7 @@ static bool PresentationDecoupled(void) { return WantedPresentationHz(0) > 0; }
  * A decoupled presentation or an explicitly disabled frame delay paces
  * elsewhere and must not also wait on the driver. */
 static int VSyncInterval(void) {
-  if (PresentationDecoupled() || g_config.disable_frame_delay) return 0;
+  if (TitleDecoupled() || g_config.disable_frame_delay) return 0;
   switch (g_config.vsync) {
     case kSnesVSync_Off:      return 0;
     case kSnesVSync_Adaptive: return -1;
@@ -5374,6 +5416,14 @@ error_reading:;
   uint8 audiopaused = true;
   SnesHostClock video_clock;
   g_observation_clock=&video_clock;
+  UpdatePaceDecoupled();
+  host_report_breadcrumb("presentation: %s (display %.3f Hz, simulation %.4f Hz, vsync interval %d)",
+      TitleDecoupled() ? "title-decoupled" :
+      g_pace_decoupled ? (PresentationVsyncDriven() ? "decoupled, paced by the swap"
+                                                    : "decoupled, paced by the host clock")
+                       : "lockstep",
+      DisplayRefresh(), g_simulation_hz, VSyncInterval());
+  double vsync_period = 1.0 / fmax(1.0, DisplayRefresh());
   double presentation_hz = WantedPresentationHz(DisplayRefresh());
   if (presentation_hz <= 0) presentation_hz = g_simulation_hz;
   snes_host_clock_reset(&video_clock, MonotonicSeconds(), g_simulation_hz, presentation_hz);
@@ -5691,8 +5741,15 @@ error_reading:;
      * everyone else presents once per simulated frame. */
     bool paced_realtime = !g_turbo && !g_config.disable_frame_delay && !capture_mode;
     bool paced_custom = PresentationDecoupled() && paced_realtime;
+    bool paced_vsync = PresentationVsyncDriven() && paced_realtime;
     double video_now = MonotonicSeconds();
     if (video_now >= next_display_check) {
+      if (UpdatePaceDecoupled()) {
+        host_report_breadcrumb("presentation: now %s (display %.3f Hz)",
+            g_pace_decoupled ? "decoupled" : "lockstep", DisplayRefresh());
+        g_reset_clock = true;
+      }
+      vsync_period = 1.0 / fmax(1.0, DisplayRefresh());
       double hz = WantedPresentationHz(DisplayRefresh());
       if (hz <= 0) hz = g_simulation_hz;
       if (hz != presentation_hz) {
@@ -5705,7 +5762,19 @@ error_reading:;
       snes_host_clock_reset(&video_clock, video_now, g_simulation_hz, presentation_hz);
       g_reset_clock = false;
     }
-    if (paced_realtime && !snes_host_clock_simulation_due(&video_clock, MonotonicSeconds())) {
+    /* A swap-paced host can only act at a refresh boundary, so a frame that
+     * falls due before the next one is simulated now (early by less than a
+     * refresh) rather than late: it is then shown at the very next swap. */
+    if (paced_realtime && !snes_host_clock_simulation_due(&video_clock,
+            MonotonicSeconds() + (paced_vsync ? vsync_period : 0))) {
+      if (paced_vsync) {
+        double presented_at = MonotonicSeconds();
+        g_present_alpha = 1;
+        PresentVsyncDriven(vsync_period);
+        ++presentations;
+        snes_host_clock_presentation_done(&video_clock, presented_at);
+        continue;
+      }
       if (snes_host_clock_presentation_due(&video_clock, MonotonicSeconds())) {
         if (paced_custom) {
           double presented_at = MonotonicSeconds();
@@ -5969,7 +6038,8 @@ error_reading:;
       double presented_at = MonotonicSeconds();
       g_present_alpha = paced_custom && presentation_hz != g_simulation_hz
           ? snes_host_clock_alpha(&video_clock, presented_at) : 1;
-      DrawPpuFrameWithPerf();
+      if (paced_vsync) PresentVsyncDriven(vsync_period);
+      else DrawPpuFrameWithPerf();
       ++presentations;
       snes_host_clock_presentation_done(&video_clock, presented_at);
     }

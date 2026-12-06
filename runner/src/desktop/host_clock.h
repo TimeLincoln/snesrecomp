@@ -59,6 +59,16 @@ double snes_host_clock_next_deadline(const SnesHostClock *c);
 bool   snes_host_valid_fps(unsigned fps);
 double snes_host_presentation_hz(unsigned fps, double display_refresh);
 
+/* Presentation mode decision. `mode` is the config value (0 auto, 1 lockstep,
+ * 2 decoupled, the kSnesPresentation_* values in config.h). Auto decouples when
+ * the display refresh is not within SNES_HOST_PRESENT_TOLERANCE (relative) of
+ * the emulated frame rate: a lockstep present then waits on a refresh that does
+ * not divide the frame period, and the two pacers beat against each other.
+ * An unknown refresh (<1 Hz, NaN) and a variable-refresh display stay lockstep. */
+#define SNES_HOST_PRESENT_TOLERANCE 0.01
+bool snes_host_presentation_decoupled(int mode, double display_refresh,
+                                      double simulation_hz, bool variable_refresh);
+
 #ifdef __cplusplus
 }
 #endif

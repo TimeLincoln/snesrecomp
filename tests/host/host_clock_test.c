@@ -118,6 +118,24 @@ int main(void) {
   assert(snes_host_presentation_hz(120, 165) == 120);
   assert(snes_host_presentation_hz(100, 165) == 165);
 
+  /* Presentation mode (0 auto, 1 lockstep, 2 decoupled). */
+  assert(!snes_host_presentation_decoupled(0, 60.0, SNES_HOST_NTSC_HZ, false));
+  assert(!snes_host_presentation_decoupled(0, 59.94, SNES_HOST_NTSC_HZ, false));
+  assert(!snes_host_presentation_decoupled(0, 60.0988, SNES_HOST_NTSC_HZ, false));
+  assert(!snes_host_presentation_decoupled(0, 60.5, SNES_HOST_NTSC_HZ, false));
+  assert(snes_host_presentation_decoupled(0, 61.0, SNES_HOST_NTSC_HZ, false));  /* beyond 1% */
+  assert(snes_host_presentation_decoupled(0, 74.970, SNES_HOST_NTSC_HZ, false));
+  assert(snes_host_presentation_decoupled(0, 144.0, SNES_HOST_NTSC_HZ, false));
+  assert(snes_host_presentation_decoupled(0, 120.0, SNES_HOST_NTSC_HZ, false));
+  assert(snes_host_presentation_decoupled(0, 60.0, 50.007, false));            /* PAL title on a 60 Hz panel */
+  assert(!snes_host_presentation_decoupled(0, 50.0, 50.007, false));
+  assert(!snes_host_presentation_decoupled(0, 74.970, SNES_HOST_NTSC_HZ, true)); /* variable refresh */
+  assert(!snes_host_presentation_decoupled(0, NAN, SNES_HOST_NTSC_HZ, false));  /* unknown display */
+  assert(!snes_host_presentation_decoupled(0, 0, SNES_HOST_NTSC_HZ, false));
+  assert(!snes_host_presentation_decoupled(1, 74.970, SNES_HOST_NTSC_HZ, false)); /* forced lockstep */
+  assert(snes_host_presentation_decoupled(2, 60.0, SNES_HOST_NTSC_HZ, false));    /* forced decoupled */
+  assert(snes_host_presentation_decoupled(2, 74.970, SNES_HOST_NTSC_HZ, true));
+
   puts("host_clock: all checks passed");
   return 0;
 }
