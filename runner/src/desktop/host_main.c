@@ -5762,34 +5762,42 @@ error_reading:;
       snes_host_clock_reset(&video_clock, video_now, g_simulation_hz, presentation_hz);
       g_reset_clock = false;
     }
-    /* A swap-paced host can only act at a refresh boundary, so a frame that
-     * falls due before the next one is simulated now (early by less than a
-     * refresh) rather than late: it is then shown at the very next swap. */
-    if (paced_realtime && !snes_host_clock_simulation_due(&video_clock,
-            MonotonicSeconds() + (paced_vsync ? vsync_period : 0))) {
+    /* A swap-paced host blocks in the swap until the next refresh, so it must
+     * not enter the swap while a simulation deadline falls inside that wait:
+     * the frame would start up to a refresh late and the audio it produces
+     * with it. Such a deadline is waited for first, the frame is simulated on
+     * time, and it is presented by the swap that follows. Otherwise the swap
+     * is the wait and the newest completed frame is shown again. */
+    if (paced_realtime && !snes_host_clock_simulation_due(&video_clock, MonotonicSeconds())) {
       if (paced_vsync) {
-        double presented_at = MonotonicSeconds();
-        g_present_alpha = 1;
-        PresentVsyncDriven(vsync_period);
-        ++presentations;
-        snes_host_clock_presentation_done(&video_clock, presented_at);
+        if (g_last_swap_return > 0 &&
+            video_clock.next_simulation < g_last_swap_return + vsync_period) {
+          WaitUntil(video_clock.next_simulation);
+        } else {
+          double presented_at = MonotonicSeconds();
+          g_present_alpha = 1;
+          PresentVsyncDriven(vsync_period);
+          ++presentations;
+          snes_host_clock_presentation_done(&video_clock, presented_at);
+          continue;
+        }
+      } else {
+        if (snes_host_clock_presentation_due(&video_clock, MonotonicSeconds())) {
+          if (paced_custom) {
+            double presented_at = MonotonicSeconds();
+            g_present_alpha = presentation_hz != g_simulation_hz
+                ? snes_host_clock_alpha(&video_clock, presented_at) : 1;
+            DrawPpuFrameWithPerf();
+            ++presentations;
+            /* Count deadlines at dispatch, not after the render/upload cost:
+             * crossing the next deadline while drawing does not consume it. */
+            snes_host_clock_presentation_done(&video_clock, presented_at);
+          }
+        }
+        WaitUntil(paced_custom ? snes_host_clock_next_deadline(&video_clock)
+                               : video_clock.next_simulation);
         continue;
       }
-      if (snes_host_clock_presentation_due(&video_clock, MonotonicSeconds())) {
-        if (paced_custom) {
-          double presented_at = MonotonicSeconds();
-          g_present_alpha = presentation_hz != g_simulation_hz
-              ? snes_host_clock_alpha(&video_clock, presented_at) : 1;
-          DrawPpuFrameWithPerf();
-          ++presentations;
-          /* Count deadlines at dispatch, not after the render/upload cost:
-           * crossing the next deadline while drawing does not consume it. */
-          snes_host_clock_presentation_done(&video_clock, presented_at);
-        }
-      }
-      WaitUntil(paced_custom ? snes_host_clock_next_deadline(&video_clock)
-                             : video_clock.next_simulation);
-      continue;
     }
 
     HostProfileToken input_profile_start=ProfileStart();
