@@ -42,6 +42,12 @@ extern Ppu *g_ppu;
  * 186 while the beam starts at 0 (MesenCE, from power-on). SNESRECOMP_RESET_CLOCK;
  * default: on with the master-clock APU timeline (RtlApuUseMasterClock). */
 #define BFD_RESET_CLOCKS 186u
+/* The event timeline (event_timeline.h): recorded where each event is decided; absent in test builds that do not link it. */
+#include "event_timeline.h"
+void snes_event_log(uint64_t master, SnesEventKind kind, uint64_t a, uint64_t b) __attribute__((weak));
+int snes_event_timeline_on(void) __attribute__((weak));
+#define EVLOG(m, k, a, b) do { if (snes_event_log && snes_event_timeline_on()) snes_event_log((m), (k), (a), (b)); } while (0)
+
 static bool reset_clock_rule(void) {
   static int env = -2;
   if (env == -2) {
@@ -174,6 +180,7 @@ static void wai_unhalt(uint64_t at) {
 
 static void wai_halt(void) {
   s_wai_halted = true;
+  EVLOG(g_cpu.master_cycles, SNES_EV_WAI_HALT, 0, 0);
   wai_note_idle(g_cpu.master_cycles, true);
   s_wai_done = g_cpu.master_cycles;
   s_wai_rise = 0;
@@ -217,6 +224,7 @@ static uint64_t wai_resume_clock(uint64_t done, uint64_t rise) {
 static void wai_wake(uint64_t rise) {
   if (!s_wai_done) { s_wai_halted = false; return; }
   const uint64_t at = wai_resume_clock(s_wai_done, rise);
+  EVLOG(at, SNES_EV_WAI_WAKE, rise, 0);
   wai_unhalt(at > g_cpu.master_cycles ? at : g_cpu.master_cycles);
   if (at > g_cpu.master_cycles) advance_parked(at);
 }
@@ -318,6 +326,7 @@ static bool run_slice_at(uint32_t entry, uint64_t deadline, uint64_t hard) {
   s_prev_pc_hook = g_interp_bridge_pc_hook;
   g_interp_bridge_pc_hook = record_pc;
   s_last_pc = 0;
+  EVLOG(g_cpu.master_cycles, SNES_EV_SLICE, deadline, hard);
   set_slice_deadline(deadline, hard);
   interp_bridge_set_irq_deadline(next_irq_latch);
   (void)interp_bridge_run_until_quiescent(&g_cpu, entry);
@@ -326,6 +335,7 @@ static bool run_slice_at(uint32_t entry, uint64_t deadline, uint64_t hard) {
   g_interp_bridge_pc_hook = s_prev_pc_hook;
   snes_refresh_charge();
   const bool taken_back = s_hooks && s_hooks->slice_end && s_hooks->slice_end();
+  EVLOG(g_cpu.master_cycles, SNES_EV_SLICE_END, entry, taken_back);
   update_resume_pc();
   if (interp_bridge_lle_took_wai())
     wai_halt();
@@ -339,7 +349,9 @@ static bool run_slice(uint64_t deadline, uint64_t hard) {
 }
 
 static uint64_t next_refresh_stop(uint64_t now) {
-  return snes_refresh_at_beam() ? snes_next_refresh(g_snes, now) + 1u : UINT64_MAX;
+  const uint64_t stop = snes_refresh_at_beam() ? snes_next_refresh(g_snes, now) + 1u : UINT64_MAX;
+  if (stop != UINT64_MAX) EVLOG(stop - 1u, SNES_EV_REFRESH_STOP, 40, now);
+  return stop;
 }
 
 /* SNESRECOMP_NMI_LOG=FILE: one line per NMI entry, "N g<game frame being played> pc=<resume PC> m=<master clock at the
@@ -376,6 +388,7 @@ static void take_interrupt(uint64_t frame_end, bool nmi) {
   g_cpu.master_cycles += clocks;
   snes_refresh_charge(); /* a refresh point inside the sequence stalls it */
   if (nmi) log_nmi_entry(s_resume_pc, g_cpu.master_cycles);
+  EVLOG(g_cpu.master_cycles, nmi ? SNES_EV_NMI_ENTRY : SNES_EV_IRQ_ENTRY, s_resume_pc, vector);
   if (nmi && s_hooks && s_hooks->nmi_taken) s_hooks->nmi_taken();
   if (nmi) {
     /* The NMI handler is an ordinary slice from its vector: it stops at the
@@ -494,6 +507,7 @@ static void run_frame_exact(void) {
   const bool booting = s_resume_pc == 0;
   int slices = 0, late_steps = 0;
   uint64_t frame_end = g_snes->beamMasterLast + clocks_to_field_end();
+  EVLOG(g_snes->beamMasterLast, SNES_EV_FIELD_START, g_snes->beamMasterLast, frame_end);
   if (s_hooks && s_hooks->frame_start) s_hooks->frame_start(frame_end, booting);
   if (booting) {
     s_resume_pc = reset_vector();
@@ -590,6 +604,7 @@ static void run_frame_exact(void) {
     cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
     cart_catch_up_coprocessors(g_snes->cart);
   }
+  EVLOG(frame_end, SNES_EV_FIELD_END, g_cpu.master_cycles, 0);
   if (extend_for_overscan(&frame_end, &extended)) {
     cpu_end = frame_end + BFD_NMI_SEEN_CLOCKS;
     continue;

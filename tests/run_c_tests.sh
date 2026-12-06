@@ -298,6 +298,13 @@ for t in interrupt_entry_test exact_rules_test irq_approach_test irq_halt_test; 
 "$OUT/$t"
 done
 
+echo "=== event timeline dump (SNESRECOMP_EVENT_TIMELINE) ==="
+"$CC" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" \
+    "$ROOT/tests/frame_driver/event_timeline_test.c" "$ROOT/runner/src/event_timeline.c" \
+    -o "$OUT/event_timeline_test"
+"$OUT/event_timeline_test"
+
 echo "=== fiber snapshot (rewindable execution position) ==="
 # Darwin exposes the POSIX context API but marks it deprecated.
 "$CC" $FIBER_PLATFORM_FLAGS -std=c11 -Wall -Wextra -Werror -O1 \
