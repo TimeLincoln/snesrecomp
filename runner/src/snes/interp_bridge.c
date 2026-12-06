@@ -2363,7 +2363,8 @@ static void bridge_aot_record_close(CpuState *cpu, uint32_t next_pc24) {
     if (!s_aot_insn.live) return;
     s_aot_insn.live = false;
     if (!s_aot_insn.cpu || s_aot_insn.cpu != cpu) return;
-    const AotRecord *r = &s_aot_insn.rec;
+    AotRecord *r = &s_aot_insn.rec;
+    r->next_pc24 = next_pc24;
     uint8_t op;
     BridgeReplay rp;
     uint32_t replay_next;

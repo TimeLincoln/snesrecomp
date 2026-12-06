@@ -87,7 +87,8 @@ unsigned aot_shape_expand(const AotShape *s, uint32_t pc24, const AotAccess *dat
 /* The access record of one compiled instruction: what the compiled code itself knows at run time, captured by the paced
  * helpers (cpu_read/write8/16_paced) in program order, and enough of the start state to pick the shape. Expanded at the
  * next instruction boundary into the exact cycle list. `charges` counts the emitted code's cpu_add_aot_master_cycles
- * calls: the first is the static precharge, each later one a dynamic extra (D.l != 0, page cross, branch taken). */
+ * calls: the first is the static precharge, each later one a dynamic extra (D.l != 0, page cross, branch taken). A branch
+ * the compiler resolved statically has its taken cycle in the precharge: it is recognised by `next_pc24` != the fall-through. */
 #define AOT_REC_MAX_ACCESSES 8
 typedef struct { uint32_t addr; uint8_t width, write; } AotRecAccess;  /* addr: bank:offset of the first byte; width 1 or 2 */
 typedef struct {
@@ -95,6 +96,7 @@ typedef struct {
     uint32_t pc24;
     uint8_t  e, m, x, dl; /* flags at the start; dl: D.l != 0 */
     uint8_t  charges;
+    uint32_t next_pc24;   /* where the next instruction starts (set at the boundary, before expansion) */
     uint8_t  n;           /* accesses captured (may exceed AOT_REC_MAX_ACCESSES: then the record is unusable) */
     AotRecAccess acc[AOT_REC_MAX_ACCESSES];
 } AotRecord;

@@ -214,6 +214,10 @@ unsigned aot_record_expand(const AotRecord *r, uint8_t opcode, AotBusCycle out[A
         if (mask & AOT_X_TAKEN) extras |= AOT_X_TAKEN;
         else if (mask & AOT_X_CROSS) extras |= AOT_X_CROSS;
         left--;
+    } else if (mask & AOT_X_TAKEN) {
+        /* no dynamic charge: a branch the compiler resolved statically as taken folded its cycle into the precharge */
+        const AotShape *s0 = aot_cycle_shape(opcode, e, m, x, 0);
+        if (s0 && (uint16_t)r->next_pc24 != (uint16_t)(r->pc24 + s0->len)) extras |= AOT_X_TAKEN;
     }
     if (left) { *why = AOT_REC_BAD_EXTRAS; return 0; }
     const AotShape *s = aot_cycle_shape(opcode, e, m, x, extras);

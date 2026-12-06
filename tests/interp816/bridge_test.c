@@ -3482,6 +3482,8 @@ int main(int argc, char **argv) {
           {{CH,0}, {R8,0x000020}, {W8,0x000020}}, 3 },
         { "BEQ taken", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FD, 0, {0xF0,0x01}, 2, 0, {0}, 0, 0x8003,
           {{CH,0}, {CH,0}}, 2 },
+        { "BEQ taken, resolved statically (cycle in the precharge)", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FD, 0, {0xF0,0x01}, 2, 0, {0}, 0, 0x8003,
+          {{CH,0}}, 1 },
         { "BNE not taken", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FD, 0, {0xD0,0x01}, 2, 0, {0}, 0, 0x8002,
           {{CH,0}}, 1 },
         { "NOP", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FD, 0, {0xEA}, 1, 0, {0}, 0, 0x8001,
