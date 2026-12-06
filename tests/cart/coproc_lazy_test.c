@@ -43,9 +43,27 @@ static int same_superfx(const SuperFx *a, const SuperFx *b) {
   return !memcmp(a, &copy, sizeof(*a)) && !memcmp(a->ram, b->ram, a->ram_size);
 }
 static int same_cx4(const Cx4 *a, const Cx4 *b) {
-  Cx4 copy = *b;
+  Cx4 ca = *a, copy = *b;
   copy.ram = a->ram;
-  return !memcmp(a, &copy, sizeof(*a)) &&
+  /* Fields that are not emulation state and legitimately differ between one
+   * long sync and many short ones:
+   *  - ev_*: bus-log anchors, i.e. where the CURRENT sync call began (last
+   *    master clock, `consumed`, budget and remainder at entry). They only
+   *    timestamp log lines and by construction describe the last call.
+   *  - consumed, fill_end: running Cx4-cycle total and its snapshot at the
+   *    end of the last page load / DMA. The idle fast path of cx4_sync drops a
+   *    halted chip's budget without counting it, while a long span that halts
+   *    part-way steps the remainder one cycle at a time, so the absolute
+   *    totals differ. They feed back only as `consumed == fill_end` (fpga
+   *    busy bit), which is compared below through cx4_owns_bus, plus the
+   *    budget/frac pair, which stay in the bit-for-bit memcmp. */
+  ca.consumed = copy.consumed = 0;
+  ca.fill_end = copy.fill_end = 0;
+  ca.ev_prev = copy.ev_prev = 0;
+  ca.ev_cons0 = copy.ev_cons0 = 0;
+  ca.ev_budget_in = copy.ev_budget_in = 0;
+  ca.ev_frac_in = copy.ev_frac_in = 0;
+  return cx4_owns_bus(a) == cx4_owns_bus(b) && !memcmp(&ca, &copy, sizeof(ca)) &&
          (!a->ram || !memcmp(a->ram, b->ram, a->ram_size));
 }
 static int same_dsp1(const Dsp1 *a, const Dsp1 *b) { return !memcmp(a, b, sizeof(*a)); }
@@ -209,9 +227,10 @@ static void run_twin(Kind k, const char *name, unsigned ticks, uint64_t max_step
           cart_write(&e.cart, 0, 0x301e, 0); cart_write(&l.cart, 0, 0x301e, 0);
           cart_write(&e.cart, 0, 0x301f, hi); cart_write(&l.cart, 0, 0x301f, hi);
         } else if (k == K_CX4) {
-          const uint16_t regs[] = {0x7f49, 0x7f4a, 0x7f4b, 0x7f4f};
-          const uint8_t vals[] = {0, 0, 0, 0};
-          for (unsigned j = 0; j < 4; j++) {
+          /* $7F51 = 0 enables the IRQ; the fpga reference powers up inhibited. */
+          const uint16_t regs[] = {0x7f49, 0x7f4a, 0x7f4b, 0x7f4f, 0x7f51};
+          const uint8_t vals[] = {0, 0, 0, 0, 0};
+          for (unsigned j = 0; j < 5; j++) {
             cart_write(&e.cart, 0, regs[j], vals[j]);
             cart_write(&l.cart, 0, regs[j], vals[j]);
           }
@@ -310,6 +329,7 @@ static void test_long_equals_steps(void) {
     for (Twin *t = &a; t; t = t == &a ? &b : NULL) {
       cart_write(&t->cart, 0, 0x7f49, 0); cart_write(&t->cart, 0, 0x7f4a, 0);
       cart_write(&t->cart, 0, 0x7f4b, 0); cart_write(&t->cart, 0, 0x7f4f, 0);
+      cart_write(&t->cart, 0, 0x7f51, 0);   /* IRQ enabled (fpga powers up inhibited) */
     }
     uint64_t t = 0, end = 3000000ull + 777ull * round;
     while (t < end) { t += 1 + rng() % 90; if (t > end) t = end; cx4_sync(a.cart.cx4, t); }
@@ -358,6 +378,7 @@ static void test_irq_possible(void) {
   check(!superfx_lazy_ok(f), "gsu with a PC hook stays eager");
   superfx_destroy(f);
   Cx4 *c = cx4_create(cx4_rom, sizeof cx4_rom, NULL, 0);
+  c->io.irq = 0;   /* IRQ enabled: the fpga reference powers up inhibited */
   check(!cx4_irq_possible(c), "cx4 halted cannot raise the line");
   c->io.halt = 0;
   check(cx4_irq_possible(c), "cx4 running can raise the line");

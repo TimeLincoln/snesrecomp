@@ -23,6 +23,10 @@ int cx4_load_firmware(Cx4 *c, const char *p) { STUB_UNUSED(c); STUB_UNUSED(p); r
 int cx4_owns_bus(const Cx4 *c) { STUB_UNUSED(c); return 0; }
 uint8_t cx4_read(Cx4 *c, uint16_t a) { STUB_UNUSED(c); STUB_UNUSED(a); return 0; }
 uint8_t cx4_read_vector_override(Cx4 *c, uint16_t a) { STUB_UNUSED(c); STUB_UNUSED(a); return 0; }
+int cx4_vector_override_applies(const Cx4 *c, uint16_t a) { STUB_UNUSED(c); STUB_UNUSED(a); return 0; }
+void cx4_buslog_access(Cx4 *c, uint64_t m, uint8_t b, uint16_t a, uint8_t v, int w) {
+  STUB_UNUSED(c); STUB_UNUSED(m); STUB_UNUSED(b); STUB_UNUSED(a); STUB_UNUSED(v); STUB_UNUSED(w);
+}
 uint64_t cx4_clock(const Cx4 *c) { STUB_UNUSED(c); return 0; }
 int cx4_lazy_ok(const Cx4 *c) { STUB_UNUSED(c); return 1; }
 int cx4_irq_possible(const Cx4 *c) { STUB_UNUSED(c); return 0; }
