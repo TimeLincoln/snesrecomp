@@ -1,0 +1,201 @@
+/* See aot_cycle_shapes.h. The table is derived from interp816 by probing, never written by hand. */
+#include "aot_cycle_shapes.h"
+#include "interp816.h"
+#include <stdlib.h>
+#include <string.h>
+
+enum { EV_READ, EV_WRITE, EV_IDLE };
+typedef struct { uint8_t type, grp; uint32_t addr; } ProbeEv;   /* grp: 0 byte access, 1/2 first/second byte of a word */
+typedef struct {
+    ProbeEv ev[64];
+    unsigned n;
+    bool overflow;
+    int pending;            /* bytes left of a word access announced by the word hook */
+    bool hi_first, cur_hi_first;
+    uint8_t code[4];
+    unsigned hi_flags[64];  /* per event: which byte of a word this is (1 = high) */
+} Probe;
+
+#define PROBE_PC   0x9000u
+#define PROBE_PB   0x80u
+#define PROBE_SP   0x1f0u
+
+static void probe_add(Probe *p, uint8_t type, uint32_t adr) {
+    if (p->n >= 64) { p->overflow = true; return; }
+    ProbeEv *e = &p->ev[p->n];
+    e->type = type; e->addr = adr;
+    e->grp = 0;
+    p->hi_flags[p->n] = 0;
+    if (type != EV_IDLE && p->pending > 0) {
+        e->grp = (uint8_t)(3 - p->pending);   /* 2 left -> first (1), 1 left -> second (2) */
+        const bool second = e->grp == 2;
+        p->hi_flags[p->n] = (second ? !p->hi_first : p->hi_first) ? 1u : 0u;
+        p->pending--;
+    }
+    p->n++;
+}
+/* Memory the probe reads back: the instruction bytes, else bytes that make every pointer 0x12fe (even address low,
+ * odd high) so an indexed access by 2 crosses a page and by 0 does not. */
+static uint8_t probe_read(void *mem, uint32_t adr) {
+    Probe *p = mem;
+    probe_add(p, EV_READ, adr);
+    if ((adr >> 16) == PROBE_PB && ((adr - PROBE_PC) & 0xffffu) < 4u) return p->code[(adr - PROBE_PC) & 3u];
+    return (adr & 1u) ? 0x12 : 0xfe;
+}
+static void probe_write(void *mem, uint32_t adr, uint8_t v) { (void)v; probe_add(mem, EV_WRITE, adr); }
+static void probe_idle(void *mem) { probe_add(mem, EV_IDLE, 0); }
+static bool probe_read_word(void *mem, uint32_t l, uint32_t h, uint16_t *out) {
+    Probe *p = mem; (void)l; (void)h; (void)out;
+    p->pending = 2; p->hi_first = false;
+    return false;   /* no access made: interp816 does the two byte reads */
+}
+static bool probe_write_word(void *mem, uint32_t l, uint32_t h, uint16_t v, bool reversed) {
+    Probe *p = mem; (void)l; (void)h; (void)v;
+    p->pending = 2; p->hi_first = reversed;
+    return false;
+}
+
+static bool in_fetch(uint32_t adr) { return (adr >> 16) == PROBE_PB && ((adr - PROBE_PC) & 0xffffu) < 4u; }
+static bool in_stack(uint32_t adr) { return adr >= PROBE_SP - 4u && adr <= PROBE_SP + 4u; }
+
+/* Run `opcode` once and turn its events into a shape. */
+static bool probe_shape(Interp816 *cpu, Probe *p, uint8_t opcode, unsigned mode, bool dl, bool cross, unsigned flags,
+                        AotShape *out, bool *taken_out) {
+    memset(p, 0, sizeof *p);
+    p->code[0] = opcode; p->code[1] = 0xfe; p->code[2] = 0x12; p->code[3] = 0x41;
+    memset(cpu, 0, sizeof *cpu);
+    cpu->mem = p; cpu->read = probe_read; cpu->write = probe_write; cpu->idle = probe_idle;
+    cpu->read_word = probe_read_word; cpu->write_word = probe_write_word;
+    cpu->brkHookEnabled = false;
+    cpu->e = mode == 0;
+    cpu->mf = mode == 0 || mode == 1 || mode == 2;
+    cpu->xf = mode == 0 || mode == 1 || mode == 3;
+    cpu->a = 0x1234; cpu->x = cpu->y = cross ? 2 : 0;
+    cpu->sp = PROBE_SP; cpu->pc = PROBE_PC; cpu->k = PROBE_PB; cpu->db = 0x40;
+    cpu->dp = dl ? 2 : 0;
+    cpu->n = flags & 1; cpu->v = (flags >> 1) & 1; cpu->z = (flags >> 2) & 1; cpu->c = (flags >> 3) & 1;
+    const int used = interp816_replayOpcode(cpu);
+    *taken_out = (uint16_t)(cpu->pc) != (uint16_t)(PROBE_PC + 2u);
+    if (p->overflow || p->n == 0 || p->n > AOT_SHAPE_MAX_CYCLES || (unsigned)used != p->n) return false;
+    memset(out, 0, sizeof *out);
+    unsigned nd = 0, ns = 0;
+    for (unsigned i = 0; i < p->n; i++) {
+        const ProbeEv *e = &p->ev[i];
+        AotCycle *c = &out->c[i];
+        if (e->type == EV_IDLE) { c->kind = AOT_CY_INTERNAL; continue; }
+        const bool rd = e->type == EV_READ;
+        if (in_fetch(e->addr)) {
+            const unsigned off = (unsigned)((e->addr - PROBE_PC) & 0xffffu);
+            c->kind = off == 0 ? AOT_CY_FETCH_OP : AOT_CY_FETCH_OPERAND;
+            c->idx = (uint8_t)off;
+            if (off + 1u > out->len) out->len = (uint8_t)(off + 1u);
+            continue;
+        }
+        const bool stack = in_stack(e->addr);
+        c->kind = stack ? (rd ? AOT_CY_STACK_READ : AOT_CY_STACK_WRITE) : (rd ? AOT_CY_DATA_READ : AOT_CY_DATA_WRITE);
+        unsigned *ord = stack ? &ns : &nd;
+        if (e->grp == 2) { c->idx = (uint8_t)(*ord - 1u); }
+        else c->idx = (uint8_t)(*ord)++;
+        if (e->grp) { c->word = 1; c->hi = (uint8_t)p->hi_flags[i]; }
+    }
+    out->n = (uint8_t)p->n; out->n_data = (uint8_t)nd; out->n_stack = (uint8_t)ns;
+    return true;
+}
+
+static unsigned shape_intern(AotShapeTable *t, unsigned *cap, const AotShape *s) {
+    for (unsigned i = 0; i < t->nshapes; i++) if (!memcmp(&t->shapes[i], s, sizeof *s)) return i;
+    if (t->nshapes == *cap) {
+        *cap = *cap ? *cap * 2u : 256u;
+        t->shapes = realloc(t->shapes, *cap * sizeof *t->shapes);
+        if (!t->shapes) abort();
+    }
+    t->shapes[t->nshapes] = *s;
+    return t->nshapes++;
+}
+
+AotShapeTable *aot_shape_table_build(void) {
+    AotShapeTable *t = calloc(1, sizeof *t);
+    Probe *p = calloc(1, sizeof *p);
+    Interp816 cpu;
+    unsigned cap = 0;
+    if (!t || !p) abort();
+    for (unsigned op = 0; op < 256; op++)
+    for (unsigned mode = 0; mode < AOT_MODES; mode++)
+    for (unsigned x = 0; x < AOT_X_COUNT; x++) {
+        const bool dl = x & AOT_X_DL, cross = x & AOT_X_CROSS, want_taken = x & AOT_X_TAKEN;
+        /* Whether a branch is taken depends on the flags: try all 16 and take the longest (taken) or shortest. */
+        AotShape best, s;
+        bool have = false;
+        for (unsigned f = 0; f < 16; f++) {
+            bool tk;
+            if (!probe_shape(&cpu, p, (uint8_t)op, mode, dl, cross, f, &s, &tk)) abort();
+            if (!have || (want_taken ? s.n > best.n : s.n < best.n)) { best = s; have = true; }
+        }
+        t->index[op][mode][x] = (uint16_t)shape_intern(t, &cap, &best);
+    }
+    for (unsigned op = 0; op < 256; op++)
+    for (unsigned mode = 0; mode < AOT_MODES; mode++) {
+        unsigned m = 0;
+        for (unsigned x = 0; x < AOT_X_COUNT; x++)
+            for (unsigned b = 1; b < AOT_X_COUNT; b <<= 1)
+                if (t->index[op][mode][x] != t->index[op][mode][x ^ b]) m |= b;
+        t->mask[op][mode] = (uint8_t)m;
+    }
+    free(p);
+    return t;
+}
+
+void aot_shape_table_free(AotShapeTable *t) { if (t) { free(t->shapes); free(t); } }
+
+uint64_t aot_shape_table_hash(const AotShapeTable *t) {
+    uint64_t h = 1469598103934665603ull;
+#define MIX(v) do { h ^= (uint64_t)(uint8_t)(v); h *= 1099511628211ull; } while (0)
+    for (unsigned op = 0; op < 256; op++)
+    for (unsigned mode = 0; mode < AOT_MODES; mode++)
+    for (unsigned x = 0; x < AOT_X_COUNT; x++) {
+        const AotShape *s = &t->shapes[t->index[op][mode][x]];
+        MIX(s->n); MIX(s->n_data); MIX(s->n_stack); MIX(s->len);
+        for (unsigned i = 0; i < s->n; i++) { MIX(s->c[i].kind); MIX(s->c[i].idx); MIX(s->c[i].word); MIX(s->c[i].hi); }
+    }
+#undef MIX
+    return h;
+}
+
+const AotShape *aot_shape_table_lookup(const AotShapeTable *t, uint8_t opcode, bool e, bool m, bool x, unsigned extras) {
+    return &t->shapes[t->index[opcode][aot_shape_mode(e, m, x)][extras & (AOT_X_COUNT - 1u)]];
+}
+
+static AotShapeTable *s_table;
+void aot_cycle_shapes_init(void) { if (!s_table) s_table = aot_shape_table_build(); }
+const AotShape *aot_cycle_shape(uint8_t opcode, bool e, bool m, bool x, unsigned extras) {
+    aot_cycle_shapes_init();
+    return aot_shape_table_lookup(s_table, opcode, e, m, x, extras);
+}
+unsigned aot_cycle_shape_extras_mask(uint8_t opcode, bool e, bool m, bool x) {
+    aot_cycle_shapes_init();
+    return s_table->mask[opcode][aot_shape_mode(e, m, x)];
+}
+
+unsigned aot_shape_expand(const AotShape *s, uint32_t pc24, const AotAccess *data, const AotAccess *stack,
+                          AotBusCycle out[AOT_SHAPE_MAX_CYCLES]) {
+    uint32_t prev = pc24;
+    for (unsigned i = 0; i < s->n; i++) {
+        const AotCycle *c = &s->c[i];
+        AotBusCycle *o = &out[i];
+        o->kind = c->kind;
+        switch (c->kind) {
+        case AOT_CY_FETCH_OP: case AOT_CY_FETCH_OPERAND:
+            o->read = true; o->addr = (pc24 & 0xff0000u) | ((pc24 + c->idx) & 0xffffu); break;
+        case AOT_CY_DATA_READ: case AOT_CY_DATA_WRITE: {
+            const AotAccess *a = &data[c->idx];
+            o->read = c->kind == AOT_CY_DATA_READ; o->addr = c->hi ? a->hi : a->lo; break; }
+        case AOT_CY_STACK_READ: case AOT_CY_STACK_WRITE: {
+            const AotAccess *a = &stack[c->idx];
+            o->read = c->kind == AOT_CY_STACK_READ; o->addr = c->hi ? a->hi : a->lo; break; }
+        default:
+            o->read = false; o->addr = prev; break;
+        }
+        prev = o->addr;
+    }
+    return s->n;
+}
