@@ -1189,6 +1189,8 @@ static uint64_t s_lle_master_deadline = 0;
 /* H/V IRQ deadline source armed by the host (NULL = off), and the master
  * clock of the last instruction boundary region-paced code reported. */
 static uint64_t (*s_irq_next_latch)(void) = 0;
+/* The cartridge holds an IRQ line a coprocessor can assert (SA-1, Super FX, Cx4): compiled boundaries poll it (irq_deadline_hit). */
+static int      s_irq_cart_line = 0;
 static uint64_t s_aot_boundary_master = 0;
 static int      s_aot_boundary_marked = 0;
 /* A run's first instruction executes before any IRQ is taken (the interpreter
@@ -2112,6 +2114,7 @@ void interp_bridge_set_master_deadline(uint64_t master_clock) {
 void interp_bridge_set_irq_deadline(uint64_t (*next_latch)(void)) {
     s_irq_next_latch = next_latch;
     s_aot_boundary_marked = 0;
+    s_irq_cart_line = g_snes && g_snes->cart && (g_snes->cart->sa1 || g_snes->cart->coprocIrq);
 }
 
 /* H/V IRQ deadline (interp_bridge.h). Only the poll that directly follows a
@@ -2135,7 +2138,19 @@ static int irq_deadline_hit(const CpuState *cpu) {
     if (g_snes->inIrq)
         return 1;
     const uint64_t latch = s_irq_next_latch();
-    return latch != 0 && cpu->master_cycles >= latch;
+    if (latch != 0 && cpu->master_cycles >= latch)
+        return 1;
+    /* A coprocessor's line, as the interpreter's boundary check (interp_bridge_run) takes it: the chip is brought to this
+     * boundary's clock (the interpreter syncs after every instruction), then the line is read. The lazy chips run only if
+     * they could have raised it (cart_coproc_irq_pending); the SA-1's read catches up only with an enable set. One
+     * flag test on a cartridge without such a line. */
+    if (__builtin_expect(s_irq_cart_line, 0)) {
+        Cart *cart = g_snes->cart;
+        cart_sync_coprocessors(cart, cpu->master_cycles);
+        if (cart_coproc_irq_pending(cart) || (cart->sa1 && sa1_cpu_irq_pending(cart->sa1)))
+            return 1;
+    }
+    return 0;
 }
 
 /* Compiled resume (generate --aot-resume; SNESRECOMP_AOT_RESUME=0
