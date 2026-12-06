@@ -87,9 +87,15 @@ static inline uint32_t apu_opTicks(Apu* apu, uint32_t span) {
 /* A timer access on cycle `k` of the running opcode sees the timers as they
  * are there: advance them to it now; apu_cycle skips what was done ahead. */
 static void apu_timersTo(Apu* apu, uint8_t k) {
-  if (!apu_accessCycles() || apu_waitSelected(apu)) return;
+  if (!apu_accessCycles()) return;
+  /* With a wait state selected the opcode's cycles give {1,2,4,8} ticks each (spc.c cycTick). */
+  uint32_t until = k;
+  if (apu_waitSelected(apu)) {
+    until = 0;
+    for (unsigned c = 0; c <= k && c < sizeof apu->spc->cycTick; c++) until += apu->spc->cycTick[c];
+  }
   for (int i = 0; i < 3; i++)
-    while (apu->timerAhead[i] < k) { apu_timerStep(apu, i); apu->timerAhead[i]++; }
+    while (apu->timerAhead[i] < until) { apu_timerStep(apu, i); apu->timerAhead[i]++; }
 }
 /* A $F3 access on cycle `k` of the running opcode sees the per-clock S-DSP
  * as it is there (MesenCE steps it before each bus cycle's access). */
@@ -171,11 +177,11 @@ void apu_reset(Apu* apu) {
   apu->cycles = 0;
   memset(apu->inPorts, 0, sizeof(apu->inPorts));
   memset(apu->outPorts, 0, sizeof(apu->outPorts));
-  /* MesenCE's prescaler toggles every half period and clocks the stage-2
-   * counter on the falling edge: a timer ticks on the last cycle of each
-   * 128 (16) cycle period from power-on, not on the first. */
+  /* The prescaler's first tick comes timer_phase cycles before the period ends: stage 1 is high for the last half of
+   * each 128 (16) cycle period and the tick is its falling edge. The default (-1: two cycles after the period) puts the
+   * power-on phase where bsnes' timeline has it for the wait-state rows of test_timer_speed3 (BizHawk bsnes). */
   const char *tp = getenv("SNESRECOMP_SPC_TIMER_PHASE");
-  int timer_phase = tp ? atoi(tp) : (apu_accessCycles() ? 1 : 0);
+  int timer_phase = tp ? atoi(tp) : (apu_accessCycles() ? -1 : 0);
   for(int i = 0; i < 3; i++) {
     apu->timer[i].cycles = timer_phase ? (i == 2 ? 16 : 128) - timer_phase : 0;
     apu->timer[i].divider = 0;
@@ -474,8 +480,9 @@ void apu_cycle(Apu* apu) {
   // handle timers
   const uint32_t ticks = apu_opTicks(apu, 1);
   for(int i = 0; i < 3; i++) {
+    if (!ticks) continue;
     if (apu->timerAhead[i]) { apu->timerAhead[i]--; continue; }
-    if (ticks) apu_timerStep(apu, i);
+    apu_timerStep(apu, i);
   }
 
   apu->cycles++;

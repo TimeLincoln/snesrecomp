@@ -320,6 +320,7 @@ static void spc_accountAccess(Spc* spc, const uint16_t* adr) {
   apu_cycleCost(spc->apu, adr, &cost, &ticks);
   spc->costAcc += cost;
   spc->tickAcc += ticks;
+  if (spc->accessCycle < sizeof spc->cycTick) spc->cycTick[spc->accessCycle] = ticks;
 }
 
 #ifdef SNESRECOMP_SPC_BUS_LOG
@@ -438,6 +439,11 @@ int spc_runOpcode(Spc* spc) {
   spc->busIdx = 0;
   spc->accessCycle = 0;
   spc->costAcc = spc->tickAcc = 0;
+  if (apu_waitStates(spc->apu)) {   /* cycles that make no access are idle cycles at the internal wait state */
+    uint8_t cost, ticks;
+    apu_cycleCost(spc->apu, NULL, &cost, &ticks);
+    memset(spc->cycTick, ticks, sizeof spc->cycTick);
+  }
   if(spc->stopped) { apu_setOpCost(spc->apu, 0, 0); return 1; }
   spc->opPc = spc->pc;
   spc->op = apu_cpuRead(spc->apu, spc->pc);  /* plain memory: spc_hwCycle needs it first */

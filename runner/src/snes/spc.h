@@ -48,6 +48,9 @@ struct Spc {
   /* Wait-state accounting of the running opcode (TEST bits 4-7, apu.c): cost and timer ticks so far. */
   uint16_t costAcc;
   uint16_t tickAcc;
+  /* Timer ticks of each cycle of the running opcode under wait states (host scratch, not serialized): a timer access
+   * on cycle k sees the ticks of cycles 0..k (apu.c apu_timersTo). */
+  uint8_t cycTick[16];
 };
 
 Spc* spc_init(Apu* apu);
