@@ -72,6 +72,11 @@ typedef struct SuperFx {
   /* SNESRECOMP_TIMING_REF=fpga (docs/TIMING_REFERENCE.md), read at creation.
    * Host-only: not part of the save-state range, kept across reset. */
   bool fpga;
+  /* [Enhancements] SuperFXOverclock (docs/ENHANCEMENTS.md): the GSU's clock as a percentage of
+   * real (100 = hardware, up to 800). Host-only like `fpga`: not saved state, kept across reset.
+   * oc_frac carries the remainder of the percentage scaling between syncs. */
+  uint16_t oc_pct;
+  uint16_t oc_frac;
   unsigned fill_owed;     /* fpga: cache-line fill overhead of this instruction's fetch a multiply's extra cycles overlap */
 
   /* Address of the opcode in `pipeline` (PBR<<16 | R15 at fetch), so a PC
@@ -127,6 +132,18 @@ bool superfx_set_presentation_replay(SuperFx *fx, uint8_t task_bank,
 SuperFx *superfx_create(uint8_t *rom, uint32_t rom_size,
                         uint8_t *ram, uint32_t ram_size);
 void superfx_destroy(SuperFx *fx);
+/* Overclock (percent of the real GSU clock, clamped to 100..800; default 100). Applies to GSUs created after
+ * the call and, via superfx_set_overclock, to an existing one. 100 leaves the timing exactly as without it. */
+#define SUPERFX_OVERCLOCK_MIN 100u
+#define SUPERFX_OVERCLOCK_MAX 800u
+unsigned superfx_clamp_overclock(long pct);
+void superfx_set_default_overclock(unsigned pct);
+void superfx_set_overclock(SuperFx *fx, unsigned pct);
+/* Overclocking is not accurate, so a run that exists to verify accuracy must not have it. Returns the percent to
+ * use: `requested` unless it is not 100 and one of the verification environments is active
+ * (SNESRECOMP_INPUT_CLOCK, SNESRECOMP_STATE_SAVE, SNESRECOMP_RAM_SAVE, SNESRECOMP_TIER2*), in which case 100;
+ * *refused is set and a loud message printed to stderr. */
+unsigned superfx_overclock_for_run(unsigned requested, bool *refused);
 void superfx_reset(SuperFx *fx);
 struct SaveLoadInfo;
 /* RTLS v9+: architectural state only. Cartridge RAM is streamed by cart. */

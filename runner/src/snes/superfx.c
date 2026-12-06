@@ -499,12 +499,47 @@ static void finish_widescreen_replay(SuperFx *f) {
   f->ws_pending_ready = render_widescreen_frame(f);
 }
 
+static unsigned s_default_overclock = 100;
+
 SuperFx *superfx_create(uint8_t *rom, uint32_t rom_size, uint8_t *ram, uint32_t ram_size) {
   SuperFx *f=(SuperFx*)calloc(1,sizeof(*f)); if(!f) return NULL;
   f->rom=rom; f->rom_size=rom_size; f->rom_mask=rom_size-1;
   f->ram=ram; f->ram_size=ram_size; f->ram_mask=ram_size-1;
   f->fpga = snes_timing_ref() == SNES_TIMING_REF_FPGA;
+  f->oc_pct = (uint16_t)s_default_overclock;
   superfx_reset(f); return f;
+}
+unsigned superfx_clamp_overclock(long pct) {
+  if (pct < (long)SUPERFX_OVERCLOCK_MIN) return SUPERFX_OVERCLOCK_MIN;
+  if (pct > (long)SUPERFX_OVERCLOCK_MAX) return SUPERFX_OVERCLOCK_MAX;
+  return (unsigned)pct;
+}
+void superfx_set_default_overclock(unsigned pct) { s_default_overclock = superfx_clamp_overclock((long)pct); }
+void superfx_set_overclock(SuperFx *f, unsigned pct) {
+  if (!f) return;
+  f->oc_pct = (uint16_t)superfx_clamp_overclock((long)pct);
+  f->oc_frac = 0;
+}
+unsigned superfx_overclock_for_run(unsigned requested, bool *refused) {
+  static const char *const kEnv[] = {"SNESRECOMP_INPUT_CLOCK", "SNESRECOMP_STATE_SAVE", "SNESRECOMP_RAM_SAVE",
+                                     "SNESRECOMP_TIER2", "SNESRECOMP_TIER2_CAPTURE", "SNESRECOMP_TIER2_MANIFEST",
+                                     "SNESRECOMP_TIER2_JOURNAL"};
+  if (refused) *refused = false;
+  requested = superfx_clamp_overclock((long)requested);
+  if (requested == 100u) return 100u;
+  /* Measurement runs (drawn fps, logic rate) need the deterministic input clock and RAM dumps; they opt in
+   * explicitly, so the TAS / tier tools (which never set this) stay refused. */
+  { const char *m = getenv("SNESRECOMP_OVERCLOCK_MEASURE"); if (m && *m == '1') return requested; }
+  for (size_t i = 0; i < sizeof(kEnv) / sizeof(kEnv[0]); i++) {
+    const char *v = getenv(kEnv[i]);
+    if (v && *v) {
+      fprintf(stderr, "\n*** SuperFXOverclock = %u%% REFUSED: %s is set (a TAS / tier verification run). Overclocking is not accurate; "
+                      "running the Super FX at 100%% instead. ***\n\n", requested, kEnv[i]);
+      if (refused) *refused = true;
+      return 100u;
+    }
+  }
+  return requested;
 }
 void superfx_destroy(SuperFx *f) {
   if (!f) return;
@@ -533,8 +568,8 @@ void superfx_reset(SuperFx *f) {
   SuperFxEnhancementMode enhancement_mode=f->enhancement_mode;
   SuperFxPresentationReplay *presentation=f->presentation;
   uint16_t ws_extra=f->ws_extra;
-  const bool fpga=f->fpga;
-  memset(f,0,sizeof(*f)); f->fpga=fpga; f->rom=rom;f->rom_size=rs;f->rom_mask=rs-1;f->ram=ram;f->ram_size=rm;f->ram_mask=rm-1;
+  const bool fpga=f->fpga; const uint16_t oc_pct=f->oc_pct;
+  memset(f,0,sizeof(*f)); f->fpga=fpga; f->oc_pct=oc_pct; f->rom=rom;f->rom_size=rs;f->rom_mask=rs-1;f->ram=ram;f->ram_size=rm;f->ram_mask=rm-1;
   f->ws_pixels=ws_pixels;f->ws_valid=ws_valid;f->ws_task_state=ws_task_state;
   f->ws_present_pixels=ws_present_pixels;
   f->ws_present_valid=ws_present_valid;
@@ -592,7 +627,7 @@ static void job_stop(SuperFx *f) {
   if (!s_job_head || s_job_owner != f) return;
   SuperFxJob *j = &s_jobs[(s_job_head - 1) & (SUPERFX_JOB_CAP - 1)];
   if (!j->stop_master)
-    j->stop_master = f->master_clock - (uint64_t)(f->clock_credit > 0 ? f->clock_credit : 0);
+    j->stop_master = f->master_clock - (uint64_t)(f->clock_credit > 0 ? (f->oc_pct > 100 ? f->clock_credit * 100 / f->oc_pct : f->clock_credit) : 0);
 }
 int superfx_job_log(SuperFxJob *out, int cap) {
   uint32_t n = s_job_head < SUPERFX_JOB_CAP ? s_job_head : SUPERFX_JOB_CAP;
@@ -639,7 +674,12 @@ SFX_INLINE void sync_loop(SuperFx *f, const bool fpga) {
 void superfx_sync(SuperFx *f, uint64_t master) {
   if(!f) return;
   if(master < f->master_clock){ f->master_clock=master; f->clock_credit=0; return; }
-  f->clock_credit += (int64_t)(master-f->master_clock); f->master_clock=master;
+  int64_t span = (int64_t)(master-f->master_clock);
+  if (f->oc_pct > 100) {   /* overclocked: the GSU earns oc_pct/100 clocks per master clock (remainder carried) */
+    uint64_t scaled = (uint64_t)span * f->oc_pct + f->oc_frac;
+    span = (int64_t)(scaled / 100u); f->oc_frac = (uint16_t)(scaled % 100u);
+  }
+  f->clock_credit += span; f->master_clock=master;
   if (f->fpga) sync_loop(f, true); else sync_loop(f, false);
 }
 

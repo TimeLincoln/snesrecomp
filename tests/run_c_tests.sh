@@ -1063,6 +1063,14 @@ echo "=== Super FX fpga timing reference vs measured GSU microtests ==="
     -o "$OUT/superfx_fpga_microtest"
 "$OUT/superfx_fpga_microtest" "$ROOT/tests/superfx/fpga_microtests.txt"
 
+echo "=== Super FX overclock ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 -D_GNU_SOURCE \
+    -I "$ROOT/runner/src" \
+    "$ROOT/tests/superfx/overclock_test.c" \
+    "$ROOT/runner/src/snes/superfx.c" \
+    -o "$OUT/superfx_overclock_test"
+"$OUT/superfx_overclock_test"
+
 echo "=== Super FX PC hooks ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" \

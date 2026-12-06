@@ -15,6 +15,7 @@
 #include "config.h"
 #include "host_pad_binding.h"
 #include "display_aspect.h"
+#include "host_clock.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -198,6 +199,53 @@ static void test_vsync_tristate(void) {
     g_config.presentation = 0xEE;
     ParseConfigFile(kPath);
     CHECK(g_config.presentation == kPresent[i].want, "Presentation round trip %s: got %d", kPresent[i].text, g_config.presentation);
+  }
+}
+
+/* [Graphics] BlackFrameInsertion / BlackFrameStrength and [Enhancements] SuperFXOverclock: defaults, spellings,
+ * clamping, a bad value keeping the default, and write/read round trips. */
+static void test_enhancements(void) {
+  write_file("[Graphics]\nVSync = 1\n");
+  g_config.bfi_mode = 0xEE; g_config.bfi_strength = 0xEE; g_config.superfx_overclock = 0xEE;
+  ParseConfigFile(kPath); ConfigReloadGamepadMap(kPath);
+  CHECK(g_config.bfi_mode == kSnesBfi_Off, "BlackFrameInsertion default: got %d", g_config.bfi_mode);
+  CHECK(g_config.bfi_strength == 100, "BlackFrameStrength default: got %d", g_config.bfi_strength);
+  CHECK(g_config.superfx_overclock == 100, "SuperFXOverclock default: got %d", g_config.superfx_overclock);
+  static const struct { const char *text; uint8 mode, n; } kBfi[] = {
+    { "off", kSnesBfi_Off, 2 }, { "AUTO", kSnesBfi_Auto, 2 }, { "2", kSnesBfi_Fixed, 2 },
+    { "3", kSnesBfi_Fixed, 3 }, { "8", kSnesBfi_Fixed, 8 }, { "1", kSnesBfi_Off, 2 }, { "0", kSnesBfi_Off, 2 },
+  };
+  for (size_t i = 0; i < sizeof(kBfi) / sizeof(kBfi[0]); i++) {
+    char body[512];
+    snprintf(body, sizeof(body), "[Graphics]\nBlackFrameInsertion = %s\nBlackFrameStrength = 60\n", kBfi[i].text);
+    write_file(body);
+    ParseConfigFile(kPath); ConfigReloadGamepadMap(kPath);
+    CHECK(g_config.bfi_mode == kBfi[i].mode && g_config.bfi_n == kBfi[i].n && g_config.bfi_strength == 60,
+          "BlackFrameInsertion = %s: got mode %d n %d strength %d", kBfi[i].text, g_config.bfi_mode, g_config.bfi_n, g_config.bfi_strength);
+    WriteConfigFile(kPath);
+    g_config.bfi_mode = 0xEE; g_config.bfi_n = 0xEE; g_config.bfi_strength = 0xEE;
+    ParseConfigFile(kPath); ConfigReloadGamepadMap(kPath);
+    CHECK(g_config.bfi_mode == kBfi[i].mode && g_config.bfi_n == kBfi[i].n && g_config.bfi_strength == 60,
+          "BlackFrameInsertion round trip %s: got mode %d n %d strength %d", kBfi[i].text, g_config.bfi_mode, g_config.bfi_n, g_config.bfi_strength);
+  }
+  write_file("[Graphics]\nBlackFrameInsertion = 9\nBlackFrameStrength = 250\n");
+  ParseConfigFile(kPath); ConfigReloadGamepadMap(kPath);
+  CHECK(g_config.bfi_mode == kSnesBfi_Off, "BlackFrameInsertion = 9 must be rejected: got %d", g_config.bfi_mode);
+  CHECK(g_config.bfi_strength == 100, "BlackFrameStrength clamps to 100: got %d", g_config.bfi_strength);
+
+  static const struct { const char *text; int want; } kOc[] = {
+    { "100", 100 }, { "200", 200 }, { "350", 350 }, { "800", 800 }, { "50", 100 }, { "1000", 800 },
+  };
+  for (size_t i = 0; i < sizeof(kOc) / sizeof(kOc[0]); i++) {
+    char body[512];
+    snprintf(body, sizeof(body), "[Enhancements]\nSuperFXOverclock = %s\n", kOc[i].text);
+    write_file(body);
+    ParseConfigFile(kPath); ConfigReloadGamepadMap(kPath);
+    CHECK(g_config.superfx_overclock == kOc[i].want, "SuperFXOverclock = %s: got %d", kOc[i].text, g_config.superfx_overclock);
+    WriteConfigFile(kPath);
+    g_config.superfx_overclock = 0xEE;
+    ParseConfigFile(kPath); ConfigReloadGamepadMap(kPath);
+    CHECK(g_config.superfx_overclock == kOc[i].want, "SuperFXOverclock round trip %s: got %d", kOc[i].text, g_config.superfx_overclock);
   }
 }
 
@@ -423,6 +471,7 @@ int main(void) {
   test_player_sources_roundtrip();
   test_vsync_tristate();
   test_written_from_nothing();
+  test_enhancements();
   test_video_settings_roundtrip();
   test_multitap_seats_roundtrip();
   /* Last: it flips the process-wide opt-in and never flips it back. */

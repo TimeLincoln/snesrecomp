@@ -3,6 +3,7 @@
 // See THIRD_PARTY_ATTRIBUTION.md; this project's own work here is PolyForm
 // Noncommercial, the retained upstream material stays MIT.
 #include "config.h"
+#include "host_clock.h"
 #include "types.h"
 #include <stdarg.h>
 #include <limits.h>
@@ -425,6 +426,7 @@ static int GetIniSection(const char *s) {
   if (StringEqualsNoCase(s, "[Rewind]"))
     return 10;
   if (StringEqualsNoCase(s, "[Diagnostics]")) return 11;
+  if (StringEqualsNoCase(s, "[Enhancements]")) return 12;
   return -1;
 }
 
@@ -448,6 +450,19 @@ static bool ParsePresentation(const char *value, uint8 *result) {
   else if (StringEqualsNoCase(value, "lockstep")) *result = kSnesPresentation_Lockstep;
   else if (StringEqualsNoCase(value, "decoupled")) *result = kSnesPresentation_Decoupled;
   else return false;
+  return true;
+}
+
+/* [Graphics] BlackFrameInsertion = off | auto | 2..8 (0 and 1 read as off). */
+static bool ParseBfi(const char *value, uint8 *mode, uint8 *n) {
+  if (StringEqualsNoCase(value, "off") || StringEqualsNoCase(value, "0") || StringEqualsNoCase(value, "1")) {
+    *mode = kSnesBfi_Off; return true;
+  }
+  if (StringEqualsNoCase(value, "auto")) { *mode = kSnesBfi_Auto; return true; }
+  char *end;
+  long v = strtol(value, &end, 10);
+  if (end == value || *end || v < 2 || v > SNES_HOST_BFI_MAX) return false;
+  *mode = kSnesBfi_Fixed; *n = (uint8)v;
   return true;
 }
 
@@ -478,6 +493,17 @@ bool ConfigSetPlayerGuid(int player, const char *value) {
 }
 
 static bool HandleIniConfig(int section, const char *key, char *value) {
+  if (section == 12) {
+    /* [Enhancements]: opt-in, not-accurate options (docs/ENHANCEMENTS.md). */
+    if (StringEqualsNoCase(key, "SuperFXOverclock")) {
+      char *end;
+      long v = strtol(value, &end, 10);
+      if (end == value) return false;
+      g_config.superfx_overclock = (int)(v < 100 ? 100 : v > 800 ? 800 : v);
+      return true;
+    }
+    return false;
+  }
   if (section == 11) {
     bool enabled;
     if (!ParseBool(value, &enabled)) return false;
@@ -613,6 +639,12 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
       return ParseVSync(value, &g_config.vsync);
     } else if (StringEqualsNoCase(key, "Presentation")) {
       return ParsePresentation(value, &g_config.presentation);
+    } else if (StringEqualsNoCase(key, "BlackFrameInsertion")) {
+      return ParseBfi(value, &g_config.bfi_mode, &g_config.bfi_n);
+    } else if (StringEqualsNoCase(key, "BlackFrameStrength")) {
+      long v = strtol(value, (char **)NULL, 10);
+      g_config.bfi_strength = (uint8)(v < 0 ? 0 : v > 100 ? 100 : v);
+      return true;
     } else if (StringEqualsNoCase(key, "Renderer")) {
       snprintf(g_config.renderer, sizeof(g_config.renderer), "%s", value);
       return true;
@@ -809,6 +841,8 @@ void ParseConfigFile(const char *filename) {
   g_config.enable_audio = true;
   g_config.vsync = kSnesVSync_On;
   g_config.presentation = kSnesPresentation_Auto;
+  g_config.bfi_mode = kSnesBfi_Off; g_config.bfi_n = 2; g_config.bfi_strength = 100;
+  g_config.superfx_overclock = 100;
   g_config.coverage_capture = -1;
   g_config.volume = 100;
   /* Audio defaults match the values shipped in config.ini's [Sound]
@@ -1060,6 +1094,9 @@ void WriteConfigFile(const char *filename) {
     { "Graphics",   "FrameBlend" },
     { "Graphics",   "VSync" },
     { "Graphics",   "Presentation" },
+    { "Graphics",   "BlackFrameInsertion" },
+    { "Graphics",   "BlackFrameStrength" },
+    { "Enhancements", "SuperFXOverclock" },
     { "Graphics",   "Renderer" },
     { "General",    "RunAhead" },
     { "Sound",      "Volume" },
@@ -1140,6 +1177,10 @@ void WriteConfigFile(const char *filename) {
   CfgSet(kvs, N, "Graphics", "Presentation", "%s",
          g_config.presentation == kSnesPresentation_Lockstep ? "lockstep" :
          g_config.presentation == kSnesPresentation_Decoupled ? "decoupled" : "auto");
+  if (g_config.bfi_mode == kSnesBfi_Fixed) CfgSet(kvs, N, "Graphics", "BlackFrameInsertion", "%d", g_config.bfi_n);
+  else CfgSet(kvs, N, "Graphics", "BlackFrameInsertion", "%s", g_config.bfi_mode == kSnesBfi_Auto ? "auto" : "off");
+  CfgSet(kvs, N, "Graphics", "BlackFrameStrength", "%d", g_config.bfi_strength);
+  CfgSet(kvs, N, "Enhancements", "SuperFXOverclock", "%d", g_config.superfx_overclock);
   CfgSet(kvs, N, "Graphics", "Renderer", "%s",
          g_config.renderer[0] ? g_config.renderer : "auto");
   CfgSet(kvs, N, "General", "RunAhead", "%d", g_config.run_ahead);

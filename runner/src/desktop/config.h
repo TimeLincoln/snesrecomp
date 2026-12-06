@@ -171,6 +171,12 @@ typedef struct Config {
   bool frame_blend;
   uint8 vsync;
   uint8 presentation;   /* kSnesPresentation_* ([Graphics] Presentation) */
+  /* [Graphics] BlackFrameInsertion = off | auto | N (kSnesBfi_* in host_clock.h; N = 2..8) and
+   * BlackFrameStrength = 0..100 (how dark the inserted frames are; 100 = black). docs/DISPLAY_PACING.md. */
+  uint8 bfi_mode, bfi_n, bfi_strength;
+  /* [Enhancements] SuperFXOverclock = 100..800, the Super FX's clock in percent of hardware (default 100).
+   * Not accurate by definition; docs/ENHANCEMENTS.md. */
+  int superfx_overclock;
 
   /* config.ini [Rewind], for a host whose descriptor sets rewind_settings.
    * The ring holds whole-machine snapshots on a frame cadence, so depth and
