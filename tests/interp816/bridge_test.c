@@ -3358,6 +3358,58 @@ int main(int argc, char **argv) {
       g_memsel = 0;
       g_hdma_probe_n = -1; }
 
+    /* S34b: where the last bus cycle of a compiled instruction starts, for the IRQ decision
+     * (interp_bridge_last_cycle_start), when an HDMA or a DRAM refresh comes after that cycle starts and
+     * the CPU clock carries it: the same start the interpreted instruction has (STZ abs,X: 38 clocks, its
+     * last cycle 8 long starts at +30), not the end less the cycle. A refresh before the last cycle moves
+     * it 40 later. Outside the window (the line seen before the instruction began, or after its end) the
+     * accessor leaves the decision to the caller's rule. */
+    { extern bool interp_bridge_last_cycle_start(uint64_t *start);
+      extern void interp_bridge_note_halt(uint64_t start, uint64_t length);
+      static const struct { const char *what; uint64_t refresh; uint64_t halt_at, halt_len; uint64_t charge; uint64_t exp; } cases[] = {
+        /* what                 refresh      halt_at halt_len charge exp */
+        { "no halt",            UINT64_MAX,  0,      0,       38,    30 },
+        { "HDMA after last",    UINT64_MAX,  38,     120,     158,   30 },
+        { "HDMA at last start", UINT64_MAX,  30,     120,     158,   150 },
+        { "refresh after last start", 36,    0,      0,       78,    30 },
+        { "refresh before last",      10,    0,      0,       78,    70 },
+        { "refresh after, then HDMA", 36,    78,     120,     198,   30 },
+      };
+      printf("S34b compiled instruction's last cycle start for the IRQ decision\n");
+      uint8_t *const saved_ram = g_test_snes.ram;
+      g_test_snes.ram = RAM;
+      for (unsigned k = 0; k < sizeof cases / sizeof *cases; k++) {
+          const uint64_t base = 1000;
+          memset(RAM, 0, MEMSZ); init_cpu();
+          g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; g_c.X = 1; cpu_mirrors_to_p(&g_c);
+          static const uint8_t code[] = {0x9E,0x48,0x7F, 0xCA, 0x60};
+          load(0x8000, code, sizeof code);
+          g_test_refresh_point = cases[k].refresh == UINT64_MAX ? UINT64_MAX : base + cases[k].refresh;
+          g_c.master_cycles = base;
+          cpu_aot_insn_begin(&g_c, 0x8000);
+          if (cases[k].halt_len) interp_bridge_note_halt(base + cases[k].halt_at, cases[k].halt_len);
+          g_c.master_cycles = base + cases[k].charge;
+          /* the line seen in the instruction: at its start + 1 */
+          g_test_snes.irqMatchMaster = base + 1 - SNES_IRQ_SEEN_DELAY;
+          uint64_t got = 0;
+          bool ok = interp_bridge_last_cycle_start(&got);
+          CHECK(ok && got == base + cases[k].exp, "%s: ok=%d start +%llu exp +%llu", cases[k].what, ok,
+                (unsigned long long)(got - base), (unsigned long long)cases[k].exp);
+          /* seen at or before the instruction's start, and after its end: not the replay's to answer */
+          g_test_snes.irqMatchMaster = base - SNES_IRQ_SEEN_DELAY;
+          CHECK(!interp_bridge_last_cycle_start(&got), "%s: line seen at the start is the caller's", cases[k].what);
+          g_test_snes.irqMatchMaster = base + cases[k].charge + 1;
+          CHECK(!interp_bridge_last_cycle_start(&got), "%s: line seen after the end is the caller's", cases[k].what);
+          /* a charge the cycles do not account for: not answered */
+          g_test_snes.irqMatchMaster = base + 1 - SNES_IRQ_SEEN_DELAY;
+          g_c.master_cycles += 2;
+          CHECK(!interp_bridge_last_cycle_start(&got), "%s: unaccounted charge is the caller's", cases[k].what);
+      }
+      g_test_refresh_point = UINT64_MAX;
+      g_test_snes.irqMatchMaster = 0;
+      cpu_aot_insn_begin(&g_c, 0x8000);   /* leave no halts for later cases */
+      g_test_snes.ram = saved_ram; }
+
     printf("\n==== interp_bridge Phase-1: %d/%d checks passed ====\n", g_check - g_fail, g_check);
     if (g_fail) { printf("RESULT: FAIL (%d)\n", g_fail); return 1; }
     tier2_capture_close();
