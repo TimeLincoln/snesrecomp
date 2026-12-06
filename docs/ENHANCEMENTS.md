@@ -46,4 +46,20 @@ dumps to count logic frames); the TAS and tier tools never set it. The ready-mad
 
 ### Measurements
 
-(see the end of this document)
+A 5000-frame scripted run of a Super FX game (unpaced, guest-time windows of 10 s), drawn = distinct game-rendered frames per
+guest second; the in-level steady state is the same at every setting because the game itself starts a new frame at most
+every third vertical blank (about 18.8 per guest second, console rate 60.1 Hz); the Super FX only matters in the heavy
+stretches where the game is slower than that cap:
+
+| SuperFXOverclock | heavy stretch A | heavy stretch B | in-level steady state |
+|---|---|---|---|
+| 100 | 13.7 | 16.1 | 18.8 |
+| 200 | 15.7 | 16.7 | 18.8 |
+| 300 | 15.9 | 16.8 | 18.8 |
+| 400 | 15.9 | 16.8 | 18.8 |
+| 800 | 16.0 | 16.9 | 18.8 |
+
+The simulation tick (one field per console frame, same NMI cadence) is unchanged by the setting; only the Super FX's
+share of it moves. Saved game state diverges from the 100 run from the first checkpoint, as expected.
+Beyond about 300 nothing more is gained; 60 drawn frames per second is not reachable by the Super FX clock alone in
+this title, because of the game's own frame limit.
