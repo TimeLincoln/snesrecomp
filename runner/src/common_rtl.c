@@ -1124,6 +1124,8 @@ bool RtlRunFrame(uint32 inputs) {
   g_fp_max_frame = (uint64_t)snes_frame_counter;
 #endif
 
+  /* what a sync at every instruction boundary would have done by now: dumps, saves and counters read the chip's state */
+  if (g_snes && cart_has_sa1(g_snes->cart)) sa1_catch_up(g_snes->cart->sa1);
   snes_frame_counter++;
   Tier2CoverageTick(snes_frame_counter);
   /* Every runner client gets the same guest-frame/APU coupling. Presentation

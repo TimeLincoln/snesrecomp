@@ -422,6 +422,74 @@ static void dma_fetch_order(void) {
   sa1_destroy(chip);
 }
 
+/* The S-CPU's cycles as the interpreter logs them: `count` contiguous 6-clock BUS cycles on `address` from `*at`. */
+static void log_cycles(Sa1 *chip, uint64_t *at, int count, uint32_t address) {
+  for (int i = 0; i < count; i++, *at += 6) sa1_note_cpu_cycle(chip, *at, 6, address, SA1_CPU_CYCLE_BUS);
+}
+
+/* Lazy catch-up: while the S-CPU runs on logged cycles its syncs only record the clock; the SA-1 runs when the S-CPU
+ * reads or writes what the SA-1 can change, reads its IRQ line (enabled), or the log would wrap; at a hole in the log or
+ * in a wait it runs at once. Each case is held against a twin that syncs at every call. */
+static void lazy_sync(void) {
+  static uint8_t bw_a[BWRAM_SIZE], bw_b[BWRAM_SIZE];
+  char what[96];
+  for (int scene = 0; scene < 7; scene++) {
+    Sa1 *lazy = boot(bw_a, 0x808000), *twin = boot(bw_b, 0x808000);
+    twin->eager = true;
+    uint64_t at = 0;
+    log_cycles(lazy, &at, 200, 0x808000);
+    uint64_t at2 = 0;
+    log_cycles(twin, &at2, 200, 0x808000);
+    sa1_sync_at(lazy, 20, 0x808000); sa1_sync_at(twin, 20, 0x808000);   /* the log's start is a hole: this one runs at once */
+    const uint64_t before = lazy->master_clock;
+    for (uint64_t t = 60; t < 1100; t += 60) { sa1_sync_at(lazy, t, 0x808000); sa1_sync_at(twin, t, 0x808000); }
+    snprintf(what, sizeof what, "scene %d: syncs inside the log are left (SA-1 at %llu)", scene, (unsigned long long)lazy->master_clock);
+    check(lazy->deferred && lazy->master_clock == before && twin->master_clock > 800, what);
+    check(!twin->deferred, "twin never defers");
+    switch (scene) {
+    case 0: sa1_cpu_read(lazy, 0, 0x8000, 0xff); sa1_cpu_read(twin, 0, 0x8000, 0xff);
+            check(lazy->deferred, "a ROM read leaves the SA-1 behind"); break;
+    case 1: check(sa1_cpu_read(lazy, 0, 0x2300, 0xff) == sa1_cpu_read(twin, 0, 0x2300, 0xff), "register read equal");
+            check(!lazy->deferred, "a register read catches up"); break;
+    case 2: check(sa1_cpu_read(lazy, 0, 0x3000, 0xff) == sa1_cpu_read(twin, 0, 0x3000, 0xff) && !lazy->deferred, "an I-RAM read catches up"); break;
+    case 3: sa1_cpu_write(lazy, 0, 0x3010, 0x5a); sa1_cpu_write(twin, 0, 0x3010, 0x5a);
+            check(!lazy->deferred, "an I-RAM write catches up"); break;
+    case 4: check(sa1_cpu_read(lazy, 0x40, 0x0000, 0xff) == sa1_cpu_read(twin, 0x40, 0x0000, 0xff) && !lazy->deferred, "a BW-RAM read catches up"); break;
+    case 5: /* the IRQ line is only looked at while it can be up */
+            check(!sa1_cpu_irq_pending(lazy) && lazy->deferred, "IRQ line with both enables off: no catch-up");
+            lazy->io.cpu_irq_enable = twin->io.cpu_irq_enable = true;
+            (void)sa1_cpu_irq_pending(lazy);
+            check(!lazy->deferred, "IRQ line with its enable on catches up");
+            check(sa1_cpu_irq_pending(lazy) == sa1_cpu_irq_pending(twin), "IRQ line equal"); break;
+    case 6: { /* a hole in the log: the sync after it runs at once, the way a twin that synced at every call saw it */
+            uint64_t gap_at = 1500, gap_at2 = 1500;
+            log_cycles(lazy, &gap_at, 40, 0x808000); log_cycles(twin, &gap_at2, 40, 0x808000);
+            sa1_sync_at(lazy, 1600, 0x7e0000); sa1_sync_at(twin, 1600, 0x7e0000);
+            check(!lazy->deferred && lazy->gap_pending == twin->gap_pending, "a sync after a hole in the log runs at once");
+            sa1_sync_at(lazy, 1700, 0x7e0000); sa1_sync_at(twin, 1700, 0x7e0000);
+            check(!lazy->deferred || lazy->master_clock > 1500, "calls stay eager until the SA-1 is past the hole"); break; }
+    }
+    sa1_catch_up(lazy);
+    snprintf(what, sizeof what, "scene %d: lazy = every-call sync", scene);
+    check(same(lazy, twin), what);
+    sa1_destroy(lazy); sa1_destroy(twin);
+  }
+  /* the log would wrap: the SA-1 is caught up first, and ends where the twin does */
+  {
+    Sa1 *lazy = boot(bw_a, 0x808000), *twin = boot(bw_b, 0x808000);
+    twin->eager = true;
+    uint64_t a = 0, b = 0;
+    for (int i = 0; i < 6; i++) {
+      log_cycles(lazy, &a, 300, 0x808000); log_cycles(twin, &b, 300, 0x808000);
+      sa1_sync_at(lazy, a, 0x808000); sa1_sync_at(twin, b, 0x808000);
+    }
+    check(lazy->master_clock > 4000 && lazy->cpu_ring_count - lazy->cpu_ring_first <= SA1_CPU_RING, "the log wrapped with the SA-1 caught up first");
+    sa1_catch_up(lazy);
+    check(same(lazy, twin), "after a wrap: lazy = every-call sync");
+    sa1_destroy(lazy); sa1_destroy(twin);
+  }
+}
+
 int main(void) {
   memcpy(rom, program, sizeof program);
   memcpy(rom + 0x40, subroutine, sizeof subroutine);
@@ -524,6 +592,8 @@ int main(void) {
     sa1_destroy(chip);
     memcpy(rom, saved, sizeof code);
   }
+
+  if (accurate) lazy_sync();
 
   if (fails) return 1;
   printf("sa1_timing_test: PASS (%s)\n", accurate ? "accurate" : "fast");

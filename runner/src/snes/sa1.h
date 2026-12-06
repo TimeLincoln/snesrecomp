@@ -67,6 +67,11 @@ typedef enum {
 void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t address,
                         Sa1CpuCycleKind kind);
 void sa1_sync(Sa1 *sa1, uint64_t master_clock);
+/* sa1_sync with the S-CPU's bus address (set when the SA-1 is run); the run may be left until sa1_catch_up. */
+void sa1_sync_at(Sa1 *sa1, uint64_t master_clock, uint32_t bus_address);
+/* Run the SA-1 up to the latest clock it was asked to be synced to (the S-CPU's accesses to what it can change, its IRQ
+ * line, saved state, counters call it themselves; hosts reading the chip's memory through a pointer need not). */
+void sa1_catch_up(Sa1 *sa1);
 /* True when SNESRECOMP_SA1_TIMING selects the hybrid model. */
 bool sa1_timing_is_hybrid(void);
 void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli);

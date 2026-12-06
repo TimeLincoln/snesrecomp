@@ -42,7 +42,8 @@ enum {
   SA1_IRAM_SIZE = 2048,
   SA1_MASTER_CLOCKS_PER_CPU_CYCLE = 2,
   SA1_EVENT_LOG = 16,
-  SA1_CPU_RING = 256,       /* S-CPU cycles kept for the conflict checks */
+  SA1_CPU_RING = 1024,      /* S-CPU cycles kept for the conflict checks: a few scanlines; the SA-1 is caught up before an
+                             * append would overwrite one it may still need (lazy catch-up) */
   SA1_CPU_RING_REACH = 512, /* clocks a logged cycle is trusted to say what the S-CPU does on */
   SA1_CPU_RING_SKEW = 64,   /* clocks an entry's end may lie before an earlier entry's (a cycle inside a refresh) */
   SA1_CPU_RING_JUMP = 1 << 20,   /* clocks the log's time may go back before it is taken as a new start */
@@ -252,6 +253,13 @@ struct Sa1 {
   Sa1Dma dma;
   /* The clock of the latest sync: the S-CPU's when it writes a register. Saved (v15). */
   uint64_t sync_clock;
+  /* Lazy catch-up (accurate and fast models): while the S-CPU runs on logged cycles the SA-1 is not run at each of its
+   * instruction boundaries; sync_clock (the latest clock asked for) is what it is brought to at the next point where
+   * something observes it (sa1_catch_up). Not saved: the state is caught up first. */
+  bool deferred;
+  bool eager;                  /* never defer (SNESRECOMP_SA1_EAGER=1, tests) */
+  uint64_t gap_end;            /* start of the cycle after it */
+  bool gap_pending;            /* a cycle was logged after a stretch with none: lookups in it want the state at the next sync call */
 };
 
 static uint8_t sa1_bus_read(void *opaque, uint32_t address);
@@ -390,9 +398,21 @@ static void idle_open(Sa1 *sa1, uint64_t start, uint32_t length) {
     sa1->idle_memories |= (uint8_t)(1u << sa1->idle[i % SA1_IDLE_SPANS].memory);
 }
 
+/* A hole in the log before `until`: the lookups there (no logged cycle overlaps) go by the state at the S-CPU's sync
+ * calls, so those calls run the SA-1 at once until it is past `until` (sa1_sync_at). */
+static void note_gap(Sa1 *sa1, uint64_t until) {
+  if (!sa1->gap_pending || until > sa1->gap_end) sa1->gap_end = until;
+  sa1->gap_pending = true;
+}
+
 void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t address,
                         Sa1CpuCycleKind kind) {
   if (!sa1) return;
+  /* The oldest cycles go when the ring is full: the SA-1 is caught up first if it may still look at the one that does
+   * (it looks back no more than the reach, and a rewound instruction from its start). */
+  if (sa1->deferred && sa1->cpu_ring_count - sa1->cpu_ring_first >= SA1_CPU_RING - 4 &&
+      RING(sa1->cpu_ring_first)->end + 2 * SA1_CPU_RING_REACH >= (sa1->step.partial ? sa1->step.start : sa1->master_clock))
+    sa1_catch_up(sa1);
   if (kind == SA1_CPU_CYCLE_IDLE) { idle_open(sa1, start, length); return; }
   if (kind == SA1_CPU_CYCLE_IDLE_END) { idle_close(sa1, start); return; }
   if (kind == SA1_CPU_CYCLE_BUS || kind == SA1_CPU_CYCLE_NEXT) idle_close(sa1, start);   /* the S-CPU runs again */
@@ -404,6 +424,7 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
       Sa1CpuCycle *c = RING(i - 1);
       c->start += length;
       c->end += length;
+      note_gap(sa1, c->start);
     }
     return;
   }
@@ -448,6 +469,7 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
         last->length += (uint32_t)(start + length - last->end);
         last->end = start + length;
       }
+      if (j < n && RING(j)->start > last->end) note_gap(sa1, RING(j)->start);
       if (log_check_on() && j < n && last->end > RING(j)->start) { s_log_overlap[2][RING(j)->kind]++; s_log_overlap_clocks[2][RING(j)->kind] += last->end - RING(j)->start; }
       return;
     }
@@ -456,6 +478,8 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
     sa1->cpu_ring_on[RING(sa1->cpu_ring_first)->memory]--;
     sa1->cpu_ring_first++;
   }
+  if (j == sa1->cpu_ring_first || start > RING(j - 1)->end) note_gap(sa1, start);
+  if (j < n && RING(j)->start > start + length) note_gap(sa1, RING(j)->start);
   for (uint32_t i = n; i > j; --i) *RING(i) = *RING(i - 1);
   if (sa1->cpu_ring_last_bus >= (int64_t)j) sa1->cpu_ring_last_bus++;
   sa1->cpu_ring_count = n + 1;
@@ -1779,6 +1803,9 @@ uint8_t sa1_cpu_read(Sa1 *sa1, uint8_t bank, uint16_t address,
   sa1->open_bus = open_bus;
   uint8_t canonical = bank & 0x7f;
   uint8_t result = open_bus;
+  if (sa1->deferred && ((canonical < 0x40 && ((address >= 0x2200 && address < 0x2400) || (address >= 0x3000 && address < 0x3800) ||
+                                              (address >= 0x6000 && address < 0x8000))) || (bank >= 0x40 && bank < 0x50)))
+    sa1_catch_up(sa1);
   if (canonical < 0x40 && address >= 0x2200 && address < 0x2400)
     result = io_read_cpu(sa1, address, open_bus);
   else if (canonical < 0x40 && address >= 0x3000 && address < 0x3800)
@@ -1795,6 +1822,9 @@ uint8_t sa1_cpu_read(Sa1 *sa1, uint8_t bank, uint16_t address,
 void sa1_cpu_write(Sa1 *sa1, uint8_t bank, uint16_t address, uint8_t data) {
   if (!sa1) return;
   sa1->open_bus = data;
+  if (sa1->deferred && ({ uint8_t canonical = bank & 0x7f; ((canonical < 0x40 && ((address >= 0x2200 && address < 0x2400) || (address >= 0x3000 && address < 0x3800) ||
+                                              (address >= 0x6000 && address < 0x8000))) || (bank >= 0x40 && bank < 0x50)); }))
+    sa1_catch_up(sa1);
   uint8_t canonical = bank & 0x7f;
   if (canonical < 0x40 && address >= 0x2200 && address < 0x2400)
     io_write_cpu(sa1, address, data);
@@ -2004,6 +2034,7 @@ Sa1 *sa1_create(uint8_t *rom, uint32_t rom_size,
     free(sa1);
     return NULL;
   }
+  sa1->eager = getenv("SNESRECOMP_SA1_EAGER") != NULL;
   interp816_set_brk_hook_enabled(sa1->cpu, false);
   interp816_set_idle_handler(sa1->cpu, sa1_idle);
   sa1_reset(sa1);
@@ -2055,6 +2086,8 @@ void sa1_reset(Sa1 *sa1) {
   memset(&sa1->fetch, 0, sizeof(sa1->fetch));
   memset(&sa1->dma, 0, sizeof(sa1->dma));
   sa1->sync_clock = 0;
+  sa1->deferred = false;
+  sa1->gap_pending = false;
 }
 
 void sa1_set_cpu_bus_address(Sa1 *sa1, uint32_t address) {
@@ -2240,7 +2273,7 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
   if (sa1->dma.active) dma_advance(sa1, master_clock);
 }
 
-void sa1_sync(Sa1 *sa1, uint64_t master_clock) {
+static void sa1_sync_now(Sa1 *sa1, uint64_t master_clock) {
   if (!sa1) return;
   if (master_clock > sa1->sync_clock) sa1->sync_clock = master_clock;
   if (master_clock <= sa1->master_clock) {
@@ -2280,9 +2313,59 @@ void sa1_sync(Sa1 *sa1, uint64_t master_clock) {
   }
 }
 
+/* Bring the SA-1 to the latest clock the S-CPU asked for (what a sync at every instruction boundary would have done). */
+void sa1_catch_up(Sa1 *sa1) {
+  if (!sa1 || !sa1->deferred) return;
+  sa1->deferred = false;
+  sa1_sync_now(sa1, sa1->sync_clock);
+}
+
+/* The S-CPU is at `master_clock` with `bus_address` on its bus. While it runs on logged cycles (the clock is inside the
+ * log and no wait is open) the SA-1 is left behind: nothing it could look at has changed since the log is complete up to
+ * the clock, and lookups past the log (unlogged stretches, waits) are answered from the state at the call, so those
+ * calls run the SA-1 at once. */
+/* A lookup of the SA-1 can reach a little past the call's clock; the log has to hold those clocks too, or the
+ * answer at a later catch-up (with more of the log) differs from the one the eager call gave. */
+#ifndef SA1_LAZY_MARGIN
+#define SA1_LAZY_MARGIN 16u
+#endif
+void sa1_sync_at(Sa1 *sa1, uint64_t master_clock, uint32_t bus_address) {
+  if (!sa1) return;
+  if (sa1_timing() != SA1_TIMING_HYBRID) {
+    const uint32_t n = sa1->cpu_ring_count;
+    const bool open_wait = sa1->idle_count && sa1->idle[(sa1->idle_count - 1) % SA1_IDLE_SPANS].open;
+    uint64_t safe_end = n > sa1->cpu_ring_first ? RING(n - 1)->end : 0;
+    if (sa1->has_predicted) {   /* a predicted next fetch is replaced later: lookups over it are not final */
+      for (uint32_t i = n; i > sa1->cpu_ring_first && i + 6 > n; --i)
+        if (RING(i - 1)->predicted) { safe_end = RING(i - 1)->start; break; }
+    }
+    if (n > sa1->cpu_ring_first && master_clock + SA1_LAZY_MARGIN <= safe_end && !open_wait && !sa1->gap_pending && !sa1->eager) {
+      if (master_clock > sa1->sync_clock) sa1->sync_clock = master_clock;
+      sa1->deferred = true;
+      return;
+    }
+    sa1_catch_up(sa1);
+  }
+  sa1_set_cpu_bus_address(sa1, bus_address);
+  sa1_sync_now(sa1, master_clock);
+  /* lookups in the stretch before a cycle logged after a gap go on until the SA-1 is past it (an access that waited is
+   * looked at again at the next call): those calls run it at once */
+  if (sa1->gap_pending && (sa1->step.partial ? sa1->step.start : sa1->master_clock) >= sa1->gap_end + 16) sa1->gap_pending = false;
+}
+
+/* The SA-1 at `master_clock` now (no deferring). */
+void sa1_sync(Sa1 *sa1, uint64_t master_clock) {
+  if (!sa1) return;
+  sa1_catch_up(sa1);
+  sa1_sync_now(sa1, master_clock);
+}
+
 uint8_t *sa1_cpu_memory_ptr(Sa1 *sa1, uint8_t bank, uint16_t address) {
   if (!sa1) return NULL;
   uint8_t canonical = bank & 0x7f;
+  if (sa1->deferred && ((canonical < 0x40 && ((address >= 0x3000 && address < 0x3800) || (address >= 0x6000 && address < 0x8000))) ||
+                        (bank >= 0x40 && bank < 0x50)))
+    sa1_catch_up(sa1);
   if (canonical < 0x40 && address >= 0x3000 && address < 0x3800)
     return &sa1->iram[address & 0x07ff];
   if (canonical < 0x40 && address >= 0x6000 && address < 0x8000) {
@@ -2300,20 +2383,25 @@ uint8_t *sa1_cpu_memory_ptr(Sa1 *sa1, uint8_t bank, uint16_t address) {
 }
 
 bool sa1_cpu_irq_pending(const Sa1 *sa1) {
+  /* The line can only change with the SA-1 running, and it is only seen through the enables, which the S-CPU sets. */
+  if (sa1 && sa1->deferred && (sa1->io.cpu_irq_enable || sa1->io.chdma_irq_enable)) sa1_catch_up((Sa1 *)sa1);
   return sa1 &&
       ((sa1->io.cpu_irq_enable && sa1->io.cpu_irq_flag) ||
        (sa1->io.chdma_irq_enable && sa1->io.chdma_irq_flag));
 }
 
 uint64_t sa1_instructions_executed(const Sa1 *sa1) {
+  sa1_catch_up((Sa1 *)sa1);
   return sa1 ? sa1->instructions : 0;
 }
 
 uint64_t sa1_master_clock(const Sa1 *sa1) {
+  sa1_catch_up((Sa1 *)sa1);
   return sa1 ? sa1->master_clock : 0;
 }
 
 void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
+  sa1_catch_up(sa1);
   if (!sa1 || !sli) return;
   interp816_saveload(sa1->cpu, sli);
   sli->func(sli, &sa1->io, sizeof(sa1->io));

@@ -133,8 +133,7 @@ void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) {
   if (cart && cart->dsp1) dsp1_sync(cart->dsp1, master_clock);
   if (cart && cart->sdd1) sdd1_sync(cart->sdd1, master_clock);
   if (cart && cart->sa1) {
-    sa1_set_cpu_bus_address(cart->sa1, cart->cpuBusAddress);
-    sa1_sync(cart->sa1, master_clock);
+    sa1_sync_at(cart->sa1, master_clock, cart->cpuBusAddress);
   }
 }
 

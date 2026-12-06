@@ -103,6 +103,7 @@ bool rtl_apu_frame_timeline_active(void) { return g_frame_timeline; }
 bool rtl_apu_extended_frame_timing(void) { return g_extended_frames; }
 void rtl_sync_apu_to_cpu_locked(void) { ++g_absolute_syncs; }
 bool sa1_cpu_irq_pending(const Sa1 *sa1) { (void)sa1; return false; }
+void sa1_catch_up(Sa1 *sa1) { (void)sa1; }
 int g_recomp_stack_top;
 uint16_t g_cpu_entry_s[64];
 uint8 g_memsel;

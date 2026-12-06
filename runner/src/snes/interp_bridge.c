@@ -5519,6 +5519,7 @@ void InterpExecutionShareGet(InterpExecutionShare *out) {
     /* The S-CPU's own terms only. The SA-1 core runs the same interpreter but
      * on its own clock; it is reported separately and never enters the
      * S-CPU's share. */
+    if (g_snes && g_snes->cart && g_snes->cart->sa1) sa1_catch_up(g_snes->cart->sa1);
     out->interp_insns = interp816_domain_insns(INTERP816_DOMAIN_SCPU);
     out->interp_cycles = interp816_domain_cycles(INTERP816_DOMAIN_SCPU);
     out->scpu_replayed_cycles = s_scpu_replayed_cycles;
