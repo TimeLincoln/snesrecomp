@@ -2472,7 +2472,10 @@ def emit_function(rom: bytes, bank: int, start: int,
         # instruction boundary, so it is safe to unwind here and resume this
         # exact PC through the owning interpreter after host events run.
         if region_paced:
-            src.append('    cpu_aot_instruction_boundary(cpu);')
+            # The block entered next is the instruction that starts after
+            # this boundary; pass its pc16 (the bank is cpu->PB, as in
+            # cpu_aot_insn_begin). Nothing reads it yet.
+            src.append(f'    cpu_aot_instruction_boundary_at(cpu, 0x{key.pc & 0xFFFF:04X}u);')
         src.append(
             f'    if (interp_bridge_lle_master_deadline_reached(cpu)) {{')
         src.append('      RecompStackPopYield();')

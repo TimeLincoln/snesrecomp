@@ -794,6 +794,14 @@ void cpu_aot_instruction_boundary(CpuState *cpu) {
         g_cpu_aot_instruction_boundary_hook(cpu);
 }
 
+void (*g_cpu_aot_instruction_pc_hook)(CpuState *cpu, uint32_t pc24) = NULL;
+
+void cpu_aot_instruction_boundary_at(CpuState *cpu, uint16_t pc16) {
+    cpu_aot_instruction_boundary(cpu);
+    if (g_cpu_aot_instruction_pc_hook)
+        g_cpu_aot_instruction_pc_hook(cpu, ((uint32_t)cpu->PB << 16) | pc16);
+}
+
 void cpu_add_aot_master_cycles(CpuState *cpu, uint64 clocks) {
     cpu->master_cycles += clocks;
     if (g_cpu_aot_master_credit_hook)
