@@ -601,8 +601,9 @@ static uint32_t interp816_adrImm(Interp816* cpu, uint32_t* low, bool xFlag) {
   return high;
 }
 
-/* Direct-page byte n (n may exceed 0xff: offset+index): in emulation mode with DL == 0 the
- * access wraps inside the page, otherwise it wraps in bank 0. */
+/* Direct-page byte n (n may exceed 0xff: offset+index) of the original 6502 modes (dp,x dp,y (dp,x) (dp) (dp),y):
+ * in emulation mode with DL == 0 the access wraps inside the page, otherwise in bank 0. The new modes ([dp], PEI)
+ * never wrap in the page. */
 static inline uint32_t interp816_dpAdr(const Interp816* cpu, uint32_t n) {
   if(cpu->e && (cpu->dp & 0xff) == 0) return (cpu->dp & 0xff00) | (n & 0xff);
   return (cpu->dp + n) & 0xffff;
@@ -611,8 +612,8 @@ static inline uint32_t interp816_dpAdr(const Interp816* cpu, uint32_t n) {
 static uint32_t interp816_adrDp(Interp816* cpu, uint32_t* low) {
   uint8_t adr = interp816_readOpcode(cpu);
   if(cpu->dp & 0xff) { cpu->cyclesUsed++; interp816_idle(cpu); } // dpr not 0: 1 extra cycle
-  *low = interp816_dpAdr(cpu, adr);
-  return interp816_dpAdr(cpu, adr + 1u);
+  *low = (cpu->dp + adr) & 0xffff;
+  return (cpu->dp + adr + 1) & 0xffff;
 }
 
 static uint32_t interp816_adrDpx(Interp816* cpu, uint32_t* low) {
@@ -664,8 +665,8 @@ static uint32_t interp816_adrIdy(Interp816* cpu, uint32_t* low, bool write) {
 static uint32_t interp816_adrIdl(Interp816* cpu, uint32_t* low) {
   uint8_t adr = interp816_readOpcode(cpu);
   if(cpu->dp & 0xff) { cpu->cyclesUsed++; interp816_idle(cpu); } // dpr not 0: 1 extra cycle
-  uint32_t pointer = interp816_readWord(cpu, interp816_dpAdr(cpu, adr), interp816_dpAdr(cpu, adr + 1u));
-  pointer |= interp816_read(cpu, interp816_dpAdr(cpu, adr + 2u)) << 16;
+  uint32_t pointer = interp816_readWord(cpu, (cpu->dp + adr) & 0xffff, (cpu->dp + adr + 1) & 0xffff);
+  pointer |= interp816_read(cpu, (cpu->dp + adr + 2) & 0xffff) << 16;
   *low = pointer;
   return (pointer + 1) & 0xffffff;
 }
@@ -673,8 +674,8 @@ static uint32_t interp816_adrIdl(Interp816* cpu, uint32_t* low) {
 static uint32_t interp816_adrIly(Interp816* cpu, uint32_t* low) {
   uint8_t adr = interp816_readOpcode(cpu);
   if(cpu->dp & 0xff) { cpu->cyclesUsed++; interp816_idle(cpu); } // dpr not 0: 1 extra cycle
-  uint32_t pointer = interp816_readWord(cpu, interp816_dpAdr(cpu, adr), interp816_dpAdr(cpu, adr + 1u));
-  pointer |= interp816_read(cpu, interp816_dpAdr(cpu, adr + 2u)) << 16;
+  uint32_t pointer = interp816_readWord(cpu, (cpu->dp + adr) & 0xffff, (cpu->dp + adr + 1) & 0xffff);
+  pointer |= interp816_read(cpu, (cpu->dp + adr + 2) & 0xffff) << 16;
   *low = (pointer + cpu->y) & 0xffffff;
   return (pointer + cpu->y + 1) & 0xffffff;
 }
