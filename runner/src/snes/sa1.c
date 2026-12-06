@@ -548,8 +548,13 @@ static void idle_open(Sa1 *sa1, uint64_t start, uint32_t length) {
 }
 
 /* A hole in the log before `until`: the lookups there (no logged cycle overlaps) go by the state at the S-CPU's sync
- * calls, so those calls run the SA-1 at once until it is past `until` (sa1_sync_at). */
-/* SNESRECOMP_SA1_GAPSTAT=1: the holes in the log, counted at the point where note_gap is called, by site, by what the S-CPU
+ * calls, so those calls run the SA-1 at once until it is past `until` (sa1_sync_at).
+ * Rule 1a: DMA/HDMA set-up, tail, halt and the refresh inside a long DMA are stretches of the ownership timeline now, so a
+ * running log has no holes and nothing is noted for them (SNESRECOMP_SA1_GAPSTAT still counts any that appear, by site).
+ * What stays, and why it cannot go yet: the first cycle after boot or a state load (the log has no past to fill it, the
+ * lookups before it answer from the S-CPU's address at the call) and the first cycle after a wait (the S-CPU's idle
+ * cycles are an IDLE span, not log entries, until a later change logs them as stretches). */
+/* SNESRECOMP_SA1_GAPSTAT=1: the holes in the log, counted where one appears (note_gap, for those that stay), by site, by what the S-CPU
  * was doing (idle wait open / just ended, ring empty after boot or a state load, other) and by size; and for a cycle appended
  * after a hole, by its kind and the kind of the entry before it. With every S-CPU cycle logged (compiled or interpreted) the
  * J7 note expected only boot, state load and waits; the DMA/HDMA setup and end clocks are holes too (design 12.13). */
@@ -628,7 +633,6 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
       c->start += length;
       c->end += length;
       gapstat(sa1, 0, c->start, 0, false, 0);
-      note_gap(sa1, c->start);
       moved = i - 1;
     }
     if (moved != UINT32_MAX) ring_fix(sa1, moved);
@@ -685,7 +689,7 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
         last->length += (uint32_t)(start + length - last->end);
         last->end = start + length;
       }
-      if (j < n && RING(j)->start > last->end) { gapstat(sa1, 1, start, RING(j)->start - last->end, false, 0); note_gap(sa1, RING(j)->start); }
+      if (j < n && RING(j)->start > last->end) gapstat(sa1, 1, start, RING(j)->start - last->end, false, 0);
       if (j < n) ring_fix(sa1, j);
       if (log_check_on() && j < n && last->end > RING(j)->start) { s_log_overlap[2][RING(j)->kind]++; s_log_overlap_clocks[2][RING(j)->kind] += last->end - RING(j)->start; }
       return;
@@ -698,9 +702,11 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
   if (j == sa1->cpu_ring_first || start > RING(j - 1)->end) {
     const bool first = j == sa1->cpu_ring_first;
     gapstat(sa1, first ? 2 : 3, start, first ? 0 : start - RING(j - 1)->end, first, kind);
-    note_gap(sa1, start);
+    /* Only the holes the stretches cannot close: the log's start (boot, state load) and the end of a wait. */
+    if (first || (sa1->idle_count && sa1->idle[(sa1->idle_count - 1) % SA1_IDLE_SPANS].end == start))
+      note_gap(sa1, start);
   }
-  if (j < n && RING(j)->start > start + length) { gapstat(sa1, 4, start, RING(j)->start - start - length, false, 0); note_gap(sa1, RING(j)->start); }
+  if (j < n && RING(j)->start > start + length) gapstat(sa1, 4, start, RING(j)->start - start - length, false, 0);
   ring_put(sa1, j, start, length, address, (uint8_t)kind, predicted);
 }
 

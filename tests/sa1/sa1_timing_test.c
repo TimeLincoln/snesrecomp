@@ -461,7 +461,8 @@ static void lazy_sync(void) {
             (void)sa1_cpu_irq_pending(lazy);
             check(!lazy->deferred, "IRQ line with its enable on catches up");
             check(sa1_cpu_irq_pending(lazy) == sa1_cpu_irq_pending(twin), "IRQ line equal"); break;
-    case 6: { /* a hole in the log: the sync after it runs at once, the way a twin that synced at every call saw it */
+    case 6: { /* the hole after a wait: the sync after it runs at once, the way a twin that synced at every call saw it */
+            sa1_note_cpu_cycle(lazy, 1200, 6, 0x808000, SA1_CPU_CYCLE_IDLE); sa1_note_cpu_cycle(twin, 1200, 6, 0x808000, SA1_CPU_CYCLE_IDLE);
             uint64_t gap_at = 1500, gap_at2 = 1500;
             log_cycles(lazy, &gap_at, 40, 0x808000); log_cycles(twin, &gap_at2, 40, 0x808000);
             sa1_sync_at(lazy, 1600, 0x7e0000); sa1_sync_at(twin, 1600, 0x7e0000);
@@ -473,6 +474,19 @@ static void lazy_sync(void) {
     snprintf(what, sizeof what, "scene %d: lazy = every-call sync", scene);
     check(same(lazy, twin), what);
     sa1_destroy(lazy); sa1_destroy(twin);
+  }
+  /* J7: a gap in a running log (no wait, no boot) is no longer noted: DMA/HDMA set-up, tail, halt and refresh are stretches in
+   * the log, so a hole there would be a missing stretch, and it does not hold the calls eager */
+  {
+    Sa1 *lazy = boot(bw_a, 0x808000);
+    uint64_t at = 0, later = 1500;
+    log_cycles(lazy, &at, 200, 0x808000);
+    sa1_sync_at(lazy, 20, 0x808000);
+    log_cycles(lazy, &later, 40, 0x808000);
+    check(!lazy->gap_pending, "a hole inside a running log is not noted");
+    sa1_sync_at(lazy, 1600, 0x7e0000);
+    check(lazy->deferred, "a sync inside the log after such a hole is left");
+    sa1_destroy(lazy);
   }
   /* the log would wrap: the SA-1 is caught up first, and ends where the twin does */
   {
