@@ -151,7 +151,10 @@ uint8_t *SnesRomPtr(uint32 v) {
 // have established. See header comment.
 void SnesEnterNativeMode(void) {
   g_snes_cpu->e = false;
-  g_snes_cpu->sp = 0x01FC;  /* the reset sequence performs three (suppressed) stack pushes from $01FF: S = $01FC, as bsnes */
+  /* The reset sequence runs the interrupt entry's three stack pushes from $01FF (bsnes writes them): PC = 0, then
+   * P = $24 (E=1, hardware interrupt, I set), leaving S = $01FC. */
+  g_snes_cpu->sp = 0x01FC;
+  g_ram[0x1FF] = 0x00; g_ram[0x1FE] = 0x00; g_ram[0x1FD] = 0x24;
   g_snes_cpu->dp = 0;
   g_snes_cpu->mf = false;
   g_snes_cpu->xf = false;
