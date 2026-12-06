@@ -585,6 +585,10 @@ uint8_t cart_read(Cart* cart, uint8_t bank, uint16_t adr) {
   return cart_read_impl(cart, bank, adr, 0);
 }
 
+#if defined(__GNUC__)
+/* Out of line: inlined into the S-CPU read path it would put the whole cartridge switch in every cpu_read8 frame. */
+__attribute__((noinline))
+#endif
 uint8_t cart_read_open_bus(Cart* cart, uint8_t bank, uint16_t adr, uint8_t open_bus) {
   return cart_read_impl(cart, bank, adr, open_bus);
 }
