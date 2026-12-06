@@ -75,6 +75,8 @@ uint8_t *cx4_ram_ptr(Cx4 *cx4, uint16_t addr);
  * which is how the coprocessor overrides the reset/interrupt vectors. */
 int cx4_owns_bus(const Cx4 *cx4);
 uint8_t cx4_read_vector_override(Cx4 *cx4, uint16_t addr);
+/* Whether a CPU read of $00:addr is covered by the override above. */
+int cx4_vector_override_applies(const Cx4 *cx4, uint16_t addr);
 
 /* The Cx4 can assert the CPU IRQ line when it halts (if IRQs are enabled).
  * Mirrors superfx->irq_pending; consumers must OR it into their IRQ check. */

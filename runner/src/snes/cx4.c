@@ -112,7 +112,10 @@ struct Cx4 {
   int64_t budget;         /* Cx4 cycles available to run */
   uint32_t frac;          /* master->Cx4 rate-conversion remainder */
   int in_dsp;             /* re-entrancy guard: we are inside cx4_run */
-  int page_bytewise;      /* program page load: 512 byte reads (fpga) vs 256 words (bsnes) */
+  /* SNESRECOMP_TIMING_REF=fpga (docs/TIMING_REFERENCE.md). Not saved state. */
+  int fpga;
+  uint8_t cache_forced;   /* fpga: the pending page load is a $7F48 refill */
+  uint64_t fill_end;      /* fpga: `consumed` when the last page load / DMA ended */
 
   /* ── optional bus/event log (SNESRECOMP_CX4_BUSLOG=<file>, default off) ──
    * Pure observation: `consumed` and the sync anchors below never feed back
@@ -150,6 +153,7 @@ static uint8_t cx4_bus_read(Cx4 *c, uint32_t addr24);
 static void cx4_bus_write(Cx4 *c, uint32_t addr24, uint8_t data);
 static int cx4_is_rom(const Cx4 *c, uint32_t addr24);
 static int cx4_is_ram(const Cx4 *c, uint32_t addr24);
+static int addr_dram(const Cx4 *c, uint32_t address, uint32_t *out);
 static void cx4_step(Cx4 *c, uint32_t clocks);
 static void cx4_halt(Cx4 *c);
 
@@ -180,6 +184,15 @@ static void cx4_set_byte(uint32_t *reg, unsigned byte, uint8_t v) {
   *reg &= M24;
 }
 
+/* Cycles a $2E/$2F bus access takes before its data is there. bsnes/ares:
+ * 1 + wait. fpga: the wait itself (the MiSTer core loads BUS_ACCESS_CNT with
+ * WS-1 on the access instruction and the WAIT instruction then holds for
+ * WS cycles in total; WS=0 wraps the 3-bit counter to 8). */
+static uint8_t cx4_bus_cost(const Cx4 *c, unsigned wait) {
+  if (!c->fpga) return (uint8_t)(1u + wait);
+  return (uint8_t)(((wait - 1u) & 7u) + 1u);
+}
+
 /* ── registers (registers.cpp) ────────────────────────────────────────── */
 
 static uint32_t cx4_read_register(Cx4 *c, uint8_t address) {
@@ -197,13 +210,13 @@ static uint32_t cx4_read_register(Cx4 *c, uint8_t address) {
     case 0x2e:
       c->io.bus.enable = 1;
       c->io.bus.reading = 1;
-      c->io.bus.pending = (uint8_t)(1u + c->io.wait.rom);
+      c->io.bus.pending = cx4_bus_cost(c, c->io.wait.rom);
       c->io.bus.address = c->r.mar;
       return 0x000000;
     case 0x2f:
       c->io.bus.enable = 1;
       c->io.bus.reading = 1;
-      c->io.bus.pending = (uint8_t)(1u + c->io.wait.ram);
+      c->io.bus.pending = cx4_bus_cost(c, c->io.wait.ram);
       c->io.bus.address = c->r.mar;
       return 0x000000;
 
@@ -248,13 +261,13 @@ static void cx4_write_register(Cx4 *c, uint8_t address, uint32_t data) {
     case 0x2e:
       c->io.bus.enable = 1;
       c->io.bus.writing = 1;
-      c->io.bus.pending = (uint8_t)(1u + c->io.wait.rom);
+      c->io.bus.pending = cx4_bus_cost(c, c->io.wait.rom);
       c->io.bus.address = c->r.mar;
       return;
     case 0x2f:
       c->io.bus.enable = 1;
       c->io.bus.writing = 1;
-      c->io.bus.pending = (uint8_t)(1u + c->io.wait.ram);
+      c->io.bus.pending = cx4_bus_cost(c, c->io.wait.ram);
       c->io.bus.address = c->r.mar;
       return;
     default:
@@ -399,6 +412,52 @@ static void cx4_step(Cx4 *c, uint32_t clocks) {
   }
 }
 
+/* Load one 256-word program page into the selected cache page. bsnes/ares:
+ * 256 word reads, one wait each. fpga: the ROM data bus is 8 bits wide, so a
+ * page is 512 byte reads, one wait each (see CX4_NOTES.md). In fpga mode a
+ * refill of a page whose tag already names this ROM address is not copied
+ * again: only the cycles are charged, and cx4_fpga_busy covers them. */
+static void cx4_fill_page(Cx4 *c, uint32_t address, int refill) {
+  const unsigned page = c->io.cache.page;
+  const int same = c->io.cache.address[page] == address;
+  c->io.cache.address[page] = address;
+  uint32_t a = address;
+  cx4_evlog(c, "cache_begin addr=%06X page=%u wait=%u", address, page,
+            (unsigned)c->io.wait.rom);
+  if (c->fpga) {
+    const uint32_t last = (address + 511u) & M24;
+    const int uniform = cx4_is_rom(c, address) && cx4_is_rom(c, last);
+    if (uniform) {
+      if (!(refill && same)) {
+        for (unsigned offset = 0; offset < 256; offset++) {
+          const uint8_t lo = cx4_bus_read(c, a); a = (a + 1) & M24;
+          const uint8_t hi = cx4_bus_read(c, a); a = (a + 1) & M24;
+          c->programRAM[page][offset] = (uint16_t)(lo | ((uint16_t)hi << 8));
+        }
+      }
+      cx4_step(c, 512u * cx4_wait(c, address));
+    } else {
+      for (unsigned offset = 0; offset < 256; offset++) {
+        cx4_step(c, cx4_wait(c, a));
+        const uint8_t lo = cx4_bus_read(c, a); a = (a + 1) & M24;
+        cx4_step(c, cx4_wait(c, a));
+        const uint8_t hi = cx4_bus_read(c, a); a = (a + 1) & M24;
+        c->programRAM[page][offset] = (uint16_t)(lo | ((uint16_t)hi << 8));
+      }
+    }
+    c->fill_end = c->consumed;
+  } else {
+    for (unsigned offset = 0; offset < 256; offset++) {
+      cx4_step(c, cx4_wait(c, a));
+      const uint8_t lo = cx4_bus_read(c, a); a = (a + 1) & M24;
+      const uint8_t hi = cx4_bus_read(c, a); a = (a + 1) & M24;
+      c->programRAM[page][offset] = (uint16_t)(lo | ((uint16_t)hi << 8));
+    }
+  }
+  c->io.cache.enable = 0;
+  cx4_evlog(c, "cache_end addr=%06X", address);
+}
+
 static int cx4_cache(Cx4 *c) {
   const uint32_t address = (c->io.cache.base + (uint32_t)c->r.pb * 512u) & M24;
 
@@ -418,23 +477,7 @@ static int cx4_cache(Cx4 *c) {
     return 0;
   }
 
-  c->io.cache.address[c->io.cache.page] = address;
-  uint32_t a = address;
-  cx4_evlog(c, "cache_begin addr=%06X page=%u wait=%u", address,
-            (unsigned)c->io.cache.page, (unsigned)c->io.wait.rom);
-  for (unsigned offset = 0; offset < 256; offset++) {
-    /* The ROM data bus is 8 bits wide (RD0-RD7 on the HG51B169), so a page
-     * is 512 byte reads, each with its own wait. bsnes/ares charge one wait
-     * per 16-bit word. See CX4_NOTES.md. */
-    cx4_step(c, cx4_wait(c, a));
-    const uint8_t lo = cx4_bus_read(c, a); a = (a + 1) & M24;
-    if (c->page_bytewise) cx4_step(c, cx4_wait(c, a));
-    const uint8_t hi = cx4_bus_read(c, a); a = (a + 1) & M24;
-    c->programRAM[c->io.cache.page][offset] =
-        (uint16_t)(lo | ((uint16_t)hi << 8));
-  }
-  c->io.cache.enable = 0;
-  cx4_evlog(c, "cache_end addr=%06X", address);
+  cx4_fill_page(c, address, 0);
   return 1;
 }
 
@@ -465,18 +508,34 @@ static void cx4_dma(Cx4 *c) {
     /* Same-space transfers wedge the bus on hardware; reproduce that. */
     if (cx4_is_rom(c, source) && cx4_is_rom(c, target)) { cx4_lock(c); return; }
     if (cx4_is_ram(c, source) && cx4_is_ram(c, target)) { cx4_lock(c); return; }
-    cx4_step(c, cx4_wait(c, source));
+    /* fpga: a byte whose destination is the data RAM reads its source one
+     * cycle faster (the MiSTer core's DMA_WAIT_CNT = WS1 - 1 case). */
+    uint32_t src_wait = cx4_wait(c, source);
+    if (c->fpga) {
+      uint32_t lin;
+      if (addr_dram(c, target, &lin) && src_wait > 1) src_wait--;
+    }
+    cx4_step(c, src_wait);
     const uint8_t data = cx4_bus_read(c, source);
     cx4_step(c, cx4_wait(c, target));
     cx4_bus_write(c, target, data);
   }
   c->io.dma.enable = 0;
+  c->fill_end = c->consumed;
   cx4_evlog(c, "dma_end");
 }
 
 static int cx4_running(const Cx4 *c) {
   return c->io.cache.enable || c->io.dma.enable || c->io.bus.pending ||
          !c->io.halt;
+}
+
+/* fpga mode: busy as the MiSTer core's status bit 6 (CPU_RUN | CACHE_RUN |
+ * DMA_RUN). A page load or DMA is executed in one go and leaves its cycles as
+ * a negative budget; while that debt is outstanding the chip is still busy. */
+static int cx4_fpga_busy(const Cx4 *c) {
+  return cx4_running(c) || c->io.lock ||
+         (c->budget < 0 && c->consumed == c->fill_end);
 }
 
 static int cx4_busy(const Cx4 *c) {
@@ -499,7 +558,17 @@ static void cx4_execute(Cx4 *c) {
 static void cx4_main(Cx4 *c) {
   if (c->io.lock) { cx4_step(c, 1); return; }
   if (c->io.suspend.enable) { cx4_suspend(c); return; }
-  if (c->io.cache.enable) { (void)cx4_cache(c); return; }
+  if (c->io.cache.enable) {
+    if (c->cache_forced) {
+      /* fpga: $7F48 refills the selected page from $7F49-$7F4B + $7F4D/$7F4E * 512
+       * every time, whatever the cache holds. */
+      c->cache_forced = 0;
+      cx4_fill_page(c, (c->io.cache.base + (uint32_t)c->io.cache.pb * 512u) & M24, 1);
+    } else {
+      (void)cx4_cache(c);
+    }
+    return;
+  }
   if (c->io.dma.enable) { cx4_dma(c); return; }
   if (c->io.halt) { cx4_step(c, 1); return; }
   cx4_execute(c);
@@ -879,6 +948,15 @@ static uint8_t cx4_io_read(Cx4 *c, uint32_t address) {
     case 0x7f53: case 0x7f54: case 0x7f55: case 0x7f56: case 0x7f57:
     case 0x7f59: case 0x7f5b: case 0x7f5c: case 0x7f5d: case 0x7f5e:
     case 0x7f5f:
+      /* fpga: only $7F5E carries status: bit 7 bus access in progress, bit 6
+       * busy (running, page load or DMA, including the span a lumped load
+       * still owes), bit 1 IRQ flag, bit 0 suspended. */
+      if (c->fpga) {
+        if (address != 0x7f5e) return 0;
+        return (uint8_t)(c->io.suspend.enable | ((uint8_t)(c->r.i & 1) << 1) |
+                         ((uint8_t)cx4_fpga_busy(c) << 6) |
+                         ((uint8_t)(c->io.bus.enable ? 1 : 0) << 7));
+      }
       return (uint8_t)(c->io.suspend.enable |
                        ((uint8_t)(c->r.i & 1) << 1) |
                        ((uint8_t)(cx4_running(c) ? 1 : 0) << 6) |
@@ -916,7 +994,7 @@ static void cx4_io_write(Cx4 *c, uint32_t address, uint8_t data) {
 
     case 0x7f48:
       c->io.cache.page = data & M1;
-      if (c->io.halt) c->io.cache.enable = 1;
+      if (c->io.halt) { c->io.cache.enable = 1; c->cache_forced = (uint8_t)c->fpga; }
       return;
 
     case 0x7f49: cx4_set_byte(&c->io.cache.base, 0, data); return;
@@ -1001,7 +1079,7 @@ Cx4 *cx4_create(const uint8_t *rom, uint32_t rom_size,
   c->ram = ram;
   c->ram_size = ram_size;
   c->mapping = 0;      /* MMX2 / MMX3 */
-  c->page_bytewise = snes_timing_ref() == SNES_TIMING_REF_FPGA;
+  c->fpga = snes_timing_ref() == SNES_TIMING_REF_FPGA;
   const char *log_path = getenv("SNESRECOMP_CX4_BUSLOG");
   if (log_path && *log_path) {
     c->buslog = fopen(log_path, "w");
@@ -1063,6 +1141,8 @@ void cx4_reset(Cx4 *c) {
   c->io.rom = 1;
   c->io.wait.rom = 3;
   c->io.wait.ram = 3;
+  /* fpga: IRQs power up disabled (io.irq is an inhibit bit). */
+  if (c->fpga) c->io.irq = 1;
   c->irq_line = 0;
   c->budget = 0;
   c->frac = 0;
@@ -1140,11 +1220,21 @@ uint8_t *cx4_ram_ptr(Cx4 *c, uint16_t addr) {
   return &c->dataRAM[lin];
 }
 
-int cx4_owns_bus(const Cx4 *c) { return c && cx4_busy(c); }
+int cx4_owns_bus(const Cx4 *c) {
+  if (!c) return 0;
+  return c->fpga ? cx4_fpga_busy(c) : cx4_busy(c);
+}
+
+int cx4_vector_override_applies(const Cx4 *c, uint16_t addr) {
+  /* bsnes: $FFC0-$FFFF. fpga: the 32 vector bytes $FFE0-$FFFF (the other
+   * addresses are the chip's ROM address mux, not modelled). */
+  return c && addr >= (c->fpga ? 0xffe0u : 0xffc0u);
+}
 
 uint8_t cx4_read_vector_override(Cx4 *c, uint16_t addr) {
   /* While the DSP holds the bus, CPU reads of the vector area return Cx4 IO
    * instead of ROM — that is how the coprocessor overrides the vectors. */
+  if (c->fpga) return c->io.vector[addr & 0x1fu];
   return cx4_io_read(c, 0x7f40u | (addr & 0x3fu));
 }
 

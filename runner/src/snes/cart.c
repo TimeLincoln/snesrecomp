@@ -360,7 +360,7 @@ case CART_CX4:
       /* While the DSP owns the bus, a CPU read of the vector area returns Cx4
        * IO instead of ROM — that is how the coprocessor overrides the vectors. */
       if (cx4_owns_bus(cart->cx4) && (bank & 0x7f) == 0x00 &&
-          adr >= 0xffc0)
+          cx4_vector_override_applies(cart->cx4, adr))
         return cx4_read_vector_override(cart->cx4, adr);
       return cart_readLorom(cart, bank, adr);
     case CART_SDD1:
