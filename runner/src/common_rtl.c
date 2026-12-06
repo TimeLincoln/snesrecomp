@@ -257,8 +257,16 @@ bool rtl_apu_frame_timeline_active(void) {
 }
 
 double RtlLastFramePeriods(void) {
-  return g_extended_frame_timing && g_apu_frame_clock.last_duration
-      ? (double)g_apu_frame_clock.last_duration / RTL_APU_CYCLES_PER_FRAME : 1.0;
+  if (!g_extended_frame_timing || !g_apu_frame_clock.last_duration) return 1.0;
+  double quantized = (double)g_apu_frame_clock.last_duration / RTL_APU_CYCLES_PER_FRAME;
+  /* Master-clock APU mode: SPC/DSP time is the master clock exactly, so wall
+   * time per iteration must be the master clocks it ran, not a whole field
+   * (host-side only: the APU timeline does not read this). */
+  static int whole_fields = -1;   /* A/B switch: SNESRECOMP_PACE_WHOLE_FIELDS=1 */
+  if (whole_fields < 0) { const char *e = getenv("SNESRECOMP_PACE_WHOLE_FIELDS"); whole_fields = e && e[0] == '1'; }
+  if (rtl_apu_master_clock() && !whole_fields)
+    return rtl_pace_periods(g_apu_frame_clock.last_master_run, quantized);
+  return quantized;
 }
 
 void RtlEnableExtendedFrameTiming(void) {
