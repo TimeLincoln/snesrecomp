@@ -107,3 +107,81 @@ def mmio_guard(insn):
         adr = f"(({ea}) + {n}u)"
         terms.append(f"((({adr} >> 16) & 0x7Fu) < 0x40u && ({adr} & 0xFFFFu) >= 0x2000u && ({adr} & 0xFFFFu) < 0x6000u)")
     return " || ".join(terms)
+
+
+RUN_CAP = 255
+_BRANCH_COND = {"BPL", "BMI", "BVC", "BVS", "BCC", "BCS", "BNE", "BEQ"}
+_JUMPS = {"BRA", "BRL", "JMP"}
+_RETURNS = {"RTS", "RTL"}
+_CALLS = {"JSR", "JSL"}
+
+
+def static_mmio(insn):
+    """True when the instruction's absolute/long operand lies in the register
+    window $2000-$5FFF of a system bank ($00-$3F/$80-$BF; an absolute operand
+    takes its bank from DB, so only the offset is tested). Direct-page and
+    stack accesses are not static MMIO here."""
+    if insn.mnem in _CALLS or insn.mnem in _JUMPS or insn.mnem in {"PEA", "PER", "PEI"}:
+        return False
+    if not data_bytes(insn):
+        return False
+    if insn.mode in {d.ABS, d.ABS_X, d.ABS_Y}:
+        return 0x2000 <= (insn.operand & 0xFFFF) < 0x6000
+    if insn.mode in {d.LONG, d.LONG_X}:
+        return ((insn.operand >> 16) & 0x7F) < 0x40 and 0x2000 <= (insn.operand & 0xFFFF) < 0x6000
+    return False
+
+
+def static_run_lengths(cfg, keys, insn_of, lines_of, plan_ok):
+    """Straight-line run length of every instruction-block key: how many
+    instructions compiled code executes from that instruction, following
+    fall-through (a conditional branch continues on its not-taken side, BRA/JMP
+    to a block of this function continue there), before one that leaves
+    compiled code. Those are: an instruction the region-paced emitter hands
+    back (`plan_ok(key)` false), a static MMIO access, a JSR/JSL whose callee
+    has no body for the live M/X (its lowering falls to the interpreter), and
+    a JMP/BRA/fall-through to code outside this function. RTS/RTL count one and
+    end the run. A call with a body counts one (the callee's own run is not
+    added: a lower bound). Loops with no such instruction give RUN_CAP, as does
+    any run longer than it. An instruction that itself leaves is 0.
+    insn_of(key) -> insn or None (not a one-instruction block);
+    lines_of(key) -> its lowered C lines."""
+    memo = {}
+    keyset = set(keys)
+
+    def step(key):
+        insn = insn_of(key)
+        if insn is None or not plan_ok(key) or static_mmio(insn):
+            return 0, None
+        if insn.mnem in _CALLS and f"exact M{key.m}X{key.x} -> authoritative LLE" in "\n".join(lines_of(key)):
+            return 0, None
+        if insn.mnem in _RETURNS:
+            return 1, None
+        succ = [k for k in cfg.blocks[key].successors if k in keyset]
+        if insn.mnem in _BRANCH_COND:
+            fall = (insn.addr + insn.length) & 0xFFFF
+            succ = [k for k in succ if k.pc & 0xFFFF == fall][:1]
+        return 1, (succ[0] if len(succ) == 1 or (succ and insn.mnem in _BRANCH_COND) else None)
+
+    for start in keys:
+        if start in memo:
+            continue
+        path, seen, k, tail = [], {}, start, 0
+        while True:
+            if k in memo:
+                tail = memo[k]
+                break
+            if k in seen:                     # a loop with no leaving instruction
+                tail = RUN_CAP
+                path = path[:]                # every member of the cycle is capped
+                break
+            seen[k] = len(path)
+            n, nxt = step(k)
+            path.append((k, n))
+            if nxt is None:
+                break
+            k = nxt
+        for k, n in reversed(path):
+            tail = min(RUN_CAP, tail + n) if n else 0
+            memo[k] = tail
+    return {k: memo[k] for k in keys}

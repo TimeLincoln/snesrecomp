@@ -708,6 +708,13 @@ typedef struct AotResumeEntry {
     uint32 pc24;
     uint8 mx;  /* ((m & 1) << 1) | (x & 1) at the instruction */
     RecompReturn (*fn)(CpuState *);
+    /* Static straight-line run: instructions compiled code executes from this
+     * one before it must leave for the interpreter (an instruction the
+     * region-paced emitter hands back, a static MMIO access, a call without a
+     * body for the live M/X, a transfer out of the variant), capped at 255; 0
+     * when the instruction itself leaves. A lower bound: a callee's own run is
+     * not added. Not read yet (the resume gate will). */
+    uint8 run;
 } AotResumeEntry;
 extern const AotResumeEntry g_aot_resume_table[];
 extern const unsigned g_aot_resume_count;

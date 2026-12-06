@@ -29,7 +29,7 @@ _CODE = "A5 00 1A 85 02 60"
 def test_every_instruction_is_a_resume_entry():
     source = _emit(_CODE, aot_resume=True)
     assert "cpu_take_aot_resume(&_entry_s, &_hrv)" in source
-    cases = re.findall(r"/\* aot-resume \$([0-9A-F]{6}) m1x1 \*/", source)
+    cases = re.findall(r"/\* aot-resume \$([0-9A-F]{6}) m1x1 run=\d+ \*/", source)
     assert cases == ["008000", "008002", "008003", "008005"]
 
 
@@ -138,10 +138,10 @@ def test_resume_table_lists_every_variant_longest_first(tmp_path):
                  "      case 1u: goto L;  /* aot-resume $008000 m1x1 */\n"
                  "      case 2u: goto L;  /* aot-resume $008002 m1x1 */\n")
     table = emit_aot_resume_table([a, b])
-    assert "{ 0x008000u, 3, Long }," in table
+    assert "{ 0x008000u, 3, Long, 0 }," in table
     # Every variant that holds an instruction is listed, the longest first: a
     # suspended frame resumes in its own variant.
-    assert "{ 0x008002u, 3, Long },\n    { 0x008002u, 3, Short }," in table
+    assert "{ 0x008002u, 3, Long, 0 },\n    { 0x008002u, 3, Short, 0 }," in table
     assert "g_aot_resume_count = 3u;" in table
 
 
@@ -347,3 +347,77 @@ static int dispatch_has_rom_mirror(uint32 pc24) { (void)pc24; return 0; }
 """
     run_region_cases(tmp_path, cases=[], extra_emitted=helpers, extra_main=main,
                      harness_transform=instrument)
+
+
+def _runs(code, m=1, x=1, **options):
+    source = _emit(code, m=m, x=x, aot_resume=True, **options)
+    return {int(a, 16): int(r) for a, r in
+            re.findall(r"/\* aot-resume \$00([0-9A-F]{4}) m\dx\d run=(\d+) \*/", source)}
+
+
+def test_run_length_straight_line_ends_with_the_return():
+    # LDA $00 / INC A / STA $02 / RTS: the RTS counts and ends the run.
+    assert _runs(_CODE) == {0x8000: 4, 0x8002: 3, 0x8003: 2, 0x8005: 1}
+
+
+def test_run_length_ends_at_mmio():
+    # LDA $00 / STA $2100 / LDA $01 / RTS: the $2100 store is handed back.
+    runs = _runs("A5 00 8D 00 21 A5 01 60")
+    assert runs == {0x8000: 1, 0x8002: 0, 0x8005: 2, 0x8007: 1}
+    # DP and long-RAM accesses are not MMIO; a long access to $00:4200 is.
+    assert _runs("A5 20 8F 00 20 7E 8F 00 42 00 60") == {
+        0x8000: 2, 0x8002: 1, 0x8006: 0, 0x800A: 1}
+
+
+def test_run_length_ends_at_an_unmodeled_instruction():
+    # PEI, MVN: handed back whole.
+    assert _runs("EA D4 00 EA 60")[0x8000] == 1
+
+
+def test_run_length_calls_with_and_without_a_body():
+    from v2 import codegen
+    saved = (codegen._VALID_VARIANTS, codegen._VALID_VARIANTS_AUTHORITATIVE)
+    try:
+        # The callee has a body for the live M1X1: the call counts one and the
+        # run goes on after it.
+        codegen.set_valid_variants({0x008010: {(1, 1)}}, authoritative=True)
+        with_body = _runs("EA 20 10 80 EA 60")
+        # Only an M0X0 body: with M1X1 live the call falls to the interpreter,
+        # so it is not part of the run.
+        codegen.set_valid_variants({0x008010: {(0, 0)}}, authoritative=True)
+        no_body = _runs("EA 20 10 80 EA 60")
+    finally:
+        codegen.set_valid_variants(saved[0], authoritative=saved[1])
+    assert with_body == {0x8000: 4, 0x8001: 3, 0x8004: 2, 0x8005: 1}
+    assert no_body == {0x8000: 1, 0x8001: 0, 0x8004: 2, 0x8005: 1}
+
+
+def test_run_length_branch_continues_on_the_not_taken_side():
+    # BNE +1 / NOP / RTS: the fall-through path runs BNE, NOP, RTS; the branch
+    # target (RTS) is a block entry with its own run of 1.
+    assert _runs("D0 01 EA 60") == {0x8000: 3, 0x8002: 2, 0x8003: 1}
+
+
+def test_run_length_follows_a_jump_and_caps_a_loop():
+    # BRA +1 over a NOP to an RTS.
+    runs = _runs("80 01 EA 60")
+    assert runs[0x8000] == 2 and runs[0x8003] == 1
+    # An endless counter loop never leaves compiled code: capped.
+    assert _runs("E8 4C 00 80")[0x8000] == 255
+
+
+def test_run_length_stops_at_a_loop_that_polls_mmio():
+    # LDA $2140 / CMP #$AA / BNE back: the load is handed back every pass.
+    runs = _runs("AD 40 21 C9 AA D0 F9 60")
+    # CMP/BNE/RTS follow it: 3 instructions on the fall-through path.
+    assert runs == {0x8000: 0, 0x8003: 3, 0x8005: 2, 0x8007: 1}
+
+
+def test_resume_table_carries_the_run_length(tmp_path):
+    a = tmp_path / "a.c"
+    a.write_text("RecompReturn Fn(CpuState *cpu) {\n"
+                 "      case 1u: goto L;  /* aot-resume $008000 m1x1 run=7 */\n"
+                 "      case 2u: goto L;  /* aot-resume $008002 m1x1 run=0 */\n")
+    table = emit_aot_resume_table([a])
+    assert "{ 0x008000u, 3, Fn, 7 }," in table
+    assert "{ 0x008002u, 3, Fn, 0 }," in table

@@ -34,7 +34,7 @@ const unsigned g_dispatch_table_count = 0u;
 
 /* Setup hosts have no generated instruction continuations either. */
 const AotResumeEntry g_aot_resume_table[] = {
-    { 0xFFFFFFFFu, 0, NULL },
+    { 0xFFFFFFFFu, 0, NULL, 0 },
 };
 const unsigned g_aot_resume_count = 0u;
 
