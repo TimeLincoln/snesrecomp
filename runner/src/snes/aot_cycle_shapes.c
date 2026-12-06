@@ -199,3 +199,57 @@ unsigned aot_shape_expand(const AotShape *s, uint32_t pc24, const AotAccess *dat
     }
     return s->n;
 }
+
+unsigned aot_record_expand(const AotRecord *r, uint8_t opcode, AotBusCycle out[AOT_SHAPE_MAX_CYCLES], int *why) {
+    const bool e = r->e, m = r->m, x = r->x;
+    *why = AOT_REC_OK;
+    if (!r->charges) { *why = AOT_REC_BAD_CHARGES; return 0; }
+    if (r->n > AOT_REC_MAX_ACCESSES) { *why = AOT_REC_OVERFLOW; return 0; }
+    /* The extras the emitted code charged: D.l first (known from the register), the rest is the one other extra
+     * this opcode has (a branch's taken, an index page cross). */
+    const unsigned mask = aot_cycle_shape_extras_mask(opcode, e, m, x);
+    unsigned extras = 0, left = (unsigned)r->charges - 1u;
+    if ((mask & AOT_X_DL) && r->dl && left) { extras |= AOT_X_DL; left--; }
+    if (left) {
+        if (mask & AOT_X_TAKEN) extras |= AOT_X_TAKEN;
+        else if (mask & AOT_X_CROSS) extras |= AOT_X_CROSS;
+        left--;
+    }
+    if (left) { *why = AOT_REC_BAD_EXTRAS; return 0; }
+    const AotShape *s = aot_cycle_shape(opcode, e, m, x, extras);
+    if (!s) { *why = AOT_REC_BAD_EXTRAS; return 0; }
+    /* The captured accesses are in program order, which is the order of the shape's first touches. The shape counts a
+     * stack push or pull as single bytes (a word push is two accesses, high byte first) and a data word as one
+     * access; the helpers report one access per call (a byte, or a word's two bytes low first). A byte of the shape
+     * takes the next byte of the record: a pushed word's high byte first, as interp816 pushes. */
+    AotAccess data[16], stack[16];
+    memset(data, 0, sizeof data); memset(stack, 0, sizeof stack);
+    unsigned k = 0, sub = 0;
+    uint16_t seen_d = 0, seen_s = 0;
+    for (unsigned i = 0; i < s->n; i++) {
+        const AotCycle *c = &s->c[i];
+        const bool is_d = c->kind == AOT_CY_DATA_READ || c->kind == AOT_CY_DATA_WRITE;
+        const bool is_s = c->kind == AOT_CY_STACK_READ || c->kind == AOT_CY_STACK_WRITE;
+        if (!is_d && !is_s) continue;
+        uint16_t *seen = is_d ? &seen_d : &seen_s;
+        if (*seen & (1u << c->idx)) continue;
+        *seen |= (uint16_t)(1u << c->idx);
+        const bool wr = c->kind == AOT_CY_DATA_WRITE || c->kind == AOT_CY_STACK_WRITE;
+        AotAccess *dst = is_d ? &data[c->idx] : &stack[c->idx];
+        if (k >= r->n || r->acc[k].write != wr) { *why = AOT_REC_BAD_ACCESSES; return 0; }
+        const AotRecAccess *a = &r->acc[k];
+        const uint32_t lo = a->addr, hi = (a->addr & 0xff0000u) | ((a->addr + 1u) & 0xffffu);
+        if (c->word) {
+            if (a->width != 2 || sub) { *why = AOT_REC_BAD_ACCESSES; return 0; }
+            dst->lo = lo; dst->hi = hi; k++;
+        } else if (a->width == 1) {
+            if (sub) { *why = AOT_REC_BAD_ACCESSES; return 0; }
+            dst->lo = lo; k++;
+        } else {
+            dst->lo = (wr && is_s) == !sub ? hi : lo;   /* a push: the high byte, then the low */
+            if (++sub == 2) { sub = 0; k++; }
+        }
+    }
+    if (k != r->n || sub) { *why = AOT_REC_BAD_ACCESSES; return 0; }
+    return aot_shape_expand(s, r->pc24, data, stack, out);
+}

@@ -85,6 +85,7 @@ static void snes_catchupApu(Snes *snes) {
 void (*g_cpu_aot_master_credit_hook)(CpuState *cpu, uint64 clocks);
 void (*g_cpu_aot_instruction_boundary_hook)(CpuState *cpu);
 void (*g_cpu_aot_instruction_pc_hook)(CpuState *cpu, uint32_t pc24);
+void (*g_cpu_aot_note_hook)(CpuState *cpu, unsigned kind, uint8_t bank, uint16_t addr);
 static uint32_t pc_seen, pc_calls;
 static void record_pc(CpuState *cpu, uint32_t pc24) { (void)cpu; pc_seen = pc24; pc_calls++; }
 #define SNES_COSIM 1

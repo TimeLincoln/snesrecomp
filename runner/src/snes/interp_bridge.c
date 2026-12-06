@@ -11,6 +11,7 @@
 #include "interp_handback_stats.h"  /* SNESRECOMP_HANDBACK_STATS hooks (off by default) */
 #include "cpu_plain_rom_read.h"
 #include "interp816.h"
+#include "aot_cycle_shapes.h"
 #include "tier2_capture.h"
 #include "snes.h"   /* Snes, apuCatchupCycles, snes_catchupApu */
 #include "snes_cycles.h"  /* SNES_MODE_* (idle-loop fast-forward) */
@@ -493,6 +494,11 @@ static struct {
     uint32_t pc24;
     uint64_t start;
     const CpuState *cpu;
+    /* The instruction's access record (aot_cycle_shapes.h), captured by the paced helpers through
+     * g_cpu_aot_note_hook only while a check wants it (bridge_aot_capture_install); `live` from its
+     * cpu_aot_insn_begin until it is expanded at the next boundary or dropped. */
+    bool live;
+    AotRecord rec;
 } s_aot_insn;
 
 static void sync_cpu_to_interp(const CpuState *c, Interp816 *in);
@@ -501,22 +507,26 @@ static void sync_cpu_to_interp(const CpuState *c, Interp816 *in);
  * reads peek ROM and WRAM (an operand, a pointer, a return address) without a
  * device access, writes go nowhere; every cycle is recorded as the
  * interpreted path records it (bridge_timing_bus, bridge_idle). */
-typedef struct { BridgeCycle cycles[kBridgeCycleMax]; unsigned n; uint32_t clock; } BridgeReplay;
-static void bridge_replay_cycle(BridgeReplay *r, unsigned speed, bool read) {
+typedef struct { BridgeCycle cycles[kBridgeCycleMax]; uint32_t addr[kBridgeCycleMax]; unsigned n; uint32_t clock; } BridgeReplay;
+/* `adr` is the cycle's bus address; an internal cycle (no address) takes the previous one's, as the record's expansion does. */
+static void bridge_replay_cycle(BridgeReplay *r, unsigned speed, bool read, bool has_adr, uint32_t adr) {
     r->clock += speed;
-    if (r->n < kBridgeCycleMax) r->cycles[r->n] = (BridgeCycle){(uint16_t)r->clock, (uint8_t)speed, read};
+    if (r->n < kBridgeCycleMax) {
+        r->cycles[r->n] = (BridgeCycle){(uint16_t)r->clock, (uint8_t)speed, read};
+        r->addr[r->n] = has_adr ? adr : r->n ? r->addr[r->n - 1] : 0;
+    }
     r->n++;
 }
 static uint8_t bridge_replay_read(void *mem, uint32_t adr) {
-    bridge_replay_cycle((BridgeReplay *)mem, bridge_region_speed(adr), true);
+    bridge_replay_cycle((BridgeReplay *)mem, bridge_region_speed(adr), true, true, adr);
     uint8_t v = 0;
     return bridge_code_byte(adr, &v) ? v : 0;
 }
 static void bridge_replay_write(void *mem, uint32_t adr, uint8_t val) {
     (void)val;
-    bridge_replay_cycle((BridgeReplay *)mem, bridge_region_speed(adr), false);
+    bridge_replay_cycle((BridgeReplay *)mem, bridge_region_speed(adr), false, true, adr);
 }
-static void bridge_replay_idle(void *mem) { bridge_replay_cycle((BridgeReplay *)mem, 6u, false); }
+static void bridge_replay_idle(void *mem) { bridge_replay_cycle((BridgeReplay *)mem, 6u, false, false, 0); }
 
 /* Run the instruction at pc24 once on a scratch interp816 with timing-only
  * handlers, from these registers and stack pointer. */
@@ -546,9 +556,9 @@ static void bridge_replay_once(const CpuState *c, uint32_t pc24, uint16_t sp,
  * replay accounts for exactly the clocks the compiled instruction charged up
  * to `now` (with the refresh stall a point inside it added), which also
  * rejects a walk in the middle of the instruction. */
-static bool bridge_aot_cycles(uint64_t now, BridgeReplay *r, uint32_t *next_pc) {
+static bool bridge_aot_replay(BridgeReplay *r, uint32_t *next_pc) {
     const CpuState *c = s_aot_insn.cpu;
-    if (!c || !g_snes || now <= s_aot_insn.start) return false;
+    if (!c || !g_snes) return false;
     Interp816 in;
     bridge_replay_once(c, s_aot_insn.pc24, c->S, r, &in);
     const uint16_t moved = (uint16_t)(in.sp - c->S);
@@ -558,13 +568,19 @@ static bool bridge_aot_cycles(uint64_t now, BridgeReplay *r, uint32_t *next_pc) 
         bridge_replay_once(c, s_aot_insn.pc24, sp, r, &in);
     }
     if (!r->n || r->n > kBridgeCycleMax) return false;
+    *next_pc = ((uint32_t)in.k << 16) | in.pc;
+    return true;
+}
+static bool bridge_aot_cycles(uint64_t now, BridgeReplay *r, uint32_t *next_pc) {
+    const CpuState *c = s_aot_insn.cpu;
+    if (!c || !g_snes || now <= s_aot_insn.start) return false;
+    if (!bridge_aot_replay(r, next_pc)) return false;
     const uint64_t i0 = s_aot_insn.start, charged = now - i0;
     if (charged != r->clock) {
         const bool refresh = snes_refresh_at_beam() &&
             snes_next_refresh(g_snes, i0 - 1u) <= i0 + r->clock;
         if (!refresh || charged != r->clock + 40u) return false;
     }
-    *next_pc = ((uint32_t)in.k << 16) | in.pc;
     return true;
 }
 
@@ -2278,6 +2294,120 @@ static void aot_resume_push(const AotResumeRec *chain, int k) {
 static uint32_t aot_resume_return_pc(CpuState *cpu, uint16_t entry_s, uint8_t hrv,
                                      uint32_t pc24);
 
+/* ---- The compiled instruction's access record, expanded and checked against the replay ----
+ *
+ * With SNESRECOMP_AOT_LOG_CHECK set, the paced helpers report each data/stack access (and the emitted code's cycle
+ * charges) to bridge_aot_note, which fills s_aot_insn.rec from cpu_aot_insn_begin on. The next instruction boundary
+ * (bridge_aot_record_close, the pc hook, which runs before the boundary's beam walk) expands the record with
+ * aot_record_expand into the cycles interp816 performs, and compares them with bridge_aot_replay's: count, kind
+ * (read/write), address and speed of every cycle. Without the variable neither hook is installed: compiled code pays
+ * one null test per access. Nothing here feeds the SA-1 log (compiled-bus-log J6 will use the same expansion). */
+static struct {
+    unsigned long long checked, mismatched, dropped, skipped, bad_record, next_pc_differs;
+    unsigned long long by_why[5];
+} s_aot_chk;
+static int s_aot_chk_on = -1, s_aot_chk_shown;
+
+static void bridge_aot_check_report(void) {
+    fprintf(stderr, "[aot_log_check] checked=%llu mismatched=%llu bad_record=%llu skipped(no replay)=%llu "
+            "dropped(no boundary)=%llu next_pc_differs=%llu\n",
+            s_aot_chk.checked, s_aot_chk.mismatched, s_aot_chk.bad_record, s_aot_chk.skipped,
+            s_aot_chk.dropped, s_aot_chk.next_pc_differs);
+}
+
+static void bridge_aot_record_begin(const CpuState *cpu, uint32_t pc24) {
+    if (s_aot_insn.live) s_aot_chk.dropped++;   /* the previous instruction never reached a boundary */
+    AotRecord *r = &s_aot_insn.rec;
+    r->start = cpu->master_cycles;
+    r->pc24 = pc24;
+    r->e = cpu->emulation != 0; r->m = cpu->m_flag != 0; r->x = cpu->x_flag != 0;
+    r->dl = (cpu->D & 0xFF) != 0;
+    r->charges = 0;
+    r->n = 0;
+    s_aot_insn.live = true;
+}
+
+static void bridge_aot_note(CpuState *cpu, unsigned kind, uint8_t bank, uint16_t addr) {
+    (void)cpu;
+    AotRecord *r = &s_aot_insn.rec;
+    if (!s_aot_insn.live) return;
+    if (kind == CPU_AOT_NOTE_CHARGE) { if (r->charges < 255) r->charges++; return; }
+    if (r->n < AOT_REC_MAX_ACCESSES) {
+        AotRecAccess *a = &r->acc[r->n];
+        a->addr = ((uint32_t)bank << 16) | addr;
+        a->width = (kind == CPU_AOT_NOTE_R16 || kind == CPU_AOT_NOTE_W16) ? 2u : 1u;
+        a->write = kind == CPU_AOT_NOTE_W8 || kind == CPU_AOT_NOTE_W16;
+    }
+    if (r->n < 255) r->n++;
+}
+
+static void bridge_aot_check_fail(const char *what, const AotBusCycle *ex, unsigned nx, const BridgeReplay *rp, unsigned at) {
+    s_aot_chk.mismatched++;
+    if (s_aot_chk_shown++ >= 40) return;
+    const AotRecord *r = &s_aot_insn.rec;
+    uint8_t op = 0; bridge_code_byte(r->pc24, &op);
+    fprintf(stderr, "[aot_log_check] MISMATCH %s pc=$%06X op=%02X e=%u m=%u x=%u dl=%u charges=%u acc=%u:",
+            what, (unsigned)r->pc24, op, r->e, r->m, r->x, r->dl, r->charges, r->n);
+    for (unsigned i = 0; i < r->n && i < AOT_REC_MAX_ACCESSES; i++)
+        fprintf(stderr, " %c%u@%06X", r->acc[i].write ? 'w' : 'r', r->acc[i].width, (unsigned)r->acc[i].addr);
+    fprintf(stderr, "\n   expanded(%u):", nx);
+    for (unsigned i = 0; i < nx; i++) fprintf(stderr, " %c%06X/%u", ex[i].read ? 'r' : 'w', (unsigned)ex[i].addr, ex[i].kind);
+    fprintf(stderr, "\n   replay(%u):  ", rp->n);
+    for (unsigned i = 0; i < rp->n && i < kBridgeCycleMax; i++)
+        fprintf(stderr, " %c%06X/%u", rp->cycles[i].read ? 'r' : 'w', (unsigned)rp->addr[i], rp->cycles[i].speed);
+    fprintf(stderr, "\n   first difference at cycle %u\n", at);
+}
+
+/* g_cpu_aot_instruction_pc_hook: the instruction that began last has ended and the one at pc24 starts. */
+static void bridge_aot_record_close(CpuState *cpu, uint32_t next_pc24) {
+    if (!s_aot_insn.live) return;
+    s_aot_insn.live = false;
+    if (!s_aot_insn.cpu || s_aot_insn.cpu != cpu) return;
+    const AotRecord *r = &s_aot_insn.rec;
+    uint8_t op;
+    BridgeReplay rp;
+    uint32_t replay_next;
+    if (!bridge_code_byte(r->pc24, &op) || !bridge_aot_replay(&rp, &replay_next)) { s_aot_chk.skipped++; return; }
+    AotBusCycle ex[AOT_SHAPE_MAX_CYCLES];
+    int why;
+    const unsigned nx = aot_record_expand(r, op, ex, &why);
+    s_aot_chk.checked++;
+    if (!nx) {
+        s_aot_chk.bad_record++; s_aot_chk.by_why[why < 5 ? why : 4]++;
+        bridge_aot_check_fail(why == AOT_REC_BAD_CHARGES ? "record:charges" : why == AOT_REC_BAD_EXTRAS ? "record:extras" :
+                              why == AOT_REC_OVERFLOW ? "record:overflow" : "record:accesses", ex, 0, &rp, 0);
+        return;
+    }
+    unsigned at = 0;
+    const char *what = NULL;
+    if (nx != rp.n) { what = "count"; at = nx < rp.n ? nx : rp.n; }
+    for (unsigned i = 0; !what && i < nx; i++) {
+        const unsigned speed = ex[i].kind == AOT_CY_INTERNAL ? 6u : bridge_region_speed(ex[i].addr);
+        if (ex[i].read != rp.cycles[i].read) what = "read/write";
+        else if (ex[i].addr != rp.addr[i]) what = "address";
+        else if (speed != rp.cycles[i].speed) what = "speed";
+        at = i;
+    }
+    if (what) bridge_aot_check_fail(what, ex, nx, &rp, at);
+    if ((next_pc24 & 0xFFFFFFu) != (replay_next & 0xFFFFFFu)) s_aot_chk.next_pc_differs++;
+}
+
+void interp_bridge_aot_check_stats(unsigned long long *checked, unsigned long long *mismatched) {
+    if (checked) *checked = s_aot_chk.checked;
+    if (mismatched) *mismatched = s_aot_chk.mismatched;
+}
+
+/* Install (or remove) the capture hooks for this run. */
+static void bridge_aot_capture_install(void) {
+    if (s_aot_chk_on < 0) {
+        const char *e = getenv("SNESRECOMP_AOT_LOG_CHECK");
+        s_aot_chk_on = e && e[0] && e[0] != '0';
+        if (s_aot_chk_on) atexit(bridge_aot_check_report);
+    }
+    g_cpu_aot_note_hook = s_aot_chk_on ? bridge_aot_note : NULL;
+    g_cpu_aot_instruction_pc_hook = s_aot_chk_on ? bridge_aot_record_close : NULL;
+}
+
 /* A region-paced compiled instruction that stays compiled, at its start: the
  * host's per-instruction hook, as the interpreter calls it (a frame driver that
  * judges the last instruction before an interrupt needs every one), and
@@ -2290,6 +2420,7 @@ void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16) {
     s_aot_insn.pc24 = pc24;
     s_aot_insn.start = cpu->master_cycles;
     s_aot_insn.cpu = cpu;
+    if (g_cpu_aot_note_hook) bridge_aot_record_begin(cpu, pc24);
     s_halt_n = 0;   /* the halts noted from here on are this instruction's (interp_bridge_last_cycle_start) */
     if (g_interp_bridge_pc_hook)
         g_interp_bridge_pc_hook(pc24, cpu->m_flag ? 1 : 0, cpu->x_flag ? 1 : 0);
@@ -4136,7 +4267,7 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
         s_interp_idle_master=0;
         s_ncycles=0;
         s_last_insn.valid=false;
-        s_aot_insn.cpu=NULL;
+        s_aot_insn.cpu=NULL; s_aot_insn.live=false;
         s_interp_bus_timing_active=1;
         s_interp_bus_cpu=cpu;
         s_sa1_log = g_snes && g_snes->cart && g_snes->cart->noteCpuCycle;
@@ -4804,6 +4935,7 @@ static int interp_bridge_run_ex2(CpuState *cpu, uint32_t entry_pc24,
                                  int stop_on_rti) {
     g_cpu_aot_master_credit_hook = bridge_aot_credit_master;
     g_cpu_aot_instruction_boundary_hook = bridge_aot_boundary_hook;
+    bridge_aot_capture_install();
     int _saved = g_interp_apu_driving;
 #ifdef SNES_COSIM
     /* Shared APU clock: leave the flag clear so interpreted HW touches pace
@@ -5348,7 +5480,7 @@ int interp_bridge_step_in_place(CpuState *cpu, uint32_t pc24, unsigned len) {
     s_interp_idle_master = 0;
     s_ncycles = 0;
     s_last_insn.valid = false;
-    s_aot_insn.cpu = NULL;
+    s_aot_insn.cpu = NULL; s_aot_insn.live = false;
     s_interp_bus_timing_active = 1;
     s_interp_bus_cpu = cpu;
     s_sa1_log = 0;

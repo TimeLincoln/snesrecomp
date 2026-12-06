@@ -419,6 +419,10 @@ void Tier2CoverageReset(void);
 void Tier2CoverageTick(int frame);
 void Tier2CoverageWriteManifest(const char *path, const char *rom_title);
 void Tier2CoverageWriteDefaultManifest(const char *rom_title);
+/* SNESRECOMP_AOT_LOG_CHECK: compiled instructions whose access record was expanded and compared with the interp816
+ * replay so far, and how many of those differed (cycle count, read/write, address or speed, or a record the shape
+ * refuses). Both zero without the variable. */
+void interp_bridge_aot_check_stats(unsigned long long *checked, unsigned long long *mismatched);
 #ifdef SNESRECOMP_TIER2_TEST
 void Tier2CoverageTestRecord(uint32_t site, uint32_t target, uint8_t mx,
                              uint8_t kind, int clean);
