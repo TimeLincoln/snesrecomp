@@ -439,7 +439,7 @@ void snes_saveload(Snes *snes, SaveLoadInfo *sli) {
     sli->func(sli, &snes->fieldParity, sizeof(snes->fieldParity));
   else
     snes->fieldParity = false;
-  /* v14: the multiply/divide in flight. The epoch is an absolute CPU clock:
+  /* v14: the multiply/divide in flight. The epoch is an S-CPU cycle number (the interpreter's running count):
    * meaningful where the clock is restored with the state; otherwise it is
    * stale or ahead of the current clock, and the first access settles the
    * operation. Written through locals, so a save leaves the fields as they
@@ -1187,22 +1187,20 @@ uint8_t snes_readRegOpenBus(Snes* snes, uint16_t adr, uint8_t open_bus) {
 }
 
 /* Hardware multiply/divide ($4202-$4206, results $4214-$4217). One step runs
- * per S-CPU bus cycle, eight for a multiply and sixteen for a divide
- * (bsnes cpu-io.cpp:163-192 starts them, timing.cpp:143-168 steps them). The
- * live RDMPY/RDDIV are multiplyResult/divideResult; a read sees the steps
- * that finished before its own cycle, a write those plus its own cycle's.
+ * per S-CPU cycle (bus or internal), eight for a multiply and sixteen for a
+ * divide (bsnes cpu-io.cpp:163-192 starts them, timing.cpp:143-168 steps them).
+ * The live RDMPY/RDDIV are multiplyResult/divideResult. A read sees the steps
+ * of the cycles before its own, a write those plus its own cycle's (the step
+ * comes before a write and after a read); the operation starts in the write
+ * cycle after its step, so the first step is the next cycle's.
  *
- * Bus cycles last 6, 8 or 12 clocks and the access clock does not say which.
- * A step is counted per 6 clocks, the shortest cycle: code that waits the
- * documented number of cycles always reads a finished result, and a read in a
- * slower stretch can see a result up to a third of the span early. DRAM
- * refresh (five more steps each line in bsnes) is not counted.
- *
- * Latency applies only to an access whose own clock is known (the interpreter's
- * per-access lead). Compiled code stamps accesses at the end of its block, so
- * an operation it starts, or any access it makes, settles the operation. */
-#define SNES_ALU_STEP_CLOCKS 6u
-#define SNES_ALU_NO_LEAD 0xffffffffu
+ * The steps are counted in S-CPU cycles, as the interpreter runs them
+ * (interp_bridge_access_cycle), so slow and I/O cycles, DMA and HDMA halts
+ * (no cycle runs) and DRAM refresh (not counted: bsnes steps five more times
+ * there each line) come out as on the CPU. Compiled code does not number its
+ * cycles: an operation it starts, or any access it makes, settles the
+ * operation. */
+#define SNES_ALU_NO_CYCLE UINT64_MAX
 
 static void snes_alu_step(Snes *snes) {
   snes->aluCtr--;
@@ -1225,35 +1223,68 @@ static void snes_alu_settle(Snes *snes) {
   while (snes->aluCtr) snes_alu_step(snes);
 }
 
-/* The access clock of the register access at `adr`, or false if unknown. */
-static bool snes_alu_access_clock(uint16_t adr, uint64_t *at) {
-  extern uint64_t rtl_cpu_master_now(void);
-  extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
-  const uint32_t lead = interp_bridge_access_lead(adr, SNES_ALU_NO_LEAD);
-  if (lead == SNES_ALU_NO_LEAD) return false;
-  *at = rtl_cpu_master_now() + lead;
+/* The S-CPU cycle number of the register access at `adr`, or false if unknown. */
+static bool snes_alu_access_cycle(uint16_t adr, uint64_t *at) {
+  extern uint64_t interp_bridge_access_cycle(uint16_t adr, uint64_t fallback);
+  const uint64_t cycle = interp_bridge_access_cycle(adr, SNES_ALU_NO_CYCLE);
+  if (cycle == SNES_ALU_NO_CYCLE) return false;
+  *at = cycle;
   return true;
 }
 
-/* Run the steps that have happened before this access. */
+/* The master clock of the access at `adr` (the stall of a DRAM refresh point reached before it included), the clock
+ * its instruction began at and how far into the instruction it is; false if unknown. */
+static bool snes_alu_access_clock(Snes *snes, uint16_t adr, uint64_t *at, uint64_t *insn, uint32_t *lead) {
+  extern uint64_t rtl_cpu_master_now(void);
+  extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
+  *lead = interp_bridge_access_lead(adr, 0xffffffffu);
+  if (*lead == 0xffffffffu) return false;
+  *insn = rtl_cpu_master_now();
+  *at = *insn + *lead + snes_refresh_stall(snes, *insn, *lead);
+  return true;
+}
+
+/* DRAM refresh points reached after clock `from` and before the access (bsnes steps the unit five more times in
+ * each): those before the access's instruction began (their stalls are in the clock already) and the one inside it. */
+static uint32_t snes_alu_refreshes_before(Snes *snes, uint64_t from, uint64_t insn, uint32_t lead) {
+  if (!snes_refresh_at_beam()) return 0;
+  uint32_t n = 0;
+  uint64_t p = snes_next_refresh(snes, from);
+  while (p < insn && n < 4u) { n++; p = snes_next_refresh(snes, p); }
+  if (p >= insn && p <= insn + lead) n++;
+  return n < 4u ? n : 4u;
+}
+
+/* Run the steps that have happened before this access. aluEpoch is the cycle
+ * whose step ran last (the starting write's, which runs none). */
 static void snes_alu_sync(Snes *snes, uint16_t adr, bool is_write) {
   if (!snes->aluCtr) return;
-  uint64_t at;
-  if (!snes_alu_access_clock(adr, &at) || at < snes->aluEpoch) {
+  uint64_t at, clk, insn;
+  uint32_t lead;
+  if (!snes_alu_access_cycle(adr, &at) || at < snes->aluEpoch || !snes_alu_access_clock(snes, adr, &clk, &insn, &lead)) {
     snes_alu_settle(snes);
     return;
   }
-  uint64_t n = (at - snes->aluEpoch) / SNES_ALU_STEP_CLOCKS;
-  if (!is_write) n = n ? n - 1 : 0;
+  uint64_t last = is_write ? at : at - 1;
+  uint64_t n = last > snes->aluEpoch ? last - snes->aluEpoch : 0;
+  snes->aluEpoch += n;
+  const uint32_t refreshes = snes_alu_refreshes_before(snes, snes->aluStartClock, insn, lead);
+  if (refreshes > snes->aluRefreshes) { n += 5u * (refreshes - snes->aluRefreshes); snes->aluRefreshes = (uint8_t)refreshes; }
   if (n > snes->aluCtr) n = snes->aluCtr;
-  snes->aluEpoch += n * SNES_ALU_STEP_CLOCKS;
   while (n--) snes_alu_step(snes);
 }
 
 static void snes_alu_start(Snes *snes, uint16_t adr, uint8_t kind, uint8_t steps) {
+  uint64_t clk, insn;
+  uint32_t lead;
   snes->aluKind = kind;
   snes->aluCtr = steps;
-  if (!snes_alu_access_clock(adr, &snes->aluEpoch)) snes_alu_settle(snes);
+  snes->aluRefreshes = 0;
+  if (!snes_alu_access_cycle(adr, &snes->aluEpoch) || !snes_alu_access_clock(snes, adr, &clk, &insn, &lead)) {
+    snes_alu_settle(snes);
+    return;
+  }
+  snes->aluStartClock = clk;
 }
 
 uint8_t snes_readReg(Snes* snes, uint16_t adr) {

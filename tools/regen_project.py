@@ -97,4 +97,5 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         print(f"regen_project: {exc}", file=sys.stderr)
+        import traceback; traceback.print_exc()
         raise SystemExit(1)
