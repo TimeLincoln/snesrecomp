@@ -257,8 +257,16 @@ bool rtl_apu_frame_timeline_active(void) {
 }
 
 double RtlLastFramePeriods(void) {
-  return g_extended_frame_timing && g_apu_frame_clock.last_duration
-      ? (double)g_apu_frame_clock.last_duration / RTL_APU_CYCLES_PER_FRAME : 1.0;
+  if (!g_extended_frame_timing || !g_apu_frame_clock.last_duration) return 1.0;
+  double quantized = (double)g_apu_frame_clock.last_duration / RTL_APU_CYCLES_PER_FRAME;
+  /* Master-clock APU mode: SPC/DSP time is the master clock exactly, so wall
+   * time per iteration must be the master clocks it ran, not a whole field
+   * (host-side only: the APU timeline does not read this). */
+  static int whole_fields = -1;   /* A/B switch: SNESRECOMP_PACE_WHOLE_FIELDS=1 */
+  if (whole_fields < 0) { const char *e = getenv("SNESRECOMP_PACE_WHOLE_FIELDS"); whole_fields = e && e[0] == '1'; }
+  if (rtl_apu_master_clock() && !whole_fields)
+    return rtl_pace_periods(g_apu_frame_clock.last_master_run, quantized);
+  return quantized;
 }
 
 void RtlEnableExtendedFrameTiming(void) {
@@ -2098,6 +2106,9 @@ void WriteReg(uint16 reg, uint8 value) {
     if (reg == 0x420D)
       g_memsel = (uint8_t)(value & 1);  /* FastROM select; paces $80-FF code */
     recomp_write_internal_reg(reg, value);
+  } else if (reg == 0x4016) {
+    /* JOYWR: bit 0 is the controller latch (strobe) for both ports. */
+    if (g_snes) snes_writeReg(g_snes, reg, value);
   } else if (reg >= 0x4300 && reg < 0x4380) {
     dma_write(g_dma, reg, value);
   } else if (reg >= 0x4800 && reg < 0x4808 &&
@@ -2217,6 +2228,16 @@ static void WriteVramWord(Ppu *ppu, uint16 value) {
    * the byte ports; the beam must be brought up to it first, as WriteReg does. */
   if (g_snes && rtl_apu_master_clock())
     snes_sync_master_clock(g_snes, g_cpu.master_cycles);
+  /* The word shortcut below is only the hardware's behavior when the pointer
+   * advances after the high byte and the address is not remapped. A VMAIN
+   * remap mode (bits 2-3) translates the address on every access, and with
+   * increment-after-low the high byte lands in the next word: those go
+   * through the two byte ports. */
+  if (ppu->vramRemapMode != 0 || !ppu->vramIncrementOnHigh) {
+    WriteReg(0x2118, (uint8)value);
+    WriteReg(0x2119, (uint8)(value >> 8));
+    return;
+  }
   if (ppu_vramBusy(ppu, 0x18)) {
     ppu->vramPointer += ppu->vramIncrement;
     return;

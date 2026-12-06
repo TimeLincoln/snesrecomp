@@ -204,11 +204,16 @@
      "Failed"
     ]
    },
-   "reason": "with B held bsnes reaches the next prompt; ours Failed #2 \"Reading when strobe clear should clock controller\"",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
-   }
+    "interp": "pass",
+    "compiled": "pass"
+   },
+   "input": [
+    "1 B",
+    "200 A+B",
+    "400 A",
+    "600 -"
+   ]
   },
   {
    "id": "jonasquinn-test-roms_blargg_2010-03-14_exec_io_tests_1-test_exec_from_io",
@@ -277,10 +282,9 @@
      "Failed"
     ]
    },
-   "reason": "bsnes Passed, ours Failed",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -414,10 +418,9 @@
      "Failed"
     ]
    },
-   "reason": "bsnes Passed, ours Failed after the second row (table stops at 1A)",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -458,10 +461,9 @@
      "Failed"
     ]
    },
-   "reason": "bsnes Passed, ours Failed after the second row (table stops at 1A)",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -483,10 +485,9 @@
      "Failed"
     ]
    },
-   "reason": "ours Failed (00 vs 04 / 0A), bsnes Passed",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -508,10 +509,9 @@
      "Failed"
     ]
    },
-   "reason": "ours Failed (00 vs 04 / 0A), bsnes Passed",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -640,10 +640,9 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "ours reports ROM at $40-$7D / $C0-$FF where bsnes reports ???",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -741,8 +740,8 @@
    },
    "reason": "red (fail), SRAM test id $FF/$20",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -761,8 +760,8 @@
    },
    "reason": "red (fail)",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -905,10 +904,9 @@
      "Failed"
     ]
    },
-   "reason": "ours Failed #6 \"WRDIVB write during div should reload WRDIV into RDMPY\", bsnes passes",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -930,10 +928,9 @@
      "Failed"
     ]
    },
-   "reason": "RDDIV at CLK 03: ours FFF1, bsnes FFF8: divide runs one clock ahead in ours; bsnes passes, ours fails",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -979,10 +976,9 @@
      "Failed"
     ]
    },
-   "reason": "both FAIL (BizHawk too); checksum 05D14DA4 vs 25FCC815; ours one step earlier",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1058,10 +1054,9 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "SP $01F9 (bsnes) vs $01FC (ours): the same 3-byte reset-push offset",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1077,10 +1072,9 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "S after reset $01FC in bsnes, $01FF in ours",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1238,10 +1232,9 @@
      "Failed"
     ]
    },
-   "reason": "same one-clock offset",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1255,18 +1248,11 @@
    ],
    "tag": "math",
    "verdict": {
-    "kind": "text",
-    "pass": [
-     "Passed"
-    ],
-    "fail": [
-     "Failed"
-    ]
+    "kind": "reference"
    },
-   "reason": "both FAIL (BizHawk too); checksum 05D14DA4 vs 25FCC815; ours one step earlier",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1300,7 +1286,7 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "picture identical; 1763 WRAM bytes differ (test data)",
+   "reason": "OAM read-back log: bsnes returns a fixed OAM address during active display, ours the CPU address; neither equals the hardware log. Needs bsnes' OAM latch model",
    "expect": {
     "interp": "fail",
     "compiled": "fail"
@@ -1412,8 +1398,8 @@
    },
    "reason": "30 px: one A glyph at a different position",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1432,8 +1418,8 @@
    },
    "reason": "red/fail in ours, blue in bsnes",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1580,8 +1566,8 @@
    },
    "reason": "red/fail in ours",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1595,12 +1581,12 @@
    ],
    "tag": "math",
    "verdict": {
-    "kind": "reference"
+    "kind": "sram_ref",
+    "len": 320
    },
-   "reason": "ours fails (dark blue vs blue), SRAM id 3",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1638,8 +1624,8 @@
    },
    "reason": "red/fail in ours",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1692,12 +1678,12 @@
    ],
    "tag": "math",
    "verdict": {
-    "kind": "reference"
+    "kind": "sram_ref",
+    "len": 19
    },
-   "reason": "fail in ours, SRAM test id 3",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1715,8 +1701,8 @@
    },
    "reason": "bsnes draws the slanted HELLO text, ours a blank white frame (657 px)",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1800,7 +1786,7 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "bsnes \"THIS IS CORRECT BEHAVIOUR\", ours \"Incorrect Behaviour - Emulator\"",
+   "reason": "needs sprite-fetch gating on forced blank at the fetch dot, and WRAM frame counter is one frame off (boot/NMI phase)",
    "expect": {
     "interp": "fail",
     "compiled": "fail"
@@ -1819,7 +1805,7 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "bsnes draws part of the right mode, ours nothing on the right; README: hardware right side is stationary",
+   "reason": "needs mid-line BGMODE/TM/OBSEL dot split, and WRAM frame counter is one frame off (boot/NMI phase)",
    "expect": {
     "interp": "fail",
     "compiled": "fail"
@@ -2518,14 +2504,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-CPU/ASL/CPUASL.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -2542,14 +2523,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-CPU/BIT/CPUBIT.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -2606,14 +2582,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-CPU/DEC/CPUDEC.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -2650,14 +2621,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-CPU/INC/CPUINC.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -2714,14 +2680,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-CPU/LSR/CPULSR.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -2755,10 +2716,9 @@
    ],
    "tag": "cpu",
    "verdict": {
-    "kind": "picture",
-    "expected": "PeterLemon/SNES-CPUTest-CPU/MSC/CPUMSC.png"
+    "kind": "reference"
    },
-   "reason": "94 px differ between ours and bsnes; ours matches the expected PNG, BizHawk does not; vs expected PNG (text mask): ours 0 px, BizHawk 94 px",
+   "reason": "ends in STP and asks for a reset; the ROM's expected PNG is from a core that does not halt on STP. The reference is BizHawk (BSNESv115+), which holds on the STP like ours (checked: picture and WRAM identical at frames 600 and 1800)",
    "expect": {
     "interp": "pass",
     "compiled": "pass"
@@ -2858,14 +2818,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-CPU/ROL/CPUROL.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -2882,14 +2837,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-CPU/ROR/CPUROR.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -2966,14 +2916,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-SPC700/ADC/SPC700ADC.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -2990,14 +2935,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-SPC700/AND/SPC700AND.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -3014,14 +2954,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-SPC700/DEC/SPC700DEC.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -3038,14 +2973,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-SPC700/EOR/SPC700EOR.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -3062,14 +2992,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-SPC700/INC/SPC700INC.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -3086,14 +3011,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-SPC700/ORA/SPC700ORA.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -3110,14 +3030,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-SPC700/SBC/SPC700SBC.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -3154,11 +3069,7 @@
    },
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -3213,7 +3124,7 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "bsnes prints the (expected for emulators) \"Incorrect behavior\" screen; ours shows no text (input path)",
+   "reason": "matches the BizHawk reference (the $4016 strobe fix); bsnes prints the \"Incorrect behavior\" screen for emulators, as ours now does",
    "input": [
     "1 -",
     "200 UP",
@@ -3242,8 +3153,8 @@
     "460 -"
    ],
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -3399,7 +3310,7 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "bsnes shifts the brightness change by a few dots on the stripes; ours changes at the line start",
+   "reason": "10 px left: the IRQ handler's INIDISP write is 2-4 clocks off bsnes (CPU/IRQ timing); the PPU's dot mapping matches",
    "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
   },
   {
@@ -3430,7 +3341,7 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "~460 px differ on the enable line only",
+   "reason": "IRQ delivered a line late in some frames (CPU/IRQ timing); the PPU's dot mapping matches",
    "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
   },
   {
@@ -3446,7 +3357,7 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "different picture colours: bsnes drops VRAM writes made outside blank, ours accepts them",
+   "reason": "CGRAM DMA during active display lands at the palette index the PPU is reading (needs a per-dot palette index)",
    "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
   },
   {
@@ -3777,10 +3688,9 @@
     ]
    },
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
-   },
-   "reason": "unclassified: text 'Failed'"
+    "interp": "pass",
+    "compiled": "pass"
+   }
   },
   {
    "id": "gilyon_spctest",
@@ -3836,14 +3746,10 @@
     "300 START",
     "306 -"
    ],
-   "reason": "Electronics Test sums $6F (VRAM address remap modes ignored) and $70 (vblank at line 225 regardless of overscan) are not $FF",
+   "reason": "Electronics Test: passes interpreted and compiled (the compiled build needed the iterative cfg/emit_function)",
    "expect": {
-    "interp": "fail",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {

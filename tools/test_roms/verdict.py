@@ -14,6 +14,8 @@ Verdict kinds (entry["verdict"]["kind"]):
   cgram      CGRAM colour 0 as a 15-bit word: "pass" and "fail" values ("0x7C00"); anything else fails.
   bytes      "checks": [{"mem": "wram"|"sram", "addr": "0x62", "len": 18, "equals": "0xFF"} | {"mem", "addr", "len",
              "equal_to": {"addr": "0x03", "len": 2}} | {"mem", "addr", "len", "in": ["0x01"]}]; all must hold.
+  sram_ref   the first "len" bytes of SRAM equal the BizHawk dump's (--refs, needs sram_N.bin there) at every listed frame
+             (ROMs that store their results in cartridge RAM; the rest of the RAM is power-on fill, which differs).
   picture    the frame against the expected PNG at "expected" (relative to the ROM's source tree) at 5 bits per channel;
              "max_px" (default 0) differing pixels allowed.
   reference  against the locally generated BizHawk dumps (--refs): WRAM except $0000-$000F and the stack page, and the
@@ -219,6 +221,21 @@ def check_picture(v, out, n, tree):
     return ("pass" if 0 <= d <= v.get("max_px", 0) else "fail"), "%d px differ from the expected picture" % d
 
 
+def check_sram_ref(entry, v, out, refs):
+    n = entry["frames"][-1]
+    rdir = os.path.join(refs or "", entry["id"])
+    r, o = rd("%s/sram_%06d.bin" % (rdir, n)), rd("%s/sram_%06d.bin" % (out, n))
+    if r is None:
+        return "error", "no SRAM reference"
+    if o is None:
+        return "error", "no SRAM dump"
+    ln = num(v["len"])
+    if o[:ln] == r[:ln]:
+        return "pass", "SRAM[0..%d) equals the reference" % ln
+    first = next(i for i in range(ln) if o[i] != r[i])
+    return "fail", "SRAM differs from the reference at $%X" % first
+
+
 def wram_sig(a, b):
     n = 0
     first = None
@@ -264,6 +281,8 @@ def check(entry, out, cache=None, refs=None, tree=None):
         status, detail = check_cgram(v, out, last)
     elif kind == "bytes":
         status, detail = check_bytes(v, out, last)
+    elif kind == "sram_ref":
+        status, detail = check_sram_ref(entry, v, out, refs)
     elif kind == "picture":
         status, detail = check_picture(v, out, last, tree or "")
     elif kind == "reference":

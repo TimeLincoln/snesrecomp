@@ -926,13 +926,23 @@ def emit_function(rom: bytes, bank: int, start: int,
 
     # Emit blocks in a stable order: entry first, then DFS over successors.
     visited = set()
-    def order_blocks(k):
-        if k in visited or k not in cfg.blocks:
+    def order_blocks(root):
+        # Iterative pre-order DFS (long functions exceed the recursion limit).
+        if root in visited or root not in cfg.blocks:
             return
-        visited.add(k)
-        block_order.append(k)
-        for s in cfg.blocks[k].successors:
-            order_blocks(s)
+        visited.add(root)
+        block_order.append(root)
+        stack = [iter(cfg.blocks[root].successors)]
+        while stack:
+            for k in stack[-1]:
+                if k in visited or k not in cfg.blocks:
+                    continue
+                visited.add(k)
+                block_order.append(k)
+                stack.append(iter(cfg.blocks[k].successors))
+                break
+            else:
+                stack.pop()
     order_blocks(cfg.entry)
 
     # Any cfg block not reached via DFS (defensive — shouldn't happen for

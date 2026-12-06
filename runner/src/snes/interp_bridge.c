@@ -3,6 +3,7 @@
  * docs/MULTI_TIER.md.
  */
 #include "../cpu_trace.h"
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -213,7 +214,11 @@ typedef struct { uint16_t end; uint8_t speed, read; } BridgeCycle;
 static BridgeCycle s_cycles[kBridgeCycleMax];
 static unsigned s_ncycles;
 static uint32_t s_interp_idle_master;
+/* Every S-CPU bus cycle and internal cycle the interpreter has run, in order: the multiply/divide unit steps
+ * once per cycle (snes.c snes_alu_sync). */
+static uint64_t s_cpu_cycle_index;
 static void bridge_note_cycle(unsigned speed, bool read) {
+    s_cpu_cycle_index++;
     if (s_ncycles < kBridgeCycleMax)
         s_cycles[s_ncycles] = (BridgeCycle){
             (uint16_t)(s_interp_bus_master + s_interp_idle_master), (uint8_t)speed, read};
@@ -351,6 +356,7 @@ static void bridge_timing_bus(uint32_t adr, bool read) {
  * cycle (MesenCE's sample point), for the low and high byte of the access the
  * interpreter is making. Valid while s_interp_bus_timing_active. */
 static uint16_t s_access_adr;
+static bool s_access_word;
 static uint32_t s_access_lead_lo, s_access_lead_hi;
 /* Internal cycles of the running instruction so far (6 master clocks each,
  * reported in bus order by interp816), and how many of them preceded the
@@ -372,6 +378,7 @@ static void bridge_note_access(uint32_t adrl, int word) {
     const unsigned sl = bridge_region_speed(adrl);
     const unsigned sh = word ? bridge_region_speed(adrl + 1) : 0;
     s_access_adr = (uint16_t)adrl;
+    s_access_word = word != 0;
     s_access_lead_lo = (uint32_t)(s_interp_bus_master - sl - sh + 2);
     s_access_lead_hi = s_access_lead_lo + sl;
     s_access_idle = s_interp_idle_master;
@@ -664,6 +671,15 @@ uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) {
     if (!s_interp_bus_timing_active || !s_access_adr) return fallback;
     if (adr == s_access_adr) return s_access_lead_lo;
     if (adr == (uint16_t)(s_access_adr + 1)) return s_access_lead_hi;
+    return fallback;
+}
+
+/* The index (bridge_note_cycle's count) of the bus cycle of the register access at `adr` the interpreter is making,
+ * or `fallback` when its cycle is not known (compiled code, a DMA). */
+uint64_t interp_bridge_access_cycle(uint16_t adr, uint64_t fallback) {
+    if (!s_interp_bus_timing_active || !s_access_adr) return fallback;
+    if (adr == s_access_adr) return s_cpu_cycle_index - (s_access_word ? 1u : 0u);
+    if (s_access_word && adr == (uint16_t)(s_access_adr + 1)) return s_cpu_cycle_index;
     return fallback;
 }
 
@@ -3710,7 +3726,8 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
             }
             if (s_vff_ok) {
                 extern int snes_frame_counter;
-                if (snes_frame_counter > 10 && !g_snes->hIrqEnabled) {
+                if (snes_frame_counter > 10 && !g_snes->hIrqEnabled &&
+                    !(g_snes->ppu && g_snes->ppu->frameOverscan)) { /* the spin assumes vblank at 225 */
                     const uint8_t op = bridge_bus_read(cpu, pc_before);
                     const uint8_t lo = bridge_bus_read(cpu, pc_before + 1);
                     const uint8_t hi = bridge_bus_read(cpu, pc_before + 2);
@@ -4678,6 +4695,22 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
             steps=0;
         }
 
+        /* STP: the clock stops and only a reset restarts the CPU. The core only
+         * sets a flag; the next opcode would run, so a test ROM that ends in
+         * STP fell into whatever follows it. Keep the CPU on the STP: the
+         * instruction's cycles pass each time, nothing else executes. */
+        /* One test serves STP and WAI: the two halt flags sit together and are read as one 16-bit value, so the
+         * common instruction (neither) costs what the WAI test alone did. */
+        _Static_assert(offsetof(Interp816, stopped) == offsetof(Interp816, waiting) + 1, "halt flags adjacent");
+        uint16_t halt_flags;
+        memcpy(&halt_flags, &in.waiting, sizeof halt_flags);
+        if (__builtin_expect(halt_flags != 0, 0)) {
+        if (in.stopped) {
+            in.stopped = false;
+            in.pc = (uint16_t)pc_before;
+            in.k = (uint8_t)(pc_before >> 16);
+        }
+
         /* WAI: halt until the host delivers NMI/IRQ. Without this yield the
          * next opcode runs immediately (waiting is never consulted), so games
          * that STZ $4200 / install a temp NMI hook / STA $4200=$81 / WAI
@@ -4694,6 +4727,7 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
                 bridge_apu_flush(cpu);
                 return 1;
             }
+        }
         }
 
         /* A host-invoked architectural interrupt handler is paired with the

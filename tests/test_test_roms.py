@@ -164,7 +164,7 @@ def test_manifest_is_consistent():
         else:
             assert "sha256" not in e, "non-public ROMs are identified by the environment variable only"
         v = e["verdict"]
-        assert v["kind"] in ("text", "cgram", "bytes", "picture", "reference"), e["id"]
+        assert v["kind"] in ("text", "cgram", "bytes", "picture", "reference", "sram_ref"), e["id"]
         if v["kind"] == "picture":
             assert v["expected"].endswith(".png")
         if e.get("excluded"):

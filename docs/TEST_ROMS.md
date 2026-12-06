@@ -56,7 +56,10 @@ writes `wram_N.bin`, `sram_N.bin`, `aram_N.bin`, `vram_N.bin`, `cgram_N.bin`, `o
 last presented frame, 256x224 with `--capture-out`/`--capture-size`) after **host** frame N has run, then exits after the
 last listed one. These are the `SNESRECOMP_RAM_SAVE` / `SNESRECOMP_PPU_DUMP` files (same code), but N counts host frames,
 so ROMs that never poll the controllers work. Unset, the option costs one cached `getenv` per frame. The suite uses
-`ppu.ini` (no aspect-ratio change, mode 7 HD off) so the picture is the 256x224 native one. The environment of a run
+`ppu.ini` (no aspect-ratio change, mode 7 HD off, `NewRenderer = 0`, `NoSpriteLimits = 0`) so the picture is the 256x224 native
+one with the hardware's per-line sprite limits. `NoSpriteLimits` is an enhancement: the key's value when absent is 0, but the
+config a new project is written with (`host_main.c`, the template) sets `NoSpriteLimits = 1`, so a ROM run through a project's
+own config.ini is not at the hardware limit unless that is changed; the suite always pins it. The environment of a run
 has every `SNESRECOMP_*` variable removed first.
 
 ## Verdict readers (`verdict`, `tools/test_roms/verdict.py`)
@@ -66,6 +69,7 @@ has every `SNESRECOMP_*` variable removed first.
 | `text` | the tile-map text in VRAM (low byte of each word) contains a `pass` string and no `fail` string (blargg's `Passed` / `Failed #N`) |
 | `cgram` | CGRAM colour 0 equals `pass` (the jonasquinn and KungFuFurby test images end in blue `$7C00` on success, red `$001F` on failure; the test id is in SRAM) |
 | `bytes` | every byte rule holds (`equals`, `equal_to`, `in` on WRAM or SRAM; for example SA-1 `TestFinished` at WRAM `$000000` = 1, or the factory test's direct-page bytes `$62..$73,$75` = `$FF`) |
+| `sram_ref` | the first `len` bytes of cartridge RAM equal the BizHawk dump's (ROMs that store their results in SRAM; the remaining RAM is power-on fill) |
 | `picture` | the last frame equals the ROM's own expected PNG from the fetched tree at 5 bits per channel (PeterLemon) |
 | `reference` | WRAM (except `$0000-$000F` and the stack page) and the picture (5 bits per channel; a 512x448 reference sampled to 256x224) equal a locally generated BizHawk dump at every listed frame |
 

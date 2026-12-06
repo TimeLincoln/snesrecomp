@@ -33,6 +33,10 @@ extern Ppu *g_ppu;
  * (snes_line_clocks). */
 #define BFD_MASTER_CYCLES_PER_LINE 1364u
 #define BFD_VBLANK_LINE 225u
+/* With SETINI overscan latched at line 225 the field's vblank starts at line
+ * 240 instead; its host frame is extended by those 15 lines
+ * (extend_for_overscan). */
+#define BFD_OVERSCAN_EXTRA_CLOCKS (15u * 1364u)
 
 /* The 65816's reset sequence: the first instruction starts at master clock
  * 186 while the beam starts at 0 (MesenCE, from power-on). SNESRECOMP_RESET_CLOCK;
@@ -458,7 +462,7 @@ static bool late_nmi_possible(void) { return !g_snes->nmiEnabled && g_snes->rdnm
 /* The field's NMI line rises at H=BFD_NMI_LINE_CLOCKS of V=225. */
 static void wai_wake_for_nmi(void) {
   if (!s_wai_halted) return;
-  const bool at_field_start = g_snes->vPos == BFD_VBLANK_LINE && g_snes->hPos == 0;
+  const bool at_field_start = g_snes->vPos == snes_vblank_line(g_snes) && g_snes->hPos == 0;
   wai_wake(at_field_start ? g_snes->beamMasterLast + BFD_NMI_LINE_CLOCKS
                           : g_cpu.master_cycles);
 }
@@ -473,6 +477,17 @@ static uint64_t clocks_to_field_end(void) {
   if (to_vblank) return to_vblank;
   return (uint64_t)snes_master_clocks_until_line(g_snes, BFD_VBLANK_LINE - 1u) +
          BFD_MASTER_CYCLES_PER_LINE;
+}
+
+/* The beam is on the field end (V=225): when this field latched overscan its
+ * vblank is 15 lines on. True once per field, moving `frame_end`. */
+static bool extend_for_overscan(uint64_t *frame_end, bool *extended) {
+  if (*extended || !g_ppu || !g_ppu->frameOverscan || g_snes->vPos < BFD_VBLANK_LINE ||
+      g_snes->vPos >= snes_vblank_line(g_snes))
+    return false;
+  *extended = true;
+  *frame_end += BFD_OVERSCAN_EXTRA_CLOCKS;
+  return true;
 }
 
 static void run_frame_exact(void) {
@@ -496,7 +511,9 @@ static void run_frame_exact(void) {
       !(s_hooks && s_hooks->field_nmi && s_hooks->field_nmi(frame_end)))
     take_nmi(frame_end);
 
-  const uint64_t cpu_end = frame_end + BFD_NMI_SEEN_CLOCKS;
+  uint64_t cpu_end = frame_end + BFD_NMI_SEEN_CLOCKS;
+  bool extended = false;
+  for (;;) {
   while (g_cpu.master_cycles < cpu_end && slices++ < BFD_MAX_SLICES_PER_FIELD) {
     if (s_wai_halted && irq_line_asserted())
       wai_wake(wai_irq_rise());
@@ -573,6 +590,12 @@ static void run_frame_exact(void) {
     cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
     cart_catch_up_coprocessors(g_snes->cart);
   }
+  if (extend_for_overscan(&frame_end, &extended)) {
+    cpu_end = frame_end + BFD_NMI_SEEN_CLOCKS;
+    continue;
+  }
+  break;
+  }
 }
 
 void snes_beam_frame_driver_run_frame(void) {
@@ -619,6 +642,8 @@ void snes_beam_frame_driver_run_frame(void) {
   /* Run out the field, taking each interrupt at the beam position it latches
    * at -- not from the render walk afterwards, where the beam is parked at
    * V=225 and a handler that reads OPVCT sees the wrong line. */
+  bool extended = false;
+  for (;;) {
   while (g_cpu.master_cycles < frame_end && slices++ < BFD_MAX_SLICES_PER_FIELD) {
     uint64_t next;
     uint32_t to_irq;
@@ -697,6 +722,10 @@ void snes_beam_frame_driver_run_frame(void) {
     }
     cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
     cart_catch_up_coprocessors(g_snes->cart);
+  }
+  if (extend_for_overscan(&frame_end, &extended))
+    continue;
+  break;
   }
 }
 

@@ -43,6 +43,17 @@ local function run_one(id, rom, frames, sp)
       local t = string.format("%s/%%s_%06d.%%s", out, f)
       dump("WRAM", 0x20000, string.format(t, "wram", "bin"))
       if has_domain("APURAM") then dump("APURAM", 0x10000, string.format(t, "aram", "bin")) end
+      -- Cartridge RAM: the core has no domain for it, so read $70:0000.. (32 KiB, the test ROMs' size) off the system bus.
+      if has_domain("System Bus") then
+        local sf = io.open(string.format(t, "sram", "bin"), "wb")
+        for base = 0, 0x7FFF, 4096 do
+          local bytes = memory.read_bytes_as_array(0x700000 + base, 4096, "System Bus")
+          local parts = {}
+          for i = 1, #bytes do parts[i] = string.char(bytes[i]) end
+          sf:write(table.concat(parts))
+        end
+        sf:close()
+      end
       if has_domain("SA1 IRAM") then dump("SA1 IRAM", 0x800, string.format(t, "iram", "bin")) end
       for _, d in ipairs({{"VRAM", "vram"}, {"CGRAM", "cgram"}, {"OAM", "oam"}}) do
         if has_domain(d[1]) then dump(d[1], memory.getmemorydomainsize(d[1]), string.format(t, d[2], "bin")) end

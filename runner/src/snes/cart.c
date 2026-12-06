@@ -380,7 +380,9 @@ uint8_t *cart_getRomPtr(Cart *cart, uint8_t bank, uint16_t adr) {
       if ((((bank >= 0x70 && bank < 0x7e) || bank >= 0xf0)) &&
           adr < 0x8000 && cart->ramSize > 0) return NULL;
       uint8_t canonical = bank & 0x7f;
-      if (adr < 0x8000 && canonical < 0x40) return NULL;
+      /* Up to 2 MiB the ROM is decoded only in the upper half of each bank, as in bsnes: $40-$7D/$C0-$FF
+       * :0000-7FFF read open bus (the memory-map test ROM reports none there). */
+      if (adr < 0x8000 && (canonical < 0x40 || cart->romSize <= 0x200000)) return NULL;
       off = ((uint32_t)canonical << 15) | (adr & 0x7fff);
       break;
     }

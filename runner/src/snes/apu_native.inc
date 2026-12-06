@@ -13,14 +13,14 @@ static uint32_t apu_native_remaining(uint8_t *ahead, uint32_t clocks) {
 }
 
 static void apu_native_timer(Timer *timer, uint32_t clocks, unsigned period,
-                             int first_timer) {
+                             int first_timer, bool gate) {
   if (clocks <= timer->cycles) {
     timer->cycles -= (uint8_t)clocks;
     return;
   }
   clocks -= timer->cycles;
   do {
-    if (timer->enabled) {
+    if (gate && timer->enabled) {
       timer->divider++;
       if (timer->divider == timer->target) {
         timer->divider = 0;
@@ -70,9 +70,13 @@ static void apu_runCycles_native(Apu *apu, uint32_t clocks) {
       const uint32_t remaining = apu_native_remaining(&apu->dspAhead, span);
       for (uint32_t clock = 0; clock < remaining; clock++) dsp_clock(apu->dsp);
     }
+    /* Power-on TEST ($F0): every cycle is one timer tick and the gate is open. */
+    const bool test_set = apu->pad[0] != 0;
+    const uint32_t ticks = test_set ? apu_opTicks(apu, span) : span;
+    const bool gate = test_set ? apu_timerGate(apu) : true;
     for (unsigned timer = 0; timer < 3; timer++) {
-      const uint32_t remaining = apu_native_remaining(&apu->timerAhead[timer], span);
-      apu_native_timer(&apu->timer[timer], remaining, timer == 2 ? 16u : 128u, timer == 0);
+      const uint32_t remaining = apu_native_remaining(&apu->timerAhead[timer], ticks);
+      apu_native_timer(&apu->timer[timer], remaining, timer == 2 ? 16u : 128u, timer == 0, gate);
     }
     apu->cpuCyclesLeft -= (uint8_t)span;
     apu->cycles += span;
