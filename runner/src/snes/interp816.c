@@ -1180,14 +1180,16 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
     }
     case 0x02: { // cop imm(s)
       interp816_readOpcode(cpu);
-      interp816_pushByte(cpu, cpu->k);
+      if(!cpu->e) interp816_pushByte(cpu, cpu->k);
       interp816_pushWord(cpu, cpu->pc);
       interp816_pushByte(cpu, interp816_getFlags(cpu));
-      cpu->cyclesUsed++; // native mode: 1 extra cycle
+      if(!cpu->e) cpu->cyclesUsed++; // native mode: 1 extra cycle
       cpu->i = true;
       cpu->d = false;
       cpu->k = 0;
-      cpu->pc = interp816_readWord(cpu, 0xffe4, 0xffe5);
+      cpu->pc = cpu->e
+          ? interp816_readWord(cpu, 0xfff4, 0xfff5)
+          : interp816_readWord(cpu, 0xffe4, 0xffe5);
       break;
     }
     case 0x03: { // ora sr
