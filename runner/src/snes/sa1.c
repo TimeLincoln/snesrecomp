@@ -584,6 +584,27 @@ static void note_gap(Sa1 *sa1, uint64_t until) {
   sa1->gap_pending = true;
 }
 
+/* Put an entry in the log at index j (the log is in order of start). */
+static void ring_put(Sa1 *sa1, uint32_t j, uint64_t start, uint32_t length, uint32_t address, uint8_t kind, uint8_t predicted) {
+  const uint32_t n = sa1->cpu_ring_count;
+  for (uint32_t i = n; i > j; --i) *RING(i) = *RING(i - 1);
+  if (sa1->cpu_ring_last_bus >= (int64_t)j) sa1->cpu_ring_last_bus++;
+  sa1->cpu_ring_count = n + 1;
+  Sa1CpuCycle *c = RING(j);
+  c->start = start;
+  c->length = length;
+  c->end = start + length;
+  c->address = address & 0xffffffu;
+  c->memory = (uint8_t)cpu_memory(c->address);
+  c->kind = kind;
+  c->predicted = predicted;
+  sa1->cpu_ring_on[c->memory]++;
+  if (g_sa1_p0 && kind == SA1_CPU_CYCLE_BUS) { g_p0_cpu_cycles[c->memory]++; g_p0_cpu_clocks[c->memory] += length; }
+  ring_fix(sa1, j);
+  if (kind == SA1_CPU_CYCLE_BUS && sa1->cpu_ring_last_bus < (int64_t)j) sa1->cpu_ring_last_bus = j;
+  if (log_check_on()) { log_check(sa1, j); if (j + 1 < n + 1) log_check(sa1, j + 1); }
+}
+
 void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t address,
                         Sa1CpuCycleKind kind) {
   if (!sa1) return;
@@ -680,22 +701,7 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
     note_gap(sa1, start);
   }
   if (j < n && RING(j)->start > start + length) { gapstat(sa1, 4, start, RING(j)->start - start - length, false, 0); note_gap(sa1, RING(j)->start); }
-  for (uint32_t i = n; i > j; --i) *RING(i) = *RING(i - 1);
-  if (sa1->cpu_ring_last_bus >= (int64_t)j) sa1->cpu_ring_last_bus++;
-  sa1->cpu_ring_count = n + 1;
-  Sa1CpuCycle *c = RING(j);
-  c->start = start;
-  c->length = length;
-  c->end = start + length;
-  c->address = address & 0xffffffu;
-  c->memory = (uint8_t)cpu_memory(c->address);
-  c->kind = (uint8_t)kind;
-  c->predicted = predicted;
-  sa1->cpu_ring_on[c->memory]++;
-  if (g_sa1_p0 && kind == SA1_CPU_CYCLE_BUS) { g_p0_cpu_cycles[c->memory]++; g_p0_cpu_clocks[c->memory] += length; }
-  ring_fix(sa1, j);
-  if (kind == SA1_CPU_CYCLE_BUS && sa1->cpu_ring_last_bus < (int64_t)j) sa1->cpu_ring_last_bus = j;
-  if (log_check_on()) { log_check(sa1, j); if (j + 1 < n + 1) log_check(sa1, j + 1); }
+  ring_put(sa1, j, start, length, address, (uint8_t)kind, predicted);
 }
 
 /* Whether S-CPU cycle `c` holds `memory` at some clock in [t0, t1). The S-CPU has I-RAM while
