@@ -1,5 +1,5 @@
 /* Multiply/divide latency ($4202-$4206 -> $4214-$4217) at the access's own
- * clock. A step runs per 6 clocks; a read sees the steps that finished before
+ * cycle (here one per 6 clocks). A step runs per cycle; a read sees the steps that finished before
  * its cycle (elapsed/6 - 1), a write one more. Accesses with no known clock
  * settle the operation at once. */
 #define rtl_cpu_master_now harness_rtl_cpu_master_now
@@ -23,7 +23,12 @@ uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) {
   (void)adr;
   return s_exact ? 2u : fallback;
 }
-uint64_t interp_bridge_access_cycle(uint16_t adr, uint64_t fallback) { (void)adr; return fallback; }
+/* The S-CPU cycle number: one cycle per 6 master clocks in this harness (the interpreter counts real bus and internal
+ * cycles; the unit steps per cycle, not per clock). */
+uint64_t interp_bridge_access_cycle(uint16_t adr, uint64_t fallback) {
+  (void)adr;
+  return s_exact ? s_now / 6u : fallback;
+}
 
 static uint16_t rdmpy(Snes *s, uint64_t at) {
   s_now = at;
