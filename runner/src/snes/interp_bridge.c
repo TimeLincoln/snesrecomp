@@ -5276,8 +5276,9 @@ int interp_bridge_step_in_place(CpuState *cpu, uint32_t pc24, unsigned len) {
     for (unsigned i = 0; i < INPLACE_RING; i++)
         if (s_inplace_ring[i].pc == pc24 && s_inplace_ring[i].epoch == g_interp_bridge_write_epoch)
             return 0;
-    s_inplace_ring[s_inplace_ring_n++ % INPLACE_RING] =
-        (typeof(s_inplace_ring[0])){ pc24, g_interp_bridge_write_epoch };
+    s_inplace_ring[s_inplace_ring_n % INPLACE_RING].pc = pc24;
+    s_inplace_ring[s_inplace_ring_n % INPLACE_RING].epoch = g_interp_bridge_write_epoch;
+    s_inplace_ring_n++;
 
     Interp816 in;
     memset(&in, 0, sizeof in);

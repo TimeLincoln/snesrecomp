@@ -155,6 +155,10 @@ static int g_s8r_frame, g_s8r_first_poll_fired;
 static int g_test_reject_variant, g_s8r_calls;
 /* S8h: the resumed frame hands its own instruction back in place (a tail to S8R_PC). */
 static int g_s8r_handback;
+/* S8p: the resumed frame runs its instruction (LDA abs on a register address)
+ * in place: 0 off, 1 expect the in-place step to be taken, 2 expect a refusal. */
+static int g_s8r_inplace, g_s8r_inplace_rc = -1;
+static uint64_t g_s8r_inplace_master, g_s8r_inplace_cycles;
 static RecompReturn s8r_variant(CpuState *cpu);
 RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24))(CpuState *) { (void)cpu; (void)pc24; return NULL; }
 RecompReturn (*cpu_aot_resume_variant(CpuState *cpu, uint32 pc24,
@@ -435,6 +439,18 @@ static RecompReturn s8r_variant(CpuState *cpu) {
     if (interp_bridge_lle_master_deadline_reached(cpu)) {
         g_s8r_first_poll_fired = 1;
         return interp_bridge_lle_yield_unwind(cpu, S8R_PC);
+    }
+    if (g_s8r_inplace) {
+        const uint64_t m0 = cpu->master_cycles, c0 = cpu->cycles;
+        g_s8r_inplace_rc = interp_bridge_step_in_place(cpu, S8R_PC, 3);
+        g_s8r_inplace_master = cpu->master_cycles - m0;
+        g_s8r_inplace_cycles = cpu->cycles - c0;
+        if (!g_s8r_inplace_rc)
+            return interp_bridge_lle_yield_unwind(cpu, S8R_PC);   /* refused: the owner runs it */
+        cpu_aot_instruction_boundary(cpu);
+        if (interp_bridge_lle_master_deadline_reached(cpu))
+            return interp_bridge_lle_yield_unwind(cpu, S8R_PC + 3);
+        abort();
     }
     cpu->master_cycles += 12;   /* the instruction at S8R_PC */
     cpu->A = 0x0103;
@@ -1490,6 +1506,7 @@ static int native_yield_budget_test(void) {
 }
 
 int main(int argc, char **argv) {
+    setenv("SNESRECOMP_HANDBACK_INPLACE", "1", 1);
     const char *journal = "tier2_bridge_test.jsonl";
     remove(journal);
 #ifdef _WIN32
@@ -2245,6 +2262,56 @@ int main(int argc, char **argv) {
             "handback: rc=%d resume=$%06X exp 1/$%06X", rc,
             (unsigned)interp_bridge_lle_resume_pc(), (unsigned)S8R_PC);
       g_s8r_handback = 0;
+      interp_bridge_set_master_deadline(0);
+      g_test_resume_count = 0; g_s8r_frame = 0; }
+
+    /* S8p: the resumed compiled frame runs its register-access instruction in
+     * place (interp_bridge_step_in_place): no unwind, no record; the frame goes
+     * on at the next instruction (its own boundary poll then takes the IRQ).
+     * The step is the interpreter's: its cycles and clock are what an
+     * interpreted LDA abs charges, and the registers and flags arrive in the
+     * frame. With a pre-opcode hook on its PC the step is refused (the interpreter owns it) and nothing ran. */
+    for (int refuse = 0; refuse < 2; refuse++) {
+      memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0; g_c._flag_I = 0; g_c.m_flag = 1; cpu_mirrors_to_p(&g_c);
+      g_test_resume_count = 1; g_s8r_frame = 1; g_s8r_first_poll_fired = 0; g_s8r_calls = 0;
+      g_s8r_inplace = 1; g_s8r_inplace_rc = -1;
+      g_test_irq_latch = 151;
+      interp_bridge_set_master_deadline(1000000);
+      interp_bridge_set_irq_deadline(test_next_irq_latch);
+      uint8_t scheduler[] = {0x22,0x00,0x81,0x00};
+      load(0x8000, scheduler, sizeof scheduler);
+      int rc = interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      CHECK(rc == 1 && interp_bridge_lle_resume_pc() == S8R_PC && g_s8r_calls == 0,
+            "S8p suspend: rc=%d resume=$%06X calls=%d", rc,
+            (unsigned)interp_bridge_lle_resume_pc(), g_s8r_calls);
+      uint8_t lda[] = {0xAD,0x00,0x21, 0x4C,0x06,0x81};   /* LDA $2100; JMP self */
+      load(S8R_PC, lda, sizeof lda);
+      RAM[0x2100] = 0x5A;
+      g_c.A = 0xFF00;
+      if (refuse) interp_bridge_add_pre_opcode_hook(S8R_PC, observe_a);   /* a hook there: the interpreter owns the step */
+      g_test_irq_latch = 0; interp_bridge_set_irq_deadline(NULL);
+      /* what the interpreter charges for it: the clock and cycles of the step */
+      rc = interp_bridge_run_until_quiescent(&g_c, S8R_PC);
+      printf("S8p in-place step inside the resumed frame: %s\n", refuse ? "refused" : "taken");
+      if (!refuse) {
+        CHECK(g_s8r_inplace_rc == 1 && g_s8r_calls == 1,
+              "in place: rc=%d calls=%d exp 1/1", g_s8r_inplace_rc, g_s8r_calls);
+        CHECK((g_c.A & 0xFF) == 0x5A && (g_c.A & 0xFF00) == 0xFF00 && !g_c._flag_Z,
+              "in place: A=%04X Z=%d exp ..5A, B kept, Z=0", g_c.A, g_c._flag_Z);
+        CHECK(g_s8r_inplace_cycles == 4 && g_s8r_inplace_master >= 4 * 6,
+              "in place: %llu cycles %llu master exp 4 / >=24",
+              (unsigned long long)g_s8r_inplace_cycles, (unsigned long long)g_s8r_inplace_master);
+        CHECK(interp_bridge_lle_resume_pc() == S8R_PC + 3,
+              "in place: continues at $%06X exp $%06X", (unsigned)interp_bridge_lle_resume_pc(),
+              (unsigned)(S8R_PC + 3));
+      } else {
+        CHECK(g_s8r_inplace_rc == 0 && g_s8r_inplace_cycles == 0 && g_s8r_inplace_master == 0,
+              "refused: rc=%d cycles=%llu exp 0/0 (nothing ran)", g_s8r_inplace_rc,
+              (unsigned long long)g_s8r_inplace_cycles);
+        interp_bridge_remove_pre_opcode_hook(S8R_PC, observe_a);
+      }
+      g_s8r_inplace = 0;
       interp_bridge_set_master_deadline(0);
       g_test_resume_count = 0; g_s8r_frame = 0; }
 
