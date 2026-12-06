@@ -1800,8 +1800,11 @@ static void PpuCaptureBackground_4bpp(Ppu *ppu, uint y, bool sub, uint layer) {
 
 /* Modes 2/4/6 use BG3's tilemap as per-column scroll overrides for the
  * displayed layers.  Mode 2 (the Star Fox attract/game perspective screens)
- * has separate horizontal and vertical rows: BG3VOFS-1 selects the horizontal
- * row and BG3VOFS+7 the vertical row.  Bit 13 enables BG1, bit 14 enables BG2.
+ * has separate horizontal and vertical rows: BG3VOFS selects the horizontal
+ * row and BG3VOFS+8 the vertical row, and a vertical offset replaces the layer's
+ * scroll as it is (bsnes). The rows used to be read at BG3VOFS-1 / +7 and the
+ * offset taken +1, which put the table a row early when BG3VOFS is a multiple of
+ * 8 and the picture a line late.  Bit 13 enables BG1, bit 14 enables BG2.
  * The first visible tile column cannot be offset on hardware. */
 static void PpuDrawBackground_4bpp_opt(Ppu *ppu, uint y, bool sub, uint layer,
                                       PpuZbufType zhi, PpuZbufType zlo) {
@@ -1836,7 +1839,7 @@ static void PpuDrawBackground_4bpp_opt(Ppu *ppu, uint y, bool sub, uint layer,
   const unsigned hscroll = ppu->hScroll[layer];
   const unsigned vscroll = ppu->vScroll[layer];
   const unsigned opt_hscroll = ppu->hScroll[2];
-  const unsigned opt_vscroll = ppu->vScroll[2] - 1u;
+  const unsigned opt_vscroll = ppu->vScroll[2];
   const int opt_hrow = (opt_vscroll & opt_coord_mask) >> opt_shift;
   const int opt_vrow = ((opt_vscroll + 8) & opt_coord_mask) >> opt_shift;
   const uint16 enable = (uint16)(0x2000u << layer);
@@ -1869,7 +1872,7 @@ static void PpuDrawBackground_4bpp_opt(Ppu *ppu, uint y, bool sub, uint layer,
         if (hcell & enable)
           hoffset = (hcell & ~7) | (hscroll & 7);
         if (vcell & enable)
-          voffset = (uint16)(vcell + 1);
+          voffset = vcell;
       }
 
       const unsigned sx =
