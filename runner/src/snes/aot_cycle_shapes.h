@@ -116,4 +116,45 @@ enum { AOT_REC_OK = 0, AOT_REC_BAD_CHARGES, AOT_REC_BAD_EXTRAS, AOT_REC_OVERFLOW
  * or width of captured accesses, or extras the shape does not have). Pure: no bus access. */
 unsigned aot_record_expand(const AotRecord *r, uint8_t opcode, AotBusCycle out[AOT_SHAPE_MAX_CYCLES], int *why);
 
+/* ---- Pattern locks (designs/sa1-pattern-locks.md) ----
+ * What the SA-1's ownership timeline needs of one compiled instruction: for each bus cycle its length in master clocks and the
+ * shared memory its address is on, nothing else. Built from the shape (the instruction's fetch cycles are static: their
+ * address, memory and speed, FastROM or not, come from the pc alone; internal cycles are 6 clocks on the address before) and
+ * the captured data addresses (the dynamic cycles only). Equal, cycle for cycle, to what aot_record_expand + the speed of
+ * each address give (tests/sa1/sa1_pattern_lock_test.c, tests/interp816/aot_cycle_shapes_test.c). */
+enum { AOT_MEM_OTHER = 0, AOT_MEM_ROM = 1, AOT_MEM_BWRAM = 2, AOT_MEM_IRAM = 3 };   /* the SA-1's SA1_MEM_* */
+#define AOT_LOCK_MAX AOT_SHAPE_MAX_CYCLES
+typedef struct {
+    uint8_t  n;                       /* cycles */
+    uint8_t  len[AOT_LOCK_MAX];       /* clocks of each */
+    uint8_t  mem[AOT_LOCK_MAX];       /* AOT_MEM_* it holds (an internal cycle: the previous cycle's) */
+    uint16_t own;                     /* sum of len */
+    uint32_t first_addr;              /* the opcode fetch */
+    uint32_t last_addr;               /* the address on the bus after the last cycle (the last non-internal cycle's) */
+} AotLockCycles;
+
+/* The shared memory a S-CPU bus address is on, as the SA-1's log classifies it (sa1.c cpu_memory). */
+unsigned aot_lock_mem_class(uint32_t address);
+/* cpu_region_speed for either MEMSEL state. */
+unsigned aot_region_speed_for(uint32_t address, bool fastrom);
+/* The extras bits of a record (the part of aot_record_expand that picks the shape). */
+bool aot_record_extras(const AotRecord *r, uint8_t opcode, unsigned *extras, int *why);
+/* From an expansion (the reference path). */
+bool aot_lock_from_cycles(const AotBusCycle *c, unsigned n, bool fastrom, AotLockCycles *out);
+/* From a record: instructions with no data or stack access come from a cache keyed by (pc, opcode, mode, extras, MEMSEL) with
+ * no expansion; the rest expand the record. False (with *why) when the record does not fit the instruction. */
+bool aot_lock_from_record(const AotRecord *r, uint8_t opcode, bool fastrom, AotLockCycles *out, int *why);
+
+/* A block shape composed from its instructions' shapes, for blocks of more than one instruction. cycle.dyn: the cycle's
+ * address is captured at run time (data or stack access), so its memory and length are not known here; a static cycle has
+ * them for both MEMSEL states. An internal cycle after a dynamic one has mem = 0xff (the previous cycle's). */
+#define AOT_BLOCK_MAX_CYCLES 256
+typedef struct { uint32_t pc24; uint8_t opcode, e, m, x; uint8_t extras; } AotBlockInsn;
+typedef struct { uint8_t kind, dyn, mem, len_slow, len_fast; } AotBlockCycle;
+typedef struct {
+    uint16_t n;
+    AotBlockCycle c[AOT_BLOCK_MAX_CYCLES];
+} AotBlockShape;
+bool aot_block_shape_compose(const AotBlockInsn *insns, unsigned ninsn, AotBlockShape *out);
+
 #endif
