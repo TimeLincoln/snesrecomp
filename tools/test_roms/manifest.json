@@ -2716,13 +2716,12 @@
    ],
    "tag": "cpu",
    "verdict": {
-    "kind": "picture",
-    "expected": "PeterLemon/SNES-CPUTest-CPU/MSC/CPUMSC.png"
+    "kind": "reference"
    },
-   "reason": "ends in STP and asks for a reset; the expected PNG is from a core that does not halt on STP. Ours and BizHawk now both hold on the STP (94 px from the expected PNG, match BizHawk); before the STP fix ours ran on past it",
+   "reason": "ends in STP and asks for a reset; the ROM's expected PNG is from a core that does not halt on STP. The reference is BizHawk (BSNESv115+), which holds on the STP like ours (checked: picture and WRAM identical at frames 600 and 1800)",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -3125,7 +3124,7 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "bsnes prints the (expected for emulators) \"Incorrect behavior\" screen; ours shows no text (input path)",
+   "reason": "matches the BizHawk reference (the $4016 strobe fix); bsnes prints the \"Incorrect behavior\" screen for emulators, as ours now does",
    "input": [
     "1 -",
     "200 UP",
@@ -3154,8 +3153,8 @@
     "460 -"
    ],
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -3747,14 +3746,10 @@
     "300 START",
     "306 -"
    ],
-   "reason": "Electronics Test sums $6F (VRAM address remap modes ignored) and $70 (vblank at line 225 regardless of overscan) are not $FF",
+   "reason": "Electronics Test: passes interpreted and compiled (the compiled build needed the iterative cfg/emit_function)",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
