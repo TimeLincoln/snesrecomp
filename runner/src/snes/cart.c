@@ -15,6 +15,8 @@
 extern uint32_t g_interp816_cur_pc;
 #include "sdd1.h"
 
+static int cart_log_hash_enabled(void);
+static void cart_note_cpu_cycle_hashed(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind);
 static uint8_t cart_readLorom(Cart* cart, uint8_t bank, uint16_t adr);
 static void cart_writeLorom(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val);
 static uint8_t cart_readHirom(Cart* cart, uint8_t bank, uint16_t adr);
@@ -121,7 +123,8 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
   if (type == CART_SA1) {
     cart->sa1 = sa1_create(cart->rom, cart->romSize,
                            cart->ram, cart->ramSize);
-    cart->noteCpuCycle = cart_note_cpu_cycle;
+    cart->noteCpuCycle = cart_log_hash_enabled()
+        ? cart_note_cpu_cycle_hashed : cart_note_cpu_cycle;
   }
 }
 
@@ -149,6 +152,47 @@ void cart_note_cpu_bus(Cart *cart, uint8_t bank, uint16_t address) {
 void cart_note_cpu_cycle(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind) {
   if (cart && cart->sa1)
     sa1_note_cpu_cycle(cart->sa1, start, length, address, (Sa1CpuCycleKind)kind);
+}
+
+/* SNESRECOMP_SA1_LOG_HASH (default off): FNV-1a over every S-CPU cycle-log entry the SA-1
+ * model receives (start, end, length, address, kind, in call order), with the entry count,
+ * printed to stderr at exit as "SA1LOGHASH hash=... count=...". Compare two runs of the
+ * same ROM (compiled vs --interpreted) to see whether the cycle streams are identical.
+ * Chosen at cart_load: when the variable is unset the hook is cart_note_cpu_cycle itself,
+ * so the feature costs nothing. */
+static uint64_t s_log_hash = 1469598103934665603ULL;
+static uint64_t s_log_count;
+static int s_log_hash_atexit;
+
+static int cart_log_hash_enabled(void) {
+  const char *e = getenv("SNESRECOMP_SA1_LOG_HASH");
+  return e && *e;
+}
+
+static void cart_log_hash_mix(uint64_t v) {
+  for (int i = 0; i < 8; i++) {
+    s_log_hash ^= (v >> (8 * i)) & 0xffu;
+    s_log_hash *= 1099511628211ULL;
+  }
+}
+
+static void cart_log_hash_report(void) {
+  fprintf(stderr, "SA1LOGHASH hash=%016llx count=%llu\n",
+          (unsigned long long)s_log_hash, (unsigned long long)s_log_count);
+}
+
+static void cart_note_cpu_cycle_hashed(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind) {
+  if (!s_log_hash_atexit) {
+    s_log_hash_atexit = 1;
+    atexit(cart_log_hash_report);
+  }
+  cart_log_hash_mix(start);
+  cart_log_hash_mix(start + length);
+  cart_log_hash_mix(length);
+  cart_log_hash_mix(address);
+  cart_log_hash_mix((uint64_t)(uint32_t)kind);
+  s_log_count++;
+  cart_note_cpu_cycle(cart, start, length, address, kind);
 }
 
 static uint64_t cart_master_clock(const Cart *cart) {
