@@ -1,0 +1,3912 @@
+{
+ "version": 1,
+ "about": "Test-ROM regression suite manifest. See docs/TEST_ROMS.md. Nothing but names, hashes, frame counts and rules lives here.",
+ "roms": [
+  {
+   "id": "93143-hblank-dma-vram_hvdma_max",
+   "source": "higan",
+   "path": "93143-hblank-dma-vram/hvdma_max.sfc",
+   "sha256": "9f279b369d13dcd467abd370d063c3b341826ea88f2dde087f805920ddb63f46",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "picture identical; 8 WRAM bytes at $1FF0 differ",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "93143-hblank-dma-vram_hvdma",
+   "source": "higan",
+   "path": "93143-hblank-dma-vram/hvdma.sfc",
+   "sha256": "8dfeece984c292682cce6a8b02e07a32d2f304737c538fe7882a87a5ac005bfc",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "scanlines 0 and 107 differ (row 0 blue in ours, black in bsnes)",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "absindx_SA1RamProtectionTest",
+   "source": "higan",
+   "path": "absindx/SA1RamProtectionTest.sfc",
+   "sha256": "c6cb6433047e5573eea97a45a093f0c2d39c9d3a6f8f860f4c506c01650bc8cb",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "sa1",
+   "verdict": {
+    "kind": "bytes",
+    "checks": [
+     {
+      "mem": "wram",
+      "addr": "0x0",
+      "len": 1,
+      "equals": "0x01"
+     }
+    ]
+   },
+   "reason": "both PASSED; displayed SA-1 SP $01FC vs $0100 (reboot $01FF vs $0100)",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "absindx_SA1VersionCodeTest",
+   "source": "higan",
+   "path": "absindx/SA1VersionCodeTest.sfc",
+   "sha256": "beca618e3979ae56fe7e5d1a291fba32597f1c7f0923dbb8515b4971c9b58faa",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "sa1",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "both FAILED $23/$23 (bsnes also fails); SA-1 HCRL/VCRL latch values differ (CC/B5, 18/00)",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "blargg-spc-6_spc_dsp6",
+   "source": "higan",
+   "path": "blargg-spc-6/spc_dsp6.sfc",
+   "sha256": "b12038f865536a33003c9887e6f86fcbcb526b7f1766526ab30cb74b7380aa9a",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dsp",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "reason": "ours red Failed 02 right after \"Echo/edl1 quirk\"; bsnes keeps running tests",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "blargg-spc-6_spc_mem_access_times",
+   "source": "higan",
+   "path": "blargg-spc-6/spc_mem_access_times.sfc",
+   "sha256": "53dc8005959d54ccfc95b8d4222e1d51d21e3d9f3491058320f105edc1a4454a",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "reason": "bsnes PASSED TESTS; ours Failed 02 (checksum C9D2CBAF)",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "blargg-spc-6_spc_smp",
+   "source": "higan",
+   "path": "blargg-spc-6/spc_smp.sfc",
+   "sha256": "2ed302c5b989675d4ab6b40001fd5166ac4c6e0188a6b1b6df878e4608999c03",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "reason": "ours Failed 02, same screen as spc_mem_access_times",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "blargg-spc-6_spc_timer",
+   "source": "higan",
+   "path": "blargg-spc-6/spc_timer.sfc",
+   "sha256": "f4799b994a91d78689073f4e31c3668ae46c100abd78177b9f4813506d6c9629",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blargg_2010-03-14_controller_strobebehavior",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blargg_2010-03-14/controller strobebehavior.smc",
+   "sha256": "8f8b835ae15339d3532ad534c41f96c1050e3e9711217edaf583373caf4acd1e",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "input",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "reason": "with B held bsnes reaches the next prompt; ours Failed #2 \"Reading when strobe clear should clock controller\"",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blargg_2010-03-14_exec_io_tests_1-test_exec_from_io",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blargg_2010-03-14/exec_io_tests/1-test_exec_from_io.smc",
+   "sha256": "61aaa41c76940178e0b2980fc7a4ee37ef33a2deb0aa362a48369a83427977ef",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blargg_2010-03-14_exec_io_tests_2-test_single_instr",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blargg_2010-03-14/exec_io_tests/2-test_single_instr.smc",
+   "sha256": "9e20cfd50987a8c21d180f29525f96bfc0cedb684e637e3adc0eabdf765c7829",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blargg_2010-03-14_exec_io_tests_3-test_write_disable",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blargg_2010-03-14/exec_io_tests/3-test_write_disable.smc",
+   "sha256": "24c19157646826ab1a6cd656049613a854b94faec868d5eefe9a2a99215c6719",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "reason": "bsnes Passed, ours Failed",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blargg_2010-03-14_exec_io_tests_4-test_ram_disable",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blargg_2010-03-14/exec_io_tests/4-test_ram_disable.smc",
+   "sha256": "268af19da6637dd1fe033034bc75be99ebfe6718d1144682b659d7f92ea40d74",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "reason": "both Passed; diagnostic bytes differ (5A 78 12 vs 56 78 56)",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blargg_2010-03-14_speed_2_freezes2",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blargg_2010-03-14/speed_2_freezes2.smc",
+   "sha256": "11d1367bda49a3953af73ae5ff5f6e81243d92d700f9c03162098f78f58e08d2",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "reference"
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blargg_2010-03-14_test_ram_disable_ipl",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blargg_2010-03-14/test_ram_disable_ipl.smc",
+   "sha256": "4e7189e94a412962f22a640bac837c497f584691486cbfb92d880f4a10037108",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "reason": "both Passed; diagnostic byte differs (5A vs 00)",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blargg_2010-03-14_test_speed",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blargg_2010-03-14/test_speed.smc",
+   "sha256": "19613668744d9f79ecf47222bf6a89dc4aa47bedaf469241e12d973792fa9cbd",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "both Done; counts differ from row 4A: 251 (ours) vs 126 (bsnes)",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blargg_2010-03-14_test_timer_speed_2",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blargg_2010-03-14/test_timer_speed_2.smc",
+   "sha256": "4f61098378ceeec70c12db6016b869ea92bb2a4fb4bc07c4051a8f4d57555ae1",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "reason": "bsnes Passed, ours Failed after the second row (table stops at 1A)",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blargg_2010-03-14_test_timer_speed2",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blargg_2010-03-14/test_timer_speed2.smc",
+   "sha256": "a753b76c6326160c550bde55668163f6f69a04bd44ac62ddd00d984dcdcf923a",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "reason": "bsnes Passed, ours Failed after the second row (table stops at 1A)",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blargg_2010-03-14_test_timer_speed3",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blargg_2010-03-14/test_timer_speed3.smc",
+   "sha256": "ebe67dda3379eb930957211ca304a435a9e9aec95d8a9d361036015cd8f01312",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "bsnes Passed, ours Failed after the second row (table stops at 1A)",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blargg_2010-03-14_test_timer_speed",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blargg_2010-03-14/test_timer_speed.smc",
+   "sha256": "02fea30020515dc6f63d2fe9ab12d3be48a33868eb64241185a1c20d350627ba",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "reason": "bsnes Passed, ours Failed after the second row (table stops at 1A)",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blargg_2010-03-14_test_timer_stop2",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blargg_2010-03-14/test_timer_stop2.smc",
+   "sha256": "1d90ccd65ef43f442f90f99be5c9f42eed5848932587dea005f76913862cdebf",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "reason": "ours Failed (00 vs 04 / 0A), bsnes Passed",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blargg_2010-03-14_test_timer_stop",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blargg_2010-03-14/test_timer_stop.smc",
+   "sha256": "2801ab17a870d9c682f112b494b8652d26cb930f581a576530979cd456f1c850",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "reason": "ours Failed (00 vs 04 / 0A), bsnes Passed",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blargg_2010-03-14_timer_at_power_reset",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blargg_2010-03-14/timer_at_power_reset.smc",
+   "sha256": "49941c852bec0137f8c9924db29546961058b4d2a7fb4fd262e8b2f9b42bc241",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "reference"
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blargg_near_cd_quality2",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blargg_near_cd_quality2.smc",
+   "sha256": "e11e0a001085d9357e67ed0e34528a0172cdca6e689a8edc8e80acff26a71de6",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dsp",
+   "verdict": {
+    "kind": "reference"
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blargg_near_cd_quality",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blargg_near_cd_quality.smc",
+   "sha256": "7588e1484137c7a582f05bdd0cb6a27ecb84aa07a062defd6b36db3290d86144",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dsp",
+   "verdict": {
+    "kind": "reference"
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blobs_demo_irqtest",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blobs/demo_irqtest.smc",
+   "sha256": "791f6b40cdb21b74a7abd6213ec0f38da50378e90b0f39d14548b580673ece4c",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "irq",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "ours red (fail) at SRAM test 6, bsnes blue",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blobs_demo_nmitest",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blobs/demo_nmitest.smc",
+   "sha256": "d04cbf82f226a6cb1ab77deb59aa2641bc7501b87d3935bf68703eb17b67ea45",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "irq",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blobs_irq",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blobs/irq.smc",
+   "sha256": "d5bf1b5c7e277e5fa69a9a263b837913b25416947c9e6ba9c168df30923a4105",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "irq",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "ours red (fail) at SRAM test $2D",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blobs_memtest",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blobs/memtest.smc",
+   "sha256": "ea74fb1105d5d34e1ef17306eb9b7b74d16b3709566f6e7a0c639f0cf0310444",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cart",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "ours reports ROM at $40-$7D / $C0-$FF where bsnes reports ???",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blobs_nmi",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blobs/nmi.smc",
+   "sha256": "a1f3a82282cf893d3caf25973d277473f124cd4f8620a6110cef8bb09dbde881",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "irq",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "ours red (fail)",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blobs_test_hdma",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blobs/test_hdma.smc",
+   "sha256": "b8f5fac11db51138eebb168331255cd5b00271c74cc47d460f7fe1a8bed50576",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "ours fails: screen black instead of blue; SRAM test id $84",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blobs_test_hdmasync",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blobs/test_hdmasync.smc",
+   "sha256": "f3cb7de7bc1161387a128aa6575a0a397b3370173aee7b019b88e7972658ddf5",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "ours fails: screen black instead of blue; SRAM test id $84",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blobs_test_hdmatiming",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blobs/test_hdmatiming.smc",
+   "sha256": "16e688968e48637dd4f188afa06264c679baec8da9fe1b1e6e8cd9a2dc0f3c9e",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "ours fails: screen black instead of blue; SRAM test id $84",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blobs_test_irq4200",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blobs/test_irq4200.smc",
+   "sha256": "71ee7336cfb7ee393b4ce36d0ca01e5c5e869cf8044aa5017987cc3a166f47a1",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "irq",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "red (fail), SRAM test id $FF/$20",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blobs_test_irq4209",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blobs/test_irq4209.smc",
+   "sha256": "cbb689e387efccfbbbc526c32567f5b9a7bff0dc5618ca366608eaeff80d8ad5",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "irq",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "red (fail)",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blobs_test_irqb",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blobs/test_irqb.smc",
+   "sha256": "184e32affb285abb85611ba6c5237ebc5df3249594c6c51858b11131a5c05ee0",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "irq",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "fail",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blobs_test_irq",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blobs/test_irq.smc",
+   "sha256": "50e34d80264eab957222fe224322e7c143ebd617049576c64a9c61fcc9a80e4b",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "irq",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "red screen (fail) at SRAM test id 2; bsnes blue (pass)",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_blobs_test_nmi",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/blobs/test_nmi.smc",
+   "sha256": "ccd32ccd9e92d2a8ce9f743a726c81ad0cb9d99c4a2f98b10c7de83bb3696a02",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "irq",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "red (fail) at SRAM test id 2",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_color_halve_proof_demo",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/color_halve_proof/demo.smc",
+   "sha256": "4c2430db89a6d47610806261b5ce5deb9376fd5cda1e7e4cecabc071acd904e2",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_cx4test_cx4test",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/cx4test/cx4test.sfc",
+   "sha256": "39a00b56a59f58692d862bec1c5ff90095ace383c188bb60e58e9d3516b5ff36",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cx4",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "PASS"
+    ],
+    "fail": [
+     "FAIL"
+    ]
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_hdma_midframe_demo",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/hdma_midframe/demo.smc",
+   "sha256": "089e163dca09f51c372fe2af331d950871f8c50e505e13737bc23cbb15fcf7aa",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "bsnes: black with a few lines (matches image001.bmp); ours: red gradient (matches image000.bmp)",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_muldiv_tests_div_behavior",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/muldiv_tests/div_behavior.smc",
+   "sha256": "f10b0127ce50e60c0377c0458f9edd1f413db8e7a7782d1257bfd152a3cceedd",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "math",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "reason": "ours Failed #6 \"WRDIVB write during div should reload WRDIV into RDMPY\", bsnes passes",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_muldiv_tests_div_timing",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/muldiv_tests/div_timing.smc",
+   "sha256": "9825a9efce48cfa1473dd185a9788123a902297cf126390cecaead3bc16c0fae",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "math",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "reason": "RDDIV at CLK 03: ours FFF1, bsnes FFF8: divide runs one clock ahead in ours; bsnes passes, ours fails",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_muldiv_tests_mul_behavior",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/muldiv_tests/mul_behavior.smc",
+   "sha256": "e31638fe4ac930386678bd58ee4513084e33493aa1536fd228e5ee8dfb2491fe",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "math",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_muldiv_tests_mul_timing",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/muldiv_tests/mul_timing.smc",
+   "sha256": "44b9088b9305ed5cabe56ab6b1dd2d63eb4c3676cbfc07c282b368d3d2da88af",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "math",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "reason": "both FAIL (BizHawk too); checksum 05D14DA4 vs 25FCC815; ours one step earlier",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_nmi_irq_demo_irq",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/nmi_irq/demo_irq.smc",
+   "sha256": "043dfde410ec2d07eec6dc3737373da8102a67489146c422c02f4c1961318775",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "irq",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "ours red (fail) at test 6",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_nmi_irq_demo_nmi",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/nmi_irq/demo_nmi.smc",
+   "sha256": "835786f30392596bf8b2f51cedcbbba1836a7c5cc612b0eb077f8aa82d9281a3",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "irq",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "ours red (fail) at test 3",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_nmi_irq_nmi_pf_test_nmi",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/nmi_irq/nmi_pf/test_nmi.smc",
+   "sha256": "b79e2b1bfa65624dd0dbd426f63cc2afaab80e07e7407b52149e0d3ae263ddd6",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "irq",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "red (fail) at SRAM test id 2",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_old_emode_EMODE",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/old/emode/EMODE.SMC",
+   "sha256": "b38b1e6d58f6198e52a5c3dc31a45e583043dbcbe8a9e492a0b2be7b28f246c0",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "SP $01F9 (bsnes) vs $01FC (ours): the same 3-byte reset-push offset",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_old_intro_INTRO",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/old/intro/INTRO.FIG",
+   "sha256": "b16b9b76c968c7df031389ab797d99794d330df4bbc06c989d110389c1d22723",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "S after reset $01FC in bsnes, $01FF in ours",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_old_reset_RESET",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/old/reset/RESET.FIG",
+   "sha256": "d4f3e1a935dac9e32683c69f8a14e1bbd7828f1c6d6bc105f23e20164fab59bb",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_rto_rto",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/rto/rto.smc",
+   "sha256": "8c3316bf930eeb97f6644c70161a67f103f81da6584aa016a00c8dbcda8f2f51",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_snes_adc_sbc_test_adc_16",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/snes_adc_sbc/test_adc_16.smc",
+   "sha256": "1c8cda4270f828906db53fb274f078e410ca1bc4686c87c6f41946c1044ec165",
+   "frames": [
+    600,
+    1800,
+    3600
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_snes_adc_sbc_test_adc",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/snes_adc_sbc/test_adc.smc",
+   "sha256": "78e0adc83ffa17ca3038e73620dd159ceb803a5ec863e17d132ec1101ed64159",
+   "frames": [
+    600,
+    1800,
+    3600
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_snes_adc_sbc_test_sbc_16",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/snes_adc_sbc/test_sbc_16.smc",
+   "sha256": "73479a6cd61217f2b72f85b8847a78e0e3298de906bdfd4e83925f938aebddb6",
+   "frames": [
+    600,
+    1800,
+    3600
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_snes_adc_sbc_test_sbc",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/snes_adc_sbc/test_sbc.smc",
+   "sha256": "f92e6b35c859a7227c187e29603f74348d3fa658094c7e0f8a08d1c8a6e2a8e8",
+   "frames": [
+    600,
+    1800,
+    3600
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_snes_mul_div_timing_div_timing",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/snes_mul_div_timing/div_timing.smc",
+   "sha256": "8e848b82cd46ed7f0eb8fd54dd7f78c046c15674e68fa93ef5c2bc98e3ad3e44",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "math",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "reason": "same one-clock offset",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_snes_mul_div_timing_mul_timing",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/snes_mul_div_timing/mul_timing.smc",
+   "sha256": "ce813fc1bf1aeacfcd4458c89147bae8452f31a69a3b7b87b40ff2367b9e1d80",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "math",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "reason": "both FAIL (BizHawk too); checksum 05D14DA4 vs 25FCC815; ours one step earlier",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_snestest_082506_oamtest1_test",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/snestest_082506/oamtest1/test.fig",
+   "sha256": "92fa644ddfda3230b1ce90910b18a4f7f9fd240d5988fa225859c8e3bd85fea2",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_snestest_082506_oamtest2_test",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/snestest_082506/oamtest2/test.fig",
+   "sha256": "dd95f47e8998af8b10c5d719d8b06235c5f660a5e4ddfe717062ed52003fd17b",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "picture identical; 1763 WRAM bytes differ (test data)",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_snestest_082506_test_dma",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/snestest_082506/test_dma.smc",
+   "sha256": "e7fb8ed2ca1bcb43917f5e0e052b8df10023a3de003e27ec15cf722cd2eb2ffe",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dma",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "red/fail in ours",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_snestest_082506_test_dot_timing",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/snestest_082506/test_dot_timing.smc",
+   "sha256": "b1d0db8031f4854ad48e8ff236b8f4af237e689ce7570d7d230b6cc24331ab92",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "input",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "same input-path artefact as test_oam",
+   "excluded": "menu driven (waits for a button press); does not run on its own"
+  },
+  {
+   "id": "jonasquinn-test-roms_snestest_082506_test_hdma",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/snestest_082506/test_hdma.smc",
+   "sha256": "67dd7419e2fe182db1fda26d689c9ecd300bd4b43b1aee2324431adb438d52ad",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "fail (black) in ours",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_snestest_082506_test_nmi",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/snestest_082506/test_nmi.smc",
+   "sha256": "f6416e0e8207ead3ceb3044e6505af2bc040b62e8f3724bcf1547f020df9ebcc",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "irq",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "red (fail) at SRAM test id 2",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_snestest_082506_test_oam",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/snestest_082506/test_oam.smc",
+   "sha256": "25f0daa3215e122f6746fdc8f5bf83e2fd29fa79ecc8b479b45cb5d288636505",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "input",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "WRAM $1C00-$1C01 (pad poll result) = $FF8F in ours vs $0080 in bsnes with no input",
+   "excluded": "menu driven (waits for a button press); does not run on its own"
+  },
+  {
+   "id": "jonasquinn-test-roms_snestest_082506_test_opt",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/snestest_082506/test_opt.smc",
+   "sha256": "7c8d053aba2bd0c29d6182174e9eb3838f04b1867caa88a2a2a3f5a7fd00bcde",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "30 px: one A glyph at a different position",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_snestest_082506_test_vram",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/snestest_082506/test_vram.smc",
+   "sha256": "eb549901c5f9dc09c41214a7b0c5a1c8353dc289bb4c7b565bf15b649a806945",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "red/fail in ours, blue in bsnes",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_snestest_082506_test_vram_timing",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/snestest_082506/test_vram_timing.smc",
+   "sha256": "eb807c730d8dba39048632fe7167a75583c95981e7994438f2d9f2a5a8cb58a7",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "input",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "test not started in bsnes (needs START); ours has pad bits all 1 ($1C00=$FF8F vs $0080) so it runs: input path",
+   "excluded": "menu driven (waits for a button press); does not run on its own"
+  },
+  {
+   "id": "jonasquinn-test-roms_snes_test_tsc",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/snes_test_tsc.smc",
+   "sha256": "b71585fd3cc611262d2f7cae4812f4df71cd764343b9ae260bc387daa2cb2cf4",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_test_adc_sbc_test_adc",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/test_adc_sbc/test_adc.smc",
+   "sha256": "73c29b0810b1e84b2bf6870e434fe0f1cc5459d7fa18b3a1dbf77a94b1272d7b",
+   "frames": [
+    600,
+    1800,
+    3600
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_test_adc_sbc_test_sbc",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/test_adc_sbc/test_sbc.smc",
+   "sha256": "5bf1be5a82fdb9c887207778314e6c590389c0c736c0ed45bc706c44b2c3a62c",
+   "frames": [
+    600,
+    1800,
+    3600
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Passed"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_test_dmatiming_demo",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/test_dmatiming/demo.smc",
+   "sha256": "834d84478b9a44e04a210a47d834fe05b758a310870dab56ce11b08401f829d9",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_test_dmavalid_v01_test_dmavalid",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/test_dmavalid_v01/test_dmavalid.smc",
+   "sha256": "ea62c731a7a11f45c4bfcb0f750bb77cb5325e9634202375a02f0d42848e56a6",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dma",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "red/fail in ours, SRAM $AA3FAA",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_test_hdmadisable_test_hdmadisable",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/test_hdmadisable/test_hdmadisable.smc",
+   "sha256": "250dc72273582c27da301140239df25929bfb9515846910dadd2702fe0fc4daf",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "red/fail in ours",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_test_math_test_math",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/test_math/test_math.sfc",
+   "sha256": "62bd039bd0f8c81468b6a8d301fa4d9c9ab1c906901e3d9572e45f957fa53c1b",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "math",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "ours fails (dark blue vs blue), SRAM id 3",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_test_mdrhdma2_test_mdrhdma",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/test_mdrhdma2/test_mdrhdma.sfc",
+   "sha256": "781a1ba0d1b0a277332d25f446407f36697b3861bcaa643be0f48c825fd5644f",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "fail in ours (black screen), WRAM 1 byte at $1FFE",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_test_mdrhdma_test_dmasync",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/test_mdrhdma/test_dmasync.smc",
+   "sha256": "b62780f2063651d04684c08d16811870ddc5a85b4c39052875076e7c7ecafdc3",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dma",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "red/fail in ours",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_test_mdrhdma_test_dmavalid",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/test_mdrhdma/test_dmavalid.smc",
+   "sha256": "9f003c13bbeffbd28054c51597e5812bb74b0b0af94eead0c9f2d7ef078a99b0",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dma",
+   "verdict": {
+    "kind": "cgram",
+    "pass": "0x7C00"
+   },
+   "reason": "red/fail in ours, SRAM $AA3FAA",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_test_mdrhdma_test_mdrhdma",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/test_mdrhdma/test_mdrhdma.sfc",
+   "sha256": "64235f02f506ae46c32b8cd36f9d56e2c3cbeef7b8944c15a0899008c4b3933f",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "fail in ours (black screen), WRAM 1 byte at $1FFE",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_test_mul_test_mul",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/test_mul/test_mul.sfc",
+   "sha256": "045821d4c83e1484bdeedfbf11f349143897eb2615c4454594461c98e57e3e31",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "math",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "fail in ours, SRAM test id 3",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_test_ppu_test_hello",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/test_ppu/test_hello.sfc",
+   "sha256": "e3ecf11058c74b912114b6f6ac7e00980459176ed74602e8e635588f8fc2a9ca",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "bsnes draws the slanted HELLO text, ours a blank white frame (657 px)",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "jonasquinn-test-roms_test_ppu_test_noise",
+   "source": "higan",
+   "path": "jonasquinn-test-roms/test_ppu/test_noise.sfc",
+   "sha256": "57b90ecb0e78d23ff409aedd32a4e0d1d1478fac5e5e6f04c8cc4b709c581ebd",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "random content, not comparable",
+   "excluded": "random-noise test: output is not reproducible"
+  },
+  {
+   "id": "ladida-lol_Ladida_lol",
+   "source": "higan",
+   "path": "ladida-lol/Ladida_lol.sfc",
+   "sha256": "e573d37168bd30f43ce758204d163d72a2638bfc3069eb8fac5e06bac746dbaf",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "lidnariq-ppu-bus-activity_ppubusact",
+   "source": "higan",
+   "path": "lidnariq-ppu-bus-activity/ppubusact.sfc",
+   "sha256": "08fdb7580b7d7d9a6d07ddf9ec46e426ac940f581e41f84890aebf2d5d38887c",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "animated, 1195 px; phase-sensitive",
+   "excluded": "animated bus-activity ROM for logic-analyzer capture: phase-sensitive, not self-checking"
+  },
+  {
+   "id": "lidnariq-smp-clock-speed-measurement_smpspeed",
+   "source": "higan",
+   "path": "lidnariq-smp-clock-speed-measurement/smpspeed.sfc",
+   "sha256": "78c7ca086f717ec3ea87eb935c68761492a059ad2457467c07591a28a94dd56e",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "reference"
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "Motive-test-ROMs_HblankEmuTest",
+   "source": "higan",
+   "path": "Motive-test-ROMs/HblankEmuTest.sfc",
+   "sha256": "80706521642cc6183f406f74249d18f0ff3a501e574dd5acae67fe0c04bf0fc7",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "bsnes \"THIS IS CORRECT BEHAVIOUR\", ours \"Incorrect Behaviour - Emulator\"",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "Motive-test-ROMs_SplitScreen",
+   "source": "higan",
+   "path": "Motive-test-ROMs/SplitScreen.sfc",
+   "sha256": "ec00dcc09b1ddb0c5b29511c54ed289d4f64a54ec9eb0e52db8e56585cec2a78",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "bsnes draws part of the right mode, ours nothing on the right; README: hardware right side is stationary",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "paulb-nl-frame-timing-tests_frame_timing_test",
+   "source": "higan",
+   "path": "paulb-nl-frame-timing-tests/frame_timing_test.smc",
+   "sha256": "474776e87ad0f25915fa756a0c82773d9e0f59f392e7c84b5e213965e3efd5b2",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "HDMA indirect and IRQ+NMI H-pos values differ; IRQ COUNT $10DD vs $10DE",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_ADC_GSUADC",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/ADC/GSUADC.sfc",
+   "sha256": "985792cf8b4ae9781e8414e78246a0784ded72ebcdba78ed7484f5982e142946",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/ADC/GSUADC.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_ADD_GSUADD",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/ADD/GSUADD.sfc",
+   "sha256": "1ccb785ce9de227572dc1a2e8753625d8225d4fbf37489f71d78cd06d568d460",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/ADD/GSUADD.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_AND_GSUAND",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/AND/GSUAND.sfc",
+   "sha256": "26379f858df03313b9268427c563e1a75d3f953b211916490f895c6bbd4d9b95",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/AND/GSUAND.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_ASR_GSUASR",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/ASR/GSUASR.sfc",
+   "sha256": "bb0f31f976f7757854d2e78f49b5b597dec2517978f8a56d41a42460a3a5cc30",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/ASR/GSUASR.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_BIC_GSUBIC",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/BIC/GSUBIC.sfc",
+   "sha256": "08217e529bc8fa6aa0f3da0233458997c79b8e17d308c7fe6607bbe95b29501a",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/BIC/GSUBIC.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_CACHEINJECT_GSUCACHEINJECT",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/CACHEINJECT/GSUCACHEINJECT.sfc",
+   "sha256": "d74e5619663fdf209bc4e8f4108da769dfe9f317a4f36eaa013f21562e2a75df",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/CACHEINJECT/GSUCACHEINJECT.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_CMP_GSUCMP",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/CMP/GSUCMP.sfc",
+   "sha256": "67c787d4a11ac58fb70adae5de9a02137faaee119fab71e05865a934ad5e614f",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/CMP/GSUCMP.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_DEC_GSUDEC",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/DEC/GSUDEC.sfc",
+   "sha256": "907e529d4f5e26fcce3fe1b709e1daa81c1e6b98a76248b2bbe212c1d46c9020",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/DEC/GSUDEC.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_DIV2_GSUDIV2",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/DIV2/GSUDIV2.sfc",
+   "sha256": "d9183540cbd8c36cf621189fec1aae8b1c9580f4a6de4c8e9ce11fc68ccca27b",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/DIV2/GSUDIV2.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_FMULT_GSUFMULT",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/FMULT/GSUFMULT.sfc",
+   "sha256": "8b82b3219dc71b9b087511f8b83dcca990571910f15e24c1258a62384a5818cc",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/FMULT/GSUFMULT.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_HIB_GSUHIB",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/HIB/GSUHIB.sfc",
+   "sha256": "acec35771a834ee6967f08fba0363a1740616752f92dcecf255f12c459c60665",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/HIB/GSUHIB.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_IBT_GSUIBT",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/IBT/GSUIBT.sfc",
+   "sha256": "e00a40dfb32b45e63dc892ababd935189b81bda70cd5d614abfcf92ef210bd1a",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/IBT/GSUIBT.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_INC_GSUINC",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/INC/GSUINC.sfc",
+   "sha256": "e79a508570cbc3f6377270df43ed153dbe8dd54923a92015f5c1a40ce295cab3",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/INC/GSUINC.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_IWT_GSUIWT",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/IWT/GSUIWT.sfc",
+   "sha256": "bf91d835dfdb2579b72f0f57946130bfea797c4264bb93684d618b2a975279d4",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/IWT/GSUIWT.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_LMULT_GSULMULT",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/LMULT/GSULMULT.sfc",
+   "sha256": "eb2c24fdd206a1b757a41da3ab2683045901c83cbbd2862f4ca09ecca1a6432f",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/LMULT/GSULMULT.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_LOB_GSULOB",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/LOB/GSULOB.sfc",
+   "sha256": "8e32fa8a21a411553373dae4fa04cafbe065a8d66920e7011045cfd1e15ca906",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/LOB/GSULOB.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_LSR_GSULSR",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/LSR/GSULSR.sfc",
+   "sha256": "d9895a519d6806e130b184c9fd4340eac24b732ef19793d28667b17f6f5d9964",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/LSR/GSULSR.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_MERGE_GSUMERGE",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/MERGE/GSUMERGE.sfc",
+   "sha256": "1c07529317c66fbed75fb3bcc2a21be050356974dfd5a2efe23e92ddad989280",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/MERGE/GSUMERGE.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_MOVE_GSUMOVE",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/MOVE/GSUMOVE.sfc",
+   "sha256": "463398ae02bdcdaafafc7778a8892d37a52098e4f085ba0d190880f15c9eb428",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/MOVE/GSUMOVE.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_MOVES_GSUMOVES",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/MOVES/GSUMOVES.sfc",
+   "sha256": "8af62f4bfb03d2f1a1c974c2fbcfe9443b2864aaaff78b295c9f1eddc19e749d",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/MOVES/GSUMOVES.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_MULT_GSUMULT",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/MULT/GSUMULT.sfc",
+   "sha256": "1f085c681e7a13166628ab9ca8c54cde915a72f8b8099d100a3cfe2c5c3bb50f",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/MULT/GSUMULT.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_NOT_GSUNOT",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/NOT/GSUNOT.sfc",
+   "sha256": "9a8db6613ba00d9544f342e68895e68378ed6ea30554fd33eacb650d1a2c1eac",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/NOT/GSUNOT.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_OR_GSUOR",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/OR/GSUOR.sfc",
+   "sha256": "98194438bd066e3995d58ea3e673c083db4227e05e4f7ff6fceb3204201446d6",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/OR/GSUOR.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_ROL_GSUROL",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/ROL/GSUROL.sfc",
+   "sha256": "3a1fa14475c817a534a4ef534af8e6eab33a14314c14f3820ad6738682b0a108",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/ROL/GSUROL.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_ROR_GSUROR",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/ROR/GSUROR.sfc",
+   "sha256": "c3e622136cdc0f549b0e23464d393521e22f5cf4a0c86b559f9b779d7a678b93",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/ROR/GSUROR.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_SBC_GSUSBC",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/SBC/GSUSBC.sfc",
+   "sha256": "1ec152bc9747c356027027a38e4ed6604666c4a2434f1f79120182239f160b13",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/SBC/GSUSBC.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_SEX_GSUSEX",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/SEX/GSUSEX.sfc",
+   "sha256": "3a3b138316c31cf79f49a340532e93e7c9617ecd8ffcbccbc64f5313b66b2146",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/SEX/GSUSEX.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_SUB_GSUSUB",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/SUB/GSUSUB.sfc",
+   "sha256": "456d3efbb1b0e3237060cd85581e0f973e05e0d7ef19a34fc7fd85052f34ebc9",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/SUB/GSUSUB.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_SWAP_GSUSWAP",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/SWAP/GSUSWAP.sfc",
+   "sha256": "2aafc101d578dfd5c292e44b99baac18ac9141f5a23b12cc40ed99f736c22c03",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/SWAP/GSUSWAP.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_UMULT_GSUUMULT",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/UMULT/GSUUMULT.sfc",
+   "sha256": "8c6640ca1ffcf93e7d8e425812fcc36fc133a51feca4cee3c39fdb8104e02fc6",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/UMULT/GSUUMULT.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CHIP-GSU-GSUTest_XOR_GSUXOR",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CHIP-GSU-GSUTest/XOR/GSUXOR.sfc",
+   "sha256": "3898c53fac2d8fa3005405ddf8434e7feb3856e076e5e677c33dbfde65ca50b2",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "gsu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CHIP-GSU-GSUTest/XOR/GSUXOR.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_ADC_CPUADC",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/ADC/CPUADC.sfc",
+   "sha256": "d6c4f5a284ce7842b8a3944b2bc51c8cde2f5932305f9b561334f4b7f49b5b4c",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/ADC/CPUADC.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_AND_CPUAND",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/AND/CPUAND.sfc",
+   "sha256": "b7438031625af35e86f2c1725a7157358525ffc83ef1f15c02e3654e52ac61c6",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/AND/CPUAND.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_ASL_CPUASL",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/ASL/CPUASL.sfc",
+   "sha256": "0abb736aaaf683a183355e712ccb98d170bb25e1e13db456b2c21d8be4de480f",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/ASL/CPUASL.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": {
+     "status": "build-fail",
+     "tag": "recompiler",
+     "reason": "regen_project: maximum recursion depth exceeded"
+    }
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_BIT_CPUBIT",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/BIT/CPUBIT.sfc",
+   "sha256": "fdfc621bcd1f9dfcc0800b331d540af69ca70dd7e075632b144b46d9583fa15e",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/BIT/CPUBIT.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": {
+     "status": "build-fail",
+     "tag": "recompiler",
+     "reason": "regen_project: maximum recursion depth exceeded"
+    }
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_BRA_CPUBRA",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/BRA/CPUBRA.sfc",
+   "sha256": "1101903669864e5917f6d1f427ee24ca95c481fd4566125576e0f5a247f0cb25",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/BRA/CPUBRA.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_CMP_CPUCMP",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/CMP/CPUCMP.sfc",
+   "sha256": "b24c5e15301a0b68806157af642b39d4d38c5dfdc335eb44ddcec0d9e0222672",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/CMP/CPUCMP.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_DEC_CPUDEC",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/DEC/CPUDEC.sfc",
+   "sha256": "d0d50a863b2b3dc6d5c14aad134c1b47dbd29bdc9af37ce34d68b552f3a3dee9",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/DEC/CPUDEC.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": {
+     "status": "build-fail",
+     "tag": "recompiler",
+     "reason": "regen_project: maximum recursion depth exceeded"
+    }
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_EOR_CPUEOR",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/EOR/CPUEOR.sfc",
+   "sha256": "4db10b39d39125dcb83cddd5f8ad329c95653eb1d3e266db7a58a1ad1c97a2bd",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/EOR/CPUEOR.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_INC_CPUINC",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/INC/CPUINC.sfc",
+   "sha256": "d32d4a8128d07970e4d652d907b2fcb51ea2d79d311d5f4a452c357644167b18",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/INC/CPUINC.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": {
+     "status": "build-fail",
+     "tag": "recompiler",
+     "reason": "regen_project: maximum recursion depth exceeded"
+    }
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_JMP_CPUJMP",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/JMP/CPUJMP.sfc",
+   "sha256": "8be0c153f166e11d7d384cffffe5ae27ea9c1a57eb4a1b36a85759bab2fe59a3",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/JMP/CPUJMP.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_LDR_CPULDR",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/LDR/CPULDR.sfc",
+   "sha256": "4598006dd6ec9ce03fa6622e18178ef25a6d471926ca40abb8748c10006e92da",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/LDR/CPULDR.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_LSR_CPULSR",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/LSR/CPULSR.sfc",
+   "sha256": "01517b0bd134d93fe858d536f76ea36691b23b10462b19caef693c8b67c6b60d",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/LSR/CPULSR.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": {
+     "status": "build-fail",
+     "tag": "recompiler",
+     "reason": "regen_project: maximum recursion depth exceeded"
+    }
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_MOV_CPUMOV",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/MOV/CPUMOV.sfc",
+   "sha256": "98ae96bdc5035fe9074e5b7c2dc0a8da67cb94f3d9c5668f26f936d9f99b6ab5",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/MOV/CPUMOV.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_MSC_CPUMSC",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/MSC/CPUMSC.sfc",
+   "sha256": "00fa9244fe5a086042c4ca8e9f425892dbf115b135d7a14630c88dee3fd18490",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/MSC/CPUMSC.png"
+   },
+   "reason": "94 px differ between ours and bsnes; ours matches the expected PNG, BizHawk does not; vs expected PNG (text mask): ours 0 px, BizHawk 94 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_ORA_CPUORA",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/ORA/CPUORA.sfc",
+   "sha256": "e9e4fdd107faa16ec43c13756a465b02f72a576b79e6b00869931535e3922379",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/ORA/CPUORA.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_PHL_CPUPHL",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/PHL/CPUPHL.sfc",
+   "sha256": "27bb4a9e21d1e1021a7287cd48c612c87888ca83b4e30323c22d24ccb0764f76",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/PHL/CPUPHL.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_PSR_CPUPSR",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/PSR/CPUPSR.sfc",
+   "sha256": "bd85187c7da1006b7c7111a8921b9b13cc73043a89eb7353f3d4fff207273067",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/PSR/CPUPSR.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_RET_CPURET",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/RET/CPURET.sfc",
+   "sha256": "0f65834dae85684202643e648166c37c8ea7364a295992c92e99506d65c7247e",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/RET/CPURET.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_ROL_CPUROL",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/ROL/CPUROL.sfc",
+   "sha256": "2b9c67c63befa2d0419c9a9f9b7fe2963fbe3cf84a0663f0bd36107c5aa0b255",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/ROL/CPUROL.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": {
+     "status": "build-fail",
+     "tag": "recompiler",
+     "reason": "regen_project: maximum recursion depth exceeded"
+    }
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_ROR_CPUROR",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/ROR/CPUROR.sfc",
+   "sha256": "ff73f1dd8c2dd8605f8fbc09ff4fda8312741cd382258ec09518763056792fec",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/ROR/CPUROR.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": {
+     "status": "build-fail",
+     "tag": "recompiler",
+     "reason": "regen_project: maximum recursion depth exceeded"
+    }
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_SBC_CPUSBC",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/SBC/CPUSBC.sfc",
+   "sha256": "b9a688dcfcf9316227de98c305a260af35c80d0a0fd48bd227a21051159634a1",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/SBC/CPUSBC.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_STR_CPUSTR",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/STR/CPUSTR.sfc",
+   "sha256": "f8bd66164c369d956145c747d71ce59c252693a735cc644a34521a599cf6847a",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/STR/CPUSTR.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-CPU_TRN_CPUTRN",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-CPU/TRN/CPUTRN.sfc",
+   "sha256": "60776a7bfbdf3f1f0e57885e885c66b9c0ebfa7866f18fece8f8cefd82221ad1",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-CPU/TRN/CPUTRN.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-SPC700_ADC_SPC700ADC",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-SPC700/ADC/SPC700ADC.sfc",
+   "sha256": "4fa785418a109c0ef052cb9b71f55d37ee56834fca170fe1a0da784ee3df0e2e",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-SPC700/ADC/SPC700ADC.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": {
+     "status": "build-fail",
+     "tag": "recompiler",
+     "reason": "regen_project: maximum recursion depth exceeded"
+    }
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-SPC700_AND_SPC700AND",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-SPC700/AND/SPC700AND.sfc",
+   "sha256": "a4e7a9d6a926f5b575b2c3006b301bf837ed36072c9617776aab527706c3242d",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-SPC700/AND/SPC700AND.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": {
+     "status": "build-fail",
+     "tag": "recompiler",
+     "reason": "regen_project: maximum recursion depth exceeded"
+    }
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-SPC700_DEC_SPC700DEC",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-SPC700/DEC/SPC700DEC.sfc",
+   "sha256": "fe9254720e62b2aa953a42f50827facc12f7549ad8ca3775c89a5b65f4b55fdf",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-SPC700/DEC/SPC700DEC.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": {
+     "status": "build-fail",
+     "tag": "recompiler",
+     "reason": "regen_project: maximum recursion depth exceeded"
+    }
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-SPC700_EOR_SPC700EOR",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-SPC700/EOR/SPC700EOR.sfc",
+   "sha256": "061572e2ba5599f78c3573be3b538ba2ab67703529f7518eee8e8ce3e41372f1",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-SPC700/EOR/SPC700EOR.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": {
+     "status": "build-fail",
+     "tag": "recompiler",
+     "reason": "regen_project: maximum recursion depth exceeded"
+    }
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-SPC700_INC_SPC700INC",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-SPC700/INC/SPC700INC.sfc",
+   "sha256": "467376b5ab3cf83197553ec598f91645beef628dadbd43932b6e96d2fa17776b",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-SPC700/INC/SPC700INC.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": {
+     "status": "build-fail",
+     "tag": "recompiler",
+     "reason": "regen_project: maximum recursion depth exceeded"
+    }
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-SPC700_ORA_SPC700ORA",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-SPC700/ORA/SPC700ORA.sfc",
+   "sha256": "aefb416d0f681eed0975cfbee70fd3048f59154cd5502f550e48e80f789a0ab2",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-SPC700/ORA/SPC700ORA.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": {
+     "status": "build-fail",
+     "tag": "recompiler",
+     "reason": "regen_project: maximum recursion depth exceeded"
+    }
+   }
+  },
+  {
+   "id": "PeterLemon_SNES-CPUTest-SPC700_SBC_SPC700SBC",
+   "source": "higan",
+   "path": "PeterLemon/SNES-CPUTest-SPC700/SBC/SPC700SBC.sfc",
+   "sha256": "fcc6017db0560ce12ae029fa97947eedbd8eaf35dd32200c445281ca94cbae9b",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "picture",
+    "expected": "PeterLemon/SNES-CPUTest-SPC700/SBC/SPC700SBC.png"
+   },
+   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
+   "expect": {
+    "interp": "pass",
+    "compiled": {
+     "status": "build-fail",
+     "tag": "recompiler",
+     "reason": "regen_project: maximum recursion depth exceeded"
+    }
+   }
+  },
+  {
+   "id": "Sour_SnesTests_dma_irq_test_dma_irq_test",
+   "source": "higan",
+   "path": "Sour/SnesTests/dma_irq_test/dma_irq_test.sfc",
+   "sha256": "a16d684055caa1d2b2e37b312437164ef7088fd28847e88044ee129eeaee054a",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "all 19 values $0000 in ours vs README hardware values ($0002,$0002,$0001,...); bsnes matches the README",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "Sour_SnesTests_op_timing_test_op_timing_test_v2",
+   "source": "higan",
+   "path": "Sour/SnesTests/op_timing_test/op_timing_test_v2.sfc",
+   "sha256": "6881f66d7f833fbb062aba173b3946e204c7f43fc42acbf8278c705a01964b12",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": {
+     "status": "build-fail",
+     "tag": "recompiler",
+     "reason": "regen_project: maximum recursion depth exceeded"
+    }
+   }
+  },
+  {
+   "id": "Sour_SnesTests_timing_test_src_test",
+   "source": "higan",
+   "path": "Sour/SnesTests/timing_test/src/test.sfc",
+   "sha256": "59069559cbef96cc414b5655aa7903d2b98a1c07596e5038a56aa427fa98fea8",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "HDMA indirect and IRQ+NMI H-pos values differ; IRQ COUNT $10DD vs $10DE",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "Sour_SnesTests_timing_test_timing_test",
+   "source": "higan",
+   "path": "Sour/SnesTests/timing_test/timing_test.sfc",
+   "sha256": "bf19b0f04eb00e65194cda722379ecaf8d1aa34f9e2280850a434ecb6a8f99ea",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "HDMA indirect and IRQ+NMI H-pos values differ; IRQ COUNT $10DD vs $10DE",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "tepples-tellinglys_tellinglys",
+   "source": "higan",
+   "path": "tepples-tellinglys/tellinglys.sfc",
+   "sha256": "a204e05181351a1ce8775976fd509f274fbc9a647607bdad70b847349941c85d",
+   "frames": [
+    600,
+    1800,
+    3600
+   ],
+   "tag": "input",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "bsnes prints the (expected for emulators) \"Incorrect behavior\" screen; ours shows no text (input path)",
+   "input": [
+    "1 -",
+    "200 UP",
+    "207 -",
+    "223 DOWN",
+    "230 -",
+    "246 LEFT",
+    "253 -",
+    "269 RIGHT",
+    "276 -",
+    "292 A",
+    "299 -",
+    "315 B",
+    "322 -",
+    "338 X",
+    "345 -",
+    "361 Y",
+    "368 -",
+    "384 L",
+    "391 -",
+    "407 R",
+    "414 -",
+    "430 SELECT",
+    "437 -",
+    "453 START",
+    "460 -"
+   ],
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "tukuyomi-bsnes-tests_demo_mode3",
+   "source": "higan",
+   "path": "tukuyomi-bsnes-tests/demo_mode3.smc",
+   "sha256": "452f7c2b1af59127317ad392ba5b5f357f80001951aa035a28f1373b1611d79b",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "undisbeliever-inidisp_hdma-2100-glitch-2ch-0a",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/hdma-2100-glitch-2ch-0a.sfc",
+   "sha256": "f017025218801ca4bd1ee4369c88921a48678130ef3bf54e15788bd2814f1074",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_hdma-2100-glitch-2ch-81",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/hdma-2100-glitch-2ch-81.sfc",
+   "sha256": "3c9636f8443b4754488487bf60bd209240268d7d9450b7644170ac150fc3bc52",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_hdma-2100-glitch",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/hdma-2100-glitch.sfc",
+   "sha256": "f9d889e52607a6eddddb1b8507e255cea076a212dbb826ebdf9ca4df492260d1",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_hdma-21ff-2100-0f-glitch",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/hdma-21ff-2100-0f-glitch.sfc",
+   "sha256": "bed2af8e64d12a0b93cca396515612f8a9ef46cb24a13b01dad144937d45e0ca",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_hdma-21ff-2100-glitch",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/hdma-21ff-2100-glitch.sfc",
+   "sha256": "ecc9d7aa558cbf34989698179d28cad4510e17905324fed5e27e673253f4d69e",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_hdma-21ff-glitch",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/hdma-21ff-glitch.sfc",
+   "sha256": "d9b6111d66e7ad5b6475417d203240b47fc14248f0a16c51d472426aff8e787a",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_hdmaen_latch_test_2",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/hdmaen_latch_test_2.sfc",
+   "sha256": "047cda002127b3770a3915ebd7c1779ea0b68365d4afc0d555ca533674b73121",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "bsnes shows the red/white stripe pattern, ours a flat white frame (all stripe lines differ)",
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_hdmaen_latch_test",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/hdmaen_latch_test.sfc",
+   "sha256": "196a9ba7885073c9ce7210bc3de35fc82c824554c94742ff6c66816e5ff9ee2b",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "hdma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "bsnes shows the red/white stripe pattern, ours a flat white frame (all stripe lines differ)",
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_inidisp_brightness_delay",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/inidisp_brightness_delay.sfc",
+   "sha256": "3b396f4979f01ac68ffc9ea24c7417fdbd9406b49fccc6d35bf95353fc587a55",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "bsnes shifts the brightness change by a few dots on the stripes; ours changes at the line start",
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_inidisp_d7_glitch_test",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/inidisp_d7_glitch_test.sfc",
+   "sha256": "bfa2eab7ac8d7bb9792028f6a4b4520f668944ec35dd9f7940df6fc37fb77766",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_inidisp_enable_display_mid_frame",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/inidisp_enable_display_mid_frame.sfc",
+   "sha256": "c8568e7f7ac13f94503cf0b3d67f623fbc216f7ae9c25c6169ee56219bc1e747",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "~460 px differ on the enable line only",
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_inidisp_forgot_to_force_blank",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/inidisp_forgot_to_force_blank.sfc",
+   "sha256": "140223df9a1ea7558cadafbd1d4ca48acefc1112b82998624f681c82b33d55d0",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "different picture colours: bsnes drops VRAM writes made outside blank, ours accepts them",
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_inidisp_hammer_0f00",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/inidisp_hammer_0f00.sfc",
+   "sha256": "316745d7fc1474b32f4e0eab7e85f4ca1d35b357df6d24356365ab00d5de3f6b",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_inidisp_hammer_0f0f",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/inidisp_hammer_0f0f.sfc",
+   "sha256": "8a997ac38bf43273d4794901aa1c9799dd5bce8021db242356884b02a37bb7f8",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_inidisp_hammer_0f8f_fast",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/inidisp_hammer_0f8f_fast.sfc",
+   "sha256": "7a11766b4023eb9531c728dffd68e7a452d9962c5bdb33339c6b68778d45f4b4",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_inidisp_hammer_0f8f",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/inidisp_hammer_0f8f.sfc",
+   "sha256": "42b2307b15271bb581cc8bc8926db1f0d3b71f07517304a61d2fda7450d46911",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_inidisp_hammer_0f_long",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/inidisp_hammer_0f_long.sfc",
+   "sha256": "41b4cecbdb5e08cd55dad26343029edd815c49a9a8cec792ecbab3ae2cc715a8",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_inidisp_hammer_0f",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/inidisp_hammer_0f.sfc",
+   "sha256": "10991b6449606140d1715443c3d6d388d98a137723b0267a696c188710ed4e89",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_inidisp_hammer_8f0f",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/inidisp_hammer_8f0f.sfc",
+   "sha256": "1c5c3c43aa6677c9163249b7df12ee665186eb53732b9d49c4814ea8b63bdd2b",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "reference"
+   },
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_scpu-a-dma-bug-1",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/scpu-a-dma-bug-1.sfc",
+   "sha256": "e9ca995e598625fdb3183969e260b048663b080d9fc3eeafeae83da244e507ba",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "ours draws a solid fill; bsnes shows the 1-line glitch pattern over all 224 rows; WRAM differs in 6 bytes",
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_scpu-a-dma-bug-2",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/scpu-a-dma-bug-2.sfc",
+   "sha256": "e8a1a38239219f3dc2f93b9f30d08da0afd8bd8f4436d9c7e784d5ee8a3fe57f",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "ours draws a solid fill; bsnes shows the 1-line glitch pattern over all 224 rows; WRAM differs in 6 bytes",
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_scpu-a-dma-bug-3",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/scpu-a-dma-bug-3.sfc",
+   "sha256": "77b6bf4c0b227a3de847c9f3894352ab34833226cbee0164989b87f1e66f3981",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "ours draws a solid fill; bsnes shows the 1-line glitch pattern over all 224 rows; WRAM differs in 6 bytes",
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_scpu-a-dma-bug-5",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/scpu-a-dma-bug-5.sfc",
+   "sha256": "c98e282371a4f8f511f2da7acb1439cc665549d70e3d48c62252c6748a18738a",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "ours draws a solid fill; bsnes shows the 1-line glitch pattern over all 224 rows; WRAM differs in 6 bytes",
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_scpu-a-dma-bug-ch0",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/scpu-a-dma-bug-ch0.sfc",
+   "sha256": "021ba6ca3ce3fafa0971f5be53a3aa101e980774a6cabfcf922ce357eea9c4c3",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "ours draws a solid fill; bsnes shows the 1-line glitch pattern over all 224 rows; WRAM differs in 6 bytes",
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_scpu-a-dma-bug-fix2",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/scpu-a-dma-bug-fix2.sfc",
+   "sha256": "c96d21f22189527cfe44bdf6d0c1f26813044cab359a30f69396997775e78d26",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "ours draws a solid fill; bsnes shows the 1-line glitch pattern over all 224 rows; WRAM differs in 6 bytes",
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_scpu-a-dma-bug-fix",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/scpu-a-dma-bug-fix.sfc",
+   "sha256": "5f0d455f3eb949b7f346a7982a2a8f6b70fdc86c0d2c79d6a6b32c5725cdcb8a",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "ours draws a solid fill; bsnes shows the 1-line glitch pattern over all 224 rows; WRAM differs in 6 bytes",
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_scpu-a-dma-bug-r2",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/scpu-a-dma-bug-r2.sfc",
+   "sha256": "d40e29d683524e90fbb49681665216cced3b8acf684886998fe906def5d86523",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "ours draws a solid fill; bsnes shows the 1-line glitch pattern over all 224 rows; WRAM differs in 6 bytes",
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_scpu-a-dma-bug-strange",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/scpu-a-dma-bug-strange.sfc",
+   "sha256": "a11117c99363f5fec3339bce225340d5441a901bdcb2252fa2ede94c810f675e",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "ours draws a solid fill; bsnes shows the 1-line glitch pattern over all 224 rows; WRAM differs in 6 bytes",
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "undisbeliever-inidisp_scpu-a-dma-bug-two-regs",
+   "source": "higan",
+   "path": "undisbeliever-inidisp/scpu-a-dma-bug-two-regs.sfc",
+   "sha256": "4d1968cfd14acf253e24114b857ca0855749f493e1ebe2169ac04f528f1082eb",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "dma",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "ours draws a solid fill; bsnes shows the 1-line glitch pattern over all 224 rows; WRAM differs in 6 bytes",
+   "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
+  },
+  {
+   "id": "VitorVilela7_SnesSpeedTest_speed_test_v51",
+   "source": "higan",
+   "path": "VitorVilela7/SnesSpeedTest/speed_test_v51.sfc",
+   "sha256": "21c24e4b0ec2cb32eeba25c5311aa39bd3228fc1327d2719c0b88671884c2541",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "sa1",
+   "verdict": {
+    "kind": "reference"
+   },
+   "reason": "SA-1 speeds differ in 5th digit, e.g. DMA ROM",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  },
+  {
+   "id": "gilyon_cputest-basic",
+   "source": "gilyon",
+   "path": "cputest/cputest-basic.sfc",
+   "sha256": "d479bde706b9e16d76c0dfe98e2b2d3f5348f9dcb911e6a36b898f4201fc98bb",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Success"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "gilyon_cputest-full",
+   "source": "gilyon",
+   "path": "cputest/cputest-full.sfc",
+   "sha256": "f61de78d346a68c166d67472a414e5d207368889d37b977d1338f9221ca6400e",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "cpu",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Success"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   },
+   "reason": "unclassified: text 'Failed'"
+  },
+  {
+   "id": "gilyon_spctest",
+   "source": "gilyon",
+   "path": "spctest/spctest.sfc",
+   "sha256": "3909f03d55b07081a4e9ac437ba5179731ec6c8ac3c715f712daec0f398dde63",
+   "frames": [
+    600,
+    1800
+   ],
+   "tag": "smp",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "Success"
+    ],
+    "fail": [
+     "Failed"
+    ]
+   },
+   "expect": {
+    "interp": "pass",
+    "compiled": "pass"
+   }
+  },
+  {
+   "id": "factory_test_program",
+   "source": "factory",
+   "path": "",
+   "frames": [
+    1800,
+    3600
+   ],
+   "tag": "ppu",
+   "verdict": {
+    "kind": "bytes",
+    "checks": [
+     {
+      "mem": "wram",
+      "addr": "0x62",
+      "len": 18,
+      "equals": "0xFF"
+     },
+     {
+      "mem": "wram",
+      "addr": "0x75",
+      "len": 1,
+      "equals": "0xFF"
+     }
+    ]
+   },
+   "input": [
+    "300 START",
+    "306 -"
+   ],
+   "reason": "Electronics Test sums $6F (VRAM address remap modes ignored) and $70 (vblank at line 225 regardless of overscan) are not $FF",
+   "expect": {
+    "interp": "fail",
+    "compiled": {
+     "status": "build-fail",
+     "tag": "recompiler",
+     "reason": "regen_project: maximum recursion depth exceeded"
+    }
+   }
+  },
+  {
+   "id": "retroregen_snes_test",
+   "source": "retroregen",
+   "path": "",
+   "frames": [
+    1800,
+    2400
+   ],
+   "tag": "irq",
+   "verdict": {
+    "kind": "text",
+    "pass": [
+     "PASS"
+    ],
+    "fail": [
+     "FAIL"
+    ]
+   },
+   "input": [
+    "420 START",
+    "426 -",
+    "480 DOWN",
+    "486 -",
+    "500 DOWN",
+    "506 -",
+    "520 A",
+    "526 -",
+    "1320 DOWN",
+    "1324 -",
+    "1330 DOWN",
+    "1334 -",
+    "1340 DOWN",
+    "1344 -",
+    "1350 DOWN",
+    "1354 -",
+    "1360 DOWN",
+    "1364 -",
+    "1370 DOWN",
+    "1374 -",
+    "1380 DOWN",
+    "1384 -",
+    "1390 DOWN",
+    "1394 -",
+    "1400 DOWN",
+    "1404 -",
+    "1410 DOWN",
+    "1414 -",
+    "1420 DOWN",
+    "1424 -",
+    "1430 DOWN",
+    "1434 -",
+    "1440 DOWN",
+    "1444 -",
+    "1500 A",
+    "1506 -"
+   ],
+   "reason": "TIMING X-CHK page: S-CPU timers vs S-PPU2 line count, \"EXPECTED 00F0 GOT ...\" (the other RetroRegen failures: sprite limits, overscan line)",
+   "expect": {
+    "interp": "fail",
+    "compiled": "fail"
+   }
+  }
+ ]
+}
