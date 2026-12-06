@@ -337,6 +337,15 @@ echo "=== interpreter and bridge ==="
     -lm -o "$OUT/bridge_test"
 "$OUT/bridge_test"
 
+echo "=== AOT cycle shape table (derived from interp816) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -O1 \
+    -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/interp816/aot_cycle_shapes_test.c" \
+    "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    -o "$OUT/aot_cycle_shapes_test"
+"$OUT/aot_cycle_shapes_test"
+
 echo "=== DSP-1 bus/core shell ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
