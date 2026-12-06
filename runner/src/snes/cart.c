@@ -477,11 +477,13 @@ case CART_CX4: {
   return cart_rom_at(cart, off);
 }
 
-uint8_t cart_read(Cart* cart, uint8_t bank, uint16_t adr) {
-  return cart_read_open_bus(cart, bank, adr, 0);
-}
-
-uint8_t cart_read_open_bus(Cart* cart, uint8_t bank, uint16_t adr, uint8_t open_bus) {
+#if defined(__GNUC__)
+#define CART_READ_INLINE static inline __attribute__((always_inline))
+#else
+#define CART_READ_INLINE static inline
+#endif
+/* One body, two entry points: cart_read (open bus 0, a constant here) keeps its cost. */
+CART_READ_INLINE uint8_t cart_read_impl(Cart* cart, uint8_t bank, uint16_t adr, uint8_t open_bus) {
   switch(cart->type) {
     case 0:
       assert(0);
@@ -577,6 +579,14 @@ case CART_CX4:
   }
   assert(0);
   return 0;
+}
+
+uint8_t cart_read(Cart* cart, uint8_t bank, uint16_t adr) {
+  return cart_read_impl(cart, bank, adr, 0);
+}
+
+uint8_t cart_read_open_bus(Cart* cart, uint8_t bank, uint16_t adr, uint8_t open_bus) {
+  return cart_read_impl(cart, bank, adr, open_bus);
 }
 
 void cart_write(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val) {
