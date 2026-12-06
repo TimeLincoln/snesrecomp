@@ -644,7 +644,10 @@ static uint32_t interp816_adrIdx(Interp816* cpu, uint32_t* low) {
   uint8_t adr = interp816_readOpcode(cpu);
   if(cpu->dp & 0xff) { cpu->cyclesUsed++; interp816_idle(cpu); } // dpr not 0: 1 extra cycle
   interp816_idle(cpu); // indexing
-  uint16_t pointer = interp816_readWord(cpu, interp816_dpAdr(cpu, adr + cpu->x), interp816_dpAdr(cpu, adr + cpu->x + 1u));
+  uint32_t pl = interp816_dpAdr(cpu, adr + cpu->x), ph = interp816_dpAdr(cpu, adr + cpu->x + 1u);
+  /* Emulation mode, DL != 0: the pointer's high byte still wraps inside the page of the low byte. */
+  if(cpu->e && (cpu->dp & 0xff)) { pl = (cpu->dp + adr + cpu->x) & 0xffff; ph = (pl & 0xff00) | ((pl + 1) & 0xff); }
+  uint16_t pointer = interp816_readWord(cpu, pl, ph);
   *low = (cpu->db << 16) + pointer;
   return ((cpu->db << 16) + pointer + 1) & 0xffffff;
 }
