@@ -16,6 +16,7 @@ extern uint32_t g_interp816_cur_pc;
 #include "sdd1.h"
 
 static int cart_log_hash_enabled(void);
+static uint64_t cart_chip_clock(const Cart *cart);
 static void cart_note_cpu_cycle_hashed(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind);
 static uint8_t cart_readLorom(Cart* cart, uint8_t bank, uint16_t adr);
 static void cart_writeLorom(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val);
@@ -56,6 +57,7 @@ void cart_reset(Cart* cart) {
   if (cart->sa1) sa1_reset(cart->sa1);
   if (cart->sdd1) sdd1_reset(cart->sdd1);
   cart->lazyTarget = 0;
+  cart->lazyClock = cart_chip_clock(cart);
 }
 
 void cart_saveload(Cart *cart, SaveLoadInfo *sli) {
@@ -77,6 +79,7 @@ void cart_saveload(Cart *cart, SaveLoadInfo *sli) {
     sa1_saveload(cart->sa1, sli);
   }
   cart->lazyTarget = 0;
+  cart->lazyClock = cart_chip_clock(cart);
 }
 
 void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
@@ -133,6 +136,8 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
     cart->noteCpuCycle = cart_log_hash_enabled()
         ? cart_note_cpu_cycle_hashed : cart_note_cpu_cycle;
   }
+  cart->lazyTarget = 0;
+  cart->lazyClock = 0;   /* fresh chips are at clock 0 */
 }
 
 /* ── Lazy synchronisation of the SuperFX, Cx4 and DSP-1 ─────────────────────
@@ -151,6 +156,7 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
  * enhancements, a Cx4 RAM-write observer) stay eager. S-DD1's sync is empty.
  * The catch-up is chunked so no single call nears a chip's runaway guard. */
 #define CART_LAZY_CHUNK (1ull << 22)
+#define SFX_SFR_G 0x20u   /* SuperFx SFR.G (running) */
 
 static int cart_lazy_enabled(void) {
   static int on = -1;
@@ -185,8 +191,11 @@ void cart_catch_up_coprocessors(Cart *cart) {
   }
 }
 
-static int cart_lazy_chip_ok(const Cart *cart) {
-  if (cart->superfx) return superfx_lazy_ok(cart->superfx);
+static inline int cart_lazy_chip_ok(const Cart *cart) {
+  if (cart->superfx) {
+    const SuperFx *f = cart->superfx;   /* superfx_lazy_ok, inline */
+    return f->pc_hook_count == 0 && f->enhancement_mode == kSuperFxEnhancement_None && !f->presentation;
+  }
   if (cart->cx4) return cx4_lazy_ok(cart->cx4);
   return 1;
 }
@@ -194,13 +203,20 @@ static int cart_lazy_chip_ok(const Cart *cart) {
 void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) {
   if (!cart) return;
   if (cart->superfx || cart->cx4 || cart->dsp1) {
-    const uint64_t clk = cart_chip_clock(cart);
-    const uint64_t pending = cart->lazyTarget > clk ? cart->lazyTarget : clk;
-    if (cart_lazy_enabled() && cart_lazy_chip_ok(cart) && master_clock >= pending) {
-      if (master_clock > clk) cart->lazyTarget = master_clock;
+    if (cart_lazy_enabled() && cart_lazy_chip_ok(cart)) {
+      if (master_clock > cart->lazyClock) {
+        cart->lazyClock = cart->lazyTarget = master_clock;   /* the common case: just note it */
+      } else if (master_clock < cart->lazyClock) {
+        /* The chips' reset path (clock set back, credit dropped): it must see
+         * the chip at the recorded clock first, then applies at once. */
+        cart_catch_up_coprocessors(cart);
+        cart_chip_sync(cart, master_clock);
+        cart->lazyClock = master_clock;
+      }
     } else {
       cart_catch_up_coprocessors(cart);
       cart_chip_sync(cart, master_clock);
+      cart->lazyClock = master_clock;
     }
   }
   /* S-DD1: sdd1_sync is empty; nothing to run or defer. */
@@ -220,13 +236,20 @@ int cart_coproc_irq_pending(Cart *cart) {
   if (cart->superfx) {
     SuperFx *f = cart->superfx;
     if (f->irq_pending) return 1;   /* only an S-CPU read of $3031 clears it */
-    if (cart->lazyTarget && superfx_irq_possible(f)) cart_catch_up_coprocessors(cart);
-    if (f->irq_pending) return 1;
+    /* superfx_irq_possible, inline: STOP raises the line only while the GSU
+     * runs and CFGR.IRQ is clear. */
+    if (cart->lazyTarget && !(f->cfgr & 0x80) && ((f->sfr & SFX_SFR_G) || f->romcl || f->ramcl)) {
+      cart_catch_up_coprocessors(cart);
+      return f->irq_pending;
+    }
+    return 0;
   }
   if (cart->cx4) {
     if (cx4_irq_pending(cart->cx4)) return 1;
-    if (cart->lazyTarget && cx4_irq_possible(cart->cx4)) cart_catch_up_coprocessors(cart);
-    if (cx4_irq_pending(cart->cx4)) return 1;
+    if (cart->lazyTarget && cx4_irq_possible(cart->cx4)) {
+      cart_catch_up_coprocessors(cart);
+      return cx4_irq_pending(cart->cx4);
+    }
   }
   return 0;
 }
@@ -237,6 +260,7 @@ void cart_saveload_clocks(Cart *cart, SaveLoadInfo *sli) {
   cx4_saveload_clock(cart->cx4, sli);
   dsp1_saveload_clock(cart->dsp1, sli);
   cart->lazyTarget = 0;
+  cart->lazyClock = cart_chip_clock(cart);
 }
 
 /* Which S-CPU accesses to a SuperFX board can see the GSU's progress, judged
@@ -247,7 +271,6 @@ void cart_saveload_clocks(Cart *cart, SaveLoadInfo *sli) {
  *  - ROM: the value depends on the GSU only while it runs and owns ROM
  *    (G and SCMR.RON): then G itself may have dropped (STOP);
  *  - RAM: the GSU writes it while it runs or has an access in flight. */
-#define SFX_SFR_G 0x20u
 static inline int cart_sfx_rom_depends(const SuperFx *f) {
   return (f->sfr & SFX_SFR_G) && (f->scmr & 0x10u);
 }

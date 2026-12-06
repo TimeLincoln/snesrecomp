@@ -32,6 +32,10 @@ struct Cart {
    * DSP-1 would have been synced to had every boundary run it; 0 = none
    * pending. The chip itself lags until something observes it. */
   uint64_t lazyTarget;
+  /* The clock the chip has been (eagerly) synced to, or would have been: the
+   * last clock passed to cart_sync_coprocessors, or the chip's own after a
+   * load/reset. >= the chip's clock; lazyTarget is it while the chip lags. */
+  uint64_t lazyClock;
   /* cart_note_cpu_cycle where a coprocessor times itself against the S-CPU's cycles, else
    * NULL: the console calls it through here, with no link dependency on the cart. */
   void (*noteCpuCycle)(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind);
