@@ -335,7 +335,7 @@ void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) {
     (void)cart; (void)master_clock;
 }
 void cart_catch_up_coprocessors(Cart *cart) { (void)cart; }
-int cart_coproc_irq_pending(Cart *cart) { (void)cart; return 0; }
+int cart_coproc_irq_slow(Cart *cart) { (void)cart; return 0; }
 /* What the cart's coprocessors guarantee: UINT64_MAX (nothing changes) unless a
  * case lowers it. */
 static uint64_t g_test_quiet = UINT64_MAX;

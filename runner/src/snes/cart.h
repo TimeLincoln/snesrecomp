@@ -36,6 +36,8 @@ struct Cart {
    * last clock passed to cart_sync_coprocessors, or the chip's own after a
    * load/reset. >= the chip's clock; lazyTarget is it while the chip lags. */
   uint64_t lazyClock;
+  /* The chip's IRQ-line byte (SuperFx.irq_pending / Cx4 irq_line), or NULL (then the slow path decides). */
+  const volatile uint8_t *coprocIrq;
   /* cart_note_cpu_cycle where a coprocessor times itself against the S-CPU's cycles, else
    * NULL: the console calls it through here, with no link dependency on the cart. */
   void (*noteCpuCycle)(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind);
@@ -233,8 +235,17 @@ void cart_sync_coprocessors(Cart *cart, uint64_t master_clock);
  * cart_sync_coprocessors recorded. Idempotent; no-op when nothing lags. */
 void cart_catch_up_coprocessors(Cart *cart);
 /* The SuperFX/Cx4 IRQ lines (not the SA-1's), as the chips hold them at the
- * recorded clock. Catches up only when the chip could have raised the line. */
-int cart_coproc_irq_pending(Cart *cart);
+ * recorded clock. Catches up only when the chip could have raised the line.
+ * Inline fast path: an asserted line stays asserted until an S-CPU access;
+ * nothing lagging and nothing asserted is false. */
+int cart_coproc_irq_slow(Cart *cart);
+static inline int cart_coproc_irq_pending(Cart *cart) {
+  if (cart->coprocIrq) {
+    if (*cart->coprocIrq) return 1;
+    if (!cart->lazyTarget) return 0;
+  }
+  return cart_coproc_irq_slow(cart);
+}
 /* RTLS execution-state clocks of the Cx4 and DSP-1: catches up first, and
  * drops the pending target (a load replaces the clock it was relative to). */
 void cart_saveload_clocks(Cart *cart, SaveLoadInfo *sli);

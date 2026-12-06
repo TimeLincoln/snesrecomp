@@ -79,6 +79,8 @@ uint8_t cx4_read_vector_override(Cx4 *cx4, uint16_t addr);
 /* The Cx4 can assert the CPU IRQ line when it halts (if IRQs are enabled).
  * Mirrors superfx->irq_pending; consumers must OR it into their IRQ check. */
 int cx4_irq_pending(const Cx4 *cx4);
+/* The IRQ-line byte itself (cart.c's inline IRQ fast path). */
+const volatile uint8_t *cx4_irq_line_ptr(const Cx4 *cx4);
 void cx4_irq_acknowledge(Cx4 *cx4);
 
 void cx4_saveload(Cx4 *cx4, struct SaveLoadInfo *sli);

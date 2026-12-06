@@ -1073,6 +1073,7 @@ uint8_t cx4_read_vector_override(Cx4 *c, uint16_t addr) {
 }
 
 int cx4_irq_pending(const Cx4 *c) { return c ? c->irq_line : 0; }
+const volatile uint8_t *cx4_irq_line_ptr(const Cx4 *c) { return c ? &c->irq_line : NULL; }
 
 /* Idle as cx4_sync's fast path defines it (every cx4_main would be a no-op):
  * halted, no cache load, DMA or bus access pending, not locked or suspended;

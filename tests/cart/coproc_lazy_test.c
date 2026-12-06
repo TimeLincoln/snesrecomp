@@ -124,6 +124,11 @@ static void twin_init(Twin *t, Kind k) {
   }
 }
 
+static void twin_irq_wire(Twin *t) {   /* what cart_load does */
+  t->cart.coprocIrq = t->cart.superfx ? (const volatile uint8_t *)&t->cart.superfx->irq_pending
+                    : t->cart.cx4 ? cx4_irq_line_ptr(t->cart.cx4) : NULL;
+}
+
 static void twin_free(Twin *t) {
   superfx_destroy(t->cart.superfx);
   cx4_destroy(t->cart.cx4);
@@ -162,6 +167,8 @@ static void run_twin(Kind k, const char *name, unsigned ticks, uint64_t max_step
   static Twin e, l;
   twin_init(&e, k);
   twin_init(&l, k);
+  twin_irq_wire(&e);
+  twin_irq_wire(&l);
   char what[160];
   uint64_t clk = 1000;
   unsigned irq_e_first = 0, irq_l_first = 0, reads = 0, irq_samples = 0, lagged = 0;

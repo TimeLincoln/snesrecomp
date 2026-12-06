@@ -138,6 +138,8 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
   }
   cart->lazyTarget = 0;
   cart->lazyClock = 0;   /* fresh chips are at clock 0 */
+  cart->coprocIrq = cart->superfx ? (const volatile uint8_t *)&cart->superfx->irq_pending
+                  : cart->cx4 ? cx4_irq_line_ptr(cart->cx4) : NULL;
 }
 
 /* ── Lazy synchronisation of the SuperFX, Cx4 and DSP-1 ─────────────────────
@@ -182,6 +184,10 @@ void cart_catch_up_coprocessors(Cart *cart) {
   const uint64_t target = cart->lazyTarget;
   cart->lazyTarget = 0;
   uint64_t clk = cart_chip_clock(cart);
+  if (target > clk && target - clk <= CART_LAZY_CHUNK) {   /* the usual span: one call */
+    cart_chip_sync(cart, target);
+    return;
+  }
   while (clk < target) {
     const uint64_t step = target - clk > CART_LAZY_CHUNK ? clk + CART_LAZY_CHUNK : target;
     cart_chip_sync(cart, step);
@@ -231,7 +237,7 @@ static inline void cart_sync_full(Cart *cart, uint64_t master_clock) {
   cart_catch_up_coprocessors(cart);
 }
 
-int cart_coproc_irq_pending(Cart *cart) {
+int cart_coproc_irq_slow(Cart *cart) {
   if (!cart) return 0;
   if (cart->superfx) {
     SuperFx *f = cart->superfx;

@@ -27,6 +27,7 @@ uint64_t cx4_clock(const Cx4 *c) { STUB_UNUSED(c); return 0; }
 int cx4_lazy_ok(const Cx4 *c) { STUB_UNUSED(c); return 1; }
 int cx4_irq_possible(const Cx4 *c) { STUB_UNUSED(c); return 0; }
 int cx4_irq_pending(const Cx4 *c) { STUB_UNUSED(c); return 0; }
+const volatile uint8_t *cx4_irq_line_ptr(const Cx4 *c) { STUB_UNUSED(c); return NULL; }
 void cx4_saveload_clock(Cx4 *c, struct SaveLoadInfo *s) { STUB_UNUSED(c); STUB_UNUSED(s); }
 void cx4_sync(Cx4 *c, uint64_t t) { STUB_UNUSED(c); STUB_UNUSED(t); }
 void cx4_write(Cx4 *c, uint16_t a, uint8_t v) { STUB_UNUSED(c); STUB_UNUSED(a); STUB_UNUSED(v); }
