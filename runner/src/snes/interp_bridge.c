@@ -2318,8 +2318,19 @@ static void aot_resume_walk(int slot, uint32_t pc, uint16_t at_s,
     aot_resume_push(chain, k);
 }
 
+/* The frame records of a deadline unwind (s_aot_resume) are the older way back into compiled code. The owner-root probe
+ * (aot_owner_root_on) enters a compiled variant at ANY instruction edge it holds, so a deadline resume works without a
+ * record: the frame the unwind left is re-entered at the stop PC as a root, and the returns of its callers are probed
+ * in turn. SNESRECOMP_AOT_RECORDS=0 (default 1) stops the records being made, so the probe is the only resume path;
+ * once a verification run shows no difference (lockstep, tiers, hashes, cost) the record code below can be deleted. */
+static int s_aot_records = -1;
+static int aot_records_on(void) {
+    if (s_aot_records < 0) { const char *e = getenv("SNESRECOMP_AOT_RECORDS"); s_aot_records = !(e && e[0] == '0'); }
+    return s_aot_records;
+}
+void interp_bridge_set_aot_records(int on) { s_aot_records = on != 0; }
 static void aot_resume_capture(const CpuState *cpu, uint32_t pc24) {
-    if (!aot_resume_on() || !cpu) return;
+    if (!aot_resume_on() || !cpu || !aot_records_on()) return;
     CpuTailcallContextSave tc;
     cpu_tailcall_context_save(&tc);
     if (tc.valid) return; /* a tail callee yielded before adopting its frame */
@@ -2348,7 +2359,7 @@ static int aot_resume_take_handback(uint32_t pc24) {
 }
 static void aot_resume_capture_tail(const CpuState *cpu, uint32_t pc24,
                                     uint16_t entry_s, uint8_t hrv) {
-    if (!aot_resume_on() || !cpu) return;
+    if (!aot_resume_on() || !cpu || !aot_records_on()) return;
     s_aot_captured = 1;
     AotResumeRec chain[AOT_RESUME_RECS];
     int slot = g_recomp_stack_top - 1;

@@ -340,6 +340,9 @@ enum { EDGE_IRQ_UNWIND = 0, EDGE_IRQ_WAIT = 1, EDGE_IRQ_TAKEN = 2, EDGE_IRQ_DIVE
 void interp_bridge_set_edge_irq_hook(int (*hook)(uint32_t edge_pc24, uint64_t *next_deadline,
                                                  uint32_t *redirect_pc24));
 uint64_t interp_bridge_edge_irq_count(void);
+/* Frame records of a deadline unwind on/off (SNESRECOMP_AOT_RECORDS, default on): off leaves the owner-root probe as the
+ * only way back into compiled code. */
+void interp_bridge_set_aot_records(int on);
 /* The handler of an interrupt the host already entered, run to its RTI from inside a compiled frame (a nested
  * interp_bridge_run_interrupt that the frame's own deadline polls do not see). */
 int interp_bridge_run_interrupt_nested(CpuState *cpu, uint32_t entry_pc24);

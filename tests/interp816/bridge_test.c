@@ -2552,6 +2552,38 @@ int main(int argc, char **argv) {
     }
     printf("S8c an IRQ at a compiled edge: taken in place, waited for, diverted to the owner, or unwound\n");
 
+    /* S8d (task D): a deadline unwind of a compiled frame is resumed by the owner-root probe alone. The root polls a
+     * deadline at its first edge and unwinds (run 1); the next run starts at that PC with the deadline gone and must
+     * re-enter the variant, with the frame records on (default) and with them off (SNESRECOMP_AOT_RECORDS=0): same
+     * entries, same state, same resume PC. */
+    for (int records = 1; records >= 0; records--) {
+      memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);
+      interp_bridge_set_aot_records(records);
+      g_test_owner_root = 1; g_test_resume_count = 1; g_test_snes.aluCtr = 0;
+      g_s8o_calls = 0; g_s8b_on = 1; g_s8b_hook_calls = 0; g_s8b_poll_fired = 0;
+      g_c.master_cycles = 900;
+      interp_bridge_set_master_deadline(1000);
+      uint8_t prog[] = {0xEA, 0xEA, 0x4C,0x02,0x80};
+      load(0x8000, prog, sizeof prog);
+      uint8_t after[] = {0x1A, 0x4C,0x01,0x90};
+      load(0x9000, after, sizeof after);
+      RAM[0x0200] = 0xFF; RAM[0x0201] = 0x8F;
+      g_c.S = 0x01FF;
+      (void)interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      CHECK(g_s8o_calls == 1 && g_s8b_poll_fired == 1 && interp_bridge_lle_resume_pc() == S8O_PC,
+            "S8d run 1 (records %d): calls=%d fired=%d resume=$%06X exp 1/1/$%06X", records, g_s8o_calls,
+            g_s8b_poll_fired, (unsigned)interp_bridge_lle_resume_pc(), (unsigned)S8O_PC);
+      interp_bridge_set_master_deadline(0);
+      (void)interp_bridge_run_until_quiescent(&g_c, S8O_PC);
+      CHECK(g_s8o_calls == 2 && g_s8b_poll_fired == 1 && g_c.A == 0x0043 && interp_bridge_lle_resume_pc() == 0x009001,
+            "S8d run 2 (records %d): calls=%d fired=%d A=%04X resume=$%06X exp 2/1/0043/$009001", records,
+            g_s8o_calls, g_s8b_poll_fired, g_c.A, (unsigned)interp_bridge_lle_resume_pc());
+      g_s8b_on = 0; g_test_owner_root = 0; g_test_resume_count = 0;
+    }
+    interp_bridge_set_aot_records(1);
+    printf("S8d a deadline resume works through the owner-root probe with and without frame records\n");
+
     /* S8v: the same suspended frame as S8r, but the resume table refuses its
      * variant. Nothing re-enters compiled code: the interpreter runs the
      * instruction at the record's PC itself (a JMP to itself, so the run ends
