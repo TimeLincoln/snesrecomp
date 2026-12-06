@@ -61,7 +61,7 @@ struct Snes {
   /* Multiply/divide in flight ($4203/$4206), outside the frozen
    * hPos..divideResult blob; serialized explicitly in RTLS v13. aluKind: 0
    * none, 1 multiply, 2 divide. aluCtr: steps left. aluShift: the addend or
-   * divisor register. aluEpoch: access clock the next step is counted from. */
+   * divisor register. aluEpoch: S-CPU cycle number whose step ran last. */
   uint8_t aluKind;
   uint8_t aluCtr;
   uint32_t aluShift;

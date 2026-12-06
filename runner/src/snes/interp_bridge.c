@@ -213,7 +213,11 @@ typedef struct { uint16_t end; uint8_t speed, read; } BridgeCycle;
 static BridgeCycle s_cycles[kBridgeCycleMax];
 static unsigned s_ncycles;
 static uint32_t s_interp_idle_master;
+/* Every S-CPU bus cycle and internal cycle the interpreter has run, in order: the multiply/divide unit steps
+ * once per cycle (snes.c snes_alu_sync). */
+static uint64_t s_cpu_cycle_index;
 static void bridge_note_cycle(unsigned speed, bool read) {
+    s_cpu_cycle_index++;
     if (s_ncycles < kBridgeCycleMax)
         s_cycles[s_ncycles] = (BridgeCycle){
             (uint16_t)(s_interp_bus_master + s_interp_idle_master), (uint8_t)speed, read};
@@ -351,6 +355,7 @@ static void bridge_timing_bus(uint32_t adr, bool read) {
  * cycle (MesenCE's sample point), for the low and high byte of the access the
  * interpreter is making. Valid while s_interp_bus_timing_active. */
 static uint16_t s_access_adr;
+static bool s_access_word;
 static uint32_t s_access_lead_lo, s_access_lead_hi;
 /* Internal cycles of the running instruction so far (6 master clocks each,
  * reported in bus order by interp816), and how many of them preceded the
@@ -372,6 +377,7 @@ static void bridge_note_access(uint32_t adrl, int word) {
     const unsigned sl = bridge_region_speed(adrl);
     const unsigned sh = word ? bridge_region_speed(adrl + 1) : 0;
     s_access_adr = (uint16_t)adrl;
+    s_access_word = word != 0;
     s_access_lead_lo = (uint32_t)(s_interp_bus_master - sl - sh + 2);
     s_access_lead_hi = s_access_lead_lo + sl;
     s_access_idle = s_interp_idle_master;
@@ -664,6 +670,15 @@ uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) {
     if (!s_interp_bus_timing_active || !s_access_adr) return fallback;
     if (adr == s_access_adr) return s_access_lead_lo;
     if (adr == (uint16_t)(s_access_adr + 1)) return s_access_lead_hi;
+    return fallback;
+}
+
+/* The index (bridge_note_cycle's count) of the bus cycle of the register access at `adr` the interpreter is making,
+ * or `fallback` when its cycle is not known (compiled code, a DMA). */
+uint64_t interp_bridge_access_cycle(uint16_t adr, uint64_t fallback) {
+    if (!s_interp_bus_timing_active || !s_access_adr) return fallback;
+    if (adr == s_access_adr) return s_cpu_cycle_index - (s_access_word ? 1u : 0u);
+    if (s_access_word && adr == (uint16_t)(s_access_adr + 1)) return s_cpu_cycle_index;
     return fallback;
 }
 
