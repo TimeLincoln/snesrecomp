@@ -39,15 +39,17 @@ static void apu_native_timer(Timer *timer, uint32_t clocks, unsigned period,
   } while (1);
 }
 
-/* The span loop with the opcode variant fixed by the caller. Returns the clocks left. *done is set when the run ends
- * (held); otherwise the loop returned so the caller chooses the variant again: right after the opcode that saw TEST
- * leave its default (fast) or return to it (general), before its first span. */
-static inline __attribute__((always_inline)) uint32_t apu_native_loop(Apu *apu, uint32_t clocks, const bool general, bool *done) {
+/* The span loop with the opcode variant fixed by the caller; the budget is apu->runLeft (a field, so that a TEST write in the
+ * fast variant can pull it to 0, apu_leaveFastLoop). *done is set when the run ends (held). Otherwise the loop returned so
+ * the caller chooses the variant again: the general loop right after the opcode that saw TEST return to its default,
+ * the fast loop when runLeft reached 0 early. That last iteration is a span of 0 clocks (the opcode just run, its cost
+ * left in cpuCyclesLeft): everything in it is a no-op for a span of 0, the DSP step at a sample boundary included. */
+static inline __attribute__((always_inline)) void apu_native_loop(Apu *apu, const bool general, bool *done) {
   const bool per_clock = dsp_perClock();
-  while (clocks) {
+  while (apu->runLeft) {
     apu_drainPortQueue(apu);
     if (!apu->cpuCyclesLeft) {
-      if (apu_holdOpcode(apu)) { apu->held = true; *done = true; return clocks; }
+      if (apu_holdOpcode(apu)) { apu->held = true; *done = true; return; }
 #if SNESRECOMP_SPC_DIAGNOSTICS
       g_spc_pc_histogram[apu->spc->pc]++;
       if (apu->spc->pc > g_spc_pc_max_seen)
@@ -55,21 +57,19 @@ static inline __attribute__((always_inline)) uint32_t apu_native_loop(Apu *apu, 
 #endif
       if (general) {
         apu->cpuCyclesLeft = (uint8_t)spc_runOpcodeGeneral(apu->spc);
-        if (!APU_GENERAL(apu)) return clocks;
+        if (!APU_GENERAL(apu)) return;
       } else {
-        const int cost = spc_runOpcodeFast(apu->spc);
-        apu->cpuCyclesLeft = (uint8_t)(cost & 0xff);
-        if (cost & SPC_LEAVE_FAST) return clocks;
+        apu->cpuCyclesLeft = (uint8_t)spc_runOpcodeFast(apu->spc);
       }
     }
     uint32_t span = apu->cpuCyclesLeft;
     if (!per_clock) {
       const unsigned sample_phase = apu->cycles & 31u;
-      if (!sample_phase) dsp_cycle(apu->dsp);
+      if (!sample_phase && apu->runLeft) dsp_cycle(apu->dsp);  /* not in the span of 0 that ends a fast loop */
       const unsigned to_sample = 32u - sample_phase;
       if (span > to_sample) span = to_sample;
     }
-    if (span > clocks) span = clocks;
+    if (span > apu->runLeft) span = apu->runLeft;
     if (apu->portQHead != apu->portQTail) {
       const ApuPortWrite *write =
           &apu->portQueue[apu->portQHead & (APU_PORT_QUEUE_LEN - 1u)];
@@ -91,15 +91,22 @@ static inline __attribute__((always_inline)) uint32_t apu_native_loop(Apu *apu, 
     apu->cpuCyclesLeft -= (uint8_t)span;
     apu->cycles += span;
     apu->portClock += span;
-    clocks -= span;
+    apu->runLeft -= span;
   }
-  return clocks;
 }
 
 static void apu_runCycles_native(Apu *apu, uint32_t clocks) {
   bool done = false;
-  while (clocks && !done) {
-    if (APU_GENERAL(apu)) clocks = apu_native_loop(apu, clocks, true, &done);
-    else clocks = apu_native_loop(apu, clocks, false, &done);
+  apu->runLeft = clocks;
+  while (apu->runLeft && !done) {
+    if (APU_GENERAL(apu)) {
+      apu_native_loop(apu, true, &done);
+    } else {
+      /* The fast loop ends on runLeft == 0 only; a TEST write clamps it (apu_leaveFastLoop), and the real budget returns here. */
+      apu->inFastLoop = true;
+      apu_native_loop(apu, false, &done);
+      apu->inFastLoop = false;
+      if (apu->leaveFast) { apu->leaveFast = false; apu->runLeft = apu->runSaved; }
+    }
   }
 }

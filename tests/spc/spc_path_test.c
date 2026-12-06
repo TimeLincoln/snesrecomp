@@ -219,6 +219,9 @@ static Result *runProgram(const uint8_t *code, size_t n, unsigned cycles, unsign
     memset(&g_trace, 0, sizeof g_trace);
     g_trace.busHash = g_trace.opHash = 0xcbf29ce484222325ull;
     run(cycles, chunk);
+    /* The budget is restored after every early loop end: exactly the requested cycles ran, nothing is left set. */
+    CHECK(g_apu->cycles == cycles, "ran %u cycles of %u (calls of %u, forced %d)", (unsigned)g_apu->cycles, cycles, chunk, force);
+    CHECK(!g_apu->inFastLoop && !g_apu->leaveFast && !g_apu->held, "loop state left set (calls of %u)", chunk);
     r->trace = g_trace;
     capture(r->state);
     g_spc_forceGeneral = 0;
@@ -265,9 +268,11 @@ static void testMidProgramSwitch(const char *ref)
     Result *mix = runProgram(kProgB, sizeof kProgB, 6000, 6000, 0);
     Result *gen = runProgram(kProgB, sizeof kProgB, 6000, 6000, 1);
     compare(name, mix, gen);
-    /* The same program entered at every clock, in 7-clock and in 100-clock calls: the cycle target clamp (the loop ending
-     * early and being entered again) does not change the cycles run, the opcode start cycles or any state. */
-    static const unsigned kChunks[] = { 1, 7, 100 };
+    /* The same program entered at every clock and in calls of 3, 7, 13 and 100 clocks: a TEST write pulls the loop's end
+     * condition to now (the native budget clamped to 0, the per-cycle loop's held set) and the outer loop restores the real
+     * budget, so the cycles run, the opcode start cycles and every state are those of the forced-general run. The writes
+     * land in the middle of a call for most chunk sizes and at the end of a call for some. */
+    static const unsigned kChunks[] = { 1, 3, 7, 13, 100 };
     for (unsigned c = 0; c < sizeof kChunks / sizeof kChunks[0]; c++) {
         Result *other = runProgram(kProgB, sizeof kProgB, 6000, kChunks[c], 0);
         char what[96];

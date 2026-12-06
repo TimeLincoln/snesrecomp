@@ -59,10 +59,9 @@ void spc_reset(Spc* spc);
 /* Run one opcode, choosing the variant from TEST (apu.h pad[0]): for single steps. The run loops in apu.c and
  * apu_native.inc choose once and call the variant functions below. */
 int spc_runOpcode(Spc* spc);
-/* The variant for TEST at its power-on value (pad[0] == 0 at the call): no wait-state or probe tests per access. The result
- * has SPC_LEAVE_FAST set when TEST is not at its default after the opcode (its cost is then already the general
- * variant's); the loop completes the opcode and runs the general variant from the next one. */
-#define SPC_LEAVE_FAST 0x100
+/* The variant for TEST at its power-on value (pad[0] == 0 at the call): no wait-state or probe tests per access and none
+ * at the end. A TEST write inside it makes apu_cpuWrite end the loop that called it (apu.h inFastLoop) and the cost
+ * returned is the general one. */
 int spc_runOpcodeFast(Spc* spc);
 /* The general variant, for any TEST value. */
 int spc_runOpcodeGeneral(Spc* spc);

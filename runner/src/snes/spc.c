@@ -453,5 +453,5 @@ int spc_runOpcode(Spc* spc) {
 #else
   const int general = spc->apu->pad[0] != 0;
 #endif
-  return general ? spc_runOpcodeGeneral(spc) : (spc_runOpcodeFast(spc) & 0xff);
+  return general ? spc_runOpcodeGeneral(spc) : spc_runOpcodeFast(spc);
 }

@@ -465,9 +465,21 @@ extern int g_spc_forceGeneral;  /* test seam (tests/spc): the general variant wh
 #define APU_GENERAL(apu) ((apu)->pad[0] != 0)
 #endif
 
-/* One APU cycle with the opcode variant fixed by the caller (a constant after inlining). Returns true when the loop
- * must choose the variant again, after an opcode that has just started: the fast variant saw TEST leave its default, the
- * general variant saw it return. The cycle itself is complete either way. */
+/* A write to TEST ($F0) from inside the fast loop: pull the loop's end condition to now so the loop ends after this opcode
+ * (and, per-cycle, this cycle); the outer loop restores the real budget and chooses the variant again. Cold. */
+static void apu_leaveFastLoop(Apu* apu) {
+  apu->leaveFast = true;
+#if SNESRECOMP_APU_NATIVE
+  apu->runSaved = apu->runLeft;
+  apu->runLeft = 0;
+#else
+  apu->held = true;
+#endif
+}
+
+/* One APU cycle with the opcode variant fixed by the caller (a constant after inlining). The general variant returns true
+ * when TEST is back at its default after the opcode that has just started, so the loop chooses again; the fast one never
+ * does (a TEST write ends its loop through apu_leaveFastLoop). The cycle itself is complete either way. */
 static inline __attribute__((always_inline)) bool apu_cycle_impl(Apu* apu, const bool general) {
   bool reselect = false;
   apu_drainPortQueue(apu);
@@ -489,9 +501,7 @@ static inline __attribute__((always_inline)) bool apu_cycle_impl(Apu* apu, const
       apu->cpuCyclesLeft = (uint8_t)spc_runOpcodeGeneral(apu->spc);
       reselect = !APU_GENERAL(apu);
     } else {
-      const int cost = spc_runOpcodeFast(apu->spc);
-      apu->cpuCyclesLeft = (uint8_t)(cost & 0xff);
-      reselect = (cost & SPC_LEAVE_FAST) != 0;
+      apu->cpuCyclesLeft = (uint8_t)spc_runOpcodeFast(apu->spc);
     }
   }
   apu->cpuCyclesLeft--;
@@ -537,7 +547,11 @@ void apu_runCycles(Apu* apu, uint32_t clocks) {
     if (APU_GENERAL(apu)) {
       while (clocks && !apu->held) { clocks--; if (apu_cycle_impl(apu, true)) break; }
     } else {
-      while (clocks && !apu->held) { clocks--; if (apu_cycle_impl(apu, false)) break; }
+      /* The fast loop's only end conditions are the budget and held; a TEST write sets held (apu_leaveFastLoop). */
+      apu->inFastLoop = true;
+      while (clocks && !apu->held) { clocks--; apu_cycle_impl(apu, false); }
+      apu->inFastLoop = false;
+      if (apu->leaveFast) { apu->leaveFast = false; apu->held = false; }
     }
   }
 #endif
@@ -666,6 +680,7 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
        * timer enable pulls each stage-1 line low: a line that was high gives its falling-edge pulse. */
       if(apu->spc->p) break;
       apu_timersTo(apu, apu->spc->accessCycle);
+      if (__builtin_expect(apu->inFastLoop, 0)) apu_leaveFastLoop(apu);
       const bool was = apu_timerGate(apu);
       apu->pad[0] = (uint8_t)(val ^ APU_TEST_POWER);
       apu_refreshReadSpecial(apu);

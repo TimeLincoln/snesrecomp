@@ -140,6 +140,10 @@ SPC_FN void spc_write(Spc* spc, uint16_t adr, uint8_t val) {
   if (__builtin_expect((uint16_t)(adr - 0xf0u) >= 0x10u, 1)) { spc->apu->ram[adr] = val; return; }
 #endif
   apu_cpuWrite(spc->apu, adr, val);
+  /* A TEST write is the last access of every opcode that runs here (INCW, DECW, MOVW and DBNZ run in the general variant):
+   * with wait states selected the opcode costs what the general variant would account, set here instead of by a test at
+   * the end of every opcode. The run loop is told to leave the fast variant by apu_cpuWrite (apu.c apu_leaveFastLoop). */
+  if (__builtin_expect(adr == 0xf0, 0) && apu_waitStates(spc->apu)) spc->cyclesUsed = (uint8_t)spc_waitOpcodeCost(spc);
 }
 #endif
 
@@ -208,13 +212,9 @@ SPC_FN int spc_run(Spc* spc) {
 #if SPC_GENERAL
   /* With wait states selected the cost is accounted per access. */
   if (__builtin_expect(apu_waitStates(spc->apu), 0)) return spc_waitOpcodeCost(spc);
-#else
-  /* The opcode wrote TEST (the fast variant started at the default): its cost is the general one, and the run loop is told
-   * to leave the fast variant. This is the only test of TEST per opcode in the fast variant; it replaces the wait-state test. */
-  if (__builtin_expect(spc->apu->pad[0] != 0, 0))
-    return (apu_waitStates(spc->apu) ? spc_waitOpcodeCost(spc) : spc->cyclesUsed) | SPC_LEAVE_FAST;
 #endif
-  /* No wait state: the cost fields are already zero (apu_cpuWrite clears them when TEST drops its wait states). */
+  /* No wait state: the cost fields are already zero (apu_cpuWrite clears them when TEST drops its wait states). The fast
+   * variant has no test here: a TEST write set cyclesUsed itself (spc_write, the delegated opcodes below). */
   return spc->cyclesUsed;
 }
 
@@ -563,6 +563,8 @@ SPC_FN void spc_doOpcode(Spc* spc, uint8_t opcode) {
     case 0x6e:
     case 0xda:
       spc_doOpcode_g(spc, opcode);
+      /* The general variant made the accesses under whatever TEST the write set; the cost is as at the end of its run. */
+      if (__builtin_expect(apu_waitStates(spc->apu), 0)) spc->cyclesUsed = (uint8_t)spc_waitOpcodeCost(spc);
       break;
 #endif
     case 0x00: { // nop imp
