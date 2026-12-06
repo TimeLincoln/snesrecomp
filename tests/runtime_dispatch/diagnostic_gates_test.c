@@ -191,6 +191,33 @@ static int generated_entry_s_frames_still_resolve_returns(void) {
   return failures;
 }
 
+/* A frame entered with return contract 4 (an owner root: the interpreter that owns it has no host caller) is named
+ * by cpu_ancestor_is_owner_root when a callee returns past it; an ordinary host-called ancestor is not. */
+static int owner_root_ancestor_is_named(void) {
+  int failures = 0;
+  g_recomp_stack_top = 0;
+  g_cpu.host_return_valid = 4;
+  g_cpu.S = 0x01e9;
+  RecompStackPush("owner_root");
+  g_cpu.host_return_valid = 2;
+  g_cpu.S = 0x01e7;
+  RecompStackPush("callee");
+  failures += check(cpu_ancestor_is_owner_root(0x01e9) == 1, "a return to an owner-root frame's entry S is named");
+  failures += check(cpu_ancestor_is_owner_root(0x01e5) == 0, "a return that matches no ancestor is not an owner root");
+  RecompStackPop();
+  RecompStackPop();
+  g_recomp_stack_top = 0;
+  g_cpu.host_return_valid = 2;
+  g_cpu.S = 0x01e9;
+  RecompStackPush("host_called_parent");
+  g_cpu.S = 0x01e7;
+  RecompStackPush("callee");
+  failures += check(cpu_ancestor_is_owner_root(0x01e9) == 0, "a host-called ancestor is not an owner root");
+  RecompStackPop();
+  RecompStackPop();
+  return failures;
+}
+
 static int json_matches_stack_balance_mode(void) {
   FILE *f = tmpfile();
   char buf[256];
@@ -231,6 +258,7 @@ int main(void) {
                     "functional recomp stack still pushes and pops");
   failures += hle_entry_s_frames_do_not_resolve_returns();
   failures += generated_entry_s_frames_still_resolve_returns();
+  failures += owner_root_ancestor_is_named();
   failures += check(json_matches_stack_balance_mode(),
                     "stack-balance dump matches diagnostic mode");
   failures += interpreter_scope_does_not_resolve_returns();

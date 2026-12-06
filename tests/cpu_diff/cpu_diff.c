@@ -83,6 +83,7 @@ void RecompStackPushInterpreter(const char *n) { RecompStackPush(n); }
 void RecompStackPop(void) { if (g_recomp_stack_top > 0) g_recomp_stack_top--; }
 void WatchdogCheck(void) {}
 int  cpu_resolve_ancestor_skip(uint16_t ret_s) { (void)ret_s; return -1; }
+int  cpu_ancestor_is_owner_root(uint16_t ret_s) { (void)ret_s; return 0; }
 int  cpu_take_tailcall_return_context(uint16_t *e, uint8_t *h) { (void)e; (void)h; return 0; }
 void cpu_dbg_funcname(const char *n) { (void)n; }
 /* cpu_trace_* are all static-inline no-ops in cpu_trace.h for non-TRACE builds */

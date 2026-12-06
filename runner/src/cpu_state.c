@@ -1472,6 +1472,40 @@ RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24))(CpuState *) {
     return aot_resume_find(cpu, pc24, NULL);
 }
 
+/* A bit per code address (and its bank mirror) that some resume entry names, built when
+ * the table in force changes: the interpreter tests it once per instruction before the
+ * (pc, m, x) search. A set bit is only a hint; aot_resume_find decides. */
+static uint8_t *s_resume_bits;
+static const AotResumeEntry *s_resume_bits_for;
+static unsigned s_resume_bits_n;
+static void aot_resume_bits_build(void) {
+    const AotResumeEntry *entries = s_program_dispatch ? s_program_resumes : g_aot_resume_table;
+    const unsigned n = cpu_aot_resume_count();
+    if (!s_resume_bits) s_resume_bits = (uint8_t *)calloc(1u << 21, 1);
+    else memset(s_resume_bits, 0, 1u << 21);
+    if (!s_resume_bits) { s_resume_bits_for = NULL; return; }
+    for (unsigned i = 0; i < n; i++) {
+        const uint32 a = entries[i].pc24 & 0xFFFFFFu, b = a ^ 0x800000u;
+        s_resume_bits[a >> 3] |= (uint8_t)(1u << (a & 7));
+        s_resume_bits[b >> 3] |= (uint8_t)(1u << (b & 7));
+    }
+    s_resume_bits_for = entries;
+    s_resume_bits_n = n;
+}
+const uint8_t *cpu_aot_resume_bits(void) {
+    if (!cpu_aot_resume_count()) return NULL;
+    const AotResumeEntry *entries = s_program_dispatch ? s_program_resumes : g_aot_resume_table;
+    if (entries != s_resume_bits_for || cpu_aot_resume_count() != s_resume_bits_n) aot_resume_bits_build();
+    return s_resume_bits;   /* NULL if the table could not be allocated: the caller then asks cpu_aot_resume_fn */
+}
+int cpu_aot_resume_pc_may_hit(uint32 pc24) {
+    if (!cpu_aot_resume_count()) return 0;
+    const uint8_t *bits = cpu_aot_resume_bits();
+    if (!bits) return 1;
+    pc24 &= 0xFFFFFFu;
+    return (bits[pc24 >> 3] >> (pc24 & 7)) & 1;
+}
+
 RecompReturn (*cpu_aot_resume_variant(CpuState *cpu, uint32 pc24,
                                       RecompReturn (*fn)(CpuState *)))(CpuState *) {
     return fn ? aot_resume_find(cpu, pc24, fn) : NULL;

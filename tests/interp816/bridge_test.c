@@ -156,6 +156,19 @@ uint32_t cpu_region_speed(uint32_t addr24) {
 const unsigned g_aot_resume_count = 0;
 static unsigned g_test_resume_count;
 unsigned cpu_aot_resume_count(void) { return g_aot_resume_count + g_test_resume_count; }
+/* Owner root (return contract 4): the interpreter enters a variant at any instruction whose PC may hit. S8o. */
+const unsigned g_aot_owner_root = 1;
+#define S8O_PC 0x008001u
+static int g_test_owner_root;                    /* 0 off, 1 the variant exists, 2 the probe hits but no variant fits the live M/X */
+static int g_s8o_calls, g_s8o_hrv = -1;
+static uint16_t g_s8o_entry_s;
+int cpu_aot_resume_pc_may_hit(uint32 pc24) { return g_test_owner_root && (pc24 & 0xFFFFFFu) == S8O_PC; }
+const uint8_t *cpu_aot_resume_bits(void) {
+    static uint8_t bits[1u << 21];
+    bits[S8O_PC >> 3] = (uint8_t)(1u << (S8O_PC & 7));
+    return g_test_owner_root ? bits : NULL;
+}
+int cpu_aot_resume_armed(void) { return 0; }
 int cpu_dispatch_pc_matches(uint32 a, uint32 b) {
     a &= 0xFFFFFFu; b &= 0xFFFFFFu;
     return a == b || ((a ^ b) == 0x800000u &&
@@ -176,7 +189,11 @@ static int g_s8r_handback;
 static int g_s8r_inplace, g_s8r_inplace_rc = -1;
 static uint64_t g_s8r_inplace_master, g_s8r_inplace_cycles;
 static RecompReturn s8r_variant(CpuState *cpu);
-RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24))(CpuState *) { (void)cpu; (void)pc24; return NULL; }
+static RecompReturn s8o_variant(CpuState *cpu);
+RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24))(CpuState *) {
+    (void)cpu;
+    return g_test_owner_root == 1 && (pc24 & 0xFFFFFFu) == S8O_PC ? s8o_variant : NULL;
+}
 RecompReturn (*cpu_aot_resume_variant(CpuState *cpu, uint32 pc24,
                                       RecompReturn (*fn)(CpuState *)))(CpuState *) {
     (void)cpu;
@@ -185,6 +202,11 @@ RecompReturn (*cpu_aot_resume_variant(CpuState *cpu, uint32 pc24,
 }
 RecompReturn cpu_dispatch_resume_paired(CpuState *cpu, uint32 pc24, uint16 entry_s, uint8 hrv,
                                         RecompReturn (*fn)(CpuState *)) {
+    if (fn == s8o_variant && (pc24 & 0xFFFFFFu) == S8O_PC) {
+        g_s8o_calls++; g_s8o_hrv = hrv; g_s8o_entry_s = entry_s;
+        cpu->host_return_valid = hrv;
+        return fn(cpu);
+    }
     if (fn != s8r_variant || (pc24 & 0xFFFFFFu) != S8R_PC || entry_s != S8R_ENTRY_S || hrv != 3)
         abort();   /* only S8r's frame resumes */
     cpu->host_return_valid = hrv;
@@ -471,6 +493,15 @@ RecompReturn cpu_dispatch_pc(CpuState *cpu, uint32 pc24, uint16 miss_restore) {
     }
     cpu->S = miss_restore;
     return RECOMP_RETURN_NORMAL;
+}
+/* S8o's root: runs the NOP at S8O_PC, then an RTS that pops the return address the test pushed ($9000) and leaves
+ * through the unwind to the owner, as generated code does for return contract 4. */
+static RecompReturn s8o_variant(CpuState *cpu) {
+    cpu->master_cycles += 12;
+    cpu->A = 0x0042;
+    const uint16 lo = cpu_read8(cpu, 0, (uint16)(cpu->S + 1)), hi = cpu_read8(cpu, 0, (uint16)(cpu->S + 2));
+    cpu->S = (uint16)(cpu->S + 2);
+    return interp_bridge_lle_yield_unwind(cpu, (uint32)(uint16)((lo | (hi << 8)) + 1u));
 }
 /* S8r's frame resumed at S8R_PC: region-paced code reports the boundary and
  * polls before each instruction. */
@@ -2335,6 +2366,41 @@ int main(int argc, char **argv) {
       interp_bridge_set_irq_deadline(NULL);
       interp_bridge_set_master_deadline(0);
       g_test_resume_count = 0; g_s8r_frame = 0; g_test_irq_latch = 0; }
+
+    /* S8o: owner root (return contract 4). The interpreter, at an instruction a compiled variant holds (the probe
+     * cpu_aot_resume_pc_may_hit, then cpu_aot_resume_fn for the live M/X), enters the variant with hrv 4 and the live S as
+     * the frame's entry S; the variant's RTS leaves through the unwind and the interpreter goes on at the popped PC.
+     * A probe hit with no variant for the live M/X runs the instruction interpreted. */
+    for (int mode = 1; mode <= 3; mode++) {   /* 3: a hardware multiply the interpreter started is running */
+      memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);
+      g_test_owner_root = mode == 3 ? 1 : mode; g_test_snes.aluCtr = mode == 3 ? 4 : 0;
+      g_test_resume_count = 1; g_s8o_calls = 0; g_s8o_hrv = -1; g_s8o_entry_s = 0;
+      interp_bridge_set_master_deadline(1000000);
+      uint8_t prog[] = {0xEA, 0xEA, 0x4C,0x02,0x80};   /* NOP; NOP (the root's entry); JMP self */
+      load(0x8000, prog, sizeof prog);
+      uint8_t after[] = {0x1A, 0x4C,0x01,0x90};        /* $9000: INC A; JMP self */
+      load(0x9000, after, sizeof after);
+      RAM[0x0200] = 0xFF; RAM[0x0201] = 0x8F;          /* a pushed return: RTS goes to $9000 */
+      g_c.S = 0x01FF;
+      const int rc = interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      if (mode == 1) {
+        CHECK(rc == 1 && g_s8o_calls == 1 && g_s8o_hrv == 4 && g_s8o_entry_s == 0x01FF &&
+              g_c.A == 0x0043 && g_c.S == 0x0201 && interp_bridge_lle_resume_pc() == 0x009001,
+              "S8o root: rc=%d calls=%d hrv=%d entry_s=%04X A=%04X S=%04X resume=$%06X exp 1/1/4/01FF/0043/0201/$009001",
+              rc, g_s8o_calls, g_s8o_hrv, g_s8o_entry_s, g_c.A, g_c.S, (unsigned)interp_bridge_lle_resume_pc());
+        printf("S8o owner-root frame (hrv 4) returns to the interpreter at the popped PC\n");
+      } else {
+        if (mode == 3) printf("S8o no owner-root entry while the interpreter's multiply/divide runs\n");
+        CHECK(rc == 1 && g_s8o_calls == 0 && g_c.A == 0 && g_c.S == 0x01FF &&
+              interp_bridge_lle_resume_pc() == 0x008002,
+              "S8o no variant: rc=%d calls=%d A=%04X S=%04X resume=$%06X exp 1/0/0000/01FF/$008002",
+              rc, g_s8o_calls, g_c.A, g_c.S, (unsigned)interp_bridge_lle_resume_pc());
+        printf("S8o a probe hit without a variant for the live M/X is interpreted\n");
+      }
+      interp_bridge_set_master_deadline(0);
+      g_test_owner_root = 0; g_test_resume_count = 0; g_test_snes.aluCtr = 0;
+    }
 
     /* S8v: the same suspended frame as S8r, but the resume table refuses its
      * variant. Nothing re-enters compiled code: the interpreter runs the

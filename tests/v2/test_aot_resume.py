@@ -421,3 +421,13 @@ def test_resume_table_carries_the_run_length(tmp_path):
     table = emit_aot_resume_table([a])
     assert "{ 0x008000u, 3, Fn, 7 }," in table
     assert "{ 0x008002u, 3, Fn, 0 }," in table
+
+
+def test_return_past_an_owner_root_frame_goes_to_the_owner():
+    # A callee whose RTS pops an owner-root frame's own return address must continue in the owning interpreter
+    # (unwind at the popped PC); the ancestor-skip path would host-return NORMAL to a caller that does not exist.
+    source = _emit(_CODE, aot_resume=True)
+    owner = source.index("cpu_ancestor_is_owner_root(_ret_s)")
+    skip = source.index("cpu_resolve_ancestor_skip(_ret_s)")
+    assert owner < skip
+    assert "interp_bridge_lle_yield_unwind(cpu, _rpc24);  /* RTS return past an owner-root frame */" in source

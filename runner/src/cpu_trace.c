@@ -10,8 +10,24 @@
 #include <string.h>
 
 #include <stdlib.h>
+#include <unistd.h>
 
 FILE *g_beam_trace;
+/* The last compiled block line of the beam trace (file offset, pc24), so a deadline unwind at that block, which
+ * starts no instruction, can take it back: the interpreter logs an instruction only when it starts it. */
+static long s_beam_mark = -1;
+static uint32_t s_beam_mark_pc;
+void cpu_trace_beam_retract(uint32_t pc24) {
+#if SNESRECOMP_TRACE
+  if (g_beam_trace && s_beam_mark >= 0 && s_beam_mark_pc == (pc24 & 0xFFFFFFu)) {
+    fflush(g_beam_trace);
+    if (ftruncate(fileno(g_beam_trace), s_beam_mark) == 0) fseek(g_beam_trace, s_beam_mark, SEEK_SET);
+  }
+  s_beam_mark = -1;
+#else
+  (void)pc24;
+#endif
+}
 
 CpuTraceEvent *g_cpu_trace_ring = (CpuTraceEvent *)0;
 uint64_t      g_cpu_trace_capacity = 0;   /* set by cpu_trace_init; pow2 */
@@ -1299,8 +1315,15 @@ void cpu_trace_block(CpuState *cpu, uint32_t pc24) {
     if (g_beam_trace) {
         extern void snes_beam_now(int *v_out, int *h_out);
         extern uint64_t rtl_cpu_master_now(void);
+        extern void snes_refresh_charge(void);
+        /* The interpreter charges the DRAM refresh stall after each opcode, before its next line; compiled code
+         * charges it in the block's WatchdogCheck, after this line. Charge it first so both print the same clock
+         * (the charge is a watermark: WatchdogCheck then has nothing left to do). */
+        snes_refresh_charge();
         int bv, bh;
         snes_beam_now(&bv, &bh);
+        s_beam_mark = ftell(g_beam_trace);
+        s_beam_mark_pc = pc24 & 0xFFFFFFu;
         fprintf(g_beam_trace, "%02X/%04X A:%04X X:%04X Y:%04X S:%04X D:%04X B:%02X P:%02X M:%llu V:%3d H:%4d\n",
                 (unsigned)(pc24 >> 16), (unsigned)(pc24 & 0xFFFF), (unsigned)cpu->A, (unsigned)cpu->X,
                 (unsigned)cpu->Y, (unsigned)cpu->S, (unsigned)cpu->D, (unsigned)cpu->DB, (unsigned)cpu->P,

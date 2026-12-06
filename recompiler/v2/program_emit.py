@@ -68,6 +68,7 @@ _MODULE_GLOBAL_SYMBOLS = (
     "g_ram_routine_guard_count",
     "g_aot_resume_table",
     "g_aot_resume_count",
+    "g_aot_owner_root",
     "g_idle_loops",
     "g_program_module",
     "snes_program_module_register_generated",
@@ -923,6 +924,8 @@ def emit_aot_resume_table(sources: Iterable[pathlib.Path]) -> str:
     lines.extend([
         "};",
         f"const unsigned g_aot_resume_count = {count}u;",
+        # This code returns an owner-root frame (return contract 4) to its owning interpreter at RTS/RTL/RTI.
+        "const unsigned g_aot_owner_root = 1u;",
         "",
     ])
     return "\n".join(lines)

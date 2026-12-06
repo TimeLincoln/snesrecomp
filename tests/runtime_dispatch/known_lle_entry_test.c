@@ -423,6 +423,8 @@ int main(void) {
     cpu_select_program(alternate, 1, NULL, 0);
     fails += check(!cpu_aot_resume_fn(&cpu, 0x008100u),
                    "alternate content cannot resume stock compiled code");
+    fails += check(!cpu_aot_resume_pc_may_hit(0x008100u) && !cpu_aot_resume_pc_may_hit(0x808100u),
+                   "owner-root probe follows the selected program, not the stock table");
     fails += check(!cpu_dispatch_has_entry(&cpu, 0x008100u),
                    "alternate program cannot reach stock AOT table");
     fails += check(cpu_dispatch_inline_arg_bytes(0x008300u) == 3,
@@ -430,6 +432,8 @@ int main(void) {
     cpu_select_interpreted_program();
     fails += check(!cpu_aot_resume_fn(&cpu, 0x008100u),
                    "interpreted content cannot resume stock compiled code");
+    fails += check(!cpu_aot_resume_pc_may_hit(0x008100u),
+                   "interpreted content has no owner-root probe hits");
     fails += check(!cpu_dispatch_has_entry(&cpu, 0x008100u) &&
                    !cpu_dispatch_has_entry(&cpu, 0x008300u),
                    "uncompiled content reaches neither stock nor alternate AOT");
@@ -443,6 +447,10 @@ int main(void) {
                    "resume lookup agrees with actual LoROM dispatch mirror");
     fails += check(cpu_dispatch_has_entry(&cpu, 0x008100u),
                    "default program restores stock dispatch");
+    fails += check(cpu_aot_resume_pc_may_hit(0x008100u) && cpu_aot_resume_pc_may_hit(0x808100u) &&
+                   !cpu_aot_resume_pc_may_hit(0x0F8100u) &&
+                   !cpu_aot_resume_pc_may_hit(0x008101u) && !cpu_aot_resume_pc_may_hit(0x008300u),
+                   "owner-root probe: a bit for each resume entry and its bank mirror, none elsewhere");
 
     cpu_state_init(&cpu, ram);
     cart.type = CART_LOROM;

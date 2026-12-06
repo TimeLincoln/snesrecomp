@@ -1297,7 +1297,7 @@ bool RtlLoadSnapshot(const char *filename) {
   return ok;
 }
 
-size_t RtlSnapshotGuestLayout(uint32 *version_out, size_t *wram_offset_out) {
+static size_t rtl_snapshot_guest_layout(uint32 version, uint32 *version_out, size_t *wram_offset_out) {
   size_t offset = SIZE_MAX;
   MemorySli count = {{&memory_sli_func}, NULL, 0, sizeof(uint32)*2, true, false};
   count.locate = g_snes->ram;
@@ -1308,14 +1308,18 @@ size_t RtlSnapshotGuestLayout(uint32 *version_out, size_t *wram_offset_out) {
   /* snes_saveload normalizes the emulator-only E mirror even when counting.
    * Preserve it: a preflight query must not change the running machine. */
   bool e = g_snes->cpu->e;
-  snes_saveload_set_version(RTL_SAV_VERSION);
+  snes_saveload_set_version(version);
   snes_saveload(g_snes, &count.base);
   snes_saveload_set_version(previous);
   g_snes->cpu->e = e;
   RtlApuUnlock();
-  if (version_out) *version_out = RTL_SAV_VERSION;
+  if (version_out) *version_out = version;
   if (wram_offset_out) *wram_offset_out = offset;
   return count.error || offset == SIZE_MAX ? 0 : count.position;
+}
+
+size_t RtlSnapshotGuestLayout(uint32 *version_out, size_t *wram_offset_out) {
+  return rtl_snapshot_guest_layout(RTL_SAV_VERSION, version_out, wram_offset_out);
 }
 
 size_t RtlSnapshotGuestSize(uint32 *version_out) {
@@ -1372,8 +1376,13 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
   memcpy(hdr, data, sizeof hdr);
   if (hdr[0] != RTL_SAV_MAGIC || hdr[1] < RTL_SAV_VERSION_MIN ||
       hdr[1] > RTL_SAV_VERSION ||
-      (g_rtl_game_info && hdr[1] < g_rtl_game_info->minimum_state_version))
+      (g_rtl_game_info && hdr[1] < g_rtl_game_info->minimum_state_version)) {
+    fprintf(stderr, "[state] refused: %s (state version %u, this build reads %u..%u%s)\n",
+            hdr[0] != RTL_SAV_MAGIC ? "not a state file" : "state version not accepted by this build",
+            (unsigned)hdr[1], (unsigned)RTL_SAV_VERSION_MIN, (unsigned)RTL_SAV_VERSION,
+            g_rtl_game_info && hdr[1] < g_rtl_game_info->minimum_state_version ? ", game's minimum is higher" : "");
     return false;
+  }
   /* Drop an MSU-1 trailer before anything measures the payload. */
   size_t msu1_size = 0;
   const uint8 *msu1_image = rtl_split_msu1_trailer(data, &size, &msu1_size);
@@ -1599,6 +1608,7 @@ static void rtl_rb_residue_capture(RtlRollbackResidue *r) {
   r->magic = RTL_RB_RESIDUE_MAGIC;
   r->version = RTL_RB_RESIDUE_VERSION;
   r->cpu = g_cpu;
+  r->cpu.host_return_valid = 0; /* a host-call contract of the build that saved it, not machine state */
   apu_port_sched_save(g_snes->apu, &r->apu_port);
   r->beam_master_last = g_snes->beamMasterLast;
   r->frame_counter = snes_frame_counter;
@@ -1621,6 +1631,7 @@ static void rtl_rb_residue_apply(const RtlRollbackResidue *r) {
   uint8 *ram_ptr = g_cpu.ram;
   g_cpu = r->cpu;
   g_cpu.ram = ram_ptr; /* host pointer, not simulation state */
+  g_cpu.host_return_valid = 0;
   apu_port_sched_restore(g_snes->apu, &r->apu_port);
   g_snes->beamMasterLast = r->beam_master_last;
   g_snes->irqMatchMaster = 0; /* host timing: a pending match counts as long past */
@@ -1724,8 +1735,8 @@ bool RtlExecutionStateValid(const void *data, size_t size) {
       r.cpu.ram != NULL || r.cpu.m_flag > 1 || r.cpu.x_flag > 1 ||
       r.cpu.emulation > 1 || r.cpu._flag_N > 1 || r.cpu._flag_V > 1 ||
       r.cpu._flag_Z > 1 || r.cpu._flag_C > 1 || r.cpu._flag_I > 1 ||
-      r.cpu._flag_D > 1 || (r.cpu.host_return_valid != 0 &&
-      r.cpu.host_return_valid != 2 && r.cpu.host_return_valid != 3) ||
+      r.cpu._flag_D > 1 || (r.cpu.host_return_valid != 0 && r.cpu.host_return_valid != 2 &&
+       r.cpu.host_return_valid != 3 && r.cpu.host_return_valid != 4) ||
       r.apu_port.qTail - r.apu_port.qHead > APU_PORT_QUEUE_LEN ||
       r.apu_frame_time_valid > 1 || r.memsel > 1 || r.interp_apu_driving > 1 ||
       r.ppu_rb.oamInHigh > 1 || r.ppu_rb.oamSecondWrite > 1 ||
@@ -1743,6 +1754,7 @@ void RtlSaveExecutionState(SaveLoadInfo *sli) {
   RtlRollbackResidue r;
   rtl_rb_residue_capture(&r);
   r.cpu.ram = NULL; /* Never persist a process address. */
+  interp_bridge_rb_state_clear_host_history(r.interp);
   uint32 size = sizeof(r);
   sli->func(sli, &size, sizeof(size));
   sli->func(sli, &r, sizeof(r));

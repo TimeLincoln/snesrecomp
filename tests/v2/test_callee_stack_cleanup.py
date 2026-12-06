@@ -47,6 +47,7 @@ int cpu_take_tailcall_return_context(uint16_t *s, uint8_t *h) {
   (void)s; (void)h; return 0;
 }
 int cpu_resolve_ancestor_skip(uint16_t s) { (void)s; return ancestor_skip; }
+int cpu_ancestor_is_owner_root(uint16_t s) { (void)s; return 0; }
 int interp_bridge_lle_master_deadline_reached(const CpuState *c) {
   (void)c; return 0;
 }

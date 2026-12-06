@@ -447,7 +447,9 @@ void snes_saveload(Snes *snes, SaveLoadInfo *sli) {
   if (s_saveload_version >= 14) {
     uint8_t kind = snes->aluKind, ctr = snes->aluCtr;
     uint32_t shift = snes->aluShift;
-    uint64_t epoch = snes->aluEpoch;
+    /* With no operation in flight the epoch is the number of the last one's cycle in whichever tier ran it: not
+     * machine state, and not saved (a state is then the same bytes whichever tier ran the frames before it). */
+    uint64_t epoch = snes->aluKind ? snes->aluEpoch : 0;
     sli->func(sli, &kind, sizeof(kind));
     sli->func(sli, &ctr, sizeof(ctr));
     sli->func(sli, &shift, sizeof(shift));
@@ -675,6 +677,12 @@ static uint32_t snes_vblank_line_for_read(const Snes *snes) {
  * raster journal, which draws lines 1..224) is always at 225; vertical blank
  * proper (RDNMI, the OAM address reload, interlace latch) is at the vblank
  * line. */
+/* Event timeline (event_timeline.h), recorded where the events below are decided. */
+extern void snes_event_log(uint64_t master, int kind, uint64_t a, uint64_t b) __attribute__((weak));
+extern int snes_event_timeline_on(void) __attribute__((weak));
+#define SNES_EVLOG(m, k, a, b) do { if (snes_event_log && snes_event_timeline_on()) snes_event_log((m), (k), (a), (b)); } while (0)
+enum { EVK_AUTOJOY_START = 9, EVK_HDMA_SETUP = 7, EVK_HDMA_LINE = 8 }; /* = SnesEventKind in event_timeline.h */
+
 static void snes_line_start_events(Snes *snes, uint32_t v) {
   if (v == 225u && snes->ppu) ppu_checkOverscan(snes->ppu);
   if (v == snes_vblank_line(snes)) {
@@ -776,6 +784,7 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
      * by the current controller snapshot; this timer supplies the missing
      * architectural start/busy/complete handshake. */
     if (snes->autoJoyRead && v == vbl && h == 0u) {
+      SNES_EVLOG(snes->beamMasterLast + consumed, EVK_AUTOJOY_START, v, 0);
       snes->autoJoyTimer = 4224;
       /* The automatic read latches the pads and clocks them 16 times. With a
        * multitap that is load-bearing: it leaves the selected bank's shift
@@ -870,10 +879,12 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
        * (snes_dma_halt_clocks), where the host knows the CPU's bus cycles. */
       const uint32_t work = snes_hdma_halt(snes, snes->beamMasterLast + consumed,
                                            dma_doHdmaWork(snes->dma));
+      SNES_EVLOG(snes->beamMasterLast + consumed, EVK_HDMA_LINE, v, work);
       if (hdma_clocks) *hdma_clocks += work;
     }
     if (check_irq && s_hdma_setup_work && v == 0u && h == s_hdma_setup_h) {
       const uint32_t work = snes_hdma_halt(snes, snes->beamMasterLast + consumed, s_hdma_setup_work);
+      SNES_EVLOG(snes->beamMasterLast + consumed, EVK_HDMA_SETUP, work, 0);
       s_hdma_setup_work = 0;
       if (hdma_clocks) *hdma_clocks += work;
     }

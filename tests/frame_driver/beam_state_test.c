@@ -59,7 +59,7 @@ int main(void) {
     switch(fault) {
       case 0:state.magic=0;break;
       case 1:state.size--;break;
-      case 2:state.resume_pc=0x2140;break;
+      case 2:state.resume_pc=0x1000000;break; /* a PC with no code here is no longer a fault: the interpreter starts there */
       case 3:state.wai_halted=2;break;
       case 4:bad.bytes[8+sizeof state]=0;break;
       case 5:bad.bytes[8+sizeof state+sizeof execution]=0;break;
@@ -68,6 +68,16 @@ int main(void) {
     memcpy(bad.bytes+8,&state,sizeof state);
     assert(!snes_beam_frame_driver_state_preflight(bad.bytes,sizeof bad.bytes));
     assert(execution==0x12345678 && resume==0xc04e43 && halted);
+  }
+  /* Within the version nothing about the saving build refuses a state; another version (older or newer) is refused
+   * with a reason, there is no conversion. */
+  {
+    uint8_t other[sizeof stream.bytes];
+    memcpy(other, stream.bytes, sizeof other);
+    for (uint32_t v = 8; v <= 12; ++v) {
+      memcpy(other + 4, &v, sizeof v);
+      assert(snes_beam_frame_driver_state_preflight(other, sizeof other) == (v == 10));
+    }
   }
   puts("beam states: cursor and existing execution context restore; malformed chunks reject PASS");
   return 0;
