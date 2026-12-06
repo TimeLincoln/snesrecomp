@@ -14,7 +14,8 @@ def test_layout():
     source = (ROOT/'runner/src/common_rtl.c').read_text()
     start = source.index('typedef struct MemorySli {')
     parts = [source[start:source.index('} MemorySli;', start)+len('} MemorySli;')]]
-    for name in ('static void memory_sli_func(', 'size_t RtlSnapshotGuestLayout(',
+    for name in ('static void memory_sli_func(', 'static size_t rtl_snapshot_guest_layout(',
+                 'size_t RtlSnapshotGuestLayout(',
                  'size_t RtlSnapshotGuestSize('):
         start = source.index(name)
         parts.append(source[start:source.index('\n}', start)+2])

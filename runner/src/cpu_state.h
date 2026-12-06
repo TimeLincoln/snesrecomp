@@ -769,6 +769,9 @@ unsigned cpu_aot_resume_count(void);
 /* The variant that resumes at pc24 for the live (m,x); NULL when none (or in
  * emulation mode, or WRAM code, whose bodies are guarded per entry). */
 RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24))(CpuState *);
+/* Cheap pre-test for cpu_aot_resume_fn: 0 means no variant can hold an instruction at pc24 (either bank
+ * mirror); 1 means ask. Built per selected program. */
+int cpu_aot_resume_pc_may_hit(uint32 pc24);
 /* fn when that variant holds the instruction at pc24 for the live (m,x), else
  * NULL (same exclusions). A variant's code after an instruction depends on
  * the path from its own entry (a PLP restores the flags its entry pushed), so

@@ -2245,6 +2245,19 @@ void interp_bridge_with_host_context(CpuState *cpu, void (*host)(void *), void *
     ++s_native_host_resume_epoch;
 }
 
+/* Owner-root entry (return contract 4): generated code that returns such a frame to its owner defines
+ * g_aot_owner_root (program_emit.py); older generated code does not, and the interpreter then never enters
+ * a variant without a record. SNESRECOMP_AOT_ROOT=0 turns it off. */
+extern const unsigned g_aot_owner_root __attribute__((weak));
+#define HRV_OWNER_ROOT 4
+static int aot_owner_root_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("SNESRECOMP_AOT_ROOT");
+        on = &g_aot_owner_root != NULL && g_aot_owner_root && !(e && e[0] == '0');
+    }
+    return on;
+}
 static int lle_yield_bounce_enabled(void);
 static int aot_resume_on(void) {
     static int on = -1;
@@ -2729,7 +2742,7 @@ int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) {
         }
     }
     const int reached =
-        cpu && s_lle_sched_depth > 0 && s_interp_bounce_owner_depth > 0 &&
+        cpu && !cpu_aot_resume_armed() && s_lle_sched_depth > 0 && s_interp_bounce_owner_depth > 0 &&
         ((s_lle_master_deadline != 0 &&
           cpu->master_cycles >= s_lle_master_deadline) ||
          irq_deadline_hit(cpu));
@@ -2804,6 +2817,9 @@ RecompReturn interp_bridge_lle_yield_unwind(CpuState *cpu, uint32 resume_pc24) {
      * stale _entry_s/_hrv. */
     /* Every unwind from compiled code to the scheduler: a deadline, or a
      * transfer the variant cannot follow (a branch out of its CFG). */
+#if SNESRECOMP_TRACE
+    if (s_lle_next_unwind_is_deadline) cpu_trace_beam_retract(resume_pc24);
+#endif
     if (!s_aot_captured) aot_resume_capture(cpu, resume_pc24);
     s_aot_captured = 0;
     cpu_take_tailcall_return_context(NULL, NULL);
@@ -3511,22 +3527,6 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
           if (pct && (steps % pct) == 0)
             fprintf(stderr, "[pctrace] step=%ld pc=%06X op=%02X\n", steps,
                     (unsigned)pc_before, bridge_bus_read(cpu, pc_before)); }
-#if SNESRECOMP_TRACE
-        /* The beam trace (cpu_trace.c) for interpreted instructions, marked " I". */
-        if (g_beam_trace) {
-            extern void snes_beam_now(int *v_out, int *h_out);
-            extern uint64_t rtl_cpu_master_now(void);
-        extern uint64_t rtl_cpu_master_now(void);
-            int bv, bh;
-            snes_beam_now(&bv, &bh);
-            const unsigned p = (in.n ? 0x80u : 0) | (in.v ? 0x40u : 0) | (in.mf ? 0x20u : 0) | (in.xf ? 0x10u : 0) |
-                               (in.d ? 0x08u : 0) | (in.i ? 0x04u : 0) | (in.z ? 0x02u : 0) | (in.c ? 0x01u : 0);
-            fprintf(g_beam_trace, "%02X/%04X A:%04X X:%04X Y:%04X S:%04X D:%04X B:%02X P:%02X M:%llu V:%3d H:%4d I\n",
-                    (unsigned)(pc_before >> 16), (unsigned)(pc_before & 0xFFFF), (unsigned)in.a, (unsigned)in.x,
-                    (unsigned)in.y, (unsigned)in.sp, (unsigned)in.dp, (unsigned)in.db, p,
-                    (unsigned long long)rtl_cpu_master_now(), bv, bh);
-        }
-#endif
 #if SNESRECOMP_REVERSE_DEBUG
         /* The reverse debugger must observe whichever execution tier owns the
          * next guest instruction. AOT blocks arrive through cpu_trace_block;
@@ -3565,6 +3565,23 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
             bridge_apu_flush(cpu);
             return 1;
         }
+#if SNESRECOMP_TRACE
+        /* The beam trace (cpu_trace.c) for interpreted instructions, marked " I". After the slice-end checks above: an instruction the slice
+         * stops before is not logged here, as compiled code logs only the blocks it starts. */
+        if (g_beam_trace) {
+            extern void snes_beam_now(int *v_out, int *h_out);
+            extern uint64_t rtl_cpu_master_now(void);
+        extern uint64_t rtl_cpu_master_now(void);
+            int bv, bh;
+            snes_beam_now(&bv, &bh);
+            const unsigned p = (in.n ? 0x80u : 0) | (in.v ? 0x40u : 0) | (in.mf ? 0x20u : 0) | (in.xf ? 0x10u : 0) |
+                               (in.d ? 0x08u : 0) | (in.i ? 0x04u : 0) | (in.z ? 0x02u : 0) | (in.c ? 0x01u : 0);
+            fprintf(g_beam_trace, "%02X/%04X A:%04X X:%04X Y:%04X S:%04X D:%04X B:%02X P:%02X M:%llu V:%3d H:%4d I\n",
+                    (unsigned)(pc_before >> 16), (unsigned)(pc_before & 0xFFFF), (unsigned)in.a, (unsigned)in.x,
+                    (unsigned)in.y, (unsigned)in.sp, (unsigned)in.dp, (unsigned)in.db, p,
+                    (unsigned long long)rtl_cpu_master_now(), bv, bh);
+        }
+#endif
         /* Star Ocean battle $00D9 work-wait specialization. This does not skip
          * the wait; it executes the LDA $00D9 / BEQ loop with the same master
          * timing and IRQ/deadline sampling, but avoids the full interpreter bus
@@ -4526,6 +4543,26 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
                     }
                 }
             }
+            /* Owner root: no record names this frame, but a compiled variant holds this instruction for the live
+             * M/X. Enter it mid-routine; its RTS/RTL/RTI returns here through the unwind (return contract 4), and
+             * the next probe or the interpreter goes on at the popped PC. Not for an instruction compiled code
+             * just handed back (resume_skip), emulation mode, or the stack range the generated prologue refuses. */
+            if (!resume_skip && !in.e && aot_owner_root_on() &&
+                (uint16_t)(in.sp - 0x1FFBu) >= (uint16_t)(0x6005u - 0x1FFBu) &&
+                cpu_aot_resume_pc_may_hit(pc_before)) {
+                sync_interp_to_cpu(&in, cpu);
+                resume_fn = cpu_aot_resume_fn(cpu, pc_before);
+                if (resume_fn) {
+                    s_irq_hold = !steps;
+                    s_irq_hold_master = cpu->master_cycles;
+                    target = pc_before;
+                    resume_entry_s = in.sp;
+                    resume_hrv = HRV_OWNER_ROOT;
+                    s_native_resumes++;
+                    if (g_interp_hb_stats_on) interp_hb_stats_resume(7);
+                    goto aot_bounce;
+                }
+            }
             if (g_interp_hb_stats_on) interp_hb_stats_resume(hb_r);
         }
         const uint8_t coverage_mx = (uint8_t)((in.mf << 1) | in.xf);
@@ -4840,6 +4877,13 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
                     ? cpu_dispatch_resume_paired(cpu, target, resume_entry_s, _fs, resume_fn)
                     : cpu_dispatch_pc_paired(cpu, target, _fs);
                 if (g_interp_hb_stats_on && resume_fn) interp_hb_stats_run_end(cpu->cycles);
+                if (resume_fn && resume_hrv == HRV_OWNER_ROOT && !(_air != RECOMP_RETURN_NORMAL && s_lle_unwind_active)) {
+                    /* A root has no host caller: it leaves only through an unwind to its owner. */
+                    extern const char *g_last_recomp_func;
+                    fprintf(stderr, "[interp_bridge] owner-root frame at $%06X returned %d without an unwind (S=$%04X, in %s)\n",
+                            (unsigned)target, (int)_air, (unsigned)cpu->S, g_last_recomp_func ? g_last_recomp_func : "?");
+                    abort();
+                }
                 if (__builtin_expect(s_alog.active, 0)) {
                     /* The compiled run's last instruction (an RTS/RTL, or the end of a body) ends in the SA-1's log before the
                      * walk below, with the pc the interpreter goes on at. */

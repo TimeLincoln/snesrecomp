@@ -15,6 +15,8 @@ bool ppu_rasterStateValid(const void *in,size_t size) {
 bool ppu_rasterStateSave(SaveLoadInfo *s) {s->func(s,&raster,sizeof raster);return true;}
 bool ppu_rasterStateLoad(SaveLoadInfo *s) {s->func(s,&raster,sizeof raster);return true;}
 size_t RtlSnapshotGuestSize(uint32 *version) { *version = 10; return 8; }
+size_t RtlSnapshotGuestSizeFor(uint32 version) { return version == 10 ? 8 : 0; }
+void RtlSnapshotVersionRange(uint32 *lo, uint32 *hi) { if (lo) *lo = 10; if (hi) *hi = 10; }
 static uint64_t wai_done, wai_rise;
 void snes_beam_frame_driver_get_position(uint32_t *pc, bool *wai) { *pc=resume; *wai=halted; }
 void snes_beam_frame_driver_get_wai_clocks(uint64_t *d, uint64_t *r) { *d=wai_done; *r=wai_rise; }
@@ -59,7 +61,7 @@ int main(void) {
     switch(fault) {
       case 0:state.magic=0;break;
       case 1:state.size--;break;
-      case 2:state.resume_pc=0x2140;break;
+      case 2:state.resume_pc=0x1000000;break; /* a PC with no code here is no longer a fault: the interpreter starts there */
       case 3:state.wai_halted=2;break;
       case 4:bad.bytes[8+sizeof state]=0;break;
       case 5:bad.bytes[8+sizeof state+sizeof execution]=0;break;

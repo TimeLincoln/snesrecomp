@@ -292,6 +292,8 @@ void cpu_arm_aot_resume(uint32_t pc24, uint16_t entry_s, uint8_t hrv) {
   g_aot_resume_hrv = hrv;
 }
 
+int cpu_aot_resume_armed(void) { return g_aot_resume_pc != 0; }
+
 uint32_t cpu_take_aot_resume(uint16_t *entry_s, uint8_t *hrv) {
   const uint32_t pc = g_aot_resume_pc;
   if (!pc) return 0;

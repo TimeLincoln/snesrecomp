@@ -156,6 +156,8 @@ uint32_t cpu_region_speed(uint32_t addr24) {
 const unsigned g_aot_resume_count = 0;
 static unsigned g_test_resume_count;
 unsigned cpu_aot_resume_count(void) { return g_aot_resume_count + g_test_resume_count; }
+int cpu_aot_resume_pc_may_hit(uint32 pc24) { (void)pc24; return 0; }
+int cpu_aot_resume_armed(void) { return 0; }
 int cpu_dispatch_pc_matches(uint32 a, uint32 b) {
     a &= 0xFFFFFFu; b &= 0xFFFFFFu;
     return a == b || ((a ^ b) == 0x800000u &&

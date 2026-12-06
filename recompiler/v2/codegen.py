@@ -2498,6 +2498,10 @@ def _emit_return(op: Return) -> List[str]:
             "  uint8 _rti_pb = cpu->PB;",
             "  if (!cpu->emulation) { cpu->S = (uint16)(cpu->S + 1); _rti_pb = cpu_read8(cpu, 0x00, cpu->S); }  /* native: pull PB */",
             "  cpu_trace_px_record(cpu, 0, 3 /*RTI*/, cpu->P, cpu->P);",
+            # An owner-root frame (_hrv 4: the interpreter entered this variant mid-routine) has no host caller:
+            # the popped PC is where the owner goes on.
+            "  if (_hrv == 4) {",
+            "    return interp_bridge_lle_yield_unwind(cpu, ((uint32)_rti_pb << 16) | _rti_pc); }",
             "  return interp_bridge_aot_rti(cpu, ((uint32)_rti_pb << 16) | _rti_pc); /* RTI: host boundary, or on at the popped PC */ }",
         ]
     # ── Option-1 cpu->S return-frame ABI (RTS / RTL) ──────────────────
@@ -2541,6 +2545,10 @@ def _emit_return(op: Return) -> List[str]:
     lines.extend([
         "  uint32 _rpc = (uint32)((((_rpch << 8) | _rpcl) + 1) & 0xFFFFu);",
         "  uint32 _rpc24 = ((uint32)_rpb << 16) | _rpc;",
+        # Owner root (_hrv 4, entered mid-routine by the interpreter that owns the frame): the popped PC is where
+        # the owner goes on, in whichever tier has code there. Nothing else applies: no host caller, no entry S.
+        "  if (_hrv == 4) {",
+        "    return interp_bridge_lle_yield_unwind(cpu, _rpc24); }",
         # task #7 RTS-decision trace (debug builds only). Records the exact
         # host-return-vs-dispatch-vs-miss classification at this RTS/RTL,
         # PC-range-filtered + tripwire-frozen in the recorder. Placed after

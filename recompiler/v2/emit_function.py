@@ -2477,6 +2477,22 @@ def emit_function(rom: bytes, bank: int, start: int,
                 f'0x{offset:X}u, {insn.length}u)) {{ RecompStackPop(); '
                 f'return interp_tier_dispatch_balanced(cpu, {_transfer_target_expr(block_pc24, False)}, '
                 f'0x{block_pc24:06X}u, _entry_s, _hrv, false); }}')
+        # A PLP restores the (m, x) the decoder saved at its PHP: sound along the path the function was decoded
+        # on, but not for a frame entered in the middle (an owner-root entry at the PLP, or after it), whose
+        # pulled P is whatever was pushed. After a PLP the live flags are checked against the variant this
+        # block was decoded for; a mismatch is the interpreter's instruction.
+        _prev_op = None
+        if region_paced:
+            try:
+                _po = rom_offset(bank, (key.pc - 1) & 0xFFFF)
+                _prev_op = rom[_po] if _po < len(rom) else None
+            except AssertionError:
+                _prev_op = None   # the byte before is outside the ROM window
+        if _prev_op == 0x28:
+            src.append(
+                f'    if ((cpu->m_flag & 1u) != {key.m}u || (cpu->x_flag & 1u) != {key.x}u) {{ RecompStackPop(); '
+                f'return interp_tier_dispatch_tail(cpu, {_transfer_target_expr(block_pc24, False)}, '
+                f'0x{block_pc24:06X}u, _entry_s, _hrv); }} /* flags after PLP differ from the decoded variant */')
         # Profile-guided AOT may keep the CPU inside one generated function
         # across a frame boundary. Every CFG block starts at an architectural
         # instruction boundary, so it is safe to unwind here and resume this

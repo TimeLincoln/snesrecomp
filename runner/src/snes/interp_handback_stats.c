@@ -19,7 +19,7 @@ bool g_interp_hb_stats_on = false;
 #define HB_TAB_CAP (1u << 16)  /* (class, resume pc) entries; power of two */
 #define HB_TAGS 32             /* nested interpreter frames tagged at once */
 #define HB_NCLS 8              /* classes 1-7 (index 0 unused) */
-#define HB_NREASON 7
+#define HB_NREASON 8
 #define HB_RUN_BUCKETS 12
 
 typedef struct {
@@ -34,7 +34,7 @@ static const char *const s_cls_name[HB_NCLS] = {
 static const char *const s_kind_name[2] = {"deadline", "handback"};
 static const char *const s_reason_name[HB_NREASON] = {
     "taken", "no_record", "skipped_in_place", "record_s_mismatch",
-    "record_pc_mismatch", "no_variant", "emulation"};
+    "record_pc_mismatch", "no_variant", "emulation", "owner_root"};
 static const char *const s_run_name[HB_RUN_BUCKETS] = {
     "0", "1", "2", "3", "4", "5-8", "9-16", "17-32", "33-64", "65-256",
     "257-1024", "1025+"};

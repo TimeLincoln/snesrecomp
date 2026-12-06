@@ -106,6 +106,9 @@ int cpu_entry_frame(int slot, uint16_t *entry_s, uint8_t *hrv, int *tail);
 /* Compiled resume: arm / take the frame the next generated prologue adopts. */
 void cpu_arm_aot_resume(uint32_t pc24, uint16_t entry_s, uint8_t hrv);
 uint32_t cpu_take_aot_resume(uint16_t *entry_s, uint8_t *hrv);
+/* A resume is armed for the next generated prologue: that prologue's entry-PC deadline poll must not run (it would
+ * unwind to the function entry, which the frame has already run past). */
+int cpu_aot_resume_armed(void);
 void cpu_tailcall_context_restore(const CpuTailcallContextSave *in);
 /* Architectural interrupt handlers may cross AOT/LLE boundaries before their
  * terminal RTI.  Keep that host-boundary context independent of any one

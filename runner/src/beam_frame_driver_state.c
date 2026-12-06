@@ -3,6 +3,7 @@
 #include "common_rtl.h"
 #include "snes/saveload.h"
 #include "snes/ppu.h"
+#include <stdio.h>
 #include <string.h>
 
 typedef struct {
@@ -16,30 +17,43 @@ typedef struct {
 static bool beam_state_valid(const BeamFrameState *s) {
   return s->magic == BEAM_STATE_MAGIC && s->size == sizeof(*s) &&
       s->wai_halted <= 1 && s->resume_pc <= 0xffffffu &&
-      (s->wai_halted || (!s->wai_done && !s->wai_rise)) &&
-      (!s->resume_pc || cpu_pc24_resumable(s->resume_pc));
+      (s->wai_halted || (!s->wai_done && !s->wai_rise));
+  /* resume_pc is an architectural address (rule 5): the interpreter starts there and hands off to compiled code
+   * by itself, so a state is no longer refused for a PC this build has no code at. */
 }
 
 const char *snes_beam_frame_driver_state_identity(void) {
   return "beam-frame-state-v2";
 }
 
+static bool refuse(const char *why, uint32_t a, uint32_t b) {
+  fprintf(stderr, "[state] refused: %s (%u, %u)\n", why, a, b);
+  return false;
+}
+
 bool snes_beam_frame_driver_state_preflight(const void *data, size_t size) {
-  if (!data || size < 8) return false;
-  uint32_t expected_version, version;
-  size_t guest = RtlSnapshotGuestSize(&expected_version);
+  if (!data || size < 8) return refuse("state too short", (uint32_t)size, 8);
+  uint32_t lo, hi, version;
+  RtlSnapshotVersionRange(&lo, &hi);
+  memcpy(&version, (const uint8_t *)data + 4, sizeof version);
+  /* The state is architectural content: every version this build reads is accepted (the loader converts what an
+   * older version lacks), not only the one it writes. */
+  if (version < lo || version > hi)
+    return refuse("state version outside what this build reads (version, newest read)", version, hi);
+  size_t guest = RtlSnapshotGuestSizeFor(version);
   size_t execution = RtlExecutionStateSize();
   size_t raster = ppu_rasterStateSize();
   size_t extra = sizeof(BeamFrameState) + execution + raster;
-  memcpy(&version, (const uint8_t *)data + 4, sizeof version);
-  if (!guest || guest > SIZE_MAX - extra || version != expected_version ||
-      size != guest + extra) return false;
+  if (!guest || guest > SIZE_MAX - extra) return refuse("no guest layout for this state version", version, 0);
+  if (size != guest + extra) return refuse("state size differs from this build's layout for that version (size, expected)",
+                                           (uint32_t)size, (uint32_t)(guest + extra));
   BeamFrameState state;
   const uint8_t *chunk = (const uint8_t *)data + guest;
   memcpy(&state, chunk, sizeof state);
-  return beam_state_valid(&state) &&
-      RtlExecutionStateValid(chunk + sizeof state, execution) &&
-      ppu_rasterStateValid(chunk + sizeof state + execution, raster);
+  if (!beam_state_valid(&state)) return refuse("beam driver chunk invalid", state.magic, state.size);
+  if (!RtlExecutionStateValid(chunk + sizeof state, execution)) return refuse("execution chunk invalid", 0, 0);
+  if (!ppu_rasterStateValid(chunk + sizeof state + execution, raster)) return refuse("raster chunk invalid", 0, 0);
+  return true;
 }
 
 void snes_beam_frame_driver_state_save(SaveLoadInfo *sli) {

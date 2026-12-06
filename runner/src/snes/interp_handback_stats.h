@@ -37,7 +37,8 @@ void interp_hb_stats_balanced(uint32_t target_pc24);
 void interp_hb_stats_step(uint32_t pc24, unsigned cycles, uint16_t sp, bool first_step);
 /* The first interpreter step after an unwind met the resume block. `reason`:
  * 0 taken, 1 no record, 2 handback skipped in place, 3 record S mismatch,
- * 4 record pc mismatch, 5 no variant, 6 emulation mode. */
+ * 4 record pc mismatch, 5 no variant, 6 emulation mode, 7 entered as an owner root
+ * (no record: the probe at an instruction a compiled variant holds). */
 void interp_hb_stats_resume(int reason);
 /* A compiled run entered by a bounce: `resumed` when it continues a record. */
 void interp_hb_stats_run_begin(bool resumed, uint64_t cycles);
