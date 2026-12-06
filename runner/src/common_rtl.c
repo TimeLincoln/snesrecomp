@@ -2027,7 +2027,7 @@ uint8 *RomPtr(uint32_t addr) {
  * block would otherwise leave the access stamped up to 40 clocks early. The
  * interpreter has settled by then and this adds nothing. Not inside a guest
  * scope, whose clock the ordinary settlement leaves alone too. */
-static void rtl_settle_refresh_for_access(void) {
+void rtl_settle_refresh_for_access(void) {
   if (g_snes && !s_guest_scope_active) snes_refresh_charge();
 }
 

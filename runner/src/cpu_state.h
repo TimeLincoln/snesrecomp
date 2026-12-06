@@ -455,6 +455,8 @@ void cpu_aot_instruction_boundary(CpuState *cpu);
  * the boundary's beam walk). */
 extern void (*g_cpu_aot_instruction_pc_hook)(CpuState *cpu, uint32_t pc24);
 void cpu_aot_instruction_boundary_at(CpuState *cpu, uint16_t pc16);
+/* Refresh settle + the instruction boundary (cpu_state.c): the first call of every region-paced block. */
+void cpu_aot_edge_events(CpuState *cpu, uint16_t pc16);
 /* SNESRECOMP_WLOG_ADDR hook for direct-WRAM stores that bypass cpu_write8/16
  * (DMA A-bus writes in snes_write, WMDATA $2180). wa = g_ram offset. */
 void wlog_addr_note_direct(uint32_t wa, uint8_t v, const char *via);

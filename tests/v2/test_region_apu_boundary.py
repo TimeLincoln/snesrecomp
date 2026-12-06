@@ -10,23 +10,27 @@ from test_region_pacing import REPO, _c_function, _emit
 from v2.emit_function import emit_function
 
 
-def test_region_boundary_runs_after_refresh_before_deadline():
+def test_region_edge_events_come_first_in_every_block():
     source = _emit("A9 01 85 00 D0 FA 60")
     labels = list(re.finditer(r"(?m)^  L_[^:]+:\s*$", source))
     assert labels
     for index, label in enumerate(labels):
         end = labels[index + 1].start() if index + 1 < len(labels) else len(source)
         block = source[label.end():end]
-        call = re.search(r"cpu_aot_instruction_boundary_at\(cpu, (0x[0-9A-F]{4})u\);", block)
-        assert call and block.count("cpu_aot_instruction_boundary") == 1
+        # One runtime function settles the refresh and takes the boundary (cpu_aot_edge_events), and it is the
+        # first thing a block does: before the beam trace line, the watchdog and the deadline poll look at the clock.
+        call = re.search(r"cpu_aot_edge_events\(cpu, (0x[0-9A-F]{4})u\);", block)
+        assert call and block.count("cpu_aot_edge_events") == 1
+        assert "cpu_aot_instruction_boundary" not in block
         # The call names the block it enters: the same pc16 as its trace line.
         trace = re.search(r"cpu_trace_block\(cpu, 0x[0-9A-F]{2}([0-9A-F]{4})\);", block)
         assert trace and int(call.group(1), 16) == int(trace.group(1), 16)
-        assert block.index("WatchdogCheck();") < block.index(call.group(0))
+        assert block.index(call.group(0)) < block.index(trace.group(0))
+        assert block.index(call.group(0)) < block.index("WatchdogCheck();")
         assert block.index(call.group(0)) < block.index("interp_bridge_lle_master_deadline_reached(cpu)")
     default = emit_function(make_lorom_bank0({0x8000: bytes.fromhex("EA 60")}),
                             0, 0x8000, 1, 1)
-    assert "cpu_aot_instruction_boundary" not in default
+    assert "cpu_aot_instruction_boundary" not in default and "cpu_aot_edge_events" not in default
     # A final native RTS/RTL has no following native label. Both paired
     # bridge return sites must finalize refresh and observe the boundary
     # before another interpreted opcode can add its own clocks.

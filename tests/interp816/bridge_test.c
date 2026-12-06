@@ -67,6 +67,14 @@ void cpu_aot_instruction_boundary_at(CpuState *cpu, uint16_t pc16) {
     cpu_aot_instruction_boundary(cpu);
 }
 
+/* cpu_state.c's edge of two compiled instructions: the refresh stall the clock owes, then the boundary (this
+ * fixture's snes_refresh_charge is the one the real function reaches through common_rtl.c). */
+extern void snes_refresh_charge(void);
+void cpu_aot_edge_events(CpuState *cpu, uint16_t pc16) {
+    snes_refresh_charge();
+    cpu_aot_instruction_boundary_at(cpu, pc16);
+}
+
 #define MEMSZ 0x1000000u
 static uint8_t *RAM;
 static int      g_aot_called;
@@ -3975,6 +3983,41 @@ int main(int argc, char **argv) {
       g_test_snes.cart = saved_cart;
       g_test_snes.ram = saved_ram;
     }
+
+    /* S8e (task A): the edge between two compiled instructions charges what the interpreter charges after an
+     * opcode, in its order: the refresh stall the instruction's clocks owe, then the HDMA/DMA halt of the beam walk
+     * for a transfer the instruction spanned (here H=1104 falls 8 clocks into a 14-clock instruction). One call;
+     * a second call at the same edge charges nothing more. Same under both timing references (the switch is read
+     * by the coprocessor models only; the edge must not depend on it). */
+    for (int ref = 0; ref < 2; ref++) {
+      setenv("SNESRECOMP_TIMING_REF", ref ? "fpga" : "bsnes", 1);
+      static const uint8_t code[] = {0xEA, 0x60};
+      memset(RAM, 0, MEMSZ); init_cpu(); load(0x8000, code, sizeof code); g_c.PB = 0;
+      (void)interp_bridge_run(&g_c, 0x008000);   /* installs the compiled-instruction hooks */
+      const uint64_t base = 100000;
+      uint64_t got[2];
+      for (int path = 0; path < 2; path++) {     /* 0: the interpreter's order, by hand; 1: the compiled edge */
+        g_c.master_cycles = base + 14;           /* the compiled instruction's whole charge */
+        g_refresh_owed = 40;
+        g_test_stall_at = base + 8; g_test_stall_clocks = 24; g_test_stall_then = UINT64_MAX;
+        if (path == 0) { snes_refresh_charge(); snes_sync_master_clock(&g_test_snes, g_c.master_cycles); }
+        else cpu_aot_edge_events(&g_c, 0x8001);
+        got[path] = g_c.master_cycles;
+        if (path == 1) {
+          const uint64_t once = g_c.master_cycles;
+          g_test_stall_at = UINT64_MAX;
+          cpu_aot_edge_events(&g_c, 0x8001);
+          CHECK(g_c.master_cycles == once, "S8e (%s): a second edge call at the same clock charged %llu more",
+                ref ? "fpga" : "bsnes", (unsigned long long)(g_c.master_cycles - once));
+        }
+        g_test_stall_at = UINT64_MAX; g_test_stall_clocks = 0;
+      }
+      CHECK(got[0] == base + 14 + 40 + 24 && got[1] == got[0],
+            "S8e (%s): interpreter order %llu, compiled edge %llu, exp +78 both", ref ? "fpga" : "bsnes",
+            (unsigned long long)(got[0] - base), (unsigned long long)(got[1] - base));
+    }
+    unsetenv("SNESRECOMP_TIMING_REF");
+    printf("S8e compiled edge charges refresh then the HDMA halt, as the interpreter's order\n");
 
     printf("\n==== interp_bridge Phase-1: %d/%d checks passed ====\n", g_check - g_fail, g_check);
     if (g_fail) { printf("RESULT: FAIL (%d)\n", g_fail); return 1; }

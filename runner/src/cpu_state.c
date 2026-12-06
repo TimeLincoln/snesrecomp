@@ -809,6 +809,20 @@ void cpu_aot_instruction_boundary_at(CpuState *cpu, uint16_t pc16) {
     cpu_aot_instruction_boundary(cpu);
 }
 
+/* The edge between two instructions in compiled code: what the interpreter does after each opcode, in its order.
+ * 1. the DRAM refresh stall the finished instruction's clocks owe (WatchdogCheck would pay it later, after the beam
+ *    trace line and the HDMA walk had looked at the clock);
+ * 2. the pc hook (closes the instruction's access record before halts move the clock), then the boundary hook, whose
+ *    beam walk charges the HDMA transfer / DMA halt the instruction spanned.
+ * Emitted at the head of every region-paced block, before anything observes the clock, so the beam trace, the
+ * deadline poll and the next instruction's charges see the clock the interpreter has at the same edge. The refresh
+ * settle is the one the register accesses use (common_rtl.c); a build without it (unit tests) skips it. */
+extern void rtl_settle_refresh_for_access(void) __attribute__((weak));
+void cpu_aot_edge_events(CpuState *cpu, uint16_t pc16) {
+    if (rtl_settle_refresh_for_access) rtl_settle_refresh_for_access();
+    cpu_aot_instruction_boundary_at(cpu, pc16);
+}
+
 void (*g_cpu_aot_note_hook)(CpuState *cpu, unsigned kind, uint8_t bank, uint16_t addr) = NULL;
 
 static inline void cpu_aot_charge(CpuState *cpu, uint64 clocks) {

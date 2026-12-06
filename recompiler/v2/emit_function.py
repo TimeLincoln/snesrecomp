@@ -2462,6 +2462,12 @@ def emit_function(rom: bytes, bank: int, start: int,
         src.append(f"  {_label_for(key)}:")
         # Trace block entry — gives us the SNES PC chain in the trace ring.
         block_pc24 = (bank << 16) | (key.pc & 0xFFFF)
+        if region_paced:
+            # The edge between two instructions, as the interpreter has it after each opcode: the refresh stall
+            # and the beam walk (an HDMA transfer the finished instruction spanned) are charged BEFORE anything
+            # observes the clock (the beam trace line, the deadline poll, the next instruction's charges).
+            # One runtime function (cpu_aot_edge_events) for both the trace and the boundary hook.
+            src.append(f'    cpu_aot_edge_events(cpu, 0x{key.pc & 0xFFFF:04X}u);')
         src.append(f'    cpu_trace_block(cpu, 0x{block_pc24:06X});')
         # Watchdog: per-block heartbeat so tight inner loops trip the 5s
         # frame timeout instead of freezing the runtime indefinitely.
@@ -2500,11 +2506,6 @@ def emit_function(rom: bytes, bank: int, start: int,
         # across a frame boundary. Every CFG block starts at an architectural
         # instruction boundary, so it is safe to unwind here and resume this
         # exact PC through the owning interpreter after host events run.
-        if region_paced:
-            # The block entered next is the instruction that starts after
-            # this boundary; pass its pc16 (the bank is cpu->PB, as in
-            # cpu_aot_insn_begin). Nothing reads it yet.
-            src.append(f'    cpu_aot_instruction_boundary_at(cpu, 0x{key.pc & 0xFFFF:04X}u);')
         src.append(
             f'    if (interp_bridge_lle_master_deadline_reached(cpu)) {{')
         src.append('      RecompStackPopYield();')
