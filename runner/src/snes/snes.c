@@ -1217,26 +1217,59 @@ static bool snes_alu_access_cycle(uint16_t adr, uint64_t *at) {
   return true;
 }
 
+/* The master clock of the access at `adr` (the stall of a DRAM refresh point reached before it included), the clock
+ * its instruction began at and how far into the instruction it is; false if unknown. */
+static bool snes_alu_access_clock(Snes *snes, uint16_t adr, uint64_t *at, uint64_t *insn, uint32_t *lead) {
+  extern uint64_t rtl_cpu_master_now(void);
+  extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
+  *lead = interp_bridge_access_lead(adr, 0xffffffffu);
+  if (*lead == 0xffffffffu) return false;
+  *insn = rtl_cpu_master_now();
+  *at = *insn + *lead + snes_refresh_stall(snes, *insn, *lead);
+  return true;
+}
+
+/* DRAM refresh points reached after clock `from` and before the access (bsnes steps the unit five more times in
+ * each): those before the access's instruction began (their stalls are in the clock already) and the one inside it. */
+static uint32_t snes_alu_refreshes_before(Snes *snes, uint64_t from, uint64_t insn, uint32_t lead) {
+  if (!snes_refresh_at_beam()) return 0;
+  uint32_t n = 0;
+  uint64_t p = snes_next_refresh(snes, from);
+  while (p < insn && n < 4u) { n++; p = snes_next_refresh(snes, p); }
+  if (p >= insn && p <= insn + lead) n++;
+  return n < 4u ? n : 4u;
+}
+
 /* Run the steps that have happened before this access. aluEpoch is the cycle
- * whose step was run last (the starting write's, which runs none). */
+ * whose step ran last (the starting write's, which runs none). */
 static void snes_alu_sync(Snes *snes, uint16_t adr, bool is_write) {
   if (!snes->aluCtr) return;
-  uint64_t at;
-  if (!snes_alu_access_cycle(adr, &at) || at < snes->aluEpoch) {
+  uint64_t at, clk, insn;
+  uint32_t lead;
+  if (!snes_alu_access_cycle(adr, &at) || at < snes->aluEpoch || !snes_alu_access_clock(snes, adr, &clk, &insn, &lead)) {
     snes_alu_settle(snes);
     return;
   }
   uint64_t last = is_write ? at : at - 1;
   uint64_t n = last > snes->aluEpoch ? last - snes->aluEpoch : 0;
-  if (n > snes->aluCtr) n = snes->aluCtr;
   snes->aluEpoch += n;
+  const uint32_t refreshes = snes_alu_refreshes_before(snes, snes->aluStartClock, insn, lead);
+  if (refreshes > snes->aluRefreshes) { n += 5u * (refreshes - snes->aluRefreshes); snes->aluRefreshes = (uint8_t)refreshes; }
+  if (n > snes->aluCtr) n = snes->aluCtr;
   while (n--) snes_alu_step(snes);
 }
 
 static void snes_alu_start(Snes *snes, uint16_t adr, uint8_t kind, uint8_t steps) {
+  uint64_t clk, insn;
+  uint32_t lead;
   snes->aluKind = kind;
   snes->aluCtr = steps;
-  if (!snes_alu_access_cycle(adr, &snes->aluEpoch)) snes_alu_settle(snes);
+  snes->aluRefreshes = 0;
+  if (!snes_alu_access_cycle(adr, &snes->aluEpoch) || !snes_alu_access_clock(snes, adr, &clk, &insn, &lead)) {
+    snes_alu_settle(snes);
+    return;
+  }
+  snes->aluStartClock = clk;
 }
 
 uint8_t snes_readReg(Snes* snes, uint16_t adr) {

@@ -66,6 +66,8 @@ struct Snes {
   uint8_t aluCtr;
   uint32_t aluShift;
   uint64_t aluEpoch;
+  uint64_t aluStartClock;   /* master clock of the starting write */
+  uint8_t aluRefreshes;     /* DRAM refreshes since it already credited */
 
   // Host timing anchor; excluded from savestates and reconciled after load.
   uint64_t beamMasterLast;
