@@ -1,14 +1,16 @@
 /*
  * The SPC700 core's two variants (spc.c, spc_core.inc): the fast one for TEST ($F0) at its power-on value and the
- * general one (wait states tested per access). The selection is a function of the stored TEST form (apu.h pad[0]),
- * made at every opcode.
+ * general one (wait states tested per access). The APU run loops (apu.c, apu_native.inc) choose once per entry from the
+ * stored TEST form (apu.h pad[0]); the fast loop ends after the opcode that leaves the default TEST, the general loop after
+ * the one that returns to it, and the loop is entered again with the other variant (same call, remaining clocks).
  *
  * What it checks, with the test seams spc.c has under SNESRECOMP_SPC_BUS_LOG (spc_pathLog: the variant per opcode,
  * g_spc_forceGeneral: the general variant whatever TEST holds, which is the reference):
  *   1. TEST at its default: a timer/RAM program run through the APU gives the same cycle count at every opcode, the same
  *      bus accesses, and byte-identical RAM, timers, registers and cost fields on both variants, under both timing
  *      references; the fast variant is the one used (and the general one when forced).
- *   2. TEST changed in mid-program (a wait state, timer halt, RAM write disable, RAM read $5A, by MOV, MOVW, INCW and DBNZ
+ *   2. (also run as one long call, and in calls of 1, 7 and 100 clocks: the loop ending early changes no cycle count)
+ *      TEST changed in mid-program (a wait state, timer halt, RAM write disable, RAM read $5A, by MOV, MOVW, INCW and DBNZ
  *      writes to $F0, including the opcodes that access memory after the write): the variant follows TEST at the
  *      opcode that follows the write, and the whole run equals the all-general run.
  *   3. A state loaded with a non-default TEST runs the general variant from its first opcode; one loaded with the
@@ -117,9 +119,15 @@ static void load(const uint8_t *code, size_t n)
     a->cpuCyclesLeft = 0;
 }
 
-static void run(unsigned spcCycles)
+/* Run spcCycles SPC cycles in calls of `chunk` cycles each (the last one shorter): the run loops choose the variant at
+ * each entry, so a long chunk exercises leaving a loop in the middle of a call and a chunk of 1 every entry. */
+static void run(unsigned spcCycles, unsigned chunk)
 {
-    for (unsigned i = 0; i < spcCycles; i++) apu_runCycles(g_apu, 1);
+    while (spcCycles) {
+        const unsigned n = spcCycles < chunk ? spcCycles : chunk;
+        apu_runCycles(g_apu, n);
+        spcCycles -= n;
+    }
 }
 
 /* Program A: all three timers on, a loop that reads their counters and RAM (TEST stays at its default). */
@@ -202,7 +210,7 @@ static int testAfterB(unsigned pc)
 
 typedef struct { Trace trace; State *state; } Result;
 
-static Result *runProgram(const uint8_t *code, size_t n, unsigned cycles, int force)
+static Result *runProgram(const uint8_t *code, size_t n, unsigned cycles, unsigned chunk, int force)
 {
     Result *r = calloc(1, sizeof *r);
     r->state = calloc(1, sizeof(State));
@@ -210,7 +218,7 @@ static Result *runProgram(const uint8_t *code, size_t n, unsigned cycles, int fo
     load(code, n);
     memset(&g_trace, 0, sizeof g_trace);
     g_trace.busHash = g_trace.opHash = 0xcbf29ce484222325ull;
-    run(cycles);
+    run(cycles, chunk);
     r->trace = g_trace;
     capture(r->state);
     g_spc_forceGeneral = 0;
@@ -233,9 +241,14 @@ static void testDefaultBothPaths(const char *ref)
     char name[64];
     if (ref) setenv("SNESRECOMP_TIMING_REF", ref, 1); else unsetenv("SNESRECOMP_TIMING_REF");
     snprintf(name, sizeof name, "default TEST, timing ref %s", ref ? ref : "bsnes");
-    Result *fast = runProgram(kProgA, sizeof kProgA, 30000, 0);
-    Result *gen = runProgram(kProgA, sizeof kProgA, 30000, 1);
+    Result *fast = runProgram(kProgA, sizeof kProgA, 30000, 30000, 0);
+    Result *gen = runProgram(kProgA, sizeof kProgA, 30000, 30000, 1);
+    Result *step = runProgram(kProgA, sizeof kProgA, 30000, 1, 0);
+    Result *odd = runProgram(kProgA, sizeof kProgA, 30000, 7, 0);
     compare(name, fast, gen);
+    compare("default TEST, one call vs single clocks", fast, step);
+    compare("default TEST, one call vs 7-clock calls", fast, odd);
+    freeResult(step); freeResult(odd);
     CHECK(fast->trace.ops > 1000, "%s: only %u opcodes ran", name, fast->trace.ops);
     CHECK(fast->trace.generalOps == 0 && fast->trace.fastOps == fast->trace.ops, "%s: the fast variant must run every opcode (general %u)", name, fast->trace.generalOps);
     CHECK(gen->trace.fastOps == 0, "%s: forcing the general variant left %u fast opcodes", name, gen->trace.fastOps);
@@ -248,9 +261,21 @@ static void testMidProgramSwitch(const char *ref)
     char name[64];
     if (ref) setenv("SNESRECOMP_TIMING_REF", ref, 1); else unsetenv("SNESRECOMP_TIMING_REF");
     snprintf(name, sizeof name, "TEST switched mid-program, timing ref %s", ref ? ref : "bsnes");
-    Result *mix = runProgram(kProgB, sizeof kProgB, 6000, 0);
-    Result *gen = runProgram(kProgB, sizeof kProgB, 6000, 1);
+    /* One long call: the fast loop ends at each TEST write, the general loop when TEST is back at its default. */
+    Result *mix = runProgram(kProgB, sizeof kProgB, 6000, 6000, 0);
+    Result *gen = runProgram(kProgB, sizeof kProgB, 6000, 6000, 1);
     compare(name, mix, gen);
+    /* The same program entered at every clock, in 7-clock and in 100-clock calls: the cycle target clamp (the loop ending
+     * early and being entered again) does not change the cycles run, the opcode start cycles or any state. */
+    static const unsigned kChunks[] = { 1, 7, 100 };
+    for (unsigned c = 0; c < sizeof kChunks / sizeof kChunks[0]; c++) {
+        Result *other = runProgram(kProgB, sizeof kProgB, 6000, kChunks[c], 0);
+        char what[96];
+        snprintf(what, sizeof what, "%s, calls of %u clocks vs one call", name, kChunks[c]);
+        compare(what, mix, other);
+        CHECK(other->trace.generalOps == mix->trace.generalOps, "%s: general opcodes %u vs %u", what, other->trace.generalOps, mix->trace.generalOps);
+        freeResult(other);
+    }
     /* The variant follows TEST: each opcode runs as the TEST state left by the one before it. */
     int test = 0;
     unsigned changes = 0;
@@ -296,7 +321,7 @@ static void testStateLoadAndReset(void)
     g_spc_forceGeneral = 0;
     load(kProgB, sizeof kProgB);
     memset(&g_trace, 0, sizeof g_trace);
-    run(40);
+    run(40, 1);
     CHECK(g_apu->pad[0] == 0, "setup: TEST is not at its default");
     apu_saveload(g_apu, &deflt.base);
 

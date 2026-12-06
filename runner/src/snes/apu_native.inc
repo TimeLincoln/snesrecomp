@@ -39,18 +39,28 @@ static void apu_native_timer(Timer *timer, uint32_t clocks, unsigned period,
   } while (1);
 }
 
-static void apu_runCycles_native(Apu *apu, uint32_t clocks) {
+/* The span loop with the opcode variant fixed by the caller. Returns the clocks left. *done is set when the run ends
+ * (held); otherwise the loop returned so the caller chooses the variant again: right after the opcode that saw TEST
+ * leave its default (fast) or return to it (general), before its first span. */
+static inline __attribute__((always_inline)) uint32_t apu_native_loop(Apu *apu, uint32_t clocks, const bool general, bool *done) {
   const bool per_clock = dsp_perClock();
   while (clocks) {
     apu_drainPortQueue(apu);
     if (!apu->cpuCyclesLeft) {
-      if (apu_holdOpcode(apu)) { apu->held = true; return; }
+      if (apu_holdOpcode(apu)) { apu->held = true; *done = true; return clocks; }
 #if SNESRECOMP_SPC_DIAGNOSTICS
       g_spc_pc_histogram[apu->spc->pc]++;
       if (apu->spc->pc > g_spc_pc_max_seen)
         g_spc_pc_max_seen = apu->spc->pc;
 #endif
-      apu->cpuCyclesLeft = spc_runOpcode(apu->spc);
+      if (general) {
+        apu->cpuCyclesLeft = (uint8_t)spc_runOpcodeGeneral(apu->spc);
+        if (!APU_GENERAL(apu)) return clocks;
+      } else {
+        const int cost = spc_runOpcodeFast(apu->spc);
+        apu->cpuCyclesLeft = (uint8_t)(cost & 0xff);
+        if (cost & SPC_LEAVE_FAST) return clocks;
+      }
     }
     uint32_t span = apu->cpuCyclesLeft;
     if (!per_clock) {
@@ -82,5 +92,14 @@ static void apu_runCycles_native(Apu *apu, uint32_t clocks) {
     apu->cycles += span;
     apu->portClock += span;
     clocks -= span;
+  }
+  return clocks;
+}
+
+static void apu_runCycles_native(Apu *apu, uint32_t clocks) {
+  bool done = false;
+  while (clocks && !done) {
+    if (APU_GENERAL(apu)) clocks = apu_native_loop(apu, clocks, true, &done);
+    else clocks = apu_native_loop(apu, clocks, false, &done);
   }
 }

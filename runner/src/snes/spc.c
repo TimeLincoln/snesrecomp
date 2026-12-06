@@ -427,18 +427,31 @@ int spc_probePortCycle(Spc* spc) {
   return last;
 }
 
-/* One opcode. The variant is chosen here, per opcode, from the TEST register's stored form (apu.h pad[0], zero at
- * power-on): the fast variant has no wait-state test per access, no probe-run branches and reads and writes plain RAM
- * directly. It follows a TEST write at the next opcode (the opcodes that can make an access after writing $F0 run in
- * the general variant), a reset, and a state load, as the selection is a function of pad[0] alone. */
+/* The variants, for the run loops (apu.c, apu_native.inc), which choose once per entry from TEST (the stored form in apu.h
+ * pad[0], zero at power-on, after a reset and in an older state) and again when an opcode reports a change: the fast
+ * variant has no wait-state test per access, no probe-run branches and reads and writes plain RAM directly. The opcodes
+ * that can make an access after writing $F0 (INCW, DECW, MOVW, DBNZ on a direct-page byte) run in the general variant
+ * from inside the fast one. */
+int spc_runOpcodeFast(Spc* spc) {
+#ifdef SNESRECOMP_SPC_BUS_LOG
+  spc_pathLog(0);
+#endif
+  return spc_run_f(spc);
+}
+
+int spc_runOpcodeGeneral(Spc* spc) {
+#ifdef SNESRECOMP_SPC_BUS_LOG
+  spc_pathLog(1);
+#endif
+  return spc_run_g(spc);
+}
+
+/* One opcode with the variant chosen from TEST now (single steps). */
 int spc_runOpcode(Spc* spc) {
 #ifdef SNESRECOMP_SPC_BUS_LOG
-  {
-    const int general = spc->apu->pad[0] != 0 || g_spc_forceGeneral;
-    spc_pathLog(general);
-    return general ? spc_run_g(spc) : spc_run_f(spc);
-  }
+  const int general = spc->apu->pad[0] != 0 || g_spc_forceGeneral;
 #else
-  return __builtin_expect(spc->apu->pad[0] == 0, 1) ? spc_run_f(spc) : spc_run_g(spc);
+  const int general = spc->apu->pad[0] != 0;
 #endif
+  return general ? spc_runOpcodeGeneral(spc) : (spc_runOpcodeFast(spc) & 0xff);
 }

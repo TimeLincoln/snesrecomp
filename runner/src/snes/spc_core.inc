@@ -205,8 +205,15 @@ SPC_FN int spc_run(Spc* spc) {
     }
     s_spc_trace_count = 0;  /* dump once */
   }
-  /* The opcode may have written TEST (any variant): with wait states now selected its cost is accounted as before. */
+#if SPC_GENERAL
+  /* With wait states selected the cost is accounted per access. */
   if (__builtin_expect(apu_waitStates(spc->apu), 0)) return spc_waitOpcodeCost(spc);
+#else
+  /* The opcode wrote TEST (the fast variant started at the default): its cost is the general one, and the run loop is told
+   * to leave the fast variant. This is the only test of TEST per opcode in the fast variant; it replaces the wait-state test. */
+  if (__builtin_expect(spc->apu->pad[0] != 0, 0))
+    return (apu_waitStates(spc->apu) ? spc_waitOpcodeCost(spc) : spc->cyclesUsed) | SPC_LEAVE_FAST;
+#endif
   /* No wait state: the cost fields are already zero (apu_cpuWrite clears them when TEST drops its wait states). */
   return spc->cyclesUsed;
 }

@@ -456,10 +456,23 @@ extern uint64_t g_spc_pc_histogram[1];
 #endif
 extern int g_spc_pc_max_seen;
 
-void apu_cycle(Apu* apu) {
+/* The variant of the SPC core to run (spc.h): the general one when TEST is not at its power-on value. The run loops choose
+ * once per entry and again after an opcode reports that TEST left (fast loop) or returned to (general loop) its default. */
+#ifdef SNESRECOMP_SPC_BUS_LOG
+extern int g_spc_forceGeneral;  /* test seam (tests/spc): the general variant whatever TEST holds */
+#define APU_GENERAL(apu) ((apu)->pad[0] != 0 || g_spc_forceGeneral)
+#else
+#define APU_GENERAL(apu) ((apu)->pad[0] != 0)
+#endif
+
+/* One APU cycle with the opcode variant fixed by the caller (a constant after inlining). Returns true when the loop
+ * must choose the variant again, after an opcode that has just started: the fast variant saw TEST leave its default, the
+ * general variant saw it return. The cycle itself is complete either way. */
+static inline __attribute__((always_inline)) bool apu_cycle_impl(Apu* apu, const bool general) {
+  bool reselect = false;
   apu_drainPortQueue(apu);
   if(apu->cpuCyclesLeft == 0) {
-    if (apu_holdOpcode(apu)) { apu->held = true; return; }
+    if (apu_holdOpcode(apu)) { apu->held = true; return false; }
     { static long long lo = -2, hi = 0;
       if (lo == -2) { const char *e = getenv("SNESRECOMP_SPC_EXEC_LOG"); lo = -1; if (e) sscanf(e, "%lld-%lld", &lo, &hi); }
       if (lo >= 0 && (long long)apu->portClock >= lo && (long long)apu->portClock <= hi)
@@ -472,7 +485,14 @@ void apu_cycle(Apu* apu) {
     g_spc_pc_histogram[apu->spc->pc]++;
     if (apu->spc->pc > g_spc_pc_max_seen) g_spc_pc_max_seen = apu->spc->pc;
 #endif
-    apu->cpuCyclesLeft = spc_runOpcode(apu->spc);
+    if (general) {
+      apu->cpuCyclesLeft = (uint8_t)spc_runOpcodeGeneral(apu->spc);
+      reselect = !APU_GENERAL(apu);
+    } else {
+      const int cost = spc_runOpcodeFast(apu->spc);
+      apu->cpuCyclesLeft = (uint8_t)(cost & 0xff);
+      reselect = (cost & SPC_LEAVE_FAST) != 0;
+    }
   }
   apu->cpuCyclesLeft--;
 
@@ -497,6 +517,12 @@ void apu_cycle(Apu* apu) {
 
   apu->cycles++;
   apu->portClock++;
+  return reselect;
+}
+
+void apu_cycle(Apu* apu) {
+  if (APU_GENERAL(apu)) apu_cycle_impl(apu, true);
+  else apu_cycle_impl(apu, false);
 }
 
 #if SNESRECOMP_APU_NATIVE
@@ -507,7 +533,13 @@ void apu_runCycles(Apu* apu, uint32_t clocks) {
 #if SNESRECOMP_APU_NATIVE
   apu_runCycles_native(apu, clocks);
 #else
-  while (clocks-- && !apu->held) apu_cycle(apu);
+  while (clocks && !apu->held) {
+    if (APU_GENERAL(apu)) {
+      while (clocks && !apu->held) { clocks--; if (apu_cycle_impl(apu, true)) break; }
+    } else {
+      while (clocks && !apu->held) { clocks--; if (apu_cycle_impl(apu, false)) break; }
+    }
+  }
 #endif
 }
 
