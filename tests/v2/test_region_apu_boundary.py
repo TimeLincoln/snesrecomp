@@ -10,30 +10,35 @@ from test_region_pacing import REPO, _c_function, _emit
 from v2.emit_function import emit_function
 
 
-def test_region_edge_events_come_first_in_every_block():
+def test_region_block_head_is_one_compare():
     source = _emit("A9 01 85 00 D0 FA 60")
     labels = list(re.finditer(r"(?m)^  L_[^:]+:\s*$", source))
     assert labels
     for index, label in enumerate(labels):
         end = labels[index + 1].start() if index + 1 < len(labels) else len(source)
         block = source[label.end():end]
-        # Rule 6: the block start does one compare of the clock against the next event time; the event work
-        # (refresh settle, boundary hook / beam walk, next time) is in cpu_aot_edge_events, called only when it fires,
-        # and it comes before the beam trace line, the watchdog and the deadline poll.
-        call = re.search(r"if \(CPU_AOT_EDGE_DUE\(cpu\)\) cpu_aot_edge_events\(cpu, (0x[0-9A-F]{4})u\);", block)
-        assert call and block.count("cpu_aot_edge_events") == 1 and block.count("CPU_AOT_EDGE_DUE") == 1
-        assert "cpu_aot_instruction_boundary" not in block
-        # The call names the block it enters: the same pc16 as its trace line.
+        # Rule 6: the block head is one compare of the clock against the next event time. Everything else the
+        # block used to do per block at its start (refresh settle, boundary hook / beam walk, deadline poll,
+        # watchdog) is in cpu_aot_edge_slow, behind that compare, and comes before the beam trace line.
+        head = re.match(
+            r"\s*if \(CPU_AOT_EDGE_DUE\(cpu\)\) \{\n"
+            r"\s*if \(cpu_aot_edge_slow\(cpu, (0x[0-9A-F]{4})u\)\) \{\n"
+            r"\s*RecompStackPopYield\(\);\n"
+            r"\s*return interp_bridge_lle_yield_unwind\(cpu, [^;]+\);\n"
+            r"\s*\}\n\s*\}\n", block)
+        assert head, block[:400]
+        assert block.count("CPU_AOT_EDGE_DUE") == 1 and block.count("cpu_aot_edge_slow") == 1
+        for gone in ("cpu_aot_instruction_boundary", "cpu_aot_edge_events", "WatchdogCheck",
+                     "interp_bridge_lle_master_deadline_reached"):
+            assert gone not in block, gone
+        # The call names the block it enters: the same pc16 as its trace line, which follows the head directly.
         trace = re.search(r"cpu_trace_block\(cpu, 0x[0-9A-F]{2}([0-9A-F]{4})\);", block)
-        assert trace and int(call.group(1), 16) == int(trace.group(1), 16)
-        assert block.index(call.group(0)) < block.index(trace.group(0))
-        assert block.index(call.group(0)) < block.index("WatchdogCheck();")
-        assert block.index(call.group(0)) < block.index("interp_bridge_lle_master_deadline_reached(cpu)")
-        # nothing else per block before the trace line
-        assert block[:block.index(trace.group(0))].strip() == call.group(0)
+        assert trace and int(head.group(1), 16) == int(trace.group(1), 16)
+        assert block[head.end():].lstrip().startswith(trace.group(0))
     default = emit_function(make_lorom_bank0({0x8000: bytes.fromhex("EA 60")}),
                             0, 0x8000, 1, 1)
-    assert "cpu_aot_instruction_boundary" not in default and "cpu_aot_edge_events" not in default
+    assert "cpu_aot_instruction_boundary" not in default and "cpu_aot_edge_slow" not in default and "CPU_AOT_EDGE_DUE" not in default
+    assert "WatchdogCheck();" in default and "interp_bridge_lle_master_deadline_reached(cpu)" in default   # unpaced code keeps its per-block calls
     # A final native RTS/RTL has no following native label. Both paired
     # bridge return sites must finalize refresh and observe the boundary
     # before another interpreted opcode can add its own clocks.

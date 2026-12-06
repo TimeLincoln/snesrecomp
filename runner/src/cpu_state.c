@@ -834,6 +834,20 @@ void cpu_aot_edge_events(CpuState *cpu, uint16_t pc16) {
     g_cpu_aot_edge_due = interp_bridge_edge_due ? interp_bridge_edge_due(cpu) : 0;
 }
 
+extern int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) __attribute__((weak));
+extern void WatchdogCheckEdge(void) __attribute__((weak));
+/* What a region-paced block does when its head compare fires (emit_function.py): the edge events, then what the deadline
+ * poll did at every block (nonzero: the slice deadline or an IRQ is due and the frame unwinds at this block), then the
+ * watchdog. The watchdog's host-time check runs once per due time (the clock tick in interp_bridge_edge_due). */
+int cpu_aot_edge_slow(CpuState *cpu, uint16_t pc16) {
+    cpu_aot_edge_events(cpu, pc16);
+    if (interp_bridge_lle_master_deadline_reached && interp_bridge_lle_master_deadline_reached(cpu)) return 1;
+    /* the poll may have taken a stop in place (a later deadline, an IRQ handled): the time moves with it */
+    g_cpu_aot_edge_due = interp_bridge_edge_due ? interp_bridge_edge_due(cpu) : 0;
+    if (WatchdogCheckEdge) WatchdogCheckEdge();
+    return 0;
+}
+
 void (*g_cpu_aot_note_hook)(CpuState *cpu, unsigned kind, uint8_t bank, uint16_t addr) = NULL;
 
 static inline void cpu_aot_charge(CpuState *cpu, uint64 clocks) {

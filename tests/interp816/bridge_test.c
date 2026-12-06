@@ -4175,12 +4175,19 @@ int main(int argc, char **argv) {
       memset(RAM, 0, MEMSZ); init_cpu(); load(0x8000, code, sizeof code); g_c.PB = 0;
       (void)interp_bridge_run(&g_c, 0x008000);   /* installs the compiled-instruction hooks */
       const uint64_t base = 100000;
+      g_test_refresh_point = base + 1000000u;   /* refresh at the beam, its point far off */
       uint64_t got[2];
       for (int path = 0; path < 2; path++) {     /* 0: the interpreter's order, by hand; 1: the compiled block head */
         g_c.master_cycles = base;                /* before the instruction: nothing is due yet */
         g_test_stall_at = base + 8; g_test_stall_clocks = 24; g_test_stall_then = UINT64_MAX;
         g_cpu_aot_edge_due = interp_bridge_edge_due(&g_c);
         if (path == 1) {
+          /* the slice deadline is part of the same time: one compare covers it */
+          interp_bridge_set_master_deadline(base + 5);
+          CHECK(interp_bridge_edge_due(&g_c) == base + 5, "S8e (%s): deadline not folded into the event time",
+                ref ? "fpga" : "bsnes");
+          interp_bridge_set_master_deadline(0);
+          g_cpu_aot_edge_due = interp_bridge_edge_due(&g_c);
           CHECK(g_cpu_aot_edge_due <= base + 8 && g_cpu_aot_edge_due > base,
                 "S8e (%s): next event time %llu, exp the HDMA point +8", ref ? "fpga" : "bsnes",
                 (unsigned long long)(g_cpu_aot_edge_due - base));
@@ -4209,6 +4216,7 @@ int main(int argc, char **argv) {
             "S8e (%s): interpreter order %llu, compiled edge %llu, exp +78 both", ref ? "fpga" : "bsnes",
             (unsigned long long)(got[0] - base), (unsigned long long)(got[1] - base));
     }
+    g_test_refresh_point = UINT64_MAX;
     unsetenv("SNESRECOMP_TIMING_REF");
     printf("S8e the block head is one compare; the edge event charges refresh then the HDMA halt as the interpreter does\n");
 

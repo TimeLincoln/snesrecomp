@@ -2692,19 +2692,27 @@ void interp_bridge_aot_check_stats(unsigned long long *checked, unsigned long lo
     if (mismatched) *mismatched = s_aot_chk.mismatched;
 }
 
-/* g_cpu_aot_edge_due (cpu_state.h): the next clock a compiled edge has anything to do, from the state now. 0 = every edge:
- * a per-edge consumer is on (the instruction record check, the SA-1 cycle log, an IRQ line held or a coprocessor's
- * line). Otherwise the minimum of the slice deadline, the next refresh point (refresh at the beam), the next beam point
- * where the walk stalls the CPU (snes_next_beam_point, the same bound the boundary hook tests), the IRQ latch (the
- * poll's IRQ boundary mark is made by the boundary hook, and the poll needs it from the latch on) and the clock where the
- * APU's pending credit reaches its flush threshold (credit is 1:1 with the clock, stalls add clock without credit, so this
- * is never late). An early fire only runs the same checks and recomputes. */
+/* g_cpu_aot_edge_due (cpu_state.h): the next clock a compiled edge has anything to do, from the state now: the minimum of
+ * the slice deadline, the next refresh point, the next beam point where the walk stalls the CPU (snes_next_beam_point, the
+ * bound the old boundary hook tested every block), the IRQ latch (the boundary mark the IRQ poll needs exists from the latch
+ * on), the clock where the APU's pending credit reaches its flush threshold (credit is 1:1 with the clock, stalls add clock
+ * without credit, so it is never late), a coprocessor's quiet horizon when its IRQ line can rise, and a watchdog tick.
+ * 0 (every edge) only while one of these holds, each of which needs a look at every instruction boundary by its nature:
+ *   - the instruction record check / SA-1 cycle log (the pc hook closes and logs each instruction at its boundary);
+ *   - the IRQ line is up now (g_snes->inIrq): the poll must see the boundary where I clears;
+ *   - a coprocessor with an IRQ line that is not quiet (cart_coproc_quiet_until <= now);
+ *   - a guest scope (the block budget counts blocks) or the beam trace (prints every block);
+ *   - refresh not at the beam (the legacy per-line settle). */
 uint64_t interp_bridge_edge_due(const CpuState *cpu) {
+    extern bool RtlGuestScopeActive(void) __attribute__((weak));
+    extern FILE *g_beam_trace __attribute__((weak));
     if (!g_snes || !cpu) return 0;
     if (g_cpu_aot_instruction_pc_hook || s_alog.on || s_alog_end_due) return 0;
-    uint64_t due = UINT64_MAX;
+    if ((RtlGuestScopeActive && RtlGuestScopeActive()) || (&g_beam_trace && g_beam_trace)) return 0;
+    if (!snes_refresh_at_beam()) return 0;
+    uint64_t due = cpu->master_cycles + 65536u;   /* the watchdog tick */
     if (s_lle_master_deadline && s_lle_master_deadline < due) due = s_lle_master_deadline;
-    if (snes_refresh_at_beam()) {
+    {
         extern uint64_t g_refresh_charged_upto;
         const uint64_t r = snes_next_refresh(g_snes, g_refresh_charged_upto > cpu->master_cycles ? cpu->master_cycles
                                                                                                  : g_refresh_charged_upto);
@@ -2713,7 +2721,12 @@ uint64_t interp_bridge_edge_due(const CpuState *cpu) {
     const uint64_t beam = snes_next_beam_point(g_snes);
     if (beam < due) due = beam;
     if (s_irq_next_latch) {
-        if (g_snes->inIrq || s_irq_cart_line) return 0;
+        if (g_snes->inIrq) return 0;
+        if (s_irq_cart_line) {
+            const uint64_t q = cart_coproc_quiet_until(g_snes->cart, cpu->master_cycles);
+            if (q <= cpu->master_cycles) return 0;
+            if (q < due) due = q;
+        }
         const uint64_t latch = s_irq_next_latch();
         if (latch && latch < due) due = latch;
     }

@@ -91,6 +91,15 @@ def run_region_cases(tmp_path, cases=None, *, extra_main="", extra_emitted="", c
     extra = r'''
 #include "snes/interp816.h"
 int snes_frame_counter;
+/* The slow path of the block head (cpu_state.c cpu_aot_edge_slow), with this harness's poll and watchdog. */
+int interp_bridge_lle_master_deadline_reached(const CpuState *cpu);
+void WatchdogCheck(void);
+int cpu_aot_edge_slow(CpuState *cpu, uint16_t pc16) {
+  cpu_aot_edge_events(cpu, pc16);
+  if (interp_bridge_lle_master_deadline_reached(cpu)) return 1;
+  WatchdogCheck();
+  return 0;
+}
 static int g_balanced_calls, s_interp_bounce_owner_depth;
 /* The handback counters (interp_handback_stats.c) the tail helper reports to: switched off here. */
 bool g_interp_hb_stats_on;
