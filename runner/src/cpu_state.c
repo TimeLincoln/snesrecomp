@@ -818,9 +818,14 @@ void cpu_aot_instruction_boundary_at(CpuState *cpu, uint16_t pc16) {
  * deadline poll and the next instruction's charges see the clock the interpreter has at the same edge. The refresh
  * settle is the one the register accesses use (common_rtl.c); a build without it (unit tests) skips it. */
 extern void rtl_settle_refresh_for_access(void) __attribute__((weak));
+uint32_t g_cpu_aot_edge_pc24;
+uint64_t g_cpu_aot_edge_master;
 void cpu_aot_edge_events(CpuState *cpu, uint16_t pc16) {
     if (rtl_settle_refresh_for_access) rtl_settle_refresh_for_access();
     cpu_aot_instruction_boundary_at(cpu, pc16);
+    /* Where the edge is and the clock it has (the deadline poll right after takes an interrupt here, and only here). */
+    g_cpu_aot_edge_pc24 = ((uint32_t)cpu->PB << 16) | pc16;
+    g_cpu_aot_edge_master = cpu->master_cycles;
 }
 
 void (*g_cpu_aot_note_hook)(CpuState *cpu, unsigned kind, uint8_t bank, uint16_t addr) = NULL;

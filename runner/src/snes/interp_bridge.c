@@ -2134,6 +2134,12 @@ int interp_bridge_lle_took_quiescent(void) {
 void interp_bridge_set_master_deadline(uint64_t master_clock) {
     s_lle_master_deadline = master_clock;
 }
+static int (*s_edge_irq_hook)(uint32_t edge_pc24, uint64_t *next_deadline, uint32_t *redirect_pc24);
+static uint64_t s_edge_irq_n;
+static uint32_t s_edge_redirect_pc24;
+static int s_edge_redirect_valid;
+void interp_bridge_set_edge_irq_hook(int (*hook)(uint32_t, uint64_t *, uint32_t *)) { s_edge_irq_hook = hook; }
+uint64_t interp_bridge_edge_irq_count(void) { return s_edge_irq_n; }
 static bool (*s_refresh_inplace)(uint64_t *next_deadline);
 static uint64_t s_refresh_inplace_n;
 void interp_bridge_set_refresh_inplace_hook(bool (*hook)(uint64_t *next_deadline)) { s_refresh_inplace = hook; }
@@ -2765,11 +2771,32 @@ int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) {
             if (marked) s_aot_boundary_master = cpu->master_cycles;
         }
     }
-    const int reached =
-        cpu && !cpu_aot_resume_armed() && s_lle_sched_depth > 0 && s_interp_bounce_owner_depth > 0 &&
-        ((s_lle_master_deadline != 0 &&
-          cpu->master_cycles >= s_lle_master_deadline) ||
-         irq_deadline_hit(cpu));
+    const int ctx = cpu && !cpu_aot_resume_armed() && s_lle_sched_depth > 0 && s_interp_bounce_owner_depth > 0;
+    const int dl = ctx && s_lle_master_deadline != 0 && cpu->master_cycles >= s_lle_master_deadline;
+    int reached = dl || (ctx && irq_deadline_hit(cpu));
+    /* An IRQ due at an edge of region-paced code: the host may take it here (interp_bridge.h, EDGE_IRQ_*). The edge
+     * must be the one cpu_aot_edge_events just reached at this very clock, and the interpreter's multiply/divide must
+     * not be running. */
+    if (reached && !dl && s_edge_irq_hook && g_snes && !g_snes->aluCtr && g_cpu_aot_edge_pc24 &&
+        g_cpu_aot_edge_master == cpu->master_cycles) {
+        uint64_t next = 0;
+        uint32_t redirect = 0;
+        const uint32_t pc24 = g_cpu_aot_edge_pc24;
+        g_cpu_aot_edge_pc24 = 0;                      /* one decision per edge */
+        const int r = s_edge_irq_hook(pc24, &next, &redirect);
+        if (r == EDGE_IRQ_WAIT) {
+            reached = 0;
+        } else if (r == EDGE_IRQ_TAKEN) {
+            reached = 0;
+            s_edge_irq_n++;
+            s_aot_boundary_marked = 0;
+            if (next) s_lle_master_deadline = next;
+        } else if (r == EDGE_IRQ_DIVERTED) {
+            s_edge_irq_n++;
+            s_edge_redirect_pc24 = redirect;          /* the frame's yield unwinds to here, not to its own block */
+            s_edge_redirect_valid = redirect != 0;
+        }
+    }
     if (reached) {
         s_lle_next_unwind_is_deadline = 1;
         static int fired = -1;
@@ -2800,6 +2827,13 @@ RecompReturn interp_bridge_aot_rti(CpuState *cpu, uint32 popped_pc24) {
 }
 
 RecompReturn interp_bridge_lle_yield_unwind(CpuState *cpu, uint32 resume_pc24) {
+    /* An interrupt taken at this edge whose handler did not return to it: the owner goes on where the handler
+     * returned. The frame's record (aot_resume_capture) would name the wrong place, so none is made. */
+    if (s_edge_redirect_valid) {
+        resume_pc24 = s_edge_redirect_pc24;
+        s_edge_redirect_valid = 0;
+        s_aot_captured = 1;
+    }
     if (g_interp_hb_stats_on)
         interp_hb_stats_unwind(cpu, resume_pc24, s_lle_next_unwind_is_deadline, s_lle_master_deadline);
     /* DIAGNOSTIC (SNESRECOMP_TRAP_YIELD=<lo>-<hi> hex pc24 range): print every
@@ -5437,6 +5471,17 @@ int interp_bridge_run_interrupt(CpuState *cpu, uint32_t entry_pc24) {
     ppudma_note_interrupt(g_snes && g_snes->inNmi);
     return interp_bridge_run_ex2(cpu, entry_pc24, cpu->S, NULL, NULL,
                                  0, 0, 0, 0, NULL, 0, 1);
+}
+
+/* The handler of an interrupt taken at an instruction edge of a compiled frame, run to its RTI inside that frame. The
+ * frame sits in an auto-quiescent scheduler (depth > 0), whose deadline polls must not fire in the handler: the
+ * host-delivered handler of the frame driver runs with no scheduler depth, and so does this one. */
+int interp_bridge_run_interrupt_nested(CpuState *cpu, uint32_t entry_pc24) {
+    const int depth = s_lle_sched_depth;
+    s_lle_sched_depth = 0;
+    const int r = interp_bridge_run_interrupt(cpu, entry_pc24);
+    s_lle_sched_depth = depth;
+    return r;
 }
 
 /* ── tier-down entry (called from generated indirect-dispatch defaults) ───── */

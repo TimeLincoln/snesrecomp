@@ -336,6 +336,9 @@ static int refresh_inplace_enabled(void) {
   return on;
 }
 static uint64_t next_refresh_stop(uint64_t now);
+static int edge_irq_enabled(void);
+static int edge_irq_inplace(uint32_t edge_pc24, uint64_t *next_deadline, uint32_t *redirect_pc24);
+static bool irq_seen_by_last_instruction(void);
 static bool refresh_stop_inplace(uint64_t *next_deadline) {
   if (s_wai_halted || !s_deadline || s_deadline >= s_hard_deadline || (s_hooks && s_hooks->slice_end)) return false;
   if (g_cpu.master_cycles >= s_hard_deadline) return false;
@@ -361,8 +364,10 @@ static bool run_slice_at(uint32_t entry, uint64_t deadline, uint64_t hard) {
   set_slice_deadline(deadline, hard);
   interp_bridge_set_irq_deadline(next_irq_latch);
   interp_bridge_set_refresh_inplace_hook(refresh_inplace_enabled() ? refresh_stop_inplace : NULL);
+  interp_bridge_set_edge_irq_hook(edge_irq_enabled() ? edge_irq_inplace : NULL);
   (void)interp_bridge_run_until_quiescent(&g_cpu, entry);
   interp_bridge_set_refresh_inplace_hook(NULL);
+  interp_bridge_set_edge_irq_hook(NULL);
   interp_bridge_set_irq_deadline(NULL);
   set_slice_deadline(0, 0);
   g_interp_bridge_pc_hook = s_prev_pc_hook;
@@ -404,7 +409,10 @@ static void log_nmi_entry(uint32_t resume_pc, uint64_t master) {
   fflush(f);
 }
 
-static void take_interrupt(uint64_t frame_end, bool nmi) {
+/* The interrupt sequence up to the handler's first instruction, from the instruction the CPU stopped before
+ * (s_resume_pc): the same cycle charges, frame push and event lines for the field loop's entry and for an entry at an
+ * edge inside compiled code (edge_irq_inplace). Returns the vector. */
+static uint32_t interrupt_enter(bool nmi) {
   if (s_hooks && s_hooks->interrupt_entry) s_hooks->interrupt_entry(nmi);
   const uint32_t vector_address = cpu_interrupt_vector_address(&g_cpu, nmi);
   const uint32_t vector = read_vector(vector_address);
@@ -423,6 +431,11 @@ static void take_interrupt(uint64_t frame_end, bool nmi) {
   if (nmi) log_nmi_entry(s_resume_pc, g_cpu.master_cycles);
   EVLOG(g_cpu.master_cycles, nmi ? SNES_EV_NMI_ENTRY : SNES_EV_IRQ_ENTRY, s_resume_pc, vector);
   if (nmi && s_hooks && s_hooks->nmi_taken) s_hooks->nmi_taken();
+  return vector;
+}
+
+static void take_interrupt(uint64_t frame_end, bool nmi) {
+  const uint32_t vector = interrupt_enter(nmi);
   if (nmi) {
     /* The NMI handler is an ordinary slice from its vector: it stops at the
      * next refresh point like every other one and goes on in the field's
@@ -442,6 +455,52 @@ static void take_interrupt(uint64_t frame_end, bool nmi) {
   set_slice_deadline(0, 0);
   snes_refresh_charge();
   update_resume_pc();
+}
+
+/* An H/V (or coprocessor) IRQ taken at an instruction edge inside compiled code (SNESRECOMP_EDGE_IRQ=1, default off;
+ * interp_bridge.h EDGE_IRQ_*). It does what the field loop does between the slice that stopped at the IRQ latch and the
+ * next slice, with the same functions: sync the beam to the clock, the approach rule (finish_irq_approach: the
+ * instruction before the IRQ must have its last cycle after the line is seen, else one more instruction runs, here:
+ * EDGE_IRQ_WAIT), the entry (interrupt_enter) and the handler run to its RTI (take_interrupt's IRQ branch, nested in the
+ * compiled frame). Taken only from a refresh slice (a slice with a hard stop beyond its deadline), with no host
+ * slice-end hook and no halted WAI, as the in-place refresh stop (refresh_stop_inplace). NMI is not taken here: it is
+ * decided at the field end, a hard slice stop where the host's frame hooks run (take_nmi). */
+static uint64_t s_slice_frame_end;
+static int edge_irq_enabled(void) {
+  static int on = -1;
+  if (on < 0) { const char *e = getenv("SNESRECOMP_EDGE_IRQ"); on = e && e[0] && e[0] != '0'; }
+  return on;
+}
+static int edge_irq_inplace(uint32_t edge_pc24, uint64_t *next_deadline, uint32_t *redirect_pc24) {
+  if (s_wai_halted || !s_deadline || s_deadline >= s_hard_deadline || (s_hooks && s_hooks->slice_end))
+    return EDGE_IRQ_UNWIND;
+  if (g_cpu.master_cycles >= s_hard_deadline) return EDGE_IRQ_UNWIND;
+  snes_refresh_charge();
+  snes_sync_master_clock(g_snes, g_cpu.master_cycles);
+  if (g_cpu.master_cycles >= s_hard_deadline || !irq_wanted() || beam_debt()) return EDGE_IRQ_UNWIND;
+  s_resume_pc = edge_pc24;
+  if (!irq_seen_by_last_instruction()) return EDGE_IRQ_WAIT;
+  const uint16_t s0 = g_cpu.S;
+  const uint8_t m0 = g_cpu.m_flag, x0 = g_cpu.x_flag, e0 = g_cpu.emulation;
+  const uint64_t hard = s_hard_deadline;
+  const uint32_t vector = interrupt_enter(false);
+  set_slice_deadline(s_slice_frame_end, s_slice_frame_end);
+  (void)interp_bridge_run_interrupt_nested(&g_cpu, vector);
+  snes_refresh_charge();
+  update_resume_pc();
+  const bool normal = s_resume_pc == edge_pc24 && g_cpu.S == s0 && g_cpu.m_flag == m0 && g_cpu.x_flag == x0 &&
+                      g_cpu.emulation == e0;
+  /* Back in the refresh slice: its next stop, as run_frame_exact would set it. */
+  uint64_t d = next_refresh_stop(g_cpu.master_cycles);
+  if (s_slice_cpu_end && d > s_slice_cpu_end) d = s_slice_cpu_end;
+  s_hard_deadline = hard;
+  if (d >= hard) s_hard_deadline = d;
+  s_deadline = d;
+  interp_bridge_set_master_deadline(d);
+  *next_deadline = d;
+  if (normal) return EDGE_IRQ_TAKEN;
+  *redirect_pc24 = s_resume_pc;
+  return EDGE_IRQ_DIVERTED;
 }
 
 static void take_nmi(uint64_t frame_end) {
@@ -560,6 +619,7 @@ static void run_frame_exact(void) {
 
   uint64_t cpu_end = frame_end + BFD_NMI_SEEN_CLOCKS;
   s_slice_cpu_end = cpu_end;
+  s_slice_frame_end = frame_end;
   bool extended = false;
   for (;;) {
   while (g_cpu.master_cycles < cpu_end && slices++ < BFD_MAX_SLICES_PER_FIELD) {
@@ -642,6 +702,7 @@ static void run_frame_exact(void) {
   if (extend_for_overscan(&frame_end, &extended)) {
     cpu_end = frame_end + BFD_NMI_SEEN_CLOCKS;
     s_slice_cpu_end = cpu_end;
+    s_slice_frame_end = frame_end;
     continue;
   }
   break;

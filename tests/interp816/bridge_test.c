@@ -70,9 +70,13 @@ void cpu_aot_instruction_boundary_at(CpuState *cpu, uint16_t pc16) {
 /* cpu_state.c's edge of two compiled instructions: the refresh stall the clock owes, then the boundary (this
  * fixture's snes_refresh_charge is the one the real function reaches through common_rtl.c). */
 extern void snes_refresh_charge(void);
+uint32_t g_cpu_aot_edge_pc24;
+uint64_t g_cpu_aot_edge_master;
 void cpu_aot_edge_events(CpuState *cpu, uint16_t pc16) {
     snes_refresh_charge();
     cpu_aot_instruction_boundary_at(cpu, pc16);
+    g_cpu_aot_edge_pc24 = ((uint32_t)cpu->PB << 16) | pc16;
+    g_cpu_aot_edge_master = cpu->master_cycles;
 }
 
 #define MEMSZ 0x1000000u
@@ -514,7 +518,24 @@ static bool s8b_hook(uint64_t *next) {
     *next = g_c.master_cycles + 100000;
     return true;
 }
+/* S8c (task C): one 100-clock instruction, then the generated edge and poll with an IRQ due. */
+static int g_s8c_on, g_s8c_calls, g_s8c_result, g_s8c_fired;
+static uint32_t g_s8c_pc;
+static int s8c_hook(uint32_t pc24, uint64_t *next, uint32_t *redirect) {
+    g_s8c_calls++; g_s8c_pc = pc24;
+    if (g_s8c_result == EDGE_IRQ_TAKEN) *next = g_c.master_cycles + 5000;
+    if (g_s8c_result == EDGE_IRQ_DIVERTED) *redirect = 0x00A000u;
+    return g_s8c_result;
+}
 static RecompReturn s8o_variant(CpuState *cpu) {
+    if (g_s8c_on) {
+        cpu->master_cycles += 100;
+        cpu_aot_edge_events(cpu, S8O_PC);
+        if (interp_bridge_lle_master_deadline_reached(cpu)) {
+            g_s8c_fired++;
+            return interp_bridge_lle_yield_unwind(cpu, S8O_PC);
+        }
+    }
     if (g_s8b_on) {
         for (int i = 0; i < 3; i++) {
             cpu->master_cycles += 100;
@@ -2470,6 +2491,66 @@ int main(int argc, char **argv) {
       interp_bridge_set_master_deadline(0);
       g_s8b_on = 0; g_test_owner_root = 0; g_test_resume_count = 0;
     }
+
+    /* S8c (task C): an IRQ due at an edge inside an owner-root frame. The host's hook (the frame driver's, here a
+     * stub) decides: UNWIND leaves it to the unwind as before; WAIT runs the next instruction first; TAKEN means
+     * the host pushed the frame, ran the handler and is back at the edge, so compiled code goes on (no unwind);
+     * DIVERTED means the handler returned elsewhere: the frame unwinds to that PC, not to its own block (rule 2).
+     * With the interpreter's multiply/divide running the hook is not asked and the frame unwinds. The hook gets the
+     * PB:PC of the instruction that starts at the edge. */
+    for (int mode = 0; mode < 5; mode++) {
+      static const int results[5] = {EDGE_IRQ_UNWIND, EDGE_IRQ_WAIT, EDGE_IRQ_TAKEN, EDGE_IRQ_DIVERTED, EDGE_IRQ_TAKEN};
+      memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);
+      g_test_owner_root = 1; g_test_resume_count = 1; g_test_snes.aluCtr = mode == 4 ? 4 : 0;
+      g_s8c_on = 1; g_s8c_calls = 0; g_s8c_fired = 0; g_s8c_result = results[mode]; g_s8c_pc = 0;
+      g_c.master_cycles = 900;
+      g_test_irq_latch = 1;
+      interp_bridge_set_master_deadline(1000000);
+      interp_bridge_set_irq_deadline(test_next_irq_latch);
+      interp_bridge_set_edge_irq_hook(s8c_hook);
+      const uint64_t n0 = interp_bridge_edge_irq_count();
+      uint8_t prog[] = {0xEA, 0xEA, 0x4C,0x02,0x80};
+      load(0x8000, prog, sizeof prog);
+      uint8_t after[] = {0x1A, 0x4C,0x01,0x90};
+      load(0x9000, after, sizeof after);
+      uint8_t diverted[] = {0x4C,0x00,0xA0};
+      load(0xA000, diverted, sizeof diverted);
+      RAM[0x0200] = 0xFF; RAM[0x0201] = 0x8F;
+      g_c.S = 0x01FF;
+      (void)interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      const uint64_t taken = interp_bridge_edge_irq_count() - n0;
+      switch (mode) {
+      case 0: case 4:
+        CHECK(g_s8c_fired == 1 && g_s8c_calls == (mode == 0 ? 1 : 0) && taken == 0,
+              "S8c %s: fired=%d hook calls=%d taken=%llu exp 1/%d/0", mode ? "multiply running" : "unwind",
+              g_s8c_fired, g_s8c_calls, (unsigned long long)taken, mode == 0 ? 1 : 0);
+        break;
+      case 1:
+        CHECK(g_s8c_fired == 0 && g_s8c_calls == 1 && taken == 0 && g_c.A == 0x0043 &&
+              interp_bridge_lle_resume_pc() == 0x009001,
+              "S8c wait: fired=%d calls=%d taken=%llu A=%04X resume=$%06X exp 0/1/0/0043/$009001",
+              g_s8c_fired, g_s8c_calls, (unsigned long long)taken, g_c.A, (unsigned)interp_bridge_lle_resume_pc());
+        break;
+      case 2:
+        CHECK(g_s8c_fired == 0 && g_s8c_calls == 1 && taken == 1 && g_s8c_pc == S8O_PC && g_c.A == 0x0043 &&
+              interp_bridge_lle_resume_pc() == 0x009001,
+              "S8c taken: fired=%d calls=%d taken=%llu pc=$%06X A=%04X resume=$%06X exp 0/1/1/$%06X/0043/$009001",
+              g_s8c_fired, g_s8c_calls, (unsigned long long)taken, (unsigned)g_s8c_pc, g_c.A,
+              (unsigned)interp_bridge_lle_resume_pc(), (unsigned)S8O_PC);
+        break;
+      case 3:
+        CHECK(g_s8c_fired == 1 && g_s8c_calls == 1 && taken == 1 && interp_bridge_lle_resume_pc() == 0x00A000,
+              "S8c diverted: fired=%d calls=%d taken=%llu resume=$%06X exp 1/1/1/$00A000",
+              g_s8c_fired, g_s8c_calls, (unsigned long long)taken, (unsigned)interp_bridge_lle_resume_pc());
+        break;
+      }
+      interp_bridge_set_edge_irq_hook(NULL);
+      interp_bridge_set_irq_deadline(NULL);
+      interp_bridge_set_master_deadline(0);
+      g_test_irq_latch = 0; g_s8c_on = 0; g_test_owner_root = 0; g_test_resume_count = 0; g_test_snes.aluCtr = 0;
+    }
+    printf("S8c an IRQ at a compiled edge: taken in place, waited for, diverted to the owner, or unwound\n");
 
     /* S8v: the same suspended frame as S8r, but the resume table refuses its
      * variant. Nothing re-enters compiled code: the interpreter runs the
