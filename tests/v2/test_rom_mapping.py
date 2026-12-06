@@ -62,3 +62,23 @@ def test_sa1_emission_checks_each_fetch_after_a_possible_mapper_write():
             assert f"cpu_aot_rom_mapping_matches(0x00{pc:04X}u, 0x{offset:X}u, {size}u)" in source
     finally:
         set_rom_mapping(previous)
+
+
+def test_sdd1_header_selects_the_mmc_map_at_4_mib():
+    from snes65816 import ROM_MAP_SDD1_EXLOROM
+    rom = bytearray([0xFF] * 0x400000)
+    header = 0x7FC0
+    rom[header + 0x15] = 0x32
+    rom[header + 0x16] = 0x43
+    rom[header + 0x1C:header + 0x20] = bytes([0xCB, 0xED, 0x34, 0x12])
+    rom[header + 0x3C:header + 0x3E] = bytes([0x90, 0xFF])
+    previous = get_rom_mapping()
+    try:
+        assert detect_rom_mapping(bytes(rom)) == ROM_MAP_SDD1_EXLOROM
+        set_rom_mapping(ROM_MAP_SDD1_EXLOROM)
+        assert rom_offset(0x00, 0xFF90) == 0x7F90          # LoROM window
+        assert rom_offset(0xC0, 0x0000) == 0x000000        # MMC page 0
+        assert rom_offset(0xD1, 0x2345) == 0x112345        # page 1
+        assert rom_offset(0xF2, 0x0010) == 0x320010        # page 3
+    finally:
+        set_rom_mapping(previous)
