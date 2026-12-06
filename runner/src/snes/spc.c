@@ -177,6 +177,18 @@ int spc_probePortCycle(Spc* spc) {
   return last;
 }
 
+/* The opcode that just ran, with a wait state selected: its cost in SPC cycles, and its timer ticks for the APU. The
+ * cycles the core does not make as bus accesses (internal operation, taken-branch cycles) are idle cycles at the
+ * internal wait state. */
+__attribute__((noinline, cold)) static int spc_waitOpcodeCost(Spc* spc) {
+  uint8_t cost, ticks;
+  apu_cycleCost(spc->apu, NULL, &cost, &ticks);
+  const int idle = spc->cyclesUsed > spc->busIdx ? spc->cyclesUsed - spc->busIdx : 0;
+  const unsigned c = spc->costAcc + idle * cost, t = spc->tickAcc + idle * ticks;
+  apu_setOpCost(spc->apu, c, t);
+  return c > 255 ? 255 : (int)c;
+}
+
 int spc_runOpcode(Spc* spc) {
   spc->cyclesUsed = 0;
   spc->busIdx = 0;
@@ -228,16 +240,7 @@ int spc_runOpcode(Spc* spc) {
     }
     s_spc_trace_count = 0;  /* dump once */
   }
-  if (apu_waitStates(spc->apu)) {
-    /* The cycles the core does not make as bus accesses (internal operation, taken-branch cycles) are idle
-     * cycles at the internal wait state. */
-    uint8_t cost, ticks;
-    apu_cycleCost(spc->apu, NULL, &cost, &ticks);
-    const int idle = spc->cyclesUsed > spc->busIdx ? spc->cyclesUsed - spc->busIdx : 0;
-    const unsigned c = spc->costAcc + idle * cost, t = spc->tickAcc + idle * ticks;
-    apu_setOpCost(spc->apu, c, t);
-    return c > 255 ? 255 : (int)c;
-  }
+  if (__builtin_expect(apu_waitStates(spc->apu), 0)) return spc_waitOpcodeCost(spc);
   /* No wait state: the cost fields are already zero (apu_cpuWrite clears them when TEST drops its wait states). */
   return spc->cyclesUsed;
 }
