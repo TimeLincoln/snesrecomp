@@ -372,6 +372,7 @@ static unsigned g_sa1_p0;
 static void p0_note_access(uint32_t address);
 static void p0_loop_detected(const Sa1 *sa1, uint32_t from, uint32_t to);
 static void p0_loop_skipped(const Sa1 *sa1, uint32_t from, uint32_t to, uint64_t k, uint64_t span);
+static void p0_trace_skipped(uint32_t ninstr, uint64_t k, uint64_t period);
 static void p0_init(void);
 static uint64_t g_p0_waits;
 static uint64_t g_p0_cpu_cycles[4], g_p0_cpu_clocks[4];   /* the S-CPU's logged BUS cycles by memory */
@@ -2489,6 +2490,7 @@ static int loop_skip(Sa1 *sa1, uint32_t vi, uint32_t m, uint64_t target) {
   timer_skip(sa1, span);
   if (stats) { s_loop_stat.by_regime[regime] += span; s_loop_stat.skips++; s_loop_stat.clocks += span; s_loop_stat.instructions += k * ninstr; }
   if (g_sa1_p0 & 1u) p0_loop_skipped(sa1, u->rec, v->rec, k, span);
+  if (g_sa1_p0 & 2u) p0_trace_skipped((uint32_t)ninstr, k, p);
   sa1->loop_skips++;
   sa1->loop_clocks += span;
   /* The visits kept go on as if the periods had been run: the machine is at a state like the latest visit's, `span` later. */

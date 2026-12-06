@@ -300,19 +300,44 @@ static uint32_t p0_irq_sources(const Sa1 *sa1) {
 
 static void p0_hash_word(uint64_t w) { p0.hash = (p0.hash ^ w) * 0x100000001b3ull; }
 
-static void p0_trace_commit(const Sa1 *sa1, uint32_t pc, bool interrupt, uint64_t start, uint64_t end) {
-  const Interp816 *c = sa1->cpu;
-  const uint8_t p = (uint8_t)(c->n << 7 | c->v << 6 | c->mf << 5 | c->xf << 4 | c->d << 3 | c->i << 2 | c->z << 1 | c->c);
-  p0_hash_word((uint64_t)pc | (uint64_t)p << 24 | (uint64_t)c->e << 32 | (uint64_t)interrupt << 33 |
-               (uint64_t)(((uint32_t)c->k << 16) | c->pc) << 40);
-  p0_hash_word((uint64_t)c->a | (uint64_t)c->x << 16 | (uint64_t)c->y << 32 | (uint64_t)c->sp << 48);
-  p0_hash_word((uint64_t)c->dp);
-  p0_hash_word(start);
-  p0_hash_word(end);
+/* The hash covers every SA-1 instruction as if stepped: an instruction skipped in closed form (loop_skip) is hashed from the
+ * recorded iteration with its clocks moved, so the hash does not depend on which iterations a skip took. */
+typedef struct { uint64_t w0, w1, w2, start, end; } P0Tr;
+static P0Tr p0_tr[SA1_LOOP_RECS];
+static void p0_trace_emit(const P0Tr *r, uint64_t shift) {
+  p0_hash_word(r->w0);
+  p0_hash_word(r->w1);
+  p0_hash_word(r->w2);
+  p0_hash_word(r->start + shift);
+  p0_hash_word(r->end + shift);
   if (!(++p0.hash_n & 0xfffffu) && p0.trace_out) {
     fprintf(p0.trace_out, "sa1_trace_hash_at instructions=%llu hash=%016llx\n", (unsigned long long)p0.hash_n, (unsigned long long)p0.hash);
     fflush(p0.trace_out);
   }
+}
+
+static void p0_trace_commit(const Sa1 *sa1, uint32_t pc, bool interrupt, uint64_t start, uint64_t end) {
+  const Interp816 *c = sa1->cpu;
+  const uint8_t p = (uint8_t)(c->n << 7 | c->v << 6 | c->mf << 5 | c->xf << 4 | c->d << 3 | c->i << 2 | c->z << 1 | c->c);
+  P0Tr *r = &p0_tr[p0.hash_n % SA1_LOOP_RECS];
+  r->w0 = (uint64_t)pc | (uint64_t)p << 24 | (uint64_t)c->e << 32 | (uint64_t)interrupt << 33 |
+          (uint64_t)(((uint32_t)c->k << 16) | c->pc) << 40;
+  r->w1 = (uint64_t)c->a | (uint64_t)c->x << 16 | (uint64_t)c->y << 32 | (uint64_t)c->sp << 48;
+  r->w2 = (uint64_t)c->dp;
+  r->start = start;
+  r->end = end;
+  p0_trace_emit(r, 0);
+}
+
+/* loop_skip is about to skip `k` iterations of `ninstr` instructions, `period` clocks each: the last `ninstr` committed
+ * instructions are the iteration. */
+static void p0_trace_skipped(uint32_t ninstr, uint64_t k, uint64_t period) {
+  if (!(g_sa1_p0 & P0_TRACE) || ninstr > SA1_LOOP_RECS || p0.hash_n < ninstr) return;
+  const uint64_t n0 = p0.hash_n;
+  P0Tr it[SA1_LOOP_RECS];
+  for (uint32_t i = 0; i < ninstr; i++) it[i] = p0_tr[(n0 - ninstr + i) % SA1_LOOP_RECS];
+  for (uint64_t j = 1; j <= k; j++)
+    for (uint32_t i = 0; i < ninstr; i++) { p0_trace_emit(&it[i], j * period); p0_tr[(p0.hash_n - 1) % SA1_LOOP_RECS] = it[i]; p0_tr[(p0.hash_n - 1) % SA1_LOOP_RECS].start += j * period; p0_tr[(p0.hash_n - 1) % SA1_LOOP_RECS].end += j * period; }
 }
 
 /* The instruction at `pc` (with the widths `mx`) has just committed. `target`: the clock this sync runs the SA-1 to. */
