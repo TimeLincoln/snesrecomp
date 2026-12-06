@@ -491,6 +491,75 @@ static void lazy_sync(void) {
 }
 
 
+static Sa1 *boot_at(uint8_t *bwram, uint32_t cpu_bus_address, uint16_t vector);
+
+/* One S-CPU instruction as the interpreter logs it: the next fetch is predicted and the sync call of the boundary comes;
+ * then the instruction's own cycles. `stall` clocks pass before its first cycle (a refresh or DMA), so the prediction
+ * is wrong; 0 repeats it. */
+static void scpu_instruction(Sa1 *chip, uint64_t *at, uint32_t pc, uint64_t stall) {
+  note(chip, *at, 8, pc, SA1_CPU_CYCLE_NEXT);
+  sa1_sync_at(chip, *at, pc);
+  *at += stall;
+  note(chip, *at, 8, pc, SA1_CPU_CYCLE_BUS);
+  *at += 8;
+  note(chip, *at, 6, 0x7e0000 + (pc & 0xff), SA1_CPU_CYCLE_BUS);
+  *at += 6;
+}
+
+/* The sync call at an instruction boundary has the predicted next fetch at the end of the log. It is left (the SA-1 not
+ * run) while the next instruction repeats the prediction; when it does not, the SA-1 is run first, on the log as the call
+ * had it. Every point where the chip is looked at (a read, the IRQ line) gives what a twin that runs at every call gives. */
+static void lazy_boundary(void) {
+  static uint8_t bw_a[BWRAM_SIZE], bw_b[BWRAM_SIZE];
+  char what[112];
+  memset(rom + 0x900, 0xea, 100);                                                       /* 8900: 100 NOPs, then raise the S-CPU's IRQ */
+  static const uint8_t raise[] = {0xa9, 0x80, 0x8d, 0x09, 0x22, 0x4c, 0x69, 0x89};
+  memcpy(rom + 0x964, raise, sizeof raise);
+  for (int scene = 0; scene < 5; scene++) {
+    const uint16_t vector = scene >= 3 ? 0x8900 : 0x8000;
+    Sa1 *lazy = boot_at(bw_a, 0x808000, vector), *twin = boot_at(bw_b, 0x808000, vector);
+    if (scene >= 3) lazy->io.cpu_irq_enable = twin->io.cpu_irq_enable = true;
+    twin->eager = true;
+    uint64_t at = 0, at2 = 0;
+    log_cycles(lazy, &at, 20, 0x808000); log_cycles(twin, &at2, 20, 0x808000);
+    sa1_sync_at(lazy, 20, 0x808000); sa1_sync_at(twin, 20, 0x808000);
+    const uint64_t before = lazy->master_clock;
+    int line_low = 0, line_high = 0;
+    for (int i = 0; i < 60; i++) {
+      /* scene 1: a refresh-sized stall before the first cycle of every 7th instruction (the prediction stays in the log as
+       * a cycle, the next one comes after it); scene 2: a short one at the 40th (the prediction is dropped) */
+      const uint64_t stall = scene == 1 && i % 7 == 6 ? 40 : scene == 2 && i == 40 ? 4 : 0;
+      scpu_instruction(lazy, &at, 0x808000 + 4 * i, stall);
+      scpu_instruction(twin, &at2, 0x808000 + 4 * i, stall);
+      if (scene >= 3) {
+        const bool a = sa1_cpu_irq_pending(lazy), b = sa1_cpu_irq_pending(twin);
+        if (a != b) { snprintf(what, sizeof what, "scene %d: IRQ line differs at instruction %d", scene, i); check(0, what); }
+        if (a) line_high++; else line_low++;
+      } else if (scene == 0 && i == 30) {
+        snprintf(what, sizeof what, "scene 0: boundary calls over repeated predictions are left (SA-1 at %llu, twin %llu)", (unsigned long long)lazy->master_clock, (unsigned long long)twin->master_clock);
+        check(lazy->deferred && lazy->master_clock == before && twin->master_clock > before + 100, what);
+      }
+      if (scene == 2 && i == 40) {   /* the wrong prediction: the SA-1 was brought to the call before the prediction went */
+        check(!lazy->deferred && same(lazy, twin), "a prediction that is not repeated: the SA-1 is run to the call, as the twin ran it");
+      }
+    }
+    if (scene >= 3) {
+      snprintf(what, sizeof what, "scene %d: the IRQ line goes up during the run (low %d, high %d)", scene, line_low, line_high);
+      check(line_low > 0 && line_high > 0, what);
+    }
+    if (scene == 4) {   /* a later read sees the entry as it became */
+      check(sa1_cpu_read(lazy, 0, 0x2301, 0xff) == sa1_cpu_read(twin, 0, 0x2301, 0xff), "scene 4: register read after the run equal");
+    }
+    if (scene == 0) {
+      check(sa1_cpu_read(lazy, 0, 0x3000, 0xff) == sa1_cpu_read(twin, 0, 0x3000, 0xff) && !lazy->deferred, "scene 0: an I-RAM read catches up");
+    }
+    sa1_catch_up(lazy);
+    snprintf(what, sizeof what, "scene %d: boundary calls, lazy = every-call sync (SA-1 clock %llu)", scene, (unsigned long long)lazy->master_clock);
+    check(same(lazy, twin), what);
+    sa1_destroy(lazy); sa1_destroy(twin);
+  }
+}
+
 /* ---- Wait-loop skip: a run with the detector against a twin that never skips ---------------------------------------- */
 
 static bool same_deep(const Sa1 *a, const Sa1 *b) {
@@ -831,6 +900,7 @@ int main(void) {
   }
 
   if (accurate) lazy_sync();
+  if (accurate) lazy_boundary();
   wait_loop_skip();
   timer_match_model();
 
