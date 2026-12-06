@@ -39,6 +39,7 @@
 #include "tier2_capture.h"
 #include "snes.h"            /* Snes storage for the bridge's APU clock hook */
 #include "sa1.h"             /* S-CPU cycle kinds (S34) */
+#include "cx4.h"            /* S8p on a Cx4 cart */
 #include "apu.h"
 #include "sa1.h"
 #include "interp816.h"
@@ -323,12 +324,15 @@ void snes_sync_master_clock_parked(Snes *snes, uint64_t master_clock) {
 void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) {
     (void)cart; (void)master_clock;
 }
-/* No coprocessor in this fixture changes anything the S-CPU can see. */
+/* What the cart's coprocessors guarantee: UINT64_MAX (nothing changes) unless a
+ * case lowers it. */
+static uint64_t g_test_quiet = UINT64_MAX;
 uint64_t cart_coproc_quiet_until(const Cart *cart, uint64_t now) {
-    (void)cart; (void)now; return UINT64_MAX;
+    (void)cart; (void)now; return g_test_quiet;
 }
+static uint64_t g_test_gsu_quiet = UINT64_MAX;
 uint64_t superfx_quiet_until(const SuperFx *fx, uint64_t now) {
-    (void)fx; (void)now; return UINT64_MAX;
+    (void)fx; (void)now; return g_test_gsu_quiet;
 }
 /* The S-CPU cycles the SA-1 is given (S34): logged when a test puts this on the cart. */
 static struct { uint64_t start; uint32_t length, address; int kind; } g_sync_log[16];
@@ -1225,6 +1229,42 @@ static void idle_loop_ff_cases(void) {
       const FfRun ff = ff_run(wait_dp, sizeof wait_dp, 1);
       CHECK(ff_same(&spin, &ff) && ff.skipped == 0, "declared poll: exp the replay alone");
       interp_bridge_clear_idle_polls(); }
+
+    printf("[S30] a coprocessor quiet-until bounds the skip, and never lets it cross\n");
+    { g_ff.span = 50003;
+      ff_entry(wait_dp, sizeof wait_dp, 3, wait_dp_steps, 2);
+      const FfRun spin = ff_run(wait_dp, sizeof wait_dp, 0);
+      const FfRun full = ff_run(wait_dp, sizeof wait_dp, 1);
+      CHECK(full.skipped > 0, "quiet unlimited: exp skips");
+      /* Quiet already ended (at or before now): no skip, the loop is spun. */
+      g_test_quiet = 1000;
+      { const FfRun r = ff_run(wait_dp, sizeof wait_dp, 1);
+        CHECK(ff_same(&spin, &r) && r.skipped == 0, "quiet now: no skip, same as spinning"); }
+      /* Quiet to the middle: some skipped, fewer than unbounded, same result
+       * as spinning, and the skipped iterations end before the limit. */
+      g_test_quiet = 1000 + g_ff.span / 2;
+      { const FfRun r = ff_run(wait_dp, sizeof wait_dp, 1);
+        CHECK(ff_same(&spin, &r) && r.skipped > 0 && r.skipped < full.skipped,
+              "quiet half way: skipped %llu of %llu", (unsigned long long)r.skipped,
+              (unsigned long long)full.skipped);
+        const uint64_t iter = (spin.master - 1000) / (spin.interpreted / 2 + 1);   /* a bound, not exact */
+        CHECK(r.skipped * iter <= g_ff.span / 2 + g_ff.span / 8,
+              "the skip crossed the quiet limit (%llu iterations)", (unsigned long long)r.skipped); }
+      /* The compiled tier's entry honours it too. */
+      g_test_quiet = 1000;
+      { memset(RAM, 0, MEMSZ); init_cpu();
+        g_c.emulation = 0; g_c._flag_I = 1; cpu_mirrors_to_p(&g_c);
+        load(0x8900, wait_dp, sizeof wait_dp);
+        interp_bridge_reset_dynamic_cache();
+        interp_bridge_select_idle_loops(&g_ff_table);
+        g_c.master_cycles = 1000; g_test_snes.beamMasterLast = 1000;
+        g_c.A = 0; g_c._flag_Z = 1; cpu_mirrors_to_p(&g_c);
+        interp_bridge_set_master_deadline(1000 + g_ff.span);
+        const uint64_t it = interp_bridge_idle_loop_ff(&g_c, 0x008900, UINT64_MAX);
+        interp_bridge_set_master_deadline(0);
+        interp_bridge_select_idle_loops(NULL);
+        CHECK(it == 0 && g_c.master_cycles == 1000, "compiled entry skipped under a quiet-now cart"); }
+      g_test_quiet = UINT64_MAX; }
 
     printf("[S30] the compiled tier's entry: same as spinning from the head\n");
     { g_ff.span = 50003;
@@ -2295,6 +2335,49 @@ int main(int argc, char **argv) {
       interp_bridge_set_master_deadline(0);
       g_test_resume_count = 0; g_s8r_frame = 0; }
 
+    /* S8p on coprocessor carts: the step runs in place only where the chip's
+     * sync is by clock alone and the chip is stopped (GSU, Cx4); refused for an
+     * SA-1 (its cycle log: noteCpuCycle) and for a running chip. */
+    { static uint8_t placeholder;
+      static uint8_t cx4_rom[0x10000], cx4_ram[0x2000];
+      Cx4 *cx4 = cx4_create(cx4_rom, sizeof cx4_rom, cx4_ram, sizeof cx4_ram);
+      struct { const char *what; int expect; } cs[] = {
+          {"GSU stopped", 1}, {"GSU running", 0}, {"Cx4 halted", 1}, {"Cx4 running", 0}, {"SA-1", 0} };
+      for (unsigned k = 0; k < sizeof cs / sizeof *cs; k++) {
+        extern int g_tier2_capture_active;
+        const int capture_saved = g_tier2_capture_active;
+        g_tier2_capture_active = 0;
+        g_test_cart.superfx = NULL; g_test_cart.cx4 = NULL; g_test_cart.sa1 = NULL;
+        g_test_gsu_quiet = UINT64_MAX;
+        if (k < 2) { g_test_cart.superfx = (SuperFx *)(void *)&placeholder; g_test_gsu_quiet = k ? 0 : UINT64_MAX; }
+        else if (k < 4) { g_test_cart.cx4 = cx4; cx4_reset(cx4); if (k == 3) cx4_write(cx4, 0x7f4f, 0); }
+        else g_test_cart.sa1 = (Sa1 *)(void *)&placeholder;
+        memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+        g_c.emulation = 0; g_c._flag_I = 0; g_c.m_flag = 1; cpu_mirrors_to_p(&g_c);
+        g_test_resume_count = 1; g_s8r_frame = 1; g_s8r_first_poll_fired = 0; g_s8r_calls = 0;
+        g_s8r_inplace = 1; g_s8r_inplace_rc = -1;
+        g_test_irq_latch = 151;
+        interp_bridge_set_master_deadline(1000000);
+        interp_bridge_set_irq_deadline(test_next_irq_latch);
+        uint8_t scheduler[] = {0x22,0x00,0x81,0x00};
+        load(0x8000, scheduler, sizeof scheduler);
+        int rc = interp_bridge_run_until_quiescent(&g_c, 0x008000);
+        CHECK(rc == 1 && g_s8r_calls == 0, "S8p cart suspend (%s): rc=%d", cs[k].what, rc);
+        uint8_t lda[] = {0xAD,0x00,0x21, 0x4C,0x06,0x81};
+        load(S8R_PC, lda, sizeof lda);
+        RAM[0x2100] = 0x5A;
+        (void)interp_bridge_run_until_quiescent(&g_c, S8R_PC);
+        printf("S8p in-place step on a cart with %s: %s\n", cs[k].what, cs[k].expect ? "taken" : "refused");
+        CHECK(g_s8r_inplace_rc == cs[k].expect, "in-place on %s: rc=%d exp %d", cs[k].what,
+              g_s8r_inplace_rc, cs[k].expect);
+        g_s8r_inplace = 0; g_tier2_capture_active = capture_saved;
+        g_test_irq_latch = 0; interp_bridge_set_irq_deadline(NULL);
+        interp_bridge_set_master_deadline(0);
+        g_test_resume_count = 0; g_s8r_frame = 0; }
+      g_test_cart.superfx = NULL; g_test_cart.cx4 = NULL; g_test_cart.sa1 = NULL;
+      g_test_gsu_quiet = UINT64_MAX;
+      cx4_destroy(cx4); }
+
     /* S8h: a resumed compiled frame hands its instruction back in place
      * (interp_tier_dispatch_tail to its own PC). Today that instruction is
      * interpreted once and the record is dropped: the frame is not re-entered
@@ -2809,6 +2892,19 @@ int main(int argc, char **argv) {
             "spinning did not reach the deadline in the loop");
       if (!s18_same(&spin, &replay)) { s18_print("spin", &spin); s18_print("replay", &replay); }
       CHECK(s18_same(&spin, &replay), "replay differs from spinning");
+      /* A coprocessor that may change what the S-CPU reads before the deadline
+       * keeps the replay out (it is not resumable part-way): spun, identical;
+       * quiet to or past the deadline: replayed. */
+      g_test_quiet = 1000 + g_s18_span - 1;
+      { const S18Run r = s18_run(wait, sizeof wait, 0x008904, 1);
+        CHECK(s18_same(&spin, &r) && r.scpu_replayed == 0 && r.interpreted > 1000,
+              "quiet short of the deadline: exp no replay (replayed %llu)",
+              (unsigned long long)r.scpu_replayed); }
+      g_test_quiet = 1000 + g_s18_span;
+      { const S18Run r = s18_run(wait, sizeof wait, 0x008904, 1);
+        CHECK(s18_same(&spin, &r) && r.scpu_replayed > 0,
+              "quiet to the deadline: exp the replay"); }
+      g_test_quiet = UINT64_MAX;
       CHECK(spin.interpreted > 1000 && replay.interpreted * 10 < spin.interpreted,
             "interpreted=%u/%u exp >1000 spinning, a tenth of that declared",
             spin.interpreted, replay.interpreted);
