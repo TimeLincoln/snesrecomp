@@ -87,6 +87,10 @@ uint8 cart_read(Cart *cart, uint8 bank, uint16 addr) {
     return (uint8)(addr & 0xffu);
 }
 
+uint8 cart_read_open_bus(Cart *cart, uint8 bank, uint16 addr, uint8 open_bus) {
+    (void)open_bus;
+    return cart_read(cart, bank, addr);
+}
 void cart_write(Cart *cart, uint8 bank, uint16 addr, uint8 value) {
     if (g_expect_slow_path_latch && g_cart_write_calls == 0) {
         check_u32("SA-1 write slow-path latch observed before cart_write",

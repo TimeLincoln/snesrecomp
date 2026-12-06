@@ -69,6 +69,11 @@ typedef struct SuperFx {
   uint64_t instruction_count;
   SuperFxTraceEntry trace[256];
 
+  /* SNESRECOMP_TIMING_REF=fpga (docs/TIMING_REFERENCE.md), read at creation.
+   * Host-only: not part of the save-state range, kept across reset. */
+  bool fpga;
+  unsigned fill_owed;     /* fpga: cache-line fill overhead of this instruction's fetch a multiply's extra cycles overlap */
+
   /* Address of the opcode in `pipeline` (PBR<<16 | R15 at fetch), so a PC
    * hook fires on the instruction actually executing -- including a branch
    * target entered after its delay slot. UINT32_MAX = unknown (after STOP,

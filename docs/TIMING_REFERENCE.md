@@ -29,6 +29,21 @@ with its evidence. It does not add a switch of its own.
 | Cx4 | status | bits 6/7 readable at `$7F53-5F` | only `$7F5E`; bit 6 busy (run, page load or DMA), bit 7 bus access, bit 1 IRQ flag, bit 0 suspend | MiSTer register map |
 | Cx4 | IRQ at power-up | enabled | disabled | MiSTer resets IRQ_EN to 0 |
 | Cx4 | vector override while busy | `$FFC0-$FFFF` | `$FFE0-$FFFF` | MiSTer returns Cx4 vectors only for the 32 vector bytes |
+| SuperFX | cache-line fill | 16 bytes x access time | 16 bytes x access time + 4 clocks (2 at CLSR=1); the overhead runs alongside the extra cycles of the instruction being fetched (MULT) | MiSTer GSU measured in GHDL: 100 / 82 clocks per 16-byte fill, `tests/superfx/fpga_microtests.txt` |
+| SuperFX | ROM-buffer latency (R14 changed by the program, then GETB/GETC/ROMB) | 6 (5 at CLSR=1) clocks | 12 (8); an uncached code fetch that overlaps the load starts one clock-enable before it ends | same |
+| SuperFX | S-CPU write of R14 | starts a ROM-buffer load | starts none (GETB returns the old buffer, no wait) | same |
+| SuperFX | RAM loads (LDB/LDW/LM/LMS) | no cost | the GSU stalls: word 2 accesses (12/10 clocks), byte one access + 1 clock-enable (8/6) | same |
+| SuperFX | RAM stores (STB/STW/SM/SMS/SBK) | the store stalls the GSU for its first byte | retires at once; the RAM unit is busy 2 accesses per word, 1 access + 1 clock-enable per byte; the next RAM-class operation and STOP wait for it | same |
+| SuperFX | PLOT pixel-cache flush | foreground: the PLOT stalls for every plane access | background on the same RAM unit; RPIX, STOP and the next flush wait for it; RPIX costs 2 clock-enables more | same |
+| SuperFX | start latency | the GSU runs from the strobe of the R15 high-byte write | SFR.G rises and the first instruction runs 3 clocks (2 at CLSR=1) later | same |
+| SuperFX | S-CPU write to Game Pak RAM while SFR.G and SCMR.RAN | applied | dropped (the RAM bus belongs to the GSU) | MiSTer GSU GSUMap/GSU RAM mux; microtest `scpu_ram_write_while_run_RAN` |
+| SuperFX | S-CPU writes to R0-R15, BRAMR, PBR, CFGR, CLSR while SFR.G | applied | ignored (the core latches them only while stopped); SFR, SCBR, SCMR and the cache RAM take writes | MiSTer GSU register process; microtest `scpu_reg_write_while_run` |
+
+Not modelled under `fpga` for SuperFX (kept as bsnes does): an S-CPU read of GSU RAM while it owns the
+bus (the core returns the byte the GSU's address happens to select; both modes return the S-CPU open bus), a `$3030` write clearing GO while
+running (the core does not abort), RON/RAN clear while running (the core's GSU stalls forever), and ownership
+being released at the next S-CPU cycle after STOP. Default mode: S-CPU reads of GSU RAM while the GSU owns it return the S-CPU's open-bus value
+(`cart_read_open_bus`), not 0.
 
 Not modelled under `fpga` (not exercised by the checked game): far branch to the
 other bank reloading it, program-counter wrap staying inside the page, `$6C00-6FFF`

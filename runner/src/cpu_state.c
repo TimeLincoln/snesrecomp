@@ -467,7 +467,7 @@ uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
         return cpu_latch_read8(cpu, ReadRegOpenBus(addr, cpu->open_bus));
     }
     if (g_snes && g_snes->cart && g_snes->cart->type == CART_SUPERFX)
-        return cpu_latch_read8(cpu, cart_read(g_snes->cart, bank, addr));
+        return cpu_latch_read8(cpu, cart_read_open_bus(g_snes->cart, bank, addr, cpu->open_bus));
     if (g_snes && g_snes->cart && g_snes->cart->type == CART_SA1)
         return cpu_latch_read8(cpu, cart_read(g_snes->cart, bank, addr));
     /* Cx4 coprocessor window ($00-$3F/$80-$BF:$6000-$7FFF). is_hw_reg stops at
@@ -520,9 +520,9 @@ uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 addr) {
         return cpu_latch_read16(cpu, (uint16)lo | ((uint16)hi << 8));
     }
     if (g_snes && g_snes->cart && g_snes->cart->type == CART_SUPERFX) {
-        uint8 lo = cart_read(g_snes->cart, bank, addr);
+        uint8 lo = cart_read_open_bus(g_snes->cart, bank, addr, cpu->open_bus);
         cpu->open_bus = lo;
-        uint8 hi = cart_read(g_snes->cart, bank, (uint16)(addr + 1));
+        uint8 hi = cart_read_open_bus(g_snes->cart, bank, (uint16)(addr + 1), cpu->open_bus);
         return cpu_latch_read16(cpu, (uint16)lo | ((uint16)hi << 8));
     }
     if (g_snes && g_snes->cart && g_snes->cart->type == CART_SA1) {

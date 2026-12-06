@@ -1048,6 +1048,13 @@ echo "=== content variants + selector ==="
     -o "$OUT/content_variant_test"
 (cd "$OUT" && "$OUT/content_variant_test")
 
+echo "=== Super FX fpga timing reference vs measured GSU microtests ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" \
+    "$ROOT/tests/superfx/fpga_microtest.c" \
+    -o "$OUT/superfx_fpga_microtest"
+"$OUT/superfx_fpga_microtest" "$ROOT/tests/superfx/fpga_microtests.txt"
+
 echo "=== Super FX PC hooks ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" \

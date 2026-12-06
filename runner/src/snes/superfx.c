@@ -9,6 +9,7 @@
  */
 #include "superfx.h"
 #include "saveload.h"
+#include "timing_ref.h"
 #include <stddef.h>
 
 #include <limits.h>
@@ -103,7 +104,7 @@ static void step_clocks(SuperFx *f, unsigned clocks) {
   if (f->ramcl) {
     unsigned n = clocks < f->ramcl ? clocks : f->ramcl;
     f->ramcl -= n;
-    if (!f->ramcl)
+    if (!f->ramcl && !f->fpga)   /* fpga: the bytes were applied at issue */
       gsu_write(f, 0x700000u + ((uint32_t)f->rambr << 16) + f->ramar,
                 f->ramdr);
   }
@@ -131,7 +132,9 @@ static void sync_rom(SuperFx *f) { if (f->romcl) step_clocks(f, f->romcl); }
 static uint8_t read_rom_buffer(SuperFx *f) { sync_rom(f); return f->romdr; }
 static void update_rom_buffer(SuperFx *f) {
   f->sfr |= SFR_R;
-  f->romcl = f->clsr ? 5 : 6;
+  /* fpga: the MiSTer core's ROM buffer answers 12 (8 fast) clocks after the
+   * instruction that changed R14 (docs/TIMING_REFERENCE.md). */
+  f->romcl = f->fpga ? (f->clsr ? 8 : 12) : (f->clsr ? 5 : 6);
 }
 static void sync_ram(SuperFx *f) { if (f->ramcl) step_clocks(f, f->ramcl); }
 static uint8_t read_ram_buffer(SuperFx *f, uint16_t a) {
@@ -140,9 +143,42 @@ static uint8_t read_ram_buffer(SuperFx *f, uint16_t a) {
 }
 static void write_ram_buffer(SuperFx *f, uint16_t a, uint8_t v) {
   sync_ram(f);
+  if (f->fpga) {
+    /* The store retires one clock-enable after its access starts (when the
+     * previous access has ended); the RAM unit stays busy for the rest of it:
+     * a word is two accesses, a byte one access plus a clock-enable (STB adds
+     * it). The next RAM-class operation (or STOP) waits for the unit. The byte
+     * lands at issue: the S-CPU cannot see GSU RAM while it runs. */
+    const unsigned ce = f->clsr ? 1 : 2;
+    step_clocks(f, ce);
+    f->ramcl = (f->clsr ? 5 : 6) - ce;
+    gsu_write(f, 0x700000u + ((uint32_t)f->rambr << 16) + a, v);
+    return;
+  }
   f->ramcl = f->clsr ? 5 : 6;
   f->ramar = a;
   f->ramdr = v;
+}
+/* The high byte of a word store: queued behind the low byte's access. */
+static void write_ram_buffer_next(SuperFx *f, uint16_t a, uint8_t v) {
+  if (!f->fpga) { write_ram_buffer(f, a, v); return; }
+  gsu_write(f, 0x700000u + ((uint32_t)f->rambr << 16) + a, v);
+  f->ramcl += f->clsr ? 5 : 6;
+}
+/* A multiplier's extra cycles: under fpga they run alongside the owed cache-line fill overhead. */
+static void mult_clocks(SuperFx *f, unsigned n) {
+  if (f->fpga) {
+    const unsigned a = n < f->fill_owed ? n : f->fill_owed;
+    f->fill_owed -= a; n -= a;
+  }
+  if (n) step_clocks(f, n);
+}
+/* fpga: a RAM load stalls the GSU for the access (a word takes two accesses;
+ * a byte one access plus one clock-enable). */
+static void ram_load_stall(SuperFx *f, unsigned bytes) {
+  if (!f->fpga) return;
+  const unsigned t = f->clsr ? 5 : 6;
+  step_clocks(f, bytes == 2 ? 2 * t : t + (f->clsr ? 1 : 2));
 }
 
 static void flush_cache(SuperFx *f) { memset(f->cache_valid, 0, sizeof(f->cache_valid)); }
@@ -165,11 +201,23 @@ static uint8_t read_opcode(SuperFx *f, uint16_t a) {
         step_clocks(f, f->clsr ? 5 : 6);
         f->cache[dp++] = gsu_read(f, sp++);
       }
+      if (f->fpga) {
+        /* line-fill overhead after the last byte; the extra cycles of the
+         * instruction being fetched for (MULT) run alongside it */
+        step_clocks(f, f->clsr ? 2 : 4);
+        f->fill_owed += f->clsr ? 2 : 4;
+      }
       f->cache_valid[off >> 4] = true;
     } else step_clocks(f, f->clsr ? 1 : 2);
     return f->cache[off];
   }
   if (f->pbr <= 0x5f) {
+    if (f->fpga && f->romcl) {
+      /* the fetch starts one clock-enable before the buffer load ends */
+      sync_rom(f);
+      step_clocks(f, f->clsr ? 4 : 4);
+      return gsu_read(f, ((uint32_t)f->pbr << 16) | a);
+    }
     sync_rom(f);
     step_clocks(f, f->clsr ? 5 : 6);
     return gsu_read(f, ((uint32_t)f->pbr << 16) | a);
@@ -186,6 +234,15 @@ static uint8_t pipe(SuperFx *f) {
   f->pipeline = read_opcode(f, rv(f, 15));
   f->r[15].modified = false;
   return out;
+}
+
+/* An address operand of SM/LM/SMS/LMS: under fpga the RAM unit's busy time does not run while it is fetched. */
+static uint8_t pipe_ram_operand(SuperFx *f) {
+  if (!f->fpga || !f->ramcl) return pipe(f);
+  const uint32_t busy = f->ramcl;
+  const uint8_t v = pipe(f);
+  f->ramcl = busy;
+  return v;
 }
 
 static unsigned bpp(SuperFx *f) {
@@ -207,6 +264,8 @@ static uint32_t pixel_address(SuperFx *f, uint8_t x, uint8_t y) {
 }
 static void flush_pixel(SuperFx *f, SuperFxPixelCache *p) {
   if (!p->bitpend) return;
+  if (f->fpga) sync_ram(f);   /* the previous background access finishes first */
+  unsigned accesses = 0;
   uint8_t x0 = (uint8_t)(p->offset << 3), y = (uint8_t)(p->offset >> 5);
   uint32_t a = pixel_address(f, x0, y);
   for (unsigned n = 0; n < bpp(f); n++) {
@@ -214,12 +273,14 @@ static void flush_pixel(SuperFx *f, SuperFxPixelCache *p) {
     uint8_t d = 0;
     for (unsigned x = 0; x < 8; x++) d |= ((p->data[x] >> n) & 1) << x;
     if (p->bitpend != 0xff) {
-      step_clocks(f, f->clsr ? 5 : 6);
+      if (f->fpga) accesses++; else step_clocks(f, f->clsr ? 5 : 6);
       d = (d & p->bitpend) | (gsu_read(f, a + by) & (uint8_t)~p->bitpend);
     }
-    step_clocks(f, f->clsr ? 5 : 6);
+    if (f->fpga) accesses++; else step_clocks(f, f->clsr ? 5 : 6);
     gsu_write(f, a + by, d);
   }
+  /* fpga: the flush runs in the background on the RAM unit. */
+  if (f->fpga) f->ramcl = accesses * (f->clsr ? 5 : 6);
   p->bitpend = 0;
 }
 static uint8_t color(SuperFx *f, uint8_t s) {
@@ -284,6 +345,7 @@ static void enhanced_plot(SuperFx *f, uint16_t x, uint8_t y) {
 
 static uint8_t rpix(SuperFx *f, uint8_t x, uint8_t y) {
   flush_pixel(f, &f->pixel[1]); flush_pixel(f, &f->pixel[0]);
+  if (f->fpga) sync_ram(f);
   uint32_t a = pixel_address(f, x, y);
   uint8_t d = 0; x = (x & 7) ^ 7;
   for (unsigned n = 0; n < bpp(f); n++) {
@@ -291,6 +353,7 @@ static uint8_t rpix(SuperFx *f, uint8_t x, uint8_t y) {
     step_clocks(f, f->clsr ? 5 : 6);
     d |= ((gsu_read(f, a + by) >> x) & 1) << n;
   }
+  if (f->fpga) step_clocks(f, f->clsr ? 2 : 4);
   return d;
 }
 
@@ -307,6 +370,7 @@ static void set_sz(SuperFx *f, uint16_t v) {
 static void instruction(SuperFx *f, uint8_t op) {
   unsigned n = op & 15, a = alt(f);
   if (op == 0x00) {
+    if (f->fpga) sync_ram(f);   /* STOP waits for the RAM unit */
     if (f->presentation && f->presentation->active) {
       f->presentation->active = false;
       f->presentation->pending = true;
@@ -340,12 +404,12 @@ static void instruction(SuperFx *f, uint8_t op) {
   }
   if (op >= 0x10 && op <= 0x1f) { if (!(f->sfr&SFR_B)) f->dreg=n; else { wr(f,n,sr(f)); reset_prefix(f); } return; }
   if (op >= 0x20 && op <= 0x2f) { f->sreg=f->dreg=n; f->sfr|=SFR_B; return; }
-  if (op >= 0x30 && op <= 0x3b) { f->ramaddr=rv(f,n); write_ram_buffer(f,f->ramaddr,(uint8_t)sr(f)); if(!(f->sfr&SFR_ALT1)) write_ram_buffer(f,f->ramaddr^1,(uint8_t)(sr(f)>>8)); reset_prefix(f); return; }
+  if (op >= 0x30 && op <= 0x3b) { f->ramaddr=rv(f,n); write_ram_buffer(f,f->ramaddr,(uint8_t)sr(f)); if(!(f->sfr&SFR_ALT1)) write_ram_buffer_next(f,f->ramaddr^1,(uint8_t)(sr(f)>>8)); else if(f->fpga) f->ramcl+=f->clsr?1:2; reset_prefix(f); return; }
   if (op == 0x3c) { wr(f,12,rv(f,12)-1); set_sz(f,rv(f,12)); if(!bit(f->sfr,1)) wr(f,15,rv(f,13)); reset_prefix(f); return; }
   if (op == 0x3d) { f->sfr=(f->sfr&~SFR_B)|SFR_ALT1; return; }
   if (op == 0x3e) { f->sfr=(f->sfr&~SFR_B)|SFR_ALT2; return; }
   if (op == 0x3f) { f->sfr=(f->sfr&~SFR_B)|SFR_ALT1|SFR_ALT2; return; }
-  if (op >= 0x40 && op <= 0x4b) { f->ramaddr=rv(f,n); uint16_t v=read_ram_buffer(f,f->ramaddr); if(!(f->sfr&SFR_ALT1)) v|=(uint16_t)read_ram_buffer(f,f->ramaddr^1)<<8; wd(f,v); reset_prefix(f); return; }
+  if (op >= 0x40 && op <= 0x4b) { f->ramaddr=rv(f,n); uint16_t v=read_ram_buffer(f,f->ramaddr); if(!(f->sfr&SFR_ALT1)) v|=(uint16_t)read_ram_buffer(f,f->ramaddr^1)<<8; ram_load_stall(f,(f->sfr&SFR_ALT1)?1:2); wd(f,v); reset_prefix(f); return; }
   if (op == 0x4c) {
     const bool enhanced_replay =
         f->ws_replay_mode &&
@@ -375,8 +439,8 @@ static void instruction(SuperFx *f, uint8_t op) {
   if (op >= 0x60 && op <= 0x6f) { uint16_t q=(!(f->sfr&SFR_ALT2)||(f->sfr&SFR_ALT1))?rv(f,n):n; int32_t z=(int32_t)sr(f)-q-((!(f->sfr&SFR_ALT2)&&(f->sfr&SFR_ALT1)&&!bit(f->sfr,2))?1:0); flag(f,SFR_OV,((sr(f)^q)&(sr(f)^z)&0x8000)!=0); flag(f,SFR_CY,z>=0); flag(f,SFR_S,z&0x8000); flag(f,SFR_Z,(uint16_t)z==0); if(!(f->sfr&SFR_ALT2)||!(f->sfr&SFR_ALT1)) wd(f,z); reset_prefix(f); return; }
   if (op == 0x70) { wd(f,(rv(f,7)&0xff00)|(rv(f,8)>>8)); uint16_t v=rv(f,f->dreg); flag(f,SFR_OV,v&0xc0c0); flag(f,SFR_S,v&0x8080); flag(f,SFR_CY,v&0xe0e0); flag(f,SFR_Z,v&0xf0f0); reset_prefix(f); return; }
   if (op >= 0x71 && op <= 0x7f) { uint16_t q=(f->sfr&SFR_ALT2)?n:rv(f,n); wd(f,sr(f)&((f->sfr&SFR_ALT1)?~q:q)); set_sz(f,rv(f,f->dreg)); reset_prefix(f); return; }
-  if (op >= 0x80 && op <= 0x8f) { uint16_t q=(f->sfr&SFR_ALT2)?n:rv(f,n); uint16_t z=(f->sfr&SFR_ALT1)?(uint8_t)sr(f)*(uint8_t)q:(int8_t)sr(f)*(int8_t)q; wd(f,z); set_sz(f,z); reset_prefix(f); if(!(f->cfgr&0x20)) step_clocks(f,f->clsr?1:2); return; }
-  if (op == 0x90) { write_ram_buffer(f,f->ramaddr,(uint8_t)sr(f)); write_ram_buffer(f,f->ramaddr^1,(uint8_t)(sr(f)>>8)); reset_prefix(f); return; }
+  if (op >= 0x80 && op <= 0x8f) { uint16_t q=(f->sfr&SFR_ALT2)?n:rv(f,n); uint16_t z=(f->sfr&SFR_ALT1)?(uint8_t)sr(f)*(uint8_t)q:(int8_t)sr(f)*(int8_t)q; wd(f,z); set_sz(f,z); reset_prefix(f); if(!(f->cfgr&0x20)) mult_clocks(f,f->clsr?1:2); return; }
+  if (op == 0x90) { write_ram_buffer(f,f->ramaddr,(uint8_t)sr(f)); write_ram_buffer_next(f,f->ramaddr^1,(uint8_t)(sr(f)>>8)); reset_prefix(f); return; }
   if (op >= 0x91 && op <= 0x94) { wr(f,11,rv(f,15)+n); reset_prefix(f); return; }
   if (op == 0x95) { wd(f,(int8_t)sr(f)); set_sz(f,rv(f,f->dreg)); reset_prefix(f); return; }
   if (op == 0x96) { flag(f,SFR_CY,sr(f)&1); wd(f,(uint16_t)((int16_t)sr(f)>>1)+((f->sfr&SFR_ALT1)?((sr(f)+1)>>16):0)); set_sz(f,rv(f,f->dreg)); reset_prefix(f); return; }
@@ -384,7 +448,7 @@ static void instruction(SuperFx *f, uint8_t op) {
   if (op >= 0x98 && op <= 0x9d) { if(!(f->sfr&SFR_ALT1)) wr(f,15,rv(f,n)); else { f->pbr=rv(f,n)&0x7f; wr(f,15,sr(f)); f->cbr=rv(f,15)&0xfff0; flush_cache(f); } reset_prefix(f); return; }
   if (op == 0x9e) { wd(f,sr(f)&0xff); flag(f,SFR_S,rv(f,f->dreg)&0x80); flag(f,SFR_Z,rv(f,f->dreg)==0); reset_prefix(f); return; }
   if (op == 0x9f) { int32_t z=(int16_t)sr(f)*(int16_t)rv(f,6); if(f->sfr&SFR_ALT1) wr(f,4,z); wd(f,z>>16); set_sz(f,rv(f,f->dreg)); flag(f,SFR_CY,z&0x8000); reset_prefix(f); step_clocks(f,((f->cfgr&0x20)?3:7)*(f->clsr?1:2)); return; }
-  if (op >= 0xa0 && op <= 0xaf) { if(f->sfr&SFR_ALT1){ f->ramaddr=(uint16_t)pipe(f)<<1; wr(f,n,read_ram_buffer(f,f->ramaddr)|((uint16_t)read_ram_buffer(f,f->ramaddr^1)<<8)); } else if(f->sfr&SFR_ALT2){ f->ramaddr=(uint16_t)pipe(f)<<1; write_ram_buffer(f,f->ramaddr,(uint8_t)rv(f,n)); write_ram_buffer(f,f->ramaddr^1,(uint8_t)(rv(f,n)>>8)); } else wr(f,n,(int8_t)pipe(f)); reset_prefix(f); return; }
+  if (op >= 0xa0 && op <= 0xaf) { if(f->sfr&SFR_ALT1){ f->ramaddr=(uint16_t)pipe_ram_operand(f)<<1; wr(f,n,read_ram_buffer(f,f->ramaddr)|((uint16_t)read_ram_buffer(f,f->ramaddr^1)<<8)); ram_load_stall(f,2); } else if(f->sfr&SFR_ALT2){ f->ramaddr=(uint16_t)pipe_ram_operand(f)<<1; write_ram_buffer(f,f->ramaddr,(uint8_t)rv(f,n)); write_ram_buffer_next(f,f->ramaddr^1,(uint8_t)(rv(f,n)>>8)); } else wr(f,n,(int8_t)pipe(f)); reset_prefix(f); return; }
   if (op >= 0xb0 && op <= 0xbf) { if(!(f->sfr&SFR_B)) f->sreg=n; else { wd(f,rv(f,n)); flag(f,SFR_OV,rv(f,f->dreg)&0x80); set_sz(f,rv(f,f->dreg)); reset_prefix(f); } return; }
   if (op == 0xc0) { wd(f,sr(f)>>8); flag(f,SFR_S,rv(f,f->dreg)&0x80); flag(f,SFR_Z,rv(f,f->dreg)==0); reset_prefix(f); return; }
   if (op >= 0xc1 && op <= 0xcf) { uint16_t q=(f->sfr&SFR_ALT2)?n:rv(f,n); wd(f,(f->sfr&SFR_ALT1)?(sr(f)^q):(sr(f)|q)); set_sz(f,rv(f,f->dreg)); reset_prefix(f); return; }
@@ -392,7 +456,7 @@ static void instruction(SuperFx *f, uint8_t op) {
   if (op == 0xdf) { if(!(f->sfr&SFR_ALT2)) f->colr=color(f,read_rom_buffer(f)); else if(!(f->sfr&SFR_ALT1)){ sync_ram(f); f->rambr=sr(f)&1; } else { sync_rom(f); f->rombr=sr(f)&0x7f; } reset_prefix(f); return; }
   if (op >= 0xe0 && op <= 0xee) { wr(f,n,rv(f,n)-1); set_sz(f,rv(f,n)); reset_prefix(f); return; }
   if (op == 0xef) { uint8_t q=read_rom_buffer(f); switch(a){case 0:wd(f,q);break;case 1:wd(f,(q<<8)|(uint8_t)sr(f));break;case 2:wd(f,(sr(f)&0xff00)|q);break;default:wd(f,(int8_t)q);break;} reset_prefix(f); return; }
-  if (op >= 0xf0) { if(f->sfr&SFR_ALT1){ f->ramaddr=pipe(f); f->ramaddr|=(uint16_t)pipe(f)<<8; wr(f,n,read_ram_buffer(f,f->ramaddr)|((uint16_t)read_ram_buffer(f,f->ramaddr^1)<<8)); } else if(f->sfr&SFR_ALT2){ f->ramaddr=pipe(f); f->ramaddr|=(uint16_t)pipe(f)<<8; write_ram_buffer(f,f->ramaddr,(uint8_t)rv(f,n)); write_ram_buffer(f,f->ramaddr^1,(uint8_t)(rv(f,n)>>8)); } else { uint8_t lo=pipe(f); wr(f,n,lo|((uint16_t)pipe(f)<<8)); } reset_prefix(f); return; }
+  if (op >= 0xf0) { if(f->sfr&SFR_ALT1){ f->ramaddr=pipe_ram_operand(f); f->ramaddr|=(uint16_t)pipe_ram_operand(f)<<8; wr(f,n,read_ram_buffer(f,f->ramaddr)|((uint16_t)read_ram_buffer(f,f->ramaddr^1)<<8)); ram_load_stall(f,2); } else if(f->sfr&SFR_ALT2){ f->ramaddr=pipe_ram_operand(f); f->ramaddr|=(uint16_t)pipe_ram_operand(f)<<8; write_ram_buffer(f,f->ramaddr,(uint8_t)rv(f,n)); write_ram_buffer_next(f,f->ramaddr^1,(uint8_t)(rv(f,n)>>8)); } else { uint8_t lo=pipe(f); wr(f,n,lo|((uint16_t)pipe(f)<<8)); } reset_prefix(f); return; }
 }
 
 struct SuperFxPcHookSlot {
@@ -457,7 +521,7 @@ uint8_t superfx_ram_peek(const SuperFx *f, uint16_t address) {
   /* A GSU store completes a few clocks after the instruction that issued it
    * (write_ram_buffer); until then it lives in ramar/ramdr, and fx->ram still
    * holds the old byte. Only the most recent store can be pending. */
-  if (f->ramcl && f->ramar == address) return f->ramdr;
+  if (f->ramcl && !f->fpga && f->ramar == address) return f->ramdr;
   uint32_t a = ((uint32_t)(f->rambr & 1) << 16) | address;
   return f->ram[a & f->ram_mask];
 }
@@ -486,6 +550,7 @@ static void run_one(SuperFx *f) {
   f->pipeline=read_opcode(f,rv(f,15));
   f->r[15].modified=false;
   instruction(f,op);
+  f->fill_owed = 0;
   if(f->r[14].modified){ f->r[14].modified=false; update_rom_buffer(f); }
   if(f->r[15].modified) f->r[15].modified=false; else wr(f,15,rv(f,15)+1), f->r[15].modified=false;
 }
@@ -654,6 +719,7 @@ SuperFx *superfx_create(uint8_t *rom, uint32_t rom_size, uint8_t *ram, uint32_t 
   SuperFx *f=(SuperFx*)calloc(1,sizeof(*f)); if(!f) return NULL;
   f->rom=rom; f->rom_size=rom_size; f->rom_mask=rom_size-1;
   f->ram=ram; f->ram_size=ram_size; f->ram_mask=ram_size-1;
+  f->fpga = snes_timing_ref() == SNES_TIMING_REF_FPGA;
   superfx_reset(f); return f;
 }
 void superfx_destroy(SuperFx *f) {
@@ -683,7 +749,8 @@ void superfx_reset(SuperFx *f) {
   SuperFxEnhancementMode enhancement_mode=f->enhancement_mode;
   SuperFxPresentationReplay *presentation=f->presentation;
   uint16_t ws_extra=f->ws_extra;
-  memset(f,0,sizeof(*f)); f->rom=rom;f->rom_size=rs;f->rom_mask=rs-1;f->ram=ram;f->ram_size=rm;f->ram_mask=rm-1;
+  const bool fpga=f->fpga;
+  memset(f,0,sizeof(*f)); f->fpga=fpga; f->rom=rom;f->rom_size=rs;f->rom_mask=rs-1;f->ram=ram;f->ram_size=rm;f->ram_mask=rm-1;
   f->ws_pixels=ws_pixels;f->ws_valid=ws_valid;f->ws_task_state=ws_task_state;
   f->ws_present_pixels=ws_present_pixels;
   f->ws_present_valid=ws_present_valid;
@@ -797,7 +864,16 @@ uint8_t superfx_cpu_read_io(SuperFx *f, uint16_t a) {
 void superfx_cpu_write_io(SuperFx *f, uint16_t a, uint8_t v) {
   a=0x3000|(a&0x3ff);
   if(a>=0x3100){write_cache(f,a-0x3100,v);return;}
-  if(a<=0x301f){unsigned n=(a>>1)&15;uint16_t q=rv(f,n);wr(f,n,(a&1)?((q&255)|(v<<8)):((q&0xff00)|v));if(n==14)update_rom_buffer(f);if(a==0x301f){
+  /* fpga: the registers the core latches only while stopped (EN=0): R0-R15,
+   * BRAMR, PBR, CFGR, CLSR. SFR, SCBR, SCMR and the cache RAM take writes at
+   * any time. */
+  if(f->fpga&&(f->sfr&SFR_G)&&(a<=0x301f||a==0x3033||a==0x3034||a==0x3037||a==0x3039))return;
+  if(a<=0x301f){unsigned n=(a>>1)&15;uint16_t q=rv(f,n);wr(f,n,(a&1)?((q&255)|(v<<8)):((q&0xff00)|v));
+    /* fpga: a write of R14 by the S-CPU starts no ROM load. */
+    if(n==14){if(f->fpga)f->r[14].modified=false;else update_rom_buffer(f);}
+    if(a==0x301f){
+    /* fpga: SFR.G rises 3 clocks (2 at CLSR=1) after the strobe. */
+    if(f->fpga)f->clock_credit-=f->clsr?2:3;
     f->ws_last_task=rv(f,15);
     f->sfr|=SFR_G;
     job_start(f);
@@ -853,7 +929,12 @@ uint8_t superfx_cpu_read_rom(SuperFx *f,uint32_t a,uint8_t open){
   return f->rom[a&f->rom_mask];
 }
 uint8_t superfx_cpu_read_ram(SuperFx *f,uint32_t a,uint8_t open){return ((f->sfr&SFR_G)&&scmr_ran(f))?open:f->ram[a&f->ram_mask];}
-void superfx_cpu_write_ram(SuperFx *f,uint32_t a,uint8_t v){f->ram[a&f->ram_mask]=v;}
+void superfx_cpu_write_ram(SuperFx *f,uint32_t a,uint8_t v){
+  /* fpga: the GSU's RAM bus belongs to it while it runs with RAN set; the
+   * S-CPU's write is dropped (bsnes applies it). */
+  if(f->fpga&&(f->sfr&SFR_G)&&scmr_ran(f))return;
+  f->ram[a&f->ram_mask]=v;
+}
 
 void superfx_set_enhancement_mode(SuperFx *f,
                                   SuperFxEnhancementMode mode) {
