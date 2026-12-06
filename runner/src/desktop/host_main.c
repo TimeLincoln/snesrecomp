@@ -1859,6 +1859,12 @@ static void PaceWrite(void) {
       fprintf(f, "%c,%u,%.6f,%.6f,%.6f,%u,%u,%u\n", r->kind, r->frame, r->a, r->b, r->c,
               r->native_fill, r->stream_bytes, r->underflows);
     }
+    AudioTraceStats a;
+    audio_trace_get_stats(&a);
+    fprintf(f, "# audio: produced=%llu consumed=%llu dropped=%llu underflow_episodes=%llu priming_callbacks=%llu missing_frames=%llu\n",
+            (unsigned long long)a.produced, (unsigned long long)a.consumed, (unsigned long long)a.dropped,
+            (unsigned long long)a.output_underflows, (unsigned long long)a.output_priming,
+            (unsigned long long)a.output_missing_frames);
     fclose(f);
   }
   free(g_pace_rows);
