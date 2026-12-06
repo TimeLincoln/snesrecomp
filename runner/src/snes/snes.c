@@ -656,6 +656,12 @@ uint32_t snes_vblank_line(const Snes *snes) {
   return snes->ppu && snes->ppu->frameOverscan ? 240u : 225u;
 }
 
+/* Line `v` is before the field's vertical blank. Both vblank lines (225, 240) are past every line before 225, so
+ * the common case does not look at the PPU. */
+static inline bool snes_before_vblank(const Snes *snes, uint32_t v) {
+  return v < 225u || v < snes_vblank_line(snes);
+}
+
 /* The same for the line a read at beam line `v` sees: before the beam has
  * latched this field's overscan (it is still short of line 225), the live
  * SETINI bit is what the latch will take. */
@@ -724,6 +730,9 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
   bool parity = snes->fieldParity;
   uint32_t len = snes_line_clocks(snes, v, parity);
   uint32_t consumed = 0;
+  /* The field's vblank line. frameOverscan changes only where line 225 begins (snes_line_start_events), the one
+   * place this is refreshed, so the loop does not read the PPU for it. */
+  uint32_t vbl = v < 225u ? 225u : snes_vblank_line(snes);  /* before line 225 only "not yet" matters */
   while (clocks) {
     /* The short line's end-of-line match: the clock this line starts at. The walk stops one clock past it, as
      * for any match. */
@@ -737,7 +746,7 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
       snes->hPos = (uint16_t)h;
       snes->vPos = (uint16_t)v;
       snes->fieldParity = parity;
-      snes->inVblank = v >= snes_vblank_line(snes);
+      snes->inVblank = v >= vbl;
       if (snes->dma && snes->dma->dmaBusy) {
         clocks -= 1u;
         continue;
@@ -750,12 +759,12 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
      * those tables themselves, so their beam can cross HBlank in one span.
      * Keep the original split with an active automatic-read timer: an IRQ
      * below can consume only part of a span after that timer was charged. */
-    if (check_irq && v < snes_vblank_line(snes) && h < 1024u && span > 1024u - h &&
+    if (check_irq && v < vbl && h < 1024u && span > 1024u - h &&
         snes->autoJoyTimer)
       span = 1024u - h;
     /* The DMA request is at master H=1104, independently of the legacy
      * HVBJOY compatibility boundary. See ares/sfc/cpu/timing.cpp::scanline. */
-    if (check_irq && !snes->hdmaBeamOff && v < snes_vblank_line(snes) &&
+    if (check_irq && !snes->hdmaBeamOff && v < vbl &&
         h < 1104u && span > 1104u - h)
       span = 1104u - h;
     if (check_irq && s_hdma_setup_work && v == 0u && h < s_hdma_setup_h &&
@@ -766,7 +775,7 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
      * for roughly 4224 master clocks.  The input registers are already backed
      * by the current controller snapshot; this timer supplies the missing
      * architectural start/busy/complete handshake. */
-    if (snes->autoJoyRead && v == snes_vblank_line(snes) && h == 0u) {
+    if (snes->autoJoyRead && v == vbl && h == 0u) {
       snes->autoJoyTimer = 4224;
       /* The automatic read latches the pads and clocks them 16 times. With a
        * multitap that is load-bearing: it leaves the selected bank's shift
@@ -812,12 +821,13 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
           h = 0; v++; if (v >= 262u) { v = 0; parity = !parity; }
           len = snes_line_clocks(snes, v, parity);
           snes_line_start_events(snes, v);
+          vbl = snes_vblank_line(snes);
           if (v == 0u) snes->rdnmiPending = false;
         }
         snes->hPos = (uint16_t)h;
         snes->vPos = (uint16_t)v;
         snes->fieldParity = parity;
-        snes->inVblank = v >= snes_vblank_line(snes);
+        snes->inVblank = v >= vbl;
         /* General DMA halts the CPU. Latch the IRQ, but finish the physical
          * transfer before the CPU can dispatch its handler. Outside DMA the
          * existing instruction preemption/debt contract is unchanged. */
@@ -851,7 +861,7 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
      * mode-7 shaft in mode 1, a full screen of garbage under an intact HUD.
      * It fired from inside guest register writes, because those sync the
      * master clock and the beam advance runs HDMA. One call, gated. */
-    if (check_irq && !snes->hdmaBeamOff && v < snes_vblank_line(snes) && h == 1104u) {
+    if (check_irq && !snes->hdmaBeamOff && v < vbl && h == 1104u) {
       /* Transfers observe this edge, not the previous sync's beam position.
        * Their PPU journal entries and port observers need the actual line. */
       snes->hPos = (uint16_t)h;
@@ -872,6 +882,7 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
       h = 0;
       v++;
       snes_line_start_events(snes, v);
+      vbl = snes_vblank_line(snes);
       if (v >= 262u) {
         v = 0;
         parity = !parity;
@@ -911,7 +922,7 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
   snes->hPos = (uint16_t)h;
   snes->vPos = (uint16_t)v;
   snes->fieldParity = parity;
-  snes->inVblank = v >= snes_vblank_line(snes);
+  snes->inVblank = v >= vbl;
   return consumed;
 }
 
@@ -1068,7 +1079,7 @@ uint64_t snes_next_beam_point(const Snes *snes) {
   const uint32_t h = snes->hPos;
   const uint64_t setup = snes_hdma_setup_point(snes);
   if (setup) return setup;
-  if (snes->vPos < snes_vblank_line(snes) && h < 1104u) return snes->beamMasterLast + (1104u - h);
+  if (snes_before_vblank(snes, snes->vPos) && h < 1104u) return snes->beamMasterLast + (1104u - h);
   const uint32_t len = snes_line_clocks(snes, snes->vPos, snes->fieldParity);
   return snes->beamMasterLast + (h < len ? len - h : 0u);
 }
@@ -1096,8 +1107,8 @@ uint64_t snes_next_beam_stall(const Snes *snes) {
   const uint64_t setup = snes_hdma_setup_point(snes);
   if (setup) return setup;
   const uint32_t v = snes->vPos, h = snes->hPos;
-  if (live && v < snes_vblank_line(snes) && h < 1104u) return snes->beamMasterLast + (1104u - h);
-  if (live && v + 1u < snes_vblank_line(snes))
+  if (live && snes_before_vblank(snes, v) && h < 1104u) return snes->beamMasterLast + (1104u - h);
+  if (live && snes_before_vblank(snes, v + 1u))
     return snes->beamMasterLast + snes_clocks_to_line_ahead(snes, 1) + 1104u;
   return snes->beamMasterLast + snes_clocks_to_line_ahead(snes, 262u - v);
 }
@@ -1382,7 +1393,8 @@ uint8_t snes_readReg(Snes* snes, uint16_t adr) {
       } else {
         val |= (snes->hPos >= 1024) << 6;
       }
-      val |= (snes->inVblank || snes->vPos >= snes_vblank_line_for_read(snes)) << 7;
+      /* Before line 225 neither vblank line (225, 240) is reached: skip the PPU lookup. */
+      val |= (snes->inVblank || (snes->vPos >= 225u && snes->vPos >= snes_vblank_line_for_read(snes))) << 7;
       return val;
     }
     case 0x4213:
@@ -1608,7 +1620,7 @@ static void snes_write_reg_apply(Snes *snes, uint16_t adr, uint8_t val) {
        * during vblank is for the next field and is legitimately "behind" the
        * current beam position — counting it would flag correct scheduling as a
        * fault, which is how an instrument invents a regression. */
-      if (snes->vIrqEnabled && snes->vPos < snes_vblank_line(snes) &&
+      if (snes->vIrqEnabled && snes_before_vblank(snes, snes->vPos) &&
           snes->vTimer < snes->vPos) {
         snes->dbgTargetInPast++;
         snes->dbgLastPastTarget = snes->vTimer;
