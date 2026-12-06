@@ -905,10 +905,9 @@
      "Failed"
     ]
    },
-   "reason": "ours Failed #6 \"WRDIVB write during div should reload WRDIV into RDMPY\", bsnes passes",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -930,10 +929,9 @@
      "Failed"
     ]
    },
-   "reason": "RDDIV at CLK 03: ours FFF1, bsnes FFF8: divide runs one clock ahead in ours; bsnes passes, ours fails",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -979,10 +977,9 @@
      "Failed"
     ]
    },
-   "reason": "both FAIL (BizHawk too); checksum 05D14DA4 vs 25FCC815; ours one step earlier",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1058,10 +1055,9 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "SP $01F9 (bsnes) vs $01FC (ours): the same 3-byte reset-push offset",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1077,10 +1073,9 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "S after reset $01FC in bsnes, $01FF in ours",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1238,10 +1233,9 @@
      "Failed"
     ]
    },
-   "reason": "same one-clock offset",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1257,10 +1251,9 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "prints Failed on bsnes too; compared with the bsnes reference instead",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1592,10 +1585,9 @@
     "kind": "sram_ref",
     "len": 320
    },
-   "reason": "results in SRAM compared with bsnes (BizHawk): the data bytes only",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1690,10 +1682,9 @@
     "kind": "sram_ref",
     "len": 19
    },
-   "reason": "results in SRAM compared with bsnes (BizHawk): the data bytes only",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -2514,14 +2505,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-CPU/ASL/CPUASL.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -2538,14 +2524,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-CPU/BIT/CPUBIT.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -2602,14 +2583,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-CPU/DEC/CPUDEC.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -2646,14 +2622,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-CPU/INC/CPUINC.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -2710,14 +2681,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-CPU/LSR/CPULSR.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -2854,14 +2820,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-CPU/ROL/CPUROL.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -2878,14 +2839,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-CPU/ROR/CPUROR.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -2962,14 +2918,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-SPC700/ADC/SPC700ADC.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -2986,14 +2937,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-SPC700/AND/SPC700AND.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -3010,14 +2956,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-SPC700/DEC/SPC700DEC.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -3034,14 +2975,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-SPC700/EOR/SPC700EOR.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -3058,14 +2994,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-SPC700/INC/SPC700INC.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -3082,14 +3013,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-SPC700/ORA/SPC700ORA.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -3106,14 +3032,9 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-SPC700/SBC/SPC700SBC.png"
    },
-   "reason": "vs expected PNG (text mask): ours 0 px, BizHawk 0 px",
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -3150,11 +3071,7 @@
    },
    "expect": {
     "interp": "pass",
-    "compiled": {
-     "status": "build-fail",
-     "tag": "recompiler",
-     "reason": "regen_project: maximum recursion depth exceeded"
-    }
+    "compiled": "pass"
    }
   },
   {
@@ -3773,10 +3690,9 @@
     ]
    },
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
-   },
-   "reason": "unclassified: text 'Failed'"
+    "interp": "pass",
+    "compiled": "pass"
+   }
   },
   {
    "id": "gilyon_spctest",
