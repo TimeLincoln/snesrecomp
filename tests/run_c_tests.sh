@@ -491,6 +491,23 @@ echo "=== SA-1 CPU, mapping and peripherals ==="
     -o "$OUT/sa1_test_native"
 "$OUT/sa1_test_native"
 
+echo "=== SA-1 quiescence (cart_coproc_quiet_until) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/sa1/sa1_quiet_test.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    -o "$OUT/sa1_quiet_test"
+"$OUT/sa1_quiet_test"
+
+echo "=== coprocessor quiet-until, per chip ==="
+"$CC" -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-type-limits -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/cart/coproc_quiet_test.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" "$ROOT/runner/src/snes/snes_other.c" \
+    "$ROOT/runner/src/snes/sa1.c" "$ROOT/runner/src/snes/interp816.c" \
+    -lm -o "$OUT/coproc_quiet_test"
+"$OUT/coproc_quiet_test"
+
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/sa1/timer_span_test.c" \

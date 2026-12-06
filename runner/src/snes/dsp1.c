@@ -769,6 +769,41 @@ void dsp1_sync(Dsp1 *d, uint64_t master_clock) {
   d->in_dsp = 0;
 }
 
+/* No IRQ, no S-CPU memory writes: what the S-CPU can see change is the status
+ * and data registers, and those change only while the program runs.
+ *  - HLE: nothing changes until the host writes, except RQM rising when the
+ *    command's modelled delay (DSP cycles, converted as dsp1_sync does) ends.
+ *  - LLE: a program spinning on itself in a jump whose condition holds (the
+ *    wait for the host, JRQM/JNRQM to self) changes no state; time spent in it
+ *    is invisible. Any other program position may change a register within a
+ *    few cycles: no bound is known cheaply, so `now`. Without firmware the
+ *    chip never runs.
+ * The state read is the one at the last sync; a spin or a pending delay holds
+ * from there on without the host. */
+uint64_t dsp1_quiet_until(const Dsp1 *d, uint64_t now) {
+  if (!d) return UINT64_MAX;
+  if (d->hle_active) {
+    if (!d->hle.delay_cycles) return UINT64_MAX;
+    const uint64_t need = (uint64_t)d->hle.delay_cycles * (uint64_t)kSnesMasterHz;
+    const uint64_t delta = need > d->frac ? (need - d->frac + kDsp1Hz - 1u) / kDsp1Hz : 0;
+    const uint64_t at = d->last_master + delta;
+    return at > now ? at : now;
+  }
+  if (!d->firmware_ok) return UINT64_MAX;
+  const uint16_t pc = pc11(d->r.pc);
+  const uint32_t opcode = d->programROM[pc];
+  if ((opcode >> 22) != 2) return now;
+  const uint16_t brch = (uint16_t)((opcode >> 13) & 0x01ffu);
+  const uint16_t jp = pc11((((uint16_t)(opcode & 3u)) << 11) | ((opcode >> 2) & 0x07ffu));
+  if (jp != pc) return now;
+  switch (brch) {
+    case 0x0bc: return !d->r.sr.rqm ? UINT64_MAX : now;   /* JNRQM self */
+    case 0x0be: return d->r.sr.rqm ? UINT64_MAX : now;    /* JRQM self */
+    case 0x100: case 0x101: return UINT64_MAX;            /* JMP self */
+    default: return now;
+  }
+}
+
 uint8_t dsp1_read(Dsp1 *d, uint16_t addr) {
   if (!d) return 0;
   d->host_reads++;

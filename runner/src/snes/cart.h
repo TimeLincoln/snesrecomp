@@ -212,6 +212,13 @@ static inline bool cart_is_sdd1_window(const Cart* cart, uint8_t bank,
 }
 
 void cart_sync_coprocessors(Cart *cart, uint64_t master_clock);
+/* The master clock until which the cart's coprocessors guarantee no change the
+ * S-CPU can see: no register or status it can read, no memory it can read, no
+ * IRQ line, no ROM/RAM bus ownership affecting its reads. UINT64_MAX when
+ * nothing can change; `now` (or less) when something may change at once. A
+ * shortcut that skips S-CPU time (idle replay, wait-loop fast-forward) stays
+ * before it. Pure: it does not advance any chip. */
+uint64_t cart_coproc_quiet_until(const Cart *cart, uint64_t now);
 void cart_set_master_clock_source(Cart *cart, const uint64_t *master_clock);
 void cart_note_cpu_bus(Cart *cart, uint8_t bank, uint16_t address);
 /* An S-CPU bus cycle for the SA-1's memory conflicts (sa1_note_cpu_cycle; kind: Sa1CpuCycleKind). */

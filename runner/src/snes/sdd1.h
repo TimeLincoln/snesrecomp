@@ -57,6 +57,8 @@ Sdd1 *sdd1_create(const uint8_t *rom, uint32_t rom_size, uint8_t *ram,
 void sdd1_destroy(Sdd1 *sdd1);
 void sdd1_reset(Sdd1 *sdd1);
 void sdd1_sync(Sdd1 *sdd1, uint64_t master_clock);
+/* UINT64_MAX unless a DMA decompression session is open; then `now`. */
+uint64_t sdd1_quiet_until(const Sdd1 *sdd1, uint64_t now);
 void sdd1_saveload(Sdd1 *sdd1, struct SaveLoadInfo *sli);
 uint8_t sdd1_read(Sdd1 *sdd1, uint16_t addr);
 void sdd1_write(Sdd1 *sdd1, uint16_t addr, uint8_t val);

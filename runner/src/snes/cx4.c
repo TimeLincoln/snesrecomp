@@ -1073,6 +1073,16 @@ uint8_t cx4_read_vector_override(Cx4 *c, uint16_t addr) {
 }
 
 int cx4_irq_pending(const Cx4 *c) { return c ? c->irq_line : 0; }
+
+/* Idle as cx4_sync's fast path defines it (every cx4_main would be a no-op):
+ * halted, no cache load, DMA or bus access pending, not locked or suspended;
+ * and no IRQ asserted. A running DSP owns the bus and writes RAM/registers. */
+uint64_t cx4_quiet_until(const Cx4 *c, uint64_t now) {
+  if (!c) return UINT64_MAX;
+  if (cx4_running(c) || c->io.lock || c->io.suspend.enable || c->irq_line)
+    return now;
+  return UINT64_MAX;
+}
 void cx4_irq_acknowledge(Cx4 *c) { if (c) c->irq_line = 0; }
 
 int cx4_firmware_loaded(const Cx4 *c) { return c ? c->firmware_ok : 0; }

@@ -549,6 +549,16 @@ void sdd1_sync(Sdd1* sdd1, uint64_t master_clock) {
     (void)sdd1; (void)master_clock;
 }
 
+/* The S-DD1 has no program, no IRQ and writes no S-CPU-visible memory outside
+ * a DMA decompression session; its registers change only on S-CPU writes and
+ * the CPU-read window advances only on S-CPU reads. */
+uint64_t sdd1_quiet_until(const Sdd1* sdd1, uint64_t now) {
+    if (!sdd1) return UINT64_MAX;
+    for (int c = 0; c < 8; c++)
+        if (sdd1->dma_state[c].active) return now;
+    return UINT64_MAX;
+}
+
 void sdd1_saveload(Sdd1* sdd1, struct SaveLoadInfo* sli) {
     if (!sdd1 || !sli) return;
 

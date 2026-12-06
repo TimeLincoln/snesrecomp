@@ -133,6 +133,9 @@ void superfx_sync(SuperFx *fx, uint64_t master_clock);
  * parked polling SFR uses this to decide whether advancing time can change
  * what that poll reads. */
 bool superfx_is_running(const SuperFx *fx);
+/* UINT64_MAX when the GSU is stopped with nothing in flight (no pending ROM/RAM
+ * access, no IRQ, no replay work); else `now`. */
+uint64_t superfx_quiet_until(const SuperFx *fx, uint64_t now);
 
 /* GSU PC hooks: title policy run immediately before the GSU executes the
  * instruction at `pc24` (PBR<<16 | address, as in the disassembly). The GSU is
