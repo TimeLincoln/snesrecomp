@@ -35,7 +35,7 @@ with its evidence. It does not add a switch of its own.
 | SuperFX | RAM loads (LDB/LDW/LM/LMS) | no cost | the GSU stalls: word 2 accesses (12/10 clocks), byte one access + 1 clock-enable (8/6) | same |
 | SuperFX | RAM stores (STB/STW/SM/SMS/SBK) | the store stalls the GSU for its first byte | retires at once; the RAM unit is busy 2 accesses per word, 1 access + 1 clock-enable per byte; the next RAM-class operation and STOP wait for it | same |
 | SuperFX | PLOT pixel-cache flush | foreground: the PLOT stalls for every plane access | background on the same RAM unit; RPIX, STOP and the next flush wait for it; RPIX costs 2 clock-enables more | same |
-| SuperFX | start latency | the GSU runs from the strobe of the R15 high-byte write | SFR.G rises and the first instruction runs 3 clocks (2 at CLSR=1) later | same |
+| SuperFX | start latency | the GSU runs from the strobe of the R15 high-byte write | the GSU starts 3 clocks (2 at CLSR=1) after the strobe (SFR.G itself is set at the strobe here; the core raises it that much later) | same |
 | SuperFX | S-CPU write to Game Pak RAM while SFR.G and SCMR.RAN | applied | dropped (the RAM bus belongs to the GSU) | MiSTer GSU GSUMap/GSU RAM mux; microtest `scpu_ram_write_while_run_RAN` |
 | SuperFX | S-CPU writes to R0-R15, BRAMR, PBR, CFGR, CLSR while SFR.G | applied | ignored (the core latches them only while stopped); SFR, SCBR, SCMR and the cache RAM take writes | MiSTer GSU register process; microtest `scpu_reg_write_while_run` |
 
