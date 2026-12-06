@@ -877,7 +877,7 @@ def emit_dispatch_table(manifest: ProgramManifest, emitted_variants: Mapping,
 
 
 _RESUME_FN = re.compile(r'^RecompReturn (\w+)\(CpuState \*cpu\) \{$')
-_RESUME_CASE = re.compile(r'/\* aot-resume \$([0-9A-F]{6}) m([01])x([01]) \*/$')
+_RESUME_CASE = re.compile(r'/\* aot-resume \$([0-9A-F]{6}) m([01])x([01])(?: run=(\d+))? \*/$')
 
 
 def emit_aot_resume_table(sources: Iterable[pathlib.Path]) -> str:
@@ -891,6 +891,7 @@ def emit_aot_resume_table(sources: Iterable[pathlib.Path]) -> str:
     A suspended frame resumes in its own variant, which the others need not
     match. Empty without the switch."""
     keys_of = defaultdict(list)
+    run_of = {}
     for path in sorted(sources):
         fn = None
         for line in path.read_text().splitlines():
@@ -902,6 +903,8 @@ def emit_aot_resume_table(sources: Iterable[pathlib.Path]) -> str:
             if c and fn:
                 keys_of[fn].append(
                     (int(c.group(1), 16), (int(c.group(2)) << 1) | int(c.group(3))))
+                run_of[(fn, keys_of[fn][-1])] = min(
+                    int(c.group(4) or 0), run_of.get((fn, keys_of[fn][-1]), 255))
     by_key = defaultdict(list)
     for fn in sorted(keys_of, key=lambda f: (-len(keys_of[f]), f)):
         for key in dict.fromkeys(keys_of[fn]):
@@ -911,11 +914,11 @@ def emit_aot_resume_table(sources: Iterable[pathlib.Path]) -> str:
         lines.append(f"RecompReturn {fn}(CpuState *cpu);")
     lines.append("const AotResumeEntry g_aot_resume_table[] = {")
     if not by_key:
-        lines.append("    { 0xFFFFFFFFu, 0, NULL },")
+        lines.append("    { 0xFFFFFFFFu, 0, NULL, 0 },")
     count = 0
     for (pc24, mx), fns in sorted(by_key.items()):
         for fn in fns:
-            lines.append(f"    {{ 0x{pc24:06X}u, {mx}, {fn} }},")
+            lines.append(f"    {{ 0x{pc24:06X}u, {mx}, {fn}, {run_of[(fn, (pc24, mx))]} }},")
             count += 1
     lines.extend([
         "};",

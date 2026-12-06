@@ -708,6 +708,13 @@ typedef struct AotResumeEntry {
     uint32 pc24;
     uint8 mx;  /* ((m & 1) << 1) | (x & 1) at the instruction */
     RecompReturn (*fn)(CpuState *);
+    /* Static straight-line run: instructions compiled code executes from this
+     * one before it must leave for the interpreter (an instruction the
+     * region-paced emitter hands back, a static MMIO access, a call without a
+     * body for the live M/X, a transfer out of the variant), capped at 255; 0
+     * when the instruction itself leaves. A lower bound: a callee's own run is
+     * not added. Not read yet (the resume gate will). */
+    uint8 run;
 } AotResumeEntry;
 extern const AotResumeEntry g_aot_resume_table[];
 extern const unsigned g_aot_resume_count;
@@ -835,6 +842,12 @@ RecompReturn interp_tier_dispatch_tail(CpuState *cpu, uint32 target_pc24,
                                        uint8 hrv);
 RecompReturn interp_tier_dispatch_tail_ex(CpuState *cpu, uint32 target_pc24,
     uint32 site_pc24, uint16 entry_s, uint8 hrv, bool from_indirect);
+/* Region-paced code at a data instruction it cannot run (MMIO): run just that
+ * one instruction (`len` bytes at pc24, no flow or M/X/E change) through the
+ * interpreter's bus code, in this frame, and return 1; the caller continues at
+ * the next instruction. 0 = not done (off, or the interpreter must own it):
+ * hand the instruction back as usual. */
+int interp_bridge_step_in_place(CpuState *cpu, uint32 pc24, unsigned len);
 /* RTS/RTL trampoline reached a known function row whose live M/X variant has
  * no AOT body.  The prior frame is already popped, so execution unwinds past
  * the current cpu->S; a bounded bail restores the ordinary dispatch-miss S. */

@@ -48,3 +48,34 @@ the SA-1's own program, `native_bus_cycles` clamped to 0 and the interpreted
 share to 100%. They now cover the S-CPU only. On titles without an SA-1 the
 values are unchanged except that cycles charged without running an opcode
 (idle replay) are no longer counted as native.
+
+## Handback and resume counters (`SNESRECOMP_HANDBACK_STATS=FILE`)
+
+Off unless the variable is set at startup; then `FILE` is written at exit
+(`runner/src/snes/interp_handback_stats.c`). Unset, each hook is one branch
+on `g_interp_hb_stats_on` and nothing is counted or written. Text format,
+one record per line:
+
+- `steps N`: interpreted S-CPU instructions observed.
+- `inplace N`: data instructions run in place inside a compiled frame by `interp_bridge_step_in_place`
+  (`SNESRECOMP_HANDBACK_INPLACE=1`, default off); they are not unwinds and are counted in `scpu_interpreted_*`
+  like any interpreted opcode.
+- `dropped N`: counts lost to a full table (0 in normal runs).
+- `cls C NAME COUNT CYCLES`: cause classes 1-7. `COUNT` is the unwinds (for
+  class 7, the nested interpreter runs); `CYCLES` are the interpreted cycles
+  the interpreter ran after the unwind until its S rose above the unwind's S.
+  1 deadline at a refresh stop, 2 deadline at the hard stop, 3 deadline at an
+  IRQ latch, 4 handback of the instruction in place, 5 transfer out of the
+  variant's CFG, 6 other (RTI, yield primitive), 7 nested interpreter for a
+  call without a compiled body.
+- `reason KIND NAME COUNT`: the first interpreter step after an unwind of
+  `KIND` (`deadline` = classes 1-3, `handback` = 4-6) and what the resume
+  block did: `taken`, `no_record`, `skipped_in_place`, `record_s_mismatch`,
+  `record_pc_mismatch`, `no_variant`, `emulation`.
+- `run LEN RUNS INSNS CYCLES`: compiled runs entered by a resume, bucketed by
+  compiled instructions run (`LEN` is the bucket, e.g. `5-8`).
+- `at CLS PC24 UNWINDS CYCLES`: per resume PC and class, unordered.
+
+Each cycle is counted once, on the innermost tagged frame, so the `CYCLES` of
+the `at` lines of a class sum to that class's `cls` total (less any dropped).
+Read the file with `awk '$1=="cls"' FILE`.

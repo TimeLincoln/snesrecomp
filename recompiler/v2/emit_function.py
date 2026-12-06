@@ -18,6 +18,7 @@ string.
 """
 
 import os
+import re
 import sys
 import pathlib
 
@@ -2408,12 +2409,26 @@ def emit_function(rom: bytes, bank: int, start: int,
     if resume:
         # One case per instruction, keyed by (pc16, m, x) as the label is; the
         # trailing comment is what program_emit collects into g_aot_resume_table.
+        from v2.region_pacing import plan as _rp_plan, static_run_lengths
+        _live_sites = set(live_operand_sites or ()) | set(mod_operand_sites or ())
+
+        def _run_insn(k):
+            pairs = block_per_insn_ir.get(k, [])
+            return pairs[0][0] if len(pairs) == 1 else None
+
+        def _run_plan_ok(k):
+            return _rp_plan(_run_insn(k), block_lines[k],
+                            _block_cycle_const(block_per_insn_ir.get(k, [])),
+                            live_operand=bool(((bank << 16) | (k.pc & 0xFFFF)) in _live_sites)) is not None
+
+        _runs = static_run_lengths(cfg, block_order, _run_insn,
+                                   lambda k: block_lines[k], _run_plan_ok)
         src.append('  if (_aot_resume) {')
         src.append('    switch ((((_aot_resume & 0xFFFFu) << 2) | ((cpu->m_flag & 1u) << 1) | (cpu->x_flag & 1u))) {')
         for key in block_order:
             pc16 = key.pc & 0xFFFF
             src.append(f'      case 0x{(pc16 << 2) | (key.m << 1) | key.x:X}u: goto {_label_for(key)};'
-                       f'  /* aot-resume ${(bank << 16) | pc16:06X} m{key.m}x{key.x} */')
+                       f'  /* aot-resume ${(bank << 16) | pc16:06X} m{key.m}x{key.x} run={_runs[key]} */')
         src.append('      default: cpu_aot_resume_miss(cpu, ((_aot_resume & 0xFFFFu) << 2) | '
                    '((cpu->m_flag & 1u) << 1) | (cpu->x_flag & 1u));')
         src.append('    }')
@@ -2490,7 +2505,7 @@ def emit_function(rom: bytes, bank: int, start: int,
         _cyc_const = _block_cycle_const(block_per_insn_ir.get(key, []))
         _paced_plan = None
         if region_paced:
-            from v2.region_pacing import plan, mmio_guard
+            from v2.region_pacing import plan, mmio_guard, inplace_ok
             _pairs = block_per_insn_ir.get(key, [])
             if len(_pairs) == 1:
                 _insn = _pairs[0][0]
@@ -2509,9 +2524,25 @@ def emit_function(rom: bytes, bank: int, start: int,
                 src.append('    ' + _prefix_line.replace('@FALLBACK@', _pointer_fallback))
             _guard = mmio_guard(_insn)
             if _guard:
-                src.append(f'    if ({_guard}) {{ RecompStackPop();')
-                src.append(f'      return interp_tier_dispatch_tail(cpu, {_transfer_target_expr(block_pc24, False)}, '
-                           f'0x{block_pc24:06X}u, _entry_s, _hrv); }} /* MMIO remains authoritative LLE */')
+                _next_goto = None
+                _tail_lines = [l.strip() for l in _paced_plan[1] if l.strip()]
+                if _tail_lines and re.fullmatch(r'goto L_\w+;.*', _tail_lines[-1]) \
+                        and not any(l.startswith('return') or 'goto' in l for l in _tail_lines[:-1]) \
+                        and inplace_ok(_insn):
+                    _next_goto = _tail_lines[-1]
+                if _next_goto:
+                    # Run just this instruction through the interpreter's own bus
+                    # code inside this frame (no unwind), then continue at the
+                    # next instruction. 0 = not eligible now: hand back as before.
+                    src.append(f'    if ({_guard}) {{')
+                    src.append(f'      if (interp_bridge_step_in_place(cpu, {_transfer_target_expr(block_pc24, False)}, {_insn.length})) {_next_goto}')
+                    src.append('      RecompStackPop();')
+                    src.append(f'      return interp_tier_dispatch_tail(cpu, {_transfer_target_expr(block_pc24, False)}, '
+                               f'0x{block_pc24:06X}u, _entry_s, _hrv); }} /* MMIO remains authoritative LLE */')
+                else:
+                    src.append(f'    if ({_guard}) {{ RecompStackPop();')
+                    src.append(f'      return interp_tier_dispatch_tail(cpu, {_transfer_target_expr(block_pc24, False)}, '
+                               f'0x{block_pc24:06X}u, _entry_s, _hrv); }} /* MMIO remains authoritative LLE */')
             _fetch_last = rom_offset(bank, (_insn.addr + _insn.length - 1) & 0xFFFF)
             src.append(f'    cpu->open_bus = 0x{rom[_fetch_last]:02X}u; /* last opcode/operand fetch */')
             # Compiled from here on: reported as the interpreter reports each
