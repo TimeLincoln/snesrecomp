@@ -223,8 +223,9 @@ static void bridge_note_cycle(unsigned speed, bool read) {
  * internal cycle's end); a DRAM refresh that falls before that runs before the cycle (logged
  * once). An internal cycle keeps the address of the access before it on the bus. */
 static uint32_t s_sa1_bus_adr;
-static uint64_t s_sa1_refresh_i0 = UINT64_MAX;
+static bool s_sa1_refresh_logged;   /* the running instruction's refresh point is passed (its cycles after it are 40 later) */
 static uint32_t s_sa1_refresh_len;
+static bool s_sa1_refresh_pending;
 /* A halt (a general DMA, an HDMA) that starts after the running instruction's last cycle comes after
  * the opcode fetch that follows it, which the CPU clock charges after the halt (it is the next
  * instruction's first cycle). For the SA-1's log that fetch comes before the halt: the halts noted
@@ -237,7 +238,7 @@ static unsigned s_sa1_halt_n;
 static uint64_t s_sa1_insn_i0, s_sa1_early_next, s_sa1_early_at;
 /* Clocks the running instruction's refresh stall logged so far has moved its later cycles by. */
 uint32_t interp_bridge_sa1_log_shift(void) {
-    return s_sa1_log && s_interp_bus_cpu && s_sa1_refresh_i0 == s_interp_bus_cpu->master_cycles ? s_sa1_refresh_len : 0u;
+    return s_sa1_log && s_interp_bus_cpu && s_sa1_refresh_logged ? s_sa1_refresh_len : 0u;
 }
 /* Every halt (HDMA, general DMA) noted since the last interpreted instruction began, for the start of
  * that instruction's last bus cycle (interp_bridge_last_cycle_start). More than 4 and the answer is off. */
@@ -249,24 +250,39 @@ void interp_bridge_note_halt(uint64_t start, uint64_t length) {
     s_halt_n++;
     if (s_sa1_log && s_sa1_halt_n < 4) { s_sa1_halts[s_sa1_halt_n].start = start; s_sa1_halts[s_sa1_halt_n].length = length; s_sa1_halt_n++; }
 }
+/* The S-CPU cycle that starts `off` clocks into the instruction begun at `i0`, as the SA-1's log
+ * gets it. A DRAM refresh comes at the end of the cycle the refresh point falls in, between that cycle
+ * and the next (the MiSTer core's CPU.vhd latches REFRESHED at the cycle's last clock and holds the
+ * CPU there, with the next cycle's address on the bus, while the refresh runs). bsnes starts it where
+ * the point falls instead, in the middle of a read (after its first part, CPU::step); the speed-test
+ * rows follow the FPGA core's boundary, so the refresh is logged between the two cycles, with the
+ * address of the one that follows (the next instruction's opcode fetch where it is the last cycle:
+ * logged at the instruction's end, before the predicted fetch). The cycles after it are 40 clocks
+ * later. `pending`: the refresh point fell in the cycle just logged and the refresh is not logged yet. */
 __attribute__((noinline))
 static void bridge_note_sa1_cycle(unsigned length, bool read, bool has_adr, uint32_t adr) {
+    (void)read;
     const uint32_t off = (uint32_t)(s_interp_bus_master + s_interp_idle_master);
-    const uint32_t sync = off + (has_adr ? (read ? length - 4u : length) : 6u);
     uint64_t i0 = s_interp_bus_cpu->master_cycles;
-    const uint32_t stall = snes_refresh_stall(g_snes, i0, sync);
+    uint64_t point = UINT64_MAX;                             /* the refresh point, in clocks from i0 */
+    if (snes_refresh_at_beam()) { const uint64_t p = snes_next_refresh(g_snes, i0 - 1u); point = p >= i0 ? p - i0 : 0; }
     if (!off && s_sa1_early_next) {
         /* the first cycle after a general DMA ran before it */
-        if (s_sa1_early_at == i0 && !stall) i0 -= s_sa1_early_next;
+        if (s_sa1_early_at == i0 && point > off + length) i0 -= s_sa1_early_next;
         s_sa1_early_next = 0;
     }
-    if (stall && s_sa1_refresh_i0 != i0) {
-        s_sa1_refresh_i0 = i0;
-        s_sa1_refresh_len = stall;
-        g_snes->cart->noteCpuCycle(g_snes->cart, i0 + off, stall, s_sa1_bus_adr, SA1_CPU_CYCLE_REFRESH);
-    }
+    const bool logged = s_sa1_refresh_logged;
     if (has_adr) s_sa1_bus_adr = adr;
-    g_snes->cart->noteCpuCycle(g_snes->cart, i0 + off + stall, length, s_sa1_bus_adr, SA1_CPU_CYCLE_BUS);
+    if (s_sa1_refresh_pending) {
+        s_sa1_refresh_pending = false;
+        g_snes->cart->noteCpuCycle(g_snes->cart, i0 + off, 40u, s_sa1_bus_adr, SA1_CPU_CYCLE_REFRESH);
+    }
+    g_snes->cart->noteCpuCycle(g_snes->cart, i0 + off + (logged ? 40u : 0u), length, s_sa1_bus_adr, SA1_CPU_CYCLE_BUS);
+    if (!logged && point <= off + length) {
+        s_sa1_refresh_logged = true;
+        s_sa1_refresh_len = 40u;
+        s_sa1_refresh_pending = true;
+    }
 }
 
 static void bridge_timing_bus(uint32_t adr, bool read) {
@@ -4013,6 +4029,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         s_interp_bus_cpu=cpu;
         s_sa1_log = g_snes && g_snes->cart && g_snes->cart->noteCpuCycle;
         s_sa1_halt_n = 0;
+        s_sa1_refresh_pending = false;
+        s_sa1_refresh_logged = false;
         s_halt_n = 0;
         s_sa1_insn_i0 = cpu->master_cycles;
         s_access_adr=0;
@@ -4095,10 +4113,17 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                 const uint64_t end = cpu->master_cycles;
                 uint64_t next_at = end;
                 s_sa1_early_next = 0;
+                if (s_sa1_refresh_pending) {
+                    /* the point fell in the last cycle: the refresh comes before the next fetch (with halts in
+                     * the instruction the clocks past its cycles are theirs, and the refresh is not placed) */
+                    s_sa1_refresh_pending = false;
+                    if (!s_sa1_halt_n)
+                        g_snes->cart->noteCpuCycle(g_snes->cart, s_sa1_insn_i0 + _master, 40u, next_pc, SA1_CPU_CYCLE_REFRESH);
+                }
                 if (s_sa1_halt_n) {
                     /* where the instruction's own cycles end in the log */
                     const uint64_t own = s_sa1_insn_i0 + _master +
-                        (s_sa1_refresh_i0 == s_sa1_insn_i0 ? s_sa1_refresh_len : 0u);
+                        (s_sa1_refresh_logged ? s_sa1_refresh_len : 0u);
                     bool after = false;
                     for (unsigned h = 0; h < s_sa1_halt_n; h++)
                         if (s_sa1_halts[h].start >= own) after = true;

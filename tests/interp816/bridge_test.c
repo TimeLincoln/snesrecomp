@@ -3043,16 +3043,26 @@ int main(int argc, char **argv) {
      * start, length and address. STZ $7F48,X from slow ROM: three 8-clock fetches, the index
      * cycle (6 clocks, the address before it stays on the bus), the 8-clock write; then the next
      * opcode's fetch is predicted for an SA-1 brought up to the instruction's end. A refresh
-     * point runs its 40-clock stall, logged as a refresh, before the first cycle whose bus
-     * access reaches it (a read's first part, a write's end), and every cycle after moves. */
+     * point runs its 40-clock stall, logged as a refresh, between the cycle the point falls in
+     * and the next one (the FPGA core holds the CPU at the cycle's end), and every cycle after
+     * moves; where the point falls in the instruction's last cycle the refresh comes before the
+     * predicted fetch. */
     { typedef struct { uint16_t start, length; uint32_t address; int kind; } Cyc;
-      static const struct { uint64_t refresh; unsigned n; Cyc c[7]; } cases[] = {
+      static const struct { uint64_t refresh; unsigned n; Cyc c[8]; } cases[] = {
         { UINT64_MAX, 6, { {0, 8, 0x008000, SA1_CPU_CYCLE_BUS}, {8, 8, 0x008001, SA1_CPU_CYCLE_BUS},
                            {16, 8, 0x008002, SA1_CPU_CYCLE_BUS}, {24, 6, 0x008002, SA1_CPU_CYCLE_BUS},
                            {30, 8, 0x007f49, SA1_CPU_CYCLE_BUS}, {38, 8, 0x008003, SA1_CPU_CYCLE_NEXT} } },
-        { 10, 6, { {0, 8, 0x008000, SA1_CPU_CYCLE_BUS}, {8, 40, 0x008000, SA1_CPU_CYCLE_REFRESH},
-                   {48, 8, 0x008001, SA1_CPU_CYCLE_BUS}, {56, 8, 0x008002, SA1_CPU_CYCLE_BUS},
+        /* the point (+10) falls in the second cycle (8..16): the refresh follows that cycle, with the
+         * third cycle's address on the bus, and the cycles after it are 40 clocks later */
+        { 10, 6, { {0, 8, 0x008000, SA1_CPU_CYCLE_BUS}, {8, 8, 0x008001, SA1_CPU_CYCLE_BUS},
+                   {16, 40, 0x008002, SA1_CPU_CYCLE_REFRESH}, {56, 8, 0x008002, SA1_CPU_CYCLE_BUS},
                    {64, 6, 0x008002, SA1_CPU_CYCLE_BUS}, {70, 8, 0x007f49, SA1_CPU_CYCLE_BUS} } },
+        /* the point (+34) falls in the last cycle, the write: the refresh comes after it and before the
+         * next opcode's fetch (the fetch's address on the bus) */
+        { 34, 7, { {0, 8, 0x008000, SA1_CPU_CYCLE_BUS}, {8, 8, 0x008001, SA1_CPU_CYCLE_BUS},
+                   {16, 8, 0x008002, SA1_CPU_CYCLE_BUS}, {24, 6, 0x008002, SA1_CPU_CYCLE_BUS},
+                   {30, 8, 0x007f49, SA1_CPU_CYCLE_BUS}, {38, 40, 0x008003, SA1_CPU_CYCLE_REFRESH},
+                   {38, 8, 0x008003, SA1_CPU_CYCLE_NEXT} } },   /* (this clock is not charged the stall) */
       };
       printf("S34 S-CPU cycles for the SA-1\n");
       g_snes_hdma_edge_hook = NULL;
@@ -3081,7 +3091,7 @@ int main(int argc, char **argv) {
               bad = i;
           }
           CHECK(ok, "refresh %s: %u cycles, cycle %u is %llu+%u %06X kind %d",
-                cases[k].refresh == UINT64_MAX ? "none" : "+10", g_sync_n, bad,
+                cases[k].refresh == UINT64_MAX ? "none" : "set", g_sync_n, bad,
                 (unsigned long long)(g_sync_log[bad].start - base), g_sync_log[bad].length,
                 g_sync_log[bad].address, g_sync_log[bad].kind);
       }
