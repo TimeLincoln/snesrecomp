@@ -25,19 +25,26 @@ size_t snes_snapshot_guard_finish(void *data,size_t capacity,size_t payload_size
     put32(p+size-4,crc32_compute(p,size-4));
     return size;
 }
-bool snes_snapshot_guard_open(const void *data,size_t size,const char *id,const void **payload,size_t *length) {
-    if (!data || !payload || !length) return false;
+bool snes_snapshot_guard_open_why(const void *data,size_t size,const char *id,const void **payload,size_t *length,const char **why) {
+    const char *dummy; if (!why) why=&dummy;
+    *why="";
+    if (!data || !payload || !length) { *why="no state data"; return false; }
     const uint8_t *p=data;
     bool guarded=size>=8 && !memcmp(p,magic,8);
     if (!guarded) {
-        if (id) return false;
+        if (id) { *why="not a guarded state file (the RSGUARD header is missing or damaged)"; return false; }
         *payload=data;*length=size;return true;
     }
-    if (!snes_snapshot_guard_identity_valid(id) || size<SNES_SNAPSHOT_GUARD_OVERHEAD) return false;
+    if (!snes_snapshot_guard_identity_valid(id)) { *why="this game does not use guarded states"; return false; }
+    if (size<SNES_SNAPSHOT_GUARD_OVERHEAD) { *why="guarded state file is truncated"; return false; }
     uint64_t n=(uint64_t)get32(p+8)|((uint64_t)get32(p+12)<<32);
     uint8_t expected[32]={0};memcpy(expected,id,strlen(id));
-    if (n!=size-SNES_SNAPSHOT_GUARD_OVERHEAD || memcmp(expected,p+16,32) ||
-        get32(p+size-4)!=crc32_compute(p,size-4)) return false;
+    if (n!=size-SNES_SNAPSHOT_GUARD_OVERHEAD) { *why="guarded state file has the wrong length"; return false; }
+    if (memcmp(expected,p+16,32)) { *why="state is from another game or mode (guard identity differs)"; return false; }
+    if (get32(p+size-4)!=crc32_compute(p,size-4)) { *why="guarded state file is damaged (checksum differs)"; return false; }
     *payload=p+SNES_SNAPSHOT_GUARD_PREFIX;*length=(size_t)n;
     return true;
+}
+bool snes_snapshot_guard_open(const void *data,size_t size,const char *id,const void **payload,size_t *length) {
+    return snes_snapshot_guard_open_why(data,size,id,payload,length,NULL);
 }
