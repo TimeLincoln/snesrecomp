@@ -65,6 +65,7 @@ void sa1_note_cpu_cycle(Sa1 *s, uint64_t t, uint32_t n, uint32_t a, Sa1CpuCycleK
 }
 void sa1_sync(Sa1 *s, uint64_t t) { STUB_UNUSED(s); STUB_UNUSED(t); }
 void sa1_sync_at(Sa1 *s, uint64_t t, uint32_t a) { STUB_UNUSED(s); STUB_UNUSED(t); STUB_UNUSED(a); }
+bool sa1_timing_is_accurate(void) { return true; }
 void sa1_catch_up(Sa1 *s) { STUB_UNUSED(s); }
 
 Sdd1 *sdd1_create(const uint8_t *r, uint32_t n, uint8_t *m, uint32_t s) {
