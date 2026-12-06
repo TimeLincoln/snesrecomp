@@ -88,6 +88,8 @@ void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) {
     (void)cart;
     (void)master_clock;
 }
+void cart_catch_up_coprocessors(Cart *cart) { (void)cart; }
+int cart_coproc_irq_slow(Cart *cart) { (void)cart; return 0; }
 uint8_t *cart_getRomPtr(Cart *cart, uint8_t bank, uint16_t adr) {
     (void)cart; (void)bank; (void)adr;
     return NULL;

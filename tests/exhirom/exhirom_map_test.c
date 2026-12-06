@@ -39,6 +39,8 @@ SuperFx *superfx_create(uint8_t *rom, uint32_t rom_size, uint8_t *ram,
 void superfx_destroy(SuperFx *fx) { (void)fx; }
 void superfx_reset(SuperFx *fx) { (void)fx; }
 void superfx_sync(SuperFx *fx, uint64_t clock) { (void)fx; (void)clock; }
+bool superfx_lazy_ok(const SuperFx *fx) { (void)fx; return true; }
+bool superfx_irq_possible(const SuperFx *fx) { (void)fx; return false; }
 void superfx_saveload(SuperFx *fx, struct SaveLoadInfo *sli) {
   (void)fx; (void)sli;
 }

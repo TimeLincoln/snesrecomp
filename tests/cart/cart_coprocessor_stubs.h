@@ -23,6 +23,12 @@ int cx4_load_firmware(Cx4 *c, const char *p) { STUB_UNUSED(c); STUB_UNUSED(p); r
 int cx4_owns_bus(const Cx4 *c) { STUB_UNUSED(c); return 0; }
 uint8_t cx4_read(Cx4 *c, uint16_t a) { STUB_UNUSED(c); STUB_UNUSED(a); return 0; }
 uint8_t cx4_read_vector_override(Cx4 *c, uint16_t a) { STUB_UNUSED(c); STUB_UNUSED(a); return 0; }
+uint64_t cx4_clock(const Cx4 *c) { STUB_UNUSED(c); return 0; }
+int cx4_lazy_ok(const Cx4 *c) { STUB_UNUSED(c); return 1; }
+int cx4_irq_possible(const Cx4 *c) { STUB_UNUSED(c); return 0; }
+int cx4_irq_pending(const Cx4 *c) { STUB_UNUSED(c); return 0; }
+const volatile uint8_t *cx4_irq_line_ptr(const Cx4 *c) { STUB_UNUSED(c); return NULL; }
+void cx4_saveload_clock(Cx4 *c, struct SaveLoadInfo *s) { STUB_UNUSED(c); STUB_UNUSED(s); }
 void cx4_sync(Cx4 *c, uint64_t t) { STUB_UNUSED(c); STUB_UNUSED(t); }
 void cx4_write(Cx4 *c, uint16_t a, uint8_t v) { STUB_UNUSED(c); STUB_UNUSED(a); STUB_UNUSED(v); }
 
@@ -31,6 +37,8 @@ void dsp1_destroy(Dsp1 *d) { STUB_UNUSED(d); }
 int dsp1_load_firmware(Dsp1 *d, const char *p) { STUB_UNUSED(d); STUB_UNUSED(p); return 0; }
 int dsp1_load_variant_firmware(Dsp1 *d, int v, const char *p) { STUB_UNUSED(d); STUB_UNUSED(v); STUB_UNUSED(p); return 0; }
 uint8_t dsp1_read(Dsp1 *d, uint16_t a) { STUB_UNUSED(d); STUB_UNUSED(a); return 0; }
+uint64_t dsp1_clock(const Dsp1 *d) { STUB_UNUSED(d); return 0; }
+void dsp1_saveload_clock(Dsp1 *d, struct SaveLoadInfo *s) { STUB_UNUSED(d); STUB_UNUSED(s); }
 void dsp1_sync(Dsp1 *d, uint64_t t) { STUB_UNUSED(d); STUB_UNUSED(t); }
 void dsp1_write(Dsp1 *d, uint16_t a, uint8_t v) { STUB_UNUSED(d); STUB_UNUSED(a); STUB_UNUSED(v); }
 
@@ -78,6 +86,8 @@ uint8_t superfx_cpu_read_ram(SuperFx *f, uint32_t a, uint8_t ob) { STUB_UNUSED(f
 uint8_t superfx_cpu_read_rom(SuperFx *f, uint32_t a, uint8_t ob) { STUB_UNUSED(f); STUB_UNUSED(a); return ob; }
 void superfx_cpu_write_io(SuperFx *f, uint16_t a, uint8_t v) { STUB_UNUSED(f); STUB_UNUSED(a); STUB_UNUSED(v); }
 void superfx_cpu_write_ram(SuperFx *f, uint32_t a, uint8_t v) { STUB_UNUSED(f); STUB_UNUSED(a); STUB_UNUSED(v); }
+bool superfx_lazy_ok(const SuperFx *f) { STUB_UNUSED(f); return true; }
+bool superfx_irq_possible(const SuperFx *f) { STUB_UNUSED(f); return false; }
 void superfx_sync(SuperFx *f, uint64_t t) { STUB_UNUSED(f); STUB_UNUSED(t); }
 
 #endif

@@ -508,6 +508,15 @@ echo "=== coprocessor quiet-until, per chip ==="
     -lm -o "$OUT/coproc_quiet_test"
 "$OUT/coproc_quiet_test"
 
+echo "=== lazy coprocessor sync, per chip ==="
+"$CC" -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-type-limits -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/cart/coproc_lazy_test.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" "$ROOT/runner/src/snes/snes_other.c" \
+    "$ROOT/runner/src/snes/sa1.c" "$ROOT/runner/src/snes/interp816.c" \
+    -lm -o "$OUT/coproc_lazy_test"
+"$OUT/coproc_lazy_test"
+
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/sa1/timer_span_test.c" \
