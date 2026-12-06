@@ -30,6 +30,7 @@
 #include "cx4.h"
 
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -110,6 +111,18 @@ struct Cx4 {
   int64_t budget;         /* Cx4 cycles available to run */
   uint32_t frac;          /* master->Cx4 rate-conversion remainder */
   int in_dsp;             /* re-entrancy guard: we are inside cx4_run */
+
+  /* ── optional bus/event log (SNESRECOMP_CX4_BUSLOG=<file>, default off) ──
+   * Pure observation: `consumed` and the sync anchors below never feed back
+   * into emulation. An event's master clock is where the rate converter says
+   * the Cx4 cycle count reached it: prev + ceil(((n - budget_in) * master_hz
+   * - frac_in) / cx4_hz), n = cycles consumed since the sync began. */
+  FILE *buslog;
+  uint64_t consumed;      /* total Cx4 cycles consumed */
+  uint64_t ev_prev;       /* last_master at the current sync's entry */
+  uint64_t ev_cons0;      /* `consumed` at the current sync's entry */
+  int64_t ev_budget_in;   /* budget at the current sync's entry */
+  uint32_t ev_frac_in;    /* frac at the current sync's entry */
 
   Cx4RamWriteObserver ram_observer;
   void *ram_observer_context;
@@ -346,6 +359,8 @@ static uint32_t cx4_wait(const Cx4 *c, uint32_t addr24) {
 
 static void cx4_lock(Cx4 *c) { c->io.lock = 1; }
 
+static void cx4_evlog(Cx4 *c, const char *fmt, ...);
+
 static void cx4_halt(Cx4 *c) {
   c->io.halt = 1;
   /* io.irq == 0 means IRQs are ENABLED (the bit is an inhibit). */
@@ -353,10 +368,17 @@ static void cx4_halt(Cx4 *c) {
     c->r.i = 1;
     c->irq_line = 1;
   }
+  if (c->buslog) {
+    uint32_t h = 0x811C9DC5u;   /* FNV-1a over the 3 KB data RAM */
+    for (unsigned i = 0; i < sizeof c->dataRAM; i++) h = (h ^ c->dataRAM[i]) * 16777619u;
+    cx4_evlog(c, "halt irq=%d insns=%llu hash=%08X", c->irq_line,
+              (unsigned long long)c->insns, h);
+  }
 }
 
 static void cx4_step(Cx4 *c, uint32_t clocks) {
   c->budget -= (int64_t)clocks;
+  c->consumed += clocks;
   if (!c->io.bus.enable) return;
   if (c->io.bus.pending > clocks) {
     c->io.bus.pending = (uint8_t)(c->io.bus.pending - clocks);
@@ -364,6 +386,7 @@ static void cx4_step(Cx4 *c, uint32_t clocks) {
   }
   c->io.bus.enable = 0;
   c->io.bus.pending = 0;
+  cx4_evlog(c, "busclr");
   if (c->io.bus.reading) {
     c->io.bus.reading = 0;
     c->r.mdr = cx4_bus_read(c, c->io.bus.address);
@@ -395,6 +418,8 @@ static int cx4_cache(Cx4 *c) {
 
   c->io.cache.address[c->io.cache.page] = address;
   uint32_t a = address;
+  cx4_evlog(c, "cache_begin addr=%06X page=%u wait=%u", address,
+            (unsigned)c->io.cache.page, (unsigned)c->io.wait.rom);
   for (unsigned offset = 0; offset < 256; offset++) {
     cx4_step(c, cx4_wait(c, a));
     const uint8_t lo = cx4_bus_read(c, a); a = (a + 1) & M24;
@@ -403,6 +428,7 @@ static int cx4_cache(Cx4 *c) {
         (uint16_t)(lo | ((uint16_t)hi << 8));
   }
   c->io.cache.enable = 0;
+  cx4_evlog(c, "cache_end addr=%06X", address);
   return 1;
 }
 
@@ -425,6 +451,8 @@ static void cx4_suspend(Cx4 *c) {
 }
 
 static void cx4_dma(Cx4 *c) {
+  cx4_evlog(c, "dma_begin src=%06X dst=%06X len=%u", c->io.dma.source,
+            c->io.dma.target, (unsigned)c->io.dma.length);
   for (uint32_t offset = 0; offset < c->io.dma.length; offset++) {
     const uint32_t source = (c->io.dma.source + offset) & M24;
     const uint32_t target = (c->io.dma.target + offset) & M24;
@@ -437,6 +465,7 @@ static void cx4_dma(Cx4 *c) {
     cx4_bus_write(c, target, data);
   }
   c->io.dma.enable = 0;
+  cx4_evlog(c, "dma_end");
 }
 
 static int cx4_running(const Cx4 *c) {
@@ -966,11 +995,47 @@ Cx4 *cx4_create(const uint8_t *rom, uint32_t rom_size,
   c->ram = ram;
   c->ram_size = ram_size;
   c->mapping = 0;      /* MMX2 / MMX3 */
+  const char *log_path = getenv("SNESRECOMP_CX4_BUSLOG");
+  if (log_path && *log_path) {
+    c->buslog = fopen(log_path, "w");
+    if (c->buslog) fprintf(c->buslog, "# cx4 buslog v1 master_hz=%d cx4_hz=%d\n",
+                           (int)kSnesMasterHz, (int)kCx4Hz);
+  }
   cx4_reset(c);
   return c;
 }
 
-void cx4_destroy(Cx4 *c) { free(c); }
+void cx4_destroy(Cx4 *c) {
+  if (c && c->buslog) fclose(c->buslog);
+  free(c);
+}
+
+/* ── optional bus/event log ───────────────────────────────────────────── */
+
+static void cx4_evlog(Cx4 *c, const char *fmt, ...) {
+  if (!c->buslog) return;
+  const int64_t n = (int64_t)(c->consumed - c->ev_cons0) - c->ev_budget_in;
+  uint64_t t = c->ev_prev;
+  if (n > 0) {
+    const uint64_t num = (uint64_t)n * kSnesMasterHz;
+    const uint64_t sub = num > c->ev_frac_in ? num - c->ev_frac_in : 0;
+    t += (sub + kCx4Hz - 1) / kCx4Hz;
+  }
+  fprintf(c->buslog, "E %llu cyc=%llu ", (unsigned long long)t,
+          (unsigned long long)c->consumed);
+  va_list ap;
+  va_start(ap, fmt);
+  vfprintf(c->buslog, fmt, ap);
+  va_end(ap);
+  fputc('\n', c->buslog);
+}
+
+void cx4_buslog_access(Cx4 *c, uint64_t master, uint8_t bank, uint16_t addr,
+                       uint8_t val, int is_write) {
+  if (!c || !c->buslog) return;
+  fprintf(c->buslog, "%c %llu %02X:%04X %02X\n", is_write ? 'W' : 'R',
+          (unsigned long long)master, bank, addr, val);
+}
 
 void cx4_set_ram_write_observer(Cx4 *c, Cx4RamWriteObserver observer,
                                 void *context) {
@@ -1007,6 +1072,10 @@ void cx4_sync(Cx4 *c, uint64_t master_clock) {
   /* Convert elapsed SNES master cycles into Cx4 cycles, carrying the
    * remainder so the 20 MHz / 21.477 MHz ratio does not drift. */
   const uint64_t delta = master_clock - c->last_master;
+  c->ev_prev = c->last_master;
+  c->ev_cons0 = c->consumed;
+  c->ev_budget_in = c->budget;
+  c->ev_frac_in = c->frac;
   c->last_master = master_clock;
   const uint64_t num = delta * (uint64_t)kCx4Hz + c->frac;
   c->budget += (int64_t)(num / (uint64_t)kSnesMasterHz);
