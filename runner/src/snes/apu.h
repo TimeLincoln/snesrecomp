@@ -51,6 +51,9 @@ struct Apu {
    * (bits 6-7) wait states. pad[1..3]: when a wait state is selected, the running opcode's cost in SPC cycles,
    * the timer ticks it gives and how many of its cycles have run; all zero otherwise. */
   uint8_t pad[6];
+  /* Derived (not saved; apu_refreshReadSpecial): the IPL ROM is readable or TEST bit 2 makes RAM read $5A. The read
+   * path tests this one byte and takes the slow cases out of line. */
+  bool readSpecial;
   /* Port event state stays after the main [ram,pad+6) region. Canonical
    * timer/DSP advance debt is serialized separately. Callback lead is host state, so the
    * queue and its mapping are deliberately reset rather than serialized. */
@@ -119,8 +122,16 @@ uint8_t apu_cpuRead(Apu* apu, uint16_t adr);
 void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val);
 /* Wait states of the TEST register ($F0): see apu.c. */
 void apu_cycleCost(const Apu* apu, const uint16_t* adr, uint8_t* cost, uint8_t* ticks);
-bool apu_waitStates(const Apu* apu);
-void apu_setOpCost(Apu* apu, unsigned cost, unsigned ticks);
+/* True when a wait state is selected (TEST bits 4-7; pad[0] holds TEST xor its power-on value $0A, whose bits 4-7
+ * are clear): the opcode cost and the timer rate leave the 1:1 default. At the power-on TEST the SMP runs its
+ * original paths and this is a load and a test. */
+static inline bool apu_waitStates(const Apu* apu) { return (apu->pad[0] & 0xf0) != 0; }
+/* Set by spc_runOpcode after an opcode ran: its total cost and timer ticks (both 0: the default 1:1). */
+static inline void apu_setOpCost(Apu* apu, unsigned cost, unsigned ticks) {
+  apu->pad[1] = (uint8_t)(cost == ticks ? 0 : cost);
+  apu->pad[2] = (uint8_t)ticks;
+  apu->pad[3] = 0;
+}
 void apu_saveload(Apu *apu, SaveLoadInfo *sli);
 
 /* Immediate visibility is reserved for boot and synchronous protocol code

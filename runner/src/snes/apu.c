@@ -49,7 +49,7 @@ static inline bool apu_timerGate(const Apu* apu) {
   return (t & 0x08) && !(t & 0x01);
 }
 /* True when a wait state is selected (TEST bits 4-7): the opcode cost and the timer rate leave the 1:1 default. */
-static inline bool apu_waitSelected(const Apu* apu) { return (apu->pad[0] & 0xf0) != 0; }
+static inline bool apu_waitSelected(const Apu* apu) { return apu_waitStates(apu); }
 
 /* The falling edge of a timer's stage-1 line: the divider counts, the 4-bit output on its target. */
 static void apu_timerPulse(Apu* apu, int i) {
@@ -162,8 +162,14 @@ bool apu_reference_mesen(void) {
   return mesen;
 }
 
+/* readSpecial = the reads that are not plain RAM: the IPL ROM window, or TEST bit 2. */
+static inline void apu_refreshReadSpecial(Apu* apu) {
+  apu->readSpecial = apu->romReadable || (apu->pad[0] & 0x04);
+}
+
 void apu_reset(Apu* apu) {
   apu->romReadable = true; // before resetting spc, because it reads reset vector from it
+  apu->readSpecial = true;
   spc_reset(apu->spc);
   dsp_reset(apu->dsp);
   memset(apu->ram, 0, sizeof(apu->ram));
@@ -193,6 +199,7 @@ void apu_reset(Apu* apu) {
   apu->holdTarget = 0;
   memset(apu->timerAhead, 0, sizeof(apu->timerAhead));
   memset(apu->pad, 0, sizeof(apu->pad));
+  apu_refreshReadSpecial(apu);
   apu->dspAhead = 0;
   apu_clearPortQueue(apu);
 }
@@ -431,6 +438,7 @@ void apu_saveload(Apu *apu, SaveLoadInfo *sli) {
   sli->func(sli, &apu->dspAhead, sizeof(apu->dspAhead));
   dsp_saveload(apu->dsp, sli);
   spc_saveload(apu->spc, sli);
+  apu->readSpecial = apu->romReadable || (apu->pad[0] & 0x04);  /* apu_refreshReadSpecial, after a load; harmless on a save */
 }
 
 #if SNESRECOMP_SPC_DIAGNOSTICS || SNESRECOMP_TRACE
@@ -472,7 +480,7 @@ void apu_cycle(Apu* apu) {
   }
 
   // handle timers
-  const uint32_t ticks = apu_opTicks(apu, 1);
+  const uint32_t ticks = apu->pad[0] ? apu_opTicks(apu, 1) : 1;
   for(int i = 0; i < 3; i++) {
     if (apu->timerAhead[i]) { apu->timerAhead[i]--; continue; }
     if (ticks) apu_timerStep(apu, i);
@@ -554,10 +562,12 @@ uint8_t apu_cpuRead(Apu* apu, uint16_t adr) {
       return ret;
     }
   }
-  if(apu->romReadable && adr >= 0xffc0) {
-    return bootRom[adr - 0xffc0];
+  if(__builtin_expect(apu->readSpecial, 0)) {
+    if(apu->romReadable && adr >= 0xffc0) {
+      return bootRom[adr - 0xffc0];
+    }
+    if(apu->pad[0] & 0x04) return 0x5a;  /* TEST bit 2 (the power-on value has it clear, as pad[0] holds TEST xor $0A): RAM reads return $5A */
   }
-  if(apu_test(apu) & 0x04) return 0x5a;  /* TEST bit 2: RAM reads return $5A */
   return apu->ram[adr];
 }
 
@@ -571,13 +581,6 @@ void apu_cycleCost(const Apu* apu, const uint16_t* adr, uint8_t* cost, uint8_t* 
   if(!adr || (*adr & 0xfff0) == 0x00f0 || (*adr >= 0xffc0 && apu->romReadable)) w = (t >> 6) & 3;
   *cost = costs[w];
   *ticks = tick[w];
-}
-bool apu_waitStates(const Apu* apu) { return apu_waitSelected(apu); }
-/* Set by spc_runOpcode after an opcode ran: its total cost and timer ticks (both 0: the default 1:1). */
-void apu_setOpCost(Apu* apu, unsigned cost, unsigned ticks) {
-  apu->pad[1] = (uint8_t)(cost == ticks ? 0 : cost);
-  apu->pad[2] = (uint8_t)ticks;
-  apu->pad[3] = 0;
 }
 
 /* Diagnostic counters: track SPC writes to specific addresses so we
@@ -624,6 +627,8 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
       apu_timersTo(apu, apu->spc->accessCycle);
       const bool was = apu_timerGate(apu);
       apu->pad[0] = (uint8_t)(val ^ APU_TEST_POWER);
+      apu_refreshReadSpecial(apu);
+      if(!apu_waitSelected(apu)) apu_setOpCost(apu, 0, 0);  /* the 1:1 default: the running opcode's cost fields are cleared here */
       if(was && !apu_timerGate(apu))
         for(int i = 0; i < 3; i++)
           if(apu->timer[i].cycles < (i == 2 ? 8 : 64)) apu_timerPulse(apu, i);
@@ -647,6 +652,7 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
         apu->inPorts[3] = 0;
       }
       apu->romReadable = val & 0x80;
+      apu_refreshReadSpecial(apu);
       break;
     }
     case 0xf2: {
@@ -692,5 +698,6 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
     }
   }
 #endif
-  if((apu_test(apu) & 0x06) == 0x02) apu->ram[adr] = val;  /* TEST bit 1 write enable, bit 2 RAM disable */
+  /* TEST bit 1 write enable (set at power-on), bit 2 RAM disable: pad[0] holds TEST xor $0A, so both clear = enabled. */
+  if(!(apu->pad[0] & 0x06)) apu->ram[adr] = val;
 }

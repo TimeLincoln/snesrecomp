@@ -70,8 +70,10 @@ static void apu_runCycles_native(Apu *apu, uint32_t clocks) {
       const uint32_t remaining = apu_native_remaining(&apu->dspAhead, span);
       for (uint32_t clock = 0; clock < remaining; clock++) dsp_clock(apu->dsp);
     }
-    const uint32_t ticks = apu_opTicks(apu, span);
-    const bool gate = apu_timerGate(apu);
+    /* Power-on TEST ($F0): every cycle is one timer tick and the gate is open. */
+    const bool test_set = apu->pad[0] != 0;
+    const uint32_t ticks = test_set ? apu_opTicks(apu, span) : span;
+    const bool gate = test_set ? apu_timerGate(apu) : true;
     for (unsigned timer = 0; timer < 3; timer++) {
       const uint32_t remaining = apu_native_remaining(&apu->timerAhead[timer], ticks);
       apu_native_timer(&apu->timer[timer], remaining, timer == 2 ? 16u : 128u, timer == 0, gate);

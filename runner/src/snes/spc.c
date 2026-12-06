@@ -60,9 +60,10 @@ static uint8_t spc_hwCycle(const Spc* spc, uint8_t idx) {
   return idx;
 }
 
-static void spc_accountAccess(Spc* spc, const uint16_t* adr) {
+/* Out of line and by value: taking the address of spc_read's argument there would cost every access a stack slot. */
+__attribute__((noinline, cold)) static void spc_accountAccess(Spc* spc, uint16_t adr) {
   uint8_t cost, ticks;
-  apu_cycleCost(spc->apu, adr, &cost, &ticks);
+  apu_cycleCost(spc->apu, &adr, &cost, &ticks);
   spc->costAcc += cost;
   spc->tickAcc += ticks;
 }
@@ -78,7 +79,7 @@ static uint8_t spc_read(Spc* spc, uint16_t adr) {
     return apu_cpuRead(spc->apu, adr);  /* plain memory: no side effect */
   }
   spc->accessCycle = cycle;
-  if (apu_waitStates(spc->apu)) spc_accountAccess(spc, &adr);
+  if (__builtin_expect(apu_waitStates(spc->apu), 0)) spc_accountAccess(spc, adr);
   return apu_cpuRead(spc->apu, adr);
 }
 
@@ -90,7 +91,7 @@ static void spc_write(Spc* spc, uint16_t adr, uint8_t val) {
     spc->dryWrites++;
     return;
   }
-  if (apu_waitStates(spc->apu)) spc_accountAccess(spc, &adr);
+  if (__builtin_expect(apu_waitStates(spc->apu), 0)) spc_accountAccess(spc, adr);
   apu_cpuWrite(spc->apu, adr, val);
 }
 
@@ -237,7 +238,7 @@ int spc_runOpcode(Spc* spc) {
     apu_setOpCost(spc->apu, c, t);
     return c > 255 ? 255 : (int)c;
   }
-  apu_setOpCost(spc->apu, 0, 0);
+  /* No wait state: the cost fields are already zero (apu_cpuWrite clears them when TEST drops its wait states). */
   return spc->cyclesUsed;
 }
 
