@@ -559,7 +559,7 @@ static inline void cpu_push_jsl_return_frame(CpuState *cpu) {
 /* ── Initialisation ─────────────────────────────────────────────────────── */
 
 /* Initialise `cpu` to a 65816 reset state: emulation=1, P=0x34
- * (M=X=I=1, others clear), S=0x01FF, D=0, DB=PB=0, A/B/X/Y zero.
+ * (M=X=I=1, others clear), S=0x01FC (reset leaves S three below $01FF), D=0, DB=PB=0, A/B/X/Y zero.
  * Caller supplies the ram pointer (typically &g_ram[0]). */
 void cpu_state_init(CpuState *cpu, uint8 *ram);
 
