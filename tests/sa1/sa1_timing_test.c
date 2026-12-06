@@ -592,13 +592,16 @@ static Sa1 *boot_at(uint8_t *bwram, uint32_t cpu_bus_address, uint16_t vector) {
 
 /* The S-CPU's log: contiguous 6-clock cycles on ROM (`irregular`: cycles of 6 and 8 clocks at random; `wait`: a WAI on
  * ROM from clock 600, open) up to `end`. */
-static uint64_t s_touch_at;   /* env 6, 7: where the S-CPU touches ROM (a cycle, a DMA's slots) */
+static bool s_replay_only;    /* the skip run in a scene replays iterations only (no closed form) */
+static uint64_t s_touch_at;   /* env 6, 7, 9: where the S-CPU touches ROM (a cycle, a DMA's slots) */
 static void loop_log(Sa1 *chip, uint64_t end, int env) {
   uint64_t at = 0;
   if (env >= 4) {   /* the S-CPU runs: on WRAM (4), on BW-RAM (5), on WRAM but for a cycle on ROM (6) or a DMA from ROM (7) at s_touch_at, or with a 40-clock hole there (8) */
     while (at < end) {
-      uint32_t address = env == 5 ? 0x400000 : 0x7e0000, len = 6;
+      uint32_t address = env == 5 ? 0x400000 : env == 9 ? 0x008000 : 0x7e0000, len = 6;
       Sa1CpuCycleKind kind = SA1_CPU_CYCLE_BUS;
+      if (env == 9 && at >= s_touch_at && at < s_touch_at + 6) { note(chip, at, 40, 0x002100, SA1_CPU_CYCLE_DMA); at += 40; continue; }   /* a DMA's set-up: the bus is held, nothing on a shared memory */
+      if (env == 10) { address = at % 48 < 24 ? 0x008000 : 0x7e0000; }   /* the S-CPU on ROM for four cycles, then away for four (busy edges) */
       if (env == 8 && at >= s_touch_at && at < s_touch_at + 6) { at += 40; continue; }   /* a hole: unlogged clocks, answered by the bus address (ROM) */
       if (env >= 6 && env < 8 && at >= s_touch_at && at < s_touch_at + 6) { address = 0x008000; if (env == 7) len = 64, kind = SA1_CPU_CYCLE_DMA; }
       note(chip, at, len, address, kind);
@@ -628,6 +631,7 @@ static Sa1 *loop_scene(uint8_t *bwram, int kind, int env, bool skip, uint64_t wh
   Sa1 *chip = boot_at(bwram, 0x008000, entry[kind]);
   if (kind == 6) { static const uint8_t poll_iram[] = {0xa5, 0x10, 0xf0, 0xfc, 0x4c, 0x04, 0x00}; memcpy(chip->iram, poll_iram, sizeof poll_iram); }   /* the poll in I-RAM */
   chip->noskip = !skip;
+  chip->noclosed = skip && s_replay_only;
   chip->eager = true;
   const Tally before = {interp816_domain_insns(INTERP816_DOMAIN_SA1), interp816_domain_cycles(INTERP816_DOMAIN_SA1),
                         interp816_insns_total(), interp816_cycles_total(), interp816_page_cycles(0x82) + interp816_page_cycles(0x83) + interp816_page_cycles(0x84)};
@@ -754,6 +758,128 @@ static void wait_loop_skip(void) {
   }
   snprintf(what, sizeof what, "loop exits happened after skips (%u exits, %u after a skip; by byte/IRQ/timer %u/%u/%u)", exits, exits_after_skip, exits_by[1], exits_by[2], exits_by[3]);
   check(exits > 100 && exits_after_skip > 100 && exits_by[1] > 20 && exits_by[2] > 20 && exits_by[3] > 20, what);
+}
+
+/* Iteration replay (no closed-form skip): every iteration of a verified loop is timed from the loop's recorded cycles against
+ * the S-CPU's log, and the run equals the twin that steps every instruction: registers, clocks, instruction and cycle counts.
+ * Logs: contiguous ROM, irregular ROM, a wait, the S-CPU away, on BW-RAM, one touch of ROM, a DMA from ROM, a hole, a DMA's
+ * set-up stretch in a ROM stream, and the S-CPU on ROM for four cycles in eight (busy edges, no free stretch at all). */
+static void wait_loop_replay(void) {
+  static uint8_t bw_a[BWRAM_SIZE], bw_b[BWRAM_SIZE];
+  char what[200];
+  s_replay_only = true;
+  uint64_t replays_total = 0;
+  for (int env = 0; env <= 10; env++) {
+    for (int kind = 0; kind <= 6; kind++) {
+      if (kind == 1 || kind == 2 || kind == 4) continue;
+      unsigned replayed = 0, n = 0;
+      for (uint64_t when = 1500; when < 1500 + (env >= 6 && env != 10 ? 40 : 3) * 9; when += 9) {
+        Tally ta, tb;
+        s_touch_at = when;
+        Sa1 *a = loop_scene(bw_a, kind, env, false, 0, 0, 5000, &ta);
+        Sa1 *b = loop_scene(bw_b, kind, env, true, 0, 0, 5000, &tb);
+        snprintf(what, sizeof what, "replay, loop %d on log %d (touch %llu): twin (clock %llu/%llu, %llu/%llu instructions, tallies %llu/%llu)", kind, env,
+                 (unsigned long long)when, (unsigned long long)a->master_clock, (unsigned long long)b->master_clock,
+                 (unsigned long long)a->instructions, (unsigned long long)b->instructions, (unsigned long long)ta.cycles, (unsigned long long)tb.cycles);
+        check(same_deep(a, b) && ta.instructions == tb.instructions && ta.cycles == tb.cycles && ta.insns_total == tb.insns_total &&
+              ta.page_cycles == tb.page_cycles && b->loop_skips == 0, what);
+        n++;
+        replayed += b->replay_iters > 0;
+        replays_total += b->replay_iters;
+        sa1_destroy(a); sa1_destroy(b);
+      }
+      if (sa1_timing() == SA1_TIMING_ACCURATE && kind != 5 && env != 1 && env != 3)
+        { snprintf(what, sizeof what, "replay, loop %d on log %d: iterations were replayed (%u of %u runs)", kind, env, replayed, n); check(replayed > 0, what); }
+    }
+  }
+  /* exits: a write that the loop reads, an IRQ, a timer match, at clocks all over the replayed stretch, on logs that are busy
+   * (irregular ROM, four cycles of eight, a DMA set-up inside) */
+  static const char *acts[] = {"", "byte set", "IRQ requested", "timer match"};
+  static const int kinds[3][2] = {{0, 3}, {2, 2}, {2, 4}};
+  unsigned exits = 0, exits_after_replay = 0;
+  for (int act = 1; act <= 3; act++) {
+    for (int env = 0; env < 11; env += env == 2 ? 6 : env == 8 ? 1 : 2) {   /* logs 0, 2, 8, 9, 10 */
+      for (int variant = 0; variant < 2; variant++) {
+        const int kind = kinds[act - 1][variant];
+        if (kind == 2 && variant == 1 && act != 3) continue;
+        for (uint64_t when = 1500; when < 1500 + 40 * 13; when += 13) {
+          Tally ta, tb;
+          s_touch_at = 2500;
+          Sa1 *a = loop_scene(bw_a, kind, env, false, when, act, 4000, &ta);
+          Sa1 *b = loop_scene(bw_b, kind, env, true, when, act, 4000, &tb);
+          snprintf(what, sizeof what, "replay, loop %d exit by %s at %llu (log %d): twin (clock %llu/%llu, %llu/%llu instructions, pc %04x/%04x)", kind, acts[act],
+                   (unsigned long long)when, env, (unsigned long long)a->master_clock, (unsigned long long)b->master_clock,
+                   (unsigned long long)a->instructions, (unsigned long long)b->instructions, a->cpu->pc, b->cpu->pc);
+          check(same_deep(a, b) && ta.instructions == tb.instructions && ta.cycles == tb.cycles && ta.page_cycles == tb.page_cycles, what);
+          const bool left = a->cpu->pc < entry_of(kind) || a->cpu->pc > loop_end(kind);
+          exits += left;
+          exits_after_replay += b->replay_iters > 0 && left;
+          sa1_destroy(a); sa1_destroy(b);
+        }
+      }
+    }
+  }
+  snprintf(what, sizeof what, "replay: loop exits after replayed iterations (%u exits, %u after a replay; %llu iterations replayed in all)", exits, exits_after_replay, (unsigned long long)replays_total);
+  check(exits > 100 && exits_after_replay > 100, what);
+  s_replay_only = false;
+}
+
+
+/* Observers answered by a loop known to repeat (loop_cert): a lazy chip against a twin that never defers and never skips,
+ * with the S-CPU doing things at uneven clocks: its IRQ line, reads and writes of I-RAM that the loop does not read, then a
+ * write the loop reads (the exit). Every answer and the end state equal the twin's. */
+static void loop_cert_scene(void) {
+  static uint8_t bw_a[BWRAM_SIZE], bw_b[BWRAM_SIZE];
+  char what[200];
+  unsigned answered = 0, exits = 0;
+  for (int kind = 0; kind <= 6; kind += 6) {
+    for (int env = 4; env <= 5; env++) {
+      for (uint64_t when = 1700; when < 1700 + 40 * 11; when += 11) {
+        Sa1 *chip[2];
+        for (int w = 0; w < 2; w++) {
+          chip[w] = boot_at(w ? bw_b : bw_a, 0x7e0000, kind == 0 ? 0x8200 : 0x0000);
+          if (kind == 6) { static const uint8_t poll_iram[] = {0xa5, 0x10, 0xf0, 0xfc, 0x4c, 0x04, 0x00}; memcpy(chip[w]->iram, poll_iram, sizeof poll_iram); }
+          chip[w]->noskip = w == 0;
+          chip[w]->eager = w == 0;
+          s_rand = 777;
+          loop_log(chip[w], 6000, env);
+          sa1_cpu_write(chip[w], 0, 0x2209, 0x80);   /* the S-CPU's IRQ enable: its line is looked at */
+        }
+        bool bad = false;
+        uint64_t t = 0;
+        bool exited = false;
+        for (int step = 0; t < 4000 && !bad; step++) {
+          t += 53 + (uint64_t)(step % 5) * 17;
+          uint8_t got[2][2] = {{0, 0}, {0, 0}};
+          bool irq[2] = {false, false};
+          for (int w = 0; w < 2; w++) {
+            sa1_sync_at(chip[w], t, 0x7e0000);
+            switch (step % 4) {
+            case 0: irq[w] = sa1_cpu_irq_pending(chip[w]); break;
+            case 1: got[w][0] = sa1_cpu_read(chip[w], 0, 0x3020, 0xff); got[w][1] = sa1_cpu_read(chip[w], 0, 0x3010, 0xff); break;
+            case 2: sa1_cpu_write(chip[w], 0, 0x3030, (uint8_t)step); break;
+            default: if (!exited && t >= when) sa1_cpu_write(chip[w], 0, 0x3010, 1); break;
+            }
+          }
+          if (step % 4 == 3 && !exited && t >= when) exited = true;
+          bad = irq[0] != irq[1] || got[0][0] != got[1][0] || got[0][1] != got[1][1] || chip[0]->iram[0x30] != chip[1]->iram[0x30];
+        }
+        sa1_catch_up(chip[0]); sa1_catch_up(chip[1]);
+        sa1_sync(chip[0], 4400); sa1_sync(chip[1], 4400);
+        snprintf(what, sizeof what, "loop cert, loop %d, log %d, exit at %llu: answers and end state equal the twin's (clock %llu/%llu, %llu/%llu instructions)", kind, env,
+                 (unsigned long long)when, (unsigned long long)chip[0]->master_clock, (unsigned long long)chip[1]->master_clock,
+                 (unsigned long long)chip[0]->instructions, (unsigned long long)chip[1]->instructions);
+        check(!bad && same_deep(chip[0], chip[1]), what);
+        answered += chip[1]->loop_skips > 0;
+        exits += chip[1]->cpu->pc < 0x8200 || chip[1]->cpu->pc > 0x8203 ? 1 : 0;
+        sa1_destroy(chip[0]); sa1_destroy(chip[1]);
+      }
+    }
+  }
+  snprintf(what, sizeof what, "loop cert: observers were answered without catching up (%llu answered, %llu refused), loops skipped in %u scenes",
+           (unsigned long long)s_cert_ok, (unsigned long long)s_cert_no, answered);
+  check(s_cert_ok > 1000 && answered > 50, what);
+  (void)exits;
 }
 
 static void timer_match_model(void) {
@@ -907,6 +1033,8 @@ int main(void) {
   if (accurate) lazy_sync();
   if (accurate) lazy_boundary();
   wait_loop_skip();
+  if (accurate) wait_loop_replay();
+  loop_cert_scene();
   timer_match_model();
 
   if (fails) return 1;

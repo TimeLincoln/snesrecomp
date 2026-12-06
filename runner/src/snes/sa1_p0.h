@@ -340,6 +340,21 @@ static void p0_trace_skipped(uint32_t ninstr, uint64_t k, uint64_t period) {
     for (uint32_t i = 0; i < ninstr; i++) { p0_trace_emit(&it[i], j * period); p0_tr[(p0.hash_n - 1) % SA1_LOOP_RECS] = it[i]; p0_tr[(p0.hash_n - 1) % SA1_LOOP_RECS].start += j * period; p0_tr[(p0.hash_n - 1) % SA1_LOOP_RECS].end += j * period; }
 }
 
+/* loop_replay ran one iteration of `ninstr` instructions (starts[i], ends[i]): hashed as the instructions committed, from the
+ * ones the last iteration left (the registers are the same each iteration). */
+static void p0_trace_replay(uint32_t ninstr, const uint64_t *starts, const uint64_t *ends) {
+  if (!(g_sa1_p0 & P0_TRACE) || ninstr > SA1_LOOP_RECS || p0.hash_n < ninstr) return;
+  const uint64_t n0 = p0.hash_n;
+  P0Tr it[SA1_LOOP_RECS];
+  for (uint32_t i = 0; i < ninstr; i++) it[i] = p0_tr[(n0 - ninstr + i) % SA1_LOOP_RECS];
+  for (uint32_t i = 0; i < ninstr; i++) {
+    it[i].start = starts[i];
+    it[i].end = ends[i];
+    p0_trace_emit(&it[i], 0);
+    p0_tr[(p0.hash_n - 1) % SA1_LOOP_RECS] = it[i];
+  }
+}
+
 /* The instruction at `pc` (with the widths `mx`) has just committed. `target`: the clock this sync runs the SA-1 to. */
 static void p0_commit(const Sa1 *sa1, uint32_t pc, uint8_t mx, uint8_t e, bool interrupt, int cycles, uint32_t clocks,
                       uint64_t target) {
