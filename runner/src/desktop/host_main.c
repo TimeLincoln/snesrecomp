@@ -1759,7 +1759,76 @@ static void PrepareHdOsd(const SnesHdFrame *hd,int width,int height) {
   }
 }
 
+/* Opt-in host pacing log (SNESRECOMP_PACE_LOG=<path.csv>, default off): one row
+ * per simulated frame (S) and per present (P), kept in memory and written at
+ * exit so the measurement does not add file I/O stalls. Times are seconds
+ * since the run started. Observation only: it never touches guest state. */
+typedef struct PaceRow {
+  char kind;
+  unsigned frame;
+  double a, b, c;              /* S: start, end.  P: start, swap return */
+  uint32_t native_fill, stream_bytes, underflows;
+} PaceRow;
+#if SNESRECOMP_SDL3
+static SDL_AudioStream *g_audio_stream;  /* defined with the audio code below */
+#endif
+static PaceRow *g_pace_rows;
+static size_t g_pace_count, g_pace_capacity;
+static const char *g_pace_log_path;
+static double g_pace_origin;
+static double g_pace_last_sim_start;
+static void DrawPpuFrameWithPerfImpl(void);
+static void PaceNote(char kind, unsigned frame, double a, double b, double c) {
+  if (!g_pace_log_path) return;
+  if (g_pace_count == g_pace_capacity) {
+    size_t cap = g_pace_capacity ? g_pace_capacity * 2 : 65536;
+    PaceRow *rows = realloc(g_pace_rows, cap * sizeof(*rows));
+    if (!rows) return;
+    g_pace_rows = rows;
+    g_pace_capacity = cap;
+  }
+  PaceRow *r = &g_pace_rows[g_pace_count++];
+  r->kind = kind; r->frame = frame;
+  r->a = a - g_pace_origin; r->b = b - g_pace_origin; r->c = c - g_pace_origin;
+  r->native_fill = 0; r->stream_bytes = 0; r->underflows = 0;
+  if (kind == 'P') {
+    AudioTraceStats audio;
+    audio_trace_get_stats(&audio);
+    r->underflows = (uint32_t)audio.output_underflows;
+    if (g_snes && g_snes->apu) {
+      RtlApuLock();
+      r->native_fill = dsp_available(g_snes->apu->dsp);
+      RtlApuUnlock();
+    }
+#if SNESRECOMP_SDL3
+    if (g_audio_stream) r->stream_bytes = (uint32_t)SDL_GetAudioStreamQueued(g_audio_stream);
+#endif
+  }
+}
+static void PaceWrite(void) {
+  if (!g_pace_log_path) return;
+  FILE *f = fopen(g_pace_log_path, "w");
+  if (f) {
+    fprintf(f, "kind,frame,t_a,t_b,t_c,native_fill,stream_bytes,underflows\n"
+               "# S: t_a=simulate start t_b=simulate end; P: t_a=present start t_b=swap return\n");
+    for (size_t n = 0; n < g_pace_count; ++n) {
+      const PaceRow *r = &g_pace_rows[n];
+      fprintf(f, "%c,%u,%.6f,%.6f,%.6f,%u,%u,%u\n", r->kind, r->frame, r->a, r->b, r->c,
+              r->native_fill, r->stream_bytes, r->underflows);
+    }
+    fclose(f);
+  }
+  free(g_pace_rows);
+  g_pace_rows = NULL; g_pace_count = g_pace_capacity = 0;
+}
 static void DrawPpuFrameWithPerf(void) {
+  if (!g_pace_log_path) { DrawPpuFrameWithPerfImpl(); return; }
+  double t0 = MonotonicSeconds();
+  DrawPpuFrameWithPerfImpl();
+  double t1 = MonotonicSeconds();
+  PaceNote('P', g_present_frame, t0, t1, g_pace_last_sim_start);
+}
+static void DrawPpuFrameWithPerfImpl(void) {
   HostProfileToken profile_start = ProfileStart();
   if (g_game->present_frame) {
     int drawable_width, drawable_height;
@@ -5298,6 +5367,8 @@ error_reading:;
   if (!profile_first) profile_first = 1;
   double profile_window_start = 0;
   double run_start = MonotonicSeconds();
+  g_pace_origin = run_start;
+  g_pace_log_path = HostGetenv("PACE_LOG");
   const double run_cpu_start = ProcessCpuSeconds();
   uint8 audiopaused = true;
   SnesHostClock video_clock;
@@ -5803,6 +5874,7 @@ error_reading:;
     HeadlessTas_BeforeFrame(frameCtr + 1);
     HostProfileToken profile_start = ProfileStart();
     double guest_start = MonotonicSeconds();
+    g_pace_last_sim_start = guest_start;
     PushExtraSeats(frameCtr + 1);
     if (game->before_run_frame) game->before_run_frame();
     g_audio_producer_active = paced_realtime && g_audio_device != 0;
@@ -5881,6 +5953,7 @@ error_reading:;
               frameCtr, crc32_compute(g_ram, 0x20000), g_cpu.A, g_cpu.X, g_cpu.Y,
               g_cpu.S, g_cpu.D, g_cpu.DB, g_cpu.PB, g_cpu.P);
     ProfileEnd(kProfileTrace, profile_start);
+    PaceNote('S', frameCtr, guest_start, MonotonicSeconds(), 0);
     if (paced_realtime) {
       bool keep_debt = game->keep_pacing_debt && game->keep_pacing_debt();
       snes_host_clock_simulation_done_from_start(&video_clock, guest_start,
@@ -5911,6 +5984,7 @@ error_reading:;
   const double run_end = MonotonicSeconds();
   const double run_cpu_end = ProcessCpuSeconds();
   CloseDeadlineTimer();
+  PaceWrite();
   if (state_trace) fclose(state_trace);
   if (g_frame_timings) {
     FILE *f = fopen(frame_timing_path, "w");
