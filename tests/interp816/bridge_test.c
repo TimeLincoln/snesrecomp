@@ -271,7 +271,10 @@ static uint64_t g_refresh_owed;
  * for every point crossed since the last charge. */
 #define FF_REFRESH_PHASE 538u
 static int g_test_refresh_lines;
-static uint64_t g_test_refresh_upto, g_test_refresh_stalls;
+/* the charge watermark is the runtime's own name: interp_bridge_edge_due reads it */
+uint64_t g_refresh_charged_upto;
+#define g_test_refresh_upto g_refresh_charged_upto
+static uint64_t g_test_refresh_stalls;
 static uint64_t test_next_refresh(uint64_t t) {
     const uint64_t k = t < FF_REFRESH_PHASE ? 0 : (t - FF_REFRESH_PHASE) / 1364u + 1u;
     return k * 1364u + FF_REFRESH_PHASE;
@@ -523,7 +526,7 @@ static bool s8b_hook(uint64_t *next) {
     return true;
 }
 /* S8c (task C): one 100-clock instruction, then the generated edge and poll with an IRQ due. */
-static int g_s8c_on, g_s8c_calls, g_s8c_result, g_s8c_fired;
+static int g_s8c_on, g_s8c_calls, g_s8c_result, g_s8c_fired, g_s8c_alu;
 static uint32_t g_s8c_pc;
 static int s8c_hook(uint32_t pc24, uint64_t *next, uint32_t *redirect) {
     g_s8c_calls++; g_s8c_pc = pc24;
@@ -534,6 +537,9 @@ static int s8c_hook(uint32_t pc24, uint64_t *next, uint32_t *redirect) {
 static RecompReturn s8o_variant(CpuState *cpu) {
     if (g_s8c_on) {
         cpu->master_cycles += 100;
+        /* a multiply started by a register write inside this frame: entry is refused while one runs (the owner-root
+         * gate), so the frame can only meet it here */
+        if (g_s8c_alu) g_test_snes.aluCtr = 4;
         cpu_aot_edge_events(cpu, S8O_PC);
         if (interp_bridge_lle_master_deadline_reached(cpu)) {
             g_s8c_fired++;
@@ -2506,7 +2512,7 @@ int main(int argc, char **argv) {
       static const int results[5] = {EDGE_IRQ_UNWIND, EDGE_IRQ_WAIT, EDGE_IRQ_TAKEN, EDGE_IRQ_DIVERTED, EDGE_IRQ_TAKEN};
       memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
       g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);
-      g_test_owner_root = 1; g_test_resume_count = 1; g_test_snes.aluCtr = mode == 4 ? 4 : 0;
+      g_test_owner_root = 1; g_test_resume_count = 1; g_test_snes.aluCtr = 0; g_s8c_alu = mode == 4;
       g_s8c_on = 1; g_s8c_calls = 0; g_s8c_fired = 0; g_s8c_result = results[mode]; g_s8c_pc = 0;
       g_c.master_cycles = 900;
       g_test_irq_latch = 1;
@@ -4174,6 +4180,12 @@ int main(int argc, char **argv) {
       static const uint8_t code[] = {0xEA, 0x60};
       memset(RAM, 0, MEMSZ); init_cpu(); load(0x8000, code, sizeof code); g_c.PB = 0;
       (void)interp_bridge_run(&g_c, 0x008000);   /* installs the compiled-instruction hooks */
+      /* This process runs with SNESRECOMP_AOT_LOG_CHECK on, whose pc hook needs every edge: the event time is then 0
+       * (checked first). The rest is the default case, the hook off, where the time is the next event. */
+      CHECK(g_cpu_aot_instruction_pc_hook && interp_bridge_edge_due(&g_c) == 0,
+            "S8e (%s): a per-edge consumer (the instruction record check) must make every edge due", ref ? "fpga" : "bsnes");
+      void (*const saved_pc_hook)(CpuState *, uint32_t) = g_cpu_aot_instruction_pc_hook;
+      g_cpu_aot_instruction_pc_hook = NULL;
       const uint64_t base = 100000;
       g_test_refresh_point = base + 1000000u;   /* refresh at the beam, its point far off */
       uint64_t got[2];
@@ -4215,6 +4227,7 @@ int main(int argc, char **argv) {
       CHECK(got[0] == base + 14 + 40 + 24 && got[1] == got[0],
             "S8e (%s): interpreter order %llu, compiled edge %llu, exp +78 both", ref ? "fpga" : "bsnes",
             (unsigned long long)(got[0] - base), (unsigned long long)(got[1] - base));
+      g_cpu_aot_instruction_pc_hook = saved_pc_hook;
     }
     g_test_refresh_point = UINT64_MAX;
     unsetenv("SNESRECOMP_TIMING_REF");

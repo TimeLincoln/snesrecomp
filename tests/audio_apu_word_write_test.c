@@ -12,6 +12,7 @@ void RtlApuUnlock(void) {}
 SpcPlayer *g_spc_player;
 Snes *g_snes;
 CpuState g_cpu;
+uint64_t g_cpu_aot_edge_due;   /* defined by cpu_state.c in a game build; common_rtl.c clears it on a register access */
 int snes_frame_counter;
 uint64_t g_apu_timer0_total_ticks;
 DspShadow *dsp_shadow_create(void) { return NULL; }

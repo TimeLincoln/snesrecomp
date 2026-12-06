@@ -68,6 +68,9 @@ static uint32_t s_pc = 0x808000;
 static int s_nmis;
 void interp_bridge_set_master_deadline(uint64_t master_clock) { s_bridge_deadline = master_clock; }
 void interp_bridge_set_irq_deadline(uint64_t (*hook)(void)) { s_irq_hook = hook; }
+void interp_bridge_set_refresh_inplace_hook(bool (*hook)(uint64_t *next_deadline)) { (void)hook; }
+void interp_bridge_set_edge_irq_hook(int (*hook)(uint32_t, uint64_t *, uint32_t *)) { (void)hook; }
+int interp_bridge_run_interrupt_nested(CpuState *cpu, uint32_t entry_pc24) { (void)cpu; (void)entry_pc24; return 0; }
 int interp_bridge_run_until_quiescent(CpuState *cpu, uint32_t entry_pc24) {
   if (entry_pc24 == 0) {
     /* A handler entered through run_until_quiescent can execute main-line

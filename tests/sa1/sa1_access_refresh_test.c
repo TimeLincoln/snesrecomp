@@ -16,6 +16,7 @@ void RtlApuUnlock(void) {}
 SpcPlayer *g_spc_player;
 Snes *g_snes;
 CpuState g_cpu;
+uint64_t g_cpu_aot_edge_due;   /* defined by cpu_state.c in a game build; common_rtl.c clears it on a register access */
 
 /* The SA-1 side: record the clock each access syncs it to. */
 static uint64_t s_synced;

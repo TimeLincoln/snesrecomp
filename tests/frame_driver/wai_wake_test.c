@@ -84,6 +84,9 @@ static uint64_t s_resume_at;     /* first instruction after the wake, 0 until it
 static uint64_t s_int_at;        /* interrupt sequence start, 0 until taken */
 void interp_bridge_set_master_deadline(uint64_t master_clock) { s_bridge_deadline = master_clock; }
 void interp_bridge_set_irq_deadline(uint64_t (*hook)(void)) { (void)hook; }
+void interp_bridge_set_refresh_inplace_hook(bool (*hook)(uint64_t *next_deadline)) { (void)hook; }
+void interp_bridge_set_edge_irq_hook(int (*hook)(uint32_t, uint64_t *, uint32_t *)) { (void)hook; }
+int interp_bridge_run_interrupt_nested(CpuState *cpu, uint32_t entry_pc24) { (void)cpu; (void)entry_pc24; return 0; }
 int interp_bridge_run_until_quiescent(CpuState *cpu, uint32_t entry_pc24) {
   if (entry_pc24 == 0) return 0;
   s_pc = entry_pc24;
