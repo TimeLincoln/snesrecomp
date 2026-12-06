@@ -421,6 +421,7 @@ static void ring_fix(Sa1 *sa1, uint32_t from) {
 /* A cycle that no longer is the S-CPU's next: the predicted NEXT cycle goes (`index`: it is at the end
  * of the log, or a few entries before it when a general DMA's slots were logged after it). */
 static void ring_remove(Sa1 *sa1, uint32_t index) {
+  if (sa1->deferred) sa1_catch_up(sa1);   /* the SA-1 is run on the log as the deferred calls saw it */
   const uint32_t n = sa1->cpu_ring_count, oldest = sa1->cpu_ring_first;
   sa1->cpu_ring_on[RING(index)->memory]--;
   for (uint32_t i = index; i + 1 < n; i++) *RING(i) = *RING(i + 1);
@@ -487,6 +488,8 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
     /* The cycles of the instruction that lie after the halt's start come after the halt. */
     if (!length) return;
     uint32_t moved = UINT32_MAX;
+    if (sa1->deferred && sa1->cpu_ring_count > sa1->cpu_ring_first && RING(sa1->cpu_ring_count - 1)->start >= start)
+      sa1_catch_up(sa1);   /* cycles move */
     for (uint32_t i = sa1->cpu_ring_count, oldest = sa1->cpu_ring_first;
          i > oldest && RING(i - 1)->start >= start; --i) {
       Sa1CpuCycle *c = RING(i - 1);
@@ -512,7 +515,14 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
     for (uint32_t i = count; i > first && i + 6 > count; --i) {
       const Sa1CpuCycle *p = RING(i - 1);
       if (p->predicted) {
-        if (start < p->end) ring_remove(sa1, i - 1);
+        if (start < p->end) {
+          Sa1CpuCycle *q = RING(i - 1);
+          if (kind == SA1_CPU_CYCLE_BUS && start == q->start && length == q->length && (address & 0xffffffu) == q->address) {
+            q->predicted = false;   /* the prediction was right: the cycle is the entry (deferred calls saw it as it is) */
+            return;
+          }
+          ring_remove(sa1, i - 1);
+        }
         break;
       }
     }
@@ -531,6 +541,8 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
   const uint32_t oldest = n - sa1->cpu_ring_first >= SA1_CPU_RING ? sa1->cpu_ring_first + 1 : sa1->cpu_ring_first;
   uint32_t j = n;   /* where the cycle goes: after those that start no later */
   while (j > oldest && RING(j - 1)->start > start) j--;
+  /* Only a cycle that starts where the log ends leaves what the deferred calls looked at as it was. */
+  if (sa1->deferred && (j < n || (n > sa1->cpu_ring_first && start < RING(n - 1)->end))) sa1_catch_up(sa1);
   /* A DMA's run of slots on one memory is one entry (a transfer outlasts the ring). */
   if (kind == SA1_CPU_CYCLE_DMA && j > oldest) {
     Sa1CpuCycle *last = RING(j - 1);
@@ -1896,11 +1908,11 @@ uint8_t sa1_cpu_read(Sa1 *sa1, uint8_t bank, uint16_t address,
 
 void sa1_cpu_write(Sa1 *sa1, uint8_t bank, uint16_t address, uint8_t data) {
   if (!sa1) return;
-  sa1->ext_writes++;
   sa1->open_bus = data;
   if (sa1->deferred && ({ uint8_t canonical = bank & 0x7f; ((canonical < 0x40 && ((address >= 0x2200 && address < 0x2400) || (address >= 0x3000 && address < 0x3800) ||
                                               (address >= 0x6000 && address < 0x8000))) || (bank >= 0x40 && bank < 0x50)); }))
     sa1_catch_up(sa1);
+  sa1->ext_writes++;   /* after the catch-up: the SA-1 instructions before the write ran before it */
   uint8_t canonical = bank & 0x7f;
   if (canonical < 0x40 && address >= 0x2200 && address < 0x2400)
     io_write_cpu(sa1, address, data);
@@ -2358,7 +2370,7 @@ static uint64_t loop_quiet_until(const Sa1 *sa1, uint64_t w0, unsigned mem, uint
 #undef BEFORE
   if (sa1->has_predicted)
     for (uint32_t i = n; i > e && i + 8 > n; --i)
-      if (RING(i - 1)->predicted) e = i - 1;
+      if (RING(i - 1)->predicted && i - 1 < e) e = i - 1;
   if (e <= a) return 0;
   uint64_t end = RING(e - 1)->end;
   if (e < n && RING(e)->start < end) end = RING(e)->start;
@@ -2691,25 +2703,31 @@ void sa1_catch_up(Sa1 *sa1) {
 }
 
 /* The S-CPU is at `master_clock` with `bus_address` on its bus. While it runs on logged cycles (the clock is inside the
- * log and no wait is open) the SA-1 is left behind: nothing it could look at has changed since the log is complete up to
- * the clock, and lookups past the log (unlogged stretches, waits) are answered from the state at the call, so those
- * calls run the SA-1 at once. */
-/* A lookup of the SA-1 can reach a little past the call's clock; the log has to hold those clocks too, or the
- * answer at a later catch-up (with more of the log) differs from the one the eager call gave. */
+ * log and no wait is open) the SA-1 is left behind (deferred) and brought to the clock later, by sa1_catch_up, at the
+ * first point where something looks at it, or before the log changes under what the deferred calls looked at.
+ *
+ * What the SA-1 does up to a call's clock depends on the log as the call has it: an SA-1 access that starts before the
+ * clock asks cpu_holds about windows that reach a little past it. A deferred call is exact (the same as running the SA-1
+ * at the call) if later answers for those windows are the same:
+ *  - the windows lie inside the log (the call is SA1_LAZY_MARGIN clocks before the end of the log, the reach of an
+ *    access the clock cuts: the ROM controller reads a word in two SA-1 cycles); what the log later gets after its end
+ *    changes nothing there;
+ *  - nothing logged is changed afterwards. A cycle that starts where the log ends only adds; a predicted next fetch that
+ *    the next instruction's first cycle repeats (same start, length and address) only becomes real. Every other change
+ *    (a predicted fetch that is not repeated, a halt that moves cycles, a cycle inserted before the end or overlapping
+ *    it, a predicted fetch dropped when the S-CPU waits) first brings the SA-1 up to date on the log as it is.
+ * Where no logged cycle overlaps a window the answer comes from the latest bus cycle and the address on the bus at the
+ * call, and lookups of an open wait are answered from the wait: calls over a gap in the log and calls in a wait run the
+ * SA-1 at once. */
 #ifndef SA1_LAZY_MARGIN
-#define SA1_LAZY_MARGIN 16u
+#define SA1_LAZY_MARGIN 4u
 #endif
 void sa1_sync_at(Sa1 *sa1, uint64_t master_clock, uint32_t bus_address) {
   if (!sa1) return;
   if (sa1_timing() != SA1_TIMING_HYBRID) {
     const uint32_t n = sa1->cpu_ring_count;
     const bool open_wait = sa1->idle_count && sa1->idle[(sa1->idle_count - 1) % SA1_IDLE_SPANS].open;
-    uint64_t safe_end = n > sa1->cpu_ring_first ? RING(n - 1)->end : 0;
-    if (sa1->has_predicted) {   /* a predicted next fetch is replaced later: lookups over it are not final */
-      for (uint32_t i = n; i > sa1->cpu_ring_first && i + 6 > n; --i)
-        if (RING(i - 1)->predicted) { safe_end = RING(i - 1)->start; break; }
-    }
-    if (n > sa1->cpu_ring_first && master_clock + SA1_LAZY_MARGIN <= safe_end && !open_wait && !sa1->gap_pending && !sa1->eager) {
+    if (n > sa1->cpu_ring_first && master_clock + SA1_LAZY_MARGIN <= RING(n - 1)->end && !open_wait && !sa1->gap_pending && !sa1->eager) {
       if (master_clock > sa1->sync_clock) sa1->sync_clock = master_clock;
       sa1->deferred = true;
       return;
@@ -2732,11 +2750,11 @@ void sa1_sync(Sa1 *sa1, uint64_t master_clock) {
 
 uint8_t *sa1_cpu_memory_ptr(Sa1 *sa1, uint8_t bank, uint16_t address) {
   if (!sa1) return NULL;
-  sa1->ext_writes++;
   uint8_t canonical = bank & 0x7f;
   if (sa1->deferred && ((canonical < 0x40 && ((address >= 0x3000 && address < 0x3800) || (address >= 0x6000 && address < 0x8000))) ||
                         (bank >= 0x40 && bank < 0x50)))
     sa1_catch_up(sa1);
+  sa1->ext_writes++;
   if (canonical < 0x40 && address >= 0x3000 && address < 0x3800)
     return &sa1->iram[address & 0x07ff];
   if (canonical < 0x40 && address >= 0x6000 && address < 0x8000) {
