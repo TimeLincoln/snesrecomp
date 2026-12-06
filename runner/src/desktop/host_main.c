@@ -59,6 +59,7 @@
 #include "snes/dsp.h"
 #include "snes/snes.h"
 #include "snes/cart.h"
+#include "snes/superfx.h"
 #include "snes/ws_shadow.h"
 #include "audio_trace.h"
 #include "audio_report.h"
@@ -4610,6 +4611,13 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       fclose(f_local);
       ParseConfigFile("config.local.ini");
     }
+  }
+  /* [Enhancements] SuperFXOverclock: not accurate, so never in a TAS / tier verification run. */
+  {
+    bool refused;
+    unsigned oc = superfx_overclock_for_run((unsigned)g_config.superfx_overclock, &refused);
+    superfx_set_default_overclock(oc);
+    if (oc != 100) fprintf(stderr, "[enhancement] Super FX overclock %u%% (not accurate; excluded from TAS/tier verification)\n", oc);
   }
   if (game->editable_state_menu_controller && !g_config.state_menu_pad_binding)
     g_config.state_menu_pad_binding = SNES_HOST_STATE_MENU_PAD_DEFAULT;

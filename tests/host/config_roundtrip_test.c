@@ -201,6 +201,29 @@ static void test_vsync_tristate(void) {
   }
 }
 
+/* [Enhancements] SuperFXOverclock: defaults, spellings,
+ * clamping, a bad value keeping the default, and write/read round trips. */
+static void test_enhancements(void) {
+  write_file("[Graphics]\nVSync = 1\n");
+  g_config.superfx_overclock = 0xEE;
+  ParseConfigFile(kPath); ConfigReloadGamepadMap(kPath);
+  CHECK(g_config.superfx_overclock == 100, "SuperFXOverclock default: got %d", g_config.superfx_overclock);
+  static const struct { const char *text; int want; } kOc[] = {
+    { "100", 100 }, { "200", 200 }, { "350", 350 }, { "800", 800 }, { "50", 100 }, { "1000", 800 },
+  };
+  for (size_t i = 0; i < sizeof(kOc) / sizeof(kOc[0]); i++) {
+    char body[512];
+    snprintf(body, sizeof(body), "[Enhancements]\nSuperFXOverclock = %s\n", kOc[i].text);
+    write_file(body);
+    ParseConfigFile(kPath); ConfigReloadGamepadMap(kPath);
+    CHECK(g_config.superfx_overclock == kOc[i].want, "SuperFXOverclock = %s: got %d", kOc[i].text, g_config.superfx_overclock);
+    WriteConfigFile(kPath);
+    g_config.superfx_overclock = 0xEE;
+    ParseConfigFile(kPath); ConfigReloadGamepadMap(kPath);
+    CHECK(g_config.superfx_overclock == kOc[i].want, "SuperFXOverclock round trip %s: got %d", kOc[i].text, g_config.superfx_overclock);
+  }
+}
+
 /* A config.ini with none of these sections must still come back complete:
  * WriteConfigFile appends what it owns rather than losing it. */
 static void test_written_from_nothing(void) {
@@ -423,6 +446,7 @@ int main(void) {
   test_player_sources_roundtrip();
   test_vsync_tristate();
   test_written_from_nothing();
+  test_enhancements();
   test_video_settings_roundtrip();
   test_multitap_seats_roundtrip();
   /* Last: it flips the process-wide opt-in and never flips it back. */

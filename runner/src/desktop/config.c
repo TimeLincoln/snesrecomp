@@ -425,6 +425,7 @@ static int GetIniSection(const char *s) {
   if (StringEqualsNoCase(s, "[Rewind]"))
     return 10;
   if (StringEqualsNoCase(s, "[Diagnostics]")) return 11;
+  if (StringEqualsNoCase(s, "[Enhancements]")) return 12;
   return -1;
 }
 
@@ -478,6 +479,17 @@ bool ConfigSetPlayerGuid(int player, const char *value) {
 }
 
 static bool HandleIniConfig(int section, const char *key, char *value) {
+  if (section == 12) {
+    /* [Enhancements]: opt-in, not-accurate options (docs/ENHANCEMENTS.md). */
+    if (StringEqualsNoCase(key, "SuperFXOverclock")) {
+      char *end;
+      long v = strtol(value, &end, 10);
+      if (end == value) return false;
+      g_config.superfx_overclock = (int)(v < 100 ? 100 : v > 800 ? 800 : v);
+      return true;
+    }
+    return false;
+  }
   if (section == 11) {
     bool enabled;
     if (!ParseBool(value, &enabled)) return false;
@@ -809,6 +821,7 @@ void ParseConfigFile(const char *filename) {
   g_config.enable_audio = true;
   g_config.vsync = kSnesVSync_On;
   g_config.presentation = kSnesPresentation_Auto;
+  g_config.superfx_overclock = 100;
   g_config.coverage_capture = -1;
   g_config.volume = 100;
   /* Audio defaults match the values shipped in config.ini's [Sound]
@@ -1060,6 +1073,7 @@ void WriteConfigFile(const char *filename) {
     { "Graphics",   "FrameBlend" },
     { "Graphics",   "VSync" },
     { "Graphics",   "Presentation" },
+    { "Enhancements", "SuperFXOverclock" },
     { "Graphics",   "Renderer" },
     { "General",    "RunAhead" },
     { "Sound",      "Volume" },
@@ -1140,6 +1154,7 @@ void WriteConfigFile(const char *filename) {
   CfgSet(kvs, N, "Graphics", "Presentation", "%s",
          g_config.presentation == kSnesPresentation_Lockstep ? "lockstep" :
          g_config.presentation == kSnesPresentation_Decoupled ? "decoupled" : "auto");
+  CfgSet(kvs, N, "Enhancements", "SuperFXOverclock", "%d", g_config.superfx_overclock);
   CfgSet(kvs, N, "Graphics", "Renderer", "%s",
          g_config.renderer[0] ? g_config.renderer : "auto");
   CfgSet(kvs, N, "General", "RunAhead", "%d", g_config.run_ahead);
