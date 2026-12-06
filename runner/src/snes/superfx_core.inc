@@ -122,7 +122,10 @@ static uint8_t pipe(SuperFx *f) {
 }
 
 /* An address operand of SM/LM/SMS/LMS: under fpga the RAM unit's busy time does not run while it is fetched. */
-static uint8_t pipe_ram_operand(SuperFx *f) {
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+static inline uint8_t pipe_ram_operand(SuperFx *f) {
   if (!SFX_FPGA || !f->ramcl) return pipe(f);
   const uint32_t busy = f->ramcl;
   const uint8_t v = pipe(f);
@@ -318,7 +321,9 @@ static void run_one(SuperFx *f) {
   f->pipeline=read_opcode(f,rv(f,15));
   f->r[15].modified=false;
   instruction(f,op);
+#if SFX_FPGA
   f->fill_owed = 0;
+#endif
   if(f->r[14].modified){ f->r[14].modified=false; update_rom_buffer(f); }
   if(f->r[15].modified) f->r[15].modified=false; else wr(f,15,rv(f,15)+1), f->r[15].modified=false;
 }
