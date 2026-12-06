@@ -3,6 +3,7 @@
  * docs/MULTI_TIER.md.
  */
 #include "../cpu_trace.h"
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -4698,6 +4699,12 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
          * sets a flag; the next opcode would run, so a test ROM that ends in
          * STP fell into whatever follows it. Keep the CPU on the STP: the
          * instruction's cycles pass each time, nothing else executes. */
+        /* One test serves STP and WAI: the two halt flags sit together and are read as one 16-bit value, so the
+         * common instruction (neither) costs what the WAI test alone did. */
+        _Static_assert(offsetof(Interp816, stopped) == offsetof(Interp816, waiting) + 1, "halt flags adjacent");
+        uint16_t halt_flags;
+        memcpy(&halt_flags, &in.waiting, sizeof halt_flags);
+        if (__builtin_expect(halt_flags != 0, 0)) {
         if (in.stopped) {
             in.stopped = false;
             in.pc = (uint16_t)pc_before;
@@ -4720,6 +4727,7 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
                 bridge_apu_flush(cpu);
                 return 1;
             }
+        }
         }
 
         /* A host-invoked architectural interrupt handler is paired with the
