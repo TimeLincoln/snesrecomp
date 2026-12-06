@@ -136,6 +136,13 @@ bool superfx_is_running(const SuperFx *fx);
 /* UINT64_MAX when the GSU is stopped with nothing in flight (no pending ROM/RAM
  * access, no IRQ, no replay work); else `now`. */
 uint64_t superfx_quiet_until(const SuperFx *fx, uint64_t now);
+/* Lazy catch-up (cart.c): true when the core may lag the S-CPU clock, i.e. no
+ * title hook, enhancement or presentation replay runs host code as it executes. */
+bool superfx_lazy_ok(const SuperFx *fx);
+/* Could the core raise its IRQ line from its current state with no S-CPU access
+ * in between? False while stopped with nothing in flight or with IRQ masked
+ * (CFGR.IRQ): then a stale state still answers the line exactly. */
+bool superfx_irq_possible(const SuperFx *fx);
 
 /* GSU PC hooks: title policy run immediately before the GSU executes the
  * instruction at `pc24` (PBR<<16 | address, as in the disassembly). The GSU is

@@ -35,6 +35,8 @@ void RtlStateStreamFail(SaveLoadInfo *s) { (void)s; assert(!"state stream failed
 void (*g_interp_bridge_pc_hook)(uint32_t pc24, int m_flag, int x_flag);
 
 void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) { (void)cart; (void)master_clock; }
+void cart_catch_up_coprocessors(Cart *cart) { (void)cart; }
+int cart_coproc_irq_pending(Cart *cart) { (void)cart; return 0; }
 int cx4_irq_pending(const Cx4 *cx4) { (void)cx4; return 0; }
 bool sa1_cpu_irq_pending(const Sa1 *sa1) { (void)sa1; return false; }
 void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) { (void)cpu; (void)bank; (void)addr; (void)v; }

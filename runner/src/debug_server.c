@@ -5801,6 +5801,7 @@ static void cmd_cx4_state(const char *args) {
         send_fmt("{\"error\":\"cx4 not available\"}");
         return;
     }
+    cart_catch_up_coprocessors(g_snes->cart);   /* lazily synced chip */
     Cx4 *c = g_snes->cart->cx4;
     unsigned n = 32;
     if (args && args[0]) sscanf(args, "%u", &n);
@@ -5860,6 +5861,7 @@ static void cmd_dump_cx4(const char *args) {
     }
     if (s_client_sock == SOCKET_INVALID) return;
     uint8_t bytes[0x2000];
+    cart_catch_up_coprocessors(g_snes->cart);   /* lazily synced chip */
     for (unsigned int i = 0; i < len; i++)
         bytes[i] = cx4_read(g_snes->cart->cx4, (uint16_t)(addr + i));
     char hdr[96];
@@ -5875,6 +5877,7 @@ static void cmd_get_superfx_state(const char *args) {
         send_fmt("{\"error\":\"superfx not available\"}");
         return;
     }
+    cart_catch_up_coprocessors(g_snes->cart);   /* lazily synced chip */
     SuperFx *f = g_snes->cart->superfx;
     const uint64_t instruction_count = f->instruction_count;
     unsigned ws_valid_left = 0, ws_valid_right = 0;

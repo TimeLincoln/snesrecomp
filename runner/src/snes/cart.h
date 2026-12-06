@@ -28,6 +28,10 @@ struct Cart {
   uint32_t ramSize;
   const uint64_t* masterClock;
   uint32_t cpuBusAddress;
+  /* Lazy coprocessor catch-up (cart.c): the S-CPU clock the SuperFX, Cx4 or
+   * DSP-1 would have been synced to had every boundary run it; 0 = none
+   * pending. The chip itself lags until something observes it. */
+  uint64_t lazyTarget;
   /* cart_note_cpu_cycle where a coprocessor times itself against the S-CPU's cycles, else
    * NULL: the console calls it through here, with no link dependency on the cart. */
   void (*noteCpuCycle)(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind);
@@ -211,7 +215,25 @@ static inline bool cart_is_sdd1_window(const Cart* cart, uint8_t bank,
          (bank < 0x40 || (bank >= 0x80 && bank < 0xc0));
 }
 
+/* Advance the coprocessors to `master_clock`. The SA-1 runs now. The SuperFX,
+ * Cx4 and DSP-1 (and S-DD1, whose sync is a no-op) only record the clock: each
+ * is run, in one long catch-up that equals the stepwise one, the moment
+ * anything could see the difference -- a CPU access to the chip or to ROM/RAM it
+ * may own (cart_read/cart_write), its IRQ line (cart_coproc_irq_pending), the
+ * quiet bound, save/load, SRAM image I/O and the debug getters
+ * (cart_catch_up_coprocessors), and frame end. A clock earlier than the
+ * recorded one (the chips treat that as a reset) catches up first and applies
+ * at once. SNESRECOMP_COPROC_EAGER=1 restores run-at-every-call. */
 void cart_sync_coprocessors(Cart *cart, uint64_t master_clock);
+/* Run the lazily-synced coprocessor up to the clock the last
+ * cart_sync_coprocessors recorded. Idempotent; no-op when nothing lags. */
+void cart_catch_up_coprocessors(Cart *cart);
+/* The SuperFX/Cx4 IRQ lines (not the SA-1's), as the chips hold them at the
+ * recorded clock. Catches up only when the chip could have raised the line. */
+int cart_coproc_irq_pending(Cart *cart);
+/* RTLS execution-state clocks of the Cx4 and DSP-1: catches up first, and
+ * drops the pending target (a load replaces the clock it was relative to). */
+void cart_saveload_clocks(Cart *cart, SaveLoadInfo *sli);
 /* The master clock until which the cart's coprocessors guarantee no change the
  * S-CPU can see: no register or status it can read, no memory it can read, no
  * IRQ line, no ROM/RAM bus ownership affecting its reads. UINT64_MAX when

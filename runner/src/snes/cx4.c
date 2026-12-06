@@ -1084,6 +1084,15 @@ uint64_t cx4_quiet_until(const Cx4 *c, uint64_t now) {
   return UINT64_MAX;
 }
 void cx4_irq_acknowledge(Cx4 *c) { if (c) c->irq_line = 0; }
+uint64_t cx4_clock(const Cx4 *c) { return c ? c->last_master : 0; }
+int cx4_lazy_ok(const Cx4 *c) { return c && !c->ram_observer; }
+/* cx4_halt raises the line only when io.irq == 0 (IRQs enabled); it runs only
+ * while the core is not idle (cx4_quiet_until's definition of idle). */
+int cx4_irq_possible(const Cx4 *c) {
+  if (!c) return 0;
+  if (c->io.irq) return 0;
+  return cx4_running(c) || c->io.lock || c->io.suspend.enable;
+}
 
 int cx4_firmware_loaded(const Cx4 *c) { return c ? c->firmware_ok : 0; }
 

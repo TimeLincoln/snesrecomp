@@ -82,9 +82,7 @@ static bool cart_irq_pending(void) {
   const Cart *cart = g_snes->cart;
   if (!cart)
     return false;
-  if (cart->superfx && cart->superfx->irq_pending)
-    return true;
-  if (cart->cx4 && cx4_irq_pending(cart->cx4))
+  if (cart_coproc_irq_pending((Cart *)cart))   /* SuperFX / Cx4: run to the recorded clock if they could assert */
     return true;
   if (cart->sa1 && sa1_cpu_irq_pending(cart->sa1))
     return true;
@@ -573,6 +571,7 @@ static void run_frame_exact(void) {
         break;
     }
     cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
+    cart_catch_up_coprocessors(g_snes->cart);
   }
 }
 
@@ -697,6 +696,7 @@ void snes_beam_frame_driver_run_frame(void) {
         break;
     }
     cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
+    cart_catch_up_coprocessors(g_snes->cart);
   }
 }
 

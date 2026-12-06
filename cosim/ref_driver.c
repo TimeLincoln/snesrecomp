@@ -515,6 +515,7 @@ int main(int argc, char **argv) {
     }
 
     if (cart_has_dsp1(g_snes->cart)) {
+        cart_catch_up_coprocessors(g_snes->cart);   /* lazily synced chip */
         Dsp1 *dsp1 = g_snes->cart->dsp1;
         if (!dsp1_firmware_loaded(dsp1) && !dsp1_hle_active(dsp1)) {
             fprintf(stderr, "ref: DSP-1 cartridge has no usable backend\n");

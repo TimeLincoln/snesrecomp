@@ -114,6 +114,8 @@ void superfx_reset(SuperFx *fx) { (void)fx; }
 void superfx_sync(SuperFx *fx, uint64_t master_clock) {
     (void)fx; (void)master_clock;
 }
+bool superfx_lazy_ok(const SuperFx *fx) { (void)fx; return true; }
+bool superfx_irq_possible(const SuperFx *fx) { (void)fx; return false; }
 uint8_t superfx_cpu_read_io(SuperFx *fx, uint16_t address) {
     (void)fx; (void)address; return 0;
 }

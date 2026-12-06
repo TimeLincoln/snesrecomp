@@ -780,6 +780,8 @@ void dsp1_sync(Dsp1 *d, uint64_t master_clock) {
  *    chip never runs.
  * The state read is the one at the last sync; a spin or a pending delay holds
  * from there on without the host. */
+uint64_t dsp1_clock(const Dsp1 *d) { return d ? d->last_master : 0; }
+
 uint64_t dsp1_quiet_until(const Dsp1 *d, uint64_t now) {
   if (!d) return UINT64_MAX;
   if (d->hle_active) {

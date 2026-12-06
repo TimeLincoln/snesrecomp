@@ -709,6 +709,20 @@ uint64_t superfx_quiet_until(const SuperFx *f, uint64_t now) {
   return UINT64_MAX;
 }
 
+bool superfx_lazy_ok(const SuperFx *f) {
+  return f && f->pc_hook_count == 0 &&
+         f->enhancement_mode == kSuperFxEnhancement_None && !f->presentation;
+}
+
+/* STOP raises the line (instruction 0x00, only while the GSU runs) unless CFGR
+ * masks it; CFGR changes only by an S-CPU write. */
+bool superfx_irq_possible(const SuperFx *f) {
+  if (!f) return false;
+  if (f->cfgr & 0x80) return false;
+  return (f->sfr & SFR_G) || f->romcl || f->ramcl ||
+         (f->presentation && f->presentation->pending) || f->ws_replay_pending;
+}
+
 #define SUPERFX_JOB_CAP 4096u
 static SuperFxJob s_jobs[SUPERFX_JOB_CAP];
 static uint32_t s_job_head;   /* total jobs ever started */

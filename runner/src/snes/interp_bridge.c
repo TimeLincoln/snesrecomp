@@ -3285,13 +3285,12 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
          * starve the handler forever. */
         if (auto_quiescent && steps && !irq_poll_i(cpu, in.i) && g_snes &&
             (g_snes->inIrq ||
-             (g_snes->cart && g_snes->cart->superfx &&
-              g_snes->cart->superfx->irq_pending) ||
-             /* The Cx4 asserts the CPU IRQ line when its program halts with
-              * interrupts enabled ($7F51 bit 0 clear). Same shape as the GSU
-              * line above; omitting it would starve the handler. */
-             (g_snes->cart && g_snes->cart->cx4 &&
-              cx4_irq_pending(g_snes->cart->cx4)) ||
+             /* The GSU asserts the line at STOP, and the Cx4 when its program
+              * halts with interrupts enabled ($7F51 bit 0 clear); omitting
+              * either would starve the handler. Their sync is lazy: the call
+              * runs the chip up to this boundary's clock only when it could
+              * have raised the line. */
+             (g_snes->cart && cart_coproc_irq_pending(g_snes->cart)) ||
              (g_snes->cart && g_snes->cart->sa1 &&
               sa1_cpu_irq_pending(g_snes->cart->sa1)))) {
             lle_resume_set(pc_before, INTERP_RESUME_SITE_IRQ_PENDING, in.sp);
@@ -5453,6 +5452,7 @@ int interp_bridge_step_in_place(CpuState *cpu, uint32_t pc24, unsigned len) {
      * next boundary the owning interpreter would have polled it at. */
     if (g_snes->cart && (g_snes->cart->sa1 || g_snes->cart->noteCpuCycle))
         return 0;
+    if (g_snes->cart) cart_catch_up_coprocessors(g_snes->cart);   /* lazily synced */
     if (g_snes->cart && g_snes->cart->superfx &&
         superfx_quiet_until(g_snes->cart->superfx, cpu->master_cycles) <= cpu->master_cycles)
         return 0;

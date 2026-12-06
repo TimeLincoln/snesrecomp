@@ -48,15 +48,21 @@ void cart_free(Cart* cart) {
 }
 
 void cart_reset(Cart* cart) {
+  cart_catch_up_coprocessors(cart);   /* what a chip wrote before the reset stays in cart RAM */
   //if(cart->ramSize > 0 && cart->ram != NULL) memset(cart->ram, 0, cart->ramSize); // for now
   if (cart->superfx) superfx_reset(cart->superfx);
   if (cart->cx4) cx4_reset(cart->cx4);
   if (cart->dsp1) dsp1_reset(cart->dsp1);
   if (cart->sa1) sa1_reset(cart->sa1);
   if (cart->sdd1) sdd1_reset(cart->sdd1);
+  cart->lazyTarget = 0;
 }
 
 void cart_saveload(Cart *cart, SaveLoadInfo *sli) {
+  /* A save must hold the state eager syncing would have reached; a load keeps
+   * the clock it reached (the Cx4/DSP-1 clock is not in this block) and then
+   * drops the pending target, which was relative to the replaced state. */
+  cart_catch_up_coprocessors(cart);
   sli->func(sli, cart->ram, cart->ramSize);
   if (cart->superfx && snes_saveload_get_version() >= 9)
     superfx_saveload(cart->superfx, sli);
@@ -70,6 +76,7 @@ void cart_saveload(Cart *cart, SaveLoadInfo *sli) {
     sli->func(sli, &cart->cpuBusAddress, sizeof(cart->cpuBusAddress));
     sa1_saveload(cart->sa1, sli);
   }
+  cart->lazyTarget = 0;
 }
 
 void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
@@ -128,21 +135,117 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
   }
 }
 
+/* ── Lazy synchronisation of the SuperFX, Cx4 and DSP-1 ─────────────────────
+ *
+ * Between S-CPU accesses these chips are autonomous: what they do over a span
+ * is a function of their state and the elapsed master clocks alone (host input
+ * only arrives through the accesses below, each of which catches the chip up
+ * first). Their sync functions compose -- running to t1 then t2 equals running
+ * to t2 (credit/budget/remainders carry exactly) -- so the per-instruction
+ * sync can be deferred and replayed as one long catch-up.
+ * `lazyTarget` is the clock the chip would have been run to; the chip's own
+ * clock (chip_clock) is where it is. A sync clock earlier than the pending one
+ * is the chips' reset path (superfx/cx4/dsp1 set their clock back and drop
+ * credit): it must see the chip at the pending clock first, so it flushes and
+ * applies at once. Hosts that run code inside the chip (GSU PC hooks and
+ * enhancements, a Cx4 RAM-write observer) stay eager. S-DD1's sync is empty.
+ * The catch-up is chunked so no single call nears a chip's runaway guard. */
+#define CART_LAZY_CHUNK (1ull << 22)
+
+static int cart_lazy_enabled(void) {
+  static int on = -1;
+  if (on < 0) { const char *e = getenv("SNESRECOMP_COPROC_EAGER"); on = !(e && *e && *e != '0'); }
+  return on;
+}
+
+static uint64_t cart_chip_clock(const Cart *cart) {
+  if (cart->superfx) return cart->superfx->master_clock;
+  if (cart->cx4) return cx4_clock(cart->cx4);
+  if (cart->dsp1) return dsp1_clock(cart->dsp1);
+  return 0;
+}
+
+static void cart_chip_sync(Cart *cart, uint64_t t) {
+  if (cart->superfx) superfx_sync(cart->superfx, t);
+  else if (cart->cx4) cx4_sync(cart->cx4, t);
+  else if (cart->dsp1) dsp1_sync(cart->dsp1, t);
+}
+
+void cart_catch_up_coprocessors(Cart *cart) {
+  if (!cart || !cart->lazyTarget) return;
+  const uint64_t target = cart->lazyTarget;
+  cart->lazyTarget = 0;
+  uint64_t clk = cart_chip_clock(cart);
+  while (clk < target) {
+    const uint64_t step = target - clk > CART_LAZY_CHUNK ? clk + CART_LAZY_CHUNK : target;
+    cart_chip_sync(cart, step);
+    const uint64_t now = cart_chip_clock(cart);
+    if (now == clk) break;   /* the chip declined (re-entered from its own bus access) */
+    clk = now;
+  }
+}
+
+static int cart_lazy_chip_ok(const Cart *cart) {
+  if (cart->superfx) return superfx_lazy_ok(cart->superfx);
+  if (cart->cx4) return cx4_lazy_ok(cart->cx4);
+  return 1;
+}
+
 void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) {
-  if (cart && cart->superfx) superfx_sync(cart->superfx, master_clock);
-  /* Instruction-level Cx4: its results appear over time, so it must be caught
-   * up to the CPU's clock before anything observes its state. */
-  if (cart && cart->cx4) cx4_sync(cart->cx4, master_clock);
-  if (cart && cart->dsp1) dsp1_sync(cart->dsp1, master_clock);
-  if (cart && cart->sdd1) sdd1_sync(cart->sdd1, master_clock);
-  if (cart && cart->sa1) {
+  if (!cart) return;
+  if (cart->superfx || cart->cx4 || cart->dsp1) {
+    const uint64_t clk = cart_chip_clock(cart);
+    const uint64_t pending = cart->lazyTarget > clk ? cart->lazyTarget : clk;
+    if (cart_lazy_enabled() && cart_lazy_chip_ok(cart) && master_clock >= pending) {
+      if (master_clock > clk) cart->lazyTarget = master_clock;
+    } else {
+      cart_catch_up_coprocessors(cart);
+      cart_chip_sync(cart, master_clock);
+    }
+  }
+  /* S-DD1: sdd1_sync is empty; nothing to run or defer. */
+  if (cart->sa1) {
     sa1_sync_at(cart->sa1, master_clock, cart->cpuBusAddress);
   }
 }
 
-uint64_t cart_coproc_quiet_until(const Cart *cart, uint64_t now) {
+/* A CPU-side observation or access at the recorded clock. */
+static inline void cart_sync_full(Cart *cart, uint64_t master_clock) {
+  cart_sync_coprocessors(cart, master_clock);
+  cart_catch_up_coprocessors(cart);
+}
+
+int cart_coproc_irq_pending(Cart *cart) {
+  if (!cart) return 0;
+  if (cart->superfx) {
+    SuperFx *f = cart->superfx;
+    if (f->irq_pending) return 1;   /* only an S-CPU read of $3031 clears it */
+    if (cart->lazyTarget && superfx_irq_possible(f)) cart_catch_up_coprocessors(cart);
+    if (f->irq_pending) return 1;
+  }
+  if (cart->cx4) {
+    if (cx4_irq_pending(cart->cx4)) return 1;
+    if (cart->lazyTarget && cx4_irq_possible(cart->cx4)) cart_catch_up_coprocessors(cart);
+    if (cx4_irq_pending(cart->cx4)) return 1;
+  }
+  return 0;
+}
+
+void cart_saveload_clocks(Cart *cart, SaveLoadInfo *sli) {
+  if (!cart) return;
+  cart_catch_up_coprocessors(cart);
+  cx4_saveload_clock(cart->cx4, sli);
+  dsp1_saveload_clock(cart->dsp1, sli);
+  cart->lazyTarget = 0;
+}
+
+uint64_t cart_coproc_quiet_until(const Cart *cart_in, uint64_t now) {
   uint64_t q = UINT64_MAX, t;
-  if (!cart) return q;
+  if (!cart_in) return q;
+  /* Logically const: the chips are caught up to the clock they are deemed to
+   * be at (what eager syncing would have left), then asked. */
+  Cart *cart = (Cart *)cart_in;
+  cart_catch_up_coprocessors(cart);
   if (cart->superfx && (t = superfx_quiet_until(cart->superfx, now)) < q) q = t;
   if (cart->cx4 && (t = cx4_quiet_until(cart->cx4, now)) < q) q = t;
   if (cart->dsp1 && (t = dsp1_quiet_until(cart->dsp1, now)) < q) q = t;
@@ -340,7 +443,7 @@ uint8_t cart_read(Cart* cart, uint8_t bank, uint16_t adr) {
     case CART_EXLOROM: return cart_readLorom(cart, bank, adr);
     case CART_DSP1:
     case CART_DSP1_HIROM:
-      cart_sync_coprocessors(cart, cart_master_clock(cart));
+      cart_sync_full(cart, cart_master_clock(cart));
       if (cart_is_dsp1_window(cart, bank, adr))
         return dsp1_read(cart->dsp1, cart_dsp1_register(cart, adr));
       if (cart->ramSize > 0 && cart_is_dsp1_sram_window(cart, bank, adr))
@@ -351,7 +454,7 @@ uint8_t cart_read(Cart* cart, uint8_t bank, uint16_t adr) {
 case CART_CX4:
       /* Catch the DSP up before observing it: unlike a command-level model,
        * an instruction-level Cx4 produces results as its clock advances. */
-      cart_sync_coprocessors(cart, cart_master_clock(cart));
+      cart_sync_full(cart, cart_master_clock(cart));
       if (cart_is_cx4_window(cart, bank, adr))
         return cx4_read(cart->cx4, adr);
       /* While the DSP owns the bus, a CPU read of the vector area returns Cx4
@@ -361,7 +464,7 @@ case CART_CX4:
         return cx4_read_vector_override(cart->cx4, adr);
       return cart_readLorom(cart, bank, adr);
     case CART_SDD1:
-      cart_sync_coprocessors(cart, cart_master_clock(cart));
+      cart_sync_full(cart, cart_master_clock(cart));
       if (cart_is_sdd1_window(cart, bank, adr))
         return sdd1_read(cart->sdd1, adr);
       /* S-DD1 CPU-read decompression: when the CPU reads from $C0-$FF:$8000-$FFFF,
@@ -383,6 +486,7 @@ case CART_CX4:
         return sdd1_mmc_read(cart->sdd1, ((uint32_t)bank << 16) | adr);
       return cart_readLorom(cart, bank, adr);
     case CART_SUPERFX:
+      cart_catch_up_coprocessors(cart);   /* the GSU owns ROM/RAM and the registers while it runs */
       if ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) &&
           adr >= 0x3000 && adr <= 0x32ff)
         return superfx_cpu_read_io(cart->superfx, adr);
@@ -410,7 +514,7 @@ case CART_CX4:
       }
       return 0;
     case CART_SA1:
-      cart_sync_coprocessors(cart, cart_master_clock(cart));
+      cart_sync_full(cart, cart_master_clock(cart));
       return sa1_cpu_read(cart->sa1, bank, adr, 0xff);
   }
   assert(0);
@@ -429,7 +533,7 @@ void cart_write(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val) {
       break;
     case CART_DSP1:
     case CART_DSP1_HIROM:
-      cart_sync_coprocessors(cart, cart_master_clock(cart));
+      cart_sync_full(cart, cart_master_clock(cart));
       if (cart_is_dsp1_window(cart, bank, adr))
         dsp1_write(cart->dsp1, cart_dsp1_register(cart, adr), val);
       else if (cart->ramSize > 0 && cart_is_dsp1_sram_window(cart, bank, adr))
@@ -440,20 +544,21 @@ void cart_write(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val) {
         cart_writeLorom(cart, bank, adr, val);
       break;
 case CART_CX4:
-      cart_sync_coprocessors(cart, cart_master_clock(cart));
+      cart_sync_full(cart, cart_master_clock(cart));
       if (cart_is_cx4_window(cart, bank, adr))
         cx4_write(cart->cx4, adr, val);
       else
         cart_writeLorom(cart, bank, adr, val);
       break;
     case CART_SDD1:
-      cart_sync_coprocessors(cart, cart_master_clock(cart));
+      cart_sync_full(cart, cart_master_clock(cart));
       if (cart_is_sdd1_window(cart, bank, adr))
         sdd1_write(cart->sdd1, adr, val);
       else
         cart_writeLorom(cart, bank, adr, val);
       break;
     case CART_SUPERFX:
+      cart_catch_up_coprocessors(cart);
       if ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) &&
           adr >= 0x3000 && adr <= 0x32ff)
         superfx_cpu_write_io(cart->superfx, adr, val);
@@ -464,7 +569,7 @@ case CART_CX4:
         superfx_cpu_write_ram(cart->superfx, adr & 0x1fff, val);
       break;
     case CART_SA1:
-      cart_sync_coprocessors(cart, cart_master_clock(cart));
+      cart_sync_full(cart, cart_master_clock(cart));
       sa1_cpu_write(cart->sa1, bank, adr, val);
       break;
   }

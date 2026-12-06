@@ -718,7 +718,7 @@ void RtlReset(int mode) {
   SnesEnterNativeMode();
   ppu_reset(g_ppu);
   if (!(mode & 1))
-    memset(g_sram, 0, g_sram_size);
+    memset(g_sram, 0, g_sram_size);   /* snes_reset above ran cart_reset: the chips are caught up */
 
   rtl_reset_audio_state();
   /* After the hardware, so the title reboots against the reset machine. */
@@ -1738,8 +1738,7 @@ void RtlSaveExecutionState(SaveLoadInfo *sli) {
   uint32 size = sizeof(r);
   sli->func(sli, &size, sizeof(size));
   sli->func(sli, &r, sizeof(r));
-  cx4_saveload_clock(g_snes->cart->cx4, sli);
-  dsp1_saveload_clock(g_snes->cart->dsp1, sli);
+  cart_saveload_clocks(g_snes->cart, sli);
 }
 
 bool RtlLoadExecutionState(SaveLoadInfo *sli) {
@@ -1750,8 +1749,7 @@ bool RtlLoadExecutionState(SaveLoadInfo *sli) {
   if (size != sizeof(s_loaded_execution) && size != v6_size) return false;
   memset(&s_loaded_execution, 0, sizeof(s_loaded_execution));
   sli->func(sli, &s_loaded_execution, size);
-  cx4_saveload_clock(g_snes->cart->cx4, sli);
-  dsp1_saveload_clock(g_snes->cart->dsp1, sli);
+  cart_saveload_clocks(g_snes->cart, sli);
   s_loaded_execution_keeps_clock = size == v6_size;
   return s_loaded_execution_valid =
       s_loaded_execution.magic == RTL_RB_RESIDUE_MAGIC &&
@@ -1970,6 +1968,7 @@ uint8 *RomPtr(uint32_t addr) {
    * MMIO registers, which must go through cart_read and so fall through to the
    * off-rails report below. */
   if (g_snes && cart_is_cx4_window(g_snes->cart, bank, lo)) {
+    cart_catch_up_coprocessors(g_snes->cart);   /* lazily synced chip: its RAM at the recorded clock */
     uint8_t *cx4p = cx4_ram_ptr(g_snes->cart->cx4, lo);
     if (cx4p) return cx4p;
   }
@@ -3293,6 +3292,7 @@ void RtlMigrateLegacySram(const char *legacy_title) {
 void RtlReadSram(void) {
   if (!g_sram || g_sram_size <= 0)
     return;
+  cart_catch_up_coprocessors(g_snes->cart);
   char path[RTL_SAVE_PATH_MAX];
   RtlMigrateLegacySram(g_rtl_game_info->title);
   RtlSramFilePath(path, sizeof(path));
@@ -3355,6 +3355,7 @@ int RtlWriteSramImage(const char *path, const uint8 *bytes, size_t size) {
 int RtlTryWriteSram(void) {
   if (!g_sram || g_sram_size <= 0)
     return 1;
+  cart_catch_up_coprocessors(g_snes->cart);   /* the GSU/Cx4 may still owe writes to cart RAM */
   char path[RTL_SAVE_PATH_MAX];
   RtlEnsureSaveDir();
   RtlSramFilePath(path, sizeof(path));

@@ -141,6 +141,13 @@ int cx4_locked(const Cx4 *cx4);
 /* UINT64_MAX when the DSP is halted with nothing pending (the state in which
  * cx4_sync is a no-op) and no IRQ is asserted; else `now`. */
 uint64_t cx4_quiet_until(const Cx4 *cx4, uint64_t now);
+/* Lazy catch-up (cart.c): the master clock the core has been run to. */
+uint64_t cx4_clock(const Cx4 *cx4);
+/* True when no host observer sees its RAM writes as they happen. */
+int cx4_lazy_ok(const Cx4 *cx4);
+/* Could the core assert its IRQ line from its current state with no S-CPU
+ * access in between (running, locked or suspended with IRQs enabled)? */
+int cx4_irq_possible(const Cx4 *cx4);
 
 /* Clock extension for execution snapshots. The original RTLS Cx4 payload
  * predates this anchor; stream it from the versioned title extension. */

@@ -209,6 +209,7 @@ int snes_state_dump(const char *dir, const char *tag, const uint8_t *pixels,
     memcpy(buf + 0x200, g_ppu->highOam, 0x20);
     rc |= write_blob(dir, tag, ".oam.bin", buf, 0x220);
   }
+  if (g_snes && g_snes->cart) cart_catch_up_coprocessors(g_snes->cart);   /* lazily synced chips */
   if (g_snes && g_snes->cart && g_snes->cart->ram && g_snes->cart->ramSize)
     rc |= write_blob(dir, tag, ".sram.bin", g_snes->cart->ram,
                      g_snes->cart->ramSize);
