@@ -447,7 +447,9 @@ void snes_saveload(Snes *snes, SaveLoadInfo *sli) {
   if (s_saveload_version >= 14) {
     uint8_t kind = snes->aluKind, ctr = snes->aluCtr;
     uint32_t shift = snes->aluShift;
-    uint64_t epoch = snes->aluEpoch;
+    /* With no operation in flight the epoch is the number of the last one's cycle in whichever tier ran it: not
+     * machine state, and not saved (a state is then the same bytes whichever tier ran the frames before it). */
+    uint64_t epoch = snes->aluKind ? snes->aluEpoch : 0;
     sli->func(sli, &kind, sizeof(kind));
     sli->func(sli, &ctr, sizeof(ctr));
     sli->func(sli, &shift, sizeof(shift));

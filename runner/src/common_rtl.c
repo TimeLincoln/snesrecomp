@@ -1376,8 +1376,13 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
   memcpy(hdr, data, sizeof hdr);
   if (hdr[0] != RTL_SAV_MAGIC || hdr[1] < RTL_SAV_VERSION_MIN ||
       hdr[1] > RTL_SAV_VERSION ||
-      (g_rtl_game_info && hdr[1] < g_rtl_game_info->minimum_state_version))
+      (g_rtl_game_info && hdr[1] < g_rtl_game_info->minimum_state_version)) {
+    fprintf(stderr, "[state] refused: %s (state version %u, this build reads %u..%u%s)\n",
+            hdr[0] != RTL_SAV_MAGIC ? "not a state file" : "state version not accepted by this build",
+            (unsigned)hdr[1], (unsigned)RTL_SAV_VERSION_MIN, (unsigned)RTL_SAV_VERSION,
+            g_rtl_game_info && hdr[1] < g_rtl_game_info->minimum_state_version ? ", game's minimum is higher" : "");
     return false;
+  }
   /* Drop an MSU-1 trailer before anything measures the payload. */
   size_t msu1_size = 0;
   const uint8 *msu1_image = rtl_split_msu1_trailer(data, &size, &msu1_size);
