@@ -537,16 +537,39 @@ static bool bridge_hdma_edge(uint64_t trigger, uint64_t *start, uint32_t *preemp
     return bridge_hdma_place(s_last_insn.start, s_last_insn.cycles, s_last_insn.n,
                              s_last_insn.next_pc, trigger, start, preempted);
 }
-/* Where the last bus cycle of the interpreted instruction that just ran really started: its place in the
+/* Where the last bus cycle of the instruction that just ran really started: its place in the
  * instruction (the end of the cycle less its length), after a DRAM refresh the instruction stalled for
  * before it, and after every halt that began at or before it. A halt that began after it (a general DMA
- * the instruction's write started, an HDMA between the last cycle and the next instruction) is not in it.
- * Works for every cart (it reads the instruction's cycles, not the SA-1's log). False where the
- * instruction was compiled or its cycles were not all reported, and when more halts than are kept. */
+ * the instruction's write started, an HDMA or a refresh between the last cycle and the next instruction)
+ * is not in it. Works for every cart (it reads the instruction's cycles, not the SA-1's log).
+ *
+ * A compiled instruction kept no cycles: they are rebuilt by the replay (bridge_aot_cycles) from the
+ * clock the instruction itself took (the CPU clock less the halts charged after it), and only when the
+ * IRQ decision can depend on it: the CPU sees the line (the match + SNES_IRQ_SEEN_DELAY) after the
+ * instruction began and by its end. Before that its last cycle starts after the line whatever the halts
+ * were; after it, before the line. False for a compiled instruction outside that window or whose replay
+ * does not account for its clocks, where the caller's rule (end less DMA less last cycle) stands, and
+ * for an interpreted one whose cycles were not all reported, and when more halts than are kept. */
 bool interp_bridge_last_cycle_start(uint64_t *start) {
-    if (!g_snes || s_aot_insn.cpu || !s_last_insn.valid || !s_last_insn.n || s_halt_n > 4) return false;
-    const BridgeCycle *c = &s_last_insn.cycles[s_last_insn.n - 1];
-    const uint64_t i0 = s_last_insn.start;
+    if (!g_snes || s_halt_n > 4) return false;
+    BridgeReplay r;
+    const BridgeCycle *cycles;
+    unsigned n;
+    uint64_t i0;
+    if (s_aot_insn.cpu) {
+        const uint64_t seen = g_snes->irqMatchMaster + SNES_IRQ_SEEN_DELAY;
+        uint64_t halted = 0;
+        for (unsigned h = 0; h < s_halt_n; h++) halted += s_halts[h].length;
+        const uint64_t end = s_aot_insn.cpu->master_cycles;
+        if (!g_snes->irqMatchMaster || seen <= s_aot_insn.start || seen > end || end < halted) return false;
+        uint32_t next_pc;
+        if (!bridge_aot_cycles(end - halted, &r, &next_pc)) return false;
+        cycles = r.cycles; n = r.n; i0 = s_aot_insn.start;
+    } else {
+        if (!s_last_insn.valid || !s_last_insn.n) return false;
+        cycles = s_last_insn.cycles; n = s_last_insn.n; i0 = s_last_insn.start;
+    }
+    const BridgeCycle *c = &cycles[n - 1];
     const uint64_t refresh = snes_refresh_at_beam() ? snes_next_refresh(g_snes, i0 - 1u) : UINT64_MAX;
     uint64_t shift = 0;
     uint64_t t = bridge_step_clock(i0, (uint32_t)(c->end - c->speed), refresh, &shift);
@@ -2217,6 +2240,7 @@ void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16) {
     s_aot_insn.pc24 = pc24;
     s_aot_insn.start = cpu->master_cycles;
     s_aot_insn.cpu = cpu;
+    s_halt_n = 0;   /* the halts noted from here on are this instruction's (interp_bridge_last_cycle_start) */
     if (g_interp_bridge_pc_hook)
         g_interp_bridge_pc_hook(pc24, cpu->m_flag ? 1 : 0, cpu->x_flag ? 1 : 0);
     static int on = -1;
