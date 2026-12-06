@@ -1100,6 +1100,10 @@ for mode in default env0 env1 envempty api_false api_over_env; do
     "$OUT/apu_master_clock_default_test" "$mode"
 done
 
+echo "=== host pacing by master clocks run ==="
+"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/apu_pace_periods_test.c" -lm -o "$OUT/apu_pace_periods_test"
+"$OUT/apu_pace_periods_test"
+
 echo "=== SA-1 window access after a DRAM refresh stall ==="
 "$CC" $RTL_UNIT_FLAGS -I "$ROOT/runner/src/snes" -I "$ROOT/tests/dma" \
     "$ROOT/tests/sa1/sa1_access_refresh_test.c" \
