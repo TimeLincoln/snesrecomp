@@ -66,6 +66,7 @@ has every `SNESRECOMP_*` variable removed first.
 | `text` | the tile-map text in VRAM (low byte of each word) contains a `pass` string and no `fail` string (blargg's `Passed` / `Failed #N`) |
 | `cgram` | CGRAM colour 0 equals `pass` (the jonasquinn and KungFuFurby test images end in blue `$7C00` on success, red `$001F` on failure; the test id is in SRAM) |
 | `bytes` | every byte rule holds (`equals`, `equal_to`, `in` on WRAM or SRAM; for example SA-1 `TestFinished` at WRAM `$000000` = 1, or the factory test's direct-page bytes `$62..$73,$75` = `$FF`) |
+| `sram_ref` | the first `len` bytes of cartridge RAM equal the BizHawk dump's (ROMs that store their results in SRAM; the remaining RAM is power-on fill) |
 | `picture` | the last frame equals the ROM's own expected PNG from the fetched tree at 5 bits per channel (PeterLemon) |
 | `reference` | WRAM (except `$0000-$000F` and the stack page) and the picture (5 bits per channel; a 512x448 reference sampled to 256x224) equal a locally generated BizHawk dump at every listed frame |
 
