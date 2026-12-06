@@ -442,6 +442,15 @@ static bool ParseVSync(const char *value, uint8 *result) {
   return true;
 }
 
+/* [Graphics] Presentation = auto | lockstep | decoupled. */
+static bool ParsePresentation(const char *value, uint8 *result) {
+  if (StringEqualsNoCase(value, "auto")) *result = kSnesPresentation_Auto;
+  else if (StringEqualsNoCase(value, "lockstep")) *result = kSnesPresentation_Lockstep;
+  else if (StringEqualsNoCase(value, "decoupled")) *result = kSnesPresentation_Decoupled;
+  else return false;
+  return true;
+}
+
 /* [Controller] SourceP1/SourceP2: which device drives each player, matching
  * the launcher's three-way row -- 0 none, 1 keyboard, 2 gamepad. EnableGamepadN
  * cannot carry this: it has no way to say "player 2 is on the keyboard". */
@@ -602,6 +611,8 @@ static bool HandleIniConfig(int section, const char *key, char *value) {
       return ParseBool(value, &g_config.frame_blend);
     } else if (StringEqualsNoCase(key, "VSync")) {
       return ParseVSync(value, &g_config.vsync);
+    } else if (StringEqualsNoCase(key, "Presentation")) {
+      return ParsePresentation(value, &g_config.presentation);
     } else if (StringEqualsNoCase(key, "Renderer")) {
       snprintf(g_config.renderer, sizeof(g_config.renderer), "%s", value);
       return true;
@@ -797,6 +808,7 @@ void ParseConfigFile(const char *filename) {
   g_config.mode7 = SnesHdDefaultSettings();
   g_config.enable_audio = true;
   g_config.vsync = kSnesVSync_On;
+  g_config.presentation = kSnesPresentation_Auto;
   g_config.coverage_capture = -1;
   g_config.volume = 100;
   /* Audio defaults match the values shipped in config.ini's [Sound]
@@ -1047,6 +1059,7 @@ void WriteConfigFile(const char *filename) {
     { "Netplay",    "PlayerName" },
     { "Graphics",   "FrameBlend" },
     { "Graphics",   "VSync" },
+    { "Graphics",   "Presentation" },
     { "Graphics",   "Renderer" },
     { "General",    "RunAhead" },
     { "Sound",      "Volume" },
@@ -1124,6 +1137,9 @@ void WriteConfigFile(const char *filename) {
   CfgSet(kvs, N, "Graphics", "VSync", "%s",
          g_config.vsync == kSnesVSync_Adaptive ? "adaptive" :
          g_config.vsync == kSnesVSync_Off ? "0" : "1");
+  CfgSet(kvs, N, "Graphics", "Presentation", "%s",
+         g_config.presentation == kSnesPresentation_Lockstep ? "lockstep" :
+         g_config.presentation == kSnesPresentation_Decoupled ? "decoupled" : "auto");
   CfgSet(kvs, N, "Graphics", "Renderer", "%s",
          g_config.renderer[0] ? g_config.renderer : "auto");
   CfgSet(kvs, N, "General", "RunAhead", "%d", g_config.run_ahead);

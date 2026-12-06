@@ -90,6 +90,15 @@ enum {
   kSnesVSync_Adaptive = 2,
 };
 
+/* config.ini [Graphics] Presentation: how presented frames relate to simulated
+ * ones. Auto picks decoupled presentation when the display's refresh is not
+ * close to the emulated frame rate (see snes_host_presentation_decoupled). */
+enum {
+  kSnesPresentation_Auto = 0,
+  kSnesPresentation_Lockstep = 1,
+  kSnesPresentation_Decoupled = 2,
+};
+
 typedef struct Config {
   int window_width;
   int window_height;
@@ -161,6 +170,7 @@ typedef struct Config {
    * settings are accepted on read. */
   bool frame_blend;
   uint8 vsync;
+  uint8 presentation;   /* kSnesPresentation_* ([Graphics] Presentation) */
 
   /* config.ini [Rewind], for a host whose descriptor sets rewind_settings.
    * The ring holds whole-machine snapshots on a frame cadence, so depth and

@@ -179,6 +179,26 @@ static void test_vsync_tristate(void) {
     CHECK(g_config.vsync == kLegacy[i].want, "VSync = %s: got %d, want %d",
           kLegacy[i].text, g_config.vsync, kLegacy[i].want);
   }
+  /* [Graphics] Presentation: default auto, three spellings, round trip. */
+  write_file("[Graphics]\nVSync = 1\n");
+  g_config.presentation = 0xEE;
+  ParseConfigFile(kPath);
+  CHECK(g_config.presentation == kSnesPresentation_Auto, "Presentation default: got %d", g_config.presentation);
+  static const struct { const char *text; uint8 want; } kPresent[] = {
+    { "auto", kSnesPresentation_Auto }, { "Lockstep", kSnesPresentation_Lockstep },
+    { "DECOUPLED", kSnesPresentation_Decoupled },
+  };
+  for (size_t i = 0; i < sizeof(kPresent) / sizeof(kPresent[0]); i++) {
+    char body[512];
+    snprintf(body, sizeof(body), "[Graphics]\nPresentation = %s\n", kPresent[i].text);
+    write_file(body);
+    ParseConfigFile(kPath);
+    CHECK(g_config.presentation == kPresent[i].want, "Presentation = %s: got %d", kPresent[i].text, g_config.presentation);
+    WriteConfigFile(kPath);
+    g_config.presentation = 0xEE;
+    ParseConfigFile(kPath);
+    CHECK(g_config.presentation == kPresent[i].want, "Presentation round trip %s: got %d", kPresent[i].text, g_config.presentation);
+  }
 }
 
 /* A config.ini with none of these sections must still come back complete:
