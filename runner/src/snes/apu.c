@@ -7,6 +7,7 @@
 #include <stddef.h>
 
 
+#include "timing_ref.h"
 #include "apu.h"
 #include "snes.h"
 #include "spc.h"
@@ -178,10 +179,11 @@ void apu_reset(Apu* apu) {
   memset(apu->inPorts, 0, sizeof(apu->inPorts));
   memset(apu->outPorts, 0, sizeof(apu->outPorts));
   /* The prescaler's first tick comes timer_phase cycles before the period ends: stage 1 is high for the last half of
-   * each 128 (16) cycle period and the tick is its falling edge. The default (-1: two cycles after the period) puts the
-   * power-on phase where bsnes' timeline has it for the wait-state rows of test_timer_speed3 (BizHawk bsnes). */
+   * each 128 (16) cycle period and the tick is its falling edge. bsnes' timeline puts the power-on phase two cycles after
+   * the period (-1; test_timer_speed3's wait-state rows); the FPGA core's counter is one cycle before it (1). See
+   * docs/TIMING_REFERENCE.md. */
   const char *tp = getenv("SNESRECOMP_SPC_TIMER_PHASE");
-  int timer_phase = tp ? atoi(tp) : (apu_accessCycles() ? -1 : 0);
+  int timer_phase = tp ? atoi(tp) : (apu_accessCycles() ? (snes_timing_ref() == SNES_TIMING_REF_FPGA ? 1 : -1) : 0);
   for(int i = 0; i < 3; i++) {
     apu->timer[i].cycles = timer_phase ? (i == 2 ? 16 : 128) - timer_phase : 0;
     apu->timer[i].divider = 0;

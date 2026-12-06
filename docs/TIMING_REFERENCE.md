@@ -29,6 +29,7 @@ with its evidence. It does not add a switch of its own.
 | Cx4 | status | bits 6/7 readable at `$7F53-5F` | only `$7F5E`; bit 6 busy (run, page load or DMA), bit 7 bus access, bit 1 IRQ flag, bit 0 suspend | MiSTer register map |
 | Cx4 | IRQ at power-up | enabled | disabled | MiSTer resets IRQ_EN to 0 |
 | Cx4 | vector override while busy | `$FFC0-$FFFF` | `$FFE0-$FFFF` | MiSTer returns Cx4 vectors only for the 32 vector bytes |
+| S-SMP | power-on phase of the timer prescalers (decides which cycle of the first period a tick falls on; visible in `test_timer_speed3` rows 2A/6A/7A/EA) | prescaler 2 cycles past the period boundary at reset (`timer_phase` -1) | 1 cycle before it (`timer_phase` 1) | MiSTer SMP simulated in GHDL: TM01_CNT adds 3 per SMP cycle and ticks at >= 384, TM2 every 16 cycles, free-running from reset; 210 phase sweeps of single instructions matched this core (`~/Projects/snesrecomp-ci/fpga-sim/smp`, `facts/smp-fpga-sim.md`). The bsnes value is the one that reproduces the BizHawk bsnes reference frames of the ROM. `SNESRECOMP_SPC_TIMER_PHASE` still overrides both. |
 | SuperFX | cache-line fill | 16 bytes x access time | 16 bytes x access time + 4 clocks (2 at CLSR=1); the overhead runs alongside the extra cycles of the instruction being fetched (MULT) | MiSTer GSU measured in GHDL: 100 / 82 clocks per 16-byte fill, `tests/superfx/fpga_microtests.txt` |
 | SuperFX | ROM-buffer latency (R14 changed by the program, then GETB/GETC/ROMB) | 6 (5 at CLSR=1) clocks | 12 (8); an uncached code fetch that overlaps the load starts one clock-enable before it ends | same |
 | SuperFX | S-CPU write of R14 | starts a ROM-buffer load | starts none (GETB returns the old buffer, no wait) | same |
@@ -48,3 +49,12 @@ being released at the next S-CPU cycle after STOP. Default mode: S-CPU reads of 
 Not modelled under `fpga` (not exercised by the checked game): far branch to the
 other bank reloading it, program-counter wrap staying inside the page, `$6C00-6FFF`
 being RAM, and Cx4 RAM/register writes being dropped while it runs.
+
+### S-SMP opcode bus placement (no row: the two references agree)
+
+The cycle each SPC700 opcode's bus accesses fall on (`spc_accessCycleTab`) was measured on the MiSTer SMP in GHDL (every
+opcode, `tests/spc/spc_bus_test.c` pins it) and also reproduces `spc_mem_access_times` against bsnes, so it is not
+switched. The one place the references differ is not modeled in either setting: the FPGA's idle cycles read the bus,
+bsnes' do not, which only matters when the idle address is `$F0-$FF` (a `$FD-$FF` read clears a timer counter).
+Under wait states the tick placement within an opcode (an access on cycle k sees the ticks of cycles 0..k) is the bsnes
+convention; the FPGA was not simulated under wait states.
