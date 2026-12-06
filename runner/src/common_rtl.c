@@ -2217,6 +2217,16 @@ static void WriteVramWord(Ppu *ppu, uint16 value) {
    * the byte ports; the beam must be brought up to it first, as WriteReg does. */
   if (g_snes && rtl_apu_master_clock())
     snes_sync_master_clock(g_snes, g_cpu.master_cycles);
+  /* The word shortcut below is only the hardware's behavior when the pointer
+   * advances after the high byte and the address is not remapped. A VMAIN
+   * remap mode (bits 2-3) translates the address on every access, and with
+   * increment-after-low the high byte lands in the next word: those go
+   * through the two byte ports. */
+  if (ppu->vramRemapMode != 0 || !ppu->vramIncrementOnHigh) {
+    WriteReg(0x2118, (uint8)value);
+    WriteReg(0x2119, (uint8)(value >> 8));
+    return;
+  }
   if (ppu_vramBusy(ppu, 0x18)) {
     ppu->vramPointer += ppu->vramIncrement;
     return;
