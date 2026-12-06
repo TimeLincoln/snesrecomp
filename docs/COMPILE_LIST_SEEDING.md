@@ -39,7 +39,8 @@ Games often copy a table of `JML` trampolines from ROM to work RAM at reset and 
 unknown) until it needs a value it does not have, and the descent then follows the vectors through the RAM it left;
 what that code calls becomes a seed (the RAM code itself is never compiled). `--no-reset-sim` skips this.
 
-A Super FX board is left unseeded: the GSU holds the cartridge buses, which compiled code does not model.
+A Super FX board is seeded like any LoROM cartridge. The GSU does not delay S-CPU accesses (neither bsnes/ares nor the
+FPGA core does), and the compiled path places a DMA, HDMA or IRQ inside an instruction on these boards like on any other.
 
 A wrong guess costs nothing in correctness: a compiled variant only runs when the CPU arrives with the widths it was
 built for (anything else goes to the interpreter), and a "routine" that is really data is never entered.

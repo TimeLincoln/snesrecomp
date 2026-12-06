@@ -11,8 +11,7 @@ entry widths seen at the call, in PROJECT_DIR/recomp/symbols.toml; addresses alr
 
 The reset code is first run by reset_sim.py as far as it goes without hardware input; a vector that points into work
 RAM (a JML trampoline copied from ROM) is followed through the RAM the start-up code left, and what that code calls
-becomes a seed. --no-reset-sim skips that. A Super FX board is left unseeded (the GSU holds the cartridge buses and
-compiled code does not model that).
+becomes a seed. --no-reset-sim skips that.
 
 Optional inputs for a ROM whose code is reached through a dispatcher the descent cannot see through (code reached by
 a jump table that sits after the call, or a game that is patched so that its original entry points are no longer
@@ -220,17 +219,6 @@ def write_entries(rom_path, out_path, dispatch_ptr, dispatch_ptr_long):
     print(f'{len(d.entries)} entry points written to {out_path}')
 
 
-def gsu_board(rom):
-    """Header chip field names a Super FX (GSU) board: the GSU stalls S-CPU accesses to the cartridge RAM and ROM,
-    which the interpreter models and compiled code does not (the first divergence measured was a long-indexed store
-    to the GSU RAM costing 32 more master clocks in the interpreter)."""
-    for base in (0x7FC0, 0xFFC0, 0x40FFC0):
-        if base + 0x40 <= len(rom) and rom[base + 0x15] & 0x0F in (0, 1, 2, 5) and 0x03 <= rom[base + 0x16] & 0x0F <= 0x06 \
-                and rom[base + 0x16] >> 4 == 1 and rom[base + 0x3D] >= 0x80:
-            return True
-    return False
-
-
 def listed(text, rommap):
     out = set()
     for block in text.split('[[func]]')[1:]:
@@ -262,10 +250,6 @@ def main():
         d = Descent(rom, a.dispatch_ptr, a.dispatch_ptr_long)
     except ValueError as e:
         print(f'static_seed.py: {e}: no compile list seeded', file=sys.stderr)
-        return 0
-    if gsu_board(rom):
-        print('static_seed.py: Super FX board: compiled code does not model the GSU holding the cartridge RAM/ROM '
-              'buses, so the S-CPU runs interpreted (no compile list seeded)', file=sys.stderr)
         return 0
     if not a.no_reset_sim:
         # what the start-up code leaves in work RAM (interrupt trampolines, code copied from ROM): see reset_sim.py

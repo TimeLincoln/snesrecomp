@@ -14,7 +14,7 @@ import json, os, sys
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from rommap import RomMap  # noqa: E402
-from static_seed import listed, gsu_board  # noqa: E402
+from static_seed import listed  # noqa: E402
 
 
 def targets(captures, rommap):
@@ -37,8 +37,6 @@ def main():
         print(__doc__); return 2
     project, rom_path, captures = args[0], args[1], args[2:]
     rom = open(rom_path, 'rb').read()
-    if gsu_board(rom):
-        print('dyn_seed.py: Super FX board: nothing seeded (see static_seed.gsu_board)', file=sys.stderr); return 0
     rm = RomMap(rom)
     symbols = os.path.join(project, 'recomp', 'symbols.toml')
     have = listed(open(symbols).read(), rm)

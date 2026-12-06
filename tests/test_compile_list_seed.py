@@ -220,10 +220,13 @@ def test_entries_file_and_write_entries_round_trip(tmp_path):
     assert 0x008100 in funcs and 0x008300 in funcs
 
 
-def test_gsu_board_is_left_unseeded(tmp_path):
-    rom = synth("gsu"); code(rom, 0x8000, 0x80, 0xFE)
+def test_gsu_board_is_seeded(tmp_path):
+    rom = synth("gsu")
+    rom[0x7FFC:0x7FFE] = struct.pack("<H", 0x8000)
+    rom[0x0000:0x0006] = bytes([0x18, 0xFB, 0x20, 0x00, 0x90, 0xDB])   # CLC XCE JSR $9000 STP
+    rom[0x1000] = 0x60
     funcs, _ = seeded(tmp_path, bytes(rom))
-    assert funcs == {}
+    assert 0x009000 in funcs
 
 
 def test_hirom_seeding(tmp_path):
