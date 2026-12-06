@@ -1493,6 +1493,7 @@ static void aot_resume_bits_build(void) {
     s_resume_bits_n = n;
 }
 int cpu_aot_resume_pc_may_hit(uint32 pc24) {
+    if (!cpu_aot_resume_count()) return 0;
     const AotResumeEntry *entries = s_program_dispatch ? s_program_resumes : g_aot_resume_table;
     if (entries != s_resume_bits_for || cpu_aot_resume_count() != s_resume_bits_n) aot_resume_bits_build();
     if (!s_resume_bits) return 1;
