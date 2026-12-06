@@ -45,6 +45,28 @@ static void expect(uint32_t got, uint32_t cx4_cycles) {
   assert(got + 2 >= want && got <= want + 2);
 }
 
+/* Clocks the status stays busy after a $7F48 page load (called twice in a
+ * row: the second one is a refill of an unchanged page). */
+static uint32_t refill_clocks(int second) {
+  uint8_t rom[32768] = {0};
+  Cx4 *c = cx4_create(rom, sizeof rom, NULL, 0);
+  assert(c);
+  uint64_t t = 1000;
+  cx4_sync(c, t);
+  cx4_write(c, 0x7f49, 0); cx4_write(c, 0x7f4a, 0x80); cx4_write(c, 0x7f4b, 0);
+  for (int pass = 0; pass < 1 + second; pass++) {
+    const uint64_t t0 = t;
+    cx4_write(c, 0x7f48, 0);
+    uint32_t busy = 0;
+    for (int i = 0; i < 20000; i++) {
+      cx4_sync(c, ++t);
+      if (cx4_read(c, 0x7f5e) & 0x40) busy = (uint32_t)(t - t0);
+    }
+    if (pass == second) { cx4_destroy(c); return busy; }
+  }
+  return 0;
+}
+
 int main(void) {
   set_env("SNESRECOMP_TIMING_REF", NULL);
   assert(snes_timing_ref() == SNES_TIMING_REF_BSNES);       /* default */
@@ -68,6 +90,13 @@ int main(void) {
   }
   set_env("SNESRECOMP_TIMING_REF", NULL);
   expect(run_clocks(0x33), 256 * 4 + 6);                     /* default = bsnes */
+
+  /* $7F48: bsnes loads once and skips a cached page; the status never shows
+   * the load. fpga refills every time and is busy for the whole span. */
+  assert(refill_clocks(0) == 0 && refill_clocks(1) == 0);
+  set_env("SNESRECOMP_TIMING_REF", "fpga");
+  expect(refill_clocks(0), 512 * 4);
+  expect(refill_clocks(1), 512 * 4);
   puts("cx4_timing_ref_test: PASS");
   return 0;
 }
