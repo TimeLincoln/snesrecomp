@@ -8,6 +8,7 @@
 #include <string.h>
 #include <time.h>
 #include "interp_bridge.h"
+#include "interp_handback_stats.h"  /* SNESRECOMP_HANDBACK_STATS hooks (off by default) */
 #include "cpu_plain_rom_read.h"
 #include "interp816.h"
 #include "tier2_capture.h"
@@ -2211,6 +2212,7 @@ static uint32_t aot_resume_return_pc(CpuState *cpu, uint16_t entry_s, uint8_t hr
  * `start=`). */
 void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16) {
     const uint32_t pc24 = ((uint32_t)cpu->PB << 16) | (pc16 & 0xFFFF);
+    if (g_interp_hb_stats_on) interp_hb_stats_insn();
     /* The latest instruction now, for an event the next beam walk places. */
     s_aot_insn.pc24 = pc24;
     s_aot_insn.start = cpu->master_cycles;
@@ -2287,6 +2289,8 @@ RecompReturn interp_bridge_aot_rti(CpuState *cpu, uint32 popped_pc24) {
 }
 
 RecompReturn interp_bridge_lle_yield_unwind(CpuState *cpu, uint32 resume_pc24) {
+    if (g_interp_hb_stats_on)
+        interp_hb_stats_unwind(cpu, resume_pc24, s_lle_next_unwind_is_deadline, s_lle_master_deadline);
     /* DIAGNOSTIC (SNESRECOMP_TRAP_YIELD=<lo>-<hi> hex pc24 range): print every
      * LLE yield unwind whose resume PC falls in the range, with the live guest
      * S and the function that yielded. A yield mid-body returns the unwind
@@ -4017,14 +4021,19 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
              * fallback: unmodeled, MMIO, a pointer it cannot preview). Run it here
              * once; resuming at it again would hand it back again, forever. */
             const int resume_skip = aot_resume_take_handback(pc_before);
+            /* Outcome for the stats (reason codes: interp_handback_stats.h). */
+            int hb_r = resume_skip ? 2 : !s_aot_resume_n ? 1 : in.e ? 6 : 3;
             if (s_aot_resume_n && !in.e && !resume_skip) {
                 /* A suspended frame continues here (its record's S). */
                 while (s_aot_resume_n && in.sp > s_aot_resume[s_aot_resume_n - 1].s)
                     s_aot_resume_n--;
                 const AotResumeRec *r = s_aot_resume_n ? &s_aot_resume[s_aot_resume_n - 1] : NULL;
+                if (!r) hb_r = 1;
                 if (r && in.sp == r->s) {
                     s_aot_resume_n--;
+                    hb_r = 4;
                     if (!r->pc || cpu_dispatch_pc_matches(r->pc, pc_before)) {
+                        hb_r = 5;
                         sync_interp_to_cpu(&in, cpu);
                         resume_fn = cpu_aot_resume_variant(cpu, pc_before, r->fn);
                         if (resume_fn) {
@@ -4036,11 +4045,13 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
                             resume_entry_s = r->entry_s;
                             resume_hrv = r->hrv;
                             s_native_resumes++;
+                            if (g_interp_hb_stats_on) interp_hb_stats_resume(0);
                             goto aot_bounce;
                         }
                     }
                 }
             }
+            if (g_interp_hb_stats_on) interp_hb_stats_resume(hb_r);
         }
         const uint8_t coverage_mx = (uint8_t)((in.mf << 1) | in.xf);
         const uint8_t coverage_e = in.e;
@@ -4124,6 +4135,7 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
             }
             g_interp_bridge_steps++;
             cpu->cycles        += (uint64_t)_cyc;
+            if (g_interp_hb_stats_on) interp_hb_stats_step(pc_before, (unsigned)_cyc, in.sp, steps == 0);
             interp816_account(INTERP816_DOMAIN_SCPU, (uint64_t)_cyc);
             cpu->master_cycles += _master;
             if (irq_poll_sees_old_i(op))
@@ -4356,9 +4368,11 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
                 interp_edge_note(pc_before, target, INTERP_EDGE_AOT_CALL, op,
                                  (uint16_t)_sp_pre);
                 g_interp_wlog_pc24 = 0;
+                if (g_interp_hb_stats_on) interp_hb_stats_run_begin(resume_fn != NULL, cpu->cycles);
                 RecompReturn _air = resume_fn
                     ? cpu_dispatch_resume_paired(cpu, target, resume_entry_s, _fs, resume_fn)
                     : cpu_dispatch_pc_paired(cpu, target, _fs);
+                if (g_interp_hb_stats_on && resume_fn) interp_hb_stats_run_end(cpu->cycles);
                 if (s_apu_pending_master) {
                     snes_refresh_charge();
                     cpu_aot_instruction_boundary(cpu);
@@ -5199,6 +5213,7 @@ RecompReturn interp_tier_dispatch_tail_ex(CpuState *cpu, uint32_t target_pc24,
      * AOT tail fallbacks retain the balanced nested-interpreter path below. */
     aot_resume_note_handback(target_pc24, site_pc24);
     if (s_interp_bounce_owner_depth > 0) {
+        if (g_interp_hb_stats_on) interp_hb_stats_tail(site_pc24, target_pc24);
         aot_resume_capture_tail(cpu, target_pc24, entry_s, hrv);
         return interp_bridge_lle_yield_unwind(cpu, target_pc24);
     }
@@ -5218,6 +5233,7 @@ RecompReturn interp_tier_dispatch_tail_ex(CpuState *cpu, uint32_t target_pc24,
  * back to the stack-safe abandon so we are never worse than the drop path. */
 RecompReturn interp_tier_dispatch_balanced(CpuState *cpu, uint32_t target_pc24,
     uint32_t site_pc24, uint16_t entry_s, uint8_t hrv, bool from_indirect) {
+    if (g_interp_hb_stats_on) interp_hb_stats_balanced(target_pc24);
     interp_tier_note(target_pc24);
     const uint8_t mx = tier2_entry_mx(cpu);
     const uint8_t kind = from_indirect ? TIER2_KIND_INDIRECT_GOTO
