@@ -520,8 +520,9 @@ static Sa1 *boot_at(uint8_t *bwram, uint32_t cpu_bus_address, uint16_t vector) {
  * ROM from clock 600, open) up to `end`. */
 static void loop_log(Sa1 *chip, uint64_t end, int env) {
   uint64_t at = 0;
-  if (env == 1) {
-    for (; at < 600; at += 6) note(chip, at, 6, 0x008000, SA1_CPU_CYCLE_BUS);
+  if (env == 1 || env == 3) {
+    const uint32_t address = env == 1 ? 0x008000 : 0x7e0000;   /* the wait is on ROM (shared) or on WRAM (nothing the SA-1 shares) */
+    for (; at < 600; at += 6) note(chip, at, 6, address, SA1_CPU_CYCLE_BUS);
     note(chip, at, 6, 0, SA1_CPU_CYCLE_IDLE);
     return;
   }
@@ -584,7 +585,8 @@ static void wait_loop_skip(void) {
   char what[160];
   struct { int kind, env, act; uint64_t when; int skips; const char *name; } scenes[] = {
     {0, 0, 0, 0, 1,  "flag poll on contiguous log, runs on"},
-    {0, 1, 0, 0, 1,  "flag poll in an S-CPU wait"},
+    {0, 1, 0, 0, 1,  "flag poll in an S-CPU wait on ROM"},
+    {0, 3, 0, 0, 1,  "flag poll in an S-CPU wait on WRAM"},
     {0, 2, 0, 0, -1, "flag poll on an irregular log"},   /* the fast model has no waits: skipped; else only where the log repeats */
     {1, 0, 0, 0, 0,  "a loop that stores is not skipped"},
     {1, 1, 0, 0, 0,  "a loop that stores in a wait is not skipped"},
@@ -616,7 +618,7 @@ static void wait_loop_skip(void) {
   static const int kinds[3][2] = {{0, 3}, {2, 2}, {2, 4}};
   unsigned exits = 0, exits_after_skip = 0, exits_by[4] = {0, 0, 0, 0};
   for (int act = 1; act <= 3; act++) {
-    for (int env = 0; env < 2; env++) {
+    for (int env = 0; env < 4; env += env == 1 ? 2 : 1) {   /* logs 0, 1 and 3 */
       for (int variant = 0; variant < 2; variant++) {
         const int kind = kinds[act - 1][variant];
         if (kind == 2 && variant == 1 && act != 3) continue;
