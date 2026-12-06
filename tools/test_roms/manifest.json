@@ -130,10 +130,9 @@
      "Failed"
     ]
    },
-   "reason": "bsnes PASSED TESTS; ours Failed 02 (checksum C9D2CBAF)",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -143,7 +142,7 @@
    "sha256": "2ed302c5b989675d4ab6b40001fd5166ac4c6e0188a6b1b6df878e4608999c03",
    "frames": [
     600,
-    1800
+    2600
    ],
    "tag": "smp",
    "verdict": {
@@ -155,10 +154,9 @@
      "Failed"
     ]
    },
-   "reason": "ours Failed 02, same screen as spc_mem_access_times",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -436,10 +434,9 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "bsnes Passed, ours Failed after the second row (table stops at 1A)",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {

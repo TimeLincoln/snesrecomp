@@ -20,9 +20,9 @@ static const int cyclesPerOpcode[256] = {
   2, 8, 4, 5, 4, 5, 5, 6, 5, 5, 5, 5, 2, 2, 3, 6,
   2, 8, 4, 5, 3, 4, 3, 6, 2, 6, 5, 4, 5, 2, 4, 5,
   2, 8, 4, 5, 4, 5, 5, 6, 5, 5, 5, 5, 2, 2, 12,5,
-  2, 8, 4, 5, 3, 4, 3, 6, 2, 6, 4, 4, 5, 2, 4, 4,
+  3, 8, 4, 5, 3, 4, 3, 6, 2, 6, 4, 4, 5, 2, 4, 4,
   2, 8, 4, 5, 4, 5, 5, 6, 5, 5, 5, 5, 2, 2, 3, 4,
-  2, 8, 4, 5, 4, 5, 4, 7, 2, 5, 6, 4, 5, 2, 4, 9,
+  3, 8, 4, 5, 4, 5, 4, 7, 2, 5, 6, 4, 5, 2, 4, 9,
   2, 8, 4, 5, 5, 6, 6, 7, 4, 5, 5, 5, 2, 2, 6, 3,
   2, 8, 4, 5, 3, 4, 3, 6, 2, 4, 5, 3, 4, 3, 4, 3,
   2, 8, 4, 5, 4, 5, 5, 6, 3, 4, 5, 4, 2, 2, 4, 3
@@ -46,18 +46,273 @@ static void spc_doOpcode(Spc* spc, uint8_t opcode);
 
 // addressing modes and opcode functions not declared, only used after defintions
 
-/* The core's access order differs from the S-SMP's in two families; map its
- * access number to the hardware cycle. dp,dp operations read the source
- * before fetching the destination operand (core: both operands first), and
- * word reads idle a cycle between the low and the high byte. */
+/* The core runs an opcode's accesses in an order and a number that differ from the S-SMP's cycles: it makes no access
+ * for the cycles the hardware spends on a dummy read or an internal operation (a one-byte opcode's second cycle, the
+ * cycle before an indexed or stack access, ...), and dp,dp operations read the source before fetching the destination
+ * operand. This table gives, per opcode, the hardware cycle of each of the core's accesses in the order it makes them
+ * (the S-SMP's per-cycle bus pattern, measured on the FPGA SMP in simulation; tests/spc/spc_bus_test.c holds the
+ * expected patterns). A port or timer access lands on its cycle through it (apu.c). */
+static const uint8_t spc_accessCycleTab[256][6] = {
+  {0, 0, 0, 0, 0, 0}, /* 00 */
+  {0, 3, 4, 6, 7, 0}, /* 01 */
+  {0, 1, 2, 3, 0, 0}, /* 02 */
+  {0, 1, 2, 3, 0, 0}, /* 03 */
+  {0, 1, 2, 0, 0, 0}, /* 04 */
+  {0, 1, 2, 3, 0, 0}, /* 05 */
+  {0, 2, 0, 0, 0, 0}, /* 06 */
+  {0, 1, 3, 4, 5, 0}, /* 07 */
+  {0, 1, 0, 0, 0, 0}, /* 08 */
+  {0, 1, 3, 2, 4, 5}, /* 09 */
+  {0, 1, 2, 3, 0, 0}, /* 0a */
+  {0, 1, 2, 3, 0, 0}, /* 0b */
+  {0, 1, 2, 3, 4, 0}, /* 0c */
+  {0, 2, 0, 0, 0, 0}, /* 0d */
+  {0, 1, 2, 3, 4, 5}, /* 0e */
+  {0, 2, 3, 4, 6, 7}, /* 0f */
+  {0, 1, 0, 0, 0, 0}, /* 10 */
+  {0, 3, 4, 6, 7, 0}, /* 11 */
+  {0, 1, 2, 3, 0, 0}, /* 12 */
+  {0, 1, 2, 3, 0, 0}, /* 13 */
+  {0, 1, 3, 0, 0, 0}, /* 14 */
+  {0, 1, 2, 4, 0, 0}, /* 15 */
+  {0, 1, 2, 4, 0, 0}, /* 16 */
+  {0, 1, 2, 3, 5, 0}, /* 17 */
+  {0, 2, 1, 3, 4, 0}, /* 18 */
+  {0, 2, 3, 4, 0, 0}, /* 19 */
+  {0, 1, 2, 4, 3, 5}, /* 1a */
+  {0, 1, 3, 4, 0, 0}, /* 1b */
+  {0, 0, 0, 0, 0, 0}, /* 1c */
+  {0, 0, 0, 0, 0, 0}, /* 1d */
+  {0, 1, 2, 3, 0, 0}, /* 1e */
+  {0, 1, 2, 4, 5, 0}, /* 1f */
+  {0, 0, 0, 0, 0, 0}, /* 20 */
+  {0, 3, 4, 6, 7, 0}, /* 21 */
+  {0, 1, 2, 3, 0, 0}, /* 22 */
+  {0, 1, 2, 3, 0, 0}, /* 23 */
+  {0, 1, 2, 0, 0, 0}, /* 24 */
+  {0, 1, 2, 3, 0, 0}, /* 25 */
+  {0, 2, 0, 0, 0, 0}, /* 26 */
+  {0, 1, 3, 4, 5, 0}, /* 27 */
+  {0, 1, 0, 0, 0, 0}, /* 28 */
+  {0, 1, 3, 2, 4, 5}, /* 29 */
+  {0, 1, 2, 3, 0, 0}, /* 2a */
+  {0, 1, 2, 3, 0, 0}, /* 2b */
+  {0, 1, 2, 3, 4, 0}, /* 2c */
+  {0, 2, 0, 0, 0, 0}, /* 2d */
+  {0, 1, 2, 3, 0, 0}, /* 2e */
+  {0, 1, 0, 0, 0, 0}, /* 2f */
+  {0, 1, 0, 0, 0, 0}, /* 30 */
+  {0, 3, 4, 6, 7, 0}, /* 31 */
+  {0, 1, 2, 3, 0, 0}, /* 32 */
+  {0, 1, 2, 3, 0, 0}, /* 33 */
+  {0, 1, 3, 0, 0, 0}, /* 34 */
+  {0, 1, 2, 4, 0, 0}, /* 35 */
+  {0, 1, 2, 4, 0, 0}, /* 36 */
+  {0, 1, 2, 3, 5, 0}, /* 37 */
+  {0, 2, 1, 3, 4, 0}, /* 38 */
+  {0, 2, 3, 4, 0, 0}, /* 39 */
+  {0, 1, 2, 4, 3, 5}, /* 3a */
+  {0, 1, 3, 4, 0, 0}, /* 3b */
+  {0, 0, 0, 0, 0, 0}, /* 3c */
+  {0, 0, 0, 0, 0, 0}, /* 3d */
+  {0, 1, 2, 0, 0, 0}, /* 3e */
+  {0, 1, 2, 3, 4, 0}, /* 3f */
+  {0, 0, 0, 0, 0, 0}, /* 40 */
+  {0, 3, 4, 6, 7, 0}, /* 41 */
+  {0, 1, 2, 3, 0, 0}, /* 42 */
+  {0, 1, 2, 3, 0, 0}, /* 43 */
+  {0, 1, 2, 0, 0, 0}, /* 44 */
+  {0, 1, 2, 3, 0, 0}, /* 45 */
+  {0, 2, 0, 0, 0, 0}, /* 46 */
+  {0, 1, 3, 4, 5, 0}, /* 47 */
+  {0, 1, 0, 0, 0, 0}, /* 48 */
+  {0, 1, 3, 2, 4, 5}, /* 49 */
+  {0, 1, 2, 3, 0, 0}, /* 4a */
+  {0, 1, 2, 3, 0, 0}, /* 4b */
+  {0, 1, 2, 3, 4, 0}, /* 4c */
+  {0, 2, 0, 0, 0, 0}, /* 4d */
+  {0, 1, 2, 3, 4, 5}, /* 4e */
+  {0, 1, 3, 4, 0, 0}, /* 4f */
+  {0, 1, 0, 0, 0, 0}, /* 50 */
+  {0, 3, 4, 6, 7, 0}, /* 51 */
+  {0, 1, 2, 3, 0, 0}, /* 52 */
+  {0, 1, 2, 3, 0, 0}, /* 53 */
+  {0, 1, 3, 0, 0, 0}, /* 54 */
+  {0, 1, 2, 4, 0, 0}, /* 55 */
+  {0, 1, 2, 4, 0, 0}, /* 56 */
+  {0, 1, 2, 3, 5, 0}, /* 57 */
+  {0, 2, 1, 3, 4, 0}, /* 58 */
+  {0, 2, 3, 4, 0, 0}, /* 59 */
+  {0, 1, 2, 3, 0, 0}, /* 5a */
+  {0, 1, 3, 4, 0, 0}, /* 5b */
+  {0, 0, 0, 0, 0, 0}, /* 5c */
+  {0, 0, 0, 0, 0, 0}, /* 5d */
+  {0, 1, 2, 3, 0, 0}, /* 5e */
+  {0, 1, 2, 0, 0, 0}, /* 5f */
+  {0, 0, 0, 0, 0, 0}, /* 60 */
+  {0, 3, 4, 6, 7, 0}, /* 61 */
+  {0, 1, 2, 3, 0, 0}, /* 62 */
+  {0, 1, 2, 3, 0, 0}, /* 63 */
+  {0, 1, 2, 0, 0, 0}, /* 64 */
+  {0, 1, 2, 3, 0, 0}, /* 65 */
+  {0, 2, 0, 0, 0, 0}, /* 66 */
+  {0, 1, 3, 4, 5, 0}, /* 67 */
+  {0, 1, 0, 0, 0, 0}, /* 68 */
+  {0, 1, 3, 2, 4, 0}, /* 69 */
+  {0, 1, 2, 3, 0, 0}, /* 6a */
+  {0, 1, 2, 3, 0, 0}, /* 6b */
+  {0, 1, 2, 3, 4, 0}, /* 6c */
+  {0, 2, 0, 0, 0, 0}, /* 6d */
+  {0, 1, 2, 3, 4, 0}, /* 6e */
+  {0, 2, 3, 0, 0, 0}, /* 6f */
+  {0, 1, 0, 0, 0, 0}, /* 70 */
+  {0, 3, 4, 6, 7, 0}, /* 71 */
+  {0, 1, 2, 3, 0, 0}, /* 72 */
+  {0, 1, 2, 3, 0, 0}, /* 73 */
+  {0, 1, 3, 0, 0, 0}, /* 74 */
+  {0, 1, 2, 4, 0, 0}, /* 75 */
+  {0, 1, 2, 4, 0, 0}, /* 76 */
+  {0, 1, 2, 3, 5, 0}, /* 77 */
+  {0, 2, 1, 3, 0, 0}, /* 78 */
+  {0, 2, 3, 0, 0, 0}, /* 79 */
+  {0, 1, 2, 4, 0, 0}, /* 7a */
+  {0, 1, 3, 4, 0, 0}, /* 7b */
+  {0, 0, 0, 0, 0, 0}, /* 7c */
+  {0, 0, 0, 0, 0, 0}, /* 7d */
+  {0, 1, 2, 0, 0, 0}, /* 7e */
+  {0, 2, 4, 5, 0, 0}, /* 7f */
+  {0, 0, 0, 0, 0, 0}, /* 80 */
+  {0, 3, 4, 6, 7, 0}, /* 81 */
+  {0, 1, 2, 3, 0, 0}, /* 82 */
+  {0, 1, 2, 3, 0, 0}, /* 83 */
+  {0, 1, 2, 0, 0, 0}, /* 84 */
+  {0, 1, 2, 3, 0, 0}, /* 85 */
+  {0, 2, 0, 0, 0, 0}, /* 86 */
+  {0, 1, 3, 4, 5, 0}, /* 87 */
+  {0, 1, 0, 0, 0, 0}, /* 88 */
+  {0, 1, 3, 2, 4, 5}, /* 89 */
+  {0, 1, 2, 3, 0, 0}, /* 8a */
+  {0, 1, 2, 3, 0, 0}, /* 8b */
+  {0, 1, 2, 3, 4, 0}, /* 8c */
+  {0, 1, 0, 0, 0, 0}, /* 8d */
+  {0, 3, 0, 0, 0, 0}, /* 8e */
+  {0, 2, 1, 3, 4, 0}, /* 8f */
+  {0, 1, 0, 0, 0, 0}, /* 90 */
+  {0, 3, 4, 6, 7, 0}, /* 91 */
+  {0, 1, 2, 3, 0, 0}, /* 92 */
+  {0, 1, 2, 3, 0, 0}, /* 93 */
+  {0, 1, 3, 0, 0, 0}, /* 94 */
+  {0, 1, 2, 4, 0, 0}, /* 95 */
+  {0, 1, 2, 4, 0, 0}, /* 96 */
+  {0, 1, 2, 3, 5, 0}, /* 97 */
+  {0, 2, 1, 3, 4, 0}, /* 98 */
+  {0, 2, 3, 4, 0, 0}, /* 99 */
+  {0, 1, 2, 4, 0, 0}, /* 9a */
+  {0, 1, 3, 4, 0, 0}, /* 9b */
+  {0, 0, 0, 0, 0, 0}, /* 9c */
+  {0, 0, 0, 0, 0, 0}, /* 9d */
+  {0, 0, 0, 0, 0, 0}, /* 9e */
+  {0, 0, 0, 0, 0, 0}, /* 9f */
+  {0, 0, 0, 0, 0, 0}, /* a0 */
+  {0, 3, 4, 6, 7, 0}, /* a1 */
+  {0, 1, 2, 3, 0, 0}, /* a2 */
+  {0, 1, 2, 3, 0, 0}, /* a3 */
+  {0, 1, 2, 0, 0, 0}, /* a4 */
+  {0, 1, 2, 3, 0, 0}, /* a5 */
+  {0, 2, 0, 0, 0, 0}, /* a6 */
+  {0, 1, 3, 4, 5, 0}, /* a7 */
+  {0, 1, 0, 0, 0, 0}, /* a8 */
+  {0, 1, 3, 2, 4, 5}, /* a9 */
+  {0, 1, 2, 3, 0, 0}, /* aa */
+  {0, 1, 2, 3, 0, 0}, /* ab */
+  {0, 1, 2, 3, 4, 0}, /* ac */
+  {0, 1, 0, 0, 0, 0}, /* ad */
+  {0, 3, 0, 0, 0, 0}, /* ae */
+  {0, 3, 0, 0, 0, 0}, /* af */
+  {0, 1, 0, 0, 0, 0}, /* b0 */
+  {0, 3, 4, 6, 7, 0}, /* b1 */
+  {0, 1, 2, 3, 0, 0}, /* b2 */
+  {0, 1, 2, 3, 0, 0}, /* b3 */
+  {0, 1, 3, 0, 0, 0}, /* b4 */
+  {0, 1, 2, 4, 0, 0}, /* b5 */
+  {0, 1, 2, 4, 0, 0}, /* b6 */
+  {0, 1, 2, 3, 5, 0}, /* b7 */
+  {0, 2, 1, 3, 4, 0}, /* b8 */
+  {0, 2, 3, 4, 0, 0}, /* b9 */
+  {0, 1, 2, 4, 0, 0}, /* ba */
+  {0, 1, 3, 4, 0, 0}, /* bb */
+  {0, 0, 0, 0, 0, 0}, /* bc */
+  {0, 0, 0, 0, 0, 0}, /* bd */
+  {0, 0, 0, 0, 0, 0}, /* be */
+  {0, 2, 0, 0, 0, 0}, /* bf */
+  {0, 0, 0, 0, 0, 0}, /* c0 */
+  {0, 3, 4, 6, 7, 0}, /* c1 */
+  {0, 1, 2, 3, 0, 0}, /* c2 */
+  {0, 1, 2, 3, 0, 0}, /* c3 */
+  {0, 1, 2, 3, 0, 0}, /* c4 */
+  {0, 1, 2, 3, 4, 0}, /* c5 */
+  {0, 2, 3, 0, 0, 0}, /* c6 */
+  {0, 1, 3, 4, 5, 6}, /* c7 */
+  {0, 1, 0, 0, 0, 0}, /* c8 */
+  {0, 1, 2, 3, 4, 0}, /* c9 */
+  {0, 1, 2, 3, 5, 0}, /* ca */
+  {0, 1, 2, 3, 0, 0}, /* cb */
+  {0, 1, 2, 3, 4, 0}, /* cc */
+  {0, 1, 0, 0, 0, 0}, /* cd */
+  {0, 2, 0, 0, 0, 0}, /* ce */
+  {0, 0, 0, 0, 0, 0}, /* cf */
+  {0, 1, 0, 0, 0, 0}, /* d0 */
+  {0, 3, 4, 6, 7, 0}, /* d1 */
+  {0, 1, 2, 3, 0, 0}, /* d2 */
+  {0, 1, 2, 3, 0, 0}, /* d3 */
+  {0, 1, 3, 4, 0, 0}, /* d4 */
+  {0, 1, 2, 4, 5, 0}, /* d5 */
+  {0, 1, 2, 4, 5, 0}, /* d6 */
+  {0, 1, 2, 3, 5, 6}, /* d7 */
+  {0, 1, 2, 3, 0, 0}, /* d8 */
+  {0, 1, 3, 4, 0, 0}, /* d9 */
+  {0, 1, 2, 3, 4, 0}, /* da */
+  {0, 1, 3, 4, 0, 0}, /* db */
+  {0, 0, 0, 0, 0, 0}, /* dc */
+  {0, 0, 0, 0, 0, 0}, /* dd */
+  {0, 1, 3, 2, 0, 0}, /* de */
+  {0, 0, 0, 0, 0, 0}, /* df */
+  {0, 0, 0, 0, 0, 0}, /* e0 */
+  {0, 3, 4, 6, 7, 0}, /* e1 */
+  {0, 1, 2, 3, 0, 0}, /* e2 */
+  {0, 1, 2, 3, 0, 0}, /* e3 */
+  {0, 1, 2, 0, 0, 0}, /* e4 */
+  {0, 1, 2, 3, 0, 0}, /* e5 */
+  {0, 2, 0, 0, 0, 0}, /* e6 */
+  {0, 1, 3, 4, 5, 0}, /* e7 */
+  {0, 1, 0, 0, 0, 0}, /* e8 */
+  {0, 1, 2, 3, 0, 0}, /* e9 */
+  {0, 1, 2, 3, 4, 0}, /* ea */
+  {0, 1, 2, 0, 0, 0}, /* eb */
+  {0, 1, 2, 3, 0, 0}, /* ec */
+  {0, 0, 0, 0, 0, 0}, /* ed */
+  {0, 2, 0, 0, 0, 0}, /* ee */
+  {0, 0, 0, 0, 0, 0}, /* ef */
+  {0, 1, 0, 0, 0, 0}, /* f0 */
+  {0, 3, 4, 6, 7, 0}, /* f1 */
+  {0, 1, 2, 3, 0, 0}, /* f2 */
+  {0, 1, 2, 3, 0, 0}, /* f3 */
+  {0, 1, 3, 0, 0, 0}, /* f4 */
+  {0, 1, 2, 4, 0, 0}, /* f5 */
+  {0, 1, 2, 4, 0, 0}, /* f6 */
+  {0, 1, 2, 3, 5, 0}, /* f7 */
+  {0, 1, 2, 0, 0, 0}, /* f8 */
+  {0, 1, 3, 0, 0, 0}, /* f9 */
+  {0, 1, 3, 2, 4, 0}, /* fa */
+  {0, 1, 3, 0, 0, 0}, /* fb */
+  {0, 0, 0, 0, 0, 0}, /* fc */
+  {0, 0, 0, 0, 0, 0}, /* fd */
+  {0, 1, 0, 0, 0, 0}, /* fe */
+  {0, 0, 0, 0, 0, 0}, /* ff */
+};
+
 static uint8_t spc_hwCycle(const Spc* spc, uint8_t idx) {
-  switch (spc->op) {
-    case 0x09: case 0x29: case 0x49: case 0x69: case 0x89: case 0xa9: case 0xfa:
-      return idx == 2 ? 3 : idx == 3 ? 2 : idx;
-    case 0x5a: case 0x7a: case 0x9a: case 0xba:
-      return idx == 3 ? 4 : idx;
-  }
-  return idx;
+  return idx < sizeof(spc_accessCycleTab[0]) ? spc_accessCycleTab[spc->op][idx] : idx;
 }
 
 /* Out of line and by value: taking the address of spc_read's argument there would cost every access a stack slot. */
@@ -66,10 +321,19 @@ __attribute__((noinline, cold)) static void spc_accountAccess(Spc* spc, uint16_t
   apu_cycleCost(spc->apu, &adr, &cost, &ticks);
   spc->costAcc += cost;
   spc->tickAcc += ticks;
+  if (spc->accessCycle < sizeof spc->cycTick) spc->cycTick[spc->accessCycle] = ticks;
 }
+
+#ifdef SNESRECOMP_SPC_BUS_LOG
+/* Test seam (tests/spc, the FPGA microtest harness): every bus access of a run, with its hardware cycle. */
+extern void spc_busLog(uint8_t idx, uint8_t cycle, uint16_t adr, int write, uint8_t val);
+#endif
 
 static uint8_t spc_read(Spc* spc, uint16_t adr) {
   uint8_t cycle = spc_hwCycle(spc, spc->busIdx++);
+#ifdef SNESRECOMP_SPC_BUS_LOG
+  if (!spc->dry) spc_busLog(spc->busIdx - 1, cycle, adr, 0, 0);
+#endif
   if (spc->dry) {
     if (adr >= 0xf4 && adr <= 0xf7) {
       if ((int)cycle > spc->dryLastPort) spc->dryLastPort = (int8_t)cycle;
@@ -84,11 +348,12 @@ static uint8_t spc_read(Spc* spc, uint16_t adr) {
 }
 
 static void spc_write(Spc* spc, uint16_t adr, uint8_t val) {
-  spc->accessCycle = spc->busIdx++;
+  spc->accessCycle = spc_hwCycle(spc, spc->busIdx++);
+#ifdef SNESRECOMP_SPC_BUS_LOG
+  if (!spc->dry) spc_busLog(spc->busIdx - 1, spc->accessCycle, adr, 1, val);
+#endif
   if (spc->dry) {
-    if (adr >= 0xf4 && adr <= 0xf7 && spc->dryPortWrites < 4)
-      spc->dryPortWrite[spc->dryPortWrites++] = (int8_t)spc->dryWrites;
-    spc->dryWrites++;
+    if (adr >= 0xf4 && adr <= 0xf7 && (int)spc->accessCycle > spc->dryLastPort) spc->dryLastPort = (int8_t)spc->accessCycle;
     return;
   }
   if (__builtin_expect(apu_waitStates(spc->apu), 0)) spc_accountAccess(spc, adr);
@@ -150,9 +415,7 @@ static uint32_t s_spc_trace_head = 0;
 static uint32_t s_spc_trace_count = 0;
 static int s_spc_trace_on = -1;
 
-/* A store's write is its last cycle (the read before it, if any, is the
- * hardware's dummy read), a word store's two writes its last two: the n-th of
- * N writes lands on cycle cycles - N + n. Reads land on their access number. */
+/* The hardware cycle of the last port access of the next opcode (spc_accessCycleTab). */
 int spc_probePortCycle(Spc* spc) {
   if (spc->stopped) return -1;
   Spc saved = *spc;
@@ -167,12 +430,7 @@ int spc_probePortCycle(Spc* spc) {
   spc->cyclesUsed = cyclesPerOpcode[opcode];
   spc_doOpcode(spc, opcode);
   int last = spc->dryLastPort;
-  int cycles = spc->cyclesUsed;
-  if (last >= cycles) last = cycles - 1;
-  for (int i = 0; i < spc->dryPortWrites; i++) {
-    int c = cycles - spc->dryWrites + spc->dryPortWrite[i];
-    if (c > last) last = c;
-  }
+  if (last >= spc->cyclesUsed) last = spc->cyclesUsed - 1;
   *spc = saved;
   return last;
 }
@@ -194,6 +452,11 @@ int spc_runOpcode(Spc* spc) {
   spc->busIdx = 0;
   spc->accessCycle = 0;
   spc->costAcc = spc->tickAcc = 0;
+  if (apu_waitStates(spc->apu)) {   /* cycles that make no access are idle cycles at the internal wait state */
+    uint8_t cost, ticks;
+    apu_cycleCost(spc->apu, NULL, &cost, &ticks);
+    memset(spc->cycTick, ticks, sizeof spc->cycTick);
+  }
   if(spc->stopped) { apu_setOpCost(spc->apu, 0, 0); return 1; }
   spc->opPc = spc->pc;
   spc->op = apu_cpuRead(spc->apu, spc->pc);  /* plain memory: spc_hwCycle needs it first */
@@ -701,6 +964,7 @@ static void spc_doOpcode(Spc* spc, uint8_t opcode) {
     case 0x0e: { // tset1 abs
       uint16_t adr = spc_adrAbs(spc);
       uint8_t val = spc_read(spc, adr);
+      spc_read(spc, adr);  /* the S-SMP reads the operand twice */
       uint8_t result = spc->a + (val ^ 0xff) + 1;
       spc_setZN(spc, result);
       spc_write(spc, adr, val | spc->a);
@@ -955,6 +1219,7 @@ static void spc_doOpcode(Spc* spc, uint8_t opcode) {
     case 0x4e: { // tclr1 abs
       uint16_t adr = spc_adrAbs(spc);
       uint8_t val = spc_read(spc, adr);
+      spc_read(spc, adr);  /* the S-SMP reads the operand twice */
       uint8_t result = spc->a + (val ^ 0xff) + 1;
       spc_setZN(spc, result);
       spc_write(spc, adr, val & ~spc->a);
