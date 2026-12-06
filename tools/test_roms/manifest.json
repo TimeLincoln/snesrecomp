@@ -434,10 +434,9 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "bsnes Passed, ours Failed after the second row (table stops at 1A)",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
