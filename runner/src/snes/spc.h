@@ -45,6 +45,9 @@ struct Spc {
   uint8_t dryWrites;    /* writes seen in a probe */
   int8_t dryPortWrite[4]; /* write ordinal of each port write in a probe */
   uint8_t dryPortWrites;
+  /* Wait-state accounting of the running opcode (TEST bits 4-7, apu.c): cost and timer ticks so far. */
+  uint16_t costAcc;
+  uint16_t tickAcc;
 };
 
 Spc* spc_init(Apu* apu);

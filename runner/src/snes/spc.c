@@ -60,6 +60,13 @@ static uint8_t spc_hwCycle(const Spc* spc, uint8_t idx) {
   return idx;
 }
 
+static void spc_accountAccess(Spc* spc, const uint16_t* adr) {
+  uint8_t cost, ticks;
+  apu_cycleCost(spc->apu, adr, &cost, &ticks);
+  spc->costAcc += cost;
+  spc->tickAcc += ticks;
+}
+
 static uint8_t spc_read(Spc* spc, uint16_t adr) {
   uint8_t cycle = spc_hwCycle(spc, spc->busIdx++);
   if (spc->dry) {
@@ -71,6 +78,7 @@ static uint8_t spc_read(Spc* spc, uint16_t adr) {
     return apu_cpuRead(spc->apu, adr);  /* plain memory: no side effect */
   }
   spc->accessCycle = cycle;
+  if (apu_waitStates(spc->apu)) spc_accountAccess(spc, &adr);
   return apu_cpuRead(spc->apu, adr);
 }
 
@@ -82,6 +90,7 @@ static void spc_write(Spc* spc, uint16_t adr, uint8_t val) {
     spc->dryWrites++;
     return;
   }
+  if (apu_waitStates(spc->apu)) spc_accountAccess(spc, &adr);
   apu_cpuWrite(spc->apu, adr, val);
 }
 
@@ -171,7 +180,8 @@ int spc_runOpcode(Spc* spc) {
   spc->cyclesUsed = 0;
   spc->busIdx = 0;
   spc->accessCycle = 0;
-  if(spc->stopped) return 1;
+  spc->costAcc = spc->tickAcc = 0;
+  if(spc->stopped) { apu_setOpCost(spc->apu, 0, 0); return 1; }
   spc->opPc = spc->pc;
   spc->op = apu_cpuRead(spc->apu, spc->pc);  /* plain memory: spc_hwCycle needs it first */
   uint8_t opcode = spc_readOpcode(spc);
@@ -217,6 +227,17 @@ int spc_runOpcode(Spc* spc) {
     }
     s_spc_trace_count = 0;  /* dump once */
   }
+  if (apu_waitStates(spc->apu)) {
+    /* The cycles the core does not make as bus accesses (internal operation, taken-branch cycles) are idle
+     * cycles at the internal wait state. */
+    uint8_t cost, ticks;
+    apu_cycleCost(spc->apu, NULL, &cost, &ticks);
+    const int idle = spc->cyclesUsed > spc->busIdx ? spc->cyclesUsed - spc->busIdx : 0;
+    const unsigned c = spc->costAcc + idle * cost, t = spc->tickAcc + idle * ticks;
+    apu_setOpCost(spc->apu, c, t);
+    return c > 255 ? 255 : (int)c;
+  }
+  apu_setOpCost(spc->apu, 0, 0);
   return spc->cyclesUsed;
 }
 
