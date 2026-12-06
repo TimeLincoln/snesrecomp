@@ -504,6 +504,11 @@ static void WaitUntil(double deadline) {
   ProfileEnd(kProfileWait, profile_start);
 }
 static double DisplayRefresh(void) {
+  /* SNESRECOMP_FAKE_REFRESH=<Hz>: report this refresh rate instead of the display's (a test aid for checking
+   * the presentation modes against a rate the machine's display does not offer; no mode is changed). */
+  static double fake = -1;
+  if (fake < 0) { const char *v = HostGetenv("FAKE_REFRESH"); fake = v ? atof(v) : 0; }
+  if (fake > 0) return fake;
   if (!g_window) return 60;
 #if SNESRECOMP_SDL3
   const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(g_window));
@@ -525,10 +530,34 @@ static double TitlePresentationHz(double refresh) {
  * simulated frame is not shown once per refresh. Simulation is untouched; only
  * when frames are presented changes. Re-evaluated as the window moves. */
 static bool g_pace_decoupled;
+/* Black frame insertion ([Graphics] BlackFrameInsertion, docs/DISPLAY_PACING.md): the multiple chosen for the
+ * current display (0 = off), the phase-lock state, whether this present is paced per refresh (set by the main
+ * loop), and whether the present being drawn is a black one. Presentation only. */
+static unsigned g_bfi_n;
+static SnesHostBfi g_bfi;
+static bool g_bfi_live, g_bfi_black;
+static void UpdateBfi(void) {
+  const char *why = NULL;
+  unsigned n = TitlePresentationHz(0) || g_config.disable_frame_delay ? 0 :
+      snes_host_bfi_multiple(g_config.bfi_mode, g_config.bfi_n, DisplayRefresh(), g_simulation_hz, false, &why);
+  if (g_config.bfi_mode != kSnesBfi_Off && !n && !why)
+    why = "the title or [General] DisableFrameDelay paces its own presentation";
+  if (n != g_bfi_n) {
+    if (n)
+      host_report_breadcrumb("black frame insertion: on, 1 lit + %u black refreshes per game frame (display %.3f Hz, game %.4f Hz, strength %u%%)",
+                             n - 1, DisplayRefresh(), g_simulation_hz, g_config.bfi_strength);
+    else
+      host_report_breadcrumb("black frame insertion: off (%s; display %.3f Hz, game %.4f Hz)",
+                             why ? why : "off", DisplayRefresh(), g_simulation_hz);
+    snes_host_bfi_reset(&g_bfi, n);
+    g_bfi_n = n;
+  }
+}
 static bool UpdatePaceDecoupled(void) {
+  UpdateBfi();
   bool want = !TitlePresentationHz(0) && !g_config.disable_frame_delay &&
-      snes_host_presentation_decoupled(g_config.presentation, DisplayRefresh(),
-                                       g_simulation_hz, false);
+      (g_bfi_n || snes_host_presentation_decoupled(g_config.presentation, DisplayRefresh(),
+                                       g_simulation_hz, false));
   bool changed = want != g_pace_decoupled;
   g_pace_decoupled = want;
   return changed;
@@ -1835,7 +1864,7 @@ static void PaceNote(char kind, unsigned frame, double a, double b, double c) {
   r->a = a - g_pace_origin; r->b = b - g_pace_origin;
   r->c = kind == 'S' ? c : c - g_pace_origin;   /* S: guest frame periods spanned */
   r->native_fill = 0; r->stream_bytes = 0; r->underflows = 0;
-  if (kind == 'P') {
+  if (kind == 'P' || kind == 'B') {
     AudioTraceStats audio;
     audio_trace_get_stats(&audio);
     r->underflows = (uint32_t)audio.output_underflows;
@@ -1854,7 +1883,7 @@ static void PaceWrite(void) {
   FILE *f = fopen(g_pace_log_path, "w");
   if (f) {
     fprintf(f, "kind,frame,t_a,t_b,t_c,native_fill,stream_bytes,underflows\n"
-               "# S: t_a=simulate start t_b=simulate end t_c=guest periods spanned; P: t_a=present start t_b=swap return\n");
+               "# S: t_a=simulate start t_b=simulate end t_c=guest periods spanned; P: t_a=present start t_b=swap return (B: the same for a black refresh of black frame insertion)\n");
     for (size_t n = 0; n < g_pace_count; ++n) {
       const PaceRow *r = &g_pace_rows[n];
       fprintf(f, "%c,%u,%.6f,%.6f,%.6f,%u,%u,%u\n", r->kind, r->frame, r->a, r->b, r->c,
@@ -1871,12 +1900,29 @@ static void PaceWrite(void) {
   free(g_pace_rows);
   g_pace_rows = NULL; g_pace_count = g_pace_capacity = 0;
 }
+/* A black (or dimmed) refresh of black frame insertion: the composed frame scaled by (100 - strength)%, alpha
+ * kept. Applied last, after the frame dumps and screenshots, so those keep showing the game frame. */
+static void BfiDim(uint8_t *buffer, int pitch, int w, int h) {
+  const unsigned keep = 100u - g_config.bfi_strength;
+  for (int y = 0; y < h; y++) {
+    uint32_t *px = (uint32_t *)(buffer + (size_t)y * (size_t)pitch);
+    if (!keep) { for (int x = 0; x < w; x++) px[x] &= 0xFF000000u; continue; }
+    for (int x = 0; x < w; x++) {
+      uint32_t v = px[x];
+      px[x] = (v & 0xFF000000u) | ((((v >> 16) & 0xFF) * keep / 100) << 16) |
+              ((((v >> 8) & 0xFF) * keep / 100) << 8) | ((v & 0xFF) * keep / 100);
+    }
+  }
+}
 static void DrawPpuFrameWithPerf(void) {
+  /* BFI: one decision per refresh, made here so every present path agrees. A present that is not paced per
+   * refresh (turbo, capture, overlays) is always lit. */
+  g_bfi_black = g_bfi_live && !snes_host_bfi_next_lit(&g_bfi, g_present_frame);
   if (!g_pace_log_path) { DrawPpuFrameWithPerfImpl(); return; }
   double t0 = MonotonicSeconds();
   DrawPpuFrameWithPerfImpl();
   double t1 = MonotonicSeconds();
-  PaceNote('P', g_present_frame, t0, t1, g_pace_last_sim_start);
+  PaceNote(g_bfi_black ? 'B' : 'P', g_present_frame, t0, t1, g_pace_last_sim_start);
 }
 static void DrawPpuFrameWithPerfImpl(void) {
   HostProfileToken profile_start = ProfileStart();
@@ -1905,6 +1951,7 @@ static void DrawPpuFrameWithPerfImpl(void) {
         if (g_game->present_hd) PrepareHdOsd(hd, surface.width, surface.height);
         SnesPresentationHistoryRecord(destination, pitch, surface.width, surface.height);
         ComposeOsd(destination, pitch, surface.width, surface.height, 1);
+        if (g_bfi_black) BfiDim(destination, pitch, surface.width, surface.height);
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
         if (g_config.output_method == kOutputMethod_OpenGL && g_hd_osd_active)
           snesrecomp_opengl_set_hd(hd, g_hd_osd, surface.width * 4);
@@ -2099,7 +2146,7 @@ static void DrawPpuFrameWithPerfImpl(void) {
         if (log_path) snprintf(path, sizeof(path), "%s", log_path);
         else snprintf(path, sizeof(path), "%s/presents.csv", dir);
         csv = fopen(path, "w");
-        if (csv) fprintf(csv, "present,frame,alpha,crc32,luma\n");
+        if (csv) fprintf(csv, "present,frame,alpha,crc32,luma,black\n");
       }
       if (csv) {
         /* A checksum and a mean over the pixels actually presented. Enough on
@@ -2115,8 +2162,8 @@ static void DrawPpuFrameWithPerfImpl(void) {
           for (int x = 0; x < w; x++)
             sum += ((px[x] >> 16) & 0xFF) + ((px[x] >> 8) & 0xFF) + (px[x] & 0xFF);
         }
-        fprintf(csv, "%u,%u,%.4f,%08x,%.3f\n", presents, g_present_frame,
-                g_present_alpha, crc, sum / (3.0 * w * h));
+        fprintf(csv, "%u,%u,%.4f,%08x,%.3f,%d\n", presents, g_present_frame,
+                g_present_alpha, crc, sum / (3.0 * w * h), g_bfi_black ? 1 : 0);
         fflush(csv);
       }
       if (dir) {
@@ -2126,6 +2173,8 @@ static void DrawPpuFrameWithPerfImpl(void) {
       ++presents;
     }
   }
+
+  if (g_bfi_black) BfiDim(pixel_buffer, pitch, present_width * render_scale, g_snes_height * render_scale);
 
 
 #if defined(SNESRECOMP_HOST_HAS_BLEND) || SNESRECOMP_FRAME_STAGING
@@ -5756,6 +5805,7 @@ error_reading:;
     bool paced_realtime = !g_turbo && !g_config.disable_frame_delay && !capture_mode;
     bool paced_custom = PresentationDecoupled() && paced_realtime;
     bool paced_vsync = PresentationVsyncDriven() && paced_realtime;
+    g_bfi_live = g_bfi_n > 0 && (paced_vsync || paced_custom);
     double video_now = MonotonicSeconds();
     if (video_now >= next_display_check) {
       if (UpdatePaceDecoupled()) {

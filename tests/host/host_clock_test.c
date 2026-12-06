@@ -136,6 +136,77 @@ int main(void) {
   assert(snes_host_presentation_decoupled(2, 60.0, SNES_HOST_NTSC_HZ, false));    /* forced decoupled */
   assert(snes_host_presentation_decoupled(2, 74.970, SNES_HOST_NTSC_HZ, true));
 
+  /* Black frame insertion: the decision (refresh, multiple, tolerance). */
+  {
+    const char *why;
+    const double pal = 50.007;
+    assert(snes_host_bfi_multiple(kSnesBfi_Off, 0, 120, sim, false, &why) == 0 && why == NULL);
+    assert(snes_host_bfi_multiple(kSnesBfi_Auto, 0, 120.0, sim, false, &why) == 2);
+    assert(snes_host_bfi_multiple(kSnesBfi_Auto, 0, 119.88, sim, false, &why) == 2);
+    assert(snes_host_bfi_multiple(kSnesBfi_Auto, 0, 180.0, sim, false, &why) == 3);
+    assert(snes_host_bfi_multiple(kSnesBfi_Auto, 0, 240.0, sim, false, &why) == 4);
+    assert(snes_host_bfi_multiple(kSnesBfi_Auto, 0, 100.0, pal, false, &why) == 2);
+    assert(snes_host_bfi_multiple(kSnesBfi_Auto, 0, 150.0, pal, false, &why) == 3);
+    assert(snes_host_bfi_multiple(kSnesBfi_Auto, 0, 200.0, pal, false, &why) == 4);
+    /* Not within 1% of a multiple: off, with a reason. */
+    assert(snes_host_bfi_multiple(kSnesBfi_Auto, 0, 74.970, sim, false, &why) == 0 && why);
+    assert(snes_host_bfi_multiple(kSnesBfi_Auto, 0, 144.0, sim, false, &why) == 0 && why);
+    assert(snes_host_bfi_multiple(kSnesBfi_Auto, 0, 165.0, sim, false, &why) == 0 && why);
+    assert(snes_host_bfi_multiple(kSnesBfi_Auto, 0, 60.0, sim, false, &why) == 0 && why);   /* multiple 1 */
+    assert(snes_host_bfi_multiple(kSnesBfi_Auto, 0, 60.0, pal, false, &why) == 0 && why);   /* PAL title on 60 Hz */
+    assert(snes_host_bfi_multiple(kSnesBfi_Auto, 0, 121.5, sim, false, &why) == 0 && why);  /* 1.2% off 2x */
+    assert(snes_host_bfi_multiple(kSnesBfi_Auto, 0, 120.0, sim, true, &why) == 0 && why);   /* variable refresh */
+    assert(snes_host_bfi_multiple(kSnesBfi_Auto, 0, NAN, sim, false, &why) == 0 && why);
+    assert(snes_host_bfi_multiple(kSnesBfi_Auto, 0, 960.0, sim, false, &why) == 0 && why);  /* 16x: above the maximum */
+    /* A fixed N must match the display too. */
+    assert(snes_host_bfi_multiple(kSnesBfi_Fixed, 2, 120.0, sim, false, &why) == 2);
+    assert(snes_host_bfi_multiple(kSnesBfi_Fixed, 4, 240.0, sim, false, &why) == 4);
+    assert(snes_host_bfi_multiple(kSnesBfi_Fixed, 2, 240.0, sim, false, &why) == 0 && why);
+    assert(snes_host_bfi_multiple(kSnesBfi_Fixed, 2, 74.970, sim, false, &why) == 0 && why);
+    assert(snes_host_bfi_multiple(kSnesBfi_Fixed, 1, 60.0, sim, false, &why) == 0 && why);
+  }
+
+  /* Simulated 120 Hz display against the emulated clock: the refresh log must alternate lit/black, and every lit
+   * refresh must show a new game frame (the log of the present path prints the same columns). */
+  for (unsigned mult = 2; mult <= 4; ++mult) {
+    SnesHostClock c;
+    const double refresh = sim * mult * 1.0016;   /* a real panel: close to, never exactly, a multiple */
+    snes_host_clock_reset(&c, 0, sim, refresh);
+    SnesHostBfi b;
+    snes_host_bfi_reset(&b, snes_host_bfi_multiple(kSnesBfi_Auto, 0, refresh, sim, false, NULL));
+    assert(b.n == mult);
+    uint64_t last_lit_frame = 0, refreshes = 0, nonalternating = 0, dup_lit = 0;
+    int since_lit = -1;
+    const double dt = 1.0 / refresh;
+    for (double now = 0; now < 20.0; now += dt) {      /* one iteration = one refresh */
+      while (snes_host_clock_simulation_due(&c, now + dt))   /* a frame due before the next refresh is simulated now */
+        snes_host_clock_simulation_done(&c, now, false, 1);
+      bool lit = snes_host_bfi_next_lit(&b, c.simulation_frames);
+      ++refreshes;
+      if (lit) {
+        if (since_lit >= 0 && since_lit != (int)mult - 1) ++nonalternating;
+        if (c.simulation_frames == last_lit_frame) ++dup_lit;
+        last_lit_frame = c.simulation_frames;
+        since_lit = 0;
+      } else if (since_lit >= 0) ++since_lit;
+    }
+    printf("bfi x%u: %llu refreshes, %llu lit, %llu black, %llu repeated, %llu off-cadence\n", mult,
+           (unsigned long long)refreshes, (unsigned long long)b.lit, (unsigned long long)b.black,
+           (unsigned long long)b.repeated, (unsigned long long)nonalternating);
+    assert(b.lit + b.black == refreshes);
+    assert(nonalternating == 0);                        /* exactly one lit refresh then mult-1 black, every cycle */
+    /* Display slightly above mult x the game rate: a lit frame is repeated now and then, never a longer black run. */
+    assert(b.lit >= refreshes / mult - 1 && b.lit <= refreshes / mult + 1);
+    assert(dup_lit == b.repeated);
+  }
+  /* The simulated frame stream is untouched by the decision: the same frames with it on and off. */
+  {
+    SnesHostBfi b; snes_host_bfi_reset(&b, 2);
+    assert(snes_host_bfi_next_lit(&b, 5) && !snes_host_bfi_next_lit(&b, 6) && snes_host_bfi_next_lit(&b, 6));
+    snes_host_bfi_reset(&b, 0);
+    assert(snes_host_bfi_next_lit(&b, 1) && snes_host_bfi_next_lit(&b, 1));     /* off: always lit */
+  }
+
   puts("host_clock: all checks passed");
   return 0;
 }

@@ -2,6 +2,7 @@
 #include "host_clock.h"
 
 #include <math.h>
+#include <stddef.h>
 
 void snes_host_clock_reset(SnesHostClock *c, double now,
                            double simulation_hz, double presentation_hz) {
@@ -85,4 +86,43 @@ bool snes_host_presentation_decoupled(int mode, double display_refresh,
   if (!isfinite(display_refresh) || display_refresh < 1 ||
       !isfinite(simulation_hz) || simulation_hz <= 0) return false;
   return fabs(display_refresh - simulation_hz) > simulation_hz * SNES_HOST_PRESENT_TOLERANCE;
+}
+
+unsigned snes_host_bfi_multiple(int mode, unsigned fixed_n, double display_refresh,
+                                double simulation_hz, bool variable_refresh, const char **why) {
+  static const char *none;
+  if (!why) why = &none;
+  *why = NULL;
+  if (mode != kSnesBfi_Auto && mode != kSnesBfi_Fixed) return 0;
+  if (variable_refresh) { *why = "variable-refresh display"; return 0; }
+  if (!isfinite(display_refresh) || display_refresh < 1 || !isfinite(simulation_hz) || simulation_hz <= 0) {
+    *why = "display refresh unknown"; return 0;
+  }
+  double ratio = display_refresh / simulation_hz;
+  unsigned n = mode == kSnesBfi_Fixed ? fixed_n : (unsigned)floor(ratio + 0.5);
+  if (n < 2) { *why = "display refresh is below twice the game rate"; return 0; }
+  if (n > SNES_HOST_BFI_MAX) { *why = "multiple above the supported maximum"; return 0; }
+  if (fabs(display_refresh - n * simulation_hz) > n * simulation_hz * SNES_HOST_BFI_TOLERANCE) {
+    *why = "display refresh is not within 1% of an integer multiple of the game rate"; return 0;
+  }
+  return n;
+}
+
+void snes_host_bfi_reset(SnesHostBfi *b, unsigned n) {
+  *b = (SnesHostBfi){.n = n};
+}
+
+bool snes_host_bfi_next_lit(SnesHostBfi *b, uint64_t newest_frame) {
+  if (b->n < 2) { ++b->lit; return true; }
+  if (b->black_left > 0) {
+    --b->black_left;
+    ++b->black;
+    return false;
+  }
+  if (b->has_lit && newest_frame == b->last_lit_frame) ++b->repeated;
+  b->has_lit = true;
+  b->last_lit_frame = newest_frame;
+  b->black_left = b->n - 1;
+  ++b->lit;
+  return true;
 }

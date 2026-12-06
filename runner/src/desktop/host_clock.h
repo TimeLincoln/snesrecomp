@@ -69,6 +69,33 @@ double snes_host_presentation_hz(unsigned fps, double display_refresh);
 bool snes_host_presentation_decoupled(int mode, double display_refresh,
                                       double simulation_hz, bool variable_refresh);
 
+/* Black frame insertion ([Graphics] BlackFrameInsertion = off | auto | N, docs/DISPLAY_PACING.md): on a display
+ * whose refresh is an integer multiple N of the emulated frame rate, show each game frame for one refresh and
+ * black (or a dimmed frame) for the other N-1. Presentation only. */
+enum { kSnesBfi_Off = 0, kSnesBfi_Auto = 1, kSnesBfi_Fixed = 2 };   /* config values */
+#define SNES_HOST_BFI_MAX 8
+#define SNES_HOST_BFI_TOLERANCE 0.01   /* relative, like SNES_HOST_PRESENT_TOLERANCE */
+/* The multiple N (2..SNES_HOST_BFI_MAX) to insert at, or 0 for off. `mode` is the config value; `fixed_n` the
+ * count of a Fixed mode. The refresh must be within SNES_HOST_BFI_TOLERANCE of N x simulation_hz (auto picks the
+ * nearest integer N >= 2); anything else, and a variable-refresh display, is off. `why` (optional) receives a
+ * short reason for an off result of an enabled mode, NULL when it is simply off by configuration. */
+unsigned snes_host_bfi_multiple(int mode, unsigned fixed_n, double display_refresh,
+                                double simulation_hz, bool variable_refresh, const char **why);
+
+/* Phase lock to the game frame. Call once per refresh with the number of the newest completed game frame; true =
+ * show that frame, false = show black. A new frame starts a cycle (one lit refresh, then n-1 black); a frame that
+ * arrives early waits for the cycle to end and the newest one is shown; if the cycle has ended and no new frame has
+ * arrived (a lag frame, or a display a hair faster than n x the game rate) the last frame is lit again, so the
+ * duty cycle never gaps. */
+typedef struct SnesHostBfi {
+  unsigned n, black_left;
+  bool has_lit;
+  uint64_t last_lit_frame;
+  uint64_t lit, black, repeated;   /* counters */
+} SnesHostBfi;
+void snes_host_bfi_reset(SnesHostBfi *b, unsigned n);
+bool snes_host_bfi_next_lit(SnesHostBfi *b, uint64_t newest_frame);
+
 #ifdef __cplusplus
 }
 #endif
