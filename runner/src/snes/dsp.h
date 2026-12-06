@@ -134,11 +134,14 @@ struct Dsp {
   int8_t echoVolumeR;
   int8_t feedbackVolume;
   uint16_t echoBufferAdr;
-  uint16_t echoDelay;
-  uint16_t echoRemain;
+  uint16_t echoDelay;   /* EDL register in samples (EDL * 512, 0 allowed) */
+  uint16_t echoRemain;  /* the echo length in samples, latched from echoDelay when the buffer index is 0 */
   uint16_t echoBufferIndex;
   uint8_t firBufferIndex;
   int8_t firValues[8];
+  /* ESA as latched at the end of the previous echo sample (hardware reads it one sample behind its register);
+   * fills the padding before firBufferL, so the layout is unchanged. */
+  uint8_t echoEsaLatched;
   int16_t firBufferL[8];
   int16_t firBufferR[8];
   // Output-sample ring. Two producers feed it (serialized by RtlApuLock):

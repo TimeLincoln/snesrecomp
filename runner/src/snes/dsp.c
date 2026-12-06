@@ -229,6 +229,7 @@ void dsp_reset(Dsp* dsp) {
   dsp->echoDelay = 1;
   dsp->echoRemain = 1;
   dsp->echoBufferIndex = 0;
+  dsp->echoEsaLatched = 0;
   dsp->firBufferIndex = 0;
   memset(dsp->firValues, 0, sizeof(dsp->firValues));
   memset(dsp->firBufferL, 0, sizeof(dsp->firBufferL));
@@ -357,7 +358,7 @@ void dsp_cycle(Dsp* dsp) {
 static void dsp_handleEcho(Dsp* dsp, int* outputL, int* outputR, bool audit,
                            int inL, int inR) {
   // get value out of ram
-  uint16_t adr = dsp->echoBufferAdr + dsp->echoBufferIndex * 4;
+  uint16_t adr = (uint16_t)((dsp->echoEsaLatched << 8) + dsp->echoBufferIndex * 4);
   dsp->firBufferL[dsp->firBufferIndex] = (
     dsp->apu_ram[adr] + (dsp->apu_ram[(adr + 1) & 0xffff] << 8)
   );
@@ -421,12 +422,12 @@ static void dsp_handleEcho(Dsp* dsp, int* outputL, int* outputR, bool audit,
   // handle indexes
   dsp->firBufferIndex++;
   dsp->firBufferIndex &= 7;
+  /* As the S-DSP at its clock 29: the length is read from EDL only when the offset is 0 (a later EDL write waits
+   * for the next wrap), the offset wraps at that length (0 keeps it at 0), and ESA is latched for the next sample. */
+  if(dsp->echoBufferIndex == 0) dsp->echoRemain = dsp->echoDelay;
   dsp->echoBufferIndex++;
-  dsp->echoRemain--;
-  if(dsp->echoRemain == 0) {
-    dsp->echoRemain = dsp->echoDelay;
-    dsp->echoBufferIndex = 0;
-  }
+  if(dsp->echoBufferIndex >= dsp->echoRemain) dsp->echoBufferIndex = 0;
+  dsp->echoEsaLatched = (uint8_t)(dsp->echoBufferAdr >> 8);
 }
 
 /* The shared rate counter: a rate of period P (rateValues) fires when
@@ -871,7 +872,6 @@ void dsp_write(Dsp* dsp, uint8_t adr, uint8_t val) {
     }
     case 0x7d: {
       dsp->echoDelay = (val & 0xf) * 512; // 2048-byte steps, stereo sample is 4 bytes
-      if(dsp->echoDelay == 0) dsp->echoDelay = 1;
       break;
     }
     case 0x0f: case 0x1f: case 0x2f: case 0x3f: case 0x4f: case 0x5f: case 0x6f: case 0x7f: {

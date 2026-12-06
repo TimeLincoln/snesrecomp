@@ -451,8 +451,13 @@ bool cpu_read8_plain_rom(CpuState *cpu, uint8 bank, uint16 addr, uint8 *out) {
  * drives the bus there unless cart RAM is mapped (callers test SRAM first). */
 static bool cpu_cart_open_bus_window(uint8 bank, uint16 addr) {
     const Cart *cart = g_snes ? g_snes->cart : NULL;
-    return cart && (cart_is_lorom_map(cart) || cart->type == CART_HIROM ||
-                    cart->type == CART_EXHIROM) &&
+    if (!cart) return false;
+    /* A plain LoROM of up to 2 MiB decodes ROM only in the upper half of each bank (cart_getRomPtr): the lower
+     * half of $40-$7D/$C0-$FF reads open bus too. */
+    if (cart->type == CART_LOROM && cart->romSize <= 0x200000 && (bank & 0x7f) >= 0x40 && addr < 0x8000)
+        return true;
+    return (cart_is_lorom_map(cart) || cart->type == CART_HIROM ||
+            cart->type == CART_EXHIROM) &&
            (bank & 0x7f) < 0x40 && addr >= 0x6000 && addr < 0x8000;
 }
 

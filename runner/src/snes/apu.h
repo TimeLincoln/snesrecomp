@@ -46,6 +46,10 @@ struct Apu {
   uint8_t outPorts[4];
   Timer timer[3];
   uint8_t cpuCyclesLeft;
+  /* pad[0]: the TEST register ($F0) xor its power-on value $0A (so zero, which an older savestate or a calloc
+   * carries, is the power-on state): timer halt/enable, RAM write/read disable, external (bits 4-5) and internal
+   * (bits 6-7) wait states. pad[1..3]: when a wait state is selected, the running opcode's cost in SPC cycles,
+   * the timer ticks it gives and how many of its cycles have run; all zero otherwise. */
   uint8_t pad[6];
   /* Port event state stays after the main [ram,pad+6) region. Canonical
    * timer/DSP advance debt is serialized separately. Callback lead is host state, so the
@@ -113,6 +117,10 @@ void apu_runCycles(Apu* apu, uint32_t clocks);
 const char *apu_time_implementation(void);
 uint8_t apu_cpuRead(Apu* apu, uint16_t adr);
 void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val);
+/* Wait states of the TEST register ($F0): see apu.c. */
+void apu_cycleCost(const Apu* apu, const uint16_t* adr, uint8_t* cost, uint8_t* ticks);
+bool apu_waitStates(const Apu* apu);
+void apu_setOpCost(Apu* apu, unsigned cost, unsigned ticks);
 void apu_saveload(Apu *apu, SaveLoadInfo *sli);
 
 /* Immediate visibility is reserved for boot and synchronous protocol code
