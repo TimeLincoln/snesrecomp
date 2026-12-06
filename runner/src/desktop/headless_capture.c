@@ -351,7 +351,7 @@ static bool png_wanted(uint32_t frame) {
  * HeadlessCapture_SaveLast can write the frame a checkpoint falls on. */
 static bool keep_last(void) {
   static int keep = -1;
-  if (keep < 0) keep = getenv("SNESRECOMP_PPU_DUMP") != NULL;
+  if (keep < 0) keep = getenv("SNESRECOMP_PPU_DUMP") != NULL || getenv("SNESRECOMP_HOST_FRAME_DUMP") != NULL;
   return keep && g_hc.canvas;
 }
 

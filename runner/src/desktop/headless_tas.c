@@ -60,6 +60,60 @@ static void ht_load_file(const char *path, uint8_t *dst, long size) {
   fprintf(stderr, "ram load: %ld of %ld bytes from %s\n", n, size, path);
 }
 
+/* The dump set of SNESRECOMP_RAM_SAVE and SNESRECOMP_HOST_FRAME_DUMP: wram_N.bin, sram_N.bin, aram_N.bin, iram_N.bin
+ * and, with SNESRECOMP_PPU_DUMP=1 or ppu_dump, vram_N.bin, cgram_N.bin, oam_N.bin, ppu_N.bin and frame_N.png in `dir`. */
+static void ht_dump_state(const char *dir, unsigned long n, int ppu_dump) {
+  char path[1100];
+  snprintf(path, sizeof path, "%s/wram_%06lu.bin", dir, n);
+  FILE *f = fopen(path, "wb");
+  if (f) { fwrite(g_ram, 1, 0x20000, f); fclose(f); }
+  if (g_sram && g_sram_size > 0) {
+    snprintf(path, sizeof path, "%s/sram_%06lu.bin", dir, n);
+    f = fopen(path, "wb");
+    if (f) { fwrite(g_sram, 1, (size_t)g_sram_size, f); fclose(f); }
+  }
+  /* The SPC's 64 KiB (aram_N.bin), run up to this moment first (on the master-clock timeline the SPC is
+   * caught up lazily, at port accesses and frame boundaries; catching up early runs the same cycles). */
+  if (g_snes && g_snes->apu) {
+    extern void RtlApuLock(void);
+    extern void RtlApuUnlock(void);
+    extern void rtl_sync_apu_to_cpu_locked(void);
+    RtlApuLock();
+    rtl_sync_apu_to_cpu_locked();
+    RtlApuUnlock();
+    snprintf(path, sizeof path, "%s/aram_%06lu.bin", dir, n);
+    f = fopen(path, "wb");
+    if (f) { fwrite(g_snes->apu->ram, 1, 0x10000, f); fclose(f); }
+  }
+  /* The PPU's memories (SNESRECOMP_PPU_DUMP=1): vram_N.bin (64 KiB), cgram_N.bin (512 B), oam_N.bin (544 B) and
+   * frame_N.png (the last presented frame, with --capture-out and --capture-size) and ppu_N.bin (the 0x40-byte register block, then m7prev and the mode 7 centre m7startX/Y as int32 LE), as
+   * BizHawk's "VRAM", "CGRAM", "OAM" domains hold them. Not caught up to the master clock beyond the frame. */
+  if (g_snes && g_snes->ppu && (ppu_dump || getenv("SNESRECOMP_PPU_DUMP"))) {
+    const Ppu *pp = g_snes->ppu;
+    snprintf(path, sizeof path, "%s/vram_%06lu.bin", dir, n);
+    if ((f = fopen(path, "wb"))) { fwrite(pp->vram, 1, sizeof pp->vram, f); fclose(f); }
+    snprintf(path, sizeof path, "%s/cgram_%06lu.bin", dir, n);
+    if ((f = fopen(path, "wb"))) { fwrite(pp->cgram, 1, sizeof pp->cgram, f); fclose(f); }
+    snprintf(path, sizeof path, "%s/oam_%06lu.bin", dir, n);
+    if ((f = fopen(path, "wb"))) { fwrite(pp->oam, 1, sizeof pp->oam, f); fwrite(pp->highOam, 1, sizeof pp->highOam, f); fclose(f); }
+    snprintf(path, sizeof path, "%s/frame_%06lu.png", dir, n);
+    HeadlessCapture_SaveLast(path);
+    snprintf(path, sizeof path, "%s/ppu_%06lu.bin", dir, n);
+    if ((f = fopen(path, "wb"))) {
+      fwrite(pp, 1, PPU_SAVESTATE_REGS_SIZE, f);
+      int32_t x[3] = { pp->m7prev, pp->m7startX, pp->m7startY };
+      fwrite(x, sizeof x, 1, f); fclose(f);
+    }
+  }
+  /* SA-1: its 2 KiB I-RAM ($3000-$37FF) */
+  uint8_t *iram = (g_snes && cart_has_sa1(g_snes->cart)) ? sa1_cpu_memory_ptr(g_snes->cart->sa1, 0, 0x3000) : NULL;
+  if (iram) {
+    snprintf(path, sizeof path, "%s/iram_%06lu.bin", dir, n);
+    f = fopen(path, "wb");
+    if (f) { fwrite(iram, 1, 0x800, f); fclose(f); }
+  }
+}
+
 void HeadlessTas_BeforeFrame(uint32_t frame) {
   const uint32_t game_done = HeadlessCapture_GameFramesDone();
   ht_beam_trace_window(frame, game_done + 1);
@@ -70,6 +124,48 @@ void HeadlessTas_BeforeFrame(uint32_t frame) {
     init = 1;
     const char *e = getenv("SNESRECOMP_RAM_LOAD");
     if (e && sscanf(e, "%lu:%1023[^:]:%1023s", &at, wram, sram) < 2) at = 0;
+  }
+  /* SNESRECOMP_HOST_FRAME_DUMP=N1,N2,... with SNESRECOMP_HOST_FRAME_DUMP_DIR=DIR: the RAM_SAVE dump set plus the PPU
+   * memories and the presented frame, at the end of HOST frame N (before host frame N+1 runs), counted from 1 as the
+   * runner counts them (host frame 1 is the first the guest runs) (not game frames: no joypad-read clock needed, so ROMs that never poll input are covered).
+   * The run exits after the last listed frame. Unset: one cached getenv, nothing else. */
+  {
+    static int hinit;
+    static char hdir[1024];
+    static const char *hlist;
+    static unsigned long hlast;
+    if (!hinit) {
+      hinit = 1;
+      const char *l = getenv("SNESRECOMP_HOST_FRAME_DUMP"), *d = getenv("SNESRECOMP_HOST_FRAME_DUMP_DIR");
+      if (l && *l && d && *d && strlen(d) < sizeof hdir) {
+        strcpy(hdir, d);
+        hlist = l;
+        for (const char *p = l; *p;) {
+          char *end;
+          unsigned long n = strtoul(p, &end, 10);
+          if (end == p) break;
+          if (n > hlast) hlast = n;
+          p = (*end == ',') ? end + 1 : end;
+        }
+      } else if (l && *l) fprintf(stderr, "host frame dump: SNESRECOMP_HOST_FRAME_DUMP_DIR is not set\n");
+    }
+    static unsigned long hseen;
+    if (hlist && frame > 1 && frame - 1 != hseen) {
+      const unsigned long done = (unsigned long)frame - 1;   /* the host frame that just completed */
+      hseen = done;
+      for (const char *p = hlist; *p;) {
+        char *end;
+        unsigned long n = strtoul(p, &end, 10);
+        if (end == p) break;
+        if (n == done) ht_dump_state(hdir, n, 1);
+        p = (*end == ',') ? end + 1 : end;
+      }
+      if (done >= hlast) {
+        fprintf(stderr, "exit after host frame %lu\n", hlast);
+        fflush(NULL);
+        exit(0);
+      }
+    }
   }
   /* SNESRECOMP_RAM_SAVE=DIR:N1,N2,...: write DIR/wram_N.bin (and sram_N.bin) with the state at the end of game
    * frame N: the host frame in which the guest read its controllers for the Nth time since power-on (needs
@@ -94,55 +190,7 @@ void HeadlessTas_BeforeFrame(uint32_t frame) {
         unsigned long n = strtoul(p, &end, 10);
         if (end == p) break;
         if (n == frame_done) {
-          char path[1100];
-          snprintf(path, sizeof path, "%s/wram_%06lu.bin", sdir, n);
-          FILE *f = fopen(path, "wb");
-          if (f) { fwrite(g_ram, 1, 0x20000, f); fclose(f); }
-          if (g_sram && g_sram_size > 0) {
-            snprintf(path, sizeof path, "%s/sram_%06lu.bin", sdir, n);
-            f = fopen(path, "wb");
-            if (f) { fwrite(g_sram, 1, (size_t)g_sram_size, f); fclose(f); }
-          }
-          /* The SPC's 64 KiB (aram_N.bin), run up to this moment first (on the master-clock timeline the SPC is
-           * caught up lazily, at port accesses and frame boundaries; catching up early runs the same cycles). */
-          if (g_snes && g_snes->apu) {
-            extern void RtlApuLock(void);
-            extern void RtlApuUnlock(void);
-            extern void rtl_sync_apu_to_cpu_locked(void);
-            RtlApuLock();
-            rtl_sync_apu_to_cpu_locked();
-            RtlApuUnlock();
-            snprintf(path, sizeof path, "%s/aram_%06lu.bin", sdir, n);
-            f = fopen(path, "wb");
-            if (f) { fwrite(g_snes->apu->ram, 1, 0x10000, f); fclose(f); }
-          }
-          /* The PPU's memories (SNESRECOMP_PPU_DUMP=1): vram_N.bin (64 KiB), cgram_N.bin (512 B), oam_N.bin (544 B) and
-           * frame_N.png (the last presented frame, with --capture-out and --capture-size) and ppu_N.bin (the 0x40-byte register block, then m7prev and the mode 7 centre m7startX/Y as int32 LE), as
-           * BizHawk's "VRAM", "CGRAM", "OAM" domains hold them. Not caught up to the master clock beyond the frame. */
-          if (g_snes && g_snes->ppu && getenv("SNESRECOMP_PPU_DUMP")) {
-            const Ppu *pp = g_snes->ppu;
-            snprintf(path, sizeof path, "%s/vram_%06lu.bin", sdir, n);
-            if ((f = fopen(path, "wb"))) { fwrite(pp->vram, 1, sizeof pp->vram, f); fclose(f); }
-            snprintf(path, sizeof path, "%s/cgram_%06lu.bin", sdir, n);
-            if ((f = fopen(path, "wb"))) { fwrite(pp->cgram, 1, sizeof pp->cgram, f); fclose(f); }
-            snprintf(path, sizeof path, "%s/oam_%06lu.bin", sdir, n);
-            if ((f = fopen(path, "wb"))) { fwrite(pp->oam, 1, sizeof pp->oam, f); fwrite(pp->highOam, 1, sizeof pp->highOam, f); fclose(f); }
-            snprintf(path, sizeof path, "%s/frame_%06lu.png", sdir, n);
-            HeadlessCapture_SaveLast(path);
-            snprintf(path, sizeof path, "%s/ppu_%06lu.bin", sdir, n);
-            if ((f = fopen(path, "wb"))) {
-              fwrite(pp, 1, PPU_SAVESTATE_REGS_SIZE, f);
-              int32_t x[3] = { pp->m7prev, pp->m7startX, pp->m7startY };
-              fwrite(x, sizeof x, 1, f); fclose(f);
-            }
-          }
-          /* SA-1: its 2 KiB I-RAM ($3000-$37FF) */
-          uint8_t *iram = (g_snes && cart_has_sa1(g_snes->cart)) ? sa1_cpu_memory_ptr(g_snes->cart->sa1, 0, 0x3000) : NULL;
-          if (iram) {
-            snprintf(path, sizeof path, "%s/iram_%06lu.bin", sdir, n);
-            f = fopen(path, "wb");
-            if (f) { fwrite(iram, 1, 0x800, f); fclose(f); }
-          }
+          ht_dump_state(sdir, n, 0);
         }
         p = (*end == ',') ? end + 1 : end;
       }
