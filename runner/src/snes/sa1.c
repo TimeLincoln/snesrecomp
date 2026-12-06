@@ -366,6 +366,20 @@ static int cpu_memory(uint32_t cpu) {
 
 #define RING(i) (&sa1->cpu_ring[(i) % SA1_CPU_RING])
 
+/* Measurement hooks (sa1_p0.h, env SNESRECOMP_SA1_P0_STATS / SNESRECOMP_SA1_TRACE_HASH; default off). */
+static unsigned g_sa1_p0;
+static void p0_note_access(uint32_t address);
+static void p0_loop_detected(const Sa1 *sa1, uint32_t from, uint32_t to);
+static void p0_loop_skipped(const Sa1 *sa1, uint32_t from, uint32_t to, uint64_t k, uint64_t span);
+static void p0_init(void);
+static uint64_t g_p0_waits;
+static uint64_t g_p0_cpu_cycles[4], g_p0_cpu_clocks[4];   /* the S-CPU's logged BUS cycles by memory */
+static int g_p0_why;   /* why loop_skip refused (P0_V_*) */
+static void p0_visit(int outcome);
+static void p0_reset(int why, uint32_t visits);
+enum { P0_X_INTERRUPT, P0_X_SA1_WRITE, P0_X_SCPU_WRITE, P0_X_NEW_HEAD, P0_X_NOT_SKIPPABLE, P0_X_N };
+enum { P0_V_WARM, P0_V_SKIPPED, P0_V_TIMER0, P0_V_NOENV, P0_V_ENVSHORT, P0_V_NOROOM, P0_V_RETRY, P0_V_N };
+
 /* The log invariants, checked as cycles are logged when SNESRECOMP_SA1_LOG_CHECK is set: in time
  * order, and one owner of the bus at a time (no cycle starts before the one before it ends). A
  * violation is counted by the kinds of the two cycles and the first few are printed at exit. */
@@ -576,6 +590,7 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
   c->kind = (uint8_t)kind;
   c->predicted = predicted;
   sa1->cpu_ring_on[c->memory]++;
+  if (g_sa1_p0 && kind == SA1_CPU_CYCLE_BUS) { g_p0_cpu_cycles[c->memory]++; g_p0_cpu_clocks[c->memory] += length; }
   ring_fix(sa1, j);
   if (kind == SA1_CPU_CYCLE_BUS && sa1->cpu_ring_last_bus < (int64_t)j) sa1->cpu_ring_last_bus = j;
   if (log_check_on()) { log_check(sa1, j); if (j + 1 < n + 1) log_check(sa1, j + 1); }
@@ -724,6 +739,7 @@ static uint64_t free_cycle_from(Sa1 *sa1, int memory, uint64_t at, bool held_fir
   const uint64_t step = SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
   for (int n = 0; n < SA1_WAIT_LIMIT; n++) {
     if (!(n == 0 && held_first) && !cpu_holds(sa1, memory, at, at + step)) break;
+    if (g_sa1_p0) g_p0_waits++;
     at += step;
   }
   return at;
@@ -739,6 +755,7 @@ static uint64_t free_pair(Sa1 *sa1, int memory, uint64_t at) {
   for (int n = 0; n < SA1_WAIT_LIMIT; n++) {
     at = free_cycle_from(sa1, memory, at, held);
     if (!cpu_holds(sa1, memory, at + step, at + 2 * step)) break;
+    if (g_sa1_p0) g_p0_waits++;
     at += step;
     held = true;
   }
@@ -878,6 +895,7 @@ SA1_COLD static int sa1_access_dma(Sa1 *sa1, uint32_t address, bool fetch, bool 
  * it, nor when it has to wait. */
 static int sa1_access(Sa1 *sa1, uint32_t address, bool fetch, bool access) {
   if (sa1->ev_stopped) return 2;
+  if (g_sa1_p0 & 1u) p0_note_access(address);
   if (sa1->ev_index < sa1->step.count) return sa1_event(sa1, 0, access);
   if (!sa1->ev_resumed) {
     sa1->fetch = sa1->step.fetch_resume;
@@ -2124,6 +2142,7 @@ Sa1 *sa1_create(uint8_t *rom, uint32_t rom_size,
   }
   sa1->eager = getenv("SNESRECOMP_SA1_EAGER") != NULL;
   sa1->noskip = getenv("SNESRECOMP_SA1_NOSKIP") != NULL;
+  p0_init();
   interp816_set_brk_hook_enabled(sa1->cpu, false);
   interp816_set_idle_handler(sa1->cpu, sa1_idle);
   sa1_reset(sa1);
@@ -2407,13 +2426,14 @@ static int loop_skip(Sa1 *sa1, uint32_t vi, uint32_t m, uint64_t target) {
   const Sa1LoopVisit *v = &L->visit[vi % SA1_LOOP_VISITS], *u = &L->visit[(vi - m) % SA1_LOOP_VISITS];
   const uint64_t t = v->clock, p = t - u->clock, ninstr = v->instructions - u->instructions;
   if (!p || v->rec - u->rec != ninstr || ninstr > SA1_LOOP_RECS) return 0;
+  if (g_sa1_p0 & 1u) p0_loop_detected(sa1, u->rec, v->rec);
   const bool stats = loop_stat_on();
   if (stats) s_loop_stat.tries++;
   /* The last skipped iteration ends at least a period and a few cycles before the target: the one the target falls in is
    * run by the model, with one before it. A longer period only reaches less far. */
   uint64_t lim = target > p + SA1_LOOP_TAIL ? target - p - SA1_LOOP_TAIL : 0;
   const uint64_t tm = timer_clocks_to_match(sa1);
-  if (!tm) return -1;
+  if (!tm) { g_p0_why = P0_V_TIMER0; return -1; }
   if (tm != UINT64_MAX) {   /* no match in the skipped stretch, nor in the iteration after it */
     const uint64_t room = tm > p + 8 ? tm - p - 8 : 0;
     if (t + room < lim) lim = t + room;
@@ -2447,11 +2467,11 @@ static int loop_skip(Sa1 *sa1, uint32_t vi, uint32_t m, uint64_t target) {
       }
       if (!shared) s_loop_stat.no_env_quiet++;
     }
-    if (!env) return retry ? 0 : -1;
-    if (env <= fwd) return -1;
+    if (!env) { g_p0_why = P0_V_NOENV; return retry ? 0 : -1; }
+    if (env <= fwd) { g_p0_why = P0_V_ENVSHORT; return -1; }
     if (env - fwd < lim) lim = env - fwd;
   }
-  if (lim <= t + p) { if (stats) s_loop_stat.no_room++; return -1; }
+  if (lim <= t + p) { if (stats) s_loop_stat.no_room++; g_p0_why = P0_V_NOROOM; return -1; }
   const uint64_t k = (lim - t) / p, span = k * p;
   uint64_t cycles = 0;
   for (uint32_t r = u->rec; r != v->rec; r++) {
@@ -2467,6 +2487,7 @@ static int loop_skip(Sa1 *sa1, uint32_t vi, uint32_t m, uint64_t target) {
   if (sa1->fetch.branch) sa1->fetch.branch_read += span;
   timer_skip(sa1, span);
   if (stats) { s_loop_stat.by_regime[regime] += span; s_loop_stat.skips++; s_loop_stat.clocks += span; s_loop_stat.instructions += k * ninstr; }
+  if (g_sa1_p0 & 1u) p0_loop_skipped(sa1, u->rec, v->rec, k, span);
   sa1->loop_skips++;
   sa1->loop_clocks += span;
   /* The visits kept go on as if the periods had been run: the machine is at a state like the latest visit's, `span` later. */
@@ -2486,11 +2507,13 @@ static void loop_note(Sa1 *sa1, uint32_t pc0, uint32_t pc1, int cycles, uint32_t
   r->clocks = clocks > 0xffffu ? 0xffffu : (uint16_t)clocks;
   r->cycles = (uint8_t)cycles;
   if (interrupt || sa1->writes != L->writes_seen || sa1->ext_writes != L->ext_seen) {
+    if (g_sa1_p0 & 1u) p0_reset(interrupt ? P0_X_INTERRUPT : sa1->writes != L->writes_seen ? P0_X_SA1_WRITE : P0_X_SCPU_WRITE, L->visits);
     L->writes_seen = sa1->writes;
     L->ext_seen = sa1->ext_writes;
     L->visits = 0;
   }
   if (pc1 <= pc0 && ((pc1 ^ pc0) >> 16) == 0 && (!L->head_valid || (pc1 != L->head && sa1->instructions - L->last_visit_ins > 64))) {
+    if (g_sa1_p0 & 1u) p0_reset(P0_X_NEW_HEAD, L->visits);
     L->head = pc1;
     L->head_valid = true;
     L->visits = 0;
@@ -2499,7 +2522,11 @@ static void loop_note(Sa1 *sa1, uint32_t pc0, uint32_t pc1, int cycles, uint32_t
   if (!L->head_valid || pc1 != L->head) return;
   const Interp816 *c = sa1->cpu;
   L->last_visit_ins = sa1->instructions;
-  if (c->waiting || c->stopped || sa1->dma.kind || sa1->observer || g_tier2_capture_active || sa1->noskip) { L->visits = 0; return; }
+  if (c->waiting || c->stopped || sa1->dma.kind || sa1->observer || g_tier2_capture_active || sa1->noskip) {
+    if (g_sa1_p0 & 1u) p0_reset(P0_X_NOT_SKIPPABLE, L->visits);
+    L->visits = 0;
+    return;
+  }
   const uint32_t vi = L->visits++;
   Sa1LoopVisit *v = &L->visit[vi % SA1_LOOP_VISITS];
   const uint64_t t = sa1->master_clock;
@@ -2526,20 +2553,27 @@ static void loop_note(Sa1 *sa1, uint32_t pc0, uint32_t pc1, int cycles, uint32_t
   if (f->next.valid) { k->next_valid = 1; k->next_word = f->next.word; k->next_start = (int64_t)(f->next.start - t); }
   if (f->branch) { k->branch = 1; k->branch_read = (int64_t)(f->branch_read - t); }
   if (loop_stat_on()) { s_loop_stat.visits++; s_loop_sa1 = sa1; }
+  int p0o = P0_V_WARM;
   for (uint32_t m = 1; m <= SA1_LOOP_MAXM && 2 * m <= vi; m++) {
     const Sa1LoopVisit *u = &L->visit[(vi - m) % SA1_LOOP_VISITS], *w = &L->visit[(vi - 2 * m) % SA1_LOOP_VISITS];
     if (t - u->clock != u->clock - w->clock || v->instructions - u->instructions != u->instructions - w->instructions) continue;
     if (memcmp(&v->key, &u->key, sizeof *k) || memcmp(&u->key, &w->key, sizeof *k)) continue;
     const int made = loop_skip(sa1, vi, m, target);
-    if (made > 0) return;
+    p0o = made > 0 ? P0_V_SKIPPED : made < 0 ? g_p0_why : P0_V_RETRY;
+    if (made > 0) { if (g_sa1_p0 & 1u) p0_visit(p0o); return; }
     if (made < 0) break;
   }
+  if (g_sa1_p0 & 1u) p0_visit(p0o);
 }
 
-/* The timed models (accurate, fast). */
-static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
-  while (sa1->master_clock < master_clock) {
+#include "sa1_p0.h"
+
+/* One step of the timed models: an instruction, or an idle cycle, brought to `master_clock` at most. True: the sync ends
+ * here (an access reached the clock; the instruction is rewound). The body is a do-while(0), so `continue` ends the step. */
+static SA1_INLINE bool sa1_step(Sa1 *sa1, uint64_t master_clock) {
+  do {
     if (!sa1->step.partial && (sa1->io.sa1_reset || sa1->io.sa1_ready)) {
+      if (g_sa1_p0) p0.held_clocks += SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
       sa1->master_clock += SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
       timer_advance(sa1, SA1_MASTER_CLOCKS_PER_CPU_CYCLE);
       continue;
@@ -2568,10 +2602,12 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
       /* An interrupt entry does not take the branch target read before it (capture). */
       if (sa1->step.interrupt) sa1->fetch.branch = false;
       sa1->step.fetch = sa1->step.fetch_resume = sa1->fetch;
+      if (g_sa1_p0) p0.imask = 0;
       if (sa1->observer) observe_instruction(sa1);
     }
     sa1->interrupt_vector_kind = sa1->step.vector_kind;
     if (sa1->step.asleep) {   /* WAI / STP: one idle cycle at a time */
+      if (g_sa1_p0) p0.idle_clocks += SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
       sa1->master_clock += SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
       timer_advance(sa1, SA1_MASTER_CLOCKS_PER_CPU_CYCLE);
       continue;
@@ -2602,7 +2638,7 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
       if (sa1->ev_resumed) sa1->step.fetch_resume = sa1->fetch;
       sa1->step.partial = true;
       if (sa1->dma.active) dma_advance(sa1, sa1->ev_clock < master_clock ? sa1->ev_clock : master_clock);
-      return;
+      return true;
     }
     if (cycles < 1) cycles = 1;
     check_cycles(sa1, interrupt, cycles);
@@ -2650,9 +2686,40 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
                       clocks / SA1_MASTER_CLOCKS_PER_CPU_CYCLE);
     sa1->instructions++;
     sa1->interrupt_vector_kind = 0;
+    if (g_sa1_p0) p0_commit(sa1, capture_pc, capture_mx, capture_e, interrupt, cycles, clocks, master_clock);
     loop_note(sa1, capture_pc, ((uint32_t)sa1->cpu->k << 16) | sa1->cpu->pc, cycles, clocks, interrupt, master_clock);
+  } while (0);
+  return false;
+}
+
+/* The same step, in a function of its own per class of the instruction, so that a profiler attributes the host cost of
+ * the instructions in wait loops apart from the others (SNESRECOMP_SA1_P0_SPLIT with SNESRECOMP_SA1_P0_LOOPPCS). */
+#if defined(__GNUC__) || defined(__clang__)
+#define SA1_P0_NOINLINE __attribute__((noinline))
+#else
+#define SA1_P0_NOINLINE
+#endif
+#define SA1_P0_STEP(name) SA1_P0_NOINLINE static bool name(Sa1 *sa1, uint64_t t) { return sa1_step(sa1, t); }
+SA1_P0_STEP(p0_step_work)
+SA1_P0_STEP(p0_step_detected_loop)
+SA1_P0_STEP(p0_step_skipped_loop)
+
+/* The timed models (accurate, fast). */
+static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
+  const uint64_t p0_begin = g_sa1_p0 ? p0_sync_begin() : 0;
+  while (sa1->master_clock < master_clock) {
+    bool stop;
+    if (__builtin_expect(g_sa1_p0 & 4u, 0)) {
+      const int cls = (sa1->step.partial || sa1->step.asleep || sa1->io.sa1_reset || sa1->io.sa1_ready) ? 0 : p0_split_class(sa1);
+      stop = cls == P0_CLS_SKIPPED ? p0_step_skipped_loop(sa1, master_clock)
+           : cls == P0_CLS_DETECTED ? p0_step_detected_loop(sa1, master_clock) : p0_step_work(sa1, master_clock);
+    } else {
+      stop = sa1_step(sa1, master_clock);
+    }
+    if (stop) { if (g_sa1_p0) p0_sync_end(p0_begin); return; }
   }
   if (sa1->dma.active) dma_advance(sa1, master_clock);
+  if (g_sa1_p0) p0_sync_end(p0_begin);
 }
 
 static void sa1_sync_now(Sa1 *sa1, uint64_t master_clock) {

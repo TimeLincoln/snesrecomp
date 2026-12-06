@@ -499,6 +499,14 @@ echo "=== SA-1 quiescence (cart_coproc_quiet_until) ==="
     -o "$OUT/sa1_quiet_test"
 "$OUT/sa1_quiet_test"
 
+echo "=== SA-1 measurement tooling (P0 counters, trace hash) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/sa1/sa1_p0_test.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    -o "$OUT/sa1_p0_test"
+"$OUT/sa1_p0_test"
+
 echo "=== coprocessor quiet-until, per chip ==="
 "$CC" -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-type-limits -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
