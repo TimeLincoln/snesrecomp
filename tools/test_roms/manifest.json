@@ -1255,15 +1255,9 @@
    ],
    "tag": "math",
    "verdict": {
-    "kind": "text",
-    "pass": [
-     "Passed"
-    ],
-    "fail": [
-     "Failed"
-    ]
+    "kind": "reference"
    },
-   "reason": "both FAIL (BizHawk too); checksum 05D14DA4 vs 25FCC815; ours one step earlier",
+   "reason": "prints Failed on bsnes too; compared with the bsnes reference instead",
    "expect": {
     "interp": "fail",
     "compiled": "fail"
@@ -1595,9 +1589,10 @@
    ],
    "tag": "math",
    "verdict": {
-    "kind": "reference"
+    "kind": "sram_ref",
+    "len": 320
    },
-   "reason": "ours fails (dark blue vs blue), SRAM id 3",
+   "reason": "results in SRAM compared with bsnes (BizHawk): the data bytes only",
    "expect": {
     "interp": "fail",
     "compiled": "fail"
@@ -1692,9 +1687,10 @@
    ],
    "tag": "math",
    "verdict": {
-    "kind": "reference"
+    "kind": "sram_ref",
+    "len": 19
    },
-   "reason": "fail in ours, SRAM test id 3",
+   "reason": "results in SRAM compared with bsnes (BizHawk): the data bytes only",
    "expect": {
     "interp": "fail",
     "compiled": "fail"
