@@ -42,6 +42,8 @@ void interp_hb_stats_resume(int reason);
 /* A compiled run entered by a bounce: `resumed` when it continues a record. */
 void interp_hb_stats_run_begin(bool resumed, uint64_t cycles);
 void interp_hb_stats_run_end(uint64_t cycles);
+/* One instruction run in place inside a compiled frame (interp_bridge_step_in_place). */
+void interp_hb_stats_inplace(void);
 /* One compiled instruction (cpu_aot_insn_begin). */
 void interp_hb_stats_insn(void);
 

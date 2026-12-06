@@ -41,7 +41,7 @@ static const char *const s_run_name[HB_RUN_BUCKETS] = {
 
 static const char *s_path;
 static HbEntry *s_tab;
-static uint64_t s_steps, s_dropped;
+static uint64_t s_steps, s_dropped, s_inplace;
 static uint64_t s_cls_count[HB_NCLS], s_cls_cycles[HB_NCLS];
 static uint64_t s_reason[2][HB_NREASON];
 static uint64_t s_run_hist[HB_RUN_BUCKETS][3];  /* runs, compiled instructions, cycles */
@@ -117,6 +117,8 @@ void interp_hb_stats_balanced(uint32_t target_pc24) {
     if (e) e->unwinds++; else s_dropped++;
 }
 
+void interp_hb_stats_inplace(void) { s_inplace++; }
+
 void interp_hb_stats_step(uint32_t pc24, unsigned cycles, uint16_t sp, bool first_step) {
     s_steps++;
     while (s_ntag && sp > s_tags[s_ntag - 1].s) s_ntag--;
@@ -171,6 +173,7 @@ static void hb_write(void) {
     if (!f) return;
     fprintf(f, "# snesrecomp handback stats v1 (SNESRECOMP_HANDBACK_STATS)\n");
     fprintf(f, "steps %llu\n", (unsigned long long)s_steps);
+    fprintf(f, "inplace %llu\n", (unsigned long long)s_inplace);
     fprintf(f, "dropped %llu\n", (unsigned long long)s_dropped);
     for (int c = 1; c < HB_NCLS; c++)
         fprintf(f, "cls %d %s %llu %llu\n", c, s_cls_name[c],

@@ -842,6 +842,12 @@ RecompReturn interp_tier_dispatch_tail(CpuState *cpu, uint32 target_pc24,
                                        uint8 hrv);
 RecompReturn interp_tier_dispatch_tail_ex(CpuState *cpu, uint32 target_pc24,
     uint32 site_pc24, uint16 entry_s, uint8 hrv, bool from_indirect);
+/* Region-paced code at a data instruction it cannot run (MMIO): run just that
+ * one instruction (`len` bytes at pc24, no flow or M/X/E change) through the
+ * interpreter's bus code, in this frame, and return 1; the caller continues at
+ * the next instruction. 0 = not done (off, or the interpreter must own it):
+ * hand the instruction back as usual. */
+int interp_bridge_step_in_place(CpuState *cpu, uint32 pc24, unsigned len);
 /* RTS/RTL trampoline reached a known function row whose live M/X variant has
  * no AOT body.  The prior frame is already popped, so execution unwinds past
  * the current cpu->S; a bounded bail restores the ordinary dispatch-miss S. */

@@ -109,6 +109,13 @@ def mmio_guard(insn):
     return " || ".join(terms)
 
 
+def inplace_ok(insn):
+    """A plain load/store/ALU/RMW on a data address: no flow change, no M/X/E
+    change, no stack traffic, so the interpreter can run just this instruction
+    inside the compiled frame (interp_bridge_step_in_place)."""
+    return bool(mmio_guard(insn)) and insn.mnem in (_M | _X | _RMW)
+
+
 RUN_CAP = 255
 _BRANCH_COND = {"BPL", "BMI", "BVC", "BVS", "BCC", "BCS", "BNE", "BEQ"}
 _JUMPS = {"BRA", "BRL", "JMP"}
