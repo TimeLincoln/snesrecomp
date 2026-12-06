@@ -741,8 +741,8 @@
    },
    "reason": "red (fail), SRAM test id $FF/$20",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -761,8 +761,8 @@
    },
    "reason": "red (fail)",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1412,8 +1412,8 @@
    },
    "reason": "30 px: one A glyph at a different position",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1432,8 +1432,8 @@
    },
    "reason": "red/fail in ours, blue in bsnes",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1580,8 +1580,8 @@
    },
    "reason": "red/fail in ours",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1599,8 +1599,8 @@
    },
    "reason": "ours fails (dark blue vs blue), SRAM id 3",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1638,8 +1638,8 @@
    },
    "reason": "red/fail in ours",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1696,8 +1696,8 @@
    },
    "reason": "fail in ours, SRAM test id 3",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1715,8 +1715,8 @@
    },
    "reason": "bsnes draws the slanted HELLO text, ours a blank white frame (657 px)",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -2758,10 +2758,10 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-CPU/MSC/CPUMSC.png"
    },
-   "reason": "94 px differ between ours and bsnes; ours matches the expected PNG, BizHawk does not; vs expected PNG (text mask): ours 0 px, BizHawk 94 px",
+   "reason": "ends in STP and asks for a reset; the expected PNG is from a core that does not halt on STP. Ours and BizHawk now both hold on the STP (94 px from the expected PNG, match BizHawk); before the STP fix ours ran on past it",
    "expect": {
-    "interp": "pass",
-    "compiled": "pass"
+    "interp": "fail",
+    "compiled": "fail"
    }
   },
   {
