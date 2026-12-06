@@ -15,6 +15,7 @@ CpuState g_cpu;
 
 /* The rest of the machine this does not exercise. */
 uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) { (void)adr; return fallback; }
+uint64_t interp_bridge_access_cycle(uint16_t adr, uint64_t fallback) { (void)adr; return fallback; }
 uint8 recomp_read_internal_reg(uint16 reg) { return snes_readReg(g_snes, reg); }
 uint8_t g_ppu_wlog_src;
 int g_apu_port_log = -1;

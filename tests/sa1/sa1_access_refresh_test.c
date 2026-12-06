@@ -28,6 +28,7 @@ uint8_t sa1_cpu_read(Sa1 *sa1, uint8_t bank, uint16_t address, uint8_t open_bus)
   (void)sa1; (void)bank; (void)address; return open_bus;
 }
 uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) { (void)adr; (void)fallback; return s_lead; }
+uint64_t interp_bridge_access_cycle(uint16_t adr, uint64_t fallback) { (void)adr; return fallback; }
 
 /* The rest of the machine this does not exercise. */
 void snes_refresh_charge(void) {}

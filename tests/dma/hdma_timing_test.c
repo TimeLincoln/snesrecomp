@@ -89,6 +89,7 @@ uint64_t rtl_cpu_master_now(void) {
 #endif
 }
 uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) { (void)adr; return fallback; }
+uint64_t interp_bridge_access_cycle(uint16_t adr, uint64_t fallback) { (void)adr; return fallback; }
 void RtlApuWrite(uint16_t adr, uint8_t val) { (void)adr; (void)val; }
 uint8_t rtl_apu_port_observers_read(uint16_t adr, uint8_t value) {
     (void)adr;

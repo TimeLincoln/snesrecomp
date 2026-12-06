@@ -17,7 +17,7 @@
 
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 
-#define GOLDEN_HASH 0xd3105b607c2d2603ull  /* update only when interp816's cycle sequences change on purpose */
+#define GOLDEN_HASH 0xa0e1504c91acec53ull  /* update only when interp816's cycle sequences change on purpose */
 
 static uint64_t rng_s = 0x9e3779b97f4a7c15ull;
 static uint32_t rnd(void) { rng_s ^= rng_s << 13; rng_s ^= rng_s >> 7; rng_s ^= rng_s << 17; return (uint32_t)(rng_s >> 16); }
@@ -129,7 +129,8 @@ static void check_table(const AotShapeTable *t, unsigned trials) {
         for (unsigned i = 0; i + 1 < s->n; i++)
             if (s->c[i].word && s->c[i + 1].word && s->c[i].idx == s->c[i + 1].idx && s->c[i].kind == s->c[i + 1].kind) {
                 const uint32_t lo = s->c[i].hi ? r.ev[i + 1].adr : r.ev[i].adr, hi = s->c[i].hi ? r.ev[i].adr : r.ev[i + 1].adr;
-                if (s->c[i].hi == s->c[i + 1].hi || (((hi - lo) & 0xffffffu) != 1u && (hi & 0xffffu) != ((lo + 1u) & 0xffffu) && hi != lo))
+                if (s->c[i].hi == s->c[i + 1].hi || (((hi - lo) & 0xffffffu) != 1u && (hi & 0xffffu) != ((lo + 1u) & 0xffffu) && hi != lo &&
+                     !(mode == 0 && (hi & 0xffff00u) == (lo & 0xffff00u))))  /* E mode: a pointer's high byte wraps in its page */
                     { BAD("op %02x mode %u: word pair %u not lo/hi", op, mode, i); ok = false; }
             }
         AotBusCycle out[AOT_SHAPE_MAX_CYCLES];

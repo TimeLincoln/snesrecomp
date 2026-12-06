@@ -56,6 +56,7 @@ void rtl_port_log_cpu(uint16_t adr, char rw, uint8_t v) { (void)adr; (void)rw; (
 bool rtl_apu_master_clock(void) { return false; }
 uint64_t rtl_cpu_master_now(void) { return g_ref_master_cycles; }
 uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) { (void)adr; return fallback; }
+uint64_t interp_bridge_access_cycle(uint16_t adr, uint64_t fallback) { (void)adr; return fallback; }
 /* No host audio replacement in the reference: APU port reads pass through. */
 uint8 rtl_apu_port_observers_read(uint16 reg, uint8 value) { (void)reg; return value; }
 /* Accurate reference: latch the CPU->APU port immediately (hardware behaviour),

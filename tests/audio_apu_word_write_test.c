@@ -35,6 +35,7 @@ uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) {
   if (adr == 0x2141) return interp_lo + 6;
   return fallback;
 }
+uint64_t interp_bridge_access_cycle(uint16_t adr, uint64_t fallback) { (void)adr; return fallback; }
 
 static Snes machine;
 static Apu *apu;

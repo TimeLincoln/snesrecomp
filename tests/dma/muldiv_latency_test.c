@@ -4,11 +4,13 @@
  * settle the operation at once. */
 #define rtl_cpu_master_now harness_rtl_cpu_master_now
 #define interp_bridge_access_lead harness_interp_bridge_access_lead
+#define interp_bridge_access_cycle harness_interp_bridge_access_cycle
 #define main hdma_harness_main
 #include "hdma_timing_test.c"
 #undef main
 #undef rtl_cpu_master_now
 #undef interp_bridge_access_lead
+#undef interp_bridge_access_cycle
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -21,6 +23,7 @@ uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) {
   (void)adr;
   return s_exact ? 2u : fallback;
 }
+uint64_t interp_bridge_access_cycle(uint16_t adr, uint64_t fallback) { (void)adr; return fallback; }
 
 static uint16_t rdmpy(Snes *s, uint64_t at) {
   s_now = at;

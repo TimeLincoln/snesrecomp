@@ -6,12 +6,14 @@
 #define rtl_apu_master_clock harness_rtl_apu_master_clock
 #define rtl_cpu_master_now harness_rtl_cpu_master_now
 #define interp_bridge_access_lead harness_interp_bridge_access_lead
+#define interp_bridge_access_cycle harness_interp_bridge_access_cycle
 #define main hdma_harness_main
 #include "hdma_timing_test.c"
 #undef main
 #undef rtl_apu_master_clock
 #undef rtl_cpu_master_now
 #undef interp_bridge_access_lead
+#undef interp_bridge_access_cycle
 #include <assert.h>
 #include <stdlib.h>
 
@@ -20,6 +22,7 @@ static uint32_t s_lead;
 bool rtl_apu_master_clock(void) { return true; }
 uint64_t rtl_cpu_master_now(void) { return s_start; }
 uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) { (void)adr; (void)fallback; return s_lead; }
+uint64_t interp_bridge_access_cycle(uint16_t adr, uint64_t fallback) { (void)adr; return fallback; }
 
 static uint16_t beam_h(uint64_t start, uint32_t lead, uint16_t *v) {
   uint16_t h;
