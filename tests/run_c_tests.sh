@@ -246,6 +246,19 @@ echo "=== general DMA halt from the write's bus cycles (fast/slow ROM, one-byte 
     $GC_SECTIONS_LINKER -o "$OUT/dma_edge_test"
 "$OUT/dma_edge_test"
 
+echo "=== J7 filled log: DMA set-up/slots/tail, HDMA halt and refresh inside a long DMA as stretches in the cartridge's cycle log ==="
+"$CC" -std=gnu11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
+    -ffunction-sections -fdata-sections \
+    -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/dma/dma_filled_log_test.c" \
+    "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" \
+    "$ROOT/runner/src/snes/sdd1.c" \
+    $GC_SECTIONS_LINKER -o "$OUT/dma_filled_log_test"
+"$OUT/dma_filled_log_test" plain
+for ref in bsnes fpga; do
+  SNESRECOMP_TIMING_REF=$ref "$OUT/dma_filled_log_test" refresh
+done
+
 echo "=== H/V IRQ match clock against the bsnes irqPoll reference ==="
 "$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
     -ffunction-sections -fdata-sections \
@@ -557,6 +570,16 @@ SNESRECOMP_SA1_TIMING=fast "$OUT/sa1_timing_test"
     -o "$OUT/sa1_dma_test"
 for mode in accurate fast hybrid; do
   SNESRECOMP_SA1_TIMING=$mode "$OUT/sa1_dma_test"
+done
+
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/sa1/sa1_filled_log_test.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    -o "$OUT/sa1_filled_log_test"
+for mode in accurate fast; do
+  SNESRECOMP_SA1_TIMING=$mode "$OUT/sa1_filled_log_test"
 done
 for mode in fast hybrid; do
   SNESRECOMP_SA1_TIMING=$mode "$OUT/sa1_test"
