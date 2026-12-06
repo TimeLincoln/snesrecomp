@@ -741,8 +741,8 @@
    },
    "reason": "red (fail), SRAM test id $FF/$20",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -761,8 +761,8 @@
    },
    "reason": "red (fail)",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1300,7 +1300,7 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "picture identical; 1763 WRAM bytes differ (test data)",
+   "reason": "OAM read-back log: bsnes returns a fixed OAM address during active display, ours the CPU address; neither equals the hardware log. Needs bsnes' OAM latch model",
    "expect": {
     "interp": "fail",
     "compiled": "fail"
@@ -1412,8 +1412,8 @@
    },
    "reason": "30 px: one A glyph at a different position",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1432,8 +1432,8 @@
    },
    "reason": "red/fail in ours, blue in bsnes",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1580,8 +1580,8 @@
    },
    "reason": "red/fail in ours",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1599,8 +1599,8 @@
    },
    "reason": "ours fails (dark blue vs blue), SRAM id 3",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1638,8 +1638,8 @@
    },
    "reason": "red/fail in ours",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1696,8 +1696,8 @@
    },
    "reason": "fail in ours, SRAM test id 3",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1715,8 +1715,8 @@
    },
    "reason": "bsnes draws the slanted HELLO text, ours a blank white frame (657 px)",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -1800,7 +1800,7 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "bsnes \"THIS IS CORRECT BEHAVIOUR\", ours \"Incorrect Behaviour - Emulator\"",
+   "reason": "needs sprite-fetch gating on forced blank at the fetch dot, and WRAM frame counter is one frame off (boot/NMI phase)",
    "expect": {
     "interp": "fail",
     "compiled": "fail"
@@ -1819,7 +1819,7 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "bsnes draws part of the right mode, ours nothing on the right; README: hardware right side is stationary",
+   "reason": "needs mid-line BGMODE/TM/OBSEL dot split, and WRAM frame counter is one frame off (boot/NMI phase)",
    "expect": {
     "interp": "fail",
     "compiled": "fail"
@@ -2758,10 +2758,10 @@
     "kind": "picture",
     "expected": "PeterLemon/SNES-CPUTest-CPU/MSC/CPUMSC.png"
    },
-   "reason": "94 px differ between ours and bsnes; ours matches the expected PNG, BizHawk does not; vs expected PNG (text mask): ours 0 px, BizHawk 94 px",
+   "reason": "ends in STP and asks for a reset; the expected PNG is from a core that does not halt on STP. Ours and BizHawk now both hold on the STP (94 px from the expected PNG, match BizHawk); before the STP fix ours ran on past it",
    "expect": {
-    "interp": "pass",
-    "compiled": "pass"
+    "interp": "fail",
+    "compiled": "fail"
    }
   },
   {
@@ -3399,7 +3399,7 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "bsnes shifts the brightness change by a few dots on the stripes; ours changes at the line start",
+   "reason": "10 px left: the IRQ handler's INIDISP write is 2-4 clocks off bsnes (CPU/IRQ timing); the PPU's dot mapping matches",
    "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
   },
   {
@@ -3430,7 +3430,7 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "~460 px differ on the enable line only",
+   "reason": "IRQ delivered a line late in some frames (CPU/IRQ timing); the PPU's dot mapping matches",
    "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
   },
   {
@@ -3446,7 +3446,7 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "different picture colours: bsnes drops VRAM writes made outside blank, ours accepts them",
+   "reason": "CGRAM DMA during active display lands at the palette index the PPU is reading (needs a per-dot palette index)",
    "excluded": "hardware-glitch ROMs (INIDISP/HDMA/S-CPU-A DMA bug): results are glitches that are nondeterministic on hardware and depend on a few dots of timing; not a stable pass criterion"
   },
   {
@@ -3838,7 +3838,7 @@
    ],
    "reason": "Electronics Test sums $6F (VRAM address remap modes ignored) and $70 (vblank at line 225 regardless of overscan) are not $FF",
    "expect": {
-    "interp": "fail",
+    "interp": "pass",
     "compiled": {
      "status": "build-fail",
      "tag": "recompiler",

@@ -3710,7 +3710,8 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
             }
             if (s_vff_ok) {
                 extern int snes_frame_counter;
-                if (snes_frame_counter > 10 && !g_snes->hIrqEnabled) {
+                if (snes_frame_counter > 10 && !g_snes->hIrqEnabled &&
+                    !(g_snes->ppu && g_snes->ppu->frameOverscan)) { /* the spin assumes vblank at 225 */
                     const uint8_t op = bridge_bus_read(cpu, pc_before);
                     const uint8_t lo = bridge_bus_read(cpu, pc_before + 1);
                     const uint8_t hi = bridge_bus_read(cpu, pc_before + 2);
@@ -4676,6 +4677,16 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
              * leave it frozen during long code sequences. */
             bridge_apu_flush(cpu);
             steps=0;
+        }
+
+        /* STP: the clock stops and only a reset restarts the CPU. The core only
+         * sets a flag; the next opcode would run, so a test ROM that ends in
+         * STP fell into whatever follows it. Keep the CPU on the STP: the
+         * instruction's cycles pass each time, nothing else executes. */
+        if (in.stopped) {
+            in.stopped = false;
+            in.pc = (uint16_t)pc_before;
+            in.k = (uint8_t)(pc_before >> 16);
         }
 
         /* WAI: halt until the host delivers NMI/IRQ. Without this yield the

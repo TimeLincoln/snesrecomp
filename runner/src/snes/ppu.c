@@ -1134,15 +1134,6 @@ void ppu_runLineState(Ppu* ppu, int line) {
   PpuRunLineJob(ppu, line, false, true);
 }
 
-void ppu_renderRasterLine(Ppu *ppu, int line) {
-  if (!ppu || line < 1 || line > 240) return;
-  /* The beam already ran status/OAM work; a discarded picture needs no replay. */
-  if (!s_pixels_requested) return;
-  PpuDrawVisibleLine(ppu, line, true, false);
-  if (ppu->hdCapture && !s_guest_scope)
-    SnesHdCaptureLine(ppu->hdCapture, ppu, (unsigned)line);
-}
-
 void ppu_drawCapturedLine(Ppu* ppu, int line, bool pixels) {
   PpuRunLineJob(ppu, line, pixels, false);
 }
@@ -1800,8 +1791,9 @@ static void PpuCaptureBackground_4bpp(Ppu *ppu, uint y, bool sub, uint layer) {
 
 /* Modes 2/4/6 use BG3's tilemap as per-column scroll overrides for the
  * displayed layers.  Mode 2 (the Star Fox attract/game perspective screens)
- * has separate horizontal and vertical rows: BG3VOFS-1 selects the horizontal
- * row and BG3VOFS+7 the vertical row.  Bit 13 enables BG1, bit 14 enables BG2.
+ * has separate horizontal and vertical rows: BG3VOFS selects the horizontal
+ * row and BG3VOFS+8 the vertical row (bsnes; an earlier BG3VOFS-1 / +7 read, with the offset taken +1,
+ * the table a row early whenever BG3VOFS is a multiple of 8).  Bit 13 enables BG1, bit 14 enables BG2.
  * The first visible tile column cannot be offset on hardware. */
 static void PpuDrawBackground_4bpp_opt(Ppu *ppu, uint y, bool sub, uint layer,
                                       PpuZbufType zhi, PpuZbufType zlo) {
@@ -1836,7 +1828,7 @@ static void PpuDrawBackground_4bpp_opt(Ppu *ppu, uint y, bool sub, uint layer,
   const unsigned hscroll = ppu->hScroll[layer];
   const unsigned vscroll = ppu->vScroll[layer];
   const unsigned opt_hscroll = ppu->hScroll[2];
-  const unsigned opt_vscroll = ppu->vScroll[2] - 1u;
+  const unsigned opt_vscroll = ppu->vScroll[2];
   const int opt_hrow = (opt_vscroll & opt_coord_mask) >> opt_shift;
   const int opt_vrow = ((opt_vscroll + 8) & opt_coord_mask) >> opt_shift;
   const uint16 enable = (uint16)(0x2000u << layer);
@@ -1869,7 +1861,7 @@ static void PpuDrawBackground_4bpp_opt(Ppu *ppu, uint y, bool sub, uint layer,
         if (hcell & enable)
           hoffset = (hcell & ~7) | (hscroll & 7);
         if (vcell & enable)
-          voffset = (uint16)(vcell + 1);
+          voffset = vcell;
       }
 
       const unsigned sx =
@@ -3869,6 +3861,12 @@ typedef struct {
   PpuRasterEntry e[PPU_RASTER_MAX];
 } PpuRasterField;
 static PpuRasterField s_field[2];
+/* The master clock within its line at which the CPU wrote INIDISP, per journal
+ * entry (0xFFFF: not a dot-timed entry). Beside the journal, not in it: only
+ * the picture of the field being drawn uses it, so it is not saved. */
+#define RASTER_NO_DOT 0xFFFFu
+static uint16_t s_entry_h[2][PPU_RASTER_MAX];
+static uint16_t s_record_h = RASTER_NO_DOT;
 static int s_raster_cur;             /* recording; the other is completed */
 static int s_raster_armed;
 static int s_raster_have_completed;
@@ -4006,6 +4004,8 @@ void ppu_rasterRecord(uint16_t reg, uint16_t line, uint8_t val) {
   f->e[f->count].key = raster_key(line);
   f->e[f->count].reg = reg;
   f->e[f->count].val = val;
+  s_entry_h[f - s_field][f->count] = s_record_h;
+  s_record_h = RASTER_NO_DOT;
   f->count++;
 }
 
@@ -4095,6 +4095,81 @@ void ppu_rasterApplyLine(Ppu *ppu, int line) {
   }
 }
 
+/* INIDISP writes the CPU made during beam line `line`, from the journal being
+ * drawn and not yet applied (the cursor is at the start of this line): the first
+ * pixel column each takes effect at and the value. Returns the count. */
+#define PPU_MIDLINE_MAX 32
+#ifndef PPU_INIDISP_DOT_DELAY
+/* Master clocks added to the write's H to find the first pixel it changes: pixel x is output at H = 88 + 4x, and an INIDISP write shows 36 clocks later (bsnes). */
+#define PPU_INIDISP_DOT_DELAY (-52)
+#endif
+static int PpuMidlineInidisp(int line, int *col, uint8_t *val) {
+  const PpuRasterField *f = s_raster_render;
+  if (!f || !s_raster_armed) return 0;
+  const uint16_t key = raster_key((uint16_t)line);
+  int n = 0;
+  for (int i = s_raster_next; i < f->count && f->e[i].key <= key; i++) {
+    if (f->e[i].key != key || f->e[i].reg != 0x2100u) continue;
+    const uint16_t h = s_entry_h[f - s_field][i];
+    if (h == RASTER_NO_DOT || n >= PPU_MIDLINE_MAX) continue;
+    int x = ((int)h + PPU_INIDISP_DOT_DELAY) / 4;
+    if (x > 256) continue;
+    col[n] = x < 0 ? 0 : x;
+    val[n++] = f->e[i].val;
+  }
+  return n;
+}
+
+/* A line with INIDISP written during it: each stretch of pixels takes the
+ * brightness / force blank in force at its dot. The line is drawn once per
+ * distinct setting and the stretches are joined. */
+static void PpuDrawLineWithInidispSplits(Ppu *ppu, int line, int n, const int *col, const uint8_t *val) {
+  const uint8_t base = ppu->inidisp;
+  const size_t px = sizeof(uint32);
+  uint8_t *row = &ppu->renderBuffer[(size_t)(line - 1) * ppu->renderPitch];
+  const size_t rowbytes = px * (256 + (size_t)ppu->extraLeftRight * 2);
+  uint8_t *joined = malloc(rowbytes);
+  if (!joined || !ppu->renderBuffer) { free(joined); PpuDrawVisibleLine(ppu, line, true, false); return; }
+  uint8_t cur = base;
+  PpuDrawVisibleLine(ppu, line, true, false);
+  memcpy(joined, row, rowbytes);
+  uint8_t drawn = base;  /* what `row` holds */
+  for (int i = 0; i < n; i++) {
+    const int x0 = col[i], x1 = i + 1 < n ? col[i + 1] : 256;
+    cur = val[i];
+    if (x1 <= x0) continue;
+    uint8_t *dst = joined + (size_t)(ppu->extraFrameLeft + x0) * px;
+    const size_t bytes = (size_t)(x1 - x0) * px;
+    if (cur & 0x80) { memset(dst, 0, bytes); continue; }
+    if (cur == base && !(base & 0x80)) { /* the base picture's pixels */
+      if (drawn != base) { ppu->inidisp = base; PpuDrawVisibleLine(ppu, line, true, false); drawn = base; }
+    } else if (drawn != cur) {
+      ppu->inidisp = cur;
+      PpuDrawVisibleLine(ppu, line, true, false);
+      drawn = cur;
+    }
+    memcpy(dst, row + (size_t)(ppu->extraFrameLeft + x0) * px, bytes);
+  }
+  ppu->inidisp = base;
+  memcpy(row, joined, rowbytes);
+  free(joined);
+}
+
+void ppu_renderRasterLine(Ppu *ppu, int line) {
+  if (!ppu || line < 1 || line > 240) return;
+  /* The beam already ran status/OAM work; a discarded picture needs no replay. */
+  if (!s_pixels_requested) return;
+  int mcol[PPU_MIDLINE_MAX];
+  uint8_t mval[PPU_MIDLINE_MAX];
+  const int mn = s_raster_rendering && ppu == raster_machine_ppu() ? PpuMidlineInidisp(line, mcol, mval) : 0;
+  if (mn)
+    PpuDrawLineWithInidispSplits(ppu, line, mn, mcol, mval);
+  else
+    PpuDrawVisibleLine(ppu, line, true, false);
+  if (ppu->hdCapture && !s_guest_scope)
+    SnesHdCaptureLine(ppu->hdCapture, ppu, (unsigned)line);
+}
+
 /* The render reconstructed the completed field. Writes the guest has made
  * since that field ended -- a CPU half that ran past V=225 -- are still in
  * the recording journal: put them back, so the guest resumes with the
@@ -4182,6 +4257,7 @@ bool ppu_rasterStateLoad(SaveLoadInfo *sli) {
   sli->func(sli, state, sizeof(*state));
   if (!ppu_rasterStateValid(state, sizeof(*state))) { free(state); return false; }
   memcpy(s_field, state->field, sizeof s_field);
+  memset(s_entry_h, 0xff, sizeof s_entry_h);
   s_raster_cur = state->current;
   s_raster_armed = state->armed;
   s_raster_have_completed = state->completed;
@@ -4247,9 +4323,17 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
    * raster journal must see; recording here rather than in one caller is
    * what makes that true. */
   const bool vram_busy = adr >= 0x16 && adr <= 0x19 && ppu_vramBusy(ppu, adr);
-  if (ppu == raster_machine_ppu())
-    ppu_rasterRecord((uint16_t)(0x2100u | adr | (vram_busy ? RASTER_VRAM_BUSY : 0u)),
-                     g_snes->vPos, val);
+  if (ppu == raster_machine_ppu()) {
+    uint16_t line = g_snes->vPos;
+    /* A CPU write to INIDISP lands at its own dot of its own line. */
+    s_record_h = RASTER_NO_DOT;
+    if (adr == 0 && g_ppu_wlog_src == kPpuWlogCpu && g_ppu_beam_hook) {
+      uint16_t hc, v;
+      if (g_ppu_beam_hook(0x2100u, &hc, &v)) { line = v; s_record_h = hc; }
+    }
+    ppu_rasterRecord((uint16_t)(0x2100u | adr | (vram_busy ? RASTER_VRAM_BUSY : 0u)), line, val);
+    s_record_h = RASTER_NO_DOT;
+  }
 //  if (adr != 24 && adr != 25)
 //    printf("ppu_write(%d, %d)\n", adr, val);
   switch(adr) {
