@@ -526,11 +526,10 @@ uint32_t dma_doHdmaWork(Dma* dma) {
     }
     if (ch->terminated) continue;
 
-    /* Every live channel has a line-counter/descriptor bus slot even on
-     * non-repeat lines. Indirect address reads are charged only on reload. */
-    hdma_bus(clocks, 8, s_hdma_mar);
-    clocks += 8;
-
+    /* Every live channel has a line-counter/descriptor bus slot even on non-repeat lines (bsnes
+     * hdmaReload reads the counter byte every line); it comes after the line's data (the transfers
+     * first, then the reload, CPU::hdmaRun), at the table's address as the data left it. Indirect
+     * address reads are charged only on reload. */
     if (ch->doTransfer) {
       int len = transferLength[ch->mode & 7];
       const uint32_t first = clocks;
@@ -551,8 +550,12 @@ uint32_t dma_doHdmaWork(Dma* dma) {
 
     ch->repCount--;
     ch->doTransfer = (ch->repCount & 0x80) != 0;
-    if ((ch->repCount & 0x7f) == 0)
-      clocks += dma_hdmaLoadDescriptor(dma, i, clocks, false) - 8;
+    if ((ch->repCount & 0x7f) == 0) {
+      clocks += dma_hdmaLoadDescriptor(dma, i, clocks, false);
+    } else {
+      hdma_bus(clocks, 8, ((uint32_t)ch->aBank << 16) | ch->tableAdr);
+      clocks += 8;
+    }
   }
   return clocks;
 }

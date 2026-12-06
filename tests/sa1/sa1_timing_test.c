@@ -238,40 +238,188 @@ static uint32_t rnd(uint32_t n) {
   return (s_rand >> 8) % n;
 }
 
+/* The S-CPU's log as the console writes it: an instruction's cycles as it runs (one in a while after
+ * a DRAM refresh), then, when a halt (HDMA) was placed inside the instruction after one of its cycles,
+ * the halt and its slots, and the cycle that comes next. `model` is the log worked out here from the
+ * same events: the cycles after a halt come after it, the halt's slots in the gap, the next cycle
+ * where the clock stands, before a halt that begins after it. */
+typedef struct { uint64_t start, end; uint8_t kind, memory; } ModelCycle;
+#define note(...) sa1_note_cpu_cycle(__VA_ARGS__)
+static ModelCycle model[4096];
+static unsigned model_count;
+
+static bool model_holds(const Sa1 *chip, int memory, uint64_t t0, uint64_t t1) {
+  /* the plain scan of the model, as the log's lookup is defined (sa1.c: cpu_holds_scan) */
+  const unsigned n = model_count, oldest = chip->cpu_ring_first;
+  bool logged = false;
+  const ModelCycle *latest = NULL;
+  for (unsigned i = n; i > oldest; --i) {
+    const ModelCycle *m = &model[i - 1];
+    if (m->kind == SA1_CPU_CYCLE_BUS && (!latest || m->end > latest->end)) latest = m;
+    if (m->end + SA1_CPU_RING_REACH < t0) break;
+    if (m->start >= t1 || m->end <= t0) continue;
+    logged = true;
+    Sa1CpuCycle c = {.start = m->start, .end = m->end, .length = (uint32_t)(m->end - m->start),
+                     .kind = m->kind, .memory = m->memory};
+    if (cycle_holds(&c, memory, t0, t1)) return true;
+  }
+  if (logged) return false;
+  Sa1CpuCycle l;
+  if (latest) l = (Sa1CpuCycle){.start = latest->start, .end = latest->end, .length = (uint32_t)(latest->end - latest->start),
+                                .kind = latest->kind, .memory = latest->memory};
+  return cpu_holds_unlogged(chip, memory, t0, t1, latest ? &l : NULL);
+}
+
 static void ring_lookup(void) {
-  static const uint32_t lengths[] = {6, 8, 12, 40, 2, 4};
+  static const uint32_t lengths[] = {6, 8, 12};
   static const uint32_t addresses[] = {0x7e0000, 0x008000, 0x003000, 0x400000, 0xc00000, 0x006000};
-  uint64_t checks = 0, mismatches = 0;
-  for (int scenario = 0; scenario < 24; scenario++) {
+  uint64_t checks = 0, mismatches = 0, halts = 0, order_faults = 0;
+  for (int scenario = 0; scenario < 30; scenario++) {
     static uint8_t bwram[BWRAM_SIZE];
     Sa1 *chip = boot(bwram, addresses[rnd(6)]);
-    const unsigned disorder = scenario % 4 ? 0 : 1 + rnd(3);    /* some scenarios log out of order */
-    const bool dma_runs = scenario % 3 == 0;
-    const unsigned wrap = scenario % 2 ? 100 : 700;             /* cycles logged: 700 wraps the ring */
-    uint64_t clock = rnd(2) ? 0 : 1;                           /* odd clocks too */
-    for (unsigned i = 0; i < wrap; i++) {
-      const uint32_t length = lengths[rnd(6)];
-      Sa1CpuCycleKind kind = (Sa1CpuCycleKind)rnd(3);
-      if (dma_runs && rnd(4) == 0) kind = SA1_CPU_CYCLE_DMA;
-      uint64_t start = clock;
-      if (disorder && rnd(8) == 0) start = clock > 64 * disorder ? clock - rnd(64 * disorder) : clock;
-      if (rnd(10) == 0) clock += rnd(300);                     /* a gap */
-      sa1_note_cpu_cycle(chip, start, length, addresses[rnd(6)], kind);
-      clock = (start == clock ? clock : clock) + length;
-      for (int q = 0; q < 6; q++) {
+    const bool few = scenario % 3 == 2;   /* the S-CPU stays off I-RAM and BW-RAM */
+    const unsigned wrap = scenario % 2 ? 150 : 600;   /* instructions: 600 wraps the ring */
+    uint64_t clock = rnd(2) ? 0 : 1000;
+    model_count = 0;
+    note(chip, clock, 6, 0x7e0000, SA1_CPU_CYCLE_NEXT);
+    for (unsigned insn = 0; insn < wrap; insn++) {
+      /* the instruction: 1-4 cycles from `clock`; its first replaces the NEXT cycle */
+      const unsigned cycles = 1 + rnd(4), halt_after = rnd(4) == 0 ? rnd(cycles) : cycles;
+      uint64_t at = clock, halt_at = 0;
+      uint32_t halt_len = 0;
+      if (model_count && model[model_count - 1].start >= clock) model_count--;   /* the NEXT cycle goes */
+      struct { uint64_t start; uint32_t length; uint32_t address; } done[4];
+      for (unsigned k = 0; k < cycles; k++) {
+        const uint32_t length = lengths[rnd(3)];
+        const uint32_t address = addresses[few ? (unsigned[]){0, 1, 4}[rnd(3)] : rnd(6)];
+        done[k].start = at; done[k].length = length; done[k].address = address;
+        note(chip, at, length, address, SA1_CPU_CYCLE_BUS);
+        at += length;
+      }
+      /* the model: the cycles after the halt are later by its length */
+      if (halt_after < cycles) {
+        halt_at = done[halt_after].start + done[halt_after].length;   /* the halt takes the bus after this cycle */
+        const unsigned slots = 1 + rnd(4);
+        halt_len = 18 + 8 * slots + (uint32_t)rnd(7);
+        halts++;
+        for (unsigned k = 0; k < cycles; k++) {
+          const uint64_t start = done[k].start + (done[k].start >= halt_at ? halt_len : 0);
+          model[model_count++] = (ModelCycle){start, start + done[k].length, SA1_CPU_CYCLE_BUS,
+                                              (uint8_t)cpu_memory(done[k].address)};
+          if (k == halt_after) {   /* the halt's slots follow the cycle it comes after */
+            /* the slots on one memory make one entry */
+            model[model_count++] = (ModelCycle){halt_at + 12, halt_at + 12 + 8 * slots, SA1_CPU_CYCLE_DMA,
+                                                (uint8_t)cpu_memory(0x400000)};
+          }
+        }
+        note(chip, halt_at, halt_len, 0, SA1_CPU_CYCLE_HALT);
+        for (unsigned m = 0; m < slots; m++) note(chip, halt_at + 12 + 8 * m, 8, 0x400000, SA1_CPU_CYCLE_DMA);
+        at += halt_len;
+      } else {
+        for (unsigned k = 0; k < cycles; k++)
+          model[model_count++] = (ModelCycle){done[k].start, done[k].start + done[k].length, SA1_CPU_CYCLE_BUS,
+                                              (uint8_t)cpu_memory(done[k].address)};
+      }
+      const uint32_t next_length = lengths[rnd(3)];
+      note(chip, at, next_length, 0x7e0000, SA1_CPU_CYCLE_NEXT);
+      model[model_count++] = (ModelCycle){at, at + next_length, SA1_CPU_CYCLE_BUS, (uint8_t)cpu_memory(0x7e0000)};
+      clock = at;
+      /* the log is the model's: same cycles in the same order (the model keeps `kind` as the log does) */
+      {
+        const unsigned n = model_count, oldest = chip->cpu_ring_first;
+        if (chip->cpu_ring_count != n) { if (!order_faults) fprintf(stderr, "count %u vs model %u insn %u scenario %d\n", chip->cpu_ring_count, n, insn, scenario); order_faults++; }
+        else
+          for (unsigned i = oldest; i < n; i++) {
+            const Sa1CpuCycle *c = &chip->cpu_ring[i % SA1_CPU_RING];
+            if (c->start != model[i].start || c->end != model[i].end || c->kind != model[i].kind) { if (!order_faults) fprintf(stderr, "cycle %u: log %llu-%llu k%d vs model %llu-%llu k%d (n=%u insn %u sc %d)\n", i, (unsigned long long)c->start, (unsigned long long)c->end, c->kind, (unsigned long long)model[i].start, (unsigned long long)model[i].end, model[i].kind, n, insn, scenario); order_faults++; break; }
+            if (i > oldest && chip->cpu_ring[(i - 1) % SA1_CPU_RING].end > c->start) order_faults++;
+          }
+      }
+      {   /* the per-memory counts the lookup's filter uses */
+        uint32_t on[4] = {0, 0, 0, 0};
+        for (unsigned i = chip->cpu_ring_first; i < chip->cpu_ring_count; i++)
+          on[chip->cpu_ring[i % SA1_CPU_RING].memory]++;
+        for (int m = 0; m < 4; m++) if (on[m] != chip->cpu_ring_on[m]) order_faults++;
+      }
+      for (int q = 0; q < 8; q++) {
         const uint64_t from = clock > 900 ? clock - 900 : 0;
-        const uint64_t t0 = from + rnd((uint32_t)(clock - from) + 300) + (rnd(4) ? 0 : rnd(900));
+        const uint64_t t0 = from + rnd((uint32_t)(clock - from) + 40) + (rnd(4) ? 0 : rnd(900));
         const uint64_t step = rnd(5) ? 2 : 1 + rnd(40);
         const int memory = 1 + (int)rnd(3);
         checks++;
-        if (cpu_holds(chip, memory, t0, t0 + step) != cpu_holds_scan(chip, memory, t0, t0 + step)) mismatches++;
+        const bool want = model_holds(chip, memory, t0, t0 + step);
+        if (cpu_holds(chip, memory, t0, t0 + step) != want) mismatches++;
+        if (cpu_holds_scan(chip, memory, t0, t0 + step) != want) mismatches++;
       }
     }
     sa1_destroy(chip);
   }
   char what[96];
-  snprintf(what, sizeof what, "ring lookup = scan (%llu lookups)", (unsigned long long)checks);
-  check(mismatches == 0 && checks > 10000, what);
+  snprintf(what, sizeof what, "log lookup = model scan (%llu lookups, %llu halts)", (unsigned long long)checks,
+           (unsigned long long)halts);
+  check(mismatches == 0 && checks > 20000 && halts > 1000, what);
+  check(order_faults == 0, "the log is in time order, one cycle at a time, as the instructions and halts give it");
+}
+
+/* A WAI: the S-CPU idles in 6-clock cycles on the address of its last cycle, from the end of the
+ * instruction's own cycles until its wake; one open entry, closed at the wake. The lookups inside
+ * are answered from it, not from the predicted next fetch or the latest cycle repeated. */
+static void idle_wait(void) {
+  static uint8_t bwram[BWRAM_SIZE];
+  Sa1 *chip = boot(bwram, 0x7e0000);
+  note(chip, 1000, 8, 0x008000, SA1_CPU_CYCLE_BUS);          /* WAI's opcode fetch, on ROM */
+  note(chip, 1008, 6, 0x008000, SA1_CPU_CYCLE_BUS);          /* its two internal cycles */
+  note(chip, 1014, 6, 0x008000, SA1_CPU_CYCLE_BUS);
+  note(chip, 1020, 8, 0x7e0000, SA1_CPU_CYCLE_NEXT);         /* the next fetch as predicted: WRAM */
+  note(chip, 1020, 6, 0, SA1_CPU_CYCLE_IDLE);
+  check(chip->cpu_ring_count == 3, "the wait takes the predicted next fetch out of the log");
+  /* ROM: the S-CPU holds the last 2 clocks of each 6-clock cycle (1020 + 6k) */
+  check(cpu_holds(chip, SA1_MEM_ROM, 1024, 1026) && !cpu_holds(chip, SA1_MEM_ROM, 1020, 1024), "wait: ROM held in each cycle's last 2 clocks");
+  check(cpu_holds(chip, SA1_MEM_ROM, 1020 + 6 * 500 + 4, 1020 + 6 * 500 + 6), "wait: open, far from its start");
+  check(!cpu_holds(chip, SA1_MEM_ROM, 1020 + 6 * 500, 1020 + 6 * 500 + 4), "wait: ROM free in the first 4 clocks");
+  check(!cpu_holds(chip, SA1_MEM_IRAM, 1030, 1050) && !cpu_holds(chip, SA1_MEM_BWRAM, 1030, 1050), "wait: other memories free");
+  /* HDMA in the wait: its slots are logged, and win inside their clocks */
+  note(chip, 1100, 8, 0x400000, SA1_CPU_CYCLE_DMA);
+  check(cpu_holds(chip, SA1_MEM_BWRAM, 1104, 1108) && !cpu_holds(chip, SA1_MEM_ROM, 1104, 1108), "wait: a DMA slot inside it holds its memory");
+  check(cpu_holds(chip, SA1_MEM_ROM, 1132, 1134), "wait: ROM held again after the slot");
+  note(chip, 1200, 0, 0, SA1_CPU_CYCLE_IDLE_END);
+  check(chip->idle_count == 1 && !chip->idle[0].open && chip->idle[0].end == 1200, "the wake closes the entry");
+  uint64_t mismatches = 0;
+  for (int q = 0; q < 4000; q++) {
+    const uint64_t t0 = 990 + rnd(300), step = rnd(3) ? 2 : 1 + rnd(30);
+    const int memory = 1 + (int)rnd(3);
+    if (cpu_holds(chip, memory, t0, t0 + step) != cpu_holds_scan(chip, memory, t0, t0 + step)) mismatches++;
+  }
+  check(mismatches == 0, "wait: lookup = scan");
+  /* a BUS cycle that follows a wait never closed ends it */
+  note(chip, 3000, 6, 0, SA1_CPU_CYCLE_IDLE);
+  check(chip->idle[1].open, "second wait open");
+  note(chip, 3100, 8, 0x7e0000, SA1_CPU_CYCLE_BUS);
+  check(!chip->idle[1].open && chip->idle[1].end == 3100, "the S-CPU running again closes the wait");
+  sa1_destroy(chip);
+}
+
+/* A general DMA ($420B): the opcode fetch after the write runs before the DMA, and the CPU clock charges it
+ * after the halt, so the interpreter logs it, predicted and then for real, before the DMA's slots that
+ * were logged first; the log stays in order with no cycle inside the run. */
+static void dma_fetch_order(void) {
+  static uint8_t bwram[BWRAM_SIZE];
+  Sa1 *chip = boot(bwram, 0x7e0000);
+  note(chip, 1000, 6, 0x00420b, SA1_CPU_CYCLE_BUS);                      /* the write */
+  note(chip, 1020, 536, 0, SA1_CPU_CYCLE_HALT);                          /* halt from the end of the fetch + tail */
+  for (int k = 0; k < 4; k++) note(chip, 1032 + 8 * k, 8, 0xc00000 + k, SA1_CPU_CYCLE_DMA);
+  note(chip, 1012, 8, 0x008000, SA1_CPU_CYCLE_NEXT);                     /* the predicted fetch, before the run */
+  check(chip->cpu_ring_count == 3 && chip->cpu_ring[2 % SA1_CPU_RING].kind == SA1_CPU_CYCLE_DMA, "the predicted fetch goes in before the DMA run");
+  note(chip, 1012, 8, 0x008000, SA1_CPU_CYCLE_BUS);                      /* the instruction's own first cycle */
+  check(chip->cpu_ring_count == 3, "the first cycle replaces the predicted fetch that lies before the run");
+  note(chip, 1556, 8, 0x008001, SA1_CPU_CYCLE_BUS);                      /* the second cycle, after the DMA */
+  uint64_t overlaps = 0;
+  for (uint32_t i = 1; i < chip->cpu_ring_count; i++)
+    if (chip->cpu_ring[(i - 1) % SA1_CPU_RING].end > chip->cpu_ring[i % SA1_CPU_RING].start) overlaps++;
+  check(overlaps == 0 && chip->cpu_ring_count == 4, "no cycle overlaps the DMA run");
+  check(chip->cpu_ring[1].start == 1012 && chip->cpu_ring[2].start == 1032 && chip->cpu_ring[2].end == 1064, "fetch, run, second cycle in order");
+  check(cpu_holds(chip, SA1_MEM_ROM, 1016, 1018) && cpu_holds(chip, SA1_MEM_ROM, 1036, 1038) && !cpu_holds(chip, SA1_MEM_ROM, 1032, 1036), "lookups on both");
+  sa1_destroy(chip);
 }
 
 int main(void) {
@@ -286,6 +434,8 @@ int main(void) {
   }
 
   if (accurate) ring_lookup();
+  if (accurate) idle_wait();
+  if (accurate) dma_fetch_order();
   stepping(0x7e0000, "S-CPU in WRAM");
   stepping(0x008000, "S-CPU on ROM");
   stepping(0x003000, "S-CPU on I-RAM");
