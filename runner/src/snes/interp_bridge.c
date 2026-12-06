@@ -2133,6 +2133,7 @@ int interp_bridge_lle_took_quiescent(void) {
 }
 void interp_bridge_set_master_deadline(uint64_t master_clock) {
     s_lle_master_deadline = master_clock;
+    g_cpu_aot_edge_due = 0;
 }
 static int (*s_edge_irq_hook)(uint32_t edge_pc24, uint64_t *next_deadline, uint32_t *redirect_pc24);
 static uint64_t s_edge_irq_n;
@@ -2146,6 +2147,7 @@ void interp_bridge_set_refresh_inplace_hook(bool (*hook)(uint64_t *next_deadline
 uint64_t interp_bridge_refresh_inplace_count(void) { return s_refresh_inplace_n; }
 void interp_bridge_set_irq_deadline(uint64_t (*next_latch)(void)) {
     s_irq_next_latch = next_latch;
+    g_cpu_aot_edge_due = 0;
     s_aot_boundary_marked = 0;
     s_irq_cart_line = g_snes && g_snes->cart && (g_snes->cart->sa1 || g_snes->cart->coprocIrq);
 }
@@ -2688,6 +2690,39 @@ static void bridge_aot_record_close(CpuState *cpu, uint32_t next_pc24) {
 void interp_bridge_aot_check_stats(unsigned long long *checked, unsigned long long *mismatched) {
     if (checked) *checked = s_aot_chk.checked;
     if (mismatched) *mismatched = s_aot_chk.mismatched;
+}
+
+/* g_cpu_aot_edge_due (cpu_state.h): the next clock a compiled edge has anything to do, from the state now. 0 = every edge:
+ * a per-edge consumer is on (the instruction record check, the SA-1 cycle log, an IRQ line held or a coprocessor's
+ * line). Otherwise the minimum of the slice deadline, the next refresh point (refresh at the beam), the next beam point
+ * where the walk stalls the CPU (snes_next_beam_point, the same bound the boundary hook tests), the IRQ latch (the
+ * poll's IRQ boundary mark is made by the boundary hook, and the poll needs it from the latch on) and the clock where the
+ * APU's pending credit reaches its flush threshold (credit is 1:1 with the clock, stalls add clock without credit, so this
+ * is never late). An early fire only runs the same checks and recomputes. */
+uint64_t interp_bridge_edge_due(const CpuState *cpu) {
+    if (!g_snes || !cpu) return 0;
+    if (g_cpu_aot_instruction_pc_hook || s_alog.on || s_alog_end_due) return 0;
+    uint64_t due = UINT64_MAX;
+    if (s_lle_master_deadline && s_lle_master_deadline < due) due = s_lle_master_deadline;
+    if (snes_refresh_at_beam()) {
+        extern uint64_t g_refresh_charged_upto;
+        const uint64_t r = snes_next_refresh(g_snes, g_refresh_charged_upto > cpu->master_cycles ? cpu->master_cycles
+                                                                                                 : g_refresh_charged_upto);
+        if (r < due) due = r;
+    }
+    const uint64_t beam = snes_next_beam_point(g_snes);
+    if (beam < due) due = beam;
+    if (s_irq_next_latch) {
+        if (g_snes->inIrq || s_irq_cart_line) return 0;
+        const uint64_t latch = s_irq_next_latch();
+        if (latch && latch < due) due = latch;
+    }
+    if (s_apu_pending_master) {
+        const uint64_t thresh = bridge_bounce_flush_thresh();
+        const uint64_t at = cpu->master_cycles + (thresh > s_apu_pending_master ? thresh - s_apu_pending_master : 0);
+        if (at < due) due = at;
+    }
+    return due;
 }
 
 /* Install (or remove) the capture hooks for this run. */
@@ -4903,6 +4938,7 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
                  * +2 leak. frame: JSL(0x22)=3, JSR/JSR(abs,X)=2.
                  * A compiled resume joins here with the frame's own size. */
               aot_bounce:;
+                g_cpu_aot_edge_due = 0;   /* the interpreter ran since the last edge: recompute at the first one */
                 const uint8_t _fs = resume_fn ? resume_hrv : (op == 0x22) ? 3 : 2;
                 uint16_t _sp_pre = in.sp;
                 /* Compiled body paces its own APU (RtlApuRead/Write); un-suppress
@@ -5355,6 +5391,7 @@ static int interp_bridge_run_ex2(CpuState *cpu, uint32_t entry_pc24,
     g_cpu_aot_master_credit_hook = bridge_aot_credit_master;
     g_cpu_aot_instruction_boundary_hook = bridge_aot_boundary_hook;
     bridge_aot_capture_install();
+    g_cpu_aot_edge_due = 0;
     int _saved = g_interp_apu_driving;
 #ifdef SNES_COSIM
     /* Shared APU clock: leave the flag clear so interpreted HW touches pace

@@ -457,6 +457,14 @@ extern void (*g_cpu_aot_instruction_pc_hook)(CpuState *cpu, uint32_t pc24);
 void cpu_aot_instruction_boundary_at(CpuState *cpu, uint16_t pc16);
 /* Refresh settle + the instruction boundary (cpu_state.c): the first call of every region-paced block. */
 void cpu_aot_edge_events(CpuState *cpu, uint16_t pc16);
+/* The next master clock at which compiled code has anything to do at an instruction edge (rule 6: per-block work is one
+ * compare against the next event time). It is the minimum of: the slice deadline, the next DRAM refresh point, the next
+ * beam point where the walk stalls the CPU (HDMA/DMA), the IRQ latch, and the clock where the APU's pending credit reaches
+ * its flush threshold; 0 (always due) while a per-edge consumer is on (record check, SA-1 log, IRQ line held). Recomputed
+ * by cpu_aot_edge_events after it charges what was due, and reset to 0 where an input changes (register access, new
+ * deadline, run or bounce entry). The generated block start is only `if (CPU_AOT_EDGE_DUE(cpu)) cpu_aot_edge_events(..)`. */
+extern uint64_t g_cpu_aot_edge_due;
+#define CPU_AOT_EDGE_DUE(cpu) __builtin_expect((cpu)->master_cycles >= g_cpu_aot_edge_due, 0)
 /* The edge cpu_aot_edge_events last reached: the PB:PC of the instruction that starts there and the clock at it. */
 extern uint32_t g_cpu_aot_edge_pc24;
 extern uint64_t g_cpu_aot_edge_master;

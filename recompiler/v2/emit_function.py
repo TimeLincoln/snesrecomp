@@ -2463,11 +2463,11 @@ def emit_function(rom: bytes, bank: int, start: int,
         # Trace block entry — gives us the SNES PC chain in the trace ring.
         block_pc24 = (bank << 16) | (key.pc & 0xFFFF)
         if region_paced:
-            # The edge between two instructions, as the interpreter has it after each opcode: the refresh stall
-            # and the beam walk (an HDMA transfer the finished instruction spanned) are charged BEFORE anything
-            # observes the clock (the beam trace line, the deadline poll, the next instruction's charges).
-            # One runtime function (cpu_aot_edge_events) for both the trace and the boundary hook.
-            src.append(f'    cpu_aot_edge_events(cpu, 0x{key.pc & 0xFFFF:04X}u);')
+            # The only per-block work for the edge: one compare of the clock against the next event time
+            # (refresh point, HDMA/DMA beam point, IRQ latch, APU flush, slice deadline; rule 6). When it fires,
+            # cpu_aot_edge_events charges what the interpreter charges after an opcode (refresh stall, then the
+            # beam walk's halt) BEFORE anything observes the clock, and recomputes the time.
+            src.append(f'    if (CPU_AOT_EDGE_DUE(cpu)) cpu_aot_edge_events(cpu, 0x{key.pc & 0xFFFF:04X}u);')
         src.append(f'    cpu_trace_block(cpu, 0x{block_pc24:06X});')
         # Watchdog: per-block heartbeat so tight inner loops trip the 5s
         # frame timeout instead of freezing the runtime indefinitely.

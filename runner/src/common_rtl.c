@@ -2028,6 +2028,7 @@ uint8 *RomPtr(uint32_t addr) {
  * interpreter has settled by then and this adds nothing. Not inside a guest
  * scope, whose clock the ordinary settlement leaves alone too. */
 void rtl_settle_refresh_for_access(void) {
+  g_cpu_aot_edge_due = 0;   /* a register access can move every input of the next edge event (beam points, IRQ latch, DMA) */
   if (g_snes && !s_guest_scope_active) snes_refresh_charge();
 }
 

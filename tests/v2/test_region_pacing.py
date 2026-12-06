@@ -72,6 +72,8 @@ def run_region_cases(tmp_path, cases=None, *, extra_main="", extra_emitted="", c
     paced += "void (*g_cpu_aot_instruction_boundary_hook)(CpuState *cpu);\n"
     paced += "void (*g_cpu_aot_instruction_pc_hook)(CpuState *cpu, uint32_t pc24);\n"
     paced += "void (*g_cpu_aot_note_hook)(CpuState *cpu, unsigned kind, uint8_t bank, uint16_t addr) = NULL;\n"
+    paced += "uint32_t g_cpu_aot_edge_pc24; uint64_t g_cpu_aot_edge_master, g_cpu_aot_edge_due;\n"
+    paced += "uint64_t interp_bridge_edge_due(const CpuState *cpu) { (void)cpu; return 0; }\n"
     paced += "void rtl_settle_refresh_for_access(void) {}\n"   # common_rtl.c's refresh settle: nothing owed in a unit run
     paced += "\n".join(_c_function(runtime, name) for name in (
         "cpu_aot_charge", "cpu_aot_instruction_boundary", "cpu_aot_instruction_boundary_at", "cpu_aot_edge_events", "cpu_add_aot_master_cycles", "cpu_region_speed", "cpu_read8_paced", "cpu_read16_paced",
