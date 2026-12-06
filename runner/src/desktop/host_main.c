@@ -1789,7 +1789,8 @@ static void PaceNote(char kind, unsigned frame, double a, double b, double c) {
   }
   PaceRow *r = &g_pace_rows[g_pace_count++];
   r->kind = kind; r->frame = frame;
-  r->a = a - g_pace_origin; r->b = b - g_pace_origin; r->c = c - g_pace_origin;
+  r->a = a - g_pace_origin; r->b = b - g_pace_origin;
+  r->c = kind == 'S' ? c : c - g_pace_origin;   /* S: guest frame periods spanned */
   r->native_fill = 0; r->stream_bytes = 0; r->underflows = 0;
   if (kind == 'P') {
     AudioTraceStats audio;
@@ -1810,7 +1811,7 @@ static void PaceWrite(void) {
   FILE *f = fopen(g_pace_log_path, "w");
   if (f) {
     fprintf(f, "kind,frame,t_a,t_b,t_c,native_fill,stream_bytes,underflows\n"
-               "# S: t_a=simulate start t_b=simulate end; P: t_a=present start t_b=swap return\n");
+               "# S: t_a=simulate start t_b=simulate end t_c=guest periods spanned; P: t_a=present start t_b=swap return\n");
     for (size_t n = 0; n < g_pace_count; ++n) {
       const PaceRow *r = &g_pace_rows[n];
       fprintf(f, "%c,%u,%.6f,%.6f,%.6f,%u,%u,%u\n", r->kind, r->frame, r->a, r->b, r->c,
@@ -5953,7 +5954,7 @@ error_reading:;
               frameCtr, crc32_compute(g_ram, 0x20000), g_cpu.A, g_cpu.X, g_cpu.Y,
               g_cpu.S, g_cpu.D, g_cpu.DB, g_cpu.PB, g_cpu.P);
     ProfileEnd(kProfileTrace, profile_start);
-    PaceNote('S', frameCtr, guest_start, MonotonicSeconds(), 0);
+    PaceNote('S', frameCtr, guest_start, MonotonicSeconds(), RtlLastFramePeriods());
     if (paced_realtime) {
       bool keep_debt = game->keep_pacing_debt && game->keep_pacing_debt();
       snes_host_clock_simulation_done_from_start(&video_clock, guest_start,
