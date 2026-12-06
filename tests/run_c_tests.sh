@@ -596,6 +596,14 @@ echo "=== Cx4 bus/event log (default off, observation only) ==="
     -lm -o "$OUT/cx4_buslog_test"
 "$OUT/cx4_buslog_test" "$OUT/cx4_buslog_test.log"
 
+echo "=== Timing reference switch (accessor default, Cx4 page-load cost per value) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/cx4_timing_ref_test.c" \
+    "$ROOT/runner/src/snes/cx4.c" \
+    -lm -o "$OUT/cx4_timing_ref_test"
+"$OUT/cx4_timing_ref_test"
+
 echo "=== runtime dispatch ==="
 "$CC" -std=c11 -Wall -Wextra -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \

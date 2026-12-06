@@ -86,3 +86,30 @@ Unlike the previous model, this core is *not* derived from snes9x — so snes9x
 is now a genuinely **independent** cross-check for Cx4 output, and ares itself
 is the same-lineage reference. That is the right way round: the thing under
 test and the thing arbitrating it no longer share an implementation.
+
+## Program page load: word-wise (bsnes) or byte-wise (fpga)
+
+`SNESRECOMP_TIMING_REF` (see `docs/TIMING_REFERENCE.md`) selects the cost of
+filling one 256-instruction program cache page:
+
+- `bsnes` (default): 256 steps of `1 + ROM wait` Cx4 cycles, one per 16-bit
+  word. This is what bsnes v115 and ares do and what this core always did.
+- `fpga`: 512 steps of `1 + ROM wait`, one per byte.
+
+Why `fpga` is byte-wise: the HG51B169's ROM data bus is 8 bits wide (pins
+RD0-RD7 on the pinout at wiki.superfamicom.org), so the 512 bytes of a page
+cannot arrive in 256 bus cycles. MiSTer's Cx4 core agrees: its fill counter
+steps 512 times, each byte captured after `WS1 + 1` chip clocks. A GHDL
+simulation of that core, driven by this runtime's recorded access stream of a
+Cx4 game, measured 2749 master clocks per page load at ROM wait 4
+(512 x 5 Cx4 cycles x 21.477/20), where the bsnes-style cost is 1280 cycles.
+Do not "fix" `fpga` back to 256: that is the `bsnes` value.
+
+## Bus/event log (diagnostic)
+
+`SNESRECOMP_CX4_BUSLOG=<file>` (default off) records every S-CPU access to the
+Cx4 window with its master clock, plus chip events (halt/IRQ with a hash of the
+data RAM, program page loads, DMA, bus-access completion) stamped with the
+master clock the rate converter places them at. It only observes. It exists to
+replay a real run into another Cx4 model (for example a simulation of the
+MiSTer core) and compare per-command durations and results.

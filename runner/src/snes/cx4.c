@@ -36,6 +36,7 @@
 #include <string.h>
 
 #include "saveload.h"
+#include "timing_ref.h"
 
 /* Explicit width masks — see the porting note above. */
 #define M1  0x1u
@@ -111,6 +112,7 @@ struct Cx4 {
   int64_t budget;         /* Cx4 cycles available to run */
   uint32_t frac;          /* master->Cx4 rate-conversion remainder */
   int in_dsp;             /* re-entrancy guard: we are inside cx4_run */
+  int page_bytewise;      /* program page load: 512 byte reads (fpga) vs 256 words (bsnes) */
 
   /* ── optional bus/event log (SNESRECOMP_CX4_BUSLOG=<file>, default off) ──
    * Pure observation: `consumed` and the sync anchors below never feed back
@@ -421,8 +423,12 @@ static int cx4_cache(Cx4 *c) {
   cx4_evlog(c, "cache_begin addr=%06X page=%u wait=%u", address,
             (unsigned)c->io.cache.page, (unsigned)c->io.wait.rom);
   for (unsigned offset = 0; offset < 256; offset++) {
+    /* The ROM data bus is 8 bits wide (RD0-RD7 on the HG51B169), so a page
+     * is 512 byte reads, each with its own wait. bsnes/ares charge one wait
+     * per 16-bit word. See CX4_NOTES.md. */
     cx4_step(c, cx4_wait(c, a));
     const uint8_t lo = cx4_bus_read(c, a); a = (a + 1) & M24;
+    if (c->page_bytewise) cx4_step(c, cx4_wait(c, a));
     const uint8_t hi = cx4_bus_read(c, a); a = (a + 1) & M24;
     c->programRAM[c->io.cache.page][offset] =
         (uint16_t)(lo | ((uint16_t)hi << 8));
@@ -995,6 +1001,7 @@ Cx4 *cx4_create(const uint8_t *rom, uint32_t rom_size,
   c->ram = ram;
   c->ram_size = ram_size;
   c->mapping = 0;      /* MMX2 / MMX3 */
+  c->page_bytewise = snes_timing_ref() == SNES_TIMING_REF_FPGA;
   const char *log_path = getenv("SNESRECOMP_CX4_BUSLOG");
   if (log_path && *log_path) {
     c->buslog = fopen(log_path, "w");
