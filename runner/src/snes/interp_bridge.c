@@ -3695,7 +3695,8 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
             }
             if (s_vff_ok) {
                 extern int snes_frame_counter;
-                if (snes_frame_counter > 10 && !g_snes->hIrqEnabled) {
+                if (snes_frame_counter > 10 && !g_snes->hIrqEnabled &&
+                    !(g_snes->ppu && g_snes->ppu->frameOverscan)) { /* the spin assumes vblank at 225 */
                     const uint8_t op = bridge_bus_read(cpu, pc_before);
                     const uint8_t lo = bridge_bus_read(cpu, pc_before + 1);
                     const uint8_t hi = bridge_bus_read(cpu, pc_before + 2);

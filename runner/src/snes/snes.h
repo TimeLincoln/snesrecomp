@@ -274,6 +274,8 @@ bool snes_irq_match_at_beam(const Snes *snes);
 /* Clocks to the start of scanline `line`, for a host that needs to place its
  * frame boundary on the PPU's field boundary. See the implementation. */
 uint32_t snes_master_clocks_until_line(const Snes *snes, uint32_t line);
+/* First line of vertical blank: 225, or 240 once SETINI overscan was latched at line 225. */
+uint32_t snes_vblank_line(const Snes *snes);
 
 /* Master clocks line v lasts in a field whose fieldParity is `parity`: 1364,
  * or 1360 for the short line 240 (SNESRECOMP_SHORT_LINE). A field's parity
