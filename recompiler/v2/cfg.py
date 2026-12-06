@@ -181,19 +181,21 @@ def _compute_dominators(blocks: Dict[DecodeKey, V2Block],
     order: List[DecodeKey] = []
     visited: Set[DecodeKey] = set()
 
-    def dfs(node: DecodeKey):
-        if node in visited:
-            return
-        visited.add(node)
-        blk = blocks.get(node)
-        if blk is None:
-            return
-        for s in blk.successors:
-            if s in blocks:
-                dfs(s)
-        order.append(node)
+    # Iterative post-order (no recursion limit on long functions); visits
+    # successors in the same order as the recursive walk.
+    visited.add(entry)
+    stack = [(entry, iter(blocks[entry].successors))]
+    while stack:
+        node, it = stack[-1]
+        for s in it:
+            if s in blocks and s not in visited:
+                visited.add(s)
+                stack.append((s, iter(blocks[s].successors)))
+                break
+        else:
+            order.append(node)
+            stack.pop()
 
-    dfs(entry)
     rpo = list(reversed(order))
     # Map each node to its position in RPO for the intersect step.
     rpo_index = {n: i for i, n in enumerate(rpo)}
