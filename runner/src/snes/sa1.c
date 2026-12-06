@@ -339,6 +339,7 @@ static Sa1Timing sa1_timing(void) {
 }
 
 bool sa1_timing_is_hybrid(void) { return sa1_timing() == SA1_TIMING_HYBRID; }
+bool sa1_timing_is_accurate(void) { return sa1_timing() == SA1_TIMING_ACCURATE; }
 
 static bool sa1_rom_address(uint32_t address) {
   return (address & 0x408000u) == 0x008000u ||

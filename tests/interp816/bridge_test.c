@@ -275,6 +275,8 @@ void snes_catchupApu(Snes *snes) { (void)snes; ++g_relative_syncs; }
  * charges g_test_stall_clocks to the CPU, as the real charge hook does. */
 static uint64_t g_test_stall_at = UINT64_MAX;
 static uint32_t g_test_stall_clocks;
+static bool g_test_halt_note;   /* the fake walk notes its stall as a halt (snes_note_halt) */
+static Cart *g_test_cart_ptr;
 /* When set, the stall also stores 1 to this low-WRAM byte (an HDMA write). */
 static uint32_t g_test_stall_store;
 /* The stall after it (zero clocks), if any. */
@@ -295,7 +297,10 @@ static uint64_t g_hdma_probe_at[8], g_hdma_probe_start[8];
 static uint32_t g_hdma_probe_cc[8];
 static bool g_hdma_probe_ok[8];
 static uint64_t g_hdma_probe_clock;  /* the sync the probes ran at */
+static bool g_test_first_seen;   /* the first sync after a run starts: the clock the instruction ended at */
+static uint64_t g_test_first_clock;
 void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
+    if (!g_test_first_seen) { g_test_first_seen = true; g_test_first_clock = master_clock; }
     if (g_hdma_probe_n > 0 && g_snes_hdma_edge_hook) {
         g_hdma_probe_clock = master_clock;
         for (int k = 0; k < g_hdma_probe_n; k++)
@@ -304,6 +309,12 @@ void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
         g_hdma_probe_n = 0;
     }
     if (master_clock >= g_test_stall_at) {
+        if (g_test_halt_note && g_test_stall_clocks) {   /* snes_note_halt */
+            extern void interp_bridge_note_halt(uint64_t start, uint64_t length);
+            interp_bridge_note_halt(g_test_stall_at, g_test_stall_clocks);
+            if (g_test_cart_ptr && g_test_cart_ptr->noteCpuCycle)
+                g_test_cart_ptr->noteCpuCycle(g_test_cart_ptr, g_test_stall_at, g_test_stall_clocks, 0, SA1_CPU_CYCLE_HALT);
+        }
         g_c.master_cycles += g_test_stall_clocks;
         master_clock = g_c.master_cycles;
         if (g_test_stall_store) RAM[g_test_stall_store] = 1;
@@ -331,8 +342,10 @@ bool snes_next_irq_master(const Snes *snes, uint64_t now, uint64_t *out) {
 void snes_sync_master_clock_parked(Snes *snes, uint64_t master_clock) {
     snes_sync_master_clock(snes, master_clock);
 }
+/* cart.c's hook (J6): the presync hook runs in cart_sync_coprocessors for an SA-1 board. */
 void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) {
-    (void)cart; (void)master_clock;
+    (void)master_clock;
+    if (cart && cart->sa1 && cart->sa1PresyncHook) cart->sa1PresyncHook();
 }
 void cart_catch_up_coprocessors(Cart *cart) { (void)cart; }
 int cart_coproc_irq_slow(Cart *cart) { (void)cart; return 0; }
@@ -347,10 +360,10 @@ uint64_t superfx_quiet_until(const SuperFx *fx, uint64_t now) {
     (void)fx; (void)now; return g_test_gsu_quiet;
 }
 /* The S-CPU cycles the SA-1 is given (S34): logged when a test puts this on the cart. */
-static struct { uint64_t start; uint32_t length, address; int kind; } g_sync_log[16];
+static struct { uint64_t start; uint32_t length, address; int kind; } g_sync_log[64];
 static unsigned g_sync_n;
 static void note_cpu_cycle(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind) {
-    (void)cart;
+    if (cart->cycleLogHook) cart->cycleLogHook();   /* cart.c: before every entry */
     if (g_sync_n < sizeof g_sync_log / sizeof *g_sync_log) {
         g_sync_log[g_sync_n].start = start; g_sync_log[g_sync_n].length = length;
         g_sync_log[g_sync_n].address = address; g_sync_log[g_sync_n].kind = kind;
@@ -3689,6 +3702,151 @@ int main(int argc, char **argv) {
       }
       g_test_snes.ram = saved_ram;
       g_memsel = 0; }
+
+
+    /* S36: compiled instructions in the SA-1's S-CPU cycle log (compiled-bus-log J6). A compiled instruction (the fake body
+     * does what generated code does: cpu_aot_insn_begin, the charges and paced accesses, the registers it leaves, then the next
+     * boundary) logs the entries the interpreter logs for the same instruction: with no refresh, a refresh point in the
+     * first, a middle or the last cycle, and a halt (a DMA/HDMA stall noted by the beam walk at the boundary) starting
+     * inside it; with the cycles logged at the boundary or partly before it (the cart sync of a data access flushes the
+     * cycles up to that access); a branch to the next instruction (offset 0) taken and not taken; and a state load
+     * dropping a pending instruction. */
+    { enum { CH = 0, R8, R16, W8, W16 };
+      typedef struct { uint8_t kind; uint32_t adr; } Note;
+      static const struct {
+          const char *what; uint8_t e, m, x; uint16_t X, Y, D, S, S1; uint8_t z;
+          uint8_t code[4]; int len; uint32_t ptr_at; uint8_t ptr[3]; int plen;
+          uint16_t next; Note notes[6]; int nnotes;
+      } cases[] = {
+        { "NOP", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FD, 1, {0xEA,0x60}, 2, 0, {0}, 0, 0x8001, {{CH,6+8}}, 1 },
+        { "LDA abs ROM", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FD, 1, {0xAD,0x00,0x90,0x60}, 4, 0, {0}, 0, 0x8003, {{CH,24}, {R8,0x009000}}, 2 },
+        { "STA abs,X", 0, 1, 1, 0x20, 0, 0, 0x01FD, 0x01FD, 1, {0x9D,0xF0,0x7F,0x60}, 4, 0, {0}, 0, 0x8003, {{CH,30}, {W8,0x008010}}, 2 },
+        { "LDA (dp),Y page cross", 0, 1, 1, 0, 0x20, 0, 0x01FD, 0x01FD, 1, {0xB1,0x10,0x60}, 3, 0x10, {0xF0,0x80}, 2, 0x8002,
+          {{CH,16}, {CH,6}, {R16,0x000010}, {R8,0x008110}}, 4 },
+        { "INC abs 16-bit (RMW)", 0, 0, 1, 0, 0, 0, 0x01FD, 0x01FD, 1, {0xEE,0x34,0x12,0x60}, 4, 0, {0}, 0, 0x8003, {{CH,30}, {R16,0x001234}, {W16,0x001234}}, 3 },
+        { "JSR abs", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FB, 1, {0x20,0x03,0x80,0x60}, 4, 0, {0}, 0, 0x8003, {{CH,30}, {W16,0x0001FC}}, 2 },
+        { "RTS", 0, 1, 1, 0, 0, 0, 0x01FB, 0x01FD, 1, {0x60,0xEA,0x60}, 3, 0x01FC, {0x00,0x80}, 2, 0x8001, {{CH,26}, {R16,0x0001FC}}, 2 },
+        { "PHA 16-bit", 0, 0, 1, 0, 0, 0, 0x01FD, 0x01FB, 1, {0x48,0x60}, 2, 0, {0}, 0, 0x8001, {{CH,14}, {W16,0x0001FC}}, 2 },
+        { "BEQ taken (dynamic charge)", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FD, 1, {0xF0,0x01}, 2, 0, {0}, 0, 0x8003, {{CH,16}, {CH,6}}, 2 },
+        { "BNE offset 0, not taken", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FD, 1, {0xD0,0x00,0x60}, 3, 0, {0}, 0, 0x8002, {{CH,16}}, 1 },
+        { "BEQ offset 0, taken (dynamic)", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FD, 1, {0xF0,0x00,0x60}, 3, 0, {0}, 0, 0x8002, {{CH,16}, {CH,6}}, 2 },
+        { "BEQ offset 0, taken (cycle in the precharge)", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FD, 1, {0xF0,0x00,0x60}, 3, 0, {0}, 0, 0x8002, {{CH,22}}, 1 },
+        { "BEQ offset 0, not taken (Z clear)", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FD, 0, {0xF0,0x00,0x60}, 3, 0, {0}, 0, 0x8002, {{CH,16}}, 1 },
+      };
+      static const struct { const char *what; uint64_t refresh; uint64_t halt_at; } env[] = {
+        { "plain", UINT64_MAX, UINT64_MAX }, { "refresh in cycle 2", 10, UINT64_MAX }, { "refresh late", 30, UINT64_MAX },
+        { "refresh at the end", 20, UINT64_MAX }, { "halt inside", UINT64_MAX, 12 }, { "halt late", UINT64_MAX, 26 },
+        { "refresh and halt", 10, 30 },
+      };
+      printf("S36 compiled instructions log what the interpreter logs\n");
+      uint8_t *const saved_ram = g_test_snes.ram;
+      g_test_snes.ram = RAM;
+      Cart *const saved_cart = g_test_snes.cart;
+      g_test_snes.cart = &g_test_cart;
+      g_test_cart_ptr = &g_test_cart;
+      g_test_cart.sa1 = (Sa1 *)(void *)&g_test_cart_sa1_placeholder;
+      g_test_cart.noteCpuCycle = note_cpu_cycle;
+      g_test_cart.sa1TimingAccurate = true;
+      g_snes_hdma_edge_hook = NULL;
+      g_test_halt_note = true;
+      /* Install the hooks for an SA-1 board (the bridge does at the start of a run). */
+      memset(RAM, 0, MEMSZ); init_cpu();
+      { static const uint8_t code[] = {0xEA, 0x60};
+        load(0x8000, code, sizeof code); g_c.PB = 0; (void)interp_bridge_run(&g_c, 0x008000); }
+      CHECK(g_test_cart.sa1PresyncHook && g_test_cart.cycleLogHook, "SA-1 log hooks installed for an SA-1 board");
+      for (unsigned k = 0; k < sizeof cases / sizeof *cases; k++)
+      for (unsigned v = 0; v < sizeof env / sizeof *env; v++)
+      for (int mode = 0; mode < 2; mode++) {   /* 0: all cycles at the boundary; 1: the cart sync of each access flushes first */
+          struct { uint64_t start; uint32_t length, address; int kind; } ref[64];
+          unsigned nref = 0;
+          uint64_t end = 0;
+          const uint64_t base = 1000;
+          for (int compiled = 0; compiled < 2; compiled++) {
+              memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+              g_c.emulation = cases[k].e; g_c.m_flag = cases[k].m; g_c.x_flag = cases[k].x;
+              g_c.X = cases[k].X; g_c.Y = cases[k].Y; g_c.D = cases[k].D; g_c.DB = 0; g_c.PB = 0;
+              g_c._flag_Z = cases[k].z; cpu_mirrors_to_p(&g_c);
+              load(0x8000, cases[k].code, cases[k].len);
+              if (cases[k].plen) load(cases[k].ptr_at, cases[k].ptr, cases[k].plen);
+              cpu_push_jsr_return_frame(&g_c);
+              g_c.S = cases[k].S;
+              g_c.master_cycles = base;
+              g_test_refresh_point = env[v].refresh == UINT64_MAX ? UINT64_MAX : base + env[v].refresh;
+              g_test_stall_at = env[v].halt_at == UINT64_MAX ? UINT64_MAX : base + env[v].halt_at;
+              g_test_stall_clocks = 42; g_test_stall_then = UINT64_MAX;
+              g_hdma_probe_n = -1; g_sync_n = 0;
+              if (!compiled) {
+                  g_test_first_seen = false;
+                  (void)interp_bridge_run(&g_c, 0x008000);
+                  nref = g_sync_n < 64 ? g_sync_n : 64;
+                  memcpy(ref, g_sync_log, nref * sizeof ref[0]);
+                  end = 0;
+              } else {
+                  end = g_test_first_clock;   /* the clock the interpreter's instruction ended at (its refresh stall in, a halt not) */
+                  g_c.PB = 0;
+                  cpu_aot_insn_begin(&g_c, 0x8000);
+                  g_c.S = cases[k].S1;
+                  for (int i = 0; i < cases[k].nnotes; i++) {
+                      const Note *n = &cases[k].notes[i];
+                      g_cpu_aot_note_hook(&g_c, n->kind, (uint8_t)(n->adr >> 16), (uint16_t)n->adr);
+                      if (mode && n->kind != CH) cart_sync_coprocessors(&g_test_cart, base);
+                  }
+                  g_c.master_cycles = end;
+                  cpu_aot_instruction_boundary_at(&g_c, cases[k].next);
+              }
+              g_test_refresh_point = UINT64_MAX; g_test_stall_at = UINT64_MAX; g_test_stall_clocks = 0;
+          }
+          /* compare what the compiled instruction logged with the same prefix of the interpreted run's log */
+          bool ok = g_sync_n > 0 && g_sync_n <= nref;
+          unsigned bad = 0;
+          for (unsigned i = 0; ok && i < g_sync_n; i++) {
+              ok = g_sync_log[i].start == ref[i].start && g_sync_log[i].length == ref[i].length &&
+                   g_sync_log[i].address == ref[i].address && g_sync_log[i].kind == ref[i].kind;
+              bad = i;
+          }
+          if (!ok) CHECK(0, "%s, %s, %s: %u entries vs %u, entry %u is %llu+%u %06X kind %d, expected %llu+%u %06X kind %d",
+                         cases[k].what, env[v].what, mode ? "flushed at each access" : "flushed at the boundary", g_sync_n, nref, bad,
+                         (unsigned long long)g_sync_log[bad].start - base, g_sync_log[bad].length, g_sync_log[bad].address, g_sync_log[bad].kind,
+                         (unsigned long long)ref[bad].start - base, ref[bad].length, ref[bad].address, ref[bad].kind);
+          else CHECK(1, "%s, %s: %u entries equal", cases[k].what, env[v].what, g_sync_n);
+      }
+      /* A state load drops a pending compiled instruction: nothing of it reaches the log afterwards. */
+      { uint8_t blob[2048];
+        extern size_t interp_bridge_rb_state_size(void);
+        extern void interp_bridge_rb_state_save(void *), interp_bridge_rb_state_load(const void *);
+        CHECK(interp_bridge_rb_state_size() <= sizeof blob, "bridge state blob size");
+        memset(RAM, 0, MEMSZ); init_cpu(); g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; cpu_mirrors_to_p(&g_c); g_c.PB = 0;
+        static const uint8_t code[] = {0xAD, 0x00, 0x90, 0xEA};
+        load(0x8000, code, sizeof code);
+        g_c.master_cycles = 5000; g_sync_n = 0;
+        cpu_aot_insn_begin(&g_c, 0x8000);
+        g_cpu_aot_note_hook(&g_c, CPU_AOT_NOTE_CHARGE, 0, 24);
+        g_cpu_aot_note_hook(&g_c, CPU_AOT_NOTE_R8, 0, 0x9000);
+        interp_bridge_rb_state_save(blob);
+        interp_bridge_rb_state_load(blob);
+        g_c.master_cycles = 5024;
+        cpu_aot_instruction_boundary_at(&g_c, 0x8003);
+        CHECK(g_sync_n == 0, "a state load dropped the pending instruction: %u entries logged (exp 0)", g_sync_n);
+        /* the next compiled instruction logs normally */
+        g_c.master_cycles = 5024;
+        cpu_aot_insn_begin(&g_c, 0x8003);
+        g_cpu_aot_note_hook(&g_c, CPU_AOT_NOTE_CHARGE, 0, 14);
+        g_c.master_cycles = 5038;
+        cpu_aot_instruction_boundary_at(&g_c, 0x8004);
+        CHECK(g_sync_n >= 3, "the instruction after the load is logged: %u entries", g_sync_n);
+      }
+      g_test_halt_note = false;
+      /* a board without an SA-1 takes the hooks off */
+      g_test_cart.sa1 = NULL;
+      { static const uint8_t code[] = {0xEA, 0x60};
+        memset(RAM, 0, MEMSZ); init_cpu(); load(0x8000, code, sizeof code); g_c.PB = 0; (void)interp_bridge_run(&g_c, 0x008000); }
+      CHECK(!g_test_cart.sa1PresyncHook && !g_test_cart.cycleLogHook, "SA-1 log hooks removed without an SA-1 board");
+      g_test_cart.noteCpuCycle = NULL;
+      g_test_cart.sa1TimingAccurate = false;
+      g_test_cart_ptr = NULL;
+      g_test_snes.cart = saved_cart;
+      g_test_snes.ram = saved_ram;
+    }
 
     printf("\n==== interp_bridge Phase-1: %d/%d checks passed ====\n", g_check - g_fail, g_check);
     if (g_fail) { printf("RESULT: FAIL (%d)\n", g_fail); return 1; }

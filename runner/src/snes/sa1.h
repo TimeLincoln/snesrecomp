@@ -74,6 +74,8 @@ void sa1_sync_at(Sa1 *sa1, uint64_t master_clock, uint32_t bus_address);
 void sa1_catch_up(Sa1 *sa1);
 /* True when SNESRECOMP_SA1_TIMING selects the hybrid model. */
 bool sa1_timing_is_hybrid(void);
+/* True when SNESRECOMP_SA1_TIMING selects the accurate model (the default). */
+bool sa1_timing_is_accurate(void);
 void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli);
 
 uint8_t sa1_cpu_read(Sa1 *sa1, uint8_t bank, uint16_t address,

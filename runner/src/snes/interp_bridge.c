@@ -1245,9 +1245,14 @@ static void bridge_aot_instruction_boundary(CpuState *cpu) {
  * stall (refresh is already settled, as after an interpreted opcode). The
  * check is snes_next_beam_point, not the exact snes_next_beam_stall: it runs
  * at every compiled instruction, and a walk that charges nothing is harmless. */
+static void bridge_alog_end(const CpuState *cpu);
+static bool s_alog_end_due;   /* a compiled instruction's end is left to log (bridge_alog_end) */
 static void bridge_aot_boundary_hook(CpuState *cpu) {
+    /* The beam walk below reads the cart at the clock the instruction ended at, as the interpreter's does. */
+    if (__builtin_expect(s_alog_end_due, 0)) cpu->coprocessor_master_cycles = cpu->master_cycles;
     if (g_snes && cpu->master_cycles >= snes_next_beam_point(g_snes))
         snes_sync_master_clock(g_snes, cpu->master_cycles);
+    if (__builtin_expect(s_alog_end_due, 0)) bridge_alog_end(cpu);   /* the SA-1's log: the instruction that ended (after the walk above) */
     bridge_aot_instruction_boundary(cpu);
     if (s_irq_next_latch) {
         s_aot_boundary_master = cpu->master_cycles;
@@ -2058,6 +2063,7 @@ void interp_bridge_rb_state_save(void *out) {
            sizeof(s->dynamic_values));
 }
 
+static void bridge_alog_drop(void);
 void interp_bridge_rb_state_load(const void *in) {
     const InterpBridgeRbState *s = (const InterpBridgeRbState *)in;
     if (!s || s->magic != INTERP_BRIDGE_RB_MAGIC)
@@ -2080,6 +2086,7 @@ void interp_bridge_rb_state_load(const void *in) {
     s_irq_poll_cycles             = s->irq_poll_cycles;
     s_irq_poll_state              = (uint8_t)s->irq_poll_state;
     s_aot_resume_n                = 0; /* host-side frames; the restored guest may not have them */
+    bridge_alog_drop();                /* a compiled instruction not yet in the SA-1's log belongs to the replaced timeline */
     memcpy(s_bridge_dynamic_values, s->dynamic_values,
            sizeof(s_bridge_dynamic_values));
 }
@@ -2347,6 +2354,8 @@ static void bridge_aot_record_begin(const CpuState *cpu, uint32_t pc24) {
     r->e = cpu->emulation != 0; r->m = cpu->m_flag != 0; r->x = cpu->x_flag != 0;
     r->dl = (cpu->D & 0xFF) != 0;
     r->charges = 0;
+    r->taken_hint = 0;
+    r->pre_clocks = 0;
     r->n = 0;
     s_aot_insn.live = true;
 }
@@ -2355,7 +2364,11 @@ static void bridge_aot_note(CpuState *cpu, unsigned kind, uint8_t bank, uint16_t
     (void)cpu;
     AotRecord *r = &s_aot_insn.rec;
     if (!s_aot_insn.live) return;
-    if (kind == CPU_AOT_NOTE_CHARGE) { if (r->charges < 255) r->charges++; return; }
+    if (kind == CPU_AOT_NOTE_CHARGE) {
+        if (!r->charges) r->pre_clocks = addr;   /* the static precharge's clocks (a branch's taken cycle may be in it) */
+        if (r->charges < 255) r->charges++;
+        return;
+    }
     if (r->n < AOT_REC_MAX_ACCESSES) {
         AotRecAccess *a = &r->acc[r->n];
         a->addr = ((uint32_t)bank << 16) | addr;
@@ -2382,17 +2395,189 @@ static void bridge_aot_check_fail(const char *what, const AotBusCycle *ex, unsig
     fprintf(stderr, "\n   first difference at cycle %u\n", at);
 }
 
-/* g_cpu_aot_instruction_pc_hook: the instruction that began last has ended and the one at pc24 starts. */
-static void bridge_aot_record_close(CpuState *cpu, uint32_t next_pc24) {
-    if (!s_aot_insn.live) return;
-    s_aot_insn.live = false;
-    if (!s_aot_insn.cpu || s_aot_insn.cpu != cpu) return;
+
+/* ---- Compiled instructions in the SA-1's S-CPU cycle log (compiled-bus-log J6) ----
+ *
+ * With an SA-1 board at accurate timing the access record of every compiled instruction is expanded into the cycles the
+ * interpreter would have logged for it, and logged through the interpreter's own bridge_sa1_note_cycle /
+ * bridge_sa1_insn_end, so the SA-1 sees compiled and interpreted S-CPU code alike. The order at an instruction boundary is the
+ * interpreter's: the instruction's remaining cycles (bridge_aot_record_close, the pc hook, before the boundary's beam
+ * walk) -> the walk (HDMA/DMA halts and slots, which shift the logged cycles) -> the end of the instruction: its pending
+ * refresh, the halts, the predicted next fetch with the next pc (bridge_alog_end, in the boundary hook) -> the SA-1 sync
+ * at the clock the instruction ended. A sync made inside the instruction (a data access to the cartridge: cart_read ->
+ * cart_sync_coprocessors) first logs the cycles up to that access (bridge_alog_partial), as the interpreter has logged
+ * them by then. An interpreted step, a bounce's return and any other producer of log entries settle a pending
+ * instruction first; a state load drops it. */
+static struct {
+    bool on;          /* gate: SA-1 board, noteCpuCycle, accurate timing */
+    bool active;      /* a compiled instruction has begun and is not ended in the log yet */
+    bool closed;      /* its end is known and all its cycles are logged; only bridge_sa1_insn_end is left (end_due) */
+    bool busy;        /* inside our own logging (the cycle-log hook ignores it) */
+    unsigned n, logged, acc_seen;   /* cycles of the latest expansion, cycles logged, accesses of the record at the last partial flush */
+    uint32_t off;     /* the clocks of the cycles logged (a refresh stall not counted) */
+    uint32_t next_pc24;
+    AotBusCycle cy[AOT_SHAPE_MAX_CYCLES];
+    unsigned long long insns, partial, bad_record, no_opcode, prefix_differs, length_differs, settled, foreign, dropped, bounce_settled;
+} s_alog;
+
+static void bridge_alog_report(void) {
+    fprintf(stderr, "[aot_sa1_log] compiled_insns=%llu partial_flushes=%llu bad_record=%llu no_opcode=%llu prefix_differs=%llu "
+            "length_differs=%llu settled_late=%llu bounce_settled=%llu foreign_flush=%llu dropped=%llu\n",
+            s_alog.insns, s_alog.partial, s_alog.bad_record, s_alog.no_opcode, s_alog.prefix_differs,
+            s_alog.length_differs, s_alog.settled, s_alog.bounce_settled, s_alog.foreign, s_alog.dropped);
+}
+
+/* A conditional branch whose compiler-resolved taken cycle is in the precharge (one charge) and whose target is the next
+ * instruction cannot be told from its fall-through by the pc: the precharge's clocks tell (they hold the taken cycle). */
+static void bridge_alog_resolve(AotRecord *r, uint8_t op) {
+    r->taken_hint = 0;
+    if (r->charges != 1 || !r->pre_clocks) return;
+    const bool e = r->e, m = r->m, x = r->x;
+    if (!(aot_cycle_shape_extras_mask(op, e, m, x) & AOT_X_TAKEN)) return;
+    const AotShape *s0 = aot_cycle_shape(op, e, m, x, 0);
+    if (!s0) return;
+    unsigned clocks = 0;
+    for (unsigned i = 0; i < s0->n; i++) {
+        const AotCycle *c = &s0->c[i];
+        if (c->kind == AOT_CY_FETCH_OP || c->kind == AOT_CY_FETCH_OPERAND)
+            clocks += bridge_region_speed((r->pc24 & 0xff0000u) | ((r->pc24 + c->idx) & 0xffffu));
+        else if (c->kind == AOT_CY_INTERNAL) clocks += 6u;
+        else return;   /* a branch has no data access: not a branch */
+    }
+    r->taken_hint = r->pre_clocks == clocks ? 1 : 2;
+}
+
+/* Log cycles [logged, upto) of s_alog.cy. */
+static void bridge_alog_emit(unsigned upto) {
+    Cart *cart = g_snes->cart;
+    const uint64_t i0 = s_aot_insn.start;
+    s_alog.busy = true;
+    for (; s_alog.logged < upto; s_alog.logged++) {
+        const AotBusCycle *c = &s_alog.cy[s_alog.logged];
+        const bool internal = c->kind == AOT_CY_INTERNAL;
+        const unsigned length = internal ? 6u : bridge_region_speed(c->addr);
+        bridge_sa1_note_cycle(i0, s_alog.off, length, !internal, c->addr);
+        s_alog.off += length;
+        if (!internal) cart->cpuBusAddress = c->addr & 0xffffffu;   /* what the bus-address note of the access leaves */
+    }
+    s_alog.busy = false;
+}
+
+/* The cycles of the running instruction through its latest captured access (Cart::sa1PresyncHook). */
+static void bridge_alog_partial(void) {
+    if (!s_alog.active || s_alog.closed || s_alog.busy || !s_aot_insn.live) return;
+    AotRecord *r = &s_aot_insn.rec;
+    if (r->n == s_alog.acc_seen) return;
+    s_alog.acc_seen = r->n;
+    uint8_t op;
+    if (!bridge_code_byte(r->pc24, &op)) { s_alog.no_opcode++; return; }
+    bridge_alog_resolve(r, op);
+    AotBusCycle ex[AOT_SHAPE_MAX_CYCLES];
+    int why;
+    const unsigned n = aot_record_expand_prefix(r, op, ex, &why);
+    if (n <= s_alog.logged) return;
+    for (unsigned i = 0; i < s_alog.logged; i++)
+        if (ex[i].kind != s_alog.cy[i].kind || ex[i].addr != s_alog.cy[i].addr) { s_alog.prefix_differs++; break; }
+    memcpy(s_alog.cy, ex, n * sizeof ex[0]);
+    s_alog.n = n;
+    s_alog.partial++;
+    bridge_alog_emit(n);
+}
+
+/* The instruction has ended (its next pc is known): log what is left of its cycles. The end of the instruction waits for
+ * the beam walk (bridge_alog_end). */
+static void bridge_alog_close(const CpuState *cpu, uint32_t next_pc24, bool at_boundary) {
     AotRecord *r = &s_aot_insn.rec;
     r->next_pc24 = next_pc24;
+    uint8_t op;
+    unsigned n = 0;
+    if (!bridge_code_byte(r->pc24, &op)) s_alog.no_opcode++;
+    else {
+        bridge_alog_resolve(r, op);
+        AotBusCycle ex[AOT_SHAPE_MAX_CYCLES];
+        int why;
+        n = aot_record_expand(r, op, ex, &why);
+        if (!n) s_alog.bad_record++;
+        else {
+            for (unsigned i = 0; i < s_alog.logged; i++)
+                if (ex[i].kind != s_alog.cy[i].kind || ex[i].addr != s_alog.cy[i].addr) { s_alog.prefix_differs++; break; }
+            memcpy(s_alog.cy, ex, n * sizeof ex[0]);
+            s_alog.n = n;
+            bridge_alog_emit(n);
+        }
+    }
+    s_alog.insns++;
+    s_alog.closed = true;
+    s_alog_end_due = true;
+    s_alog.next_pc24 = next_pc24;
+    /* The clocks it charged are its cycles' (and a refresh stall the clock has since had). */
+    if (at_boundary && n) {
+        const uint64_t charged = cpu->master_cycles - s_aot_insn.start;
+        const uint64_t stall = s_sa1_refresh_logged || s_sa1_refresh_pending ? 40u : 0u;
+        if (charged != s_alog.off + stall) s_alog.length_differs++;
+    }
+}
+
+/* After the boundary's beam walk: the end of the instruction, then the sync the interpreter makes after each. */
+static void bridge_alog_end(const CpuState *cpu) {
+    if (!s_alog_end_due) return;
+    s_alog_end_due = false;
+    s_alog.active = false;
+    bridge_sa1_insn_end(s_alog.off, cpu->master_cycles, s_alog.next_pc24);
+    if (g_snes && g_snes->cart) cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
+}
+
+/* A pending instruction whose boundary hooks did not run (an interpreted step follows, a bounce returned, another
+ * instruction begins): complete it as the boundary would. */
+static void bridge_alog_settle(const CpuState *cpu, uint32_t next_pc24) {
+    if (!s_alog.active) return;
+    if (!s_alog.closed) {
+        s_alog.settled++;
+        s_aot_insn.live = false;
+        snes_refresh_charge();
+        bridge_alog_close(cpu, next_pc24, false);
+    }
+    if (s_alog_end_due) {
+        ((CpuState *)cpu)->coprocessor_master_cycles = cpu->master_cycles;   /* the walk reads the cart at the instruction's end */
+        if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
+        bridge_alog_end(cpu);
+    }
+}
+
+/* Cart::cycleLogHook: a log entry comes from somewhere else (a halt, a DMA slot, a wait) while an instruction's cycles are
+ * not all logged. */
+static void bridge_alog_foreign(void) {
+    if (!s_alog.active || s_alog.closed || s_alog.busy) return;
+    s_alog.foreign++;
+    bridge_alog_partial();
+}
+
+static void bridge_alog_drop(void) {
+    if (s_alog.active) s_alog.dropped++;
+    s_aot_insn.live = false;
+    s_alog.active = s_alog.closed = s_alog_end_due = s_alog.busy = false;
+    s_alog.logged = s_alog.n = s_alog.acc_seen = 0;
+    s_alog.off = 0;
+}
+
+/* A compiled instruction begins (cpu_aot_insn_begin). */
+static void bridge_alog_begin(const CpuState *cpu, uint32_t pc24) {
+    if (s_alog.active) bridge_alog_settle(cpu, pc24);
+    s_sa1_log = 1;
+    bridge_sa1_insn_begin(cpu->master_cycles);
+    s_alog.active = true;
+    s_alog.closed = s_alog_end_due = false;
+    s_alog.logged = s_alog.n = s_alog.acc_seen = 0;
+    s_alog.off = 0;
+}
+
+/* SNESRECOMP_AOT_LOG_CHECK: the record's expansion against the interp816 replay of the instruction. */
+static void bridge_aot_check(AotRecord *r, uint32_t next_pc24) {
     uint8_t op;
     BridgeReplay rp;
     uint32_t replay_next;
     if (!bridge_code_byte(r->pc24, &op) || !bridge_aot_replay(&rp, &replay_next)) { s_aot_chk.skipped++; return; }
+    bridge_alog_resolve(r, op);
     AotBusCycle ex[AOT_SHAPE_MAX_CYCLES];
     int why;
     const unsigned nx = aot_record_expand(r, op, ex, &why);
@@ -2417,6 +2602,17 @@ static void bridge_aot_record_close(CpuState *cpu, uint32_t next_pc24) {
     if ((next_pc24 & 0xFFFFFFu) != (replay_next & 0xFFFFFFu)) s_aot_chk.next_pc_differs++;
 }
 
+/* g_cpu_aot_instruction_pc_hook: the instruction that began last has ended and the one at pc24 starts. */
+static void bridge_aot_record_close(CpuState *cpu, uint32_t next_pc24) {
+    if (!s_aot_insn.live) return;
+    s_aot_insn.live = false;
+    if (!s_aot_insn.cpu || s_aot_insn.cpu != cpu) { bridge_alog_drop(); return; }
+    AotRecord *r = &s_aot_insn.rec;
+    r->next_pc24 = next_pc24;
+    if (s_aot_chk_on) bridge_aot_check(r, next_pc24);
+    if (s_alog.active) bridge_alog_close(cpu, next_pc24, true);
+}
+
 void interp_bridge_aot_check_stats(unsigned long long *checked, unsigned long long *mismatched) {
     if (checked) *checked = s_aot_chk.checked;
     if (mismatched) *mismatched = s_aot_chk.mismatched;
@@ -2429,8 +2625,23 @@ static void bridge_aot_capture_install(void) {
         s_aot_chk_on = e && e[0] && e[0] != '0';
         if (s_aot_chk_on) atexit(bridge_aot_check_report);
     }
-    g_cpu_aot_note_hook = s_aot_chk_on ? bridge_aot_note : NULL;
-    g_cpu_aot_instruction_pc_hook = s_aot_chk_on ? bridge_aot_record_close : NULL;
+    /* Compiled instructions go into the SA-1's S-CPU cycle log: SA-1 board, accurate timing (SNESRECOMP_AOT_SA1_LOG=0 off) */
+    static int env_on = -1;
+    if (env_on < 0) {
+        const char *e = getenv("SNESRECOMP_AOT_SA1_LOG");
+        env_on = !(e && e[0] == '0');
+        if (env_on && (s_aot_chk_on || getenv("SNESRECOMP_AOT_SA1_LOG_STATS"))) atexit(bridge_alog_report);
+    }
+    Cart *const cart = g_snes ? g_snes->cart : NULL;
+    const bool on = env_on && cart && cart->sa1 && cart->noteCpuCycle && cart->sa1TimingAccurate;
+    if (!on && s_alog.on) bridge_alog_drop();
+    s_alog.on = on;
+    g_cpu_aot_note_hook = s_aot_chk_on || on ? bridge_aot_note : NULL;
+    g_cpu_aot_instruction_pc_hook = s_aot_chk_on || on ? bridge_aot_record_close : NULL;
+    if (cart) {
+        cart->sa1PresyncHook = on ? bridge_alog_partial : NULL;
+        cart->cycleLogHook = on ? bridge_alog_foreign : NULL;
+    }
 }
 
 /* A region-paced compiled instruction that stays compiled, at its start: the
@@ -2440,12 +2651,14 @@ static void bridge_aot_capture_install(void) {
  * `start=`). */
 void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16) {
     const uint32_t pc24 = ((uint32_t)cpu->PB << 16) | (pc16 & 0xFFFF);
+    if (s_alog.active) bridge_alog_settle(cpu, pc24);   /* before the record below is replaced */
     if (g_interp_hb_stats_on) interp_hb_stats_insn();
     /* The latest instruction now, for an event the next beam walk places. */
     s_aot_insn.pc24 = pc24;
     s_aot_insn.start = cpu->master_cycles;
     s_aot_insn.cpu = cpu;
     if (g_cpu_aot_note_hook) bridge_aot_record_begin(cpu, pc24);
+    if (s_alog.on) bridge_alog_begin(cpu, pc24);
     s_halt_n = 0;   /* the halts noted from here on are this instruction's (interp_bridge_last_cycle_start) */
     if (g_interp_bridge_pc_hook)
         g_interp_bridge_pc_hook(pc24, cpu->m_flag ? 1 : 0, cpu->x_flag ? 1 : 0);
@@ -4287,6 +4500,8 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
         const uint8_t coverage_e = in.e;
         const uint16_t dp_before = in.dp;
         const uint16_t sp_before = in.sp;
+        /* A compiled instruction not yet ended in the SA-1's log ends here, before this step's cycles. */
+        if (__builtin_expect(s_alog.active, 0)) bridge_alog_settle(cpu, pc_before);
         s_interp_bus_master=0;
         s_interp_bus_cycles=0;
         s_interp_idle_master=0;
@@ -4576,6 +4791,19 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
                     ? cpu_dispatch_resume_paired(cpu, target, resume_entry_s, _fs, resume_fn)
                     : cpu_dispatch_pc_paired(cpu, target, _fs);
                 if (g_interp_hb_stats_on && resume_fn) interp_hb_stats_run_end(cpu->cycles);
+                if (__builtin_expect(s_alog.active, 0)) {
+                    /* The compiled run's last instruction (an RTS/RTL, or the end of a body) ends in the SA-1's log before the
+                     * walk below, with the pc the interpreter goes on at. */
+                    const uint32_t r0 = resume_fn
+                        ? aot_resume_return_pc(cpu, resume_entry_s, _fs, pc_before)
+                        : (pc_before & 0xFF0000u) | ((pc_before + (uint32_t)call_len +
+                                                      (uint32_t)cpu_dispatch_inline_arg_bytes(target)) & 0xFFFFu);
+                    s_alog.bounce_settled++;
+                    /* A yield or deadline unwind resumes the interpreter at the unwind's pc, not at the return. */
+                    bridge_alog_settle(cpu, _air != RECOMP_RETURN_NORMAL && s_lle_unwind_active
+                                                ? s_lle_unwind_pc24
+                                                : ((_fs == 3 ? (r0 >> 16) & 0xFFu : (uint32_t)cpu->PB) << 16) | (r0 & 0xFFFFu));
+                }
                 if (s_apu_pending_master) {
                     snes_refresh_charge();
                     cpu_aot_instruction_boundary(cpu);

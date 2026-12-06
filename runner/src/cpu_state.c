@@ -816,7 +816,7 @@ static inline void cpu_aot_charge(CpuState *cpu, uint64 clocks) {
  * cpu_aot_charge, so a note here is one of those. */
 void cpu_add_aot_master_cycles(CpuState *cpu, uint64 clocks) {
     if (__builtin_expect(g_cpu_aot_note_hook != NULL, 0))
-        g_cpu_aot_note_hook(cpu, CPU_AOT_NOTE_CHARGE, 0, 0);
+        g_cpu_aot_note_hook(cpu, CPU_AOT_NOTE_CHARGE, 0, (uint16_t)clocks);
     cpu->master_cycles += clocks;
     if (g_cpu_aot_master_credit_hook)
         g_cpu_aot_master_credit_hook(cpu, clocks);

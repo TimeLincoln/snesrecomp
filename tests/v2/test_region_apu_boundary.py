@@ -35,6 +35,8 @@ def test_region_boundary_runs_after_refresh_before_deadline():
     assert len(paired_calls) == 2
     for call in paired_calls:
         assert re.match(r"(?:\s*if \(g_interp_hb_stats_on[^\n]*;)?"  # the handback counters' run-end report, which charges nothing
+                        # the SA-1 log's end of the compiled run's last instruction (its cycles, then the beam walk the interpreter makes after each)
+                        r"(?s:\s*if \(__builtin_expect\(s_alog\.active, 0\)\) \{.*?\n {16}\})?"
                         r"\s*if \(s_apu_pending_master\) \{\s*snes_refresh_charge\(\);\s*cpu_aot_instruction_boundary\(cpu\);",
                         bridge[call.end():])
 

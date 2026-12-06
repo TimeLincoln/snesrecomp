@@ -96,10 +96,18 @@ typedef struct {
     uint32_t pc24;
     uint8_t  e, m, x, dl; /* flags at the start; dl: D.l != 0 */
     uint8_t  charges;
+    uint8_t  taken_hint;  /* a conditional branch with one charge: 0 = unknown (decided by next_pc24), 1 = not taken, 2 = taken */
+    uint16_t pre_clocks;  /* clocks of the first (static) charge */
     uint32_t next_pc24;   /* where the next instruction starts (set at the boundary, before expansion) */
     uint8_t  n;           /* accesses captured (may exceed AOT_REC_MAX_ACCESSES: then the record is unusable) */
     AotRecAccess acc[AOT_REC_MAX_ACCESSES];
 } AotRecord;
+
+/* The cycles of the instruction in bus order so far, as the interpreter has logged them when its latest data/stack access
+ * is the last one the record has (a partial record: the accesses the helpers have reported up to now, the extras charged
+ * so far): returns the count of cycles through the last cycle of the last captured access, 0 with none. The cycles are
+ * the leading ones of the full expansion when the extras charged later add none before that access. */
+unsigned aot_record_expand_prefix(const AotRecord *r, uint8_t opcode, AotBusCycle out[AOT_SHAPE_MAX_CYCLES], int *why);
 
 enum { AOT_REC_OK = 0, AOT_REC_BAD_CHARGES, AOT_REC_BAD_EXTRAS, AOT_REC_OVERFLOW, AOT_REC_BAD_ACCESSES };
 

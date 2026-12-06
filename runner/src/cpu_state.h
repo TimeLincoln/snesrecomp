@@ -441,7 +441,7 @@ void cpu_add_aot_master_cycles(CpuState *cpu, uint64 clocks);
 void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16);
 /* Access capture for the compiled-instruction record (interp_bridge.c, aot_cycle_shapes.h). Nullable and null unless the
  * record is wanted (SNESRECOMP_AOT_LOG_CHECK): each paced access, and each cpu_add_aot_master_cycles call made by emitted
- * code (the precharge, then the dynamic extras), reports itself here; the helpers' own charges do not. */
+ * code (the precharge, then the dynamic extras), reports itself here (its clocks in `addr`); the helpers' own charges do not. */
 enum { CPU_AOT_NOTE_CHARGE = 0, CPU_AOT_NOTE_R8, CPU_AOT_NOTE_R16, CPU_AOT_NOTE_W8, CPU_AOT_NOTE_W16 };
 extern void (*g_cpu_aot_note_hook)(CpuState *cpu, unsigned kind, uint8_t bank, uint16_t addr);
 /* Called only at architectural boundaries by opt-in paced emission. This

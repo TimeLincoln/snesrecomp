@@ -43,6 +43,15 @@ struct Cart {
   /* cart_note_cpu_cycle where a coprocessor times itself against the S-CPU's cycles, else
    * NULL: the console calls it through here, with no link dependency on the cart. */
   void (*noteCpuCycle)(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind);
+  /* Compiled S-CPU instructions in the SA-1's cycle log (interp_bridge.c, compiled-bus-log J6); set by the bridge, NULL unless a
+   * compiled instruction's cycles are logged (SA-1 board, accurate timing: sa1TimingAccurate, fixed when the board is made):
+   *  - sa1PresyncHook runs before an SA-1 board's sync (cart_sync_coprocessors) and logs the cycles of the running compiled
+   *    instruction up to its latest bus access, which the interpreter has logged by then;
+   *  - cycleLogHook runs before every cycle entry noteCpuCycle takes, so any other producer (DMA, HALT, wait) finds the
+   *    compiled instruction's cycles already logged. */
+  void (*sa1PresyncHook)(void);
+  void (*cycleLogHook)(void);
+  bool sa1TimingAccurate;
   SuperFx* superfx;
   Cx4* cx4;
   Dsp1* dsp1;

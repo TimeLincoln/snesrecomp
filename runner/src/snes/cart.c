@@ -135,6 +135,7 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
                            cart->ram, cart->ramSize);
     cart->noteCpuCycle = cart_log_hash_enabled()
         ? cart_note_cpu_cycle_hashed : cart_note_cpu_cycle;
+    cart->sa1TimingAccurate = sa1_timing_is_accurate();
   }
   cart->lazyTarget = 0;
   cart->lazyClock = 0;   /* fresh chips are at clock 0 */
@@ -227,6 +228,7 @@ void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) {
   }
   /* S-DD1: sdd1_sync is empty; nothing to run or defer. */
   if (cart->sa1) {
+    if (__builtin_expect(cart->sa1PresyncHook != NULL, 0)) cart->sa1PresyncHook();
     sa1_sync_at(cart->sa1, master_clock, cart->cpuBusAddress);
   }
 }
@@ -309,6 +311,7 @@ void cart_note_cpu_bus(Cart *cart, uint8_t bank, uint16_t address) {
 }
 
 void cart_note_cpu_cycle(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind) {
+  if (cart && __builtin_expect(cart->cycleLogHook != NULL, 0)) cart->cycleLogHook();
   if (cart && cart->sa1)
     sa1_note_cpu_cycle(cart->sa1, start, length, address, (Sa1CpuCycleKind)kind);
 }
@@ -341,6 +344,7 @@ static void cart_log_hash_report(void) {
 }
 
 static void cart_note_cpu_cycle_hashed(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind) {
+  if (cart && __builtin_expect(cart->cycleLogHook != NULL, 0)) cart->cycleLogHook();   /* before the entry is hashed: a compiled instruction's cycles come first */
   if (!s_log_hash_atexit) {
     s_log_hash_atexit = 1;
     atexit(cart_log_hash_report);

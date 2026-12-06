@@ -200,10 +200,10 @@ unsigned aot_shape_expand(const AotShape *s, uint32_t pc24, const AotAccess *dat
     return s->n;
 }
 
-unsigned aot_record_expand(const AotRecord *r, uint8_t opcode, AotBusCycle out[AOT_SHAPE_MAX_CYCLES], int *why) {
+static unsigned aot_record_expand_impl(const AotRecord *r, uint8_t opcode, AotBusCycle out[AOT_SHAPE_MAX_CYCLES], int *why, bool prefix) {
     const bool e = r->e, m = r->m, x = r->x;
     *why = AOT_REC_OK;
-    if (!r->charges) { *why = AOT_REC_BAD_CHARGES; return 0; }
+    if (!r->charges) { if (prefix) return 0; *why = AOT_REC_BAD_CHARGES; return 0; }
     if (r->n > AOT_REC_MAX_ACCESSES) { *why = AOT_REC_OVERFLOW; return 0; }
     /* The extras the emitted code charged: D.l first (known from the register), the rest is the one other extra
      * this opcode has (a branch's taken, an index page cross). */
@@ -215,9 +215,12 @@ unsigned aot_record_expand(const AotRecord *r, uint8_t opcode, AotBusCycle out[A
         else if (mask & AOT_X_CROSS) extras |= AOT_X_CROSS;
         left--;
     } else if (mask & AOT_X_TAKEN) {
-        /* no dynamic charge: a branch the compiler resolved statically as taken folded its cycle into the precharge */
+        /* no dynamic charge: a branch the compiler resolved statically as taken folded its cycle into the precharge.
+         * Taken_hint (from the precharge's clocks) decides; without it the next pc (a branch to the next instruction
+         * is the one case it cannot tell) */
         const AotShape *s0 = aot_cycle_shape(opcode, e, m, x, 0);
-        if (s0 && (uint16_t)r->next_pc24 != (uint16_t)(r->pc24 + s0->len)) extras |= AOT_X_TAKEN;
+        if (r->taken_hint) { if (r->taken_hint == 2) extras |= AOT_X_TAKEN; }
+        else if (s0 && (uint16_t)r->next_pc24 != (uint16_t)(r->pc24 + s0->len)) extras |= AOT_X_TAKEN;
     }
     if (left) { *why = AOT_REC_BAD_EXTRAS; return 0; }
     const AotShape *s = aot_cycle_shape(opcode, e, m, x, extras);
@@ -230,6 +233,7 @@ unsigned aot_record_expand(const AotRecord *r, uint8_t opcode, AotBusCycle out[A
     memset(data, 0, sizeof data); memset(stack, 0, sizeof stack);
     unsigned k = 0, sub = 0;
     uint16_t seen_d = 0, seen_s = 0;
+    unsigned upto = s->n;   /* prefix: cycles through the last assigned access */
     for (unsigned i = 0; i < s->n; i++) {
         const AotCycle *c = &s->c[i];
         const bool is_d = c->kind == AOT_CY_DATA_READ || c->kind == AOT_CY_DATA_WRITE;
@@ -237,6 +241,7 @@ unsigned aot_record_expand(const AotRecord *r, uint8_t opcode, AotBusCycle out[A
         if (!is_d && !is_s) continue;
         uint16_t *seen = is_d ? &seen_d : &seen_s;
         if (*seen & (1u << c->idx)) continue;
+        if (prefix && k >= r->n) { upto = i; break; }   /* the access this cycle makes is not captured yet */
         *seen |= (uint16_t)(1u << c->idx);
         const bool wr = c->kind == AOT_CY_DATA_WRITE || c->kind == AOT_CY_STACK_WRITE;
         AotAccess *dst = is_d ? &data[c->idx] : &stack[c->idx];
@@ -254,6 +259,28 @@ unsigned aot_record_expand(const AotRecord *r, uint8_t opcode, AotBusCycle out[A
             if (++sub == 2) { sub = 0; k++; }
         }
     }
+    if (prefix) {
+        /* through the last cycle that touches a captured access: the cycles after it (internal ones) wait for the next */
+        unsigned last = 0;
+        for (unsigned i = 0; i < upto; i++) {
+            const AotCycle *c = &s->c[i];
+            if (c->kind == AOT_CY_DATA_READ || c->kind == AOT_CY_DATA_WRITE || c->kind == AOT_CY_STACK_READ || c->kind == AOT_CY_STACK_WRITE)
+                last = i + 1;
+        }
+        if (!last) return 0;
+        AotBusCycle full[AOT_SHAPE_MAX_CYCLES];
+        aot_shape_expand(s, r->pc24, data, stack, full);
+        memcpy(out, full, last * sizeof out[0]);
+        return last;
+    }
     if (k != r->n || sub) { *why = AOT_REC_BAD_ACCESSES; return 0; }
     return aot_shape_expand(s, r->pc24, data, stack, out);
+}
+
+unsigned aot_record_expand(const AotRecord *r, uint8_t opcode, AotBusCycle out[AOT_SHAPE_MAX_CYCLES], int *why) {
+    return aot_record_expand_impl(r, opcode, out, why, false);
+}
+
+unsigned aot_record_expand_prefix(const AotRecord *r, uint8_t opcode, AotBusCycle out[AOT_SHAPE_MAX_CYCLES], int *why) {
+    return aot_record_expand_impl(r, opcode, out, why, true);
 }
