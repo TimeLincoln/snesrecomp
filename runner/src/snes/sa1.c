@@ -2286,17 +2286,17 @@ static uint64_t loop_env_until(const Sa1 *sa1, uint64_t w0, uint64_t p, uint64_t
   return lim > w0 ? lim : 0;
 }
 
-static struct { uint64_t visits, tries, skips, clocks, instructions, no_env, no_room, by_regime[4]; } s_loop_stat;
+static struct { uint64_t visits, tries, skips, clocks, instructions, no_env, no_room, no_env_quiet, by_regime[4]; } s_loop_stat;
 static const Sa1 *s_loop_sa1;
 static void loop_stat_report(void) {
   const uint64_t total = s_loop_sa1 ? s_loop_sa1->master_clock : 0;
   fprintf(stderr, "SA1LOOP skipped clocks by log: no model (fast) %llu, wait on no shared memory %llu, wait on shared memory %llu, repeating cycles %llu\n",
           (unsigned long long)s_loop_stat.by_regime[0], (unsigned long long)s_loop_stat.by_regime[1], (unsigned long long)s_loop_stat.by_regime[2],
           (unsigned long long)s_loop_stat.by_regime[3]);
-  fprintf(stderr, "SA1LOOP visits=%llu tries=%llu skips=%llu skipped_clocks=%llu skipped_instructions=%llu no_env=%llu no_room=%llu sa1_clocks=%llu share=%.4f\n",
+  fprintf(stderr, "SA1LOOP visits=%llu tries=%llu skips=%llu skipped_clocks=%llu skipped_instructions=%llu no_env=%llu no_room=%llu no_env_without_shared_cycles=%llu sa1_clocks=%llu share=%.4f\n",
           (unsigned long long)s_loop_stat.visits, (unsigned long long)s_loop_stat.tries, (unsigned long long)s_loop_stat.skips,
           (unsigned long long)s_loop_stat.clocks, (unsigned long long)s_loop_stat.instructions,
-          (unsigned long long)s_loop_stat.no_env, (unsigned long long)s_loop_stat.no_room, (unsigned long long)total,
+          (unsigned long long)s_loop_stat.no_env, (unsigned long long)s_loop_stat.no_room, (unsigned long long)s_loop_stat.no_env_quiet, (unsigned long long)total,
           total ? (double)s_loop_stat.clocks / (double)total : 0.0);
 }
 static bool loop_stat_on(void) {
@@ -2339,7 +2339,16 @@ static int loop_skip(Sa1 *sa1, uint32_t vi, uint32_t m, uint64_t target) {
     const uint64_t w0 = t > p + back ? t - p - back : 0;
     bool retry = false;
     const uint64_t env = loop_env_until(sa1, w0, p, lim + fwd, &retry, &regime);
-    if (stats && !env) s_loop_stat.no_env++;
+    if (stats && !env) {   /* how many of them had no S-CPU cycle on ROM, I-RAM or BW-RAM in the window (not used) */
+      s_loop_stat.no_env++;
+      bool shared = false;
+      for (uint32_t i = sa1->cpu_ring_count; i > sa1->cpu_ring_first && !shared; --i) {
+        const Sa1CpuCycle *c = RING(i - 1);
+        if (c->end + SA1_CPU_RING_SKEW <= w0) break;
+        shared = c->end > w0 && c->start < lim + fwd && c->memory != SA1_MEM_OTHER;
+      }
+      if (!shared) s_loop_stat.no_env_quiet++;
+    }
     if (!env) return retry ? 0 : -1;
     if (env <= fwd) return -1;
     if (env - fwd < lim) lim = env - fwd;
