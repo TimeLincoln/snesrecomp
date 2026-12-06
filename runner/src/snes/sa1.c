@@ -62,6 +62,10 @@ typedef struct Sa1CpuCycle {
   uint8_t kind;               /* Sa1CpuCycleKind */
   uint8_t memory;             /* SA1_MEM_* the address is on, worked out once */
   uint8_t predicted;          /* a NEXT cycle: replaced by the next instruction's own */
+  uint8_t hole;               /* it starts after the end of the entry before it (ring_fix) */
+  /* Entries before this one, in the ring's order: on each memory (SA1_MEM_*) and with a hole before them. Only the
+   * differences mean anything (the oldest entry's counts are not zero). */
+  uint32_t before[5];
 } Sa1CpuCycle;
 
 /* A stretch in which the S-CPU uses no bus but idles on the address of its last cycle (WAI): one entry
@@ -187,6 +191,7 @@ typedef struct Sa1LoopKey {   /* the machine at a visit, times relative to it; z
 } Sa1LoopKey;
 typedef struct Sa1LoopVisit {
   uint64_t clock, instructions;
+  uint8_t mem;                /* the memories looked up since the visit before */
   uint32_t rec;               /* instructions recorded so far */
   Sa1LoopKey key;
 } Sa1LoopVisit;
@@ -230,6 +235,7 @@ struct Sa1 {
   uint32_t cpu_ring_count;
   uint32_t cpu_ring_first;     /* index of the oldest cycle the ring still holds */
   uint32_t cpu_ring_on[4];   /* the cycles in the ring on each memory (SA1_MEM_*) */
+  uint32_t cpu_ring_before_end[5];   /* the counts Sa1CpuCycle.before has for an entry after the last */
   /* Lookup aids for cpu_holds(): the log index of the latest BUS cycle (-1: none) and where the
    * last lookup's search ended (the SA-1 asks for clocks that move on slowly). */
   int64_t cpu_ring_last_bus;
@@ -298,6 +304,7 @@ struct Sa1 {
   bool gap_pending;            /* a cycle was logged after a stretch with none: lookups in it want the state at the next sync call */
   /* Wait-loop skip. Not saved. */
   bool noskip;                 /* never skip (SNESRECOMP_SA1_NOSKIP=1, tests) */
+  uint8_t loop_mem;            /* memories (bit per SA1_MEM_*) the conflict lookups were made on since the loop head's last visit */
   uint32_t ext_writes;         /* the S-CPU's accesses that may have changed what the SA-1 sees (sa1_cpu_write, memory pointers) */
   uint32_t writes;             /* memory writes and register reads with effects the SA-1 made */
   uint64_t loop_skips, loop_clocks;   /* skips made and the clocks in them */
@@ -394,6 +401,23 @@ SA1_COLD static void log_check(const Sa1 *sa1, uint32_t index) {
   }
 }
 
+/* The hole flags and the counts before each entry, from entry `from` (at least the oldest) to the end of the log, after the
+ * log changed there: an entry put in or taken out, or entries moved. */
+static void ring_fix(Sa1 *sa1, uint32_t from) {
+  const uint32_t n = sa1->cpu_ring_count, first = sa1->cpu_ring_first;
+  if (from < first) from = first;
+  uint32_t acc[5] = {0, 0, 0, 0, 0};
+  if (from > first) memcpy(acc, RING(from - 1)->before, sizeof acc), acc[RING(from - 1)->memory]++, acc[4] += RING(from - 1)->hole;
+  for (uint32_t i = from; i < n; i++) {
+    Sa1CpuCycle *c = RING(i);
+    c->hole = i > first && c->start > RING(i - 1)->end;
+    memcpy(c->before, acc, sizeof acc);
+    acc[c->memory]++;
+    acc[4] += c->hole;
+  }
+  memcpy(sa1->cpu_ring_before_end, acc, sizeof acc);
+}
+
 /* A cycle that no longer is the S-CPU's next: the predicted NEXT cycle goes (`index`: it is at the end
  * of the log, or a few entries before it when a general DMA's slots were logged after it). */
 static void ring_remove(Sa1 *sa1, uint32_t index) {
@@ -401,6 +425,7 @@ static void ring_remove(Sa1 *sa1, uint32_t index) {
   sa1->cpu_ring_on[RING(index)->memory]--;
   for (uint32_t i = index; i + 1 < n; i++) *RING(i) = *RING(i + 1);
   sa1->cpu_ring_count = n - 1;
+  ring_fix(sa1, index);
   if (sa1->cpu_ring_last_bus >= (int64_t)index) {
     int64_t i = (int64_t)n - 2;
     while (i >= (int64_t)oldest && RING((uint32_t)i)->kind != SA1_CPU_CYCLE_BUS) i--;
@@ -461,13 +486,16 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
   if (kind == SA1_CPU_CYCLE_HALT) {
     /* The cycles of the instruction that lie after the halt's start come after the halt. */
     if (!length) return;
+    uint32_t moved = UINT32_MAX;
     for (uint32_t i = sa1->cpu_ring_count, oldest = sa1->cpu_ring_first;
          i > oldest && RING(i - 1)->start >= start; --i) {
       Sa1CpuCycle *c = RING(i - 1);
       c->start += length;
       c->end += length;
       note_gap(sa1, c->start);
+      moved = i - 1;
     }
+    if (moved != UINT32_MAX) ring_fix(sa1, moved);
     return;
   }
   if (!length) return;
@@ -498,6 +526,7 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
     sa1->cpu_ring_first = 0;
     sa1->cpu_ring_last_bus = -1;
     memset(sa1->cpu_ring_on, 0, sizeof sa1->cpu_ring_on);
+    memset(sa1->cpu_ring_before_end, 0, sizeof sa1->cpu_ring_before_end);
   }
   const uint32_t oldest = n - sa1->cpu_ring_first >= SA1_CPU_RING ? sa1->cpu_ring_first + 1 : sa1->cpu_ring_first;
   uint32_t j = n;   /* where the cycle goes: after those that start no later */
@@ -512,6 +541,7 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
         last->end = start + length;
       }
       if (j < n && RING(j)->start > last->end) note_gap(sa1, RING(j)->start);
+      if (j < n) ring_fix(sa1, j);
       if (log_check_on() && j < n && last->end > RING(j)->start) { s_log_overlap[2][RING(j)->kind]++; s_log_overlap_clocks[2][RING(j)->kind] += last->end - RING(j)->start; }
       return;
     }
@@ -534,6 +564,7 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
   c->kind = (uint8_t)kind;
   c->predicted = predicted;
   sa1->cpu_ring_on[c->memory]++;
+  ring_fix(sa1, j);
   if (kind == SA1_CPU_CYCLE_BUS && sa1->cpu_ring_last_bus < (int64_t)j) sa1->cpu_ring_last_bus = j;
   if (log_check_on()) { log_check(sa1, j); if (j + 1 < n + 1) log_check(sa1, j + 1); }
 }
@@ -641,6 +672,7 @@ static bool cpu_holds(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
 #define cpu_holds_fast cpu_holds
 #endif
 static bool cpu_holds_fast(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
+  sa1->loop_mem |= (uint8_t)(1u << memory);
   /* No logged cycle is on `memory`, so none holds it, and what stands past the log (the latest
    * BUS cycle's memory, or the address on the bus) is not it either. */
   if (!sa1->cpu_ring_on[memory] && sa1->cpu_bus_memory != memory && !(sa1->idle_memories >> memory & 1)) return false;
@@ -2121,6 +2153,8 @@ void sa1_reset(Sa1 *sa1) {
   sa1->cpu_bus_address = 0;
   sa1->cpu_bus_memory = SA1_MEM_OTHER;
   memset(sa1->cpu_ring_on, 0, sizeof sa1->cpu_ring_on);
+  memset(sa1->cpu_ring_before_end, 0, sizeof sa1->cpu_ring_before_end);
+  sa1->loop_mem = 0;
   sa1->cpu_ring_count = 0;
   sa1->cpu_ring_first = 0;
   sa1->cpu_ring_last_bus = -1;
@@ -2286,13 +2320,59 @@ static uint64_t loop_env_until(const Sa1 *sa1, uint64_t w0, uint64_t p, uint64_t
   return lim > w0 ? lim : 0;
 }
 
-static struct { uint64_t visits, tries, skips, clocks, instructions, no_env, no_room, no_env_quiet, by_regime[4]; } s_loop_stat;
+/* Up to which clock every lookup of the loop, on the memories `mem` (bit per SA1_MEM_*), from `w0` on answers "free", whatever
+ * the S-CPU runs there (0: not known to). The lookups are decided by the entries of the log that overlap their window
+ * (cycle_holds is false for one on another memory), as far as the log has no hole (a lookup in a hole goes by what the
+ * S-CPU did last) and no predicted cycle (replaced later); so: from the entry the window starts in, a run of entries with no
+ * hole, none on `mem`, and before the first predicted one. The first entry on `mem` or after a hole is found in the counts the
+ * log keeps (Sa1CpuCycle.before) by a binary search, as is the entry `w0` falls in. Then every iteration waits as with no
+ * S-CPU activity, and equal states one period apart stay equal. */
+static uint64_t loop_quiet_until(const Sa1 *sa1, uint64_t w0, unsigned mem, uint64_t cap) {
+  const uint32_t n = sa1->cpu_ring_count, first = sa1->cpu_ring_first;
+  if (n <= first) return 0;
+  uint32_t lo = first, hi = n;   /* the first entry that ends (less the skew) after w0 */
+  while (lo < hi) {
+    const uint32_t mid = lo + (hi - lo) / 2;
+    if (RING(mid)->end + SA1_CPU_RING_SKEW > w0) hi = mid; else lo = mid + 1;
+  }
+  uint32_t a = lo;
+  while (a < n && RING(a)->end + SA1_CPU_RING_SKEW <= w0) a++;
+  while (a > first && RING(a - 1)->end + SA1_CPU_RING_SKEW > w0) a--;
+  while (a < n && RING(a)->end <= w0) a++;   /* the entries that matter end after w0 */
+  if (a >= n || RING(a)->start > w0 || RING(a)->end <= w0) return 0;
+#define BEFORE(k, m) ((k) < n ? RING(k)->before[m] : sa1->cpu_ring_before_end[m])
+  /* the first entry from a on that is on `mem` (the counts of those memories rise past it) or has a hole before it (from a+1) */
+  uint32_t e = n;
+  for (int pass = 0; pass < 2; pass++) {
+    uint32_t l = a + pass, h = e;
+    while (l < h) {
+      const uint32_t mid = l + (h - l) / 2;   /* does the count rise within [a + pass, mid]? */
+      uint32_t d = 0;
+      if (pass) d = BEFORE(mid + 1, 4) - BEFORE(a + 1, 4);
+      else for (int m = 1; m < 4; m++) if (mem >> m & 1) d += BEFORE(mid + 1, m) - BEFORE(a, m);
+      if (d) h = mid; else l = mid + 1;
+    }
+    e = l;
+    if (e <= a) return 0;
+  }
+#undef BEFORE
+  if (sa1->has_predicted)
+    for (uint32_t i = n; i > e && i + 8 > n; --i)
+      if (RING(i - 1)->predicted) e = i - 1;
+  if (e <= a) return 0;
+  uint64_t end = RING(e - 1)->end;
+  if (e < n && RING(e)->start < end) end = RING(e)->start;
+  if (end > cap) end = cap;
+  return end > w0 ? end : 0;
+}
+
+static struct { uint64_t visits, tries, skips, clocks, instructions, no_env, no_room, no_env_quiet, by_regime[5]; } s_loop_stat;
 static const Sa1 *s_loop_sa1;
 static void loop_stat_report(void) {
   const uint64_t total = s_loop_sa1 ? s_loop_sa1->master_clock : 0;
-  fprintf(stderr, "SA1LOOP skipped clocks by log: no model (fast) %llu, wait on no shared memory %llu, wait on shared memory %llu, repeating cycles %llu\n",
+  fprintf(stderr, "SA1LOOP skipped clocks by log: no model (fast) %llu, wait on no shared memory %llu, wait on shared memory %llu, repeating cycles %llu, S-CPU off the loop's memories %llu\n",
           (unsigned long long)s_loop_stat.by_regime[0], (unsigned long long)s_loop_stat.by_regime[1], (unsigned long long)s_loop_stat.by_regime[2],
-          (unsigned long long)s_loop_stat.by_regime[3]);
+          (unsigned long long)s_loop_stat.by_regime[3], (unsigned long long)s_loop_stat.by_regime[4]);
   fprintf(stderr, "SA1LOOP visits=%llu tries=%llu skips=%llu skipped_clocks=%llu skipped_instructions=%llu no_env=%llu no_room=%llu no_env_without_shared_cycles=%llu sa1_clocks=%llu share=%.4f\n",
           (unsigned long long)s_loop_stat.visits, (unsigned long long)s_loop_stat.tries, (unsigned long long)s_loop_stat.skips,
           (unsigned long long)s_loop_stat.clocks, (unsigned long long)s_loop_stat.instructions,
@@ -2338,7 +2418,13 @@ static int loop_skip(Sa1 *sa1, uint32_t vi, uint32_t m, uint64_t target) {
     const uint64_t back = SA1_LOOP_MARGIN + (uint64_t)-lo, fwd = SA1_LOOP_MARGIN + (uint64_t)hi;
     const uint64_t w0 = t > p + back ? t - p - back : 0;
     bool retry = false;
-    const uint64_t env = loop_env_until(sa1, w0, p, lim + fwd, &retry, &regime);
+    uint64_t env = loop_env_until(sa1, w0, p, lim + fwd, &retry, &regime);
+    if (!env && !retry) {   /* the S-CPU runs, but not on anything the loop looks at */
+      unsigned mem = 0;
+      for (uint32_t i = 0; i < m; i++) mem |= L->visit[(vi - i) % SA1_LOOP_VISITS].mem;
+      env = loop_quiet_until(sa1, w0, mem ? mem : 0xeu, lim + fwd);
+      if (env) regime = 4;
+    }
     if (stats && !env) {   /* how many of them had no S-CPU cycle on ROM, I-RAM or BW-RAM in the window (not used) */
       s_loop_stat.no_env++;
       bool shared = false;
@@ -2407,6 +2493,8 @@ static void loop_note(Sa1 *sa1, uint32_t pc0, uint32_t pc1, int cycles, uint32_t
   const uint64_t t = sa1->master_clock;
   v->clock = t;
   v->instructions = sa1->instructions;
+  v->mem = sa1->loop_mem;
+  sa1->loop_mem = 0;
   v->rec = L->rec_n;
   Sa1LoopKey *k = &v->key;
   memset(k, 0, sizeof *k);

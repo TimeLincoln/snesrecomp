@@ -127,7 +127,7 @@ static void stepping(uint32_t cpu_bus_address, const char *label) {
   check(a->cpu->pc == 0x802b, "program ran to its end");
   check(a->iram[0x20] == 25, "arithmetic unit result stored");
   check(a->iram[0] == (uint8_t)(0x35 << 1), "read-modify-writes made once");
-  sa1_destroy(a); sa1_destroy(b); sa1_destroy(c);
+  sa1_destroy(a); sa1_destroy(b);
 }
 
 /* Clocks one instruction takes from a fresh boot with the given first bytes. */
@@ -518,8 +518,20 @@ static Sa1 *boot_at(uint8_t *bwram, uint32_t cpu_bus_address, uint16_t vector) {
 
 /* The S-CPU's log: contiguous 6-clock cycles on ROM (`irregular`: cycles of 6 and 8 clocks at random; `wait`: a WAI on
  * ROM from clock 600, open) up to `end`. */
+static uint64_t s_touch_at;   /* env 6, 7: where the S-CPU touches ROM (a cycle, a DMA's slots) */
 static void loop_log(Sa1 *chip, uint64_t end, int env) {
   uint64_t at = 0;
+  if (env >= 4) {   /* the S-CPU runs: on WRAM (4), on BW-RAM (5), on WRAM but for a cycle on ROM (6) or a DMA from ROM (7) at s_touch_at, or with a 40-clock hole there (8) */
+    while (at < end) {
+      uint32_t address = env == 5 ? 0x400000 : 0x7e0000, len = 6;
+      Sa1CpuCycleKind kind = SA1_CPU_CYCLE_BUS;
+      if (env == 8 && at >= s_touch_at && at < s_touch_at + 6) { at += 40; continue; }   /* a hole: unlogged clocks, answered by the bus address (ROM) */
+      if (env >= 6 && env < 8 && at >= s_touch_at && at < s_touch_at + 6) { address = 0x008000; if (env == 7) len = 64, kind = SA1_CPU_CYCLE_DMA; }
+      note(chip, at, len, address, kind);
+      at += len;
+    }
+    return;
+  }
   if (env == 1 || env == 3) {
     const uint32_t address = env == 1 ? 0x008000 : 0x7e0000;   /* the wait is on ROM (shared) or on WRAM (nothing the SA-1 shares) */
     for (; at < 600; at += 6) note(chip, at, 6, address, SA1_CPU_CYCLE_BUS);
@@ -538,8 +550,9 @@ static void loop_log(Sa1 *chip, uint64_t end, int env) {
  * that matches). Returns the chip. */
 typedef struct { uint64_t instructions, cycles, insns_total, cycles_total, page_cycles; } Tally;
 static Sa1 *loop_scene(uint8_t *bwram, int kind, int env, bool skip, uint64_t when, int act, uint64_t end, Tally *tally) {
-  static const uint16_t entry[] = {0x8200, 0x8300, 0x8400, 0x8500, 0x8600, 0x8700};
+  static const uint16_t entry[] = {0x8200, 0x8300, 0x8400, 0x8500, 0x8600, 0x8700, 0x0000};
   Sa1 *chip = boot_at(bwram, 0x008000, entry[kind]);
+  if (kind == 6) { static const uint8_t poll_iram[] = {0xa5, 0x10, 0xf0, 0xfc, 0x4c, 0x04, 0x00}; memcpy(chip->iram, poll_iram, sizeof poll_iram); }   /* the poll in I-RAM */
   chip->noskip = !skip;
   chip->eager = true;
   const Tally before = {interp816_domain_insns(INTERP816_DOMAIN_SA1), interp816_domain_cycles(INTERP816_DOMAIN_SA1),
@@ -596,6 +609,11 @@ static void wait_loop_skip(void) {
     {4, 0, 0, 0, 1,  "register poll"},
     {5, 0, 0, 0, 1,  "branch to the next word"},
     {5, 1, 0, 0, 1,  "branch to the next word in an S-CPU wait"},
+    {0, 4, 0, 0, 1,  "ROM loop, S-CPU running on WRAM"},
+    {0, 5, 0, 0, 1,  "ROM loop, S-CPU running on BW-RAM"},
+    {6, 4, 0, 0, 1,  "I-RAM loop, S-CPU running on WRAM"},
+    {6, 5, 0, 0, 1,  "I-RAM loop, S-CPU running on BW-RAM"},
+    {5, 5, 0, 0, 1,  "branch to the next word, S-CPU running on BW-RAM"},
   };
   for (unsigned i = 0; i < sizeof scenes / sizeof scenes[0]; i++) {
     Tally ta, tb;
@@ -611,6 +629,27 @@ static void wait_loop_skip(void) {
              scenes[i].skips > 0 ? "skipped" : "not skipped", (unsigned long long)b->loop_skips, (unsigned long long)b->loop_clocks);
     check(a->loop_skips == 0 && (scenes[i].skips < 0 || (b->loop_skips > 0) == (scenes[i].skips > 0)), what);
     sa1_destroy(a); sa1_destroy(b);
+  }
+  /* the S-CPU touches ROM (a cycle; a DMA's slots) once, at clocks all over the window: the stretch ends there (equal to the twin, which waits at the touch) */
+  for (int env = 6; env <= 8; env++) {
+    for (int kind = 0; kind <= 6; kind += kind == 0 ? 5 : 1) {   /* kinds 0, 5, 6 */
+      unsigned skipped = 0, n = 0;
+      for (uint64_t when = 1500; when < 1500 + 60 * 7; when += 7) {
+        Tally ta, tb;
+        s_touch_at = when;
+        Sa1 *a = loop_scene(bw_a, kind, env, false, 0, 0, 5000, &ta);
+        Sa1 *b = loop_scene(bw_b, kind, env, true, 0, 0, 5000, &tb);
+        snprintf(what, sizeof what, "loop %d, S-CPU %s ROM at %llu: twin (clock %llu/%llu, %llu/%llu instructions)", kind,
+                 env == 6 ? "touches" : env == 7 ? "DMA from" : "hole before", (unsigned long long)when, (unsigned long long)a->master_clock,
+                 (unsigned long long)b->master_clock, (unsigned long long)a->instructions, (unsigned long long)b->instructions);
+        check(same_deep(a, b) && ta.instructions == tb.instructions && ta.cycles == tb.cycles && ta.page_cycles == tb.page_cycles, what);
+        n++;
+        skipped += b->loop_skips > 0;
+        sa1_destroy(a); sa1_destroy(b);
+      }
+      snprintf(what, sizeof what, "loop %d, S-CPU %s ROM: skipped before it (%u of %u)", kind, env == 6 ? "touches" : env == 7 ? "DMA from" : "hole before", skipped, n);
+      check(skipped == n || kind == 6 ? skipped > 0 : false, what);
+    }
   }
   /* an exit: the S-CPU sets the polled byte / requests an IRQ / the timer matches (an IRQ, or a flag the loop polls), at clocks
    * all over the skipped stretch */
