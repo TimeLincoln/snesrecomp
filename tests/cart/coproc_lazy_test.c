@@ -211,6 +211,16 @@ static void run_twin(Kind k, const char *name, unsigned ticks, uint64_t max_step
         }
         break;
       }
+      case 4: case 5:   /* memory the GSU may own: ROM (G && RON), RAM (G, in-flight accesses) */
+        if (k == K_GSU) {
+          const uint8_t b = (op & 0x10) ? 0x70 : (op & 0x20) ? 0x00 : 0x40;
+          const uint16_t a = (op & 0x10 || !(op & 0x20)) ? (uint16_t)(op >> 12) : (uint16_t)(0x8000 | (op >> 12 & 0x7fff));
+          uint8_t ve = cart_read(&e.cart, b, a), vl = cart_read(&l.cart, b, a);
+          snprintf(what, sizeof what, "%s: memory read %02x:%04x at tick %u equal (%02x vs %02x)", name, b, a, i, ve, vl);
+          check(ve == vl, what);
+          if ((op & 0x40) && b == 0x70) { cart_write(&e.cart, b, a, (uint8_t)(op >> 20)); cart_write(&l.cart, b, a, (uint8_t)(op >> 20)); }
+        }
+        break;
       default: break;
     }
     /* The IRQ line, sampled at a boundary as the bridge does. */

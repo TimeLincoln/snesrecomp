@@ -239,6 +239,22 @@ void cart_saveload_clocks(Cart *cart, SaveLoadInfo *sli) {
   cart->lazyTarget = 0;
 }
 
+/* Which S-CPU accesses to a SuperFX board can see the GSU's progress, judged
+ * from the (possibly stale) chip state: that state is a valid earlier state of
+ * an autonomous machine, and SFR.G, SCMR and the in-flight counters change
+ * only by S-CPU writes (IO accesses always catch up) or by the GSU running.
+ *  - registers: always;
+ *  - ROM: the value depends on the GSU only while it runs and owns ROM
+ *    (G and SCMR.RON): then G itself may have dropped (STOP);
+ *  - RAM: the GSU writes it while it runs or has an access in flight. */
+#define SFX_SFR_G 0x20u
+static inline int cart_sfx_rom_depends(const SuperFx *f) {
+  return (f->sfr & SFX_SFR_G) && (f->scmr & 0x10u);
+}
+static inline int cart_sfx_ram_depends(const SuperFx *f) {
+  return (f->sfr & SFX_SFR_G) || f->romcl || f->ramcl;
+}
+
 uint64_t cart_coproc_quiet_until(const Cart *cart_in, uint64_t now) {
   uint64_t q = UINT64_MAX, t;
   if (!cart_in) return q;
@@ -486,13 +502,16 @@ case CART_CX4:
         return sdd1_mmc_read(cart->sdd1, ((uint32_t)bank << 16) | adr);
       return cart_readLorom(cart, bank, adr);
     case CART_SUPERFX:
-      cart_catch_up_coprocessors(cart);   /* the GSU owns ROM/RAM and the registers while it runs */
       if ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) &&
-          adr >= 0x3000 && adr <= 0x32ff)
+          adr >= 0x3000 && adr <= 0x32ff) {
+        cart_catch_up_coprocessors(cart);
         return superfx_cpu_read_io(cart->superfx, adr);
-      if ((bank == 0x70 || bank == 0x71 || bank == 0xf0 || bank == 0xf1))
+      }
+      if ((bank == 0x70 || bank == 0x71 || bank == 0xf0 || bank == 0xf1)) {
+        if (cart->lazyTarget && cart_sfx_ram_depends(cart->superfx)) cart_catch_up_coprocessors(cart);
         return superfx_cpu_read_ram(cart->superfx,
                                     ((uint32_t)(bank & 1) << 16) | adr, 0);
+      }
       /* The second CPU-visible view of Game Pak RAM: banks $00-$3F/$80-$BF,
        * $6000-$7FFF is an 8 KB mirror of the first 8 KB at $70:0000. Star Fox
        * reaches its RAM only through the $70-$71 banks, so this window went
@@ -502,14 +521,17 @@ case CART_CX4:
        * (its own disassembly spells the mapping `$6000 -> $7FFF = $700000 ->
        * $701FFF`), so without this the game reads zeros for everything it
        * owns. */
-      if (cart_is_superfx_ram_window(cart, bank, adr))
+      if (cart_is_superfx_ram_window(cart, bank, adr)) {
+        if (cart->lazyTarget && cart_sfx_ram_depends(cart->superfx)) cart_catch_up_coprocessors(cart);
         return superfx_cpu_read_ram(cart->superfx, adr & 0x1fff, 0);
+      }
       /* CPU-visible ROM uses the GSU LoROM/linear mappings and observes the
        * vector override while the coprocessor owns ROM. */
       if (adr >= 0x8000 || (bank & 0x7f) >= 0x40) {
         uint8_t b = bank & 0x7f;
         uint32_t off = b < 0x40 ? ((uint32_t)b << 15) | (adr & 0x7fff)
                                 : ((uint32_t)(b - 0x40) << 16) | adr;
+        if (cart->lazyTarget && cart_sfx_rom_depends(cart->superfx)) cart_catch_up_coprocessors(cart);
         return superfx_cpu_read_rom(cart->superfx, off, 0);
       }
       return 0;
@@ -558,15 +580,18 @@ case CART_CX4:
         cart_writeLorom(cart, bank, adr, val);
       break;
     case CART_SUPERFX:
-      cart_catch_up_coprocessors(cart);
       if ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) &&
-          adr >= 0x3000 && adr <= 0x32ff)
+          adr >= 0x3000 && adr <= 0x32ff) {
+        cart_catch_up_coprocessors(cart);
         superfx_cpu_write_io(cart->superfx, adr, val);
-      else if (bank == 0x70 || bank == 0x71 || bank == 0xf0 || bank == 0xf1)
+      } else if (bank == 0x70 || bank == 0x71 || bank == 0xf0 || bank == 0xf1) {
+        if (cart->lazyTarget && cart_sfx_ram_depends(cart->superfx)) cart_catch_up_coprocessors(cart);
         superfx_cpu_write_ram(cart->superfx,
                               ((uint32_t)(bank & 1) << 16) | adr, val);
-      else if (cart_is_superfx_ram_window(cart, bank, adr))
+      } else if (cart_is_superfx_ram_window(cart, bank, adr)) {
+        if (cart->lazyTarget && cart_sfx_ram_depends(cart->superfx)) cart_catch_up_coprocessors(cart);
         superfx_cpu_write_ram(cart->superfx, adr & 0x1fff, val);
+      }
       break;
     case CART_SA1:
       cart_sync_full(cart, cart_master_clock(cart));
