@@ -5315,6 +5315,10 @@ int interp_bridge_step_in_place(CpuState *cpu, uint32_t pc24, unsigned len) {
     if (g_interp_bridge_pc_hook)
         g_interp_bridge_pc_hook(pc24, in.mf ? 1 : 0, in.xf ? 1 : 0);
     if (s_idle_poll_count) s_idle_poll_now = 0;
+    /* The interpreter's own settings for the opcode (compiled code runs with
+     * the per-touch APU catch-up on; the interpreter batches). */
+    const int apu_drv = g_interp_apu_driving;
+    g_interp_apu_driving = 1;
     s_interp_running = &in;
     int cyc = interp816_runOpcode(&in);
     s_interp_running = NULL;
@@ -5348,6 +5352,7 @@ int interp_bridge_step_in_place(CpuState *cpu, uint32_t pc24, unsigned len) {
             if (s_apu_pending_master >= bridge_bounce_flush_thresh()) bridge_apu_flush(cpu);
         }
     }
+    g_interp_apu_driving = apu_drv;
     sync_interp_to_cpu(&in, cpu);
     if (g_interp_hb_stats_on) interp_hb_stats_inplace();
     if (in.k != (uint8_t)(pc24 >> 16) || in.pc != (uint16_t)(pc24 + len) ||
