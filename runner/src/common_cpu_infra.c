@@ -1290,6 +1290,7 @@ Snes *SnesInit(const uint8 *data, int data_size) {
   cpu_state_init(&g_cpu, g_ram);
   cart_set_master_clock_source(g_snes->cart,
                                &g_cpu.coprocessor_master_cycles);
+  g_snes->cart->cpuOpenBus = &g_cpu.open_bus;
   g_snes_cpu = g_snes->cpu;
   g_dma = g_snes->dma;
   g_ppu = g_snes->ppu;

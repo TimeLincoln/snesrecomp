@@ -477,13 +477,13 @@ case CART_CX4: {
   return cart_rom_at(cart, off);
 }
 
-#if defined(__GNUC__)
-#define CART_READ_INLINE static inline __attribute__((always_inline))
-#else
-#define CART_READ_INLINE static inline
-#endif
-/* One body, two entry points: cart_read (open bus 0, a constant here) keeps its cost. */
-CART_READ_INLINE uint8_t cart_read_impl(Cart* cart, uint8_t bank, uint16_t adr, uint8_t open_bus) {
+/* The S-CPU's data-bus latch, for reads the cartridge does not drive (Game Pak RAM while the GSU owns
+ * it); 0 where the host wired no source. */
+static inline uint8_t cart_cpu_open_bus(const Cart* cart) {
+  return cart->cpuOpenBus ? *cart->cpuOpenBus : 0;
+}
+
+uint8_t cart_read(Cart* cart, uint8_t bank, uint16_t adr) {
   switch(cart->type) {
     case 0:
       assert(0);
@@ -548,7 +548,7 @@ case CART_CX4:
       if ((bank == 0x70 || bank == 0x71 || bank == 0xf0 || bank == 0xf1)) {
         if (cart->lazyTarget && cart_sfx_ram_depends(cart->superfx)) cart_catch_up_coprocessors(cart);
         return superfx_cpu_read_ram(cart->superfx,
-                                    ((uint32_t)(bank & 1) << 16) | adr, open_bus);
+                                    ((uint32_t)(bank & 1) << 16) | adr, cart_cpu_open_bus(cart));
       }
       /* The second CPU-visible view of Game Pak RAM: banks $00-$3F/$80-$BF,
        * $6000-$7FFF is an 8 KB mirror of the first 8 KB at $70:0000. Star Fox
@@ -561,7 +561,7 @@ case CART_CX4:
        * owns. */
       if (cart_is_superfx_ram_window(cart, bank, adr)) {
         if (cart->lazyTarget && cart_sfx_ram_depends(cart->superfx)) cart_catch_up_coprocessors(cart);
-        return superfx_cpu_read_ram(cart->superfx, adr & 0x1fff, open_bus);
+        return superfx_cpu_read_ram(cart->superfx, adr & 0x1fff, cart_cpu_open_bus(cart));
       }
       /* CPU-visible ROM uses the GSU LoROM/linear mappings and observes the
        * vector override while the coprocessor owns ROM. */
@@ -579,18 +579,6 @@ case CART_CX4:
   }
   assert(0);
   return 0;
-}
-
-uint8_t cart_read(Cart* cart, uint8_t bank, uint16_t adr) {
-  return cart_read_impl(cart, bank, adr, 0);
-}
-
-#if defined(__GNUC__)
-/* Out of line: inlined into the S-CPU read path it would put the whole cartridge switch in every cpu_read8 frame. */
-__attribute__((noinline))
-#endif
-uint8_t cart_read_open_bus(Cart* cart, uint8_t bank, uint16_t adr, uint8_t open_bus) {
-  return cart_read_impl(cart, bank, adr, open_bus);
 }
 
 void cart_write(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val) {

@@ -67,10 +67,6 @@ void cart_write(Cart *cart, uint8 bank, uint16 addr, uint8 value) {
 uint8 cart_read(Cart *cart, uint8 bank, uint16 addr) {
     (void)cart; (void)bank; (void)addr; return 0;
 }
-uint8 cart_read_open_bus(Cart *cart, uint8 bank, uint16 addr, uint8 open_bus) {
-    (void)open_bus;
-    return cart_read(cart, bank, addr);
-}
 uint8 *cart_getRomPtr(Cart *cart, uint8 bank, uint16 addr) {
     (void)cart; (void)bank; (void)addr; return NULL;
 }

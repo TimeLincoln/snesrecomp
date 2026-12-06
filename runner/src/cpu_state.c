@@ -456,13 +456,6 @@ static bool cpu_cart_open_bus_window(uint8 bank, uint16 addr) {
            (bank & 0x7f) < 0x40 && addr >= 0x6000 && addr < 0x8000;
 }
 
-/* A Super FX cart read. Game Pak RAM (banks $70/$71/$F0/$F1 and the $6000 mirror below $8000) answers the
- * S-CPU's open bus while the GSU owns it; everything else is ROM or registers. */
-static uint8 cpu_superfx_read(CpuState *cpu, uint8 bank, uint16 addr) {
-    return (addr < 0x8000 || (bank & 0x7e) == 0x70) ? cart_read_open_bus(g_snes->cart, bank, addr, cpu->open_bus)
-                         : cart_read(g_snes->cart, bank, addr);
-}
-
 uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
     if (g_snes && g_snes->cart)
         cart_note_cpu_bus(g_snes->cart, bank, addr);
@@ -474,7 +467,7 @@ uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
         return cpu_latch_read8(cpu, ReadRegOpenBus(addr, cpu->open_bus));
     }
     if (g_snes && g_snes->cart && g_snes->cart->type == CART_SUPERFX)
-        return cpu_latch_read8(cpu, cpu_superfx_read(cpu, bank, addr));
+        return cpu_latch_read8(cpu, cart_read(g_snes->cart, bank, addr));
     if (g_snes && g_snes->cart && g_snes->cart->type == CART_SA1)
         return cpu_latch_read8(cpu, cart_read(g_snes->cart, bank, addr));
     /* Cx4 coprocessor window ($00-$3F/$80-$BF:$6000-$7FFF). is_hw_reg stops at
@@ -527,9 +520,9 @@ uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 addr) {
         return cpu_latch_read16(cpu, (uint16)lo | ((uint16)hi << 8));
     }
     if (g_snes && g_snes->cart && g_snes->cart->type == CART_SUPERFX) {
-        uint8 lo = cpu_superfx_read(cpu, bank, addr);
+        uint8 lo = cart_read(g_snes->cart, bank, addr);
         cpu->open_bus = lo;
-        uint8 hi = cpu_superfx_read(cpu, bank, (uint16)(addr + 1));
+        uint8 hi = cart_read(g_snes->cart, bank, (uint16)(addr + 1));
         return cpu_latch_read16(cpu, (uint16)lo | ((uint16)hi << 8));
     }
     if (g_snes && g_snes->cart && g_snes->cart->type == CART_SA1) {

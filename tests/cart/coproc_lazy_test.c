@@ -368,21 +368,27 @@ static void test_long_equals_steps(void) {
 
 /* The S-CPU's open-bus value reaches a Super FX RAM read while the GSU owns the RAM (both windows),
  * and the fpga timing reference drops an S-CPU RAM write then and takes the others. */
+static uint8_t rd_ob(Cart *c, uint8_t bank, uint16_t adr, uint8_t latch) {
+  static uint8_t bus;
+  bus = latch; c->cpuOpenBus = &bus;
+  return cart_read(c, bank, adr);
+}
 static void test_gsu_bus(void) {
   static Twin tw;
   twin_init(&tw, K_GSU);
   SuperFx *f = tw.cart.superfx;
   const int fpga = f->fpga;
   tw.ram[0x1234] = 0x5a; tw.ram[0x0034] = 0x6b;
-  check(cart_read_open_bus(&tw.cart, 0x70, 0x1234, 0xa5) == 0x5a, "stopped: RAM window 70 reads RAM");
-  check(cart_read_open_bus(&tw.cart, 0x00, 0x6034, 0xa5) == 0x6b, "stopped: $6000 mirror reads RAM");
+  check(rd_ob(&tw.cart, 0x70, 0x1234, 0xa5) == 0x5a, "stopped: RAM window 70 reads RAM");
+  check(rd_ob(&tw.cart, 0x00, 0x6034, 0xa5) == 0x6b, "stopped: $6000 mirror reads RAM");
   cart_write(&tw.cart, 0, 0x303a, 0x18 | 1);   /* RON, RAN */
   f->sfr |= SFR_G;                              /* the GSU runs and owns RAM */
-  check(cart_read_open_bus(&tw.cart, 0x70, 0x1234, 0xa5) == 0xa5, "running: RAM window 70 returns the open bus");
-  check(cart_read_open_bus(&tw.cart, 0xf1, 0x1234, 0x3c) == 0x3c, "running: RAM window f1 returns the open bus");
-  check(cart_read_open_bus(&tw.cart, 0x00, 0x6034, 0xa5) == 0xa5, "running: $6000 mirror returns the open bus");
-  check(cart_read_open_bus(&tw.cart, 0x80, 0x6034, 0x11) == 0x11, "running: $80 $6000 mirror returns the open bus");
-  check(cart_read(&tw.cart, 0x70, 0x1234) == 0, "cart_read keeps 0 as the open bus");
+  check(rd_ob(&tw.cart, 0x70, 0x1234, 0xa5) == 0xa5, "running: RAM window 70 returns the open bus");
+  check(rd_ob(&tw.cart, 0xf1, 0x1234, 0x3c) == 0x3c, "running: RAM window f1 returns the open bus");
+  check(rd_ob(&tw.cart, 0x00, 0x6034, 0xa5) == 0xa5, "running: $6000 mirror returns the open bus");
+  check(rd_ob(&tw.cart, 0x80, 0x6034, 0x11) == 0x11, "running: $80 $6000 mirror returns the open bus");
+  tw.cart.cpuOpenBus = NULL;
+  check(cart_read(&tw.cart, 0x70, 0x1234) == 0, "no wired open-bus source reads 0");
   cart_write(&tw.cart, 0x70, 0x1234, 0x99);
   cart_write(&tw.cart, 0x00, 0x6034, 0x98);
   if (fpga) check(tw.ram[0x1234] == 0x5a && tw.ram[0x0034] == 0x6b, "fpga: S-CPU RAM writes while G && RAN are dropped");

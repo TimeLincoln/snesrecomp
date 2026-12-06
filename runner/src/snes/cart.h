@@ -27,6 +27,8 @@ struct Cart {
   uint8_t* ram;
   uint32_t ramSize;
   const uint64_t* masterClock;
+  /* The S-CPU's open-bus latch (cpu_state.c), wired by the host next to masterClock; NULL = 0. */
+  const uint8_t* cpuOpenBus;
   uint32_t cpuBusAddress;
   /* Lazy coprocessor catch-up (cart.c): the S-CPU clock the SuperFX, Cx4 or
    * DSP-1 would have been synced to had every boundary run it; 0 = none
@@ -268,9 +270,6 @@ void cart_free(Cart* cart);
 void cart_reset(Cart* cart); // will reset special chips etc, general reading is set up in load
 void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize); // TODO: figure out how to handle (battery, cart-chips etc)
 uint8_t cart_read(Cart* cart, uint8_t bank, uint16_t adr);
-/* cart_read with the S-CPU's open-bus value (the last byte on its data bus): what a read returns where
- * the cartridge drives nothing, e.g. Super FX RAM while the GSU owns it. cart_read passes 0. */
-uint8_t cart_read_open_bus(Cart* cart, uint8_t bank, uint16_t adr, uint8_t open_bus);
 void cart_write(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val);
 void cart_saveload(Cart *cart, SaveLoadInfo *sli);
 // Resolve a CPU-visible address to stable cartridge storage. Standard carts

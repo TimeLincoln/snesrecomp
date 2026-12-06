@@ -43,7 +43,7 @@ Not modelled under `fpga` for SuperFX (kept as bsnes does): an S-CPU read of GSU
 bus (the core returns the byte the GSU's address happens to select; both modes return the S-CPU open bus), a `$3030` write clearing GO while
 running (the core does not abort), RON/RAN clear while running (the core's GSU stalls forever), and ownership
 being released at the next S-CPU cycle after STOP. Default mode: S-CPU reads of GSU RAM while the GSU owns it return the S-CPU's open-bus value
-(`cart_read_open_bus`), not 0.
+(`Cart.cpuOpenBus`, wired to the S-CPU latch), not 0.
 
 Not modelled under `fpga` (not exercised by the checked game): far branch to the
 other bank reloading it, program-counter wrap staying inside the page, `$6C00-6FFF`
