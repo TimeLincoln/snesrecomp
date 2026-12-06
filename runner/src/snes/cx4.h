@@ -138,6 +138,9 @@ void cx4_rdrom_index_range(const Cx4 *cx4, uint32_t *lo, uint32_t *hi);
 /* Set when the core wedged the bus (a DMA with both ends in the same space),
  * which on hardware requires a reset to clear. A loud stuck-state indicator. */
 int cx4_locked(const Cx4 *cx4);
+/* UINT64_MAX when the DSP is halted with nothing pending (the state in which
+ * cx4_sync is a no-op) and no IRQ is asserted; else `now`. */
+uint64_t cx4_quiet_until(const Cx4 *cx4, uint64_t now);
 
 /* Clock extension for execution snapshots. The original RTLS Cx4 payload
  * predates this anchor; stream it from the versioned title extension. */

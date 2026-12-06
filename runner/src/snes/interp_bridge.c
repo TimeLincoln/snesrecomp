@@ -677,16 +677,20 @@ static int bridge_is_idle_poll(uint32_t pc24) {
  * the bridge samples one kind of event between instructions: an IRQ. The
  * replay syncs the beam only at APU flushes and at the end, so no IRQ may be
  * able to fire: either I is set (stable across the cycle), or no H/V timer
- * is armed. Coprocessors that run their own programs and assert IRQ are not
- * replayed at all, and neither is a frame whose HDMA writes the WRAM data
+ * is armed. A cart whose coprocessors may change what the S-CPU reads or
+ * raise an IRQ before the replay ends (cart_coproc_quiet_until) is not
+ * replayed, and neither is a frame whose HDMA writes the WRAM data
  * port: that is the one device that can change the polled byte without the
  * CPU, and interpreted, the poll would see it. */
-static int bridge_idle_replay_allowed(const Interp816 *in, long period) {
+static int bridge_idle_replay_allowed(const Interp816 *in, long period,
+                                      uint64_t now, uint64_t deadline) {
     if (period <= 0 || period > 32 || !g_snes)
         return 0;
     if (!in->i && (g_snes->hIrqEnabled || g_snes->vIrqEnabled)) return 0;
-    if (g_snes->cart && (g_snes->cart->superfx || g_snes->cart->cx4 ||
-                         g_snes->cart->sa1))
+    /* The coprocessors must stay quiet (cart_coproc_quiet_until) to the end of
+     * the replay: it is not resumable part-way, so a quiet limit short of the
+     * deadline refuses it and the interpreter goes on stepping. */
+    if (g_snes->cart && cart_coproc_quiet_until(g_snes->cart, now) < deadline)
         return 0;
     if (g_snes->dma) {
         for (int c = 0; c < 8; c++) {
@@ -1482,15 +1486,18 @@ static uint64_t idle_beam_event(const Snes *snes, int hdma) {
  * latch ends the walk there; snes_next_irq_master, as the frame driver's
  * next_irq_latch); and the next point where the beam walk may stall the CPU
  * for HDMA (snes_next_beam_stall), unless no channel runs HDMA. NMI is the
- * driver's: its deadline already sits at the field's end. Refused outright:
- * carts with any coprocessor, DMA in progress, HDMA into the WRAM port, an
- * IRQ already latched, a beam the CPU clock is not synced to. */
+ * driver's: its deadline already sits at the field's end. The limit also stops
+ * at the clock the cart's coprocessors are quiet until
+ * (cart_coproc_quiet_until: no change the S-CPU can read, no IRQ). Refused
+ * outright: DMA in progress, HDMA into the WRAM port, an IRQ already latched,
+ * a beam the CPU clock is not synced to, a coprocessor that may change at
+ * once. */
 static uint64_t idle_loop_limit(const CpuState *cpu) {
     Snes *snes = g_snes;
     if (!snes || !snes->cart || !s_lle_master_deadline) return 0;
     const Cart *cart = snes->cart;
-    if (cart->superfx || cart->cx4 || cart->sa1 || cart->dsp1 || cart->sdd1)
-        return 0;
+    const uint64_t quiet = cart_coproc_quiet_until(cart, cpu->master_cycles);
+    if (quiet <= cpu->master_cycles) return 0;
     int hdma = !snes->dma;           /* unknown: assume it may run */
     if (snes->dma) {
         if (snes->dma->dmaBusy) return 0;
@@ -1504,6 +1511,7 @@ static uint64_t idle_loop_limit(const CpuState *cpu) {
     if (snes->beamMasterLast != cpu->master_cycles) return 0;
     if ((snes->hIrqEnabled || snes->vIrqEnabled) && snes->inIrq) return 0;
     uint64_t limit = s_lle_master_deadline;
+    if (quiet < limit) limit = quiet;
     const uint64_t event = idle_beam_event(snes, hdma);
     if (event < limit) limit = event;
     return limit;
@@ -3479,7 +3487,8 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
                     idle_seen = 1;
                     now.idle_repeats=old->idle_repeats+1;
                     if (now.idle_repeats>=2 && s_lle_master_deadline &&
-                        bridge_idle_replay_allowed(&in, steps - old->step)) {
+                        bridge_idle_replay_allowed(&in, steps - old->step,
+                                                   cpu->master_cycles, s_lle_master_deadline)) {
                         const long first = old->step;
                         const long period = steps - old->step;
                         int idle = 0, irq_unmasked = 0;
@@ -5304,8 +5313,18 @@ int interp_bridge_step_in_place(CpuState *cpu, uint32_t pc24, unsigned len) {
     if (s_interp_bounce_owner_depth <= 0 || cpu->emulation || !g_snes ||
         !aot_resume_on() || s_interp_running)
         return 0;
-    if (g_snes->cart && (g_snes->cart->superfx || g_snes->cart->cx4 ||
-                         g_snes->cart->sa1 || g_snes->cart->noteCpuCycle))
+    /* SA-1 logs the S-CPU's cycles (noteCpuCycle), which this step does not:
+     * refused. The GSU and Cx4 are synced by clock alone, as the interpreted
+     * step does after the opcode (below); in place only while they are
+     * stopped, so no IRQ they would raise goes unpolled between here and the
+     * next boundary the owning interpreter would have polled it at. */
+    if (g_snes->cart && (g_snes->cart->sa1 || g_snes->cart->noteCpuCycle))
+        return 0;
+    if (g_snes->cart && g_snes->cart->superfx &&
+        superfx_quiet_until(g_snes->cart->superfx, cpu->master_cycles) <= cpu->master_cycles)
+        return 0;
+    if (g_snes->cart && g_snes->cart->cx4 &&
+        cx4_quiet_until(g_snes->cart->cx4, cpu->master_cycles) <= cpu->master_cycles)
         return 0;
     static int wlog_on = -1;
     if (wlog_on < 0) wlog_on = getenv("SNESRECOMP_WLOG_STATE") != NULL;

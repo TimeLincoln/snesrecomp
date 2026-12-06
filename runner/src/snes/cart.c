@@ -140,6 +140,17 @@ void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) {
   }
 }
 
+uint64_t cart_coproc_quiet_until(const Cart *cart, uint64_t now) {
+  uint64_t q = UINT64_MAX, t;
+  if (!cart) return q;
+  if (cart->superfx && (t = superfx_quiet_until(cart->superfx, now)) < q) q = t;
+  if (cart->cx4 && (t = cx4_quiet_until(cart->cx4, now)) < q) q = t;
+  if (cart->dsp1 && (t = dsp1_quiet_until(cart->dsp1, now)) < q) q = t;
+  if (cart->sdd1 && (t = sdd1_quiet_until(cart->sdd1, now)) < q) q = t;
+  if (cart->sa1 && !sa1_quiescent(cart->sa1) && now < q) q = now;
+  return q;
+}
+
 void cart_set_master_clock_source(Cart *cart, const uint64_t *master_clock) {
   if (cart) cart->masterClock = master_clock;
 }

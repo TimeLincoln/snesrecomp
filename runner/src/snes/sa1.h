@@ -85,6 +85,11 @@ void sa1_cpu_write(Sa1 *sa1, uint8_t bank, uint16_t address, uint8_t data);
 uint8_t *sa1_cpu_memory_ptr(Sa1 *sa1, uint8_t bank, uint16_t address);
 
 bool sa1_cpu_irq_pending(const Sa1 *sa1);
+/* True when nothing the SA-1 does or has pending can change what the S-CPU
+ * sees until the S-CPU next writes it: the CPU is held (reset or wait bit) or
+ * asleep (STP, or WAI with no timer, DMA or enabled flag that can wake it), no
+ * DMA is running, and the S-CPU's IRQ line is not asserted. */
+bool sa1_quiescent(const Sa1 *sa1);
 uint64_t sa1_instructions_executed(const Sa1 *sa1);
 uint64_t sa1_master_clock(const Sa1 *sa1);
 

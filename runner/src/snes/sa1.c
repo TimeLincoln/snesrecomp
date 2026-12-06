@@ -2753,6 +2753,27 @@ uint8_t *sa1_cpu_memory_ptr(Sa1 *sa1, uint8_t bank, uint16_t address) {
   return rom_cpu_ptr(sa1, bank, address);
 }
 
+/* The SA-1 side of cart_coproc_quiet_until. Held by the S-CPU (reset or wait
+ * bit) the CPU runs nothing; asleep it runs nothing either until an interrupt
+ * source fires, and the sources are the timer, a DMA and the flags the S-CPU
+ * sets by writing. A deferred (lazy) sync means the state is behind, so only
+ * the held state, which only an S-CPU write changes, counts then. */
+bool sa1_quiescent(const Sa1 *sa1) {
+  if (!sa1) return true;
+  if (sa1->dma.active || sa1->dma.kind) return false;
+  if ((sa1->io.cpu_irq_enable && sa1->io.cpu_irq_flag) ||
+      (sa1->io.chdma_irq_enable && sa1->io.chdma_irq_flag)) return false;
+  if (sa1->io.sa1_reset || sa1->io.sa1_ready) return true;
+  if (sa1->deferred || sa1->step.partial) return false;
+  const Interp816 *c = sa1->cpu;
+  if (!c) return false;
+  if (c->stopped) return true;
+  if (!c->waiting || c->nmiWanted || c->irqWanted) return false;
+  if (sa1->io.timer_h_enable || sa1->io.timer_v_enable) return false;
+  if (poll_interrupt(sa1, false)) return false;
+  return true;
+}
+
 bool sa1_cpu_irq_pending(const Sa1 *sa1) {
   /* The line can only change with the SA-1 running, and it is only seen through the enables, which the S-CPU sets. */
   if (sa1 && sa1->deferred && (sa1->io.cpu_irq_enable || sa1->io.chdma_irq_enable)) sa1_catch_up((Sa1 *)sa1);

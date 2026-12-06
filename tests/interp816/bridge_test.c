@@ -323,6 +323,13 @@ void snes_sync_master_clock_parked(Snes *snes, uint64_t master_clock) {
 void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) {
     (void)cart; (void)master_clock;
 }
+/* No coprocessor in this fixture changes anything the S-CPU can see. */
+uint64_t cart_coproc_quiet_until(const Cart *cart, uint64_t now) {
+    (void)cart; (void)now; return UINT64_MAX;
+}
+uint64_t superfx_quiet_until(const SuperFx *fx, uint64_t now) {
+    (void)fx; (void)now; return UINT64_MAX;
+}
 /* The S-CPU cycles the SA-1 is given (S34): logged when a test puts this on the cart. */
 static struct { uint64_t start; uint32_t length, address; int kind; } g_sync_log[16];
 static unsigned g_sync_n;

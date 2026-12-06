@@ -697,6 +697,18 @@ void superfx_reset(SuperFx *f) {
 }
 bool superfx_is_running(const SuperFx *f) { return f && (f->sfr & SFR_G) != 0; }
 
+/* The same state superfx_sync's idle path treats as having no observers
+ * between quanta (stopped, no ROM/RAM access in flight, no replay work), and
+ * no IRQ asserted. A running GSU owns ROM/RAM (SCMR RON/RAN), changes
+ * registers, RAM and SFR, and raises the IRQ at STOP. */
+uint64_t superfx_quiet_until(const SuperFx *f, uint64_t now) {
+  if (!f) return UINT64_MAX;
+  if ((f->sfr & SFR_G) || f->romcl || f->ramcl || f->irq_pending ||
+      (f->presentation && f->presentation->pending) || f->ws_replay_pending)
+    return now;
+  return UINT64_MAX;
+}
+
 #define SUPERFX_JOB_CAP 4096u
 static SuperFxJob s_jobs[SUPERFX_JOB_CAP];
 static uint32_t s_job_head;   /* total jobs ever started */

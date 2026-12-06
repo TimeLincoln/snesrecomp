@@ -20,6 +20,9 @@ Dsp1 *dsp1_create(void);
 void dsp1_destroy(Dsp1 *d);
 void dsp1_reset(Dsp1 *d);
 void dsp1_sync(Dsp1 *d, uint64_t master_clock);
+/* The master clock of the DSP's next S-CPU-visible change (its status/data
+ * registers), UINT64_MAX when it waits on the host, `now` when unknown. */
+uint64_t dsp1_quiet_until(const Dsp1 *d, uint64_t now);
 
 uint8_t dsp1_read(Dsp1 *d, uint16_t addr);
 void dsp1_write(Dsp1 *d, uint16_t addr, uint8_t value);
