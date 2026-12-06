@@ -117,6 +117,8 @@ typedef enum {
     INTERP816_DOMAIN_COUNT
 } Interp816Domain;
 void     interp816_account(Interp816Domain domain, uint64_t cycles);
+void     interp816_account_n(Interp816Domain domain, uint64_t cycles, uint64_t insns);
+void     interp816_tally_skipped(uint32_t pc24, unsigned cycles, uint64_t times);
 uint64_t interp816_domain_cycles(Interp816Domain domain);
 uint64_t interp816_domain_insns(Interp816Domain domain);
 

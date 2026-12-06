@@ -166,6 +166,42 @@ typedef struct Sa1Io {
   uint16_t latched_h_count, latched_v_count;
 } Sa1Io;
 
+/* Wait-loop detector (sa1_loop_note): the SA-1's state at each visit of a loop head, to find a period after which
+ * everything repeats; see the comment at loop_skip. */
+enum {
+  SA1_LOOP_VISITS = 40,       /* visits of the head kept */
+  SA1_LOOP_MAXM = 16,         /* visits in the longest period tried */
+  SA1_LOOP_RECS = 256,        /* instructions kept (a period is at most this many) */
+#ifdef SA1_LOOP_MARGIN_CLOCKS
+  SA1_LOOP_MARGIN = SA1_LOOP_MARGIN_CLOCKS,
+#else
+  SA1_LOOP_MARGIN = 16,       /* clocks of slack around the lookups of an iteration */
+#endif
+  SA1_LOOP_TAIL = 32,         /* clocks kept before the target besides a period */
+};
+typedef struct Sa1LoopKey {   /* the machine at a visit, times relative to it; zeroed first, compared as bytes */
+  uint16_t a, x, y, sp, pc, dp, flags;
+  uint8_t k, db, pending, pending_polled, open_bus, cur_valid, next_valid, branch, nmi_source, irq_source, io_flags;
+  uint32_t cur_word, next_word;
+  int64_t cur_start, cur_ready, next_start, branch_read;
+} Sa1LoopKey;
+typedef struct Sa1LoopVisit {
+  uint64_t clock, instructions;
+  uint32_t rec;               /* instructions recorded so far */
+  Sa1LoopKey key;
+} Sa1LoopVisit;
+typedef struct Sa1LoopRec { uint32_t pc; uint16_t clocks; uint8_t cycles; } Sa1LoopRec;
+typedef struct Sa1Loop {
+  uint32_t head;              /* target of the latest backward flow */
+  bool head_valid;
+  uint32_t visits;            /* visits of the head since the history was cleared */
+  uint32_t rec_n;
+  uint32_t writes_seen, ext_seen;
+  uint64_t last_visit_ins;
+  Sa1LoopVisit visit[SA1_LOOP_VISITS];
+  Sa1LoopRec rec[SA1_LOOP_RECS];
+} Sa1Loop;
+
 struct Sa1 {
   uint8_t *rom;
   uint32_t rom_size;
@@ -260,6 +296,12 @@ struct Sa1 {
   bool eager;                  /* never defer (SNESRECOMP_SA1_EAGER=1, tests) */
   uint64_t gap_end;            /* start of the cycle after it */
   bool gap_pending;            /* a cycle was logged after a stretch with none: lookups in it want the state at the next sync call */
+  /* Wait-loop skip. Not saved. */
+  bool noskip;                 /* never skip (SNESRECOMP_SA1_NOSKIP=1, tests) */
+  uint32_t ext_writes;         /* the S-CPU's accesses that may have changed what the SA-1 sees (sa1_cpu_write, memory pointers) */
+  uint32_t writes;             /* memory writes and register reads with effects the SA-1 made */
+  uint64_t loop_skips, loop_clocks;   /* skips made and the clocks in them */
+  Sa1Loop loop;
 };
 
 static uint8_t sa1_bus_read(void *opaque, uint32_t address);
@@ -1039,6 +1081,7 @@ static uint8_t io_read_sa1(Sa1 *sa1, uint16_t address) {
           | (sa1->io.timer_irq_flag ? 0x40 : 0)
           | (sa1->io.sa1_irq_flag ? 0x80 : 0));
     case 0x2302:
+      sa1->writes++;
       sa1->io.latched_h_count = (uint16_t)(sa1->h_counter >> 2);
       sa1->io.latched_v_count = sa1->v_counter;
       return (uint8_t)sa1->io.latched_h_count;
@@ -1051,8 +1094,8 @@ static uint8_t io_read_sa1(Sa1 *sa1, uint16_t address) {
     case 0x2309: return (uint8_t)(sa1->io.arithmetic_result >> 24);
     case 0x230a: return (uint8_t)(sa1->io.arithmetic_result >> 32);
     case 0x230b: return sa1->io.arithmetic_overflow ? 0x80 : 0;
-    case 0x230c: return variable_port(sa1, false);
-    case 0x230d: return variable_port(sa1, true);
+    case 0x230c: sa1->writes++; return variable_port(sa1, false);
+    case 0x230d: sa1->writes++; return variable_port(sa1, true);
     default: return 0xff;
   }
 }
@@ -1821,6 +1864,7 @@ uint8_t sa1_cpu_read(Sa1 *sa1, uint8_t bank, uint16_t address,
 
 void sa1_cpu_write(Sa1 *sa1, uint8_t bank, uint16_t address, uint8_t data) {
   if (!sa1) return;
+  sa1->ext_writes++;
   sa1->open_bus = data;
   if (sa1->deferred && ({ uint8_t canonical = bank & 0x7f; ((canonical < 0x40 && ((address >= 0x2200 && address < 0x2400) || (address >= 0x3000 && address < 0x3800) ||
                                               (address >= 0x6000 && address < 0x8000))) || (bank >= 0x40 && bank < 0x50)); }))
@@ -1940,7 +1984,7 @@ static void sa1_bus_write(void *opaque, uint32_t address, uint8_t data) {
     return;
   }
   switch (sa1_access(sa1, address, false, true)) {
-  case 0: sa1_bus_write_raw(sa1, address, data); break;
+  case 0: sa1->writes++; sa1_bus_write_raw(sa1, address, data); break;
   case 1: sa1->open_bus = data; break;
   default: break;
   }
@@ -2035,6 +2079,7 @@ Sa1 *sa1_create(uint8_t *rom, uint32_t rom_size,
     return NULL;
   }
   sa1->eager = getenv("SNESRECOMP_SA1_EAGER") != NULL;
+  sa1->noskip = getenv("SNESRECOMP_SA1_NOSKIP") != NULL;
   interp816_set_brk_hook_enabled(sa1->cpu, false);
   interp816_set_idle_handler(sa1->cpu, sa1_idle);
   sa1_reset(sa1);
@@ -2088,6 +2133,7 @@ void sa1_reset(Sa1 *sa1) {
   sa1->sync_clock = 0;
   sa1->deferred = false;
   sa1->gap_pending = false;
+  memset(&sa1->loop, 0, offsetof(Sa1Loop, visit));
 }
 
 void sa1_set_cpu_bus_address(Sa1 *sa1, uint32_t address) {
@@ -2153,6 +2199,232 @@ static uint8_t poll_interrupt(const Sa1 *sa1, bool i) {
           || (sa1->io.dma_irq_enable && sa1->io.dma_irq_flag)
           || (sa1->io.sa1_irq_enable && sa1->io.sa1_irq_flag);
   return irq && !i ? 2 : 0;
+}
+
+
+/* ---- Wait-loop skip --------------------------------------------------------------------------------------------------
+ * A loop the SA-1 spends most of its time in (a poll of a flag the S-CPU sets) repeats exactly while nothing changes:
+ * the instructions' values are the same (memory only changes at the S-CPU's writes, which catch the SA-1 up first, so
+ * not inside one sync), the timer raises no flag, no DMA runs, and the S-CPU's logged cycles, which the SA-1's waits
+ * depend on, repeat with the period. At each visit of the loop head the SA-1's whole state (registers, interrupt poll,
+ * ROM controller with its times relative to the visit) is kept; when it equals the state one period and two periods
+ * before, with the same clocks and instructions between, the machine is at a fixed point of the period, and a run of
+ * whole periods is skipped (clock, counters, timer, ROM controller times moved in one step) as far as the log keeps
+ * its pattern, the timer its match and the target its distance. The iterations before and after, and the one a
+ * target falls in, are run by the model itself. */
+
+/* Clocks from now to the first match of the timer (UINT64_MAX: none), 0 when the counters are outside their period. */
+static uint64_t timer_clocks_to_match(const Sa1 *sa1) {
+  const bool linear = sa1->io.timer_linear;
+  const uint64_t hp = linear ? 2048 : 1364, vp = linear ? 512 : 262;
+  if (sa1->h_counter >= hp || sa1->v_counter >= vp) return 0;
+  if (sa1->io.timer_irq_flag || (!sa1->io.timer_h_enable && !sa1->io.timer_v_enable)) return UINT64_MAX;
+  const uint64_t h = sa1->h_counter, v = sa1->v_counter;
+  const uint64_t th = sa1->io.timer_h_enable ? (uint64_t)sa1->io.h_count_target << 2 : 0;
+  if (th >= hp) return UINT64_MAX;
+  const uint64_t dh = th > h ? th - h : hp - h + th;    /* clocks until H reads th again */
+  if (!sa1->io.timer_v_enable) return dh;
+  const uint64_t tv = sa1->io.v_count_target;
+  if (tv >= vp) return UINT64_MAX;
+  const uint64_t vv = th > h ? v : (v + 1) % vp;       /* V then */
+  return dh + ((tv + vp - vv) % vp) * hp;
+}
+
+/* The timer `clocks` on, when timer_clocks_to_match says it has no match in them. */
+static void timer_skip(Sa1 *sa1, uint64_t clocks) {
+  const bool linear = sa1->io.timer_linear;
+  const uint64_t hp = linear ? 2048 : 1364, vp = linear ? 512 : 262;
+  const uint64_t total = sa1->h_counter + clocks;
+  sa1->h_counter = (uint32_t)(total % hp);
+  sa1->v_counter = (uint16_t)((sa1->v_counter + total / hp) % vp);
+}
+
+/* Up to which clock the S-CPU's log, as the SA-1's lookups see it, repeats with the period `p` from `w0` on (0: not at
+ * all): a wait (WAI) that has its cycles `length` apart, a period of a multiple of that; or logged cycles that equal the
+ * ones `p` earlier, one after the other with no hole (a lookup in a hole goes by what the S-CPU did last). */
+static uint64_t loop_env_until(const Sa1 *sa1, uint64_t w0, uint64_t p, uint64_t cap, bool *retry, int *regime) {
+  const uint32_t n = sa1->cpu_ring_count, first = sa1->cpu_ring_first;
+  uint64_t lim = cap;
+  const Sa1IdleSpan *in = NULL;
+  for (uint32_t i = sa1->idle_count, c = 0; i > 0 && c < SA1_IDLE_SPANS; --i, ++c) {
+    const Sa1IdleSpan *s = &sa1->idle[(i - 1) % SA1_IDLE_SPANS];
+    if (s->start <= w0 && w0 < s->end) { in = s; break; }
+    if (s->start > w0 && s->start < lim) lim = s->start;
+  }
+  if (in) {
+    *regime = in->memory == SA1_MEM_OTHER ? 1 : 2;
+    if (in->memory != SA1_MEM_OTHER && p % in->length) { *retry = true; return 0; }   /* a longer period may fit it */
+    if (in->end < lim) lim = in->end;
+    for (uint32_t i = n; i > first; --i) {   /* a cycle logged inside the wait (a DMA slot) ends the stretch */
+      const Sa1CpuCycle *c = RING(i - 1);
+      if (c->end + SA1_CPU_RING_SKEW <= w0) break;
+      if (c->end <= w0) continue;
+      if (c->start <= w0) return 0;
+      if (c->start < lim) lim = c->start;
+    }
+    return lim > w0 ? lim : 0;
+  }
+  *regime = 3;
+  uint32_t jt = n;
+  while (jt > first && RING(jt - 1)->end + SA1_CPU_RING_SKEW > w0) jt--;
+  while (jt < n && RING(jt)->end <= w0) jt++;
+  if (jt >= n || RING(jt)->start > w0) return 0;
+  uint32_t j2 = jt + 1;
+  while (j2 < n && RING(j2)->start < RING(jt)->start + p) j2++;
+  if (j2 >= n || RING(j2)->start != RING(jt)->start + p) return 0;
+  const uint32_t c = j2 - jt;
+  uint32_t j = jt;
+  for (; j + c < n; j++) {
+    const Sa1CpuCycle *e = RING(j), *f = RING(j + c);
+    if (e->predicted || f->predicted || f->start != e->start + p || f->end != e->end + p || f->kind != e->kind ||
+        f->memory != e->memory || f->length != e->length || RING(j + 1)->start > e->end)
+      break;
+  }
+  if (j == jt) return 0;
+  const uint64_t end = RING(j + c - 1)->start;
+  if (end < lim) lim = end;
+  return lim > w0 ? lim : 0;
+}
+
+static struct { uint64_t visits, tries, skips, clocks, instructions, no_env, no_room, by_regime[4]; } s_loop_stat;
+static const Sa1 *s_loop_sa1;
+static void loop_stat_report(void) {
+  const uint64_t total = s_loop_sa1 ? s_loop_sa1->master_clock : 0;
+  fprintf(stderr, "SA1LOOP skipped clocks by log: no model (fast) %llu, wait on no shared memory %llu, wait on shared memory %llu, repeating cycles %llu\n",
+          (unsigned long long)s_loop_stat.by_regime[0], (unsigned long long)s_loop_stat.by_regime[1], (unsigned long long)s_loop_stat.by_regime[2],
+          (unsigned long long)s_loop_stat.by_regime[3]);
+  fprintf(stderr, "SA1LOOP visits=%llu tries=%llu skips=%llu skipped_clocks=%llu skipped_instructions=%llu no_env=%llu no_room=%llu sa1_clocks=%llu share=%.4f\n",
+          (unsigned long long)s_loop_stat.visits, (unsigned long long)s_loop_stat.tries, (unsigned long long)s_loop_stat.skips,
+          (unsigned long long)s_loop_stat.clocks, (unsigned long long)s_loop_stat.instructions,
+          (unsigned long long)s_loop_stat.no_env, (unsigned long long)s_loop_stat.no_room, (unsigned long long)total,
+          total ? (double)s_loop_stat.clocks / (double)total : 0.0);
+}
+static bool loop_stat_on(void) {
+  static int on = -1;
+  if (on < 0) {
+    on = getenv("SNESRECOMP_SA1_LOOP_STATS") != NULL;
+    if (on) atexit(loop_stat_report);
+  }
+  return on;
+}
+
+/* The state at visit `vi` equals the ones `m` and `2m` visits before: skip whole periods ahead if the log, the timer
+ * and `target` allow. */
+static int loop_skip(Sa1 *sa1, uint32_t vi, uint32_t m, uint64_t target) {
+  Sa1Loop *L = &sa1->loop;
+  const Sa1LoopVisit *v = &L->visit[vi % SA1_LOOP_VISITS], *u = &L->visit[(vi - m) % SA1_LOOP_VISITS];
+  const uint64_t t = v->clock, p = t - u->clock, ninstr = v->instructions - u->instructions;
+  if (!p || v->rec - u->rec != ninstr || ninstr > SA1_LOOP_RECS) return 0;
+  const bool stats = loop_stat_on();
+  if (stats) s_loop_stat.tries++;
+  /* The last skipped iteration ends at least a period and a few cycles before the target: the one the target falls in is
+   * run by the model, with one before it. A longer period only reaches less far. */
+  uint64_t lim = target > p + SA1_LOOP_TAIL ? target - p - SA1_LOOP_TAIL : 0;
+  const uint64_t tm = timer_clocks_to_match(sa1);
+  if (!tm) return -1;
+  if (tm != UINT64_MAX) {   /* no match in the skipped stretch, nor in the iteration after it */
+    const uint64_t room = tm > p + 8 ? tm - p - 8 : 0;
+    if (t + room < lim) lim = t + room;
+  }
+  int regime = 0;
+  if (sa1_timing() == SA1_TIMING_ACCURATE) {
+    /* The log is looked at over [t' - back, t'' + fwd] for an iteration from t' to t'': the ROM controller's times (in
+     * the key, relative to the visit) say how far back, and no lookup reaches past the end of the instruction making it. */
+    const Sa1LoopKey *k = &v->key;
+    int64_t lo = 0, hi = 0;
+    if (k->cur_valid) { if (k->cur_start < lo) lo = k->cur_start; if (k->cur_ready > hi) hi = k->cur_ready; }
+    if (k->next_valid) { if (k->next_start < lo) lo = k->next_start; if (k->next_start > hi) hi = k->next_start; }
+    if (k->branch && k->branch_read < lo) lo = k->branch_read;
+    const uint64_t back = SA1_LOOP_MARGIN + (uint64_t)-lo, fwd = SA1_LOOP_MARGIN + (uint64_t)hi;
+    const uint64_t w0 = t > p + back ? t - p - back : 0;
+    bool retry = false;
+    const uint64_t env = loop_env_until(sa1, w0, p, lim + fwd, &retry, &regime);
+    if (stats && !env) s_loop_stat.no_env++;
+    if (!env) return retry ? 0 : -1;
+    if (env <= fwd) return -1;
+    if (env - fwd < lim) lim = env - fwd;
+  }
+  if (lim <= t + p) { if (stats) s_loop_stat.no_room++; return -1; }
+  const uint64_t k = (lim - t) / p, span = k * p;
+  uint64_t cycles = 0;
+  for (uint32_t r = u->rec; r != v->rec; r++) {
+    const Sa1LoopRec *rec = &L->rec[r % SA1_LOOP_RECS];
+    interp816_tally_skipped(rec->pc, rec->cycles, k);
+    cycles += rec->clocks / SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+  }
+  interp816_account_n(INTERP816_DOMAIN_SA1, cycles * k, ninstr * k);
+  sa1->master_clock += span;
+  sa1->instructions += k * ninstr;
+  if (sa1->fetch.current.valid) { sa1->fetch.current.start += span; sa1->fetch.current.ready += span; }
+  if (sa1->fetch.next.valid) sa1->fetch.next.start += span;
+  if (sa1->fetch.branch) sa1->fetch.branch_read += span;
+  timer_skip(sa1, span);
+  if (stats) { s_loop_stat.by_regime[regime] += span; s_loop_stat.skips++; s_loop_stat.clocks += span; s_loop_stat.instructions += k * ninstr; }
+  sa1->loop_skips++;
+  sa1->loop_clocks += span;
+  /* The visits kept go on as if the periods had been run: the machine is at a state like the latest visit's, `span` later. */
+  for (uint32_t i = L->visits > SA1_LOOP_VISITS ? L->visits - SA1_LOOP_VISITS : 0; i < L->visits; i++) {
+    L->visit[i % SA1_LOOP_VISITS].clock += span;
+    L->visit[i % SA1_LOOP_VISITS].instructions += k * ninstr;
+  }
+  L->last_visit_ins += k * ninstr;
+  return 1;
+}
+
+/* An instruction `pc0` just ran (`clocks` long, `cycles` of the 65816's) and left the program at `pc1`. */
+static void loop_note(Sa1 *sa1, uint32_t pc0, uint32_t pc1, int cycles, uint32_t clocks, bool interrupt, uint64_t target) {
+  Sa1Loop *L = &sa1->loop;
+  Sa1LoopRec *r = &L->rec[L->rec_n++ % SA1_LOOP_RECS];
+  r->pc = pc0;
+  r->clocks = clocks > 0xffffu ? 0xffffu : (uint16_t)clocks;
+  r->cycles = (uint8_t)cycles;
+  if (interrupt || sa1->writes != L->writes_seen || sa1->ext_writes != L->ext_seen) {
+    L->writes_seen = sa1->writes;
+    L->ext_seen = sa1->ext_writes;
+    L->visits = 0;
+  }
+  if (pc1 <= pc0 && ((pc1 ^ pc0) >> 16) == 0 && (!L->head_valid || (pc1 != L->head && sa1->instructions - L->last_visit_ins > 64))) {
+    L->head = pc1;
+    L->head_valid = true;
+    L->visits = 0;
+    L->last_visit_ins = sa1->instructions;
+  }
+  if (!L->head_valid || pc1 != L->head) return;
+  const Interp816 *c = sa1->cpu;
+  L->last_visit_ins = sa1->instructions;
+  if (c->waiting || c->stopped || sa1->dma.kind || sa1->observer || g_tier2_capture_active || sa1->noskip) { L->visits = 0; return; }
+  const uint32_t vi = L->visits++;
+  Sa1LoopVisit *v = &L->visit[vi % SA1_LOOP_VISITS];
+  const uint64_t t = sa1->master_clock;
+  v->clock = t;
+  v->instructions = sa1->instructions;
+  v->rec = L->rec_n;
+  Sa1LoopKey *k = &v->key;
+  memset(k, 0, sizeof *k);
+  k->a = c->a; k->x = c->x; k->y = c->y; k->sp = c->sp; k->pc = c->pc; k->dp = c->dp; k->k = c->k; k->db = c->db;
+  k->flags = (uint16_t)(c->c | c->z << 1 | c->v << 2 | c->n << 3 | c->i << 4 | c->d << 5 | c->xf << 6 | c->mf << 7 | c->e << 8 |
+                        c->irqWanted << 9 | c->nmiWanted << 10);
+  k->pending = sa1->step.pending;
+  k->pending_polled = sa1->step.pending_polled;
+  k->open_bus = sa1->open_bus;
+  k->nmi_source = sa1->io.sa1_nmi_enable && sa1->io.sa1_nmi_flag;   /* what the next poll will see */
+  k->irq_source = (sa1->io.timer_irq_enable && sa1->io.timer_irq_flag) || (sa1->io.dma_irq_enable && sa1->io.dma_irq_flag) ||
+                  (sa1->io.sa1_irq_enable && sa1->io.sa1_irq_flag);
+  k->io_flags = (uint8_t)(sa1->io.sa1_nmi_flag | sa1->io.dma_irq_flag << 1 | sa1->io.timer_irq_flag << 2 | sa1->io.sa1_irq_flag << 3 |
+                          sa1->io.cpu_irq_flag << 4 | sa1->io.chdma_irq_flag << 5);   /* readable at $2300/$2301 */
+  const Sa1RomPrefetch *f = &sa1->fetch;
+  if (f->current.valid) { k->cur_valid = 1; k->cur_word = f->current.word; k->cur_start = (int64_t)(f->current.start - t); k->cur_ready = (int64_t)(f->current.ready - t); }
+  if (f->next.valid) { k->next_valid = 1; k->next_word = f->next.word; k->next_start = (int64_t)(f->next.start - t); }
+  if (f->branch) { k->branch = 1; k->branch_read = (int64_t)(f->branch_read - t); }
+  if (loop_stat_on()) { s_loop_stat.visits++; s_loop_sa1 = sa1; }
+  for (uint32_t m = 1; m <= SA1_LOOP_MAXM && 2 * m <= vi; m++) {
+    const Sa1LoopVisit *u = &L->visit[(vi - m) % SA1_LOOP_VISITS], *w = &L->visit[(vi - 2 * m) % SA1_LOOP_VISITS];
+    if (t - u->clock != u->clock - w->clock || v->instructions - u->instructions != u->instructions - w->instructions) continue;
+    if (memcmp(&v->key, &u->key, sizeof *k) || memcmp(&u->key, &w->key, sizeof *k)) continue;
+    const int made = loop_skip(sa1, vi, m, target);
+    if (made > 0) return;
+    if (made < 0) break;
+  }
 }
 
 /* The timed models (accurate, fast). */
@@ -2269,6 +2541,7 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
                       clocks / SA1_MASTER_CLOCKS_PER_CPU_CYCLE);
     sa1->instructions++;
     sa1->interrupt_vector_kind = 0;
+    loop_note(sa1, capture_pc, ((uint32_t)sa1->cpu->k << 16) | sa1->cpu->pc, cycles, clocks, interrupt, master_clock);
   }
   if (sa1->dma.active) dma_advance(sa1, master_clock);
 }
@@ -2362,6 +2635,7 @@ void sa1_sync(Sa1 *sa1, uint64_t master_clock) {
 
 uint8_t *sa1_cpu_memory_ptr(Sa1 *sa1, uint8_t bank, uint16_t address) {
   if (!sa1) return NULL;
+  sa1->ext_writes++;
   uint8_t canonical = bank & 0x7f;
   if (sa1->deferred && ((canonical < 0x40 && ((address >= 0x3000 && address < 0x3800) || (address >= 0x6000 && address < 0x8000))) ||
                         (bank >= 0x40 && bank < 0x50)))
@@ -2451,4 +2725,5 @@ void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
     memset(&sa1->dma, 0, sizeof(sa1->dma));
     sa1->sync_clock = sa1->master_clock;
   }
+  memset(&sa1->loop, 0, offsetof(Sa1Loop, visit));
 }

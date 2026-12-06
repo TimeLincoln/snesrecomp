@@ -237,6 +237,11 @@ void interp816_account(Interp816Domain domain, uint64_t cycles) {
   s_domain_cycles[domain] += cycles;
   s_domain_insns[domain]++;
 }
+void interp816_account_n(Interp816Domain domain, uint64_t cycles, uint64_t insns) {
+  if ((unsigned)domain >= INTERP816_DOMAIN_COUNT) return;
+  s_domain_cycles[domain] += cycles;
+  s_domain_insns[domain] += insns;
+}
 uint64_t interp816_domain_cycles(Interp816Domain domain) {
   return (unsigned)domain < INTERP816_DOMAIN_COUNT ? s_domain_cycles[domain] : 0;
 }
@@ -416,6 +421,16 @@ int interp816_runOpcode(Interp816* cpu) {
     g_i816_ring_head++; }
 #endif
   return cpu->cyclesUsed;
+}
+
+/* `times` runs of one opcode at `pc24` that took `cycles` each, made by a caller that skipped them (a wait loop of the
+ * SA-1): the tallies runOpcode would have made. */
+void interp816_tally_skipped(uint32_t pc24, unsigned cycles, uint64_t times) {
+  s_interp816_insns += times;
+  s_interp816_cycles += (uint64_t)cycles * times;
+  const unsigned pg = (unsigned)((pc24 >> 8) & 0xFFFFu);
+  s_interp_page_cycles[pg] += (uint64_t)cycles * times;
+  s_interp_page_insns[pg] += times;
 }
 
 int interp816_replayOpcode(Interp816* cpu) {

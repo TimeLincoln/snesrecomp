@@ -490,10 +490,206 @@ static void lazy_sync(void) {
   }
 }
 
+
+/* ---- Wait-loop skip: a run with the detector against a twin that never skips ---------------------------------------- */
+
+static bool same_deep(const Sa1 *a, const Sa1 *b) {
+  return same(a, b) && a->v_counter == b->v_counter && !memcmp(&a->io, &b->io, sizeof a->io) &&
+         !memcmp(&a->fetch, &b->fetch, sizeof a->fetch) && a->step.pending == b->step.pending &&
+         a->step.pending_polled == b->step.pending_polled && a->open_bus == b->open_bus &&
+         a->interrupt_vector_kind == b->interrupt_vector_kind && a->sync_clock == b->sync_clock;
+}
+
+static Sa1 *boot_at(uint8_t *bwram, uint32_t cpu_bus_address, uint16_t vector) {
+  memset(bwram, 0, BWRAM_SIZE);
+  Sa1 *chip = sa1_create(rom, ROM_SIZE, bwram, BWRAM_SIZE);
+  if (!chip) exit(91);
+  sa1_cpu_write(chip, 0, 0x2203, (uint8_t)vector);
+  sa1_cpu_write(chip, 0, 0x2204, (uint8_t)(vector >> 8));
+  sa1_cpu_write(chip, 0, 0x2207, 0x00);   /* IRQ vector $8100 */
+  sa1_cpu_write(chip, 0, 0x2208, 0x81);
+  sa1_cpu_write(chip, 0, 0x2200, 0);
+  sa1_cpu_write(chip, 0, 0x2229, 0xff);   /* I-RAM writable by the S-CPU */
+  io_write_sa1(chip, 0x222a, 0xff);
+  io_write_sa1(chip, 0x2227, 0x80);
+  sa1_set_cpu_bus_address(chip, cpu_bus_address);
+  return chip;
+}
+
+/* The S-CPU's log: contiguous 6-clock cycles on ROM (`irregular`: cycles of 6 and 8 clocks at random; `wait`: a WAI on
+ * ROM from clock 600, open) up to `end`. */
+static void loop_log(Sa1 *chip, uint64_t end, int env) {
+  uint64_t at = 0;
+  if (env == 1) {
+    for (; at < 600; at += 6) note(chip, at, 6, 0x008000, SA1_CPU_CYCLE_BUS);
+    note(chip, at, 6, 0, SA1_CPU_CYCLE_IDLE);
+    return;
+  }
+  while (at < end) {
+    const uint32_t len = env == 2 ? (rnd(3) ? 6u : 8u) : 6u;
+    note(chip, at, len, 0x008000, SA1_CPU_CYCLE_BUS);
+    at += len;
+  }
+}
+
+/* Loop `kind` (0: poll a flag; 1: poll and store; 2: poll with interrupts on) on a log `env`, run in syncs of uneven
+ * steps to `end`; at `when` the S-CPU does `act` (0 nothing, 1 sets the polled byte, 2 requests an IRQ, 3 sets a timer
+ * that matches). Returns the chip. */
+typedef struct { uint64_t instructions, cycles, insns_total, cycles_total, page_cycles; } Tally;
+static Sa1 *loop_scene(uint8_t *bwram, int kind, int env, bool skip, uint64_t when, int act, uint64_t end, Tally *tally) {
+  static const uint16_t entry[] = {0x8200, 0x8300, 0x8400, 0x8500, 0x8600, 0x8700};
+  Sa1 *chip = boot_at(bwram, 0x008000, entry[kind]);
+  chip->noskip = !skip;
+  chip->eager = true;
+  const Tally before = {interp816_domain_insns(INTERP816_DOMAIN_SA1), interp816_domain_cycles(INTERP816_DOMAIN_SA1),
+                        interp816_insns_total(), interp816_cycles_total(), interp816_page_cycles(0x82) + interp816_page_cycles(0x83) + interp816_page_cycles(0x84)};
+  s_rand = 777;
+  loop_log(chip, end + 400, env);
+  if (act == 2) io_write_sa1(chip, 0x220a, 0x80);              /* SA-1 IRQ enable (the SA-1's own register) */
+  if (act == 3) {
+    if (kind != 4) io_write_sa1(chip, 0x220a, 0x40);           /* timer IRQ enable (kind 4 polls the flag instead) */
+    io_write_sa1(chip, 0x2212, (uint8_t)((when - 1364) / 4));  /* H and V target: line 1, so the match is at clock `when` */
+    io_write_sa1(chip, 0x2213, 0);
+    io_write_sa1(chip, 0x2214, 1);
+    io_write_sa1(chip, 0x2215, 0);
+    io_write_sa1(chip, 0x2210, 3);
+  }
+  bool done = !act || act == 3;   /* the timer matches by itself */
+  uint64_t t = 0;
+  while (t < end) {
+    t += 97 + (t % 7) * 61;
+    if (!done && t >= when) {
+      sa1_sync(chip, when);
+      if (act == 1) sa1_cpu_write(chip, 0, 0x3010, 1);
+      if (act == 2) sa1_cpu_write(chip, 0, 0x2200, 0x80);           /* request an IRQ */
+      done = true;
+      t = when;
+    }
+    sa1_sync(chip, t < end ? t : end);
+  }
+  tally->instructions = interp816_domain_insns(INTERP816_DOMAIN_SA1) - before.instructions;
+  tally->cycles = interp816_domain_cycles(INTERP816_DOMAIN_SA1) - before.cycles;
+  tally->insns_total = interp816_insns_total() - before.insns_total;
+  tally->cycles_total = interp816_cycles_total() - before.cycles_total;
+  tally->page_cycles = interp816_page_cycles(0x82) + interp816_page_cycles(0x83) + interp816_page_cycles(0x84) - before.page_cycles;
+  return chip;
+}
+
+/* the loop's bytes: from `entry_of` to `loop_end` */
+static uint16_t entry_of(int kind) { return kind == 0 ? 0x8200 : kind == 1 ? 0x8300 : kind == 2 ? 0x8401 : kind == 3 ? 0x8501 : 0x8600; }
+static uint16_t loop_end(int kind) { return kind == 0 ? 0x8203 : kind == 1 ? 0x8305 : kind == 2 ? 0x8404 : kind == 3 ? 0x8504 : 0x8606; }
+
+static void wait_loop_skip(void) {
+  static uint8_t bw_a[BWRAM_SIZE], bw_b[BWRAM_SIZE];
+  char what[160];
+  struct { int kind, env, act; uint64_t when; int skips; const char *name; } scenes[] = {
+    {0, 0, 0, 0, 1,  "flag poll on contiguous log, runs on"},
+    {0, 1, 0, 0, 1,  "flag poll in an S-CPU wait"},
+    {0, 2, 0, 0, -1, "flag poll on an irregular log"},   /* the fast model has no waits: skipped; else only where the log repeats */
+    {1, 0, 0, 0, 0,  "a loop that stores is not skipped"},
+    {1, 1, 0, 0, 0,  "a loop that stores in a wait is not skipped"},
+    {2, 0, 0, 0, 1,  "flag poll with interrupts on"},
+    {3, 0, 0, 0, 1,  "flag poll from an odd address"},
+    {3, 1, 0, 0, 1,  "flag poll from an odd address in an S-CPU wait"},
+    {4, 0, 0, 0, 1,  "register poll"},
+    {5, 0, 0, 0, 1,  "branch to the next word"},
+    {5, 1, 0, 0, 1,  "branch to the next word in an S-CPU wait"},
+  };
+  for (unsigned i = 0; i < sizeof scenes / sizeof scenes[0]; i++) {
+    Tally ta, tb;
+    Sa1 *a = loop_scene(bw_a, scenes[i].kind, scenes[i].env, false, scenes[i].when, scenes[i].act, 5000, &ta);
+    Sa1 *b = loop_scene(bw_b, scenes[i].kind, scenes[i].env, true, scenes[i].when, scenes[i].act, 5000, &tb);
+    snprintf(what, sizeof what, "loop skip, %s: equal to the twin (clock %llu/%llu, %llu/%llu instructions)", scenes[i].name,
+             (unsigned long long)a->master_clock, (unsigned long long)b->master_clock, (unsigned long long)a->instructions, (unsigned long long)b->instructions);
+    check(same_deep(a, b), what);
+    snprintf(what, sizeof what, "loop skip, %s: tallies equal", scenes[i].name);
+    check(ta.instructions == tb.instructions && ta.cycles == tb.cycles && ta.insns_total == tb.insns_total &&
+          ta.cycles_total == tb.cycles_total && ta.page_cycles == tb.page_cycles, what);
+    snprintf(what, sizeof what, "loop skip, %s: %s (%llu skips, %llu clocks)", scenes[i].name,
+             scenes[i].skips > 0 ? "skipped" : "not skipped", (unsigned long long)b->loop_skips, (unsigned long long)b->loop_clocks);
+    check(a->loop_skips == 0 && (scenes[i].skips < 0 || (b->loop_skips > 0) == (scenes[i].skips > 0)), what);
+    sa1_destroy(a); sa1_destroy(b);
+  }
+  /* an exit: the S-CPU sets the polled byte / requests an IRQ / the timer matches (an IRQ, or a flag the loop polls), at clocks
+   * all over the skipped stretch */
+  static const char *acts[] = {"", "byte set", "IRQ requested", "timer match"};
+  static const int kinds[3][2] = {{0, 3}, {2, 2}, {2, 4}};
+  unsigned exits = 0, exits_after_skip = 0, exits_by[4] = {0, 0, 0, 0};
+  for (int act = 1; act <= 3; act++) {
+    for (int env = 0; env < 2; env++) {
+      for (int variant = 0; variant < 2; variant++) {
+        const int kind = kinds[act - 1][variant];
+        if (kind == 2 && variant == 1 && act != 3) continue;
+        for (uint64_t when = 1500; when < 1500 + 52 * 13; when += 13) {
+          Tally ta, tb;
+          Sa1 *a = loop_scene(bw_a, kind, env, false, when, act, 4000, &ta);
+          Sa1 *b = loop_scene(bw_b, kind, env, true, when, act, 4000, &tb);
+          snprintf(what, sizeof what, "loop %d exit by %s at %llu (log %d): twin (clock %llu/%llu, %llu/%llu instructions, pc %04x/%04x)", kind, acts[act],
+                   (unsigned long long)when, env, (unsigned long long)a->master_clock, (unsigned long long)b->master_clock,
+                   (unsigned long long)a->instructions, (unsigned long long)b->instructions, a->cpu->pc, b->cpu->pc);
+          check(same_deep(a, b) && ta.instructions == tb.instructions && ta.cycles == tb.cycles && ta.page_cycles == tb.page_cycles, what);
+          const bool left = a->cpu->pc < entry_of(kind) || a->cpu->pc > loop_end(kind);
+          exits_by[act] += left;
+          exits += left;
+          exits_after_skip += b->loop_skips > 0 && left;
+          sa1_destroy(a); sa1_destroy(b);
+        }
+      }
+    }
+  }
+  snprintf(what, sizeof what, "loop exits happened after skips (%u exits, %u after a skip; by byte/IRQ/timer %u/%u/%u)", exits, exits_after_skip, exits_by[1], exits_by[2], exits_by[3]);
+  check(exits > 100 && exits_after_skip > 100 && exits_by[1] > 20 && exits_by[2] > 20 && exits_by[3] > 20, what);
+}
+
+static void timer_match_model(void) {
+  /* timer_clocks_to_match against the timer run clock by clock, and timer_skip against timer_advance */
+  static uint8_t bwram[BWRAM_SIZE];
+  Sa1 *chip = boot(bwram, 0x7e0000);
+  unsigned bad = 0;
+  for (int q = 0; q < 3000; q++) {
+    chip->io.timer_linear = rnd(4) == 0;
+    chip->io.timer_h_enable = rnd(4) != 0;
+    chip->io.timer_v_enable = rnd(2);
+    chip->io.timer_irq_flag = false;
+    const uint32_t hp = chip->io.timer_linear ? 2048 : 1364, vp = chip->io.timer_linear ? 512 : 262;
+    chip->h_counter = rnd(hp);
+    chip->v_counter = (uint16_t)rnd(vp);
+    chip->io.h_count_target = (uint16_t)rnd(hp / 4 + 8);
+    chip->io.v_count_target = (uint16_t)rnd(vp + 8);
+    const uint64_t d = timer_clocks_to_match(chip);
+    Sa1 copy = *chip;
+    uint64_t n = 0;
+    while (!chip->io.timer_irq_flag && n < 3 * hp) { timer_advance(chip, 1); n++; }
+    if (d != UINT64_MAX && d <= 3 * hp ? !(chip->io.timer_irq_flag && n == d) : chip->io.timer_irq_flag) bad++;
+    /* no match inside a stretch: the closed form lands where the clock-by-clock timer does */
+    if (d > 1) {
+      const uint64_t span = d == UINT64_MAX ? 5000 : d - 1;
+      Sa1 a = copy, b = copy;
+      for (uint64_t c = 0; c < span; c++) timer_advance(&a, 1);
+      timer_skip(&b, span);
+      if (a.h_counter != b.h_counter || a.v_counter != b.v_counter || a.io.timer_irq_flag != b.io.timer_irq_flag || b.io.timer_irq_flag != copy.io.timer_irq_flag) bad++;
+    }
+  }
+  check(bad == 0, "timer: clocks to the match and the skip equal the clock-by-clock timer");
+  sa1_destroy(chip);
+}
+
 int main(void) {
   memcpy(rom, program, sizeof program);
   memcpy(rom + 0x40, subroutine, sizeof subroutine);
   memset(rom + 0x100, 0xea, 0x10);        /* IRQ handler: NOPs */
+  static const uint8_t poll[] = {0xa5, 0x10, 0xf0, 0xfc, 0x4c, 0x04, 0x82};             /* 8200 LDA $10; BEQ $8200; JMP * */
+  static const uint8_t poll_store[] = {0xa5, 0x10, 0x85, 0x11, 0xf0, 0xfa, 0x4c, 0x06, 0x83};
+  static const uint8_t poll_irq[] = {0x58, 0xa5, 0x10, 0xf0, 0xfc, 0x4c, 0x05, 0x84};   /* 8400 CLI; LDA $10; BEQ $8401 */
+  static const uint8_t poll_odd[] = {0xea, 0xa5, 0x10, 0xf0, 0xfc, 0x4c, 0x05, 0x85};   /* 8500 NOP; 8501 LDA $10; BEQ $8501 */
+  static const uint8_t poll_reg[] = {0xad, 0x01, 0x23, 0x29, 0x40, 0xf0, 0xf9, 0x4c, 0x07, 0x86};   /* 8600 LDA $2301; AND #$40; BEQ $8600 */
+  static const uint8_t branch_next[] = {0x80, 0x00, 0x4c, 0x00, 0x87};   /* 8700 BRA $8702; 8702 JMP $8700: the branch goes to the word read next */
+  memcpy(rom + 0x700, branch_next, sizeof branch_next);
+  memcpy(rom + 0x500, poll_odd, sizeof poll_odd);
+  memcpy(rom + 0x600, poll_reg, sizeof poll_reg);
+  memcpy(rom + 0x200, poll, sizeof poll);
+  memcpy(rom + 0x300, poll_store, sizeof poll_store);
+  memcpy(rom + 0x400, poll_irq, sizeof poll_irq);
   setenv("SNESRECOMP_SA1_CYCLE_CHECK", "1", 1);
   bool accurate = sa1_timing() == SA1_TIMING_ACCURATE;
   if (sa1_timing() == SA1_TIMING_HYBRID) {
@@ -594,6 +790,8 @@ int main(void) {
   }
 
   if (accurate) lazy_sync();
+  wait_loop_skip();
+  timer_match_model();
 
   if (fails) return 1;
   printf("sa1_timing_test: PASS (%s)\n", accurate ? "accurate" : "fast");
