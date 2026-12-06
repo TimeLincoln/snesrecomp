@@ -15,10 +15,6 @@ bool ppu_rasterStateValid(const void *in,size_t size) {
 bool ppu_rasterStateSave(SaveLoadInfo *s) {s->func(s,&raster,sizeof raster);return true;}
 bool ppu_rasterStateLoad(SaveLoadInfo *s) {s->func(s,&raster,sizeof raster);return true;}
 size_t RtlSnapshotGuestSize(uint32 *version) { *version = 10; return 8; }
-/* The versions this build reads: [g_lo, g_hi]; an older version has a larger guest part (12 bytes) than the newest (8). */
-static uint32 g_lo = 10, g_hi = 10;
-size_t RtlSnapshotGuestSizeFor(uint32 version) { return version < g_lo || version > g_hi ? 0 : version == 10 ? 8 : 12; }
-void RtlSnapshotVersionRange(uint32 *lo, uint32 *hi) { if (lo) *lo = g_lo; if (hi) *hi = g_hi; }
 static uint64_t wai_done, wai_rise;
 void snes_beam_frame_driver_get_position(uint32_t *pc, bool *wai) { *pc=resume; *wai=halted; }
 void snes_beam_frame_driver_get_wai_clocks(uint64_t *d, uint64_t *r) { *d=wai_done; *r=wai_rise; }
@@ -73,25 +69,15 @@ int main(void) {
     assert(!snes_beam_frame_driver_state_preflight(bad.bytes,sizeof bad.bytes));
     assert(execution==0x12345678 && resume==0xc04e43 && halted);
   }
-  /* The version window (rule 5: a state is architectural content, not tied to the build that wrote it): every version
-   * the build reads is accepted at its own layout's size; outside the window, or at another version's size, refused. */
+  /* Within the version nothing about the saving build refuses a state; another version (older or newer) is refused
+   * with a reason, there is no conversion. */
   {
-    const size_t extra = sizeof stream.bytes - 8;     /* beam + execution + raster chunks */
-    uint8_t old[12 + sizeof stream.bytes];
-    memset(old, 0, sizeof old);
-    memcpy(old + 12, stream.bytes + 8, extra);
-    g_lo = 9; g_hi = 10;
-    uint32_t v[2] = {0x534c5452, 9}; memcpy(old, v, sizeof v);
-    assert(snes_beam_frame_driver_state_preflight(old, 12 + extra));          /* older version, its own size */
-    assert(!snes_beam_frame_driver_state_preflight(old, 8 + extra));          /* older version at the newest layout's size */
-    assert(snes_beam_frame_driver_state_preflight(stream.bytes, sizeof stream.bytes)); /* newest still accepted */
-    v[1] = 8; memcpy(old, v, sizeof v);
-    assert(!snes_beam_frame_driver_state_preflight(old, 12 + extra));         /* below the window */
-    v[1] = 11; memcpy(old, v, sizeof v);
-    assert(!snes_beam_frame_driver_state_preflight(old, 12 + extra));         /* above the window */
-    g_lo = 10; g_hi = 10;
-    v[1] = 9; memcpy(old, v, sizeof v);
-    assert(!snes_beam_frame_driver_state_preflight(old, 12 + extra));         /* a build that reads only 10 refuses 9 */
+    uint8_t other[sizeof stream.bytes];
+    memcpy(other, stream.bytes, sizeof other);
+    for (uint32_t v = 8; v <= 12; ++v) {
+      memcpy(other + 4, &v, sizeof v);
+      assert(snes_beam_frame_driver_state_preflight(other, sizeof other) == (v == 10));
+    }
   }
   puts("beam states: cursor and existing execution context restore; malformed chunks reject PASS");
   return 0;

@@ -351,10 +351,6 @@ size_t RtlSnapshotGuestSize(uint32 *version_out);
  * header (not a guard envelope). Returns zero on failure; callers must still
  * validate input version/length before viewing bytes at the returned offset. */
 size_t RtlSnapshotGuestLayout(uint32 *version_out, size_t *wram_offset_out);
-/* The guest part's size in a state of header `version` (0 outside the versions this build reads, see
- * RtlSnapshotVersionRange): older states are accepted, converted by the loader. */
-size_t RtlSnapshotGuestSizeFor(uint32 version);
-void RtlSnapshotVersionRange(uint32 *min_version, uint32 *max_version);
 void RtlEnsureSaveDir(void);
 /* A path that does not fit is reported and returned as an empty string;
  * the caller must then skip the save or load and report it as failed. */

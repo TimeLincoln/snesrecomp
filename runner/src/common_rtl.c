@@ -1322,16 +1322,6 @@ size_t RtlSnapshotGuestLayout(uint32 *version_out, size_t *wram_offset_out) {
   return rtl_snapshot_guest_layout(RTL_SAV_VERSION, version_out, wram_offset_out);
 }
 
-size_t RtlSnapshotGuestSizeFor(uint32 version) {
-  if (version < RTL_SAV_VERSION_MIN || version > RTL_SAV_VERSION) return 0;
-  return rtl_snapshot_guest_layout(version, NULL, NULL);
-}
-
-void RtlSnapshotVersionRange(uint32 *min_version, uint32 *max_version) {
-  if (min_version) *min_version = RTL_SAV_VERSION_MIN;
-  if (max_version) *max_version = RTL_SAV_VERSION;
-}
-
 size_t RtlSnapshotGuestSize(uint32 *version_out) {
   return RtlSnapshotGuestLayout(version_out, NULL);
 }

@@ -33,14 +33,13 @@ static bool refuse(const char *why, uint32_t a, uint32_t b) {
 
 bool snes_beam_frame_driver_state_preflight(const void *data, size_t size) {
   if (!data || size < 8) return refuse("state too short", (uint32_t)size, 8);
-  uint32_t lo, hi, version;
-  RtlSnapshotVersionRange(&lo, &hi);
+  uint32_t expected_version, version;
+  /* Only the version this build writes: a state of an older version is refused (no conversion). Within the version
+   * nothing about the build that saved it may refuse the state: the size is fixed by the version and the layout. */
+  size_t guest = RtlSnapshotGuestSize(&expected_version);
   memcpy(&version, (const uint8_t *)data + 4, sizeof version);
-  /* The state is architectural content: every version this build reads is accepted (the loader converts what an
-   * older version lacks), not only the one it writes. */
-  if (version < lo || version > hi)
-    return refuse("state version outside what this build reads (version, newest read)", version, hi);
-  size_t guest = RtlSnapshotGuestSizeFor(version);
+  if (version != expected_version)
+    return refuse("state version differs from the one this build reads (state, build)", version, expected_version);
   size_t execution = RtlExecutionStateSize();
   size_t raster = ppu_rasterStateSize();
   size_t extra = sizeof(BeamFrameState) + execution + raster;
