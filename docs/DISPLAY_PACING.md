@@ -12,12 +12,17 @@ what it simulated. How those two relate is `[Graphics] Presentation` in `config.
 The simulation (emulated state, frames produced, audio samples) is the same in every mode. Only when frames are shown
 changes. Nothing is interpolated or blended between frames.
 
-## Why lockstep needs a display near the emulated rate
+## What lockstep does on a display that is not near the emulated rate
 
-A lockstep host waits for the next simulation deadline (16.64 ms at NTSC) and then presents, and with VSync on the
-present also waits for the next refresh. On a display whose refresh does not divide the frame period (74.97 Hz is a
-13.34 ms refresh) the two waits disagree: frames are shown for one or two refreshes unevenly. See
-`facts`/measurements below for the numbers.
+A lockstep host presents once per simulated frame, so a guest frame that lasts 16.64 ms is shown for one or two refreshes of
+a 74.97 Hz display (13.34 ms) with the pattern set by when the frame happened to complete. Where the driver's swap does not
+block (Wayland with a free buffer, at a frame rate below the refresh), the host's deadline clock is the only pacer and
+the compositor decides which refresh shows each frame.
+
+Note that "frames simulated per second" is not the emulated rate. A title's frame (one `RtlRunFrame`) spans
+`RtlLastFramePeriods()` field periods, and for some titles that averages above 1 (a Super FX title measured 1.039 to
+1.047, i.e. 57.4 to 57.9 frames per second at 60.0988 fields per second). The host paces guest time, which advances at
+exactly the wall clock (measured 1.0000x), so a frame rate below 60.0988 is that title's frame length, not a pacing loss.
 
 ## Decoupled presentation
 
