@@ -4556,7 +4556,9 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
              * M/X. Enter it mid-routine; its RTS/RTL/RTI returns here through the unwind (return contract 4), and
              * the next probe or the interpreter goes on at the popped PC. Not for an instruction compiled code
              * just handed back (resume_skip), emulation mode, or the stack range the generated prologue refuses. */
-            if (owner_root_bits && !resume_skip && !in.e &&
+            /* Not while the hardware multiply/divide the interpreter started is running: its steps are counted in
+             * interpreted S-CPU cycles (snes.c), compiled code does not number its cycles and would settle it early. */
+            if (owner_root_bits && !resume_skip && !in.e && !(g_snes && g_snes->aluCtr) &&
                 ((owner_root_bits[(pc_before & 0xFFFFFFu) >> 3] >> (pc_before & 7)) & 1) &&
                 (uint16_t)(in.sp - 0x1FFBu) >= (uint16_t)(0x6005u - 0x1FFBu)) {
                 sync_interp_to_cpu(&in, cpu);

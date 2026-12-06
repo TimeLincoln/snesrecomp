@@ -2371,10 +2371,11 @@ int main(int argc, char **argv) {
      * cpu_aot_resume_pc_may_hit, then cpu_aot_resume_fn for the live M/X), enters the variant with hrv 4 and the live S as
      * the frame's entry S; the variant's RTS leaves through the unwind and the interpreter goes on at the popped PC.
      * A probe hit with no variant for the live M/X runs the instruction interpreted. */
-    for (int mode = 1; mode <= 2; mode++) {
+    for (int mode = 1; mode <= 3; mode++) {   /* 3: a hardware multiply the interpreter started is running */
       memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
       g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);
-      g_test_owner_root = mode; g_test_resume_count = 1; g_s8o_calls = 0; g_s8o_hrv = -1; g_s8o_entry_s = 0;
+      g_test_owner_root = mode == 3 ? 1 : mode; g_test_snes.aluCtr = mode == 3 ? 4 : 0;
+      g_test_resume_count = 1; g_s8o_calls = 0; g_s8o_hrv = -1; g_s8o_entry_s = 0;
       interp_bridge_set_master_deadline(1000000);
       uint8_t prog[] = {0xEA, 0xEA, 0x4C,0x02,0x80};   /* NOP; NOP (the root's entry); JMP self */
       load(0x8000, prog, sizeof prog);
@@ -2390,6 +2391,7 @@ int main(int argc, char **argv) {
               rc, g_s8o_calls, g_s8o_hrv, g_s8o_entry_s, g_c.A, g_c.S, (unsigned)interp_bridge_lle_resume_pc());
         printf("S8o owner-root frame (hrv 4) returns to the interpreter at the popped PC\n");
       } else {
+        if (mode == 3) printf("S8o no owner-root entry while the interpreter's multiply/divide runs\n");
         CHECK(rc == 1 && g_s8o_calls == 0 && g_c.A == 0 && g_c.S == 0x01FF &&
               interp_bridge_lle_resume_pc() == 0x008002,
               "S8o no variant: rc=%d calls=%d A=%04X S=%04X resume=$%06X exp 1/0/0000/01FF/$008002",
@@ -2397,7 +2399,7 @@ int main(int argc, char **argv) {
         printf("S8o a probe hit without a variant for the live M/X is interpreted\n");
       }
       interp_bridge_set_master_deadline(0);
-      g_test_owner_root = 0; g_test_resume_count = 0;
+      g_test_owner_root = 0; g_test_resume_count = 0; g_test_snes.aluCtr = 0;
     }
 
     /* S8v: the same suspended frame as S8r, but the resume table refuses its
