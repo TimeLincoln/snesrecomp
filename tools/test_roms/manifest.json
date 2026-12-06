@@ -130,10 +130,9 @@
      "Failed"
     ]
    },
-   "reason": "bsnes PASSED TESTS; ours Failed 02 (checksum C9D2CBAF)",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
