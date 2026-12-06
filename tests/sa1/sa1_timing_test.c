@@ -550,7 +550,12 @@ static void lazy_boundary(void) {
     if (scene == 4) {   /* a later read sees the entry as it became */
       check(sa1_cpu_read(lazy, 0, 0x2301, 0xff) == sa1_cpu_read(twin, 0, 0x2301, 0xff), "scene 4: register read after the run equal");
     }
-    if (scene == 0) {
+    if (scene == 0) {   /* the margin: a call that close to the end of the log runs at once, one SA1_LAZY_MARGIN before it is left */
+      const uint64_t end = lazy->cpu_ring[(lazy->cpu_ring_count - 1) % SA1_CPU_RING].end;
+      sa1_sync_at(lazy, end - SA1_LAZY_MARGIN, 0x808000); sa1_sync_at(twin, end - SA1_LAZY_MARGIN, 0x808000);
+      check(lazy->deferred, "a call a margin before the end of the log is left");
+      sa1_sync_at(lazy, end - SA1_LAZY_MARGIN + 2, 0x808000); sa1_sync_at(twin, end - SA1_LAZY_MARGIN + 2, 0x808000);
+      check(!lazy->deferred && same(lazy, twin), "a call closer to the end of the log runs at once, as the twin does");
       check(sa1_cpu_read(lazy, 0, 0x3000, 0xff) == sa1_cpu_read(twin, 0, 0x3000, 0xff) && !lazy->deferred, "scene 0: an I-RAM read catches up");
     }
     sa1_catch_up(lazy);
