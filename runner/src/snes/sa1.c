@@ -484,6 +484,36 @@ static void idle_open(Sa1 *sa1, uint64_t start, uint32_t length) {
 
 /* A hole in the log before `until`: the lookups there (no logged cycle overlaps) go by the state at the S-CPU's sync
  * calls, so those calls run the SA-1 at once until it is past `until` (sa1_sync_at). */
+/* SNESRECOMP_SA1_GAPSTAT=1: the holes in the log, counted at the point where note_gap is called, by site, by what the S-CPU
+ * was doing (idle wait open / just ended, ring empty after boot or a state load, other) and by size; and for a cycle appended
+ * after a hole, by its kind and the kind of the entry before it. With every S-CPU cycle logged (compiled or interpreted) the
+ * J7 note expected only boot, state load and waits; the DMA/HDMA setup and end clocks are holes too (design 12.13). */
+static uint64_t s_gapc[5][4][5], s_gapk[8][8];
+static void gapstat_report(void) {
+  static const char *const site[5] = {"halt-moved", "dma-merge", "append-first", "append-after-gap", "next-entry-later"};
+  static const char *const cls[4] = {"ring-empty(boot/load)", "after-idle(wait)", "other", "idle-open(wait)"};
+  static const char *const bkt[5] = {"0", "<=8", "<=64", "<=512", ">512"};
+  static const char *const kind[8] = {"BUS", "REFRESH", "DMA", "NEXT", "HALT", "IDLE", "IDLE_END", "?"};
+  for (int a = 0; a < 5; a++) for (int c = 0; c < 4; c++) for (int b = 0; b < 5; b++)
+    if (s_gapc[a][c][b]) fprintf(stderr, "GAPSTAT site=%s class=%s gap=%s n=%llu\n", site[a], cls[c], bkt[b], (unsigned long long)s_gapc[a][c][b]);
+  for (int a = 0; a < 8; a++) for (int b = 0; b < 8; b++)
+    if (s_gapk[a][b]) fprintf(stderr, "GAPSTAT append-after-gap new=%s after=%s n=%llu\n", kind[a], kind[b], (unsigned long long)s_gapk[a][b]);
+}
+static bool gapstat_on(void) {
+  static int on = -1;
+  if (on < 0) { on = getenv("SNESRECOMP_SA1_GAPSTAT") != NULL; if (on) atexit(gapstat_report); }
+  return on;
+}
+static void gapstat(const Sa1 *sa1, int site, uint64_t start, uint64_t gap, bool ring_empty, int new_kind) {
+  if (!gapstat_on()) return;
+  int c = ring_empty ? 0 : 2;
+  if (!ring_empty && sa1->idle_count) {
+    const Sa1IdleSpan *l = &sa1->idle[(sa1->idle_count - 1) % SA1_IDLE_SPANS];
+    if (l->open) c = 3; else if (l->end == start) c = 1;
+  }
+  s_gapc[site][c][gap == 0 ? 0 : gap <= 8 ? 1 : gap <= 64 ? 2 : gap <= 512 ? 3 : 4]++;
+  if (site == 3) s_gapk[new_kind & 7][sa1->cpu_ring_count > sa1->cpu_ring_first ? RING(sa1->cpu_ring_count - 1)->kind & 7 : 7]++;
+}
 static void note_gap(Sa1 *sa1, uint64_t until) {
   if (!sa1->gap_pending || until > sa1->gap_end) sa1->gap_end = until;
   sa1->gap_pending = true;
@@ -511,6 +541,7 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
       Sa1CpuCycle *c = RING(i - 1);
       c->start += length;
       c->end += length;
+      gapstat(sa1, 0, c->start, 0, false, 0);
       note_gap(sa1, c->start);
       moved = i - 1;
     }
@@ -568,7 +599,7 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
         last->length += (uint32_t)(start + length - last->end);
         last->end = start + length;
       }
-      if (j < n && RING(j)->start > last->end) note_gap(sa1, RING(j)->start);
+      if (j < n && RING(j)->start > last->end) { gapstat(sa1, 1, start, RING(j)->start - last->end, false, 0); note_gap(sa1, RING(j)->start); }
       if (j < n) ring_fix(sa1, j);
       if (log_check_on() && j < n && last->end > RING(j)->start) { s_log_overlap[2][RING(j)->kind]++; s_log_overlap_clocks[2][RING(j)->kind] += last->end - RING(j)->start; }
       return;
@@ -578,8 +609,12 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
     sa1->cpu_ring_on[RING(sa1->cpu_ring_first)->memory]--;
     sa1->cpu_ring_first++;
   }
-  if (j == sa1->cpu_ring_first || start > RING(j - 1)->end) note_gap(sa1, start);
-  if (j < n && RING(j)->start > start + length) note_gap(sa1, RING(j)->start);
+  if (j == sa1->cpu_ring_first || start > RING(j - 1)->end) {
+    const bool first = j == sa1->cpu_ring_first;
+    gapstat(sa1, first ? 2 : 3, start, first ? 0 : start - RING(j - 1)->end, first, kind);
+    note_gap(sa1, start);
+  }
+  if (j < n && RING(j)->start > start + length) { gapstat(sa1, 4, start, RING(j)->start - start - length, false, 0); note_gap(sa1, RING(j)->start); }
   for (uint32_t i = n; i > j; --i) *RING(i) = *RING(i - 1);
   if (sa1->cpu_ring_last_bus >= (int64_t)j) sa1->cpu_ring_last_bus++;
   sa1->cpu_ring_count = n + 1;
