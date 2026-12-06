@@ -151,12 +151,17 @@ int g_recomp_yield_popped_top;
 #define S8R_PC 0x008103u
 #define S8R_ENTRY_S 0x01FCu
 static int g_s8r_frame, g_s8r_first_poll_fired;
+/* S8v: the resume table refuses every frame while set; s8r_variant counts its entries. */
+static int g_test_reject_variant, g_s8r_calls;
+/* S8h: the resumed frame hands its own instruction back in place (a tail to S8R_PC). */
+static int g_s8r_handback;
 static RecompReturn s8r_variant(CpuState *cpu);
 RecompReturn (*cpu_aot_resume_fn(CpuState *cpu, uint32 pc24))(CpuState *) { (void)cpu; (void)pc24; return NULL; }
 RecompReturn (*cpu_aot_resume_variant(CpuState *cpu, uint32 pc24,
                                       RecompReturn (*fn)(CpuState *)))(CpuState *) {
     (void)cpu;
-    return g_test_resume_count && fn == s8r_variant && (pc24 & 0xFFFFFFu) == S8R_PC ? fn : NULL;
+    return g_test_resume_count && !g_test_reject_variant && fn == s8r_variant &&
+           (pc24 & 0xFFFFFFu) == S8R_PC ? fn : NULL;
 }
 RecompReturn cpu_dispatch_resume_paired(CpuState *cpu, uint32 pc24, uint16 entry_s, uint8 hrv,
                                         RecompReturn (*fn)(CpuState *)) {
@@ -423,6 +428,9 @@ RecompReturn cpu_dispatch_pc(CpuState *cpu, uint32 pc24, uint16 miss_restore) {
 /* S8r's frame resumed at S8R_PC: region-paced code reports the boundary and
  * polls before each instruction. */
 static RecompReturn s8r_variant(CpuState *cpu) {
+    g_s8r_calls++;
+    if (g_s8r_handback)
+        return interp_tier_dispatch_tail(cpu, S8R_PC, S8R_PC, S8R_ENTRY_S, 3);
     cpu_aot_instruction_boundary(cpu);
     if (interp_bridge_lle_master_deadline_reached(cpu)) {
         g_s8r_first_poll_fired = 1;
@@ -2173,6 +2181,72 @@ int main(int argc, char **argv) {
       interp_bridge_set_irq_deadline(NULL);
       interp_bridge_set_master_deadline(0);
       g_test_resume_count = 0; g_s8r_frame = 0; g_test_irq_latch = 0; }
+
+    /* S8v: the same suspended frame as S8r, but the resume table refuses its
+     * variant. Nothing re-enters compiled code: the interpreter runs the
+     * instruction at the record's PC itself (a JMP to itself, so the run ends
+     * at the master deadline), and the variant is not entered again. */
+    { memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);
+      g_test_resume_count = 1; g_s8r_frame = 1; g_s8r_first_poll_fired = 0; g_s8r_calls = 0;
+      g_test_irq_latch = 151;
+      interp_bridge_set_master_deadline(1000000);
+      interp_bridge_set_irq_deadline(test_next_irq_latch);
+      uint8_t scheduler[] = {0x22,0x00,0x81,0x00};   /* JSL the compiled root */
+      load(0x8000, scheduler, sizeof scheduler);
+      int rc = interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      CHECK(rc == 1 && g_aot_called == 1 && interp_bridge_lle_resume_pc() == S8R_PC &&
+            g_c.S == S8R_ENTRY_S && g_s8r_calls == 0,
+            "S8v suspend: rc=%d called=%d resume=$%06X S=%04X calls=%d exp 1/1/$%06X/%04X/0",
+            rc, g_aot_called, (unsigned)interp_bridge_lle_resume_pc(), g_c.S, g_s8r_calls,
+            (unsigned)S8R_PC, S8R_ENTRY_S);
+      uint8_t jmp_self[] = {0x4C,0x03,0x81};          /* JMP $8103 at S8R_PC */
+      load(S8R_PC, jmp_self, sizeof jmp_self);
+      g_test_irq_latch = 0; interp_bridge_set_irq_deadline(NULL);
+      g_test_reject_variant = 1;
+      rc = interp_bridge_run_until_quiescent(&g_c, S8R_PC);
+      printf("S8v refused variant is interpreted, not entered\n");
+      CHECK(g_s8r_calls == 0 && g_c.A == 0 && !g_s8r_first_poll_fired,
+            "refused: rc=%d calls=%d A=%04X poll=%d exp 0/0/0", rc, g_s8r_calls, g_c.A,
+            g_s8r_first_poll_fired);
+      CHECK(rc == 1 && interp_bridge_lle_resume_pc() == S8R_PC,
+            "refused: rc=%d resume=$%06X exp 1/$%06X", rc,
+            (unsigned)interp_bridge_lle_resume_pc(), (unsigned)S8R_PC);
+      g_test_reject_variant = 0;
+      interp_bridge_set_master_deadline(0);
+      g_test_resume_count = 0; g_s8r_frame = 0; }
+
+    /* S8h: a resumed compiled frame hands its instruction back in place
+     * (interp_tier_dispatch_tail to its own PC). Today that instruction is
+     * interpreted once and the record is dropped: the frame is not re-entered
+     * at the next instruction, so the variant runs exactly once. J1 changes
+     * this; the test pins the current behavior until then. */
+    { memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);
+      g_test_resume_count = 1; g_s8r_frame = 1; g_s8r_first_poll_fired = 0; g_s8r_calls = 0;
+      g_s8r_handback = 1;
+      g_test_irq_latch = 151;
+      interp_bridge_set_master_deadline(1000000);
+      interp_bridge_set_irq_deadline(test_next_irq_latch);
+      uint8_t scheduler[] = {0x22,0x00,0x81,0x00};   /* JSL the compiled root */
+      load(0x8000, scheduler, sizeof scheduler);
+      int rc = interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      CHECK(rc == 1 && interp_bridge_lle_resume_pc() == S8R_PC && g_s8r_calls == 0,
+            "S8h suspend: rc=%d resume=$%06X calls=%d exp 1/$%06X/0", rc,
+            (unsigned)interp_bridge_lle_resume_pc(), g_s8r_calls, (unsigned)S8R_PC);
+      uint8_t jmp_self[] = {0x4C,0x03,0x81};          /* JMP $8103 at S8R_PC */
+      load(S8R_PC, jmp_self, sizeof jmp_self);
+      g_test_irq_latch = 0; interp_bridge_set_irq_deadline(NULL);
+      rc = interp_bridge_run_until_quiescent(&g_c, S8R_PC);
+      printf("S8h handed-back instruction is not re-entered at the next one\n");
+      CHECK(g_s8r_calls == 1,
+            "handback: variant entered %d times, exp 1 (interpreted after the handback)", g_s8r_calls);
+      CHECK(rc == 1 && interp_bridge_lle_resume_pc() == S8R_PC,
+            "handback: rc=%d resume=$%06X exp 1/$%06X", rc,
+            (unsigned)interp_bridge_lle_resume_pc(), (unsigned)S8R_PC);
+      g_s8r_handback = 0;
+      interp_bridge_set_master_deadline(0);
+      g_test_resume_count = 0; g_s8r_frame = 0; }
 
     /* A deadline inside scheduler -> AOT -> gap -> AOT belongs to the host,
      * not the nested gap's immediate bounce owner. Retain PHP/JSL and resume
