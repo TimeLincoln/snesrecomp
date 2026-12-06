@@ -75,6 +75,8 @@ uint8_t *cx4_ram_ptr(Cx4 *cx4, uint16_t addr);
  * which is how the coprocessor overrides the reset/interrupt vectors. */
 int cx4_owns_bus(const Cx4 *cx4);
 uint8_t cx4_read_vector_override(Cx4 *cx4, uint16_t addr);
+/* Whether a CPU read of $00:addr is covered by the override above. */
+int cx4_vector_override_applies(const Cx4 *cx4, uint16_t addr);
 
 /* The Cx4 can assert the CPU IRQ line when it halts (if IRQs are enabled).
  * Mirrors superfx->irq_pending; consumers must OR it into their IRQ check. */
@@ -154,5 +156,15 @@ int cx4_irq_possible(const Cx4 *cx4);
 /* Clock extension for execution snapshots. The original RTLS Cx4 payload
  * predates this anchor; stream it from the versioned title extension. */
 void cx4_saveload_clock(Cx4 *cx4, struct SaveLoadInfo *sli);
+
+/* ── bus/event log (diagnostic, default off) ──────────────────────────────
+ * SNESRECOMP_CX4_BUSLOG=<file> makes cx4_create open a text log. The cart
+ * layer reports every S-CPU access to the Cx4 window ("W|R master bank:addr
+ * value"); the core adds events ("E master cyc=<total> ...": halt/IRQ, cache
+ * page loads, DMA, bus-access completion) stamped with the master clock the
+ * rate converter places them at. Observation only: no emulated state reads
+ * it. A no-op when the variable is unset. */
+void cx4_buslog_access(Cx4 *cx4, uint64_t master, uint8_t bank, uint16_t addr,
+                       uint8_t val, int is_write);
 
 #endif /* SNES_CX4_H */

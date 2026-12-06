@@ -500,12 +500,15 @@ case CART_CX4:
       /* Catch the DSP up before observing it: unlike a command-level model,
        * an instruction-level Cx4 produces results as its clock advances. */
       cart_sync_full(cart, cart_master_clock(cart));
-      if (cart_is_cx4_window(cart, bank, adr))
-        return cx4_read(cart->cx4, adr);
+      if (cart_is_cx4_window(cart, bank, adr)) {
+        const uint8_t v = cx4_read(cart->cx4, adr);
+        cx4_buslog_access(cart->cx4, cart_master_clock(cart), bank, adr, v, 0);
+        return v;
+      }
       /* While the DSP owns the bus, a CPU read of the vector area returns Cx4
        * IO instead of ROM — that is how the coprocessor overrides the vectors. */
       if (cx4_owns_bus(cart->cx4) && (bank & 0x7f) == 0x00 &&
-          adr >= 0xffc0)
+          cx4_vector_override_applies(cart->cx4, adr))
         return cx4_read_vector_override(cart->cx4, adr);
       return cart_readLorom(cart, bank, adr);
     case CART_SDD1:
@@ -596,9 +599,10 @@ void cart_write(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val) {
       break;
 case CART_CX4:
       cart_sync_full(cart, cart_master_clock(cart));
-      if (cart_is_cx4_window(cart, bank, adr))
+      if (cart_is_cx4_window(cart, bank, adr)) {
+        cx4_buslog_access(cart->cx4, cart_master_clock(cart), bank, adr, val, 1);
         cx4_write(cart->cx4, adr, val);
-      else
+      } else
         cart_writeLorom(cart, bank, adr, val);
       break;
     case CART_SDD1:
