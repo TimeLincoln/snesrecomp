@@ -808,6 +808,7 @@ void ParseConfigFile(const char *filename) {
   g_config.mode7 = SnesHdDefaultSettings();
   g_config.enable_audio = true;
   g_config.vsync = kSnesVSync_On;
+  g_config.presentation = kSnesPresentation_Auto;
   g_config.coverage_capture = -1;
   g_config.volume = 100;
   /* Audio defaults match the values shipped in config.ini's [Sound]
