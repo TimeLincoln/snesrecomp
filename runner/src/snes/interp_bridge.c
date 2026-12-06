@@ -4664,6 +4664,16 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
             steps=0;
         }
 
+        /* STP: the clock stops and only a reset restarts the CPU. The core only
+         * sets a flag; the next opcode would run, so a test ROM that ends in
+         * STP fell into whatever follows it. Keep the CPU on the STP: the
+         * instruction's cycles pass each time, nothing else executes. */
+        if (in.stopped) {
+            in.stopped = false;
+            in.pc = (uint16_t)pc_before;
+            in.k = (uint8_t)(pc_before >> 16);
+        }
+
         /* WAI: halt until the host delivers NMI/IRQ. Without this yield the
          * next opcode runs immediately (waiting is never consulted), so games
          * that STZ $4200 / install a temp NMI hook / STA $4200=$81 / WAI
