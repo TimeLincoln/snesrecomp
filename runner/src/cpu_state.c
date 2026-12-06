@@ -1492,13 +1492,18 @@ static void aot_resume_bits_build(void) {
     s_resume_bits_for = entries;
     s_resume_bits_n = n;
 }
-int cpu_aot_resume_pc_may_hit(uint32 pc24) {
-    if (!cpu_aot_resume_count()) return 0;
+const uint8_t *cpu_aot_resume_bits(void) {
+    if (!cpu_aot_resume_count()) return NULL;
     const AotResumeEntry *entries = s_program_dispatch ? s_program_resumes : g_aot_resume_table;
     if (entries != s_resume_bits_for || cpu_aot_resume_count() != s_resume_bits_n) aot_resume_bits_build();
-    if (!s_resume_bits) return 1;
+    return s_resume_bits;   /* NULL if the table could not be allocated: the caller then asks cpu_aot_resume_fn */
+}
+int cpu_aot_resume_pc_may_hit(uint32 pc24) {
+    if (!cpu_aot_resume_count()) return 0;
+    const uint8_t *bits = cpu_aot_resume_bits();
+    if (!bits) return 1;
     pc24 &= 0xFFFFFFu;
-    return (s_resume_bits[pc24 >> 3] >> (pc24 & 7)) & 1;
+    return (bits[pc24 >> 3] >> (pc24 & 7)) & 1;
 }
 
 RecompReturn (*cpu_aot_resume_variant(CpuState *cpu, uint32 pc24,

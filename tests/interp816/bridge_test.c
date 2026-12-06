@@ -163,6 +163,11 @@ static int g_test_owner_root;                    /* 0 off, 1 the variant exists,
 static int g_s8o_calls, g_s8o_hrv = -1;
 static uint16_t g_s8o_entry_s;
 int cpu_aot_resume_pc_may_hit(uint32 pc24) { return g_test_owner_root && (pc24 & 0xFFFFFFu) == S8O_PC; }
+const uint8_t *cpu_aot_resume_bits(void) {
+    static uint8_t bits[1u << 21];
+    bits[S8O_PC >> 3] = (uint8_t)(1u << (S8O_PC & 7));
+    return g_test_owner_root ? bits : NULL;
+}
 int cpu_aot_resume_armed(void) { return 0; }
 int cpu_dispatch_pc_matches(uint32 a, uint32 b) {
     a &= 0xFFFFFFu; b &= 0xFFFFFFu;

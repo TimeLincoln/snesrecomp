@@ -3355,6 +3355,8 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
                                  int stop_on_rti, RunRings *rings) {
     const int auto_quiescent = yield_pc == 0xFFFFFFFEu;
     const int compiled_resume = auto_quiescent && aot_resume_on();
+    /* The owner-root probe's bitmap, fetched once per run: a run does not change the selected program. */
+    const uint8_t *owner_root_bits = compiled_resume && aot_owner_root_on() ? cpu_aot_resume_bits() : NULL;
     /* Local interpreter context → nesting (an AOT bounce that itself traps and
      * re-enters the bridge) gets its own frame; no shared mutable interp. */
     Interp816 in;
@@ -4554,9 +4556,9 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
              * M/X. Enter it mid-routine; its RTS/RTL/RTI returns here through the unwind (return contract 4), and
              * the next probe or the interpreter goes on at the popped PC. Not for an instruction compiled code
              * just handed back (resume_skip), emulation mode, or the stack range the generated prologue refuses. */
-            if (!resume_skip && !in.e && aot_owner_root_on() &&
-                (uint16_t)(in.sp - 0x1FFBu) >= (uint16_t)(0x6005u - 0x1FFBu) &&
-                cpu_aot_resume_pc_may_hit(pc_before)) {
+            if (owner_root_bits && !resume_skip && !in.e &&
+                ((owner_root_bits[(pc_before & 0xFFFFFFu) >> 3] >> (pc_before & 7)) & 1) &&
+                (uint16_t)(in.sp - 0x1FFBu) >= (uint16_t)(0x6005u - 0x1FFBu)) {
                 sync_interp_to_cpu(&in, cpu);
                 resume_fn = cpu_aot_resume_fn(cpu, pc_before);
                 if (resume_fn) {
