@@ -87,6 +87,9 @@ void CpuDispatchLogDumpJson(FILE *f);
 extern int g_recomp_stack_top;
 extern uint16_t g_cpu_entry_s[];
 int cpu_resolve_ancestor_skip(uint16_t ret_s);
+/* The nearest strict ancestor whose entry S is ret_s (the one cpu_resolve_ancestor_skip would name) is an owner-root
+ * frame (return contract 4): it has no host caller, so a return to it continues in the interpreter that owns it. */
+int cpu_ancestor_is_owner_root(uint16_t ret_s);
 /* DIAGNOSTIC: dump the live recomp frame array (name, entry S, hrv per slot)
  * to `out`, highlighting any slot whose entry S equals `mark` (0 = none). */
 void recomp_dump_frame_array(FILE *out, uint16_t mark);

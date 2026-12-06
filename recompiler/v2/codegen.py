@@ -2575,6 +2575,11 @@ def _emit_return(op: Return) -> List[str]:
         # Intentionally not gated by cpu_dispatch_has_entry(): a popped PC can
         # be both a valid continuation entry and a return-to-ancestor target.
         "  if (_ret_s != _entry_s) {",
+        # A return that pops an owner-root frame's own return address (return contract 4: the interpreter that owns
+        # the frame has no host caller to return NORMAL to) goes on at the popped PC in the owner.
+        "    if (cpu_ancestor_is_owner_root(_ret_s)) {",
+        "      RecompStackPopYield();",
+        f"      return interp_bridge_lle_yield_unwind(cpu, _rpc24);  /* {label_inner} return past an owner-root frame */ }}",
         "    int _anc_skip = cpu_resolve_ancestor_skip(_ret_s);",
         "    if (_anc_skip >= 0) {",
         "      cpu_trace_mark_nlr_exit(BD_EXIT_KIND_TRAMPOLINE);",

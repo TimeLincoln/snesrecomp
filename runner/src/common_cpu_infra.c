@@ -468,6 +468,14 @@ void recomp_dump_frame_array(FILE *out, uint16_t mark) {
   fflush(out);
 }
 
+int cpu_ancestor_is_owner_root(uint16_t ret_s) {
+  const int top = g_recomp_stack_top;
+  if (top < 2 || top > RECOMP_STACK_DEPTH) return 0;
+  for (int i = top - 2; i >= 0; i--)
+    if (g_cpu_entry_s_valid[i] && g_cpu_entry_s[i] == ret_s) return g_cpu_entry_hrv[i] == 4;
+  return 0;
+}
+
 int cpu_resolve_ancestor_skip(uint16_t ret_s) {
   /* The current (top-1) frame is the one whose RTS we are resolving; it
    * is NOT a match (its entry_s != ret_s, else the balanced host-return
