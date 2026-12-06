@@ -113,7 +113,11 @@ static unsigned g_absolute_syncs, g_relative_syncs;
 bool rtl_apu_frame_timeline_active(void) { return g_frame_timeline; }
 bool rtl_apu_extended_frame_timing(void) { return g_extended_frames; }
 void rtl_sync_apu_to_cpu_locked(void) { ++g_absolute_syncs; }
-bool sa1_cpu_irq_pending(const Sa1 *sa1) { (void)sa1; return false; }
+/* A synthetic coprocessor IRQ line (S8t): the SA-1's query and the Super FX/Cx4 byte rise once the chip has been
+ * synced to a clock at or past g_test_line_at (0 = never), as a chip that raises its line at that clock. */
+static uint64_t g_test_line_at, g_test_chip_clock;
+static volatile uint8_t g_test_line_byte;
+bool sa1_cpu_irq_pending(const Sa1 *sa1) { (void)sa1; return g_test_line_at && g_test_chip_clock >= g_test_line_at; }
 void sa1_catch_up(Sa1 *sa1) { (void)sa1; }
 int g_recomp_stack_top;
 uint16_t g_cpu_entry_s[64];
@@ -344,7 +348,8 @@ void snes_sync_master_clock_parked(Snes *snes, uint64_t master_clock) {
 }
 /* cart.c's hook (J6): the presync hook runs in cart_sync_coprocessors for an SA-1 board. */
 void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) {
-    (void)master_clock;
+    g_test_chip_clock = master_clock;
+    if (g_test_line_at && master_clock >= g_test_line_at) g_test_line_byte = 1;
     if (cart && cart->sa1 && cart->sa1PresyncHook) cart->sa1PresyncHook();
 }
 void cart_catch_up_coprocessors(Cart *cart) { (void)cart; }
@@ -2188,6 +2193,63 @@ int main(int argc, char **argv) {
         g_aot_deadline_unwind = 0; g_aot_paced_boundary = 0; g_aot_poll_i = 0;
         g_test_irq_latch = g_test_irq_relatch = 0; g_test_irq_raise = 0;
         g_test_snes.inIrq = false;
+      }
+    }
+
+    /* S8t: a coprocessor's IRQ line (SA-1 through sa1_cpu_irq_pending, Super FX/Cx4 through the line byte) at a
+     * region-paced compiled boundary, with no H/V IRQ pending. The body runs to master 200 and polls there; the line
+     * rises when the chip has been run to line_at. The interpreter takes it at the first boundary at or after that
+     * clock with I clear, and the chip is brought to the boundary's clock first (the interpreter syncs after every
+     * instruction). A cartridge without a line, or with the line far ahead, never yields. */
+    {
+      static const struct { const char *what; int kind; uint64_t line_at; int flag_i, yield; } cases[] = {
+        {"SA-1 line behind the boundary",    1, 150, 0, 1},
+        {"SA-1 line at the boundary clock",  1, 200, 0, 1},
+        {"SA-1 line one clock ahead",        1, 201, 0, 0},
+        {"SA-1 line, I set",                 1, 150, 1, 0},
+        {"SA-1 no line",                     1,   0, 0, 0},
+        {"line byte behind the boundary",    2, 150, 0, 1},
+        {"line byte at the boundary clock",  2, 200, 0, 1},
+        {"line byte one clock ahead",        2, 201, 0, 0},
+        {"line byte, I set",                 2, 150, 1, 0},
+        {"no line on the cartridge",         0, 150, 0, 0},
+      };
+      for (unsigned k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+        memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+        g_aot_deadline_unwind = 1; g_aot_paced_boundary = 1;
+        g_test_irq_latch = 0; g_test_snes.inIrq = false;
+        interp_bridge_irq_poll_reset();   /* no interrupt poll left over from an earlier case */
+        g_test_line_at = cases[k].line_at; g_test_chip_clock = 0; g_test_line_byte = 0;
+        g_test_cart.sa1 = cases[k].kind == 1 ? (Sa1 *)&g_test_cart_sa1_placeholder : NULL;
+        g_test_cart.coprocIrq = cases[k].kind == 2 ? &g_test_line_byte : NULL;
+        interp_bridge_set_master_deadline(1000000);
+        interp_bridge_set_irq_deadline(test_next_irq_latch);
+        g_c._flag_I = (uint8)cases[k].flag_i;
+        cpu_mirrors_to_p(&g_c);
+        uint8_t scheduler[] = {
+            0x22,0x00,0x81,0x00,               /* JSL fake compiled root */
+            0xA9,0x5A,                         /* runs only without a yield */
+            0xAD,0x20,0x00, 0xD0,0xFB          /* cooperative wait loop */
+        };
+        load(0x8000, scheduler, sizeof scheduler);
+        RAM[0x20] = 0;
+        int rc = interp_bridge_run_loop(&g_c, 0x008000, 0x008006, 0x0020, 0);
+        printf("S8t coprocessor IRQ line at a paced boundary: %s\n", cases[k].what);
+        CHECK(g_aot_called == 1, "%s: aot_called=%d exp 1", cases[k].what, g_aot_called);
+        if (cases[k].yield) {
+          CHECK(rc == 1 && interp_bridge_lle_resume_pc() == 0x008100 && (g_c.A & 0xFF) == 0x00 &&
+                g_c.master_cycles == 200,
+                "%s: rc=%d resume=$%06X A=%04X master=%llu exp 1/$008100/00/200", cases[k].what, rc,
+                (unsigned)interp_bridge_lle_resume_pc(), g_c.A & 0xFFFF, (unsigned long long)g_c.master_cycles);
+        } else {
+          CHECK((g_c.A & 0xFFFF) == 0x015A, "%s: rc=%d resume=$%06X A=%04X exp 015A (no yield)", cases[k].what, rc,
+                (unsigned)interp_bridge_lle_resume_pc(), g_c.A & 0xFFFF);
+        }
+        interp_bridge_set_irq_deadline(NULL);
+        interp_bridge_set_master_deadline(0);
+        g_aot_deadline_unwind = 0; g_aot_paced_boundary = 0;
+        g_test_line_at = 0; g_test_line_byte = 0;
+        g_test_cart.sa1 = NULL; g_test_cart.coprocIrq = NULL;
       }
     }
 
