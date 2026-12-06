@@ -57,6 +57,9 @@ on `g_interp_hb_stats_on` and nothing is counted or written. Text format,
 one record per line:
 
 - `steps N`: interpreted S-CPU instructions observed.
+- `inplace N`: data instructions run in place inside a compiled frame by `interp_bridge_step_in_place`
+  (`SNESRECOMP_HANDBACK_INPLACE=1`, default off); they are not unwinds and are counted in `scpu_interpreted_*`
+  like any interpreted opcode.
 - `dropped N`: counts lost to a full table (0 in normal runs).
 - `cls C NAME COUNT CYCLES`: cause classes 1-7. `COUNT` is the unwinds (for
   class 7, the nested interpreter runs); `CYCLES` are the interpreted cycles
