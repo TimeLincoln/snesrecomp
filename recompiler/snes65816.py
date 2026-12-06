@@ -130,6 +130,10 @@ def detect_rom_mapping(data: bytes) -> str:
             return ROM_MAP_EXHIROM
     if len(data) >= 0x408000 and _is_exlorom_header(data, lorom_score, hirom_score):
         return ROM_MAP_EXLOROM
+    if data[0x7FD6] >> 4 == 4 and lorom_score >= hirom_score and lorom_score > 0:
+        # S-DD1 board (any size): LoROM windows in $00-$3F/$80-$BF, banks $C0-$FF through the S-DD1 MMC. A 4 MiB image
+        # such as this has a LoROM-type header and its code runs from $C0-$FF; plain LoROM would read other bytes there.
+        return ROM_MAP_SDD1_EXLOROM
     if hirom_score > lorom_score:
         return ROM_MAP_HIROM
     if len(data) > 0x400000:
