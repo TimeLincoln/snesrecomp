@@ -439,14 +439,20 @@ void cpu_add_aot_master_cycles(CpuState *cpu, uint64 clocks);
 /* A region-paced instruction that stays compiled, at its start: reported as
  * the interpreter reports each of its instructions (g_interp_bridge_pc_hook). */
 void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16);
+/* Access capture for the compiled-instruction record (interp_bridge.c, aot_cycle_shapes.h). Nullable and null unless the
+ * record is wanted (SNESRECOMP_AOT_LOG_CHECK): each paced access, and each cpu_add_aot_master_cycles call made by emitted
+ * code (the precharge, then the dynamic extras), reports itself here; the helpers' own charges do not. */
+enum { CPU_AOT_NOTE_CHARGE = 0, CPU_AOT_NOTE_R8, CPU_AOT_NOTE_R16, CPU_AOT_NOTE_W8, CPU_AOT_NOTE_W16 };
+extern void (*g_cpu_aot_note_hook)(CpuState *cpu, unsigned kind, uint8_t bank, uint16_t addr);
 /* Called only at architectural boundaries by opt-in paced emission. This
  * reports completion, not elapsed time, and must never credit clocks again. */
 extern void (*g_cpu_aot_instruction_boundary_hook)(CpuState *cpu);
 void cpu_aot_instruction_boundary(CpuState *cpu);
 /* The same boundary for emitted code, which also names the instruction that
  * starts next: pc16 is its low 16 bits, the bank is cpu->PB (as in
- * cpu_aot_insn_begin). Calls the nullable boundary hook, then the nullable
- * g_cpu_aot_instruction_pc_hook. Nothing installs the pc hook yet. */
+ * cpu_aot_insn_begin). Calls the nullable g_cpu_aot_instruction_pc_hook, then the
+ * nullable boundary hook (the pc hook sees the finished instruction's clock before
+ * the boundary's beam walk). */
 extern void (*g_cpu_aot_instruction_pc_hook)(CpuState *cpu, uint32_t pc24);
 void cpu_aot_instruction_boundary_at(CpuState *cpu, uint16_t pc16);
 /* SNESRECOMP_WLOG_ADDR hook for direct-WRAM stores that bypass cpu_write8/16

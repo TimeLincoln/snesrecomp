@@ -23,7 +23,7 @@ for fused in 0 1; do
         -DSNESRECOMP_INTERP_FUSED_ROM_READ=$fused -I runner/src -I runner/src/snes \
         -I external/shared-cores/recomp-mod-core/include \
         tests/interp816/bridge_test.c \
-        runner/src/snes/interp816.c runner/src/snes/interp_bridge.c \
+        runner/src/snes/interp816.c runner/src/snes/interp_bridge.c runner/src/snes/aot_cycle_shapes.c \
         runner/src/snes/interp_handback_stats.c \
         runner/src/snes/tier2_capture.c runner/src/sha256.c \
         tests/support/rmod_sha256_shim.c \

@@ -796,13 +796,27 @@ void cpu_aot_instruction_boundary(CpuState *cpu) {
 
 void (*g_cpu_aot_instruction_pc_hook)(CpuState *cpu, uint32_t pc24) = NULL;
 
+/* The pc hook runs first: it closes the instruction that just ran (its access record is expanded before the
+ * boundary hook's beam walk adds halts to the clock). */
 void cpu_aot_instruction_boundary_at(CpuState *cpu, uint16_t pc16) {
-    cpu_aot_instruction_boundary(cpu);
     if (g_cpu_aot_instruction_pc_hook)
         g_cpu_aot_instruction_pc_hook(cpu, ((uint32_t)cpu->PB << 16) | pc16);
+    cpu_aot_instruction_boundary(cpu);
 }
 
+void (*g_cpu_aot_note_hook)(CpuState *cpu, unsigned kind, uint8_t bank, uint16_t addr) = NULL;
+
+static inline void cpu_aot_charge(CpuState *cpu, uint64 clocks) {
+    cpu->master_cycles += clocks;
+    if (g_cpu_aot_master_credit_hook)
+        g_cpu_aot_master_credit_hook(cpu, clocks);
+}
+
+/* Called by emitted code only (the static precharge and each dynamic extra); the paced helpers charge through
+ * cpu_aot_charge, so a note here is one of those. */
 void cpu_add_aot_master_cycles(CpuState *cpu, uint64 clocks) {
+    if (__builtin_expect(g_cpu_aot_note_hook != NULL, 0))
+        g_cpu_aot_note_hook(cpu, CPU_AOT_NOTE_CHARGE, 0, 0);
     cpu->master_cycles += clocks;
     if (g_cpu_aot_master_credit_hook)
         g_cpu_aot_master_credit_hook(cpu, clocks);
@@ -810,7 +824,8 @@ void cpu_add_aot_master_cycles(CpuState *cpu, uint64 clocks) {
 
 uint8_t cpu_read8_paced(CpuState *cpu, uint8_t bank, uint16_t addr) {
     uint32_t _sp = cpu_region_speed(((uint32_t)bank << 16) | addr);
-    cpu_add_aot_master_cycles(cpu, _sp);
+    cpu_aot_charge(cpu, _sp);
+    if (__builtin_expect(g_cpu_aot_note_hook != NULL, 0)) g_cpu_aot_note_hook(cpu, CPU_AOT_NOTE_R8, bank, addr);
     {
         static int _pl = -1;
         if (_pl < 0) _pl = getenv("SNESRECOMP_PACELOG") ? 1 : 0;
@@ -832,7 +847,8 @@ uint8_t cpu_read8_paced(CpuState *cpu, uint8_t bank, uint16_t addr) {
 uint16_t cpu_read16_paced(CpuState *cpu, uint8_t bank, uint16_t addr) {
     uint32_t _sp = cpu_region_speed(((uint32_t)bank << 16) | addr) +
         cpu_region_speed(((uint32_t)bank << 16) | (uint16_t)(addr + 1));
-    cpu_add_aot_master_cycles(cpu, _sp);
+    cpu_aot_charge(cpu, _sp);
+    if (__builtin_expect(g_cpu_aot_note_hook != NULL, 0)) g_cpu_aot_note_hook(cpu, CPU_AOT_NOTE_R16, bank, addr);
     {
         static int _pl = -1;
         if (_pl < 0) _pl = getenv("SNESRECOMP_PACELOG") ? 1 : 0;
@@ -853,7 +869,8 @@ uint16_t cpu_read16_paced(CpuState *cpu, uint8_t bank, uint16_t addr) {
 
 void cpu_write8_paced(CpuState *cpu, uint8_t bank, uint16_t addr, uint8_t v) {
     uint32_t _sp = cpu_region_speed(((uint32_t)bank << 16) | addr);
-    cpu_add_aot_master_cycles(cpu, _sp);
+    cpu_aot_charge(cpu, _sp);
+    if (__builtin_expect(g_cpu_aot_note_hook != NULL, 0)) g_cpu_aot_note_hook(cpu, CPU_AOT_NOTE_W8, bank, addr);
     {
         static int _pl = -1;
         if (_pl < 0) _pl = getenv("SNESRECOMP_PACELOG") ? 1 : 0;
@@ -869,7 +886,8 @@ void cpu_write8_paced(CpuState *cpu, uint8_t bank, uint16_t addr, uint8_t v) {
 void cpu_write16_paced(CpuState *cpu, uint8_t bank, uint16_t addr, uint16_t v) {
     uint32_t _sp = cpu_region_speed(((uint32_t)bank << 16) | addr) +
         cpu_region_speed(((uint32_t)bank << 16) | (uint16_t)(addr + 1));
-    cpu_add_aot_master_cycles(cpu, _sp);
+    cpu_aot_charge(cpu, _sp);
+    if (__builtin_expect(g_cpu_aot_note_hook != NULL, 0)) g_cpu_aot_note_hook(cpu, CPU_AOT_NOTE_W16, bank, addr);
     {
         static int _pl = -1;
         if (_pl < 0) _pl = getenv("SNESRECOMP_PACELOG") ? 1 : 0;

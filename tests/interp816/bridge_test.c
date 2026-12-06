@@ -43,10 +43,13 @@
 #include "sa1.h"
 #include "interp816.h"
 #include "snes_cycles.h"
+#include "aot_cycle_shapes.h"
 
 CpuState g_cpu;
 void (*g_cpu_aot_master_credit_hook)(CpuState *cpu, uint64 clocks);
 void (*g_cpu_aot_instruction_boundary_hook)(CpuState *cpu);
+void (*g_cpu_aot_instruction_pc_hook)(CpuState *cpu, uint32_t pc24);
+void (*g_cpu_aot_note_hook)(CpuState *cpu, unsigned kind, uint8_t bank, uint16_t addr);
 
 /* This fixture supplies the CPU runtime surface itself. Keep the nullable
  * boundary relay identical to cpu_state.c so the real bridge callback still
@@ -54,6 +57,13 @@ void (*g_cpu_aot_instruction_boundary_hook)(CpuState *cpu);
 void cpu_aot_instruction_boundary(CpuState *cpu) {
     if (g_cpu_aot_instruction_boundary_hook)
         g_cpu_aot_instruction_boundary_hook(cpu);
+}
+
+/* cpu_state.c's boundary, with the pc hook first. */
+void cpu_aot_instruction_boundary_at(CpuState *cpu, uint16_t pc16) {
+    if (g_cpu_aot_instruction_pc_hook)
+        g_cpu_aot_instruction_pc_hook(cpu, ((uint32_t)cpu->PB << 16) | pc16);
+    cpu_aot_instruction_boundary(cpu);
 }
 
 #define MEMSZ 0x1000000u
@@ -1508,6 +1518,7 @@ static int native_yield_budget_test(void) {
 
 int main(int argc, char **argv) {
     setenv("SNESRECOMP_HANDBACK_INPLACE", "1", 1);
+    setenv("SNESRECOMP_AOT_LOG_CHECK", "1", 1);
     const char *journal = "tier2_bridge_test.jsonl";
     remove(journal);
 #ifdef _WIN32
@@ -3409,6 +3420,145 @@ int main(int argc, char **argv) {
       g_test_snes.irqMatchMaster = 0;
       cpu_aot_insn_begin(&g_c, 0x8000);   /* leave no halts for later cases */
       g_test_snes.ram = saved_ram; }
+
+
+    /* S35: a compiled instruction's access record, captured as the paced helpers report it (g_cpu_aot_note_hook:
+     * the emitted code's charge calls, each paced access in program order), is expanded at the next boundary into
+     * the cycles interp816 replays for it (SNESRECOMP_AOT_LOG_CHECK, interp_bridge_aot_check_stats). The fake body
+     * does what generated code does: cpu_aot_insn_begin, the charges and accesses, the registers the instruction
+     * leaves, then the boundary of the instruction that follows. */
+    { enum { CH = 0, R8, R16, W8, W16 };
+      typedef struct { uint8_t kind; uint32_t adr; } Note;
+      static const struct {
+          const char *what; uint8_t e, m, x; uint16_t X, Y, D, S, S1; uint8_t db;
+          uint8_t code[4]; int len; uint32_t ptr_at; uint8_t ptr[3]; int plen;
+          uint16_t next; Note notes[6]; int nnotes;
+      } cases[] = {
+        { "LDA dp", 0, 1, 1, 0, 0, 0x0000, 0x01FD, 0x01FD, 0, {0xA5,0x12}, 2, 0, {0}, 0, 0x8002,
+          {{CH,0}, {R8,0x000012}}, 2 },
+        { "LDA dp, D.l != 0", 0, 1, 1, 0, 0, 0x0001, 0x01FD, 0x01FD, 0, {0xA5,0x12}, 2, 0, {0}, 0, 0x8002,
+          {{CH,0}, {CH,0}, {R8,0x000013}}, 3 },
+        { "LDA dp, x16, 16-bit A", 0, 0, 0, 0, 0, 0x0100, 0x01FD, 0x01FD, 0, {0xA5,0x20}, 2, 0, {0}, 0, 0x8002,
+          {{CH,0}, {R16,0x000120}}, 2 },
+        { "LDA abs,X page cross", 0, 1, 1, 0x20, 0, 0, 0x01FD, 0x01FD, 0, {0xBD,0xF0,0x80}, 3, 0, {0}, 0, 0x8003,
+          {{CH,0}, {CH,0}, {R8,0x008110}}, 3 },
+        { "LDA abs,X, no cross", 0, 1, 1, 0x05, 0, 0, 0x01FD, 0x01FD, 0, {0xBD,0xF0,0x80}, 3, 0, {0}, 0, 0x8003,
+          {{CH,0}, {R8,0x0080F5}}, 2 },
+        { "STA abs,X", 0, 1, 1, 0x20, 0, 0, 0x01FD, 0x01FD, 0, {0x9D,0xF0,0x80}, 3, 0, {0}, 0, 0x8003,
+          {{CH,0}, {W8,0x008110}}, 2 },
+        { "LDA (dp),Y page cross", 0, 1, 1, 0, 0x20, 0, 0x01FD, 0x01FD, 0, {0xB1,0x10}, 2, 0x10, {0xF0,0x80}, 2, 0x8002,
+          {{CH,0}, {CH,0}, {R16,0x000010}, {R8,0x008110}}, 4 },
+        { "LDA (dp),Y, D.l != 0 and a cross", 0, 1, 1, 0, 0x20, 0x0001, 0x01FD, 0x01FD, 0, {0xB1,0x10}, 2, 0x11, {0xF0,0x80}, 2, 0x8002,
+          {{CH,0}, {CH,0}, {CH,0}, {R16,0x000011}, {R8,0x008110}}, 5 },
+        { "STA (dp),Y", 0, 1, 1, 0, 0x20, 0, 0x01FD, 0x01FD, 0, {0x91,0x10}, 2, 0x10, {0xF0,0x80}, 2, 0x8002,
+          {{CH,0}, {R16,0x000010}, {W8,0x008110}}, 3 },
+        { "LDA long", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FD, 0, {0xAF,0x34,0x12,0x7E}, 4, 0, {0}, 0, 0x8004,
+          {{CH,0}, {R8,0x7E1234}}, 2 },
+        { "LDA long,X 16-bit", 0, 0, 1, 0x0002, 0, 0, 0x01FD, 0x01FD, 0, {0xBF,0x34,0x12,0x7E}, 4, 0, {0}, 0, 0x8004,
+          {{CH,0}, {R16,0x7E1236}}, 2 },
+        { "PHA 16-bit", 0, 0, 1, 0, 0, 0, 0x01FD, 0x01FB, 0, {0x48}, 1, 0, {0}, 0, 0x8001,
+          {{CH,0}, {W16,0x0001FC}}, 2 },
+        { "PHA 8-bit", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FC, 0, {0x48}, 1, 0, {0}, 0, 0x8001,
+          {{CH,0}, {W8,0x0001FD}}, 2 },
+        { "PLA 16-bit", 0, 0, 1, 0, 0, 0, 0x01FB, 0x01FD, 0, {0x68}, 1, 0, {0}, 0, 0x8001,
+          {{CH,0}, {R16,0x0001FC}}, 2 },
+        { "PLX 16-bit", 0, 1, 0, 0, 0, 0, 0x01FB, 0x01FD, 0, {0xFA}, 1, 0, {0}, 0, 0x8001,
+          {{CH,0}, {R16,0x0001FC}}, 2 },
+        { "PEA", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FB, 0, {0xF4,0x34,0x12}, 3, 0, {0}, 0, 0x8003,
+          {{CH,0}, {W16,0x0001FC}}, 2 },
+        { "JSR abs", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FB, 0, {0x20,0x00,0x90}, 3, 0, {0}, 0, 0x9000,
+          {{CH,0}, {W16,0x0001FC}}, 2 },
+        { "JSL", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FA, 0, {0x22,0x00,0x90,0x01}, 4, 0, {0}, 0, 0x9000,
+          {{CH,0}, {W8,0x0001FD}, {W16,0x0001FB}}, 3 },
+        { "RTS", 0, 1, 1, 0, 0, 0, 0x01FB, 0x01FD, 0, {0x60}, 1, 0x01FC, {0x00,0x90}, 2, 0x9001,
+          {{CH,0}, {R16,0x0001FC}}, 2 },
+        { "RTL", 0, 1, 1, 0, 0, 0, 0x01FA, 0x01FD, 0, {0x6B}, 1, 0x01FB, {0x00,0x90,0x01}, 3, 0x9001,
+          {{CH,0}, {R16,0x0001FB}, {R8,0x0001FD}}, 3 },
+        { "INC abs 16-bit (RMW)", 0, 0, 1, 0, 0, 0, 0x01FD, 0x01FD, 0, {0xEE,0x34,0x12}, 3, 0, {0}, 0, 0x8003,
+          {{CH,0}, {R16,0x001234}, {W16,0x001234}}, 3 },
+        { "ASL abs,X 8-bit (RMW)", 0, 1, 1, 0x20, 0, 0, 0x01FD, 0x01FD, 0, {0x1E,0xF0,0x12}, 3, 0, {0}, 0, 0x8003,
+          {{CH,0}, {R8,0x001310}, {W8,0x001310}}, 3 },
+        { "INC dp, emulation", 1, 1, 1, 0, 0, 0, 0x01FD, 0x01FD, 0, {0xE6,0x20}, 2, 0, {0}, 0, 0x8002,
+          {{CH,0}, {R8,0x000020}, {W8,0x000020}}, 3 },
+        { "BEQ taken", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FD, 0, {0xF0,0x01}, 2, 0, {0}, 0, 0x8003,
+          {{CH,0}, {CH,0}}, 2 },
+        { "BEQ taken, resolved statically (cycle in the precharge)", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FD, 0, {0xF0,0x01}, 2, 0, {0}, 0, 0x8003,
+          {{CH,0}}, 1 },
+        { "BNE not taken", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FD, 0, {0xD0,0x01}, 2, 0, {0}, 0, 0x8002,
+          {{CH,0}}, 1 },
+        { "NOP", 0, 1, 1, 0, 0, 0, 0x01FD, 0x01FD, 0, {0xEA}, 1, 0, {0}, 0, 0x8001,
+          {{CH,0}}, 1 },
+      };
+      extern void interp_bridge_aot_check_stats(unsigned long long *, unsigned long long *);
+      printf("S35 compiled instruction's access record expands to the replay's cycles\n");
+      uint8_t *const saved_ram = g_test_snes.ram;
+      g_test_snes.ram = RAM;
+      /* Install the capture hooks (they are set when the bridge starts a run). */
+      memset(RAM, 0, MEMSZ); init_cpu();
+      { static const uint8_t code[] = {0xEA, 0x60};
+        load(0x8000, code, sizeof code); g_c.PB = 0; (void)interp_bridge_run(&g_c, 0x008000); }
+      CHECK(g_cpu_aot_note_hook && g_cpu_aot_instruction_pc_hook, "capture hooks installed under SNESRECOMP_AOT_LOG_CHECK");
+      for (unsigned k = 0; k < sizeof cases / sizeof *cases; k++) {
+          unsigned long long c0, m0, c1, m1;
+          memset(RAM, 0, MEMSZ); init_cpu();
+          g_c.emulation = cases[k].e; g_c.m_flag = cases[k].m; g_c.x_flag = cases[k].x;
+          g_c.X = cases[k].X; g_c.Y = cases[k].Y; g_c.D = cases[k].D; g_c.DB = cases[k].db; g_c.PB = 0;
+          g_c._flag_Z = 1; cpu_mirrors_to_p(&g_c);
+          load(0x8000, cases[k].code, cases[k].len);
+          if (cases[k].plen) load(cases[k].ptr_at, cases[k].ptr, cases[k].plen);
+          g_c.S = cases[k].S; g_c.master_cycles = 1000;
+          interp_bridge_aot_check_stats(&c0, &m0);
+          cpu_aot_insn_begin(&g_c, 0x8000);
+          g_c.S = cases[k].S1;       /* what the instruction leaves (the replay starts from it) */
+          for (int i = 0; i < cases[k].nnotes; i++) {
+              const Note *n = &cases[k].notes[i];
+              g_cpu_aot_note_hook(&g_c, n->kind, (uint8_t)(n->adr >> 16), (uint16_t)n->adr);
+          }
+          cpu_aot_instruction_boundary_at(&g_c, cases[k].next);
+          interp_bridge_aot_check_stats(&c1, &m1);
+          CHECK(c1 == c0 + 1 && m1 == m0, "%s: checked %llu, mismatched %llu (exp 1, 0)", cases[k].what, c1 - c0, m1 - m0);
+      }
+      /* A record that disagrees with the instruction is counted: a wrong address, a missing access, an extra charge. */
+      { static const struct { const char *what; Note notes[4]; int n; } bad[] = {
+          { "wrong address", {{CH,0}, {R8,0x000013}}, 2 },
+          { "missing access", {{CH,0}}, 1 },
+          { "extra access", {{CH,0}, {R8,0x000012}, {R8,0x000012}}, 3 },
+          { "wrong width", {{CH,0}, {R16,0x000012}}, 2 },
+          { "extra charge", {{CH,0}, {CH,0}, {CH,0}, {R8,0x000012}}, 4 },
+          { "write for a read", {{CH,0}, {W8,0x000012}}, 2 },
+        };
+        for (unsigned k = 0; k < sizeof bad / sizeof *bad; k++) {
+            unsigned long long c0, m0, c1, m1;
+            memset(RAM, 0, MEMSZ); init_cpu(); g_c.emulation = 0; cpu_mirrors_to_p(&g_c); g_c.PB = 0;
+            static const uint8_t code[] = {0xA5, 0x12};
+            load(0x8000, code, sizeof code);
+            interp_bridge_aot_check_stats(&c0, &m0);
+            fflush(stderr);
+            cpu_aot_insn_begin(&g_c, 0x8000);
+            for (int i = 0; i < bad[k].n; i++)
+                g_cpu_aot_note_hook(&g_c, bad[k].notes[i].kind, (uint8_t)(bad[k].notes[i].adr >> 16), (uint16_t)bad[k].notes[i].adr);
+            cpu_aot_instruction_boundary_at(&g_c, 0x8002);
+            interp_bridge_aot_check_stats(&c1, &m1);
+            CHECK(c1 == c0 + 1 && m1 == m0 + 1, "bad record (%s) counted: checked %llu, mismatched %llu (exp 1, 1)",
+                  bad[k].what, c1 - c0, m1 - m0);
+        } }
+      /* MVN moves one byte per execution and leaves X, Y and A moved, so its replay (which starts from the registers
+       * the instruction left) reads other addresses: the record is expanded alone and checked against the bus order
+       * of one MVN iteration (opcode, two operands, source read, destination write, two internal cycles). */
+      {         AotRecord rec; memset(&rec, 0, sizeof rec);
+        rec.pc24 = 0x008000; rec.start = 1000; rec.charges = 1; rec.n = 2;
+        rec.acc[0] = (AotRecAccess){0x7E1000, 1, 0};   /* read the source byte */
+        rec.acc[1] = (AotRecAccess){0x7F2000, 1, 1};   /* write the destination byte */
+        AotBusCycle ex[AOT_SHAPE_MAX_CYCLES]; int why = -1;
+        unsigned n = aot_record_expand(&rec, 0x54, ex, &why);
+        /* MVN: opcode, two operand fetches, the source read, the destination write, two internal cycles. */
+        CHECK(n == 7 && why == AOT_REC_OK && ex[0].addr == 0x008000 && ex[1].addr == 0x008001 && ex[2].addr == 0x008002 &&
+              ex[3].read && ex[3].addr == 0x7E1000 && !ex[4].read && ex[4].addr == 0x7F2000 &&
+              ex[5].kind == AOT_CY_INTERNAL && ex[5].addr == 0x7F2000 && ex[6].kind == AOT_CY_INTERNAL,
+              "MVN one byte: %u cycles (why %d), src %06X dst %06X", n, why, (unsigned)ex[3].addr, (unsigned)ex[4].addr);
+      }
+      g_test_snes.ram = saved_ram;
+      g_memsel = 0; }
 
     printf("\n==== interp_bridge Phase-1: %d/%d checks passed ====\n", g_check - g_fail, g_check);
     if (g_fail) { printf("RESULT: FAIL (%d)\n", g_fail); return 1; }
