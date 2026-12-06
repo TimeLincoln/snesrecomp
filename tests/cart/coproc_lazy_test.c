@@ -50,15 +50,8 @@ static int same_cx4(const Cx4 *a, const Cx4 *b) {
    *  - ev_*: bus-log anchors, i.e. where the CURRENT sync call began (last
    *    master clock, `consumed`, budget and remainder at entry). They only
    *    timestamp log lines and by construction describe the last call.
-   *  - consumed, fill_end: running Cx4-cycle total and its snapshot at the
-   *    end of the last page load / DMA. The idle fast path of cx4_sync drops a
-   *    halted chip's budget without counting it, while a long span that halts
-   *    part-way steps the remainder one cycle at a time, so the absolute
-   *    totals differ. They feed back only as `consumed == fill_end` (fpga
-   *    busy bit), which is compared below through cx4_owns_bus, plus the
-   *    budget/frac pair, which stay in the bit-for-bit memcmp. */
-  ca.consumed = copy.consumed = 0;
-  ca.fill_end = copy.fill_end = 0;
+   * consumed and fill_end are compared: a halted chip skips the rest of a span
+   * uncounted on every path. */
   ca.ev_prev = copy.ev_prev = 0;
   ca.ev_cons0 = copy.ev_cons0 = 0;
   ca.ev_budget_in = copy.ev_budget_in = 0;
@@ -391,11 +384,68 @@ static void test_irq_possible(void) {
   cx4_destroy(c);
 }
 
+/* Cx4 status ($7F5E, all bits) and bus ownership sampled at many clocks: a
+ * chip caught up in long spans must show what one stepped in short spans does,
+ * around page loads, DMA, forced refills and halts. In fpga mode the busy bit
+ * depends on consumed/fill_end. Run under both SNESRECOMP_TIMING_REF modes. */
+static void test_cx4_status_samples(void) {
+  for (unsigned cfg = 0; cfg < 6; cfg++) {
+    Cx4 *a = cx4_create(cx4_rom, sizeof cx4_rom, NULL, 0);
+    Cx4 *b = cx4_create(cx4_rom, sizeof cx4_rom, NULL, 0);
+    Cx4 *c[2] = {a, b};
+    uint64_t t = 0;
+    int bad = 0;
+    for (int i = 0; i < 2; i++) cx4_write(c[i], 0x7f51, 0);
+    for (unsigned step = 0; step < 1500 && !bad; step++) {
+      const uint32_t r = rng();
+      /* checkpoint spacing: mostly short, sometimes a long span */
+      const uint64_t gap = (r & 7) == 0 ? 1 + rng() % 400000u
+                         : (r & 7) < 3 ? 1 + rng() % 6000u : 1 + rng() % 120u;
+      const uint64_t end = t + gap;
+      while (t < end) { t += 1 + rng() % 90; if (t > end) t = end; cx4_sync(a, t); }
+      cx4_sync(b, end);
+      t = end;
+      /* sample at the checkpoint, then again after the command */
+      if (cx4_read(a, 0x7f5e) != cx4_read(b, 0x7f5e) ||
+          cx4_owns_bus(a) != cx4_owns_bus(b)) { bad = 1; break; }
+      const uint32_t cmd = rng() % 9;
+      for (int i = 0; i < 2; i++) {
+        Cx4 *x = c[i];
+        if (cmd == 0 || cmd == 1) {          /* start a program at a random page */
+          cx4_write(x, 0x7f50, (uint8_t)(((1 + cfg % 4) << 4) | (1 + (cfg + 1) % 4)));
+          cx4_write(x, 0x7f4d, (uint8_t)(step % 3));
+          cx4_write(x, 0x7f4f, 0);
+        } else if (cmd == 2) {               /* forced page refill */
+          cx4_write(x, 0x7f4d, (uint8_t)(cfg & 1));
+          cx4_write(x, 0x7f48, (uint8_t)(step & 1));
+        } else if (cmd == 3 || cmd == 4) {   /* DMA ROM -> data RAM */
+          cx4_write(x, 0x7f40, 0); cx4_write(x, 0x7f41, 0x80); cx4_write(x, 0x7f42, 0);
+          cx4_write(x, 0x7f43, (uint8_t)(1 + step % 200)); cx4_write(x, 0x7f44, 0);
+          cx4_write(x, 0x7f45, 0); cx4_write(x, 0x7f46, 0x60);
+          cx4_write(x, 0x7f47, 0);
+        } else if (cmd == 5) {
+          cx4_write(x, 0x7f53, 0);           /* halt */
+        } else if (cmd == 6) {
+          cx4_write(x, 0x7f56 + (step & 3), 0);   /* suspend */
+        } else if (cmd == 7) {
+          cx4_write(x, 0x7f5d, 0);           /* resume */
+        }
+      }
+      if (cx4_read(a, 0x7f5e) != cx4_read(b, 0x7f5e) ||
+          cx4_owns_bus(a) != cx4_owns_bus(b)) bad = 1;
+    }
+    check(!bad, "cx4: $7F5E status and bus ownership agree, long vs stepwise");
+    check(same_cx4(a, b), "cx4: status-sample twins end in equal state");
+    cx4_destroy(a); cx4_destroy(b);
+  }
+}
+
 int main(void) {
   build_gsu_rom();
   build_cx4_rom();
   test_irq_possible();
   test_long_equals_steps();
+  test_cx4_status_samples();
   run_twin(K_GSU, "superfx", 4000, 40, 0);
   run_twin(K_GSU, "superfx (long ticks)", 600, 400000, 0);
   run_twin(K_GSU, "superfx (backwards clocks)", 3000, 60, 1);

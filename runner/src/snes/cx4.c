@@ -530,6 +530,11 @@ static int cx4_running(const Cx4 *c) {
          !c->io.halt;
 }
 
+/* Halted with nothing pending: every cx4_main() would be a pure step(1). */
+static int cx4_idle(const Cx4 *c) {
+  return !cx4_running(c) && !c->io.lock && !c->io.suspend.enable;
+}
+
 /* fpga mode: busy as the MiSTer core's status bit 6 (CPU_RUN | CACHE_RUN |
  * DMA_RUN). A page load or DMA is executed in one go and leaves its cycles as
  * a negative budget; while that debt is outstanding the chip is still busy. */
@@ -1172,7 +1177,7 @@ void cx4_sync(Cx4 *c, uint64_t master_clock) {
 
   /* Idle fast path: halted with nothing pending means every cx4_main() would
    * be a pure no-op step(1). Exactly equivalent, minus millions of calls. */
-  if (!cx4_running(c) && !c->io.lock && !c->io.suspend.enable) {
+  if (cx4_idle(c)) {
     c->budget = 0;
     return;
   }
@@ -1184,7 +1189,13 @@ void cx4_sync(Cx4 *c, uint64_t master_clock) {
    * above the budget rather than arbitrarily large so a real hang is caught in
    * milliseconds instead of seconds. */
   int64_t guard = c->budget + 4096;
-  while (c->budget > 0 && guard-- > 0) cx4_main(c);
+  while (c->budget > 0 && guard-- > 0) {
+    cx4_main(c);
+    /* Halted part-way: the rest of the span is skipped in closed form, exactly
+     * like the fast path above (uncounted), so one long span and many short
+     * ones leave identical state. */
+    if (c->budget > 0 && cx4_idle(c)) { c->budget = 0; break; }
+  }
   if (guard <= 0) {
     static int reported;
     if (!reported++)
