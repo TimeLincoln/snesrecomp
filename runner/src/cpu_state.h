@@ -443,6 +443,12 @@ void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16);
  * reports completion, not elapsed time, and must never credit clocks again. */
 extern void (*g_cpu_aot_instruction_boundary_hook)(CpuState *cpu);
 void cpu_aot_instruction_boundary(CpuState *cpu);
+/* The same boundary for emitted code, which also names the instruction that
+ * starts next: pc16 is its low 16 bits, the bank is cpu->PB (as in
+ * cpu_aot_insn_begin). Calls the nullable boundary hook, then the nullable
+ * g_cpu_aot_instruction_pc_hook. Nothing installs the pc hook yet. */
+extern void (*g_cpu_aot_instruction_pc_hook)(CpuState *cpu, uint32_t pc24);
+void cpu_aot_instruction_boundary_at(CpuState *cpu, uint16_t pc16);
 /* SNESRECOMP_WLOG_ADDR hook for direct-WRAM stores that bypass cpu_write8/16
  * (DMA A-bus writes in snes_write, WMDATA $2180). wa = g_ram offset. */
 void wlog_addr_note_direct(uint32_t wa, uint8_t v, const char *via);

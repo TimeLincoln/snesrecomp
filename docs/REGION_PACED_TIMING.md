@@ -54,7 +54,9 @@ credit remains separate. The pending accumulator already belongs to bridge
 rollback state; the callback adds no independent clock counter to save.
 
 The separate nullable `g_cpu_aot_instruction_boundary_hook` observes completion
-of the preceding instruction. Paced labels call it after refresh finalization
+of the preceding instruction. Emitted paced labels call `cpu_aot_instruction_boundary_at(cpu, pc16)`,
+which also gives the pc16 of the block entered next to the nullable
+`g_cpu_aot_instruction_pc_hook`; nothing installs that hook yet. Paced labels call it after refresh finalization
 and before the deadline check. Paired returns with a nonempty native scheduling marker also call it after
 finalizing refresh, covering a last native return instruction without another
 label. An aggregate body without origin credit leaves this path inactive.

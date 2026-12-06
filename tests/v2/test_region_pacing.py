@@ -70,8 +70,9 @@ def run_region_cases(tmp_path, cases=None, *, extra_main="", extra_emitted="", c
     paced += _c_function(runtime, "is_hw_reg")
     paced += "void (*g_cpu_aot_master_credit_hook)(CpuState *cpu, uint64 clocks);\n"
     paced += "void (*g_cpu_aot_instruction_boundary_hook)(CpuState *cpu);\n"
+    paced += "void (*g_cpu_aot_instruction_pc_hook)(CpuState *cpu, uint32_t pc24);\n"
     paced += "\n".join(_c_function(runtime, name) for name in (
-        "cpu_aot_instruction_boundary", "cpu_add_aot_master_cycles", "cpu_region_speed", "cpu_read8_paced", "cpu_read16_paced",
+        "cpu_aot_instruction_boundary", "cpu_aot_instruction_boundary_at", "cpu_add_aot_master_cycles", "cpu_region_speed", "cpu_read8_paced", "cpu_read16_paced",
         "cpu_write8_paced", "cpu_write16_paced"))
     harness = seam._HARNESS.split("/* The C helpers.")[0]
     harness = harness.replace("return g_ram[addr];", "return cpu->open_bus = g_ram[addr];")

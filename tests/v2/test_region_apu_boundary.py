@@ -17,12 +17,16 @@ def test_region_boundary_runs_after_refresh_before_deadline():
     for index, label in enumerate(labels):
         end = labels[index + 1].start() if index + 1 < len(labels) else len(source)
         block = source[label.end():end]
-        assert block.count("cpu_aot_instruction_boundary(cpu);") == 1
-        assert block.index("WatchdogCheck();") < block.index("cpu_aot_instruction_boundary(cpu);")
-        assert block.index("cpu_aot_instruction_boundary(cpu);") < block.index("interp_bridge_lle_master_deadline_reached(cpu)")
+        call = re.search(r"cpu_aot_instruction_boundary_at\(cpu, (0x[0-9A-F]{4})u\);", block)
+        assert call and block.count("cpu_aot_instruction_boundary") == 1
+        # The call names the block it enters: the same pc16 as its trace line.
+        trace = re.search(r"cpu_trace_block\(cpu, 0x[0-9A-F]{2}([0-9A-F]{4})\);", block)
+        assert trace and int(call.group(1), 16) == int(trace.group(1), 16)
+        assert block.index("WatchdogCheck();") < block.index(call.group(0))
+        assert block.index(call.group(0)) < block.index("interp_bridge_lle_master_deadline_reached(cpu)")
     default = emit_function(make_lorom_bank0({0x8000: bytes.fromhex("EA 60")}),
                             0, 0x8000, 1, 1)
-    assert "cpu_aot_instruction_boundary(cpu);" not in default
+    assert "cpu_aot_instruction_boundary" not in default
     # A final native RTS/RTL has no following native label. Both paired
     # bridge return sites must finalize refresh and observe the boundary
     # before another interpreted opcode can add its own clocks.
@@ -80,6 +84,9 @@ static void snes_catchupApu(Snes *snes) {
 }
 void (*g_cpu_aot_master_credit_hook)(CpuState *cpu, uint64 clocks);
 void (*g_cpu_aot_instruction_boundary_hook)(CpuState *cpu);
+void (*g_cpu_aot_instruction_pc_hook)(CpuState *cpu, uint32_t pc24);
+static uint32_t pc_seen, pc_calls;
+static void record_pc(CpuState *cpu, uint32_t pc24) { (void)cpu; pc_seen = pc24; pc_calls++; }
 #define SNES_COSIM 1
 '''
     source += timeline
@@ -88,6 +95,7 @@ void (*g_cpu_aot_instruction_boundary_hook)(CpuState *cpu);
     source += _c_function(bridge, "bridge_aot_instruction_boundary")
     source += _c_function(runtime, "cpu_add_aot_master_cycles")
     source += _c_function(runtime, "cpu_aot_instruction_boundary")
+    source += _c_function(runtime, "cpu_aot_instruction_boundary_at")
     source += r'''
 int main(void) {
     CpuState cpu; memset(&cpu, 0, sizeof cpu);
@@ -160,6 +168,14 @@ int main(void) {
     cpu_add_aot_master_cycles(&cpu, 6); cpu_aot_instruction_boundary(&cpu);
     assert(cpu.master_cycles == 90 && !s_apu_pending_master && flushed_total == 78 && flush_calls == 4);
     assert(apu_sync_calls == 4 && !snes.apuCatchupCycles);
+    /* The pc-carrying entry runs the same boundary and hands the pc hook the
+     * next instruction's pc24 (bank from cpu->PB). The old symbol passes none. */
+    g_cpu_aot_instruction_pc_hook = record_pc;
+    cpu.PB = 0x12;
+    cpu_aot_instruction_boundary_at(&cpu, 0xBEEF);
+    assert(pc_calls == 1 && pc_seen == 0x12BEEFu);
+    cpu_aot_instruction_boundary(&cpu);
+    assert(pc_calls == 1);
     puts("boundary credit ownership and flush ordering passed");
     return 0;
 }
