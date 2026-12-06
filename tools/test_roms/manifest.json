@@ -204,11 +204,16 @@
      "Failed"
     ]
    },
-   "reason": "with B held bsnes reaches the next prompt; ours Failed #2 \"Reading when strobe clear should clock controller\"",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
-   }
+    "interp": "pass",
+    "compiled": "pass"
+   },
+   "input": [
+    "1 B",
+    "200 A+B",
+    "400 A",
+    "600 -"
+   ]
   },
   {
    "id": "jonasquinn-test-roms_blargg_2010-03-14_exec_io_tests_1-test_exec_from_io",
@@ -277,10 +282,9 @@
      "Failed"
     ]
    },
-   "reason": "bsnes Passed, ours Failed",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -414,10 +418,9 @@
      "Failed"
     ]
    },
-   "reason": "bsnes Passed, ours Failed after the second row (table stops at 1A)",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -458,10 +461,9 @@
      "Failed"
     ]
    },
-   "reason": "bsnes Passed, ours Failed after the second row (table stops at 1A)",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -483,10 +485,9 @@
      "Failed"
     ]
    },
-   "reason": "ours Failed (00 vs 04 / 0A), bsnes Passed",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -508,10 +509,9 @@
      "Failed"
     ]
    },
-   "reason": "ours Failed (00 vs 04 / 0A), bsnes Passed",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
@@ -640,10 +640,9 @@
    "verdict": {
     "kind": "reference"
    },
-   "reason": "ours reports ROM at $40-$7D / $C0-$FF where bsnes reports ???",
    "expect": {
-    "interp": "fail",
-    "compiled": "fail"
+    "interp": "pass",
+    "compiled": "pass"
    }
   },
   {
