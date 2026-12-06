@@ -1759,6 +1759,7 @@ void RtlSaveExecutionState(SaveLoadInfo *sli) {
   RtlRollbackResidue r;
   rtl_rb_residue_capture(&r);
   r.cpu.ram = NULL; /* Never persist a process address. */
+  interp_bridge_rb_state_clear_host_history(r.interp);
   uint32 size = sizeof(r);
   sli->func(sli, &size, sizeof(size));
   sli->func(sli, &r, sizeof(r));

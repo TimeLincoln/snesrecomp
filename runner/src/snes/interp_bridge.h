@@ -275,6 +275,10 @@ size_t interp_bridge_rb_state_size(void);
 /* Read-only validation before restoring a persisted execution context. */
 bool   interp_bridge_rb_state_valid(const void *in, size_t size);
 void   interp_bridge_rb_state_save(void *out);
+/* A blob made for a state file: the idle-poll detector's bookkeeping (the epoch counters and the last-value memo of
+ * polled addresses) is host history of this process, not machine state; clear it so a state is the same bytes
+ * whichever tiers ran the frames before it. */
+void   interp_bridge_rb_state_clear_host_history(void *blob);
 void   interp_bridge_rb_state_load(const void *in);
 
 /* True if the most recent auto-quiescent yield was a 65816 WAI. The host

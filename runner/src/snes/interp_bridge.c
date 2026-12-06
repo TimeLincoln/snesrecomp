@@ -2081,6 +2081,13 @@ void interp_bridge_rb_state_save(void *out) {
            sizeof(s->dynamic_values));
 }
 
+void interp_bridge_rb_state_clear_host_history(void *blob) {
+    InterpBridgeRbState *s = (InterpBridgeRbState *)blob;
+    if (!s || s->magic != INTERP_BRIDGE_RB_MAGIC) return;
+    s->write_epoch = s->continuous_read_epoch = s->dynamic_progress_epoch = 0;
+    memset(s->dynamic_values, 0, sizeof(s->dynamic_values));
+}
+
 static void bridge_alog_drop(void);
 void interp_bridge_rb_state_load(const void *in) {
     const InterpBridgeRbState *s = (const InterpBridgeRbState *)in;
