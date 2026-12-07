@@ -118,6 +118,7 @@ static void fixture(unsigned test) {
     normal.oam[i] = (uint16_t)random32();
   }
   for (unsigned i = 0; i < 32; ++i) normal.highOam[i] = (uint8_t)random32();
+  PpuSpriteListsInvalidate(&normal);
   /* Prepare picture caches through the existing ordinary pre-render path.
    * Both drawings then consume the same already-latched field parity/hints. */
   ppu_runLine(&normal, 0);

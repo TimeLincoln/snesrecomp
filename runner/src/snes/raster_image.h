@@ -83,6 +83,7 @@ static inline bool SnesRasterImageMaterializePrefix(SnesRasterImage *image,
     memcpy(p->cgram, line.palette, sizeof(p->cgram));
     memcpy(p->oam, line.oam, sizeof(p->oam));
     memcpy(p->highOam, line.high_oam, sizeof(p->highOam));
+    PpuSpriteListsInvalidate(p);
     memcpy(p->vram, line.vram, sizeof(p->vram));
     p->screenEnabled[0] &= image->layer_mask;
     p->screenEnabled[1] &= image->layer_mask;

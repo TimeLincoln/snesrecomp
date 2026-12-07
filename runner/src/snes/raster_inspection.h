@@ -264,6 +264,7 @@ static inline bool SnesRasterInspectionDraw(SnesRasterInspection *inspection,
   memcpy(drawing->origin.cgram, first->palette, sizeof(drawing->origin.cgram));
   memcpy(drawing->origin.oam, first->oam, sizeof(drawing->origin.oam));
   memcpy(drawing->origin.highOam, first->high_oam, sizeof(drawing->origin.highOam));
+  PpuSpriteListsInvalidate(&drawing->origin);
   memcpy(drawing->origin.vram, first->vram, sizeof(drawing->origin.vram));
   drawing->valid = true;
   drawing->inspection = true;

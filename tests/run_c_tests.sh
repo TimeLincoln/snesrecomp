@@ -108,6 +108,17 @@ echo "=== PPU sprite geometry (rectangular sizes, X=-256) ==="
     -lm -o "$OUT/ppu_sprite_geometry_test"
 "$OUT/ppu_sprite_geometry_test"
 
+echo "=== PPU sprite candidate sets vs the full OAM walk ==="
+# The test includes ppu.c to reach its static evaluation functions.
+"$CC" -std=c11 -Wall -Wextra -O1 \
+    -DSNESRECOMP_REVERSE_DEBUG=0 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/ppu/ppu_sprite_lists_test.c" \
+    "$ROOT/runner/src/snes/hd_jobs.c" \
+    "$ROOT/runner/src/snes/ppu_legacy.c" \
+    -lm -o "$OUT/ppu_sprite_lists_test"
+"$OUT/ppu_sprite_lists_test"
+
 echo "=== PPU modes 4-6 fall back to the compatibility renderer ==="
 "$CC" -std=c11 -Wall -Wextra -O1     -DSNESRECOMP_REVERSE_DEBUG=0     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes"     "$ROOT/tests/ppu/ppu_hires_mode_test.c"     "$ROOT/runner/src/snes/hd_jobs.c" "$ROOT/runner/src/snes/ppu.c"     "$ROOT/runner/src/snes/ppu_legacy.c"     -lm -o "$OUT/ppu_hires_mode_test"
 "$OUT/ppu_hires_mode_test"

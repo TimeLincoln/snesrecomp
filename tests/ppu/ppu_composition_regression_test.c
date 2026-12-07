@@ -164,6 +164,7 @@ static void fill_render_case(Ppu *ppu, uint32_t *rng) {
     ppu->oam[i * 2] = 0xf000;
   for (int i = 0; i < 32; i++)
     ppu->highOam[i] = 0;
+  PpuSpriteListsInvalidate(ppu);
   ppu->inidisp = 0x0f;
   ppu->bgmode = 1;
   ppu->screenEnabled[0] = 0x17;
