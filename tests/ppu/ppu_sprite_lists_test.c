@@ -211,8 +211,11 @@ static void test_poke_invalidate_and_guard(Ppu *ppu, uint8_t *pixels) {
   put_obj(ppu, 5, 40, 200, false, 0);
   compare_all_lines(ppu, "poke: setup");
   put_obj(ppu, 5, 40, 100, false, 0);
+#if !PPU_SPRITE_WALK_LEGACY && !PPU_SPRITE_LISTS_VERIFY
+  /* (the legacy walk always sees the poke, and the verify build aborts on a stale set: both are the point of those switches) */
   CHECK(walk_has(ppu, 100, 5) && !has_slot(ppu, 100, 5),
         "guard off: an un-invalidated poke is not seen");
+#endif
   PpuSpriteListsInvalidate(ppu);
   CHECK(has_slot(ppu, 100, 5), "guard off: seen after Invalidate");
 
