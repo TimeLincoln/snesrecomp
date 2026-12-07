@@ -2753,6 +2753,7 @@ static struct {
 
 static unsigned long long s_pat_entries, s_pat_cycles, s_pat_plain_cycles;
 static unsigned long long s_blk_who[7], s_blk_gap[5];
+static unsigned long long s_insn_begun;   /* compiled instructions that began on their own (cpu_aot_insn_begin) */
 static unsigned long long s_blk_why[8], s_blk_entered, s_blk_insns, s_blk_declined, s_blk_due0, s_blk_due_n;   /* merged blocks: published, their instructions, refused, due-time recomputes that gave 0 / all */
 extern void sa1_grant_stats(uint64_t out[3]) __attribute__((weak));   /* test fixtures link without sa1.c */
 extern void sa1_loop_sleep_stats(uint64_t out[4]) __attribute__((weak));
@@ -2768,6 +2769,7 @@ static void bridge_alog_report(void) {
     if (sa1_irq_quiet_stats) { uint64_t q[6]; sa1_irq_quiet_stats(q); fprintf(stderr, "[aot_irq_quiet] disabled=%llu line_high=%llu held=%llu not_in_loop=%llu timer_bound=%llu unbounded=%llu\n", (unsigned long long)q[0], (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4], (unsigned long long)q[5]); }
     fprintf(stderr, "[aot_blk_due] who: lle=%llu refresh=%llu beam=%llu irqq=%llu latch=%llu apu=%llu wd=%llu gap<16=%llu <64=%llu <256=%llu <1024=%llu more=%llu\n", s_blk_who[1], s_blk_who[2], s_blk_who[3], s_blk_who[4], s_blk_who[5], s_blk_who[6], s_blk_who[0], s_blk_gap[0], s_blk_gap[1], s_blk_gap[2], s_blk_gap[3], s_blk_gap[4]);
     fprintf(stderr, "[aot_blk_why] per_insn=%llu chk=%llu pchook=%llu cycwatch=%llu guest/trace=%llu no_beam_refresh=%llu inirq=%llu quiet=%llu\n", s_blk_why[0], s_blk_why[1], s_blk_why[2], s_blk_why[3], s_blk_why[4], s_blk_why[5], s_blk_why[6], s_blk_why[7]);
+    fprintf(stderr, "[aot_blk_cov] merged=%llu own=%llu coverage=%.2f%%\n", s_blk_insns, s_insn_begun, 100.0 * (double)s_blk_insns / (double)(s_blk_insns + s_insn_begun + 1));
     fprintf(stderr, "[aot_blk] entered=%llu insns=%llu declined=%llu due_recomputes=%llu due_zero=%llu\n", s_blk_entered, s_blk_insns, s_blk_declined, s_blk_due_n, s_blk_due0);
     fprintf(stderr, "[interp_sa1_queue] entries=%llu cycles=%llu mismatch=%llu per-cycle: pending %llu early %llu replay %llu size %llu refresh %llu\n", s_ib_entries, s_ib_cycles, s_ib_mismatch, s_ib_fallback[0], s_ib_fallback[1], s_ib_fallback[2], s_ib_fallback[3], s_ib_fallback[4]);
     fprintf(stderr, "[aot_sa1_lock] pattern_entries=%llu pattern_cycles=%llu plain_cycles=%llu sa1_accesses=%llu grant_hits=%llu queries=%llu "
@@ -3177,6 +3179,7 @@ static uint64_t bridge_edge_due_impl(const CpuState *cpu, int mode) {
     extern FILE *g_beam_trace __attribute__((weak));
     if (!g_snes || !cpu) return 0;
     if (blk) {
+        g_cpu_aot_blk_hooks = g_interp_bridge_pc_hook != NULL || g_interp_hb_stats_on;
         static int cyc_watch = -1;
         if (cyc_watch < 0) cyc_watch = getenv("SNESRECOMP_CYC_WATCH") != NULL;
         if (bridge_publish_per_insn()) { s_blk_why[0]++; return 0; }
@@ -3268,6 +3271,7 @@ static void bridge_aot_capture_install(void) {
  * SNESRECOMP_CYC_WATCH's line with the start clock (the interpreter's
  * `start=`). */
 void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16) {
+    s_insn_begun++;
     const uint32_t pc24 = ((uint32_t)cpu->PB << 16) | (pc16 & 0xFFFF);
     if (s_alog.active) bridge_alog_settle(cpu, pc24);   /* before the record below is replaced */
     if (g_interp_hb_stats_on) interp_hb_stats_insn();
@@ -3290,6 +3294,23 @@ void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16) {
     extern int snes_frame_counter;
     fprintf(stderr, "[acyc] f=%d pc=$%06X start=%llu\n", snes_frame_counter,
             (unsigned)pc24, (unsigned long long)cpu->master_cycles);
+}
+
+/* Plain boards' merged runs (generated code, g_cpu_aot_blk_hooks set): the host's per-instruction hook and the statistics see each
+ * member where its own begin would have reported it. */
+void cpu_aot_blk_member(const CpuState *cpu, uint32_t pc24, unsigned mx) {
+    (void)cpu;
+    if (g_interp_hb_stats_on) interp_hb_stats_insn();
+    if (g_interp_bridge_pc_hook) g_interp_bridge_pc_hook(pc24, (mx & 2u) ? 1 : 0, (mx & 1u) ? 1 : 0);
+}
+/* The last member of a plain board's merged run begins: what cpu_aot_insn_begin leaves for the next boundary's beam walk (the latest
+ * instruction, its start clock, the halts noted from here on). */
+void cpu_aot_blk_mark(const CpuState *cpu, uint32_t pc16, unsigned n) {
+    s_blk_entered++; s_blk_insns += n;
+    s_aot_insn.pc24 = ((uint32_t)cpu->PB << 16) | (pc16 & 0xFFFF);
+    s_aot_insn.start = cpu->master_cycles;
+    s_aot_insn.cpu = cpu;
+    s_halt_n = 0;
 }
 
 /* A merged block of no-access instructions at the head of a run (generated code in block mode; designs/central-queue.md, C). The head

@@ -37,3 +37,23 @@ def test_block_mode_leaves_lone_instructions_alone(monkeypatch):
     monkeypatch.setattr(bus_pattern, "PUBLISH_GRANULARITY", "block")
     c = _emit("A9128D001060")                                        # LDA #; STA; RTS: a run of one
     assert "CpuAotBlkInsn" not in c
+
+
+def test_plain_board_merges_access_members_with_their_io_guard(monkeypatch):
+    monkeypatch.setattr(bus_pattern, "board_has_consumer", lambda rom, mapping: False)
+    monkeypatch.setattr(bus_pattern, "PUBLISH_GRANULARITY", "block")
+    c = _emit("A9128D00108D0110AA8D021060")      # LDA #; STA $1000; STA $1001; TAX; STA $1002; RTS: access members merge
+    assert "cpu_aot_blk_enter" not in c and "cpu_aot_pub" not in c
+    assert "cpu_aot_blk_mark" in c and "g_cpu_aot_blk_hooks" in c
+    head = c[c.index("L_8000_M1X1:"):c.index("L_8000_M1X1_i:")]
+    assert "CPU_AOT_BLK_FITS" in head and "may be I/O: its own block" in head and "cpu_write8_paced" in head
+    assert "goto L_8002_M1X1;   /* may be I/O" in head                # the second member's guard goes to its own block
+    assert head.count("cpu_aot_blk_mark") == 1                       # once, for the last member
+    assert "cpu_aot_insn_begin" not in head
+
+
+def test_plain_board_keeps_static_io_and_flow_out_of_runs(monkeypatch):
+    monkeypatch.setattr(bus_pattern, "board_has_consumer", lambda rom, mapping: False)
+    monkeypatch.setattr(bus_pattern, "PUBLISH_GRANULARITY", "block")
+    c = _emit("A9128D0021A9338D012160")                              # STA $2100 is I/O for sure: not a member
+    assert "CPU_AOT_BLK_FITS" not in c or "2100" not in c[c.index("CPU_AOT_BLK_FITS"):c.index("_i:")]

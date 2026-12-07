@@ -77,6 +77,8 @@ def run_region_cases(tmp_path, cases=None, *, extra_main="", extra_emitted="", c
     paced += "uint64_t interp_bridge_blk_due(const CpuState *cpu) { (void)cpu; return 0; }\n"
     paced += "uint64_t interp_bridge_blk_irq_due(const CpuState *cpu) { (void)cpu; return 0; }\n"
     paced += "bool cpu_aot_blk_enter(CpuState *cpu, const CpuAotBlkInsn *i, unsigned n) { (void)cpu; (void)i; (void)n; return false; }\n"
+    paced += "void cpu_aot_blk_member(const CpuState *cpu, uint32_t pc24, unsigned mx) { (void)cpu; (void)pc24; (void)mx; }\n"
+    paced += "void cpu_aot_blk_mark(const CpuState *cpu, uint32_t pc16, unsigned n) { (void)cpu; (void)pc16; (void)n; }\n"
     paced += "void rtl_settle_refresh_for_access(void) {}\n"   # common_rtl.c's refresh settle: nothing owed in a unit run
     paced += "\n".join(_c_function(runtime, name) for name in (
         "cpu_aot_charge", "cpu_aot_instruction_boundary", "cpu_aot_instruction_boundary_at", "cpu_aot_edge_events", "cpu_add_aot_master_cycles", "cpu_region_speed", "cpu_read8_paced", "cpu_read16_paced",

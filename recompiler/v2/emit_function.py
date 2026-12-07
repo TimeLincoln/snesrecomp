@@ -74,10 +74,12 @@ def _own_inline_skip(fn_entry_pc: int, inline_arg_map=None) -> int:
     return int(skip or 0)
 
 
-def _plan_block_runs(cfg, block_order, block_lines, block_per_insn_ir, bank, rom, mod_by_pc24, hook_by_pc24, live_sites, entry):
-    """{first key: [member records]} of the runs of no-access instructions that block mode merges (v2/block_runs.py)."""
+def _plan_block_runs(cfg, block_order, block_lines, block_per_insn_ir, bank, rom, mod_by_pc24, hook_by_pc24, live_sites, entry, plain=False):
+    """{first key: [member records]} of the runs that block mode merges (v2/block_runs.py): no-access instructions, and on plain boards
+    (`plain`) instructions with data or stack accesses too, whose runtime I/O guard sends them to their own per-instruction block."""
     from v2 import block_runs
-    from v2.region_pacing import plan, data_bytes
+    from v2.region_pacing import plan, data_bytes, mmio_guard, static_mmio
+    from v2.region_pointers import MODES as _PTR_MODES
     info = {}
 
     def member(key):
@@ -87,11 +89,14 @@ def _plan_block_runs(cfg, block_order, block_lines, block_per_insn_ir, bank, rom
         insn = pairs[0][0]
         pc24 = (bank << 16) | (key.pc & 0xFFFF)
         live = pc24 in live_sites
-        if pc24 in mod_by_pc24 or pc24 in hook_by_pc24 or _irq_poll_sees_old_i(insn, live) or data_bytes(insn) != 0:
+        nacc = data_bytes(insn)
+        if pc24 in mod_by_pc24 or pc24 in hook_by_pc24 or _irq_poll_sees_old_i(insn, live) or (nacc != 0 and not plain):
+            return None
+        if nacc is None or (nacc and (static_mmio(insn) or insn.mode in _PTR_MODES)):
             return None
         cyc = _block_cycle_const(pairs)
         pl = plan(insn, block_lines[key], cyc, live_operand=live)
-        if pl is None or not cyc:
+        if pl is None or not cyc or pl[2]:
             return None
         try:
             po = rom_offset(bank, (key.pc - 1) & 0xFFFF)
@@ -99,10 +104,10 @@ def _plan_block_runs(cfg, block_order, block_lines, block_per_insn_ir, bank, rom
                 return None   # after a PLP the flags are checked at the head (the per-instruction path does)
         except AssertionError:
             pass
-        ml = block_runs.member_lines(insn, pl[1])
+        ml = block_runs.member_lines(insn, pl[1], access=plain)
         if ml is None:
             return None
-        info[key] = (insn, ml[0], ml[1], cyc, pl[0])
+        info[key] = (insn, ml[0], ml[1], cyc, pl[0], mmio_guard(insn) if nacc else None, nacc)
         return ml
 
     runs = block_runs.build_runs(block_order, member, _label_for, lambda k: info[k][0].length,
@@ -134,6 +139,42 @@ def _emit_block_head(src, key, run, bank, rom, block_lines, block_per_insn_ir):
     src.append("    cpu_add_aot_master_cycles(cpu, " + " + ".join(r[5] for r in run) + ");")
     src.append("    {   /* the members' bodies, in a scope of their own: the per-instruction path declares the same temporaries */")
     for r in run:
+        for ln in r[2]:
+            src.append(f"    {ln.strip()}")
+    src.append("    }")
+    src.append(f"    goto {run[-1][3]};")
+
+
+def _emit_block_head_plain(src, key, run, bank, rom):
+    """The fast head of a run on a board with no consumer of the S-CPU's cycles (designs/central-queue.md, C, plain boards): one compare
+    of the clock against the block due time over the whole run (every instruction's fetches at the slowest region, each data byte at the
+    slowest I/O speed, internals at 6, and a margin for the dynamic extras), then the members one after the other exactly as their own
+    blocks would run them minus the head: an access member's I/O guard sends the run to that member's own block (its label), so the
+    instruction that touches I/O, and everything after it, takes the per-instruction path. The beam walk and every other event are due
+    only where the compare said they are not."""
+    lab = _label_for(key)
+    pc24 = (bank << 16) | (key.pc & 0xFFFF)
+    bound = 0
+    for r in run:
+        n = r[7] or 0
+        bound += 8 * r[1].length + 12 * n + 6 * max(0, r[4] - r[1].length - n) + (12 if n else 0)
+    src.append(f"    if (!CPU_AOT_BLK_FITS(cpu, {bound}u)) goto {lab}_i;")
+    src.append(f"    cpu_trace_block(cpu, 0x{pc24:06X});")
+    src.append("    {   /* the members' bodies, in a scope of their own: the per-instruction path declares the same temporaries */")
+    for i, r in enumerate(run):
+        insn = r[1]
+        mpc = (bank << 16) | (insn.addr & 0xFFFF)
+        if r[6]:
+            tgt = f"{lab}_i" if i == 0 else _label_for(r[0])
+            src.append(f"    if ({r[6]}) goto {tgt};   /* may be I/O: its own block */")
+        last = rom[rom_offset(bank, (insn.addr + insn.length - 1) & 0xFFFF)]
+        src.append(f"    cpu->open_bus = 0x{last:02X}u;")
+        mx = (1 if insn.m_flag else 0) << 1 | (1 if insn.x_flag else 0)
+        src.append(f"    if (__builtin_expect(g_cpu_aot_blk_hooks, 0)) cpu_aot_blk_member(cpu, 0x{mpc:06X}u, {mx}u);")
+        if i == len(run) - 1:
+            src.append(f"    cpu_aot_blk_mark(cpu, 0x{mpc & 0xFFFF:04X}u, {len(run)}u);")
+        src.append(f"    cpu->cycles += {r[4]};")
+        src.append(f"    cpu_add_aot_master_cycles(cpu, {r[5]});")
         for ln in r[2]:
             src.append(f"    {ln.strip()}")
     src.append("    }")
@@ -2529,13 +2570,17 @@ def emit_function(rom: bytes, bank: int, start: int,
     # run's first instruction (whose own per-instruction block follows under the label L_x_i).
     _run_by_head = {}
     _board_consumes = bus_pattern.board_has_consumer(rom, get_rom_mapping())
-    if region_paced and _board_consumes and bus_pattern.PUBLISH_GRANULARITY == "block":
+    if region_paced and bus_pattern.PUBLISH_GRANULARITY == "block":
         _run_by_head = _plan_block_runs(cfg, block_order, block_lines, block_per_insn_ir, bank, rom, mod_by_pc24, hook_by_pc24,
-                                        set(live_operand_sites or ()) | set(mod_operand_sites or ()), cfg.entry)
+                                        set(live_operand_sites or ()) | set(mod_operand_sites or ()), cfg.entry,
+                                        plain=not _board_consumes)
     for i, key in enumerate(block_order):
         src.append(f"  {_label_for(key)}:")
         if key in _run_by_head:
-            _emit_block_head(src, key, _run_by_head[key], bank, rom, block_lines, block_per_insn_ir)
+            if _board_consumes:
+                _emit_block_head(src, key, _run_by_head[key], bank, rom, block_lines, block_per_insn_ir)
+            else:
+                _emit_block_head_plain(src, key, _run_by_head[key], bank, rom)
             src.append(f"  {_label_for(key)}_i:")
         # Trace block entry — gives us the SNES PC chain in the trace ring.
         block_pc24 = (bank << 16) | (key.pc & 0xFFFF)

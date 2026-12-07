@@ -519,6 +519,12 @@ __attribute__((weak)) uint32_t g_irq_poll_state;
  * previous instruction, take the per-instruction path. */
 typedef struct CpuAotBlkInsn { uint32_t pc24; uint8_t op, mx, len; } CpuAotBlkInsn;
 bool cpu_aot_blk_enter(CpuState *cpu, const CpuAotBlkInsn *insns, unsigned n);
+/* Plain boards (no consumer of the S-CPU's cycles): a merged run's members are not published; what an instruction's begin leaves for the host
+ * is left per member only when a host hook wants it (g_cpu_aot_blk_hooks, set where the due times are computed) and once for the last member
+ * (the instruction the next boundary's beam walk places events against). */
+__attribute__((weak)) uint8_t g_cpu_aot_blk_hooks;
+void cpu_aot_blk_member(const CpuState *cpu, uint32_t pc24, unsigned mx);
+void cpu_aot_blk_mark(const CpuState *cpu, uint32_t pc16, unsigned n);   /* n: the run's instructions (statistics) */
 /* The edge cpu_aot_edge_events last reached: the PB:PC of the instruction that starts there and the clock at it. */
 extern uint32_t g_cpu_aot_edge_pc24;
 extern uint64_t g_cpu_aot_edge_master;
