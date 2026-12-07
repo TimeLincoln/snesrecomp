@@ -313,9 +313,34 @@ static void leftover_not_saved(void) {
   sa1_destroy(b);
 }
 
+/* The event log of an instruction stopped part-way: only a read has a value. An internal cycle's slot held what an earlier
+ * instruction left there (which differs by tier, the compiled one not recording events), so a state held it. Two chips that
+ * differ only in such leftovers save the same bytes. */
+static void event_value_leftover(void) {
+  static uint8_t bw_a[BWRAM_SIZE], bw_b[BWRAM_SIZE];
+  Sa1 *chip[2] = {boot(bw_a, NULL, 0), boot(bw_b, NULL, 0)};
+  static Snapshot snap[2];
+  for (int n = 0; n < 2; n++) {
+    Sa1 *c = chip[n];
+    memset(c->step.value, n ? 0x5a : 0x22, sizeof c->step.value);
+    c->ev_index = 0; c->ev_clock = c->step.start = 0; c->ev_target = 1000000; c->ev_stopped = false; c->step.count = 0;
+    for (int i = 0; i < 3; i++) EXPECT(sa1_event(c, 1, false), 0, "an internal cycle is made");
+    c->step.value[1] = 0x77;   /* a read among them */
+    c->step.partial = true;
+    memset(&snap[n], 0, sizeof snap[n]);
+    snap[n].io.func = snapshot_data;
+    sa1_saveload(c, &snap[n].io);
+  }
+  check(snap[0].position == snap[1].position && !memcmp(snap[0].bytes, snap[1].bytes, snap[0].position),
+        "states differing only in the values of internal cycles are equal");
+  sa1_destroy(chip[0]);
+  sa1_destroy(chip[1]);
+}
+
 int main(void) {
   fill_rom();
   leftover_not_saved();
+  event_value_leftover();
   setenv("SNESRECOMP_SA1_CYCLE_CHECK", "1", 1);
   if (sa1_timing() != SA1_TIMING_ACCURATE) {
     /* The other models move a transfer at the register write. */
