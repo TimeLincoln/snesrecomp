@@ -1693,6 +1693,7 @@ int main(int argc, char **argv) {
 #else
     setenv("SNESRECOMP_TIER2_JOURNAL", journal, 1);
 #endif
+    interp_bridge_set_diagnostics(1);   /* the S16 edge-ring checks below need the rings */
     RAM = malloc(MEMSZ);
     g_test_cart.type = CART_LOROM;
     g_test_snes.cart = &g_test_cart;
@@ -4242,6 +4243,34 @@ int main(int argc, char **argv) {
     unsetenv("SNESRECOMP_TIMING_REF");
     printf("S8e the block head is one compare; the edge event charges refresh then the HDMA halt as the interpreter does\n");
 
+
+
+    /* S-DIAG: the diagnostic rings are decided once and never change what runs. The same scripted routine (a loop,
+     * a call to an interpreted subroutine, a store) is run with the rings off and on: registers, stack, master
+     * clock, cycle count and the RAM it wrote are identical; the edge ring records nothing when off and the five
+     * records of S16 when on. */
+    { uint8_t code[] = {0xA2,0x05, 0xCA, 0xD0,0xFD, 0x8D,0x20,0x04, 0x20,0x00,0x82, 0x60};
+      uint8_t callee[] = {0xA9,0x33, 0x60};
+      uint64_t clk[2], cyc[2], edges[2]; uint16_t a[2], x[2], sp[2]; uint8_t st[2];
+      for (int pass = 0; pass < 2; pass++) {
+        memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+        load(0x8400, code, sizeof code); load(0x8200, callee, sizeof callee);
+        cpu_push_jsr_return_frame(&g_c);
+        interp_bridge_set_diagnostics(pass);
+        const uint64_t e0 = interp_bridge_edge_total();
+        CHECK(interp_bridge_run(&g_c, 0x008400) == 1, "S-DIAG pass %d: rc", pass);
+        edges[pass] = interp_bridge_edge_total() - e0;
+        clk[pass] = g_c.master_cycles; cyc[pass] = g_c.cycles; a[pass] = g_c.A; x[pass] = g_c.X;
+        sp[pass] = g_c.S; st[pass] = RAM[0x0420];
+      }
+      interp_bridge_set_diagnostics(1);
+      CHECK(clk[0] == clk[1] && cyc[0] == cyc[1] && a[0] == a[1] && x[0] == x[1] && sp[0] == sp[1] && st[0] == st[1],
+            "S-DIAG: rings off/on differ: clock %llu/%llu cycles %llu/%llu A %04X/%04X X %04X/%04X S %04X/%04X",
+            (unsigned long long)clk[0], (unsigned long long)clk[1], (unsigned long long)cyc[0],
+            (unsigned long long)cyc[1], a[0], a[1], x[0], x[1], sp[0], sp[1]);
+      CHECK(edges[0] == 0 && edges[1] > 0, "S-DIAG: edge records off=%llu on=%llu, exp 0 and >0",
+            (unsigned long long)edges[0], (unsigned long long)edges[1]);
+      printf("S-DIAG rings off/on run identically\n"); }
 
     /* S-RDB: the same scripted routine gives the same state and clocks whichever step loop runs it. Without the
      * reverse-debugger switch there is one loop (no hook exists). With it, the plain loop calls no hook; after

@@ -300,6 +300,11 @@ void interp_bridge_set_master_deadline(uint64_t master_clock);
 /* A debugger attached (debug server): with the reverse-debugger build switch, later interpreter runs use the debug
  * step loop and an armed deadline is pulled to now. No effect without the switch. */
 void interp_bridge_debugger_attached(void);
+/* The interpreter's diagnostic rings and handback counters (edge ring, step ring, interp_hb_stats_*) are decided
+ * once per process (debug-rings build, SNESRECOMP_HANDBACK_STATS, SNESRECOMP_INTERP_TRACE, SNESRECOMP_INTERP_RINGS=1).
+ * This overrides the decision for runs that start afterwards (tests, a host that wants the rings at run time);
+ * emulated state is the same either way. */
+void interp_bridge_set_diagnostics(int on);
 void interp_bridge_reset_dynamic_cache(void);
 
 /* Optional H/V IRQ deadline for region-paced compiled code. The interpreter
