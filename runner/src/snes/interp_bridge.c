@@ -135,6 +135,9 @@ static void bridge_apu_flush(CpuState *cpu) {
 #endif
 }
 static int bridge_is_apu_port(uint32_t adr) {
+#if SNESRECOMP_BUS_CLASS_TABLE
+    return (cart_bus_class((uint8_t)(adr >> 16), (uint16_t)adr) & BUS_APU) != 0;
+#endif
     uint16_t a = (uint16_t)(adr & 0xFFFF);
     if (a < 0x2140 || a > 0x217F) return 0;
     uint8_t bank = (uint8_t)((adr >> 16) & 0xFF);
@@ -758,6 +761,9 @@ static int bridge_idle_replay_allowed(const Interp816 *in, long period,
 }
 
 static int bridge_continuous_read(uint32_t adr) {
+#if SNESRECOMP_BUS_CLASS_TABLE
+    return cart_bus_continuous(g_snes ? g_snes->cart : NULL, (uint8_t)(adr >> 16), (uint16_t)adr);
+#endif
     uint8_t bank=(uint8_t)(adr>>16); uint16_t a=(uint16_t)adr;
     if (!(bank<=0x3f || (bank>=0x80 && bank<=0xbf))) {
         /* Banks $C0-$FF in S-DD1 carts: the MMC window returns data that
@@ -790,9 +796,17 @@ static int bridge_read_is_stable(uint32_t adr) {
     const uint8_t bank = (uint8_t)(adr >> 16);
     const uint16_t a = (uint16_t)adr;
     if (bank == 0x7E || bank == 0x7F) return 1;
+#if SNESRECOMP_BUS_CLASS_TABLE
+    {
+        const unsigned cls = cart_bus_class(bank, a);
+        if (cls & BUS_LOWWRAM) return 1;
+        if (cls & BUS_SYSIO) return 0;
+    }
+#else
     const int system = bank < 0x40 || (bank >= 0x80 && bank < 0xC0);
     if (system && a < 0x2000) return 1;
     if (system && a < 0x8000) return 0;
+#endif
     if (!g_snes || !g_snes->cart) return 0;
     if (g_snes->cart->type == CART_SDD1 && bank >= 0xC0) return 0;
     return cart_getRomPtr(g_snes->cart, bank, a) != NULL;

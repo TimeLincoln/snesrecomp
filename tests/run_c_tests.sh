@@ -643,6 +643,13 @@ echo "=== ROM page table equals the per-access derivation (all cart types, regis
     $GC_SECTIONS_LINKER -o "$OUT/cart_rom_page_table_test"
 "$OUT/cart_rom_page_table_test"
 
+echo "=== bus class table equals the per-access classifiers (every address, every cart type) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/cart/bus_class_table_test.c" \
+    -o "$OUT/bus_class_table_test"
+"$OUT/bus_class_table_test"
+
 echo "=== Cx4 bus/event log (default off, observation only) ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \

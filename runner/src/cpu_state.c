@@ -269,10 +269,14 @@ static inline void wlog_note(uint8 bank, uint16 addr, uint16 v, int width) {
  * be routed through the framework's WriteReg/ReadReg dispatch. The HW
  * register window is $2000-$5FFF in low banks ($00-$3F, $80-$BF). */
 static int is_hw_reg(uint8 bank, uint16 addr) {
+#if SNESRECOMP_BUS_CLASS_TABLE
+    return (cart_bus_class(bank, addr) & BUS_HW) != 0;
+#else
     if (addr < 0x2000 || addr >= 0x6000) return 0;
     if (bank <= 0x3F) return 1;
     if (bank >= 0x80 && bank <= 0xBF) return 1;
     return 0;
+#endif
 }
 
 /* Map a 24-bit logical address onto a g_sram offset for cart battery
