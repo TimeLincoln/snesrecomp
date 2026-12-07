@@ -108,6 +108,20 @@ echo "=== PPU sprite geometry (rectangular sizes, X=-256) ==="
     -lm -o "$OUT/ppu_sprite_geometry_test"
 "$OUT/ppu_sprite_geometry_test"
 
+echo "=== PPU sprite candidate sets vs the full OAM walk ==="
+# The test includes ppu.c to reach its static evaluation functions.
+# Default, the legacy walk (switch) and the per-line verify build (aborts on a stale set).
+for SPRITE_VARIANT in "" "-DPPU_SPRITE_WALK_LEGACY=1" "-DPPU_SPRITE_LISTS_VERIFY=1"; do
+"$CC" -std=c11 -Wall -Wextra -O1 \
+    -DSNESRECOMP_REVERSE_DEBUG=0 $SPRITE_VARIANT \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/ppu/ppu_sprite_lists_test.c" \
+    "$ROOT/runner/src/snes/hd_jobs.c" \
+    "$ROOT/runner/src/snes/ppu_legacy.c" \
+    -lm -o "$OUT/ppu_sprite_lists_test"
+"$OUT/ppu_sprite_lists_test"
+done
+
 echo "=== PPU modes 4-6 fall back to the compatibility renderer ==="
 "$CC" -std=c11 -Wall -Wextra -O1     -DSNESRECOMP_REVERSE_DEBUG=0     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes"     "$ROOT/tests/ppu/ppu_hires_mode_test.c"     "$ROOT/runner/src/snes/hd_jobs.c" "$ROOT/runner/src/snes/ppu.c"     "$ROOT/runner/src/snes/ppu_legacy.c"     -lm -o "$OUT/ppu_hires_mode_test"
 "$OUT/ppu_hires_mode_test"
@@ -358,6 +372,32 @@ echo "=== interpreter and bridge ==="
 BRIDGE_TEST_NO_PATTERN=1 "$OUT/bridge_test"   # the same cases with every cycle its own entry
 "$OUT/bridge_test"
 
+# The same fixture with the reverse-debugger step-loop variant compiled in (build switch on).
+"$CC" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 \
+    -D_POSIX_C_SOURCE=200809L -DSNESRECOMP_TIER2_TEST=1 -DSNESRECOMP_REVERSE_DEBUG=1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/interp816/bridge_test.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp_bridge.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
+    "$ROOT/runner/src/snes/interp_handback_stats.c" \
+    "$ROOT/runner/src/snes/cx4.c" \
+    -lm -o "$OUT/bridge_rdb_test"
+"$OUT/bridge_rdb_test"
+
+# And with the fused ROM read the product builds with: the step head's opcode lookup is shared with the interpreter's.
+"$CC" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 \
+    -D_POSIX_C_SOURCE=200809L -DSNESRECOMP_TIER2_TEST=1 -DSNESRECOMP_INTERP_FUSED_ROM_READ=1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/interp816/bridge_test.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp_bridge.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
+    "$ROOT/runner/src/snes/interp_handback_stats.c" \
+    "$ROOT/runner/src/snes/cx4.c" \
+    -lm -o "$OUT/bridge_fused_test"
+"$OUT/bridge_fused_test"
+
 echo "=== AOT cycle shape table (derived from interp816) ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -O1 \
     -I "$ROOT/runner/src/snes" \
@@ -554,7 +594,7 @@ echo "=== lazy coprocessor sync, per chip ==="
     -o "$OUT/sa1_timer_span_test"
 "$OUT/sa1_timer_span_test"
 
-"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_INTERP_PAGE_TALLY=1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/sa1/sa1_timing_test.c" \
     "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
@@ -662,6 +702,21 @@ echo "=== unmapped cartridge reads return open bus ==="
     "$ROOT/runner/src/snes/cart.c" \
     $GC_SECTIONS_LINKER -o "$OUT/cart_unmapped_read_test"
 "$OUT/cart_unmapped_read_test"
+
+echo "=== ROM page table equals the per-access derivation (all cart types, register writes, state load) ==="
+"$CC" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 -ffunction-sections -fdata-sections \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
+    "$ROOT/tests/cart/cart_rom_page_table_test.c" \
+    "$ROOT/runner/src/snes/cart.c" \
+    $GC_SECTIONS_LINKER -o "$OUT/cart_rom_page_table_test"
+"$OUT/cart_rom_page_table_test"
+
+echo "=== bus class table equals the per-access classifiers (every address, every cart type) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/cart/bus_class_table_test.c" \
+    -o "$OUT/bus_class_table_test"
+"$OUT/bus_class_table_test"
 
 echo "=== Cx4 bus/event log (default off, observation only) ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
@@ -1162,6 +1217,15 @@ echo "=== Super FX PC hooks ==="
     "$ROOT/runner/src/snes/superfx.c" \
     -o "$OUT/superfx_pc_hook_test"
 "$OUT/superfx_pc_hook_test"
+
+echo "=== Super FX loop variants (hooked/plain step, replay deadline, guard) vs the per-instruction loop ==="
+for TRACE in 0 1; do
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_TRACE=$TRACE \
+    -I "$ROOT/runner/src" \
+    "$ROOT/tests/superfx/loop_variants_test.c" \
+    -o "$OUT/superfx_loop_variants_test_$TRACE"
+"$OUT/superfx_loop_variants_test_$TRACE"
+done
 
 # Both include common_rtl.c whole; -fwhole-program drops the host entry
 # points they do not exercise instead of linking the full runtime. Its

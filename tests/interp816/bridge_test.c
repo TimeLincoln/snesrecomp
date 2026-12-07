@@ -31,6 +31,7 @@
 #else
 #include <ucontext.h>
 #endif
+#include "debug_server.h"     /* SNESRECOMP_REVERSE_DEBUG */
 #include "interp_bridge.h"   /* -> cpu_state.h (types, inline frame helpers) */
 #include "cpu_plain_rom_read.h"
 #ifndef SNESRECOMP_INTERP_FUSED_ROM_READ
@@ -45,6 +46,7 @@
 #include "interp816.h"
 #include "snes_cycles.h"
 #include "aot_cycle_shapes.h"
+#include "bus_class.inc"   /* this fixture has no cpu_state.c: its own bus class table (cart.h) */
 
 CpuState g_cpu;
 void (*g_cpu_aot_master_credit_hook)(CpuState *cpu, uint64 clocks);
@@ -138,9 +140,6 @@ void sa1_catch_up(Sa1 *sa1) { (void)sa1; }
 int g_recomp_stack_top;
 uint16_t g_cpu_entry_s[64];
 uint8 g_memsel;
-void debug_on_block_enter(uint32_t pc, uint32_t a, uint32_t x, uint32_t y) {
-    (void)pc; (void)a; (void)x; (void)y;
-}
 void RtlApuLock(void) {}
 void RtlApuUnlock(void) {}
 /* This focused bridge harness does not enter isolated guest scopes. */
@@ -405,6 +404,9 @@ static uint64_t g_test_gsu_quiet = UINT64_MAX;
 uint64_t superfx_quiet_until(const SuperFx *fx, uint64_t now) {
     (void)fx; (void)now; return g_test_gsu_quiet;
 }
+static int g_test_gsu_trace;
+void superfx_set_trace(int on) { g_test_gsu_trace = on != 0; }
+int superfx_trace_enabled(void) { return g_test_gsu_trace; }
 /* The S-CPU cycles the SA-1 is given (S34): logged when a test puts this on the cart. */
 static struct { uint64_t start; uint32_t length, address; int kind; } g_sync_log[64];
 static unsigned g_sync_n;
@@ -449,12 +451,15 @@ uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
 /* Model the claimed immutable read through this harness's flat-memory bus.
  * The actual cpu_state implementation/latches have their own bus test. */
 static uint32_t g_plain_rom_low_claim = 0xFFFFFFFFu;  /* last claim below $8000 */
+static unsigned g_claims[0x10000];                    /* claims per address (low 16 bits) */
 bool cpu_read8_plain_rom(CpuState *cpu, uint8 bank, uint16 addr, uint8 *out) {
     if ((addr < 0x8000 && (bank & 0x7F) < 0x40) || !g_snes || !g_snes->cart ||
         (g_snes->cart->type != CART_LOROM && g_snes->cart->type != CART_HIROM) ||
         !cart_getRomPtr(g_snes->cart, bank, addr)) return false;
     if (addr < 0x8000) g_plain_rom_low_claim = ((uint32_t)bank << 16) | addr;
+    g_claims[((uint32_t)bank << 16 | addr) & 0xFFFFu]++;
     *out = cpu_read8(cpu, bank, addr);
+    cpu->open_bus = *out;   /* the product's claim latches the byte */
     return true;
 }
 /* Write-site attribution probe (S16): what the bridge published as the
@@ -829,6 +834,19 @@ static void load(uint32 pc24, const uint8_t *code, int len) {
     memcpy(&RAM[pc24 & 0xFFFFFF], code, (size_t)len);
 }
 
+
+/* With the reverse-debugger build switch on, the debug step loop calls debug_on_block_enter per interpreted
+ * instruction once a debugger is attached; the fixture records the calls. */
+uint64_t g_main_cpu_cycles_estimate;   /* saved state in the product; the real hook adds 24 per call */
+static unsigned g_rdb_hook_calls;
+static uint32_t g_rdb_hook_pcs[8];
+void debug_on_block_enter(uint32_t pc, uint32_t a, uint32_t x, uint32_t y) {
+    (void)a; (void)x; (void)y;
+    g_main_cpu_cycles_estimate += 24;   /* what debug_server.c's hook does */
+    if (g_rdb_hook_calls < 8) g_rdb_hook_pcs[g_rdb_hook_calls] = pc;
+    g_rdb_hook_calls++;
+}
+
 static unsigned hook_order,hook_a,hook_b,hook_c,hook_dest;
 static void observe_a(CpuState *cpu,uint32_t pc) {
     (void)pc;++hook_a;hook_order=hook_order*10+1;cpu->X=0x23;
@@ -956,9 +974,10 @@ static int s18_same(const S18Run *a, const S18Run *b) {
 }
 static void s18_print(const char *what, const S18Run *r) {
     printf("    %s: rc=%d site=%d master=%llu cycles=%llu resume=$%06X A=%04X "
-           "S=%04X P=%02X flushes=%u interpreted=%u\n", what, r->rc, r->site,
+           "S=%04X P=%02X flushes=%u interpreted=%u ob=%02X ram=%llx x=%04X y=%04X\n", what, r->rc, r->site,
            (unsigned long long)r->master, (unsigned long long)r->cycles,
-           (unsigned)r->resume, r->a, r->s, r->p, r->syncs, r->interpreted);
+           (unsigned)r->resume, r->a, r->s, r->p, r->syncs, r->interpreted, (unsigned)r->open_bus,
+           (unsigned long long)r->ram_sum, (unsigned)r->x, (unsigned)r->y);
 }
 
 /* S19: one whole-program run of `code` at $00:8A00 to a master deadline, the
@@ -1694,6 +1713,7 @@ int main(int argc, char **argv) {
 #else
     setenv("SNESRECOMP_TIER2_JOURNAL", journal, 1);
 #endif
+    interp_bridge_set_diagnostics(1);   /* the S16 edge-ring checks below need the rings */
     RAM = malloc(MEMSZ);
     g_test_cart.type = CART_LOROM;
     g_test_snes.cart = &g_test_cart;
@@ -3336,7 +3356,11 @@ int main(int argc, char **argv) {
       printf("[S18] step cap before the deadline: replay stops at the cap\n");
       g_s18_span = 200000000;
       { const S18Run s = s18_run(wait, sizeof wait, 0, 1);
-        const S18Run d = s18_run(wait, sizeof wait, 0x008904, 1);
+        S18Run d = s18_run(wait, sizeof wait, 0x008904, 1);
+        /* With the fused ROM read, the exit's look at the resume PC (bridge_peek8 -> the claim) latches the open bus in the
+         * spinning run only; that is how the product (integration) already behaves, and the fixture's claim latches like
+         * the product's. The latch is the one thing a replay does not repeat, so the step-cap comparison leaves it out. */
+        if (SNESRECOMP_INTERP_FUSED_ROM_READ) d.open_bus = s.open_bus;
         if (!s18_same(&s, &d)) { s18_print("spin", &s); s18_print("replay", &d); }
         CHECK(s18_same(&s, &d) && s.site == INTERP_RESUME_SITE_STEP_CAP &&
               s.master < 1000 + g_s18_span && d.interpreted * 10 < s.interpreted,
@@ -4246,6 +4270,134 @@ int main(int argc, char **argv) {
     g_test_refresh_point = UINT64_MAX;
     unsetenv("SNESRECOMP_TIMING_REF");
     printf("S8e the block head is one compare; the edge event charges refresh then the HDMA halt as the interpreter does\n");
+
+
+
+
+
+    /* S-CRASHLOG: the user switch (snesrecomp_crash_log_enable) selects the diagnostic variants of the interpreter and the
+     * GSU. Off, a dump prints one hint line naming the switch instead of empty history sections; on, it prints the
+     * history (here the step ring entries of a short routine). */
+    { uint8_t c[] = {0xA9,0x09, 0xEA, 0x60};
+      char *text[2] = {NULL, NULL}; size_t len[2] = {0, 0};
+      uint64_t clk[2]; uint16_t a[2];
+      for (int pass = 0; pass < 2; pass++) {
+        memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+        load(0x8000, c, sizeof c);
+        cpu_push_jsr_return_frame(&g_c);
+        interp_bridge_set_diagnostics(0);
+        g_test_gsu_trace = 0;
+        if (pass == 1) snesrecomp_crash_log_enable();
+        CHECK(interp_bridge_rings_enabled() == pass && superfx_trace_enabled() == pass,
+              "S-CRASHLOG pass %d: the switch must select the variants (interp %d, gsu %d)", pass,
+              interp_bridge_rings_enabled(), superfx_trace_enabled());
+        CHECK(interp_bridge_run(&g_c, 0x008000) == 1, "S-CRASHLOG pass %d: rc", pass);
+        clk[pass] = g_c.master_cycles; a[pass] = g_c.A;
+        FILE *m = open_memstream(&text[pass], &len[pass]);
+        interp_bridge_dump_recent(16, m);
+        fclose(m);
+      }
+      interp_bridge_set_diagnostics(1);
+      CHECK(clk[0] == clk[1] && a[0] == a[1], "S-CRASHLOG: state differs between the loops (%llu/%llu)",
+            (unsigned long long)clk[0], (unsigned long long)clk[1]);
+      CHECK(strstr(text[0], "SNESRECOMP_CRASH_LOG") && strstr(text[0], "not recorded") && !strstr(text[0], "[interp_recent] last"),
+            "S-CRASHLOG: dump with the rings off must print the hint only:\n%s", text[0]);
+      CHECK(strstr(text[1], "[interp_recent] last") && strstr(text[1], "$008000") && !strstr(text[1], "not recorded"),
+            "S-CRASHLOG: dump with the rings on must print the history:\n%s", text[1]);
+      free(text[0]); free(text[1]);
+      printf("S-CRASHLOG switch selects the variants, dumps hint or print\n"); }
+
+    /* S-OPPEEK: the step head's opcode fetch and the interpreter's own fetch of it resolve a plain ROM mapping once
+     * instead of twice. Same routine both ways: registers, stack, master clock, cycles and the open-bus latch are
+     * identical; the claims at the opcode addresses are 2 per instruction with the old double lookup and 1 now
+     * (the operand reads are single either way). Only in a build whose bridge uses the fused ROM claim. */
+    { uint8_t c[] = {0xA9,0x09, 0xEA, 0x60};   /* LDA #$09 ; NOP ; RTS */
+      uint64_t clk[2], cyc[2]; uint16_t a[2], sp[2]; uint8_t ob[2]; unsigned head[2][3];
+      for (int pass = 0; pass < 2; pass++) {
+        memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+        load(0x8000, c, sizeof c);
+        cpu_push_jsr_return_frame(&g_c);
+        memset(g_claims, 0, sizeof g_claims);
+        interp_bridge_set_op_peek(pass == 1);
+        CHECK(interp_bridge_run(&g_c, 0x008000) == 1, "S-OPPEEK pass %d: rc", pass);
+        clk[pass] = g_c.master_cycles; cyc[pass] = g_c.cycles; a[pass] = g_c.A; sp[pass] = g_c.S; ob[pass] = g_c.open_bus;
+        head[pass][0] = g_claims[0x8000]; head[pass][1] = g_claims[0x8002]; head[pass][2] = g_claims[0x8003];
+      }
+      interp_bridge_set_op_peek(1);
+      CHECK(clk[0] == clk[1] && cyc[0] == cyc[1] && a[0] == a[1] && sp[0] == sp[1] && ob[0] == ob[1],
+            "S-OPPEEK: state differs: clock %llu/%llu cycles %llu/%llu A %04X/%04X S %04X/%04X open bus %02X/%02X",
+            (unsigned long long)clk[0], (unsigned long long)clk[1], (unsigned long long)cyc[0], (unsigned long long)cyc[1],
+            a[0], a[1], sp[0], sp[1], ob[0], ob[1]);
+#if SNESRECOMP_INTERP_FUSED_ROM_READ
+      CHECK(head[0][0] == 2 && head[0][1] == 2 && head[0][2] == 2 && head[1][0] == 1 && head[1][1] == 1 && head[1][2] == 1,
+            "S-OPPEEK: opcode claims old %u/%u/%u new %u/%u/%u, exp 2/2/2 and 1/1/1", head[0][0], head[0][1], head[0][2],
+            head[1][0], head[1][1], head[1][2]);
+#endif
+      (void)head;
+      printf("S-OPPEEK opcode resolved once, same state\n"); }
+
+    /* S-DIAG: the diagnostic rings are decided once and never change what runs. The same scripted routine (a loop,
+     * a call to an interpreted subroutine, a store) is run with the rings off and on: registers, stack, master
+     * clock, cycle count and the RAM it wrote are identical; the edge ring records nothing when off and the five
+     * records of S16 when on. */
+    { uint8_t code[] = {0xA2,0x05, 0xCA, 0xD0,0xFD, 0x8D,0x20,0x04, 0x20,0x00,0x82, 0x60};
+      uint8_t callee[] = {0xA9,0x33, 0x60};
+      uint64_t clk[2], cyc[2], edges[2]; uint16_t a[2], x[2], sp[2]; uint8_t st[2];
+      for (int pass = 0; pass < 2; pass++) {
+        memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+        load(0x8400, code, sizeof code); load(0x8200, callee, sizeof callee);
+        cpu_push_jsr_return_frame(&g_c);
+        interp_bridge_set_diagnostics(pass);
+        const uint64_t e0 = interp_bridge_edge_total();
+        CHECK(interp_bridge_run(&g_c, 0x008400) == 1, "S-DIAG pass %d: rc", pass);
+        edges[pass] = interp_bridge_edge_total() - e0;
+        clk[pass] = g_c.master_cycles; cyc[pass] = g_c.cycles; a[pass] = g_c.A; x[pass] = g_c.X;
+        sp[pass] = g_c.S; st[pass] = RAM[0x0420];
+      }
+      interp_bridge_set_diagnostics(1);
+      CHECK(clk[0] == clk[1] && cyc[0] == cyc[1] && a[0] == a[1] && x[0] == x[1] && sp[0] == sp[1] && st[0] == st[1],
+            "S-DIAG: rings off/on differ: clock %llu/%llu cycles %llu/%llu A %04X/%04X X %04X/%04X S %04X/%04X",
+            (unsigned long long)clk[0], (unsigned long long)clk[1], (unsigned long long)cyc[0],
+            (unsigned long long)cyc[1], a[0], a[1], x[0], x[1], sp[0], sp[1]);
+      CHECK(edges[0] == 0 && edges[1] > 0, "S-DIAG: edge records off=%llu on=%llu, exp 0 and >0",
+            (unsigned long long)edges[0], (unsigned long long)edges[1]);
+      printf("S-DIAG rings off/on run identically\n"); }
+
+    /* S-RDB: the same scripted routine gives the same state and clocks whichever step loop runs it. Without the
+     * reverse-debugger switch there is one loop (no hook exists). With it, the plain loop calls no hook; after
+     * interp_bridge_debugger_attached() the debug loop calls the hook once per interpreted instruction (pc 008000,
+     * 008002) and the registers, stack and master clock are the same. */
+    { uint8_t c[] = {0xA9,0x09, 0x60};
+      uint64_t clk[2], est[2]; uint16_t a[2], sp[2];
+      for (int pass = 0; pass < 2; pass++) {
+        memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+        load(0x8000, c, sizeof c);
+        cpu_push_jsr_return_frame(&g_c);
+        g_main_cpu_cycles_estimate = 1000;
+#if SNESRECOMP_REVERSE_DEBUG
+        g_rdb_hook_calls = 0;
+        if (pass == 1) interp_bridge_debugger_attached();
+#else
+        if (pass == 1) interp_bridge_debugger_attached();   /* a no-op without the switch */
+#endif
+        CHECK(interp_bridge_run(&g_c, 0x008000) == 1, "S-RDB pass %d: rc", pass);
+        clk[pass] = g_c.master_cycles; a[pass] = g_c.A; sp[pass] = g_c.S; est[pass] = g_main_cpu_cycles_estimate;
+#if SNESRECOMP_REVERSE_DEBUG
+        if (pass == 0)
+          CHECK(g_rdb_hook_calls == 0, "S-RDB: plain loop called the debugger hook %u times", g_rdb_hook_calls);
+        else
+          CHECK(g_rdb_hook_calls == 2 && g_rdb_hook_pcs[0] == 0x008000 && g_rdb_hook_pcs[1] == 0x008002,
+                "S-RDB: debug loop hook calls %u pcs %06X %06X, exp 2 at 008000 008002", g_rdb_hook_calls,
+                (unsigned)g_rdb_hook_pcs[0], (unsigned)g_rdb_hook_pcs[1]);
+#endif
+      }
+      /* the pacing estimate is saved state: identical with the debug loop on or off (and untouched by the hook) */
+      CHECK(est[0] == est[1] && est[0] == 1000, "S-RDB: g_main_cpu_cycles_estimate %llu/%llu, exp 1000/1000",
+            (unsigned long long)est[0], (unsigned long long)est[1]);
+      CHECK(clk[0] == clk[1] && a[0] == a[1] && sp[0] == sp[1],
+            "S-RDB: state differs between loops: clock %llu/%llu A %04X/%04X S %04X/%04X",
+            (unsigned long long)clk[0], (unsigned long long)clk[1], a[0], a[1], sp[0], sp[1]);
+      printf("S-RDB step-loop variants agree (switch %d)\n", SNESRECOMP_REVERSE_DEBUG); }
 
     printf("\n==== interp_bridge Phase-1: %d/%d checks passed ====\n", g_check - g_fail, g_check);
     if (g_fail) { printf("RESULT: FAIL (%d)\n", g_fail); return 1; }

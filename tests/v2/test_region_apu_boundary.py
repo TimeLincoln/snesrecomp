@@ -46,7 +46,7 @@ def test_region_block_head_is_one_compare():
     paired_calls = list(re.finditer(r"cpu_dispatch_pc_paired\([^;]+;", bridge))
     assert len(paired_calls) == 2
     for call in paired_calls:
-        assert re.match(r"(?:\s*if \(g_interp_hb_stats_on[^\n]*;)?"  # the handback counters' run-end report, which charges nothing
+        assert re.match(r"(?:\s*if \((?:diag && )?g_interp_hb_stats_on[^\n]*;)?"  # the handback counters' run-end report, which charges nothing
                         r"(?s:\s*if \(resume_fn && resume_hrv == HRV_OWNER_ROOT.*?\n {16}\})?"  # an owner root leaving is checked, nothing charged
                         # the SA-1 log's end of the compiled run's last instruction (its cycles, then the beam walk the interpreter makes after each)
                         r"(?s:\s*if \(__builtin_expect\(s_alog\.active, 0\)\) \{.*?\n {16}\})?"

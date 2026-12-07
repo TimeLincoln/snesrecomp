@@ -157,10 +157,94 @@ static void exercise(uint8 type, const char *name, uint32_t ram_size) {
     }
 }
 
+/* The ROM page table against the per-access derivation, through the CPU bus: for synthetic plain carts, every bank at page
+ * edges and a dense sample, cpu_read8 and cpu_read8_plain_rom give the same value, leave the same open-bus latch and the same
+ * cart bus address with the table as with it dropped (the old path). Hardware registers are skipped: they do not depend
+ * on the cart. The cycle class of an access is a function of bank and address alone, which the table does not touch. */
+static uint8 g_diff_rom[0x600000];
+
+static void diff_one(CpuState *cpu, Cart *cart, uint8 bank, uint16 addr, const char *name) {
+    if ((bank <= 0x3f || (bank >= 0x80 && bank <= 0xbf)) && addr >= 0x2000 && addr < 0x6000) return;
+    /* $FE-$FF below $8000 with cart RAM on a LoROM map: neither RAM (cpu_sram_offset stops at $FD) nor ROM; the old bus reaches
+     * the RomPtr failure there, which this fixture's RomPtr cannot survive. */
+    if (cart->ramSize > 0 && cart_is_lorom_map(cart) && bank >= 0xfe && addr < 0x8000) return;
+    uint8 value[2], latch[2], plain_value[2] = {0, 0};
+    uint32_t bus[2];
+    bool plain[2];
+    uint8 saved_plain = cart->romPagePlain;
+    static uintptr_t saved_bias[2048];
+    static uint8 saved_cls[2048];
+    memcpy(saved_bias, cart->romPageBias, sizeof saved_bias);
+    memcpy(saved_cls, cart->romPageClass, sizeof saved_cls);
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass == 1) {   /* the old path: no table */
+            memset(cart->romPageBias, 0, sizeof cart->romPageBias);
+            memset(cart->romPageClass, 0, sizeof cart->romPageClass);
+            cart->romPagePlain = 0;
+        }
+        cpu->open_bus = 0x5a;
+        cart->cpuBusAddress = 0xdeadbeef;
+        value[pass] = cpu_read8(cpu, bank, addr);
+        latch[pass] = cpu->open_bus;
+        bus[pass] = cart->cpuBusAddress;
+        cpu->open_bus = 0x5a;
+        cart->cpuBusAddress = 0xdeadbeef;
+        plain[pass] = cpu_read8_plain_rom(cpu, bank, addr, &plain_value[pass]);
+        if (plain[pass]) {
+            if (cpu->open_bus != plain_value[pass]) { fprintf(stderr, "FAIL: %s plain latch\n", name); g_failures++; }
+            if (cart->cpuBusAddress != (((uint32_t)bank << 16) | addr)) { fprintf(stderr, "FAIL: %s plain bus address\n", name); g_failures++; }
+        }
+    }
+    memcpy(cart->romPageBias, saved_bias, sizeof saved_bias);
+    memcpy(cart->romPageClass, saved_cls, sizeof saved_cls);
+    cart->romPagePlain = saved_plain;
+    if (value[0] != value[1] || latch[0] != latch[1] || bus[0] != bus[1] ||
+        plain[0] != plain[1] || (plain[0] && plain_value[0] != plain_value[1])) {
+        if (g_failures < 40)
+            fprintf(stderr, "FAIL: %s $%02x:%04x table value=%02x latch=%02x bus=%06x plain=%d/%02x, old value=%02x latch=%02x "
+                    "bus=%06x plain=%d/%02x\n", name, bank, addr, value[0], latch[0], (unsigned)bus[0], plain[0], plain_value[0],
+                    value[1], latch[1], (unsigned)bus[1], plain[1], plain_value[1]);
+        g_failures++;
+    }
+}
+
+static void differential(uint8 type, const char *name, uint32_t rom_size, uint32_t ram_size) {
+    static Snes snes;
+    static Cart cart;
+    static CpuState cpu;
+    static uint8 ram[0x20000];
+    memset(&snes, 0, sizeof snes);
+    memset(&cart, 0, sizeof cart);
+    reset_cpu(&cpu, ram);
+    for (uint32_t i = 0; i < rom_size; i++) g_diff_rom[i] = (uint8)(i * 31u + (i >> 8) * 7u + (i >> 16) + 1u);
+    g_snes = &snes;
+    snes.cart = &cart;
+    cart.snes = &snes;
+    cart_load(&cart, type, g_diff_rom, (int)rom_size, (int)ram_size);
+    g_sram = cart.ram;
+    g_sram_size = (int)ram_size;
+    check_int(name, cart.romPagePlain, 1);
+    for (unsigned bank = 0; bank < 256; bank++) {
+        for (unsigned page = 0; page < 8; page++) {
+            static const unsigned pts[] = {0, 1, 0x800, 0x1000, 0x1ffe, 0x1fff};
+            for (unsigned i = 0; i < sizeof pts / sizeof pts[0]; i++)
+                diff_one(&cpu, &cart, (uint8)bank, (uint16)((page << 13) + pts[i]), name);
+        }
+        for (unsigned addr = bank & 0x3f; addr < 0x10000; addr += 0x3d1)
+            diff_one(&cpu, &cart, (uint8)bank, (uint16)addr, name);
+    }
+}
+
 int main(void) {
     exercise(CART_HIROM, "HiROM", 0);
     exercise(CART_LOROM, "LoROM", 0);
     exercise(CART_HIROM, "HiROM+RAM", 0x2000);
+    differential(CART_LOROM, "LoROM 512K", 0x80000, 0);
+    differential(CART_LOROM, "LoROM 3M + RAM", 0x300000, 0x2000);
+    differential(CART_HIROM, "HiROM 1M", 0x100000, 0);
+    differential(CART_HIROM, "HiROM 4M + RAM", 0x400000, 0x2000);
+    differential(CART_EXHIROM, "ExHiROM 6M + RAM", 0x600000, 0x2000);
+    differential(CART_EXLOROM, "ExLoROM 5M + RAM", 0x500000, 0x2000);
     if (g_failures) return 1;
     puts("cart_unmapped_read_test: PASS");
     return 0;

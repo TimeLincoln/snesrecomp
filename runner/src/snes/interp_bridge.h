@@ -299,6 +299,21 @@ int interp_bridge_lle_took_quiescent(void);
  * clock reaches this value.  Event-driven game schedulers use this to prevent
  * a productive CPU/MMIO loop from running across multiple vblanks atomically. */
 void interp_bridge_set_master_deadline(uint64_t master_clock);
+/* A debugger attached (debug server): with the reverse-debugger build switch, later interpreter runs use the debug
+ * step loop and an armed deadline is pulled to now. No effect without the switch. */
+void interp_bridge_debugger_attached(void);
+/* The interpreter's diagnostic rings and handback counters (edge ring, step ring, interp_hb_stats_*) are decided
+ * once per process (debug-rings build, SNESRECOMP_HANDBACK_STATS, SNESRECOMP_INTERP_TRACE, SNESRECOMP_INTERP_RINGS=1).
+ * This overrides the decision for runs that start afterwards (tests, a host that wants the rings at run time);
+ * emulated state is the same either way. */
+void interp_bridge_set_diagnostics(int on);
+/* User switch for verbose crash logs: record the interpreter's step/edge rings and the GSU trace ring (variant loops chosen
+ * once, so nothing is paid per instruction when off). Env SNESRECOMP_CRASH_LOG=1 does the same without a call. */
+void snesrecomp_crash_log_enable(void);
+int interp_bridge_rings_enabled(void);
+/* The step head's opcode fetch leaves a stable ROM byte for the interpreter's own fetch of it, which then does not
+ * resolve the mapping again (the effects are the same). Always on; off only so a test can run both ways. */
+void interp_bridge_set_op_peek(int on);
 void interp_bridge_reset_dynamic_cache(void);
 
 /* Optional H/V IRQ deadline for region-paced compiled code. The interpreter

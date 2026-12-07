@@ -14,6 +14,9 @@
 #endif
 
 // Reverse debugger build flag. See snesrecomp/REVERSE_DEBUGGER.md.
+// Default 0 (release). With 1, the interpreter step loop also exists in a debug variant with the per-instruction
+// debugger hook; a run starts in it once a debugger has attached (g_rdb_attached, set by
+// interp_bridge_debugger_attached from the debug server's accept), and the attach pulls an armed deadline to now.
 // When 0: the generator emits raw `g_ram[x] = val` stores exactly as it
 // always has; no hooks are compiled; zero runtime cost. When 1: the
 // generator must be rerun with `recomp.py --reverse-debug` so every WRAM
@@ -24,7 +27,7 @@
 // is a no-op silently; mixing a non-debug build with debug generated C
 // fails to link.
 #ifndef SNESRECOMP_REVERSE_DEBUG
-#define SNESRECOMP_REVERSE_DEBUG 1
+#define SNESRECOMP_REVERSE_DEBUG 0   /* build switch (cmake SNESRECOMP_REVERSE_DEBUG); off in release builds */
 #endif
 
 #if SNESRECOMP_TRACE

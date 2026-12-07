@@ -125,7 +125,8 @@ function(snesrecomp_add_game target)
     target_compile_definitions(${target} PRIVATE
         SNESRECOMP_APPLICATION_ID="${target}"
         SNESRECOMP_GAME_NAME="${_name}"
-        SYSTEM_VOLUME_MIXER_AVAILABLE=0 SNESRECOMP_REVERSE_DEBUG=0
+        SYSTEM_VOLUME_MIXER_AVAILABLE=0
+        SNESRECOMP_REVERSE_DEBUG=$<AND:$<BOOL:${SNESRECOMP_DEBUG_RINGS}>,$<BOOL:${SNESRECOMP_REVERSE_DEBUG}>>
         SNESRECOMP_TITLE_PLAYERS=${_players}
         SNESRECOMP_TITLE_WIDESCREEN=$<BOOL:${_widescreen}>
         ${GAME_DEFINITIONS})
