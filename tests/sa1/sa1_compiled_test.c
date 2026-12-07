@@ -774,6 +774,14 @@ static void switch_mapping_holds(void) {
   sa1_destroy(a);
 }
 
+typedef struct { SaveLoadInfo io; unsigned char bytes[1u << 16]; size_t pos; bool load; } Snap;
+static void snap_data(SaveLoadInfo *io, void *data, size_t size) {
+  Snap *sn = (Snap *)io;
+  if (size > sizeof sn->bytes - sn->pos) exit(90);
+  if (sn->load) memcpy(data, sn->bytes + sn->pos, size); else memcpy(sn->bytes + sn->pos, data, size);
+  sn->pos += size;
+}
+
 /* ---- 9: reset, state load and log restart reach the compiled state (rule 5: nothing compiled-specific is saved) ------------------- */
 static void restart_reaches_compiled_state(void) {
   static uint8_t bw_a[BWRAM_SIZE], bw_b[BWRAM_SIZE];
@@ -786,6 +794,16 @@ static void restart_reaches_compiled_state(void) {
   Sa1C *S = a->comp;
   S->lh_off_until = 1234567; S->lh_active = 1; S->lh_head = 0x8403; S->irq_depth = 3; S->nest = 2; S->ipend_valid = 1; S->map_valid = true;
   /* cpu_clock_restart -> cpu_log_restart -> sa1_cpu_log_reset: the log starts over at the clock given; the SA-1's own state is kept */
+  /* a SAVE leaves the compiled tier's state (and the path) alone; a LOAD starts it over */
+  static Snap sv;
+  memset(&sv, 0, sizeof sv);
+  sv.io.func = snap_data;
+  sa1_saveload(a, &sv.io);
+  check(S->lh_active && S->lh_off_until == 1234567 && S->irq_depth == 3 && S->map_valid, "a save does not touch the compiled state");
+  sv.load = true; sv.io.loading = true; sv.pos = 0;
+  sa1_saveload(a, &sv.io);
+  check(!S->lh_active && !S->lh_off_until && !S->irq_depth && !S->map_valid, "a load clears the compiled state");
+  S->lh_off_until = 1234567; S->lh_active = 1; S->lh_head = 0x8403; S->irq_depth = 3; S->nest = 2; S->ipend_valid = 1; S->map_valid = true;
   sa1_cpu_log_reset(a);
   sa1_cpu_log_reset(b);
   check(!S->lh_active && !S->lh_off_until && !S->irq_depth && !S->nest && !S->ipend_valid && !S->map_valid,
