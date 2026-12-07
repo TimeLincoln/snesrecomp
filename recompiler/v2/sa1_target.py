@@ -20,7 +20,7 @@ import re
 import pathlib
 import sys
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 
 _THIS_DIR = pathlib.Path(__file__).resolve().parent
 _RECOMPILER_DIR = _THIS_DIR.parent
@@ -35,7 +35,7 @@ from v2 import sa1_shapes  # noqa: E402
 from v2.target import Target  # noqa: E402
 
 SA1_MASTER_CLOCKS_PER_CPU_CYCLE = 2
-ABI_VERSION = 2
+ABI_VERSION = 3
 
 # What the compiled tier never makes: software interrupts, halts, block moves (one byte per step, interrupt points inside) and
 # XCE (changes the variant's E assumption). They are interpreted, one instruction at a time.
@@ -589,22 +589,23 @@ def _bank_set(insn, target_pc24: int) -> List[str]:
     return [f"cpu->PB = 0x{(target_pc24 >> 16) & 0xFF:02X}u;"] if ((insn.addr ^ target_pc24) >> 16) & 0xFF else []
 
 
-def _transfer(key: Key, insn, core: Core, owner: Dict[Key, Key], fn: Key) -> List[str]:
+def _transfer(key: Key, insn, core: Core, owner: Dict[Key, Key], fn: Key, loopback: bool = False) -> List[str]:
     pc24 = key[0]
     t = core.xfer
 
-    def go(tkey: Key, tpc: int) -> List[str]:
+    def go(tkey: Key, tpc: int, back: bool = False) -> List[str]:
         if tkey in owner and owner[tkey] == fn:
-            return _bank_set(insn, tpc) + [f"goto {label(tkey)};"]
+            lb = [f"SA1C_LOOPBACK(0x{pc24:06X}u, 0x{tpc & 0xFFFFFF:06X}u);"] if back and loopback else []
+            return _bank_set(insn, tpc) + lb + [f"goto {label(tkey)};"]
         return _bank_set(insn, tpc) + [f"return 0x{tpc & 0xFFFFFF:06X}u;"]
 
     done = ["S->nins++;", f"SA1C_EDGE(0x{pc24:06X}u);"]
     if t[0] == "fall":
         return done + go(t[1], t[1][0])
     if t[0] == "jump":
-        return done + go(t[2], t[1])
+        return done + go(t[2], t[1], True)
     if t[0] == "cond":
-        taken = ["sa1c_taken(S, S->clk);", "SA1C_I();", "S->nins++;", f"SA1C_EDGE(0x{pc24:06X}u);"] + go(t[3], t[2])
+        taken = ["sa1c_taken(S, S->clk);", "SA1C_I();", "S->nins++;", f"SA1C_EDGE(0x{pc24:06X}u);"] + go(t[3], t[2], True)
         return [f"if ({t[1]}) {{"] + ["  " + s for s in taken] + ["}"] + done + go(t[4], t[4][0])
     if t[0] == "call":
         target, tkey, fall_key, want = t[1], t[2], t[3], t[4]
@@ -619,7 +620,7 @@ def _transfer(key: Key, insn, core: Core, owner: Dict[Key, Key], fn: Key) -> Lis
     return done + ["return _r;"]
 
 
-def _emit_instruction(key: Key, insn, core: Core, owner: Dict[Key, Key], fn: Key, head: bool) -> List[str]:
+def _emit_instruction(key: Key, insn, core: Core, owner: Dict[Key, Key], fn: Key, head: bool, loopback: bool = False) -> List[str]:
     pc24 = key[0]
     ab = f"ab_{pc24:06X}_{key[1]}{key[2]}"
     mn = d.MODE_STR.get(insn.mode, "?")
@@ -630,7 +631,7 @@ def _emit_instruction(key: Key, insn, core: Core, owner: Dict[Key, Key], fn: Key
     if core.save:
         out.append("    const uint64_t _sv = SA1C_SAVE(cpu);")
     out += ["    " + ln for ln in core.lines]
-    out += ["    " + ln for ln in _transfer(key, insn, core, owner, fn)]
+    out += ["    " + ln for ln in _transfer(key, insn, core, owner, fn, loopback)]
     out.append(f"  {ab}:")
     if core.save:
         out.append("    SA1C_RESTORE(cpu, _sv);")
@@ -663,7 +664,46 @@ def partition(cores: Dict[Key, Core], entries: Iterable[Key]) -> Tuple[Dict[Key,
     return owner, order
 
 
-def emit_function(entry: Key, members: List[Key], found, cores: Dict[Key, Core], owner: Dict[Key, Key]) -> str:
+# Instructions that write memory or registers, push, call, or leave the straight line: a loop with none of them only reads, so it can be
+# a wait loop (the loop engine decides; `wait_loop_branches` only says where handing it the loop is worth a stop).
+_WRITERS = frozenset({"STA", "STX", "STY", "STZ", "TSB", "TRB", "PHA", "PHX", "PHY", "PHP", "PHD", "PHB", "PHK", "PEA", "PEI", "PER",
+                      "JSR", "JSL", "JMP", "JML", "RTS", "RTL", "RTI", "MVN", "MVP", "BRK", "COP", "WAI", "STP", "XCE"})
+
+
+def _writes(insn) -> bool:
+    if insn.mnem in _WRITERS:
+        return True
+    return insn.mnem in _RMW_NAMES and insn.mode != d.ACC
+
+
+def wait_loop_branches(found, cores: Dict[Key, Core]) -> FrozenSet[Key]:
+    """The branches and jumps of `cores` that flow backward (same bank, target <= the instruction) over a range of instructions that
+    contains no store, push, call, return or indirect jump: the candidates for the loop engine's hand-off (SA1C_LOOPBACK)."""
+    by_bank: Dict[int, List[Tuple[int, object]]] = {}
+    for k in sorted(found):
+        by_bank.setdefault(k[0] >> 16, []).append((k[0] & 0xFFFF, found[k]))
+    out = set()
+    for k, core in cores.items():
+        t = core.xfer
+        if t[0] == "jump":
+            target = t[1]
+        elif t[0] == "cond":
+            target = t[2]
+        else:
+            continue
+        if (target >> 16) != (k[0] >> 16) or (target & 0xFFFF) > (k[0] & 0xFFFF):
+            continue
+        lo, hi = target & 0xFFFF, k[0] & 0xFFFF
+        if hi - lo > 0x100:
+            continue
+        if any(lo <= pc <= hi and _writes(insn) for pc, insn in by_bank.get(k[0] >> 16, [])):
+            continue
+        out.add(k)
+    return frozenset(out)
+
+
+def emit_function(entry: Key, members: List[Key], found, cores: Dict[Key, Core], owner: Dict[Key, Key],
+                  loops: FrozenSet[Key] = frozenset()) -> str:
     heads = {entry}
     for k in members:
         t = cores[k].xfer
@@ -675,7 +715,7 @@ def emit_function(entry: Key, members: List[Key], found, cores: Dict[Key, Core],
     out += [f"  case {_key_const(k)}: goto {label(k)};" for k in members]
     out += ["  default: return (key & 0xFFFFFFu) | SA1C_STOP;", "  }"]
     for k in members:
-        out += _emit_instruction(k, found[k], cores[k], owner, entry, k in heads)
+        out += _emit_instruction(k, found[k], cores[k], owner, entry, k in heads, k in loops)
     out.append("}")
     return "\n".join(out)
 
@@ -691,6 +731,7 @@ def emit_units(rom: bytes, found: Dict[Key, object], entries: Iterable[Key], sha
         except Unsupported as e:
             skipped[k] = str(e)
     owner, order = partition(cores, entries)
+    loops = wait_loop_branches(found, cores)
     members: Dict[Key, List[Key]] = {e: [] for e in order}
     for k in sorted(owner):
         members[owner[k]].append(k)
@@ -703,7 +744,7 @@ def emit_units(rom: bytes, found: Dict[Key, object], entries: Iterable[Key], sha
     for n, chunk in enumerate(chunks):
         out = ["/* Generated by recompiler/v2/sa1_target.py (designs/sa1-compile.md): do not edit. */", '#include "sa1c_gen.h"', ""]
         for e in chunk:
-            out.append(emit_function(e, members[e], found, cores, owner))
+            out.append(emit_function(e, members[e], found, cores, owner, loops))
             out.append("")
         files[f"sa1c_gen_{n:03d}.c"] = "\n".join(out)
     tab = ["/* Generated by recompiler/v2/sa1_target.py: the SA-1 resume table (every compiled instruction edge), sorted by (pc24, m, x). */",

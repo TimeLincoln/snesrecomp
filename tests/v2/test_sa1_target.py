@@ -216,6 +216,23 @@ def test_interpreted_instructions():
         raise AssertionError("expected Unsupported")
 
 
+def test_wait_loop_heads_are_marked_when_the_loop_only_reads():
+    # 8000: LDA $3000 ; 8003: BNE $8000        (reads only: marked)
+    # 8010: STA $3000 ; 8013: BNE $8010        (stores: not marked)
+    rom = _rom({0x8000: bytes.fromhex("AD0030 D0FB".replace(" ", "")), 0x8010: bytes.fromhex("8D0030 D0FB".replace(" ", ""))})
+    found = t.discover(rom, [(0x008000, 1, 1), (0x008010, 1, 1)])
+    cores = {k: t.emit_core(found[k], k[1], k[2], _shapes()) for k in found}
+    loops = t.wait_loop_branches(found, cores)
+    assert (0x008003, 1, 1) in loops and (0x008013, 1, 1) not in loops
+    files, _ = t.generate(rom, [(0x008000, 1, 1)], _shapes())
+    src = files["sa1c_gen_000.c"]
+    assert "SA1C_LOOPBACK(0x008003u, 0x008000u);" in src
+    # the check is on the taken path only, after the edge, before the goto
+    i = src.index("SA1C_LOOPBACK(")
+    assert src.rindex("SA1C_EDGE(0x008003u);", 0, i) < i < src.index("goto L_008000_11;", i)
+    assert src.count("SA1C_LOOPBACK(") == 1
+
+
 def test_functions_blocks_and_table():
     rom = _rom({0x8000: bytes.fromhex("C230 A90100 201080 D0F8 EA 60".replace(" ", "")),
                 0x8010: bytes.fromhex("E220 60")})
@@ -233,7 +250,7 @@ def test_functions_blocks_and_table():
     rows = re.findall(r"\{0x([0-9A-F]{6})u, 0x[0-9A-F]{6}u, (\d), (\d), 0x", files["sa1c_gen_table.c"])
     keys = [(int(pc, 16), int(m), int(x)) for pc, m, x in rows]
     assert keys == sorted(keys) and len(keys) == len(set(keys)) and (0x008002, 0, 0) in keys
-    assert "Sa1cTable s_table = {2u," in files["sa1c_gen_table.c"]
+    assert "Sa1cTable s_table = {3u," in files["sa1c_gen_table.c"]
     assert "uint32_t sa1c_f_008000_11(Sa1C *S, uint32_t key);" in files["sa1c_gen.h"]
     for name, text in files.items():
         for bad in FORBIDDEN:

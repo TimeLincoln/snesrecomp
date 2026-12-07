@@ -60,6 +60,7 @@ static void sa1c_refresh(Sa1C *S) {
 static void sa1c_pull(Sa1C *S) {
   S->lim_time = 0;
   S->due = 0;
+  S->ldue = 0;
   S->lim[0] = S->lim[1] = S->lim[2] = S->lim[3] = 0;
 }
 
@@ -73,6 +74,7 @@ static void sa1c_set_limits(Sa1C *S, uint64_t target) {
   else if (t != UINT64_MAX && S->dev_clk + t - 1 < lt) lt = S->dev_clk + t - 1;
   S->lim_time = lt;
   S->due = lt;
+  S->ldue = S->lh_on ? 0 : lt;   /* a backward flow into a wait-loop candidate stops the run while the loop engine may take the loop over */
   sa1c_refresh(S);
 }
 
@@ -198,6 +200,7 @@ static void sa1c_enter(Sa1 *sa1, Sa1C *S, uint64_t target) {
   S->gfrom = sa1->grant_from;
   S->nins = 0;
   S->ob = sa1->open_bus;
+  S->lh_on = !sa1->noskip && sa1->instructions >= S->lh_off_until;
   sa1->interrupt_vector_kind = 0;
   sa1c_set_limits(S, target);
 }
@@ -288,6 +291,52 @@ static bool sa1c_ready(const Sa1 *sa1, const Sa1C *S) {
   return true;
 }
 
+/* ---- Wait-loop hand-off (designs/sa1-compile.md section 7) -------------------------------------------------------------------- */
+
+/* A compiled run reached a backward flow into a wait-loop candidate: the interpreter's loop engine takes the loop over from this
+ * edge, exactly as sa1_step_end + loop_note would have at the instruction that flowed back (the head is set, the history is
+ * void, this is visit 0, the interrupt poll stored as step_end stores it). From here the interpreter makes the iterations
+ * (with the loop's records and templates) until the engine's loop is left or given up, so sleeping/skipping/replay and
+ * everything the lock log decides are the interpreter's own code on the interpreter's own history. Nothing here polls for an
+ * interrupt: the engine's key holds the interrupt state and the timer match bounds a skip (rule 6). */
+static void sa1c_loop_handoff(Sa1 *sa1, Sa1C *S, uint32_t head, uint64_t target) {
+  Sa1Loop *L = &sa1->loop;
+  const Interp816 *c = sa1->cpu;
+  if (!S->lh_on || c->waiting || c->stopped || sa1->dma.kind || sa1->observer) return;
+  if (sa1->io.sa1_reset || sa1->io.sa1_ready) return;
+  sa1->step.pending = poll_interrupt(sa1, c->i);   /* sa1_step_end's poll at the last cycle (a compiled run changes nothing between) */
+  sa1->step.pending_polled = true;
+  L->head = head;
+  L->head_valid = true;
+  loop_restart(L);
+  L->writes_seen = sa1->writes;
+  L->ext_seen = sa1->ext_writes;
+  L->last_visit_ins = sa1->instructions;
+  S->lh_active = 1;
+  S->lh_head = head;
+  S->lh_ins0 = sa1->instructions;
+  S->loop_handoffs++;
+  loop_visit(sa1, target);
+}
+
+/* Whether the loop engine holds the SA-1 in the loop it was handed: the interpreter keeps making instructions while it does. It
+ * does while the head is the one handed over, a visit is recorded, the pc is inside the loop (head .. the branch that flowed back)
+ * and the loop is either verified or has not yet had its first 2048 instructions: a loop whose registers never repeat (a counter)
+ * is given up and the compiled tier runs it for the next 50000 instructions. */
+static bool sa1c_loop_armed(Sa1 *sa1, Sa1C *S, uint32_t pc24) {
+  const Sa1Loop *L = &sa1->loop;
+  if (!S->lh_active) return false;
+  if (!L->head_valid || L->head != S->lh_head || !L->visits) return false;
+  if ((pc24 ^ S->lh_head) >> 16 || (uint16_t)pc24 < (uint16_t)S->lh_head || (uint16_t)pc24 > (uint16_t)S->lh_from) return false;
+  if (!L->cert && sa1->instructions - S->lh_ins0 > 2048) {
+    S->lh_off_until = sa1->instructions + 50000;
+    S->lh_active = 0;
+    S->loop_giveups++;
+    return false;
+  }
+  return true;
+}
+
 /* ---- The run loop ---------------------------------------------------------------------------------------------------------- */
 
 uint32_t sa1c_run_to(Sa1 *sa1, uint64_t target) {
@@ -299,6 +348,8 @@ uint32_t sa1c_run_to(Sa1 *sa1, uint64_t target) {
   while (sa1->master_clock < target) {
     Interp816 *c = sa1->cpu;
     if (sa1->io.sa1_reset || sa1->io.sa1_ready || c->waiting || c->stopped || c->e || sa1->dma.kind || sa1->step.partial) break;
+    /* inside a wait loop the loop engine holds (a verified loop sleeps and skips there): the interpreter's steps */
+    if (S->lh_active && sa1c_loop_armed(sa1, S, ((uint32_t)c->k << 16) | c->pc)) break;
     /* the interrupt poll sa1_step makes at the start of an instruction */
     sa1_request_interrupt(sa1);
     const uint8_t pending = sa1->step.pending_polled ? sa1->step.pending : poll_interrupt(sa1, c->i);
@@ -324,6 +375,7 @@ uint32_t sa1c_run_to(Sa1 *sa1, uint64_t target) {
     S->rti_seen = 0;
     made += S->nins;
     sa1c_leave(sa1, S, next);
+    if (r & SA1C_LOOP) sa1c_loop_handoff(sa1, S, next, target);
     if (rti && S->irq_depth) {   /* RTI check: the same stack, the same place, the same mode as the entry saw */
       S->irq_depth--;
       if (next == S->irq_ret_pc24 && sa1->cpu->sp == S->irq_ret_sp && (uint8_t)((sa1->cpu->mf << 1) | sa1->cpu->xf) == S->irq_ret_mx)
@@ -375,11 +427,11 @@ static void sa1c_free(Sa1 *sa1) {
   if (!S) return;
   if (getenv("SNESRECOMP_SA1_COMPILED_STATS"))
     fprintf(stderr, "[sa1c] insns=%llu stops=%llu no_entry=%llu not_ready=%llu irq_entries=%llu rti_normal=%llu rti_diverted=%llu "
-            "slow_acc=%llu slow_fetch=%llu remaps=%llu\n",
+            "slow_acc=%llu slow_fetch=%llu remaps=%llu loop_handoffs=%llu loop_giveups=%llu\n",
             (unsigned long long)S->insns, (unsigned long long)S->stops, (unsigned long long)S->no_entry,
             (unsigned long long)S->not_ready, (unsigned long long)S->irq_entries, (unsigned long long)S->rti_normal,
             (unsigned long long)S->rti_diverted, (unsigned long long)S->slow_acc, (unsigned long long)S->slow_fetch,
-            (unsigned long long)S->remaps);
+            (unsigned long long)S->remaps, (unsigned long long)S->loop_handoffs, (unsigned long long)S->loop_giveups);
   free((void *)S->hash);
   free(S);
   sa1->comp = NULL;

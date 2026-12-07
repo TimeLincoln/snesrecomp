@@ -11,6 +11,9 @@
  *  3. in-place IRQ and NMI: the entry is the interpreter's, the handler is compiled, its RTI is checked against the entry (normal
  *     return), and a handler that rewrites its return address (a non-normal return) continues where it went, equal to the twin;
  *  4. a register read with effects ($2302) is done by the compiled code in order, equal to the interpreter;
+ *  6. wait loops (designs/sa1-compile.md section 7): a read-only loop is handed to the loop engine at its backward flow; compiled ==
+ *     interpreter (both skip) through the loop, its exit by a scripted S-CPU write, an IRQ and a timer match, and across the lock
+ *     boundaries of logs with refresh, DMA and patterns;
  *  5. the switch off reproduces the interpreter and makes nothing; an SA-1 DMA, emulation mode and another Super MMC mapping make
  *     the run stop or leave the entry unused. */
 #define _POSIX_C_SOURCE 200112L
@@ -152,6 +155,38 @@ static uint32_t f_latch(Sa1C *S, uint32_t key) {
   END(8306)
 }
 
+/* 8400 LDX #0 ; 8403 LDA $3010 ; 8406 BEQ $8403 ; 8408 STA $3011 ; 840B BRA $840B.  A wait loop (it only reads): the backward flow of
+ * the BEQ is a SA1C_LOOPBACK, as the generator marks it. */
+static uint32_t f_wait(Sa1C *S, uint32_t key) {
+  CpuState *cpu = &S->w;
+  switch (key) { KEY(8400, 1, 0); KEY(8403, 1, 0); KEY(8406, 1, 0); KEY(8408, 1, 0); KEY(840B, 1, 0); default: return (key & 0xffffffu) | SA1C_STOP; }
+  INS(8400, 1)
+    SA1C_F(0x008400u, 0xA2); SA1C_F(0x008401u, 0x00); SA1C_F(0x008402u, 0x00);
+    cpu->X = 0; nz16(cpu, cpu->X);
+    S->nins++; SA1C_EDGE(0x008400u); goto L_8403;
+  END(8400)
+  INS(8403, 1)
+    SA1C_F(0x008403u, 0xAD); SA1C_F(0x008404u, 0x10); SA1C_F(0x008405u, 0x30);
+    { const uint8_t v = SA1C_RD8(cpu->DB, 0x3010u); cpu->A = (uint16_t)((cpu->A & 0xFF00u) | v); nz8(cpu, v); }
+    S->nins++; SA1C_EDGE(0x008403u); goto L_8406;
+  END(8403)
+  INS(8406, 0)
+    SA1C_F(0x008406u, 0xF0); SA1C_F(0x008407u, 0xFB);
+    if (cpu->_flag_Z == 1) { sa1c_taken(S, S->clk); SA1C_I(); S->nins++; SA1C_EDGE(0x008406u); SA1C_LOOPBACK(0x008406u, 0x008403u); goto L_8403; }
+    S->nins++; SA1C_EDGE(0x008406u); goto L_8408;
+  END(8406)
+  INS(8408, 0)
+    SA1C_F(0x008408u, 0x8D); SA1C_F(0x008409u, 0x11); SA1C_F(0x00840Au, 0x30);
+    SA1C_WR8(cpu->DB, 0x3011u, (uint8_t)cpu->A);
+    S->nins++; SA1C_EDGE(0x008408u); goto L_840B;
+  END(8408)
+  INS(840B, 1)
+    SA1C_F(0x00840Bu, 0x80); SA1C_F(0x00840Cu, 0xFE); sa1c_taken(S, S->clk); SA1C_I();
+    S->nins++; SA1C_EDGE(0x00840Bu); SA1C_LOOPBACK(0x00840Bu, 0x00840Bu); goto L_840B;
+  END(840B)
+}
+
+
 #define OFF(pc) ((pc) - 0x8000u)
 #define E(pc, op, len, fn) {0x00##pc##u, OFF(0x##pc##u), 1, 0, op, len, fn}
 static const Sa1cEntry s_entries[] = {
@@ -159,6 +194,7 @@ static const Sa1cEntry s_entries[] = {
   E(8200, 0xA2, 3, f_prog), E(8203, 0xBD, 3, f_prog), E(8206, 0x9D, 3, f_prog), E(8209, 0xE8, 1, f_prog), E(820A, 0xE0, 3, f_prog),
   E(820D, 0xD0, 2, f_prog), E(820F, 0x80, 2, f_prog),
   E(8300, 0xAD, 3, f_latch), E(8303, 0x8D, 3, f_latch), E(8306, 0x80, 2, f_latch),
+  E(8400, 0xA2, 3, f_wait), E(8403, 0xAD, 3, f_wait), E(8406, 0xF0, 2, f_wait), E(8408, 0x8D, 3, f_wait), E(840B, 0x80, 2, f_wait),
 };
 static const Sa1cTable s_table = {SA1C_ABI, (uint32_t)(sizeof s_entries / sizeof s_entries[0]), s_entries};
 
@@ -402,6 +438,69 @@ static void interrupts(void) {
   check(diverted[2] > 0, "a rewritten return address was seen at RTI (a non-normal return)");
 }
 
+
+/* ---- 6: wait loops handed to the loop engine ------------------------------------------------------------------------------------ */
+static void arm_irq(Sa1 *c) { c->cpu->i = false; c->io.sa1_irq_enable = true; c->io.sa1_nmi_enable = true; }
+static void act_on(Sa1 *c, int act, uint64_t when) {
+  if (act == 1) sa1_cpu_write(c, 0, 0x3010, 1);          /* the polled byte */
+  if (act == 2) sa1_cpu_write(c, 0, 0x2200, 0x80);       /* an IRQ request */
+  if (act == 3) {                                         /* the timer: a match at clock `when` + 800 */
+    io_write_sa1(c, 0x220a, 0x40);
+    io_write_sa1(c, 0x2212, (uint8_t)((when + 800) / 4 % 256));
+    io_write_sa1(c, 0x2213, 0);
+    io_write_sa1(c, 0x2214, 1);
+    io_write_sa1(c, 0x2215, 0);
+    io_write_sa1(c, 0x2210, 3);
+  }
+}
+static void wait_loops(void) {
+  static uint8_t bw_a[BWRAM_SIZE], bw_b[BWRAM_SIZE];
+  unsigned scenes = 0, handed = 0, skipped_a = 0, skipped_b = 0, left = 0;
+  const uint64_t sleeps0 = s_ls_sleeps;
+  char what[200];
+  for (int mix = 0; mix <= 2; mix++)
+    for (uint32_t seed = 1; seed <= 8; seed++)
+      for (int act = 0; act <= 3; act++) {
+        const uint64_t when = 2400 + (uint64_t)seed * 173 + (uint64_t)act * 31, end = 7000;
+        Sa1 *a = boot(bw_a, 0x8400, true), *b = boot(bw_b, 0x8400, false);
+        build_log(a, seed, end + 800, mix);
+        build_log(b, seed, end + 800, mix);
+        if (act == 2) { arm_irq(a); arm_irq(b); }
+        bool done = !act || act == 3;
+        if (act == 3) { act_on(a, 3, 0); act_on(b, 3, 0); }
+        uint64_t t = 0;
+        bool same_all = true;
+        while (t < end && same_all) {
+          t += 97 + (t % 7) * 61;   /* catch-up targets all over the iterations */
+          if (!done && t >= when) {
+            sa1_sync_now(a, when); sa1_sync_now(b, when);
+            act_on(a, act, when); act_on(b, act, when);
+            done = true;
+            t = when;
+          }
+          const uint64_t tt = t < end ? t : end;
+          sa1_sync_now(a, tt); sa1_sync_now(b, tt);
+          same_all = same_deep(a, b);
+        }
+        snprintf(what, sizeof what, "wait loop mix %d seed %u act %d at %llu: compiled == interpreter (clock %llu/%llu, %llu/%llu instructions, skips %llu/%llu)",
+                 mix, seed, act, (unsigned long long)when, (unsigned long long)a->master_clock, (unsigned long long)b->master_clock,
+                 (unsigned long long)a->instructions, (unsigned long long)b->instructions, (unsigned long long)a->loop_skips, (unsigned long long)b->loop_skips);
+        check(same_all, what);
+        scenes++;
+        handed += a->comp->loop_handoffs > 0;
+        skipped_a += a->loop_skips > 0;
+        skipped_b += b->loop_skips > 0;
+        left += act == 1 && a->cpu->pc >= 0x8408;
+        check(b->comp->loop_handoffs == 0, "the interpreted twin handed nothing over");
+        sa1_destroy(a);
+        sa1_destroy(b);
+      }
+  snprintf(what, sizeof what, "wait loops: %u scenes, %u handed to the engine, skips in %u compiled / %u interpreted scenes, %u exits, %llu sleeps",
+           scenes, handed, skipped_a, skipped_b, left, (unsigned long long)(s_ls_sleeps - sleeps0));
+  check(handed > scenes / 2 && skipped_a > 0 && skipped_a + scenes / 8 >= skipped_b && left > 0, what);
+  /* a loop that never repeats (a counter, not a wait) is given up after a while and the compiled tier goes on */
+}
+
 /* ---- 4: a register read with effects, done inline in order ---------------------------------------------------------------------- */
 static void register_effects(void) {
   static uint8_t bw_a[BWRAM_SIZE], bw_b[BWRAM_SIZE];
@@ -455,6 +554,8 @@ int main(void) {
   static const uint8_t prog[] = {0xa2, 0x00, 0x00, 0xbd, 0x00, 0x30, 0x9d, 0x00, 0x31, 0xe8,        /* 8200 LDX #0 ; LDA $3000,X ; STA $3100,X ; INX */
                                  0xe0, 0x08, 0x00, 0xd0, 0xf4, 0x80, 0xfe};                          /* CPX #8 ; BNE $8203 ; BRA $820F */
   static const uint8_t latch[] = {0xad, 0x02, 0x23, 0x8d, 0x00, 0x32, 0x80, 0xfe};                  /* 8300 LDA $2302 ; STA $3200 ; BRA $8306 */
+  static const uint8_t wait[] = {0xa2, 0x00, 0x00, 0xad, 0x10, 0x30, 0xf0, 0xfb, 0x8d, 0x11, 0x30, 0x80, 0xfe};   /* 8400 LDX #0 ; LDA $3010 ; BEQ $8403 ; STA $3011 ; BRA */
+  memcpy(rom + 0x400, wait, sizeof wait);
   memcpy(rom + 0x100, irq_h, sizeof irq_h);
   memcpy(rom + 0x110, nmi_h, sizeof nmi_h);
   memcpy(rom + 0x120, div_h, sizeof div_h);
@@ -469,6 +570,7 @@ int main(void) {
   every_edge();
   due_and_resume();
   interrupts();
+  wait_loops();
   register_effects();
   switch_mapping_holds();
   if (fails) return 1;

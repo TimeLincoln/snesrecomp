@@ -60,6 +60,10 @@
 /* The block head: one compare against the due time (events pulled to now, the catch-up target, the timer match). */
 #define SA1C_HEAD(pc24)   do { if (S->clk >= S->due) return (pc24) | SA1C_STOP; } while (0)
 
+/* A backward flow into a wait-loop candidate (a loop with no store, call or push): the one compare against ldue, which is 0 while
+ * the loop engine may take the loop over (the run ends at the edge `to`, sa1_compiled.inc), else the due time. */
+#define SA1C_LOOPBACK(from, to) do { if (S->clk >= S->ldue) { S->lh_from = (from); return (to) | SA1C_LOOP | SA1C_STOP; } } while (0)
+
 #ifdef SA1C_EDGE_HOOK
 #define SA1C_EDGE(pc24)   sa1c_edge(S, (pc24))
 #else

@@ -26,8 +26,9 @@
 extern "C" {
 #endif
 
-#define SA1C_ABI 2u
+#define SA1C_ABI 3u
 #define SA1C_STOP 0x80000000u          /* a return value: hand the instruction at pc24 to the interpreter */
+#define SA1C_LOOP 0x40000000u          /* a return value flag: the edge at pc24 is a backward flow into a wait-loop candidate (hand-off to the loop engine) */
 #define SA1C_KEY(pc24, m, x) ((uint32_t)(pc24) | ((uint32_t)(m) << 24) | ((uint32_t)(x) << 25))
 #define SA1C_KEY_PC(key) ((key) & 0xffffffu)
 
@@ -66,6 +67,7 @@ struct Sa1C {
   uint64_t lim[4];               /* per memory id: the latest clock an access may end at (grant, event, target) */
   uint64_t lim_time;             /* the same without the grant: events and target */
   uint64_t due;                  /* block head compare: events pull it to now */
+  uint64_t ldue;                 /* the compare at a backward flow into a wait-loop candidate: 0 while the hand-off is on, else due */
   uint64_t dev_clk;              /* the clock the timer / devices have been brought to */
   uint64_t pfu_t0;               /* the instruction (t0) the saved ROM controller state belongs to */
   Sa1cPf pfu;                    /* ROM controller state at that instruction's start */
@@ -81,6 +83,10 @@ struct Sa1C {
   uint32_t hash_mask;
   uint8_t map_select[4], map_mode[4];
   bool map_valid;
+  /* wait-loop hand-off (designs/sa1-compile.md section 7) */
+  uint8_t lh_on, lh_active;
+  uint32_t lh_head, lh_from;     /* the head the engine was handed, and the branch that flowed back into it */
+  uint64_t lh_ins0, lh_off_until;
   /* the interrupt entry the run loop just made (RTI check) */
   uint32_t irq_ret_pc24, irq_depth;
   uint16_t irq_ret_sp;
@@ -88,6 +94,7 @@ struct Sa1C {
   /* counters */
   uint64_t stops, no_entry, irq_entries, rti_normal, rti_diverted, not_ready, slow_acc, slow_fetch, remaps;
   uint64_t insns;
+  uint64_t loop_handoffs, loop_giveups;
   /* test hooks */
   void (*edge_hook)(void *ctx, uint32_t pc24, uint64_t clk);   /* per instruction edge, only in a unit built with SA1C_EDGE_HOOK */
   void *edge_ctx;

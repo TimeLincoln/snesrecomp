@@ -3352,6 +3352,7 @@ static int loop_replay(Sa1 *sa1, uint32_t vi, uint64_t target) {
   return 1;
 }
 
+static void loop_visit(Sa1 *sa1, uint64_t target);
 /* An instruction `pc0` just ran (`clocks` long, `cycles` of the 65816's) and left the program at `pc1`. */
 static void loop_note(Sa1 *sa1, uint32_t pc0, uint32_t pc1, int cycles, uint32_t clocks, bool interrupt, uint64_t target) {
   Sa1Loop *L = &sa1->loop;
@@ -3388,6 +3389,13 @@ static void loop_note(Sa1 *sa1, uint32_t pc0, uint32_t pc1, int cycles, uint32_t
     L->last_visit_ins = sa1->instructions;
   }
   if (!L->head_valid || pc1 != L->head) return;
+  loop_visit(sa1, target);
+}
+
+/* The SA-1 is at the loop head after an instruction (the interpreter's loop_note, or the compiled tier's hand-off at a backward
+ * flow into a wait-loop candidate, sa1_compiled.inc): record the visit and try to skip. */
+static void loop_visit(Sa1 *sa1, uint64_t target) {
+  Sa1Loop *L = &sa1->loop;
   const Interp816 *c = sa1->cpu;
   L->last_visit_ins = sa1->instructions;
   if (c->waiting || c->stopped || sa1->dma.kind || sa1->observer || g_tier2_capture_active || sa1->noskip) {
