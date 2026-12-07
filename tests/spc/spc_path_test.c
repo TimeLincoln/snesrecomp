@@ -154,38 +154,33 @@ static const uint8_t kProgA[] = {
     0x2f, 0xe3,              /* 0228 bra loop (022a - 29 = 020d) */
 };
 
-/* Program B: TEST changes in the middle of the program, by every kind of write to $F0. */
+/* Program B: TEST changes in the middle of the program, by writes to $F0 of every kind but DECW (program C). The last one is DBNZ:
+ * TEST $ff makes every RAM read, the opcode fetches too, return $5a, so what follows is cmpw ya,dp over and over (the same on both
+ * variants, so the final state still equals the forced-general run). */
 static const uint8_t kProgB[] = {
-    0x8f, 0x05, 0xfa,        /* 0200 mov $fa,#5 */
-    0x8f, 0x01, 0xf1,        /* 0203 mov $f1,#1 */
-    0xe8, 0x1a,              /* 0206 mov a,#$1a   (TEST: external wait state 1) */
-    0x8d, 0x00,              /* 0208 mov y,#0 */
-    0xda, 0xf0,              /* 020a movw $f0,ya  TEST <- $1a, then $f1 <- 0 under the new wait state */
-    0xe4, 0xfd,              /* 020c mov a,$fd */
-    0xc5, 0x00, 0x03,        /* 020e mov $0300,a */
-    0x8f, 0x0a, 0xf0,        /* 0211 mov $f0,#$0a  TEST back to its default (last access of the opcode) */
-    0xe4, 0xfd,              /* 0214 mov a,$fd */
-    0x3a, 0xf0,              /* 0216 incw $f0  TEST <- 1 (halt), $f1 <- 0 */
-    0x8f, 0x0a, 0xf0,        /* 0218 mov $f0,#$0a */
-    0x8f, 0x08, 0xf0,        /* 021b mov $f0,#$08  RAM write disable */
-    0x8f, 0x55, 0x20,        /* 021e mov $20,#$55  (not written) */
-    0x8f, 0x0e, 0xf0,        /* 0221 mov $f0,#$0e  RAM read $5a (and write disable) */
-    0xe4, 0x20,              /* 0224 mov a,$20 */
-    0xc4, 0x21,              /* 0226 mov $21,a */
-    0x8f, 0x0a, 0xf0,        /* 0228 mov $f0,#$0a */
-    0x8f, 0x66, 0x22,        /* 022b mov $22,#$66 */
-    0x6e, 0xf0, 0x00,        /* 022e dbnz $f0,+0  reads 0, TEST <- $ff (wait states 3/3), then the offset fetch */
-    0x8f, 0x0a, 0xf0,        /* 0231 mov $f0,#$0a  at the heavy wait state */
-    0xe4, 0x22,              /* 0234 mov a,$22 */
-    0xc4, 0x23,              /* 0236 mov $23,a */
-    0x8f, 0x4a, 0xf0,        /* 0238 mov $f0,#$4a  internal wait state 1 */
-    0xe4, 0xfd,              /* 023b mov a,$fd */
-    0xe4, 0xfe,              /* 023d mov a,$fe */
-    0xfa, 0x23, 0x24,        /* 023f mov $24,$23 */
-    0x8f, 0x0a, 0xf0,        /* 0242 mov $f0,#$0a */
-    0x1a, 0xf0,              /* 0245 decw $f0  TEST <- $ff.. */
-    0x8f, 0x0a, 0xf0,        /* 0247 mov $f0,#$0a */
-    0x2f, 0xfe,              /* 024a bra 024a */
+    0x8f, 0x05, 0xfa,     /* 0200 mov $fa,#5 */
+    0x8f, 0x01, 0xf1,     /* 0203 mov $f1,#1 */
+    0xe8, 0x1a,           /* 0206 mov a,#$1a   (TEST: external wait state 1) */
+    0x8d, 0x00,           /* 0208 mov y,#0 */
+    0xda, 0xf0,           /* 020a movw $f0,ya  TEST <- $1a, then $f1 <- 0 under the new wait state */
+    0xe4, 0xfd,           /* 020c mov a,$fd */
+    0xc5, 0x00, 0x03,     /* 020e mov $0300,a */
+    0x8f, 0x0a, 0xf0,     /* 0211 mov $f0,#$0a  TEST back to its default (last access of the opcode) */
+    0xe4, 0xfd,           /* 0214 mov a,$fd */
+    0x3a, 0xf0,           /* 0216 incw $f0  TEST <- 1 (halt), $f1 <- 0 */
+    0x8f, 0x0a, 0xf0,     /* 0218 mov $f0,#$0a */
+    0x8f, 0x08, 0xf0,     /* 021b mov $f0,#$08  RAM write disable */
+    0x8f, 0x55, 0x20,     /* 021e mov $20,#$55  (not written) */
+    0xe4, 0x20,           /* 0221 mov a,$20 */
+    0xc4, 0x21,           /* 0223 mov $21,a */
+    0x8f, 0x0a, 0xf0,     /* 0225 mov $f0,#$0a */
+    0x8f, 0x66, 0x22,     /* 0228 mov $22,#$66 */
+    0x8f, 0x4a, 0xf0,     /* 022b mov $f0,#$4a  internal wait state 1 */
+    0xe4, 0xfd,           /* 022e mov a,$fd */
+    0xe4, 0xfe,           /* 0230 mov a,$fe */
+    0xfa, 0x22, 0x24,     /* 0232 mov $24,$22 */
+    0x8f, 0x0a, 0xf0,     /* 0235 mov $f0,#$0a */
+    0x6e, 0xf0, 0x00,     /* 0238 dbnz $f0,+0  reads 0, TEST <- $ff (wait states 3/3, RAM reads return $5a): the offset fetch reads $5a too */
 };
 
 /* The TEST state after the opcode at a pc of program B: 1 non-default, 0 default (what the next opcode must run as). */
@@ -197,15 +192,25 @@ static int testAfterB(unsigned pc)
     case 0x0216: return 1;
     case 0x0218: return 0;
     case 0x021b: return 1;
-    case 0x0228: return 0;
-    case 0x022e: return 1;
-    case 0x0231: return 0;
+    case 0x0225: return 0;
+    case 0x022b: return 1;
+    case 0x0235: return 0;
     case 0x0238: return 1;
-    case 0x0242: return 0;
-    case 0x0245: return 1;
-    case 0x0247: return 0;
     default: return -1;   /* unchanged */
     }
+}
+
+/* Program C: DECW, the other opcode that makes an access after writing $F0, then the $5a garbage as in program B. */
+static const uint8_t kProgC[] = {
+    0x8f, 0x05, 0xfa,     /* 0200 mov $fa,#5 */
+    0x8f, 0x01, 0xf1,     /* 0203 mov $f1,#1 */
+    0xe4, 0xfd,           /* 0206 mov a,$fd */
+    0x1a, 0xf0,           /* 0208 decw $f0  TEST <- $ff (RAM reads return $5a from here on), $f1 <- $ff */
+};
+
+static int testAfterC(unsigned pc)
+{
+    return pc == 0x0208 ? 1 : -1;
 }
 
 typedef struct { Trace trace; State *state; } Result;
@@ -259,14 +264,14 @@ static void testDefaultBothPaths(const char *ref)
     freeResult(fast); freeResult(gen);
 }
 
-static void testMidProgramSwitch(const char *ref)
+static void testMidProgramSwitch(const char *ref, const char *prog, const uint8_t *code, size_t codeLen, int (*testAfter)(unsigned), unsigned minChanges)
 {
-    char name[64];
+    char name[96];
     if (ref) setenv("SNESRECOMP_TIMING_REF", ref, 1); else unsetenv("SNESRECOMP_TIMING_REF");
-    snprintf(name, sizeof name, "TEST switched mid-program, timing ref %s", ref ? ref : "bsnes");
+    snprintf(name, sizeof name, "TEST switched mid-program (%s), timing ref %s", prog, ref ? ref : "bsnes");
     /* One long call: the fast loop ends at each TEST write, the general loop when TEST is back at its default. */
-    Result *mix = runProgram(kProgB, sizeof kProgB, 6000, 6000, 0);
-    Result *gen = runProgram(kProgB, sizeof kProgB, 6000, 6000, 1);
+    Result *mix = runProgram(code, codeLen, 6000, 6000, 0);
+    Result *gen = runProgram(code, codeLen, 6000, 6000, 1);
     compare(name, mix, gen);
     /* The same program entered at every clock and in calls of 3, 7, 13 and 100 clocks: a TEST write pulls the loop's end
      * condition to now (the native budget clamped to 0, the per-cycle loop's held set) and the outer loop restores the real
@@ -274,8 +279,8 @@ static void testMidProgramSwitch(const char *ref)
      * land in the middle of a call for most chunk sizes and at the end of a call for some. */
     static const unsigned kChunks[] = { 1, 3, 7, 13, 100 };
     for (unsigned c = 0; c < sizeof kChunks / sizeof kChunks[0]; c++) {
-        Result *other = runProgram(kProgB, sizeof kProgB, 6000, kChunks[c], 0);
-        char what[96];
+        Result *other = runProgram(code, codeLen, 6000, kChunks[c], 0);
+        char what[192];
         snprintf(what, sizeof what, "%s, calls of %u clocks vs one call", name, kChunks[c]);
         compare(what, mix, other);
         CHECK(other->trace.generalOps == mix->trace.generalOps, "%s: general opcodes %u vs %u", what, other->trace.generalOps, mix->trace.generalOps);
@@ -287,10 +292,10 @@ static void testMidProgramSwitch(const char *ref)
     for (unsigned i = 0; i < mix->trace.ops && i < 512; i++) {
         CHECK(mix->trace.path[i] == test, "%s: opcode %u at %04x ran %s, TEST was %s", name, i, mix->trace.pcs[i],
               mix->trace.path[i] ? "general" : "fast", test ? "non-default" : "default");
-        const int after = testAfterB(mix->trace.pcs[i]);
+        const int after = testAfter(mix->trace.pcs[i]);
         if (after >= 0) { test = after; changes++; }
     }
-    CHECK(changes >= 12, "%s: only %u TEST writes were reached", name, changes);
+    CHECK(changes >= minChanges, "%s: only %u of %u TEST writes were reached", name, changes, minChanges);
     CHECK(mix->trace.fastOps > 0 && mix->trace.generalOps > 0, "%s: both variants must have run", name);
     freeResult(mix); freeResult(gen);
 }
@@ -326,8 +331,8 @@ static void testStateLoadAndReset(void)
     g_spc_forceGeneral = 0;
     load(kProgB, sizeof kProgB);
     memset(&g_trace, 0, sizeof g_trace);
-    run(40, 1);
-    CHECK(g_apu->pad[0] == 0, "setup: TEST is not at its default");
+    for (unsigned i = 0; i < 20000 && g_apu->spc->pc != 0x020a; i++) apu_runCycles(g_apu, 1);   /* just before the first TEST write */
+    CHECK(g_apu->spc->pc == 0x020a && g_apu->pad[0] == 0, "setup: TEST is not at its default");
     apu_saveload(g_apu, &deflt.base);
 
     /* Run to the first TEST write (movw $f0,ya at $020a), save with a wait state selected. */
@@ -380,8 +385,10 @@ int main(void)
     g_apu = apu_init();
     testDefaultBothPaths(NULL);
     testDefaultBothPaths("fpga");
-    testMidProgramSwitch(NULL);
-    testMidProgramSwitch("fpga");
+    testMidProgramSwitch(NULL, "B", kProgB, sizeof kProgB, testAfterB, 9);
+    testMidProgramSwitch(NULL, "C", kProgC, sizeof kProgC, testAfterC, 1);
+    testMidProgramSwitch("fpga", "B", kProgB, sizeof kProgB, testAfterB, 9);
+    testMidProgramSwitch("fpga", "C", kProgC, sizeof kProgC, testAfterC, 1);
     testStateLoadAndReset();
     unsetenv("SNESRECOMP_TIMING_REF");
     printf("spc variant path: %u failures\n", g_failures);
