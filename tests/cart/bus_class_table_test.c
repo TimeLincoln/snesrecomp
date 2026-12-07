@@ -3,9 +3,12 @@
  * cpu_state.c; bridge_is_apu_port, bridge_continuous_read, the system-bank part of bridge_read_is_stable from interp_bridge.c). */
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "snes/cart.h"
 #include "snes/snes.h"
+#include "snes/bus_class.inc"   /* this program has no cpu_state.c: its own definition */
 
 static int g_failures;
 
@@ -57,13 +60,19 @@ static int new_stable_prefix(uint32_t adr) {
   return -1;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+  /* Default: every address for LoROM and S-DD1 (the one cart-dependent answer); --full or SNESRECOMP_FULL_SWEEP=1: every type. */
+  const char *e = getenv("SNESRECOMP_FULL_SWEEP");
+  int full = e && *e && *e != '0';
+  for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--full")) full = 1;
   static const int types[] = {0, CART_LOROM, CART_HIROM, CART_SUPERFX, CART_CX4, CART_DSP1, CART_DSP1_HIROM, CART_SA1,
                               CART_SDD1, CART_EXHIROM, CART_EXLOROM};
   static Cart cart;
+  cart_bus_class_init();
   for (unsigned t = 0; t < sizeof types / sizeof types[0]; t++) {
     cart.type = (uint8_t)types[t];
-    for (uint32_t adr = 0; adr < 0x1000000u; adr++) {
+    const uint32_t step = (full || types[t] == CART_LOROM || types[t] == CART_SDD1) ? 1u : 0x101u;
+    for (uint32_t adr = 0; adr < 0x1000000u; adr += step) {
       const uint8_t bank = (uint8_t)(adr >> 16);
       const uint16_t a = (uint16_t)adr;
       const unsigned cls = cart_bus_class(bank, a);

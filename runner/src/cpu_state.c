@@ -34,6 +34,7 @@
 #include "common_cpu_infra.h"  /* cpu_arm_aot_resume / cpu_take_aot_resume */
 #include "snes/snes.h"
 #include "snes/cart.h"
+#include "snes/bus_class.inc"
 #include "snes/cx4.h"
 
 #ifndef SNESRECOMP_CPU_HW_DIAGNOSTICS

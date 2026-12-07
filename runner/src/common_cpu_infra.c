@@ -1283,6 +1283,7 @@ void WatchdogCheckEdge(void) {
 }
 
 Snes *SnesInit(const uint8 *data, int data_size) {
+  cart_bus_class_init();   /* bus class table (cpu_state.c); idempotent, before any bus access */
 #if defined(SNESRECOMP_SETUP_HOST)
   /* A setup host carries no recompiled code (runner.cmake,
    * snesrecomp_target_generated_code). Booting a guest here would run every

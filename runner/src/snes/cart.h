@@ -326,7 +326,7 @@ static inline uint8_t *cart_rom_page_ptr(const Cart *cart, uint8_t bank, uint16_
  * a function of the 16-bit address alone (the same in every system bank and every cart type), so the table is constant
  * and needs no rebuild; the only cart-dependent part (S-DD1's $40-$7F/$C0-$FF MMC window reads) is the cart type test in
  * cart_bus_continuous. SNESRECOMP_BUS_CLASS_TABLE=0 keeps the per-access compares (the *_ref functions) for differential
- * testing. Ranges are disjoint and written with the GNU range designator. */
+ * testing. The rules are in cart_bus_class_sys_ref. */
 #ifndef SNESRECOMP_BUS_CLASS_TABLE
 #define SNESRECOMP_BUS_CLASS_TABLE 1
 #endif
@@ -335,20 +335,10 @@ enum { BUS_HW = 1,        /* $2000-$5FFF: PPU/APU/CPU/DMA registers, expansion, 
        BUS_CONT = 4,      /* reads that change by themselves or by the read protocol (quiescent detector must not skip them) */
        BUS_LOWWRAM = 8,   /* $0000-$1FFF: the WRAM mirror */
        BUS_SYSIO = 16 };  /* $2000-$7FFF: everything below ROM in a system bank */
-static const uint8_t cart_bus_class_sys[65536] = {
-  [0x0000 ... 0x1fff] = BUS_LOWWRAM | BUS_CONT,
-  [0x2000 ... 0x2133] = BUS_HW | BUS_SYSIO,
-  [0x2134 ... 0x213f] = BUS_HW | BUS_SYSIO | BUS_CONT,
-  [0x2140 ... 0x217f] = BUS_HW | BUS_SYSIO | BUS_CONT | BUS_APU,
-  [0x2180 ... 0x2fff] = BUS_HW | BUS_SYSIO,
-  [0x3000 ... 0x32ff] = BUS_HW | BUS_SYSIO | BUS_CONT,
-  [0x3300 ... 0x4015] = BUS_HW | BUS_SYSIO,
-  [0x4016 ... 0x4017] = BUS_HW | BUS_SYSIO | BUS_CONT,
-  [0x4018 ... 0x4211] = BUS_HW | BUS_SYSIO,
-  [0x4212]            = BUS_HW | BUS_SYSIO | BUS_CONT,
-  [0x4213 ... 0x5fff] = BUS_HW | BUS_SYSIO,
-  [0x6000 ... 0x7fff] = BUS_SYSIO,
-};
+/* One definition (bus_class.inc, in cpu_state.c), filled by cart_bus_class_init (idempotent: called at startup by a constructor
+ * where the compiler has one, and from SnesInit; tests call it in setup). */
+extern uint8_t cart_bus_class_sys[65536];
+void cart_bus_class_init(void);
 static inline int cart_bus_is_system(uint8_t bank) { return bank < 0x40 || (bank >= 0x80 && bank < 0xc0); }
 /* The per-access derivation the table reproduces (the former is_hw_reg / bridge_is_apu_port / bridge_continuous_read /
  * bridge_read_is_stable compares), for a system bank. */

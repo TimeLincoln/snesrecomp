@@ -169,9 +169,10 @@ static void compare_at(Cart *c, const char *name, unsigned bank, unsigned adr) {
   }
 }
 
-/* Sweep policy: every address (all 16 MiB, bank 0-$FF x 0-$FFFF) for each cart type once (first size, no RAM) after load, after
- * every mapping event of the chip carts, after reset and after state load; with --full (or SNESRECOMP_FULL_SWEEP=1) for every
- * type/size/RAM combination and every event. Otherwise page edges and a dense sample. */
+/* Sweep policy: by default three full sweeps of every address (all 16 MiB, bank 0-$FF x 0-$FFFF) in this test -- LoROM 512K after
+ * load, S-DD1 after reset, SA-1 after reset -- and page edges plus a dense sample everywhere else (~0.5 s each full sweep). With
+ * --full (or SNESRECOMP_FULL_SWEEP=1): every address for every type/size/RAM combination, after load, reset, state load and each
+ * mapping event. */
 static int g_full;
 
 /* Every bank, every page edge and interior points, the special windows; `dense` also steps through every address. */
@@ -241,13 +242,13 @@ static void test_plain_types(void) {
       Cart *c = new_cart(cfg[i].type, cfg[i].rom, ram);
       if (cfg[i].type == CART_SDD1) sdd1_reset(c->sdd1);
       if (cfg[i].type == CART_SDD1) (void)cart_rom_pages_rebuild(c);
-      const int once = r == 0 && (i == 0 || cfg[i].type != cfg[i - 1].type);   /* first size of each type */
+      const int once = i == 0 && r == 0;   /* the one full sweep of a plain cart (after load) */
       compare_cart(c, name, g_full || once);
       /* the same table reproduces the reference after a reset */
       cart_reset(c);
-      compare_cart(c, name, g_full || once);
+      compare_cart(c, name, g_full);
       cart_saveload(c, &(SaveLoadInfo){.func = stream_nothing});
-      compare_cart(c, name, g_full || once);
+      compare_cart(c, name, g_full);
     }
   }
   /* Class spot checks: the fast path is really taken where a plain cart maps ROM, and not where it cannot. */
@@ -306,7 +307,7 @@ static void test_sdd1_registers(void) {
   diff_pages(c, bias, cls, 0xe0, 0xef, 0, &in, &out);
   check(in == 8u * 16u && out == 0, "$4806 write rebuilds exactly banks $E0-$EF", in, out);
   check(table_ptr(c, 0xe0, 0x0000) == &c->rom[0x300000], "$E0:0000 maps 1 MiB page 3", 0xe0, 0);
-  compare_cart(c, "S-DD1 after $4806", 1);
+  compare_cart(c, "S-DD1 after $4806", g_full);
   expect_equals_full_rebuild(c, "S-DD1 table equals a full rebuild after $4806");
   /* $4805 bit 7 aliases banks $20-$3F to the first 1 MiB, and moves segment 1 ($D0-$DF). */
   snapshot(c, bias, cls);
@@ -346,7 +347,7 @@ static void test_sdd1_registers(void) {
   memset(&sli, 0, sizeof sli);
   sli.func = stream_nothing;   /* the models stream nothing; cart_saveload only refreshes the table after them */
   cart_saveload(c, &sli);
-  compare_cart(c, "S-DD1 after state load", 1);
+  compare_cart(c, "S-DD1 after state load", g_full);
   expect_equals_full_rebuild(c, "S-DD1 table equals a full rebuild after a state load");
   check(table_ptr(c, 0xc0, 0x0000) == &c->rom[0x300000], "state load moved $C0 to page 3", 0xc0, 0);
   /* Reset restores the power-on mapping. */
@@ -373,7 +374,7 @@ static void test_sa1_registers(void) {
   diff_pages(c, bias, cls, 0xe0, 0xef, 0, &in, &out);
   check(in == 8u * 16u && out == 0, "$2222 write rebuilds exactly banks $E0-$EF", in, out);
   check(table_ptr(c, 0xe0, 0x0000) == &c->rom[0x100000], "$E0:0000 maps 1 MiB page 1", 0xe0, 0);
-  compare_cart(c, "SA-1 after $2222", 1);
+  compare_cart(c, "SA-1 after $2222", g_full);
   expect_equals_full_rebuild(c, "SA-1 table equals a full rebuild after $2222");
   snapshot(c, bias, cls);
   cart_write(c, 0x80, 0x2222, 0x83);   /* mode bit set: banks $80-$9F follow the selection too */
@@ -406,7 +407,7 @@ static void test_sa1_registers(void) {
   memset(&sli, 0, sizeof sli);
   sli.func = stream_nothing;
   cart_saveload(c, &sli);
-  compare_cart(c, "SA-1 after state load", 1);
+  compare_cart(c, "SA-1 after state load", g_full);
   expect_equals_full_rebuild(c, "SA-1 table equals a full rebuild after a state load");
   cart_reset(c);
   compare_cart(c, "SA-1 after reset", g_full);
