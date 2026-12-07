@@ -297,6 +297,9 @@ int interp_bridge_lle_took_quiescent(void);
  * clock reaches this value.  Event-driven game schedulers use this to prevent
  * a productive CPU/MMIO loop from running across multiple vblanks atomically. */
 void interp_bridge_set_master_deadline(uint64_t master_clock);
+/* A debugger attached (debug server): with the reverse-debugger build switch, later interpreter runs use the debug
+ * step loop and an armed deadline is pulled to now. No effect without the switch. */
+void interp_bridge_debugger_attached(void);
 void interp_bridge_reset_dynamic_cache(void);
 
 /* Optional H/V IRQ deadline for region-paced compiled code. The interpreter

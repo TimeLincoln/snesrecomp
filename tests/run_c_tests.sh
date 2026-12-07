@@ -357,6 +357,19 @@ echo "=== interpreter and bridge ==="
     -lm -o "$OUT/bridge_test"
 "$OUT/bridge_test"
 
+# The same fixture with the reverse-debugger step-loop variant compiled in (build switch on).
+"$CC" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 \
+    -D_POSIX_C_SOURCE=200809L -DSNESRECOMP_TIER2_TEST=1 -DSNESRECOMP_REVERSE_DEBUG=1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/interp816/bridge_test.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp_bridge.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
+    "$ROOT/runner/src/snes/interp_handback_stats.c" \
+    "$ROOT/runner/src/snes/cx4.c" \
+    -lm -o "$OUT/bridge_rdb_test"
+"$OUT/bridge_rdb_test"
+
 echo "=== AOT cycle shape table (derived from interp816) ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -O1 \
     -I "$ROOT/runner/src/snes" \

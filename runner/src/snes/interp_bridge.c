@@ -1208,6 +1208,9 @@ static int      s_interp_pctrace    = 0;
 static int      s_lle_wai_yield     = 0;
 static int      s_lle_quiescent_yield = 0;
 static uint64_t s_lle_master_deadline = 0;
+#if SNESRECOMP_REVERSE_DEBUG
+static volatile int g_rdb_attached;   /* a debugger is attached: runs start in the debug step loop */
+#endif
 /* H/V IRQ deadline source armed by the host (NULL = off), and the master
  * clock of the last instruction boundary region-paced code reported. */
 static uint64_t (*s_irq_next_latch)(void) = 0;
@@ -3466,14 +3469,24 @@ static uint32_t aot_resume_return_pc(CpuState *cpu, uint16_t entry_s, uint8_t hr
     return (bank << 16) | (uint16_t)(((hi << 8) | lo) + 1u);
 }
 
-static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
+/* The step loop is instantiated twice when the reverse-debugger build switch is on: once plain, once with the
+ * per-instruction debugger hook (rdb_loop). The variant is chosen where a run starts, from the attach flag, so no
+ * per-instruction test is needed (rule 6). A build with the switch off has the plain loop only. */
+#if defined(__GNUC__)
+#define INTERP_RUN_INLINE static inline __attribute__((always_inline))
+#else
+#define INTERP_RUN_INLINE static inline
+#endif
+INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
                                  uint16_t s_exit, uint32_t *out_landing,
                                  uint32_t *out_return_pc,
                                  uint32_t yield_pc, uint16_t yield_flag_addr,
                                  uint8_t yield_flag_value,
                                  int reset_cap_on_bounce,
                                  const uint32_t *stop_pcs, int n_stop,
-                                 int stop_on_rti, RunRings *rings) {
+                                 int stop_on_rti, RunRings *rings,
+                                 const int rdb_loop) {
+    (void)rdb_loop;
     const int auto_quiescent = yield_pc == 0xFFFFFFFEu;
     const int compiled_resume = auto_quiescent && aot_resume_on();
     /* The owner-root probe's bitmap, fetched once per run: a run does not change the selected program. */
@@ -3663,10 +3676,13 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
          * interpreted instructions arrive here. Synchronize the live bridge
          * registers so breakpoint-time TCP snapshots report the state the
          * interpreter will execute, then accept debugger register edits before
-         * continuing. This is compiled out of production builds. */
-        sync_interp_to_cpu(&in, cpu);
-        debug_on_block_enter(pc_before, in.a, in.x, in.y);
-        sync_cpu_to_interp(cpu, &in);
+         * continuing. Compiled out unless the reverse-debugger build switch is on, and
+         * then run only in the loop variant a run selects once a debugger is attached. */
+        if (rdb_loop) {
+            sync_interp_to_cpu(&in, cpu);
+            debug_on_block_enter(pc_before, in.a, in.x, in.y);
+            sync_cpu_to_interp(cpu, &in);
+        }
 #endif
         /* IRQs are sampled between instructions.  An auto-quiescent whole-
          * program run must return to its owning scheduler as soon as either
@@ -5329,6 +5345,39 @@ idle_replay_step_cap:
       g_interp_total_steps += (uint64_t)(steps > 0 ? steps : 0); }
 #endif
     return 0;
+}
+
+static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
+                                 uint16_t s_exit, uint32_t *out_landing,
+                                 uint32_t *out_return_pc,
+                                 uint32_t yield_pc, uint16_t yield_flag_addr,
+                                 uint8_t yield_flag_value,
+                                 int reset_cap_on_bounce,
+                                 const uint32_t *stop_pcs, int n_stop,
+                                 int stop_on_rti, RunRings *rings) {
+#if SNESRECOMP_REVERSE_DEBUG
+    if (g_rdb_attached)
+        return _interp_run_core_body(cpu, entry_pc24, s_exit, out_landing, out_return_pc, yield_pc,
+                                     yield_flag_addr, yield_flag_value, reset_cap_on_bounce,
+                                     stop_pcs, n_stop, stop_on_rti, rings, 1);
+#endif
+    return _interp_run_core_body(cpu, entry_pc24, s_exit, out_landing, out_return_pc, yield_pc,
+                                 yield_flag_addr, yield_flag_value, reset_cap_on_bounce,
+                                 stop_pcs, n_stop, stop_on_rti, rings, 0);
+}
+
+/* A debugger attached while the interpreter may be mid-run: pull the deadline to now so a run that spans
+ * slices unwinds at the next instruction edge, and the resumed run selects the debug loop. Only an armed
+ * deadline is pulled (0 = none armed, the run ends on its own). Called from the debug server's network
+ * thread: one aligned 64-bit store, and the hook only moves the deadline earlier. */
+void interp_bridge_debugger_attached(void) {
+#if SNESRECOMP_REVERSE_DEBUG
+    g_rdb_attached = 1;
+    const uint64_t dl = s_lle_master_deadline;
+    const uint64_t now = g_cpu.master_cycles;
+    if (dl && now < dl) s_lle_master_deadline = now ? now : 1;
+    g_cpu_aot_edge_due = 0;
+#endif
 }
 
 static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
