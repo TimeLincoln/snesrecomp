@@ -156,11 +156,23 @@ static uint8_t *ref_ptr(Cart *c, unsigned bank, unsigned adr) { return cart_getR
 static void compare_at(Cart *c, const char *name, unsigned bank, unsigned adr) {
   uint8_t *t = table_ptr(c, bank, adr);
   uint8_t *r = ref_ptr(c, bank, adr);
+  /* The class itself: a ROM page's bias reproduces the reference, a NONE page is NULL at every byte. */
+  const unsigned idx = (bank << 3) | (adr >> 13);
+  if ((c->romPageClass[idx] == CART_PAGE_NONE && r != NULL) ||
+      (c->romPageClass[idx] == CART_PAGE_ROM && c->romPageBias[idx] && (r == NULL || (uint8_t *)(c->romPageBias[idx] + adr) != r))) {
+    if (g_failures < 40) fprintf(stderr, "FAIL: %s page class %d wrong at $%02X:%04X\n", name, c->romPageClass[idx], bank, adr);
+    g_failures++;
+  }
   if (t != r) {
     if (g_failures < 40) fprintf(stderr, "FAIL: %s table %p != ref %p at $%02X:%04X\n", name, (void *)t, (void *)r, bank, adr);
     g_failures++;
   }
 }
+
+/* Sweep policy: every address (all 16 MiB, bank 0-$FF x 0-$FFFF) for each cart type once (first size, no RAM) after load, after
+ * every mapping event of the chip carts, after reset and after state load; with --full (or SNESRECOMP_FULL_SWEEP=1) for every
+ * type/size/RAM combination and every event. Otherwise page edges and a dense sample. */
+static int g_full;
 
 /* Every bank, every page edge and interior points, the special windows; `dense` also steps through every address. */
 static void compare_cart(Cart *c, const char *name, int dense) {
@@ -229,10 +241,13 @@ static void test_plain_types(void) {
       Cart *c = new_cart(cfg[i].type, cfg[i].rom, ram);
       if (cfg[i].type == CART_SDD1) sdd1_reset(c->sdd1);
       if (cfg[i].type == CART_SDD1) (void)cart_rom_pages_rebuild(c);
-      compare_cart(c, name, i == 0 && r == 0);
+      const int once = r == 0 && (i == 0 || cfg[i].type != cfg[i - 1].type);   /* first size of each type */
+      compare_cart(c, name, g_full || once);
       /* the same table reproduces the reference after a reset */
       cart_reset(c);
-      compare_cart(c, name, 0);
+      compare_cart(c, name, g_full || once);
+      cart_saveload(c, &(SaveLoadInfo){.func = stream_nothing});
+      compare_cart(c, name, g_full || once);
     }
   }
   /* Class spot checks: the fast path is really taken where a plain cart maps ROM, and not where it cannot. */
@@ -282,7 +297,7 @@ static void test_sdd1_registers(void) {
   static uint8_t cls[2048];
   Cart *c = new_cart(CART_SDD1, 0x400000, 0);
   cart_reset(c);   /* $4804-$4807 = 0,1,2,3 */
-  compare_cart(c, "S-DD1 reset", 0);
+  compare_cart(c, "S-DD1 reset", 1);
   expect_class(c, 0xc0, 0, CART_PAGE_ROM, "S-DD1 $C0:0000 is ROM");
   /* $4806 selects 1 MiB segment 2 = banks $E0-$EF: only those pages may change. */
   unsigned in, out;
@@ -291,7 +306,7 @@ static void test_sdd1_registers(void) {
   diff_pages(c, bias, cls, 0xe0, 0xef, 0, &in, &out);
   check(in == 8u * 16u && out == 0, "$4806 write rebuilds exactly banks $E0-$EF", in, out);
   check(table_ptr(c, 0xe0, 0x0000) == &c->rom[0x300000], "$E0:0000 maps 1 MiB page 3", 0xe0, 0);
-  compare_cart(c, "S-DD1 after $4806", 0);
+  compare_cart(c, "S-DD1 after $4806", 1);
   expect_equals_full_rebuild(c, "S-DD1 table equals a full rebuild after $4806");
   /* $4805 bit 7 aliases banks $20-$3F to the first 1 MiB, and moves segment 1 ($D0-$DF). */
   snapshot(c, bias, cls);
@@ -307,7 +322,7 @@ static void test_sdd1_registers(void) {
     check(changed_total == changed_expected && changed_total > 0, "$4805 write changes only the pages it maps", changed_total, changed_expected);
   }
   check(table_ptr(c, 0x20, 0x8000) == &c->rom[0x0000], "$20:8000 aliases the first 1 MiB when $4805 bit 7 is set", 0x20, 0x8000);
-  compare_cart(c, "S-DD1 after $4805", 0);
+  compare_cart(c, "S-DD1 after $4805", g_full);
   expect_equals_full_rebuild(c, "S-DD1 table equals a full rebuild after $4805");
   /* A write that selects what is already selected rebuilds nothing. */
   snapshot(c, bias, cls);
@@ -316,7 +331,7 @@ static void test_sdd1_registers(void) {
   check(in + out == 0, "an unchanged bank register changes no page", in, out);
   /* $4807 bit 7 does the same for $A0-$BF. */
   cart_write(c, 0x00, 0x4807, 0x82);
-  compare_cart(c, "S-DD1 after $4807", 0);
+  compare_cart(c, "S-DD1 after $4807", g_full);
   expect_equals_full_rebuild(c, "S-DD1 table equals a full rebuild after $4807");
   /* A register outside $4804-$4807 changes nothing in the table. */
   snapshot(c, bias, cls);
@@ -331,12 +346,12 @@ static void test_sdd1_registers(void) {
   memset(&sli, 0, sizeof sli);
   sli.func = stream_nothing;   /* the models stream nothing; cart_saveload only refreshes the table after them */
   cart_saveload(c, &sli);
-  compare_cart(c, "S-DD1 after state load", 0);
+  compare_cart(c, "S-DD1 after state load", 1);
   expect_equals_full_rebuild(c, "S-DD1 table equals a full rebuild after a state load");
   check(table_ptr(c, 0xc0, 0x0000) == &c->rom[0x300000], "state load moved $C0 to page 3", 0xc0, 0);
   /* Reset restores the power-on mapping. */
   cart_reset(c);
-  compare_cart(c, "S-DD1 after reset", 0);
+  compare_cart(c, "S-DD1 after reset", g_full);
   expect_equals_full_rebuild(c, "S-DD1 table equals a full rebuild after reset");
 }
 
@@ -345,7 +360,7 @@ static void test_sa1_registers(void) {
   static uint8_t cls[2048];
   Cart *c = new_cart(CART_SA1, 0x400000, 0x40000);
   cart_reset(c);
-  compare_cart(c, "SA-1 reset", 0);
+  compare_cart(c, "SA-1 reset", 1);
   expect_class(c, 0x00, 4, CART_PAGE_ROM, "SA-1 $00:8000 is ROM");
   expect_class(c, 0xc0, 0, CART_PAGE_ROM, "SA-1 $C0:0000 is ROM");
   expect_class(c, 0x00, 7, CART_PAGE_SLOW, "SA-1 $00:E000 keeps the reference (vector switches)");
@@ -358,7 +373,7 @@ static void test_sa1_registers(void) {
   diff_pages(c, bias, cls, 0xe0, 0xef, 0, &in, &out);
   check(in == 8u * 16u && out == 0, "$2222 write rebuilds exactly banks $E0-$EF", in, out);
   check(table_ptr(c, 0xe0, 0x0000) == &c->rom[0x100000], "$E0:0000 maps 1 MiB page 1", 0xe0, 0);
-  compare_cart(c, "SA-1 after $2222", 0);
+  compare_cart(c, "SA-1 after $2222", 1);
   expect_equals_full_rebuild(c, "SA-1 table equals a full rebuild after $2222");
   snapshot(c, bias, cls);
   cart_write(c, 0x80, 0x2222, 0x83);   /* mode bit set: banks $80-$9F follow the selection too */
@@ -372,7 +387,7 @@ static void test_sa1_registers(void) {
       }
     check(changed_total == changed_expected && changed_total > 0, "$2222 mode write changes only the pages it maps", changed_total, changed_expected);
   }
-  compare_cart(c, "SA-1 after $2222 mode", 0);
+  compare_cart(c, "SA-1 after $2222 mode", g_full);
   expect_equals_full_rebuild(c, "SA-1 table equals a full rebuild after $2222 mode");
   /* An SA-1 register write that is not a bank register leaves the table alone. */
   snapshot(c, bias, cls);
@@ -381,7 +396,7 @@ static void test_sa1_registers(void) {
   check(in + out == 0, "$2224 write changes no page", in, out);
   /* Vector switches: the bank 0 vector bytes are not ROM; those pages never entered the table. */
   g_sa1.vector_switch = true;
-  compare_cart(c, "SA-1 vector switch", 0);
+  compare_cart(c, "SA-1 vector switch", g_full);
   g_sa1.vector_switch = false;
   /* State load with the registers changed under the table. */
   g_sa1.bank_select[0] = 5;
@@ -391,10 +406,10 @@ static void test_sa1_registers(void) {
   memset(&sli, 0, sizeof sli);
   sli.func = stream_nothing;
   cart_saveload(c, &sli);
-  compare_cart(c, "SA-1 after state load", 0);
+  compare_cart(c, "SA-1 after state load", 1);
   expect_equals_full_rebuild(c, "SA-1 table equals a full rebuild after a state load");
   cart_reset(c);
-  compare_cart(c, "SA-1 after reset", 0);
+  compare_cart(c, "SA-1 after reset", g_full);
   expect_equals_full_rebuild(c, "SA-1 table equals a full rebuild after reset");
 }
 
@@ -409,7 +424,10 @@ static void test_load_replaces_table(void) {
   compare_cart(c, "reloaded LoROM", 0);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+  const char *e = getenv("SNESRECOMP_FULL_SWEEP");
+  g_full = (e && *e && *e != '0');
+  for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--full")) g_full = 1;
   test_plain_types();
   test_sdd1_registers();
   test_sa1_registers();
