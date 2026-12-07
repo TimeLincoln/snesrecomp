@@ -199,6 +199,7 @@ def test_no_register_effect_before_the_instruction_is_timed():
     # an instruction with an access: its fetches before the lines that precede the access call too
     insn, c = _core("BD 00 30")
     assert _index(c.lines, "SA1C_F(0x008000u") < _index(c.lines, "cpu_read8(")
+    assert sum(ln == "if (_x2) SA1C_I();" for ln in c.lines) == 1   # the page-cross cycle is timed once
 
 
 def test_flow_instructions_time_everything_before_their_effects():

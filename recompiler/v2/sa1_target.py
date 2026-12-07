@@ -430,7 +430,7 @@ def _generic_core(insn, m: int, x: int, shapes, raw: Optional[bytes]) -> Core:
         text = ln
         for n, k in enumerate(ks):
             g = grp[k]
-            s = seg(prev_end, g["first"])
+            s = [] if k == 0 else seg(prev_end, g["first"])   # the first group's lead-in was timed above
             if s and n > 0:
                 raise Unsupported("timed cycles between two accessor calls of one line")
             out_pre = s
