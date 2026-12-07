@@ -46,6 +46,7 @@
 #include "interp816.h"
 #include "snes_cycles.h"
 #include "aot_cycle_shapes.h"
+#include "bus_class.inc"   /* this fixture has no cpu_state.c: its own bus class table (cart.h) */
 
 CpuState g_cpu;
 void (*g_cpu_aot_master_credit_hook)(CpuState *cpu, uint64 clocks);
