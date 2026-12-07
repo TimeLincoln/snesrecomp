@@ -62,6 +62,14 @@ typedef struct Sa1CpuCycle {
   uint8_t memory;             /* SA1_MEM_* the address is on, worked out once */
   uint8_t predicted;          /* a NEXT cycle: replaced by the next instruction's own */
   uint8_t hole;               /* it starts after the end of the entry before it (ring_fix) */
+  /* Pattern lock (kind SA1_CPU_CYCLE_PATTERN, designs/sa1-pattern-locks.md): `pk` back-to-back iterations of the `pn` cycles
+   * whose lengths and memories are pl[] and pm[], `pL` clocks per iteration; end = start + pk * pL. For such an entry `length`,
+   * `memory` and `address` are those of its LAST cycle (what "the S-CPU goes on with cycles like the latest" needs). For
+   * every entry `pmask` has a bit (1 << SA1_MEM_*) for each memory a cycle of it is on. */
+  uint8_t pmask;
+  uint8_t pn;
+  uint32_t pL, pk;
+  uint8_t pl[SA1_PATTERN_MAX], pm[SA1_PATTERN_MAX];
   /* Entries before this one, in the ring's order: on each memory (SA1_MEM_*) and with a hole before them. Only the
    * differences mean anything (the oldest entry's counts are not zero). */
   uint32_t before[5];
@@ -258,7 +266,7 @@ struct Sa1 {
   /* Lookup aids for cpu_holds(): the log index of the latest BUS cycle (-1: none) and where the
    * last lookup's search ended (the SA-1 asks for clocks that move on slowly). */
   int64_t cpu_ring_last_bus;
-  uint32_t cpu_ring_hint_q;
+  uint32_t cpu_ring_hint_q[4];   /* per memory: the SA-1 asks for clocks that move on, per memory they only move forward */
   bool has_predicted;                 /* a predicted NEXT cycle is in the log (a few entries from its end) */
   Sa1IdleSpan idle[SA1_IDLE_SPANS];   /* the latest waits, in time order */
   uint32_t idle_count;
@@ -431,6 +439,13 @@ static int cpu_memory(uint32_t cpu) {
 
 #define RING(i) (&sa1->cpu_ring[(i) % SA1_CPU_RING])
 
+/* An entry that stands for S-CPU bus cycles (the latest of them says what the S-CPU goes on with). */
+static inline bool ring_buslike(const Sa1CpuCycle *c) { return c->kind == SA1_CPU_CYCLE_BUS || c->kind == SA1_CPU_CYCLE_PATTERN; }
+/* The counts of entries on each memory (an entry is on every memory one of its cycles is on). */
+static inline void ring_on_add(Sa1 *sa1, const Sa1CpuCycle *c, int delta) {
+  for (int m = 0; m < 4; m++) if (c->pmask >> m & 1) sa1->cpu_ring_on[m] += (uint32_t)delta;
+}
+
 /* Measurement hooks (sa1_p0.h, env SNESRECOMP_SA1_P0_STATS / SNESRECOMP_SA1_TRACE_HASH; default off). */
 static unsigned g_sa1_p0;
 static void p0_note_access(uint32_t address);
@@ -475,8 +490,9 @@ SA1_COLD static void log_check(const Sa1 *sa1, uint32_t index) {
     const Sa1CpuCycle *p = RING(index - 1);
     if (p->start > c->start) s_log_unordered++;
     if (p->end > c->start) {
-      s_log_overlap[p->kind][c->kind]++;
-      s_log_overlap_clocks[p->kind][c->kind] += (p->end < c->end ? p->end : c->end) - c->start;
+      const unsigned pk = p->kind == SA1_CPU_CYCLE_PATTERN ? 0u : p->kind, ck = c->kind == SA1_CPU_CYCLE_PATTERN ? 0u : c->kind;   /* a pattern lock counts as a bus cycle */
+      s_log_overlap[pk][ck]++;
+      s_log_overlap_clocks[pk][ck] += (p->end < c->end ? p->end : c->end) - c->start;
     }
   }
 }
@@ -487,12 +503,17 @@ static void ring_fix(Sa1 *sa1, uint32_t from) {
   const uint32_t n = sa1->cpu_ring_count, first = sa1->cpu_ring_first;
   if (from < first) from = first;
   uint32_t acc[5] = {0, 0, 0, 0, 0};
-  if (from > first) memcpy(acc, RING(from - 1)->before, sizeof acc), acc[RING(from - 1)->memory]++, acc[4] += RING(from - 1)->hole;
+  if (from > first) {
+    const Sa1CpuCycle *p = RING(from - 1);
+    memcpy(acc, p->before, sizeof acc);
+    for (int m = 0; m < 4; m++) acc[m] += p->pmask >> m & 1;
+    acc[4] += p->hole;
+  }
   for (uint32_t i = from; i < n; i++) {
     Sa1CpuCycle *c = RING(i);
     c->hole = i > first && c->start > RING(i - 1)->end;
     memcpy(c->before, acc, sizeof acc);
-    acc[c->memory]++;
+    for (int m = 0; m < 4; m++) acc[m] += c->pmask >> m & 1;
     acc[4] += c->hole;
   }
   memcpy(sa1->cpu_ring_before_end, acc, sizeof acc);
@@ -500,20 +521,21 @@ static void ring_fix(Sa1 *sa1, uint32_t from) {
 
 /* A cycle that no longer is the S-CPU's next: the predicted NEXT cycle goes (`index`: it is at the end
  * of the log, or a few entries before it when a general DMA's slots were logged after it). */
-static void ring_remove(Sa1 *sa1, uint32_t index) {
-  if (sa1->deferred) sa1_catch_up(sa1);   /* the SA-1 is run on the log as the deferred calls saw it */
+static void ring_remove_impl(Sa1 *sa1, uint32_t index, bool catch_up) {
+  if (catch_up && sa1->deferred) sa1_catch_up(sa1);   /* the SA-1 is run on the log as the deferred calls saw it */
   const uint32_t n = sa1->cpu_ring_count, oldest = sa1->cpu_ring_first;
-  sa1->cpu_ring_on[RING(index)->memory]--;
+  ring_on_add(sa1, RING(index), -1);
   for (uint32_t i = index; i + 1 < n; i++) *RING(i) = *RING(i + 1);
   sa1->cpu_ring_count = n - 1;
   ring_fix(sa1, index);
   if (sa1->cpu_ring_last_bus >= (int64_t)index) {
     int64_t i = (int64_t)n - 2;
-    while (i >= (int64_t)oldest && RING((uint32_t)i)->kind != SA1_CPU_CYCLE_BUS) i--;
+    while (i >= (int64_t)oldest && !ring_buslike(RING((uint32_t)i))) i--;
     sa1->cpu_ring_last_bus = i >= (int64_t)oldest ? i : -1;
   }
 }
 static uint64_t s_pred_cut;   /* predicted fetches cut by a cycle that is not their repeat */
+static void ring_remove(Sa1 *sa1, uint32_t index) { ring_remove_impl(sa1, index, true); }
 static void ring_pop(Sa1 *sa1) { ring_remove(sa1, sa1->cpu_ring_count - 1); }
 
 static void idle_close(Sa1 *sa1, uint64_t at) {
@@ -614,7 +636,8 @@ static void note_gap(Sa1 *sa1, uint64_t until) {
 }
 
 /* Put an entry in the log at index j (the log is in order of start). */
-static void ring_put(Sa1 *sa1, uint32_t j, uint64_t start, uint32_t length, uint32_t address, uint8_t kind, uint8_t predicted) {
+static void ring_put(Sa1 *sa1, uint32_t j, uint64_t start, uint32_t length, uint32_t address, uint8_t kind, uint8_t predicted,
+                     const Sa1Pattern *pat, uint32_t reps) {
   const uint32_t n = sa1->cpu_ring_count;
   for (uint32_t i = n; i > j; --i) *RING(i) = *RING(i - 1);
   if (sa1->cpu_ring_last_bus >= (int64_t)j) sa1->cpu_ring_last_bus++;
@@ -627,11 +650,85 @@ static void ring_put(Sa1 *sa1, uint32_t j, uint64_t start, uint32_t length, uint
   c->memory = (uint8_t)cpu_memory(c->address);
   c->kind = kind;
   c->predicted = predicted;
-  sa1->cpu_ring_on[c->memory]++;
-  if (g_sa1_p0 && kind == SA1_CPU_CYCLE_BUS) { g_p0_cpu_cycles[c->memory]++; g_p0_cpu_clocks[c->memory] += length; }
+  c->pmask = (uint8_t)(1u << c->memory);
+  c->pn = 0; c->pL = 0; c->pk = 0;
+  if (pat) {   /* a pattern lock: `length` is its last cycle's, the entry spans one iteration so far */
+    c->pn = pat->n; c->pL = pat->own; c->pk = reps;
+    c->end = start + (uint64_t)pat->own * reps;
+    c->length = pat->len[pat->n - 1];
+    c->memory = pat->mem[pat->n - 1];
+    c->pmask = 0;
+    for (unsigned i = 0; i < pat->n; i++) { c->pl[i] = pat->len[i]; c->pm[i] = pat->mem[i]; c->pmask |= (uint8_t)(1u << pat->mem[i]); }
+  }
+  ring_on_add(sa1, c, 1);
+  if (g_sa1_p0 && ring_buslike(c)) { g_p0_cpu_cycles[c->memory]++; g_p0_cpu_clocks[c->memory] += length; }
   ring_fix(sa1, j);
-  if (kind == SA1_CPU_CYCLE_BUS && sa1->cpu_ring_last_bus < (int64_t)j) sa1->cpu_ring_last_bus = j;
+  if (ring_buslike(c) && sa1->cpu_ring_last_bus < (int64_t)j) sa1->cpu_ring_last_bus = j;
   if (log_check_on()) { log_check(sa1, j); if (j + 1 < n + 1) log_check(sa1, j + 1); }
+}
+
+
+/* One compiled instruction's cycles as one entry: the same log as noting each cycle with sa1_note_cpu_cycle(BUS), stored once. The
+ * entry is appended where the log ends (start order, cpu_log.h). Where the log ends in a predicted fetch that is the instruction's
+ * own first cycle, that cycle is the predicted entry confirmed and the entry holds the cycles after it; a different prediction is
+ * cut as for a plain cycle. */
+void sa1_note_cpu_pattern(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat) {
+  if (!sa1 || !pat || !pat->n || pat->n > SA1_PATTERN_MAX || !pat->own) return;
+  if (sa1->deferred && sa1->cpu_ring_count - sa1->cpu_ring_first >= SA1_CPU_RING - 4 &&
+      RING(sa1->cpu_ring_first)->end + 2 * SA1_CPU_RING_REACH >= (sa1->step.partial ? sa1->step.start : sa1->master_clock))
+    sa1_catch_up(sa1);
+  idle_close(sa1, start);   /* the S-CPU runs again */
+  Sa1Pattern rest;
+  unsigned skip = 0;
+  if (sa1->has_predicted) {
+    sa1->has_predicted = false;
+    const uint32_t count = sa1->cpu_ring_count, first = sa1->cpu_ring_first;
+    for (uint32_t i = count; i > first; --i) {
+      Sa1CpuCycle *p = RING(i - 1);
+      if (p->predicted) {
+        if (start < p->end) {
+          if (start == p->start && pat->len[0] == p->length && (pat->first_addr & 0xffffffu) == p->address) {
+            p->predicted = false;   /* the prediction was right: its cycle is the entry's first */
+            skip = 1;
+          } else {
+            s_pred_cut++;
+            ring_remove(sa1, i - 1);
+          }
+        }
+        break;
+      }
+    }
+  }
+  if (skip) {
+    start += pat->len[0];
+    if (pat->n == 1) return;
+    rest.n = (uint8_t)(pat->n - 1);
+    rest.own = (uint16_t)(pat->own - pat->len[0]);
+    memcpy(rest.len, pat->len + 1, rest.n);
+    memcpy(rest.mem, pat->mem + 1, rest.n);
+    rest.first_addr = 0;
+    rest.last_addr = pat->last_addr;
+    rest.addr = NULL;
+    pat = &rest;
+  }
+  uint32_t n = sa1->cpu_ring_count;   /* the log goes back only through cpu_log_restart */
+  const uint32_t oldest = n - sa1->cpu_ring_first >= SA1_CPU_RING ? sa1->cpu_ring_first + 1 : sa1->cpu_ring_first;
+  const uint32_t j = n;   /* appended in start order: the entry goes at the end */
+  if (sa1->deferred && n > sa1->cpu_ring_first && start < RING(n - 1)->end) sa1_catch_up(sa1);
+  (void)oldest;
+  if (n - sa1->cpu_ring_first >= SA1_CPU_RING) {
+    if (gapstat_on()) gapstat_final(sa1);
+    ring_on_add(sa1, RING(sa1->cpu_ring_first), -1);
+    sa1->cpu_ring_first++;
+  }
+  if (j == sa1->cpu_ring_first || start > RING(j - 1)->end) {
+    const bool first = j == sa1->cpu_ring_first;
+    gapstat(sa1, first ? 2 : 3, start, first ? 0 : start - RING(j - 1)->end, first, SA1_CPU_CYCLE_BUS);
+    if (first || (sa1->idle_count && sa1->idle[(sa1->idle_count - 1) % SA1_IDLE_SPANS].end == start))
+      note_gap(sa1, start);
+  }
+  if (pat->n == 1) ring_put(sa1, j, start, pat->len[0], pat->last_addr, SA1_CPU_CYCLE_BUS, 0, NULL, 0);
+  else ring_put(sa1, j, start, pat->len[pat->n - 1], pat->last_addr, SA1_CPU_CYCLE_PATTERN, 0, pat, 1);
 }
 
 void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t address,
@@ -709,7 +806,7 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
   }
   if (n - sa1->cpu_ring_first >= SA1_CPU_RING) {   /* the oldest cycle's slot is taken */
     if (gapstat_on()) gapstat_final(sa1);
-    sa1->cpu_ring_on[RING(sa1->cpu_ring_first)->memory]--;
+    ring_on_add(sa1, RING(sa1->cpu_ring_first), -1);
     sa1->cpu_ring_first++;
   }
   if (j == sa1->cpu_ring_first || start > RING(j - 1)->end) {
@@ -720,7 +817,7 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
       note_gap(sa1, start);
   }
   if (j < n && RING(j)->start > start + length) gapstat(sa1, 4, start, RING(j)->start - start - length, false, 0);
-  ring_put(sa1, j, start, length, address, (uint8_t)kind, predicted);
+  ring_put(sa1, j, start, length, address, (uint8_t)kind, predicted, NULL, 0);
 }
 
 /* Whether S-CPU cycle `c` holds `memory` at some clock in [t0, t1). The S-CPU has I-RAM while
@@ -731,7 +828,34 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
  * WINDOW), whenever the S-CPU's address is on them, a read or not. DRAM refresh runs SYSCLK as
  * five 8-clock cycles, in which the SA-1 reads ROM only in the first half (captures of the
  * speed test); I-RAM is free then. */
+/* A pattern lock: the first cycle of its unrolled cycles, in time order, that holds `memory` somewhere in [t0, t1), by the
+ * rule of a BUS entry; the answer is that cycle's end. Starts at the cycle t0 falls in (iteration from the clock, cycle from
+ * the lengths of one iteration): nothing is expanded and the work is the few cycles the window covers. */
+static uint64_t pat_busy_end(const Sa1CpuCycle *c, int memory, uint64_t t0, uint64_t t1) {
+  if (!(c->pmask >> memory & 1)) return 0;
+  const uint64_t lo = t0 > c->start ? t0 : c->start;
+  if (lo >= c->end) return 0;
+  const uint64_t d = lo - c->start;
+  uint64_t it = d / c->pL;
+  uint32_t within = (uint32_t)(d - it * c->pL), i = 0, cum = 0;
+  while (i + 1 < c->pn && cum + c->pl[i] <= within) cum += c->pl[i++];
+  uint64_t cs = c->start + it * c->pL + cum;
+  for (;;) {
+    for (; i < c->pn; i++) {
+      const uint64_t ce = cs + c->pl[i];
+      if (cs >= t1) return 0;
+      if (c->pm[i] == memory) {
+        const uint64_t from = c->pl[i] <= 4 ? cs : memory == SA1_MEM_IRAM ? ce - 4 : cs + 4;
+        if (from < t1 && t0 < ce) return ce;
+      }
+      cs = ce;
+    }
+    if (++it >= c->pk) return 0;
+    i = 0;
+  }
+}
 static uint64_t cycle_busy_end(const Sa1CpuCycle *c, int memory, uint64_t t0, uint64_t t1) {
+  if (c->kind == SA1_CPU_CYCLE_PATTERN) return pat_busy_end(c, memory, t0, t1);
   if (c->memory != memory) return 0;
   const uint64_t end = c->end;
   if (c->kind == SA1_CPU_CYCLE_BUS) {
@@ -795,8 +919,8 @@ static bool cpu_holds_scan(const Sa1 *sa1, int memory, uint64_t t0, uint64_t t1)
   const Sa1CpuCycle *latest = NULL;
   for (uint32_t i = n; i > oldest; --i) {
     const Sa1CpuCycle *c = &sa1->cpu_ring[(i - 1) % SA1_CPU_RING];
-    const uint64_t end = c->start + c->length;
-    if (c->kind == SA1_CPU_CYCLE_BUS && (!latest || end > latest->start + latest->length))
+    const uint64_t end = c->end;
+    if (ring_buslike(c) && (!latest || end > latest->end))
       latest = c;
     if (end + SA1_CPU_RING_REACH < t0) break;
     if (c->start >= t1 || end <= t0) continue;
@@ -838,7 +962,7 @@ static bool cpu_holds(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
  *   own_next_free(memory, at, length, ...): the first clock on the grid at + j * step whose window of `length` is free,
  *     found by jumping from busy stretch to busy stretch (free_cycle_from / free_pair).
  * Values never travel here: what a write changes goes through the log's replay and the read ledger. */
-static uint64_t cpu_busy_until(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
+static uint64_t cpu_busy_until_impl(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
   sa1->loop_mem |= (uint8_t)(1u << memory);
   /* No logged cycle is on `memory`, so none holds it, and what stands past the log (the latest
    * BUS cycle's memory, or the address on the bus) is not it either. */
@@ -849,11 +973,11 @@ static uint64_t cpu_busy_until(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
   const uint32_t n = sa1->cpu_ring_count;
   const uint32_t oldest = sa1->cpu_ring_first;
   if (n > oldest && RING(n - 1)->end + SA1_CPU_RING_SKEW > t0) {
-    uint32_t q = sa1->cpu_ring_hint_q;
+    uint32_t q = sa1->cpu_ring_hint_q[memory];   /* this memory's cursor: its queries move on, whatever the others ask */
     if (q < oldest || q > n) q = oldest;
     while (q < n && RING(q)->end + SA1_CPU_RING_SKEW <= t0) q++;
     while (q > oldest && RING(q - 1)->end + SA1_CPU_RING_SKEW > t0) q--;
-    sa1->cpu_ring_hint_q = q;
+    sa1->cpu_ring_hint_q[memory] = q;
     bool logged = false;
     for (; q < n; q++) {
       const Sa1CpuCycle *c = RING(q);
@@ -874,6 +998,24 @@ static uint64_t cpu_busy_until(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
   }
   return cpu_holds_unlogged(sa1, memory, t0, t1, latest) ? t0 + 1 : 0;
 }
+/* Built with -DSA1_ANSWER_HASH: FNV-1a over every answer of the ownership timeline's question (memory, window, answer), printed at
+ * exit as "SA1ANSWERHASH hash=... count=...". The SA-1 asks what its own run needs, which depends on the answers, so two runs
+ * with equal hashes were answered equally at every t asked (pattern locks on vs SNESRECOMP_SA1_PATTERN_LOCKS=0). */
+#ifdef SA1_ANSWER_HASH
+static uint64_t s_ans_hash = 1469598103934665603ULL, s_ans_count;
+static void ans_report(void) { fprintf(stderr, "SA1ANSWERHASH hash=%016llx count=%llu\n", (unsigned long long)s_ans_hash, (unsigned long long)s_ans_count); }
+static uint64_t cpu_busy_until(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
+  static int once;
+  if (!once) { once = 1; atexit(ans_report); }
+  const uint64_t r = cpu_busy_until_impl(sa1, memory, t0, t1);
+  const uint64_t v[4] = {(uint64_t)memory, t0, t1, r};
+  for (int i = 0; i < 4; i++) for (int b = 0; b < 8; b++) { s_ans_hash ^= (v[i] >> (8 * b)) & 0xffu; s_ans_hash *= 1099511628211ULL; }
+  s_ans_count++;
+  return r;
+}
+#else
+#define cpu_busy_until cpu_busy_until_impl
+#endif
 static bool cpu_holds_fast(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) { return cpu_busy_until(sa1, memory, t0, t1) != 0; }
 
 
@@ -2328,7 +2470,7 @@ void sa1_cpu_log_reset(Sa1 *sa1) {
   sa1->cpu_ring_count = 0;
   sa1->cpu_ring_first = 0;
   sa1->cpu_ring_last_bus = -1;
-  sa1->cpu_ring_hint_q = 0;
+  memset(sa1->cpu_ring_hint_q, 0, sizeof sa1->cpu_ring_hint_q);
   sa1->has_predicted = false;
   sa1->idle_count = 0;
   sa1->idle_memories = 0;
@@ -2369,7 +2511,7 @@ void sa1_reset(Sa1 *sa1) {
   sa1->cpu_ring_count = 0;
   sa1->cpu_ring_first = 0;
   sa1->cpu_ring_last_bus = -1;
-  sa1->cpu_ring_hint_q = 0;
+  memset(sa1->cpu_ring_hint_q, 0, sizeof sa1->cpu_ring_hint_q);
   sa1->has_predicted = false;
   sa1->idle_count = 0;
   sa1->idle_memories = 0;
@@ -2484,6 +2626,11 @@ static void timer_skip(Sa1 *sa1, uint64_t clocks) {
   sa1->v_counter = (uint16_t)((sa1->v_counter + total / hp) % vp);
 }
 
+/* Two entries with the same cycles (a pattern lock: the same lengths and memories in the same order). */
+static inline bool ent_same_shape(const Sa1CpuCycle *e, const Sa1CpuCycle *f) {
+  return e->pn == f->pn && e->pL == f->pL && e->pk == f->pk && !memcmp(e->pl, f->pl, e->pn) && !memcmp(e->pm, f->pm, e->pn);
+}
+
 /* Up to which clock the S-CPU's log, as the SA-1's lookups see it, repeats with the period `p` from `w0` on (0: not at
  * all): a wait (WAI) that has its cycles `length` apart, a period of a multiple of that; or logged cycles that equal the
  * ones `p` earlier, one after the other with no hole (a lookup in a hole goes by what the S-CPU did last). */
@@ -2522,7 +2669,7 @@ static uint64_t loop_env_until(const Sa1 *sa1, uint64_t w0, uint64_t p, uint64_t
   for (; j + c < n; j++) {
     const Sa1CpuCycle *e = RING(j), *f = RING(j + c);
     if (e->predicted || f->predicted || f->start != e->start + p || f->end != e->end + p || f->kind != e->kind ||
-        f->memory != e->memory || f->length != e->length || RING(j + 1)->start > e->end)
+        f->memory != e->memory || f->length != e->length || RING(j + 1)->start > e->end || !ent_same_shape(e, f))
       break;
   }
   if (j == jt) return 0;
