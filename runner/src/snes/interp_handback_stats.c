@@ -168,6 +168,11 @@ void interp_hb_stats_insn(void) {
     if (s_run_active) s_run_insns++;
 }
 
+/* Counters of the edge stops (weak: unit harnesses that do not link them print 0). */
+extern uint64_t g_cpu_aot_edge_slow_count __attribute__((weak));
+extern uint64_t interp_bridge_refresh_inplace_count(void) __attribute__((weak));
+extern uint64_t interp_bridge_edge_irq_count(void) __attribute__((weak));
+
 static void hb_write(void) {
     FILE *f = fopen(s_path, "w");
     if (!f) return;
@@ -175,6 +180,9 @@ static void hb_write(void) {
     fprintf(f, "steps %llu\n", (unsigned long long)s_steps);
     fprintf(f, "inplace %llu\n", (unsigned long long)s_inplace);
     fprintf(f, "dropped %llu\n", (unsigned long long)s_dropped);
+    fprintf(f, "edge_slow %llu\n", (unsigned long long)(&g_cpu_aot_edge_slow_count ? g_cpu_aot_edge_slow_count : 0));
+    fprintf(f, "refresh_inplace %llu\n", (unsigned long long)(interp_bridge_refresh_inplace_count ? interp_bridge_refresh_inplace_count() : 0));
+    fprintf(f, "edge_irq %llu\n", (unsigned long long)(interp_bridge_edge_irq_count ? interp_bridge_edge_irq_count() : 0));
     for (int c = 1; c < HB_NCLS; c++)
         fprintf(f, "cls %d %s %llu %llu\n", c, s_cls_name[c],
                 (unsigned long long)s_cls_count[c], (unsigned long long)s_cls_cycles[c]);

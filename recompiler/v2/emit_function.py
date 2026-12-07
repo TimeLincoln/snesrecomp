@@ -2462,12 +2462,26 @@ def emit_function(rom: bytes, bank: int, start: int,
         src.append(f"  {_label_for(key)}:")
         # Trace block entry — gives us the SNES PC chain in the trace ring.
         block_pc24 = (bank << 16) | (key.pc & 0xFFFF)
+        if region_paced:
+            # Rule 6: the block head is one compare of the clock against the next event time. g_cpu_aot_edge_due is the
+            # minimum of the slice deadline, the refresh point, the HDMA/DMA beam point, the IRQ latch, the APU flush
+            # and the watchdog tick; it is 0 (every edge) only while a per-edge consumer is on. When it fires,
+            # cpu_aot_edge_slow charges the edge events (refresh stall, beam walk halt, ... as the interpreter does
+            # after an opcode), recomputes the time, takes the deadline poll (nonzero: unwind here) and runs the
+            # watchdog. Region-paced blocks have no separate WatchdogCheck or deadline poll.
+            src.append(f'    if (CPU_AOT_EDGE_DUE(cpu)) {{')
+            src.append(f'      if (cpu_aot_edge_slow(cpu, 0x{key.pc & 0xFFFF:04X}u)) {{')
+            src.append('        RecompStackPopYield();')
+            src.append(f'        return interp_bridge_lle_yield_unwind(cpu, {_transfer_target_expr(block_pc24, False)});')
+            src.append('      }')
+            src.append('    }')
         src.append(f'    cpu_trace_block(cpu, 0x{block_pc24:06X});')
         # Watchdog: per-block heartbeat so tight inner loops trip the 5s
         # frame timeout instead of freezing the runtime indefinitely.
         # Cheap (counter bump + branch); v1 emitted at loop headers, v2
         # gets it at every block since we don't yet identify back-edges.
-        src.append(f'    WatchdogCheck();')
+        if not region_paced:
+            src.append(f'    WatchdogCheck();')   # region-paced blocks: in cpu_aot_edge_slow
         # SA-1 MMC registers can remap code while a routine is live. Each
         # instruction is a block, so a mapper write cannot leave a stale
         # compiled continuation executing the previous ROM bytes. Check
@@ -2500,18 +2514,14 @@ def emit_function(rom: bytes, bank: int, start: int,
         # across a frame boundary. Every CFG block starts at an architectural
         # instruction boundary, so it is safe to unwind here and resume this
         # exact PC through the owning interpreter after host events run.
-        if region_paced:
-            # The block entered next is the instruction that starts after
-            # this boundary; pass its pc16 (the bank is cpu->PB, as in
-            # cpu_aot_insn_begin). Nothing reads it yet.
-            src.append(f'    cpu_aot_instruction_boundary_at(cpu, 0x{key.pc & 0xFFFF:04X}u);')
-        src.append(
-            f'    if (interp_bridge_lle_master_deadline_reached(cpu)) {{')
-        src.append('      RecompStackPopYield();')
-        src.append(
-            f'      return interp_bridge_lle_yield_unwind('
-            f'cpu, {_transfer_target_expr(block_pc24, False)});')
-        src.append('    }')
+        if not region_paced:   # region-paced blocks poll in cpu_aot_edge_slow, at the head
+            src.append(
+                f'    if (interp_bridge_lle_master_deadline_reached(cpu)) {{')
+            src.append('      RecompStackPopYield();')
+            src.append(
+                f'      return interp_bridge_lle_yield_unwind('
+                f'cpu, {_transfer_target_expr(block_pc24, False)});')
+            src.append('    }')
         # Once per execution of the hooked instruction: after the deadline
         # check (a yield there hands the instruction, and with it the report,
         # to the interpreter) and before the block's cycles are charged.

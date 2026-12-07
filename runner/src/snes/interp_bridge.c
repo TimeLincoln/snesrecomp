@@ -1974,6 +1974,10 @@ static int bridge_cooperative_yield(CpuState *cpu, const Interp816 *in,
     return 1;
 }
 uint32 interp_bridge_lle_resume_pc(void) { return s_lle_resume_pc24; }
+/* Where the last RTI executed under the bridge returned to (interpreted or compiled): the PC a handler run to its RTI
+ * ended at. s_lle_resume_pc24 is the owner's stop PC and says nothing about a handler run inside a running frame. */
+static uint32_t s_last_rti_pc24;
+uint32_t interp_bridge_last_rti_pc24(void) { return s_last_rti_pc24; }
 int interp_bridge_lle_unwind_pending(void) { return s_lle_unwind_active; }
 void interp_bridge_set_lle_resume_pc(uint32_t pc) {
     lle_resume_set(pc, INTERP_RESUME_SITE_EXTERNAL, 0);
@@ -2133,9 +2137,21 @@ int interp_bridge_lle_took_quiescent(void) {
 }
 void interp_bridge_set_master_deadline(uint64_t master_clock) {
     s_lle_master_deadline = master_clock;
+    g_cpu_aot_edge_due = 0;
 }
+static int (*s_edge_irq_hook)(uint32_t edge_pc24, uint64_t *next_deadline, uint32_t *redirect_pc24);
+static uint64_t s_edge_irq_n;
+static uint32_t s_edge_redirect_pc24;
+static int s_edge_redirect_valid;
+void interp_bridge_set_edge_irq_hook(int (*hook)(uint32_t, uint64_t *, uint32_t *)) { s_edge_irq_hook = hook; }
+uint64_t interp_bridge_edge_irq_count(void) { return s_edge_irq_n; }
+static bool (*s_refresh_inplace)(uint64_t *next_deadline);
+static uint64_t s_refresh_inplace_n;
+void interp_bridge_set_refresh_inplace_hook(bool (*hook)(uint64_t *next_deadline)) { s_refresh_inplace = hook; }
+uint64_t interp_bridge_refresh_inplace_count(void) { return s_refresh_inplace_n; }
 void interp_bridge_set_irq_deadline(uint64_t (*next_latch)(void)) {
     s_irq_next_latch = next_latch;
+    g_cpu_aot_edge_due = 0;
     s_aot_boundary_marked = 0;
     s_irq_cart_line = g_snes && g_snes->cart && (g_snes->cart->sa1 || g_snes->cart->coprocIrq);
 }
@@ -2308,8 +2324,19 @@ static void aot_resume_walk(int slot, uint32_t pc, uint16_t at_s,
     aot_resume_push(chain, k);
 }
 
+/* The frame records of a deadline unwind (s_aot_resume) are the older way back into compiled code. The owner-root probe
+ * (aot_owner_root_on) enters a compiled variant at ANY instruction edge it holds, so a deadline resume works without a
+ * record: the frame the unwind left is re-entered at the stop PC as a root, and the returns of its callers are probed
+ * in turn. SNESRECOMP_AOT_RECORDS=0 (default 1) stops the records being made, so the probe is the only resume path;
+ * once a verification run shows no difference (lockstep, tiers, hashes, cost) the record code below can be deleted. */
+static int s_aot_records = -1;
+static int aot_records_on(void) {
+    if (s_aot_records < 0) { const char *e = getenv("SNESRECOMP_AOT_RECORDS"); s_aot_records = !(e && e[0] == '0'); }
+    return s_aot_records;
+}
+void interp_bridge_set_aot_records(int on) { s_aot_records = on != 0; }
 static void aot_resume_capture(const CpuState *cpu, uint32_t pc24) {
-    if (!aot_resume_on() || !cpu) return;
+    if (!aot_resume_on() || !cpu || !aot_records_on()) return;
     CpuTailcallContextSave tc;
     cpu_tailcall_context_save(&tc);
     if (tc.valid) return; /* a tail callee yielded before adopting its frame */
@@ -2338,7 +2365,7 @@ static int aot_resume_take_handback(uint32_t pc24) {
 }
 static void aot_resume_capture_tail(const CpuState *cpu, uint32_t pc24,
                                     uint16_t entry_s, uint8_t hrv) {
-    if (!aot_resume_on() || !cpu) return;
+    if (!aot_resume_on() || !cpu || !aot_records_on()) return;
     s_aot_captured = 1;
     AotResumeRec chain[AOT_RESUME_RECS];
     int slot = g_recomp_stack_top - 1;
@@ -2669,6 +2696,52 @@ void interp_bridge_aot_check_stats(unsigned long long *checked, unsigned long lo
     if (mismatched) *mismatched = s_aot_chk.mismatched;
 }
 
+/* g_cpu_aot_edge_due (cpu_state.h): the next clock a compiled edge has anything to do, from the state now: the minimum of
+ * the slice deadline, the next refresh point, the next beam point where the walk stalls the CPU (snes_next_beam_point, the
+ * bound the old boundary hook tested every block), the IRQ latch (the boundary mark the IRQ poll needs exists from the latch
+ * on), the clock where the APU's pending credit reaches its flush threshold (credit is 1:1 with the clock, stalls add clock
+ * without credit, so it is never late), a coprocessor's quiet horizon when its IRQ line can rise, and a watchdog tick.
+ * 0 (every edge) only while one of these holds, each of which needs a look at every instruction boundary by its nature:
+ *   - the instruction record check / SA-1 cycle log (the pc hook closes and logs each instruction at its boundary);
+ *   - the IRQ line is up now (g_snes->inIrq): the poll must see the boundary where I clears;
+ *   - a coprocessor with an IRQ line that is not quiet (cart_coproc_quiet_until <= now);
+ *   - a guest scope (the block budget counts blocks) or the beam trace (prints every block);
+ *   - refresh not at the beam (the legacy per-line settle). */
+uint64_t interp_bridge_edge_due(const CpuState *cpu) {
+    extern bool RtlGuestScopeActive(void) __attribute__((weak));
+    extern FILE *g_beam_trace __attribute__((weak));
+    if (!g_snes || !cpu) return 0;
+    if (g_cpu_aot_instruction_pc_hook || s_alog.on || s_alog_end_due) return 0;
+    if ((RtlGuestScopeActive && RtlGuestScopeActive()) || (&g_beam_trace && g_beam_trace)) return 0;
+    if (!snes_refresh_at_beam()) return 0;
+    uint64_t due = cpu->master_cycles + 65536u;   /* the watchdog tick */
+    if (s_lle_master_deadline && s_lle_master_deadline < due) due = s_lle_master_deadline;
+    {
+        extern uint64_t g_refresh_charged_upto;
+        const uint64_t r = snes_next_refresh(g_snes, g_refresh_charged_upto > cpu->master_cycles ? cpu->master_cycles
+                                                                                                 : g_refresh_charged_upto);
+        if (r < due) due = r;
+    }
+    const uint64_t beam = snes_next_beam_point(g_snes);
+    if (beam < due) due = beam;
+    if (s_irq_next_latch) {
+        if (g_snes->inIrq) return 0;
+        if (s_irq_cart_line) {
+            const uint64_t q = cart_coproc_quiet_until(g_snes->cart, cpu->master_cycles);
+            if (q <= cpu->master_cycles) return 0;
+            if (q < due) due = q;
+        }
+        const uint64_t latch = s_irq_next_latch();
+        if (latch && latch < due) due = latch;
+    }
+    if (s_apu_pending_master) {
+        const uint64_t thresh = bridge_bounce_flush_thresh();
+        const uint64_t at = cpu->master_cycles + (thresh > s_apu_pending_master ? thresh - s_apu_pending_master : 0);
+        if (at < due) due = at;
+    }
+    return due;
+}
+
 /* Install (or remove) the capture hooks for this run. */
 static void bridge_aot_capture_install(void) {
     if (s_aot_chk_on < 0) {
@@ -2748,11 +2821,45 @@ int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) {
                     (unsigned long long)s_lle_master_deadline);
         }
     }
-    const int reached =
-        cpu && !cpu_aot_resume_armed() && s_lle_sched_depth > 0 && s_interp_bounce_owner_depth > 0 &&
-        ((s_lle_master_deadline != 0 &&
-          cpu->master_cycles >= s_lle_master_deadline) ||
-         irq_deadline_hit(cpu));
+    /* A refresh stop (the host's own deadline is the next DRAM refresh point and nothing harder is due) is charged
+     * here and compiled code goes on: no unwind, no class-1 handback. The boundary mark follows the clock the
+     * stall moved, so the IRQ judgement below still sees this edge. */
+    if (__builtin_expect(s_refresh_inplace != NULL, 0) && cpu && !cpu_aot_resume_armed() && s_lle_sched_depth > 0 &&
+        s_interp_bounce_owner_depth > 0 && s_lle_master_deadline != 0 && cpu->master_cycles >= s_lle_master_deadline) {
+        const int marked = s_aot_boundary_marked && cpu->master_cycles == s_aot_boundary_master;
+        uint64_t next = 0;
+        if (s_refresh_inplace(&next) && next > cpu->master_cycles) {
+            s_lle_master_deadline = next;
+            s_refresh_inplace_n++;
+            if (marked) s_aot_boundary_master = cpu->master_cycles;
+        }
+    }
+    const int ctx = cpu && !cpu_aot_resume_armed() && s_lle_sched_depth > 0 && s_interp_bounce_owner_depth > 0;
+    const int dl = ctx && s_lle_master_deadline != 0 && cpu->master_cycles >= s_lle_master_deadline;
+    int reached = dl || (ctx && irq_deadline_hit(cpu));
+    /* An IRQ due at an edge of region-paced code: the host may take it here (interp_bridge.h, EDGE_IRQ_*). The edge
+     * must be the one cpu_aot_edge_events just reached at this very clock, and the interpreter's multiply/divide must
+     * not be running. */
+    if (reached && !dl && s_edge_irq_hook && g_snes && !g_snes->aluCtr && g_cpu_aot_edge_pc24 &&
+        g_cpu_aot_edge_master == cpu->master_cycles) {
+        uint64_t next = 0;
+        uint32_t redirect = 0;
+        const uint32_t pc24 = g_cpu_aot_edge_pc24;
+        g_cpu_aot_edge_pc24 = 0;                      /* one decision per edge */
+        const int r = s_edge_irq_hook(pc24, &next, &redirect);
+        if (r == EDGE_IRQ_WAIT) {
+            reached = 0;
+        } else if (r == EDGE_IRQ_TAKEN) {
+            reached = 0;
+            s_edge_irq_n++;
+            s_aot_boundary_marked = 0;
+            if (next) s_lle_master_deadline = next;
+        } else if (r == EDGE_IRQ_DIVERTED) {
+            s_edge_irq_n++;
+            s_edge_redirect_pc24 = redirect;          /* the frame's yield unwinds to here, not to its own block */
+            s_edge_redirect_valid = redirect != 0;
+        }
+    }
     if (reached) {
         s_lle_next_unwind_is_deadline = 1;
         static int fired = -1;
@@ -2774,6 +2881,7 @@ int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) {
 }
 
 RecompReturn interp_bridge_aot_rti(CpuState *cpu, uint32 popped_pc24) {
+    s_last_rti_pc24 = popped_pc24 & 0xFFFFFFu;
     if (s_interp_bridge_depth > 0 && s_interp_owner_is_scheduler) {
         /* The handler's frame is done, not suspended: nothing to resume later. */
         s_aot_captured = 1;
@@ -2783,6 +2891,13 @@ RecompReturn interp_bridge_aot_rti(CpuState *cpu, uint32 popped_pc24) {
 }
 
 RecompReturn interp_bridge_lle_yield_unwind(CpuState *cpu, uint32 resume_pc24) {
+    /* An interrupt taken at this edge whose handler did not return to it: the owner goes on where the handler
+     * returned. The frame's record (aot_resume_capture) would name the wrong place, so none is made. */
+    if (s_edge_redirect_valid) {
+        resume_pc24 = s_edge_redirect_pc24;
+        s_edge_redirect_valid = 0;
+        s_aot_captured = 1;
+    }
     if (g_interp_hb_stats_on)
         interp_hb_stats_unwind(cpu, resume_pc24, s_lle_next_unwind_is_deadline, s_lle_master_deadline);
     /* DIAGNOSTIC (SNESRECOMP_TRAP_YIELD=<lo>-<hi> hex pc24 range): print every
@@ -4785,6 +4900,7 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
          * P/PC/PB here; host control flow deliberately discards guest PC/PB.
          * Do not continue interpreting at the placeholder return address. */
         if (stop_on_rti && op == 0x40) {
+            s_last_rti_pc24 = ((uint32_t)in.k << 16) | in.pc;
             sync_interp_to_cpu(&in, cpu);
             bridge_apu_flush(cpu);
             return 1;
@@ -4841,6 +4957,7 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
                  * +2 leak. frame: JSL(0x22)=3, JSR/JSR(abs,X)=2.
                  * A compiled resume joins here with the frame's own size. */
               aot_bounce:;
+                g_cpu_aot_edge_due = 0;   /* the interpreter ran since the last edge: recompute at the first one */
                 const uint8_t _fs = resume_fn ? resume_hrv : (op == 0x22) ? 3 : 2;
                 uint16_t _sp_pre = in.sp;
                 /* Compiled body paces its own APU (RtlApuRead/Write); un-suppress
@@ -5293,6 +5410,7 @@ static int interp_bridge_run_ex2(CpuState *cpu, uint32_t entry_pc24,
     g_cpu_aot_master_credit_hook = bridge_aot_credit_master;
     g_cpu_aot_instruction_boundary_hook = bridge_aot_boundary_hook;
     bridge_aot_capture_install();
+    g_cpu_aot_edge_due = 0;
     int _saved = g_interp_apu_driving;
 #ifdef SNES_COSIM
     /* Shared APU clock: leave the flag clear so interpreted HW touches pace
@@ -5420,6 +5538,17 @@ int interp_bridge_run_interrupt(CpuState *cpu, uint32_t entry_pc24) {
     ppudma_note_interrupt(g_snes && g_snes->inNmi);
     return interp_bridge_run_ex2(cpu, entry_pc24, cpu->S, NULL, NULL,
                                  0, 0, 0, 0, NULL, 0, 1);
+}
+
+/* The handler of an interrupt taken at an instruction edge of a compiled frame, run to its RTI inside that frame. The
+ * frame sits in an auto-quiescent scheduler (depth > 0), whose deadline polls must not fire in the handler: the
+ * host-delivered handler of the frame driver runs with no scheduler depth, and so does this one. */
+int interp_bridge_run_interrupt_nested(CpuState *cpu, uint32_t entry_pc24) {
+    const int depth = s_lle_sched_depth;
+    s_lle_sched_depth = 0;
+    const int r = interp_bridge_run_interrupt(cpu, entry_pc24);
+    s_lle_sched_depth = depth;
+    return r;
 }
 
 /* ── tier-down entry (called from generated indirect-dispatch defaults) ───── */

@@ -1365,13 +1365,28 @@ bool RtlLoadSnapshotFromMemory(const void *data, size_t size) {
 }
 
 static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_file) {
-  if (!data || size > RTL_SAV_MAX_SIZE) return false;
+  /* Every refusal says why (rule 5: a refused state is never silent). */
+  if (!data) { fprintf(stderr, "[state] refused: no state data\n"); return false; }
+  if (size > RTL_SAV_MAX_SIZE) {
+    fprintf(stderr, "[state] refused: state is larger than the limit (%zu > %zu bytes)\n", size, (size_t)RTL_SAV_MAX_SIZE);
+    return false;
+  }
   if (g_rtl_game_info && g_rtl_game_info->snapshot_allowed &&
-      !g_rtl_game_info->snapshot_allowed()) return false;
+      !g_rtl_game_info->snapshot_allowed()) {
+    fprintf(stderr, "[state] refused: the game does not allow a state now\n");
+    return false;
+  }
   const char *guard=g_rtl_game_info && g_rtl_game_info->snapshot_guard_identity
       ? g_rtl_game_info->snapshot_guard_identity() : NULL;
-  if(!snes_snapshot_guard_open(data,size,guard,&data,&size)) return false;
-  if (!data || size < sizeof(uint32) * 2) return false;
+  { const char *why = "";
+    if(!snes_snapshot_guard_open_why(data,size,guard,&data,&size,&why)) {
+      fprintf(stderr, "[state] refused: %s\n", why);
+      return false;
+    } }
+  if (!data || size < sizeof(uint32) * 2) {
+    fprintf(stderr, "[state] refused: state too short (%zu bytes)\n", size);
+    return false;
+  }
   uint32 hdr[2];
   memcpy(hdr, data, sizeof hdr);
   if (hdr[0] != RTL_SAV_MAGIC || hdr[1] < RTL_SAV_VERSION_MIN ||
@@ -1390,12 +1405,20 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
   /* Keep the title preflight outside the APU lock: existing hooks use the
    * public guest-layout query, which acquires that lock itself. */
   if (g_rtl_game_info && g_rtl_game_info->snapshot_preflight &&
-      !g_rtl_game_info->snapshot_preflight(data, size)) return false;
+      !g_rtl_game_info->snapshot_preflight(data, size)) {
+    /* the game's preflight prints its own reason; say where it came from if it did not */
+    fprintf(stderr, "[state] refused: the game's state check failed\n");
+    return false;
+  }
   RtlApuLock();
   uint32 previous_version = snes_saveload_get_version();
   bool valid = snapshot_check_guest(data, size, hdr[1]);
   snes_saveload_set_version(previous_version);
-  if (!valid) { RtlApuUnlock(); return false; }
+  if (!valid) {
+    RtlApuUnlock();
+    fprintf(stderr, "[state] refused: the state's device sections do not match this build's layout\n");
+    return false;
+  }
   /* A rollback replaces guest DSP state while the output queue remains on
    * the live host timeline. Preserve it under this same lock: lifting it
    * out around the whole loader lets the consumer advance between copies,
@@ -1419,7 +1442,10 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
   else if (!memory.error)
     rtl_reset_audio_delivery();
   RtlApuUnlock();
-  if (memory.error) return false;
+  if (memory.error) {
+    fprintf(stderr, "[state] refused: the state ended early or has a damaged section\n");
+    return false;
+  }
   if (user_file && !s_rollback_load) {
     if (msu1_image) {
       if (!msu1_load_state(msu1_image, msu1_size)) msu1_state_absent();
@@ -2027,7 +2053,8 @@ uint8 *RomPtr(uint32_t addr) {
  * block would otherwise leave the access stamped up to 40 clocks early. The
  * interpreter has settled by then and this adds nothing. Not inside a guest
  * scope, whose clock the ordinary settlement leaves alone too. */
-static void rtl_settle_refresh_for_access(void) {
+void rtl_settle_refresh_for_access(void) {
+  g_cpu_aot_edge_due = 0;   /* a register access can move every input of the next edge event (beam points, IRQ latch, DMA) */
   if (g_snes && !s_guest_scope_active) snes_refresh_charge();
 }
 

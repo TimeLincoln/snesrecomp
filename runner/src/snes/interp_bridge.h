@@ -315,6 +315,39 @@ void interp_bridge_reset_dynamic_cache(void);
  * NULL disarms. The host that owns the comparator arms it around its run. */
 void interp_bridge_set_irq_deadline(uint64_t (*next_latch)(void));
 
+/* A DRAM refresh stop inside compiled code is not a reason to unwind (architecture rule 4): the refresh is a bus
+ * stall that changes only the clock. When the master deadline is reached, the host's hook is asked first: it
+ * charges the stall and does what its slice end would do (the beam walk), and returns true with the next deadline
+ * when the stop was only a refresh stop and nothing else is due (no interrupt, no hard stop, no host slice
+ * hook). Then compiled code goes on with the new deadline; false leaves the unwind as before. NULL = off.
+ * Host configuration, not guest state: not saved. The count is the number of stops taken in place. */
+void interp_bridge_set_refresh_inplace_hook(bool (*hook)(uint64_t *next_deadline));
+uint64_t interp_bridge_refresh_inplace_count(void);
+
+/* An interrupt taken at an instruction edge inside compiled code (architecture rule 4, opt-in by the host). When the
+ * IRQ deadline poll hits at an edge of region-paced code (the poll that follows cpu_aot_edge_events), the host's hook is
+ * asked with the PB:PC of the instruction that starts at the edge:
+ *   EDGE_IRQ_UNWIND   not taken here: the poll fires and the frame unwinds as before;
+ *   EDGE_IRQ_WAIT     the interrupt is due but its instruction has not finished (the host's approach rule): compiled
+ *                     code runs the next instruction and polls again;
+ *   EDGE_IRQ_TAKEN    the host pushed PC/P as the CPU does, charged the entry, ran the handler as a nested call to its
+ *                     RTI and the machine is back at the edge (same PC, S, M/X/E): compiled code goes on with
+ *                     *next_deadline;
+ *   EDGE_IRQ_DIVERTED the handler did not return normally (return address rewritten, stack switched, M/X changed):
+ *                     *redirect_pc24 is where the owner interpreter goes on; the frame unwinds there (rule 2).
+ * Never called while the interpreter's hardware multiply/divide runs (g_snes->aluCtr): that stays an unwind. */
+enum { EDGE_IRQ_UNWIND = 0, EDGE_IRQ_WAIT = 1, EDGE_IRQ_TAKEN = 2, EDGE_IRQ_DIVERTED = 3 };
+void interp_bridge_set_edge_irq_hook(int (*hook)(uint32_t edge_pc24, uint64_t *next_deadline,
+                                                 uint32_t *redirect_pc24));
+uint64_t interp_bridge_edge_irq_count(void);
+uint32_t interp_bridge_last_rti_pc24(void);   /* the return address of the last RTI run under the bridge */
+/* Frame records of a deadline unwind on/off (SNESRECOMP_AOT_RECORDS, default on): off leaves the owner-root probe as the
+ * only way back into compiled code. */
+void interp_bridge_set_aot_records(int on);
+/* The handler of an interrupt the host already entered, run to its RTI from inside a compiled frame (a nested
+ * interp_bridge_run_interrupt that the frame's own deadline polls do not see). */
+int interp_bridge_run_interrupt_nested(CpuState *cpu, uint32_t entry_pc24);
+
 /* The I flag the interrupt poll at this instruction boundary uses: the one
  * recorded by interp_bridge_irq_poll_sampled (cpu_state.h) when the
  * instruction just completed was CLI, SEI, REP, SEP or PLP, else the live I.

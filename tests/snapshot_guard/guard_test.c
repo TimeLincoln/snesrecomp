@@ -27,6 +27,17 @@ int main(void) {
     assert(!snes_snapshot_guard_finish(data,4,128,id));
     assert(!snes_snapshot_guard_finish(NULL,0,SIZE_MAX,id));
     assert(!snes_snapshot_guard_identity_valid("12345678901234567890123456789012"));
+    /* every refusal says why (the "[state] refused: <reason>" line), a success says nothing */
+    { const char *why="x";
+      assert(snes_snapshot_guard_open_why(data,n,id,&payload,&size,&why) && !*why);
+      for(size_t i=0;i<n;++i) {
+          data[i]^=1; why="";
+          assert(!snes_snapshot_guard_open_why(data,n,id,&payload,&size,&why) && *why);
+          data[i]^=1;
+      }
+      why=""; assert(!snes_snapshot_guard_open_why(data,n,"different/mode",&payload,&size,&why) && strstr(why,"another game"));
+      why=""; assert(!snes_snapshot_guard_open_why(data,n+1,id,&payload,&size,&why) && strstr(why,"length"));
+      why=""; assert(!snes_snapshot_guard_open_why(old,sizeof(old),id,&payload,&size,&why) && strstr(why,"RSGUARD")); }
     puts("snapshot guard: integrity, mode identity, bounds and unguarded compatibility passed");
     return 0;
 }

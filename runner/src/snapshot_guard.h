@@ -13,4 +13,7 @@ size_t snes_snapshot_guard_finish(void *data, size_t capacity,
     size_t payload_size, const char *identity);
 bool snes_snapshot_guard_open(const void *data, size_t size,
     const char *expected_identity, const void **payload, size_t *payload_size);
+/* The same, and says why it refused (a short sentence, static storage) for the "[state] refused: ..." line. */
+bool snes_snapshot_guard_open_why(const void *data, size_t size,
+    const char *expected_identity, const void **payload, size_t *payload_size, const char **why);
 #endif

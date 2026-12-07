@@ -72,8 +72,11 @@ def run_region_cases(tmp_path, cases=None, *, extra_main="", extra_emitted="", c
     paced += "void (*g_cpu_aot_instruction_boundary_hook)(CpuState *cpu);\n"
     paced += "void (*g_cpu_aot_instruction_pc_hook)(CpuState *cpu, uint32_t pc24);\n"
     paced += "void (*g_cpu_aot_note_hook)(CpuState *cpu, unsigned kind, uint8_t bank, uint16_t addr) = NULL;\n"
+    paced += "uint32_t g_cpu_aot_edge_pc24; uint64_t g_cpu_aot_edge_master, g_cpu_aot_edge_due;\n"
+    paced += "uint64_t interp_bridge_edge_due(const CpuState *cpu) { (void)cpu; return 0; }\n"
+    paced += "void rtl_settle_refresh_for_access(void) {}\n"   # common_rtl.c's refresh settle: nothing owed in a unit run
     paced += "\n".join(_c_function(runtime, name) for name in (
-        "cpu_aot_charge", "cpu_aot_instruction_boundary", "cpu_aot_instruction_boundary_at", "cpu_add_aot_master_cycles", "cpu_region_speed", "cpu_read8_paced", "cpu_read16_paced",
+        "cpu_aot_charge", "cpu_aot_instruction_boundary", "cpu_aot_instruction_boundary_at", "cpu_aot_edge_events", "cpu_add_aot_master_cycles", "cpu_region_speed", "cpu_read8_paced", "cpu_read16_paced",
         "cpu_write8_paced", "cpu_write16_paced"))
     harness = seam._HARNESS.split("/* The C helpers.")[0]
     harness = harness.replace("return g_ram[addr];", "return cpu->open_bus = g_ram[addr];")
@@ -88,6 +91,15 @@ def run_region_cases(tmp_path, cases=None, *, extra_main="", extra_emitted="", c
     extra = r'''
 #include "snes/interp816.h"
 int snes_frame_counter;
+/* The slow path of the block head (cpu_state.c cpu_aot_edge_slow), with this harness's poll and watchdog. */
+int interp_bridge_lle_master_deadline_reached(const CpuState *cpu);
+void WatchdogCheck(void);
+int cpu_aot_edge_slow(CpuState *cpu, uint16_t pc16) {
+  cpu_aot_edge_events(cpu, pc16);
+  if (interp_bridge_lle_master_deadline_reached(cpu)) return 1;
+  WatchdogCheck();
+  return 0;
+}
 static int g_balanced_calls, s_interp_bounce_owner_depth;
 /* The handback counters (interp_handback_stats.c) the tail helper reports to: switched off here. */
 bool g_interp_hb_stats_on;

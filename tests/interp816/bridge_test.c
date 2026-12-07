@@ -67,6 +67,22 @@ void cpu_aot_instruction_boundary_at(CpuState *cpu, uint16_t pc16) {
     cpu_aot_instruction_boundary(cpu);
 }
 
+/* cpu_state.c's edge of two compiled instructions: the refresh stall the clock owes, then the boundary (this
+ * fixture's snes_refresh_charge is the one the real function reaches through common_rtl.c). */
+extern void snes_refresh_charge(void);
+uint32_t g_cpu_aot_edge_pc24;
+uint64_t g_cpu_aot_edge_master, g_cpu_aot_edge_due;
+extern uint64_t interp_bridge_edge_due(const CpuState *cpu);
+void cpu_aot_edge_events(CpuState *cpu, uint16_t pc16) {
+    snes_refresh_charge();
+    cpu_aot_instruction_boundary_at(cpu, pc16);
+    g_cpu_aot_edge_pc24 = ((uint32_t)cpu->PB << 16) | pc16;
+    g_cpu_aot_edge_master = cpu->master_cycles;
+    g_cpu_aot_edge_due = interp_bridge_edge_due(cpu);
+}
+/* The generated block head (emit_function.py): one compare, the events only when it fires. */
+#define S8E_BLOCK_HEAD(cpu_, pc16_) do { if (CPU_AOT_EDGE_DUE(cpu_)) cpu_aot_edge_events(cpu_, pc16_); } while (0)
+
 #define MEMSZ 0x1000000u
 static uint8_t *RAM;
 static int      g_aot_called;
@@ -255,7 +271,10 @@ static uint64_t g_refresh_owed;
  * for every point crossed since the last charge. */
 #define FF_REFRESH_PHASE 538u
 static int g_test_refresh_lines;
-static uint64_t g_test_refresh_upto, g_test_refresh_stalls;
+/* the charge watermark is the runtime's own name: interp_bridge_edge_due reads it */
+uint64_t g_refresh_charged_upto;
+#define g_test_refresh_upto g_refresh_charged_upto
+static uint64_t g_test_refresh_stalls;
 static uint64_t test_next_refresh(uint64_t t) {
     const uint64_t k = t < FF_REFRESH_PHASE ? 0 : (t - FF_REFRESH_PHASE) / 1364u + 1u;
     return k * 1364u + FF_REFRESH_PHASE;
@@ -496,7 +515,47 @@ RecompReturn cpu_dispatch_pc(CpuState *cpu, uint32 pc24, uint16 miss_restore) {
 }
 /* S8o's root: runs the NOP at S8O_PC, then an RTS that pops the return address the test pushed ($9000) and leaves
  * through the unwind to the owner, as generated code does for return contract 4. */
+/* S8b (task B): the root runs three 100-clock instructions, each ended by the generated edge (boundary, deadline poll).
+ * The host's refresh-stop hook (below) decides whether a deadline reached at the first edge is taken in place. */
+static int g_s8b_on, g_s8b_hook_calls, g_s8b_hook_takes, g_s8b_poll_fired;
+static bool s8b_hook(uint64_t *next) {
+    g_s8b_hook_calls++;
+    if (!g_s8b_hook_takes) return false;
+    g_c.master_cycles += 40;                      /* the refresh stall, charged in place */
+    *next = g_c.master_cycles + 100000;
+    return true;
+}
+/* S8c (task C): one 100-clock instruction, then the generated edge and poll with an IRQ due. */
+static int g_s8c_on, g_s8c_calls, g_s8c_result, g_s8c_fired, g_s8c_alu;
+static uint32_t g_s8c_pc;
+static int s8c_hook(uint32_t pc24, uint64_t *next, uint32_t *redirect) {
+    g_s8c_calls++; g_s8c_pc = pc24;
+    if (g_s8c_result == EDGE_IRQ_TAKEN) *next = g_c.master_cycles + 5000;
+    if (g_s8c_result == EDGE_IRQ_DIVERTED) *redirect = 0x00A000u;
+    return g_s8c_result;
+}
 static RecompReturn s8o_variant(CpuState *cpu) {
+    if (g_s8c_on) {
+        cpu->master_cycles += 100;
+        /* a multiply started by a register write inside this frame: entry is refused while one runs (the owner-root
+         * gate), so the frame can only meet it here */
+        if (g_s8c_alu) g_test_snes.aluCtr = 4;
+        cpu_aot_edge_events(cpu, S8O_PC);
+        if (interp_bridge_lle_master_deadline_reached(cpu)) {
+            g_s8c_fired++;
+            return interp_bridge_lle_yield_unwind(cpu, S8O_PC);
+        }
+    }
+    if (g_s8b_on) {
+        for (int i = 0; i < 3; i++) {
+            cpu->master_cycles += 100;
+            cpu_aot_instruction_boundary_at(cpu, S8O_PC);
+            if (interp_bridge_lle_master_deadline_reached(cpu)) {
+                g_s8b_poll_fired++;
+                return interp_bridge_lle_yield_unwind(cpu, S8O_PC);
+            }
+        }
+    }
     cpu->master_cycles += 12;
     cpu->A = 0x0042;
     const uint16 lo = cpu_read8(cpu, 0, (uint16)(cpu->S + 1)), hi = cpu_read8(cpu, 0, (uint16)(cpu->S + 2));
@@ -2402,6 +2461,139 @@ int main(int argc, char **argv) {
       g_test_owner_root = 0; g_test_resume_count = 0; g_test_snes.aluCtr = 0;
     }
 
+    /* S8b (task B): a DRAM refresh stop inside compiled code. The deadline the driver armed is reached at the
+     * first edge of an owner-root frame. With the host's hook taking it (refresh charged in place, next deadline
+     * returned) the frame is not unwound: three instructions run, the clock is the instructions' plus exactly the
+     * stall, no deadline poll fires, one stop counted in place. With the hook refusing (an interrupt due, a hard
+     * stop) the poll fires and the frame unwinds as before. */
+    for (int takes = 1; takes >= 0; takes--) {
+      memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);
+      g_test_owner_root = 1; g_test_snes.aluCtr = 0; g_test_resume_count = 1;
+      g_s8o_calls = 0; g_s8b_on = 1; g_s8b_hook_calls = 0; g_s8b_hook_takes = takes; g_s8b_poll_fired = 0;
+      g_c.master_cycles = 900;
+      interp_bridge_set_master_deadline(1000);        /* the first edge (900 + 100) reaches it */
+      interp_bridge_set_refresh_inplace_hook(s8b_hook);
+      const uint64_t n0 = interp_bridge_refresh_inplace_count();
+      uint8_t prog[] = {0xEA, 0xEA, 0x4C,0x02,0x80};
+      load(0x8000, prog, sizeof prog);
+      uint8_t after[] = {0x1A, 0x4C,0x01,0x90};
+      load(0x9000, after, sizeof after);
+      RAM[0x0200] = 0xFF; RAM[0x0201] = 0x8F;
+      g_c.S = 0x01FF;
+      (void)interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      if (takes) {
+        CHECK(g_s8o_calls == 1 && g_s8b_hook_calls == 1 && g_s8b_poll_fired == 0 &&
+              interp_bridge_refresh_inplace_count() == n0 + 1 && g_c.master_cycles >= 900 + 300 + 40 &&
+              g_c.A == 0x0043 && interp_bridge_lle_resume_pc() == 0x009001,
+              "S8b in place: calls=%d hook=%d fired=%d count+=%llu master=%llu A=%04X resume=$%06X exp 1/1/0/1/>=1240/0043/$009001",
+              g_s8o_calls, g_s8b_hook_calls, g_s8b_poll_fired,
+              (unsigned long long)(interp_bridge_refresh_inplace_count() - n0), (unsigned long long)g_c.master_cycles,
+              g_c.A, (unsigned)interp_bridge_lle_resume_pc());
+        printf("S8b a refresh stop in compiled code is charged in place (no unwind)\n");
+      } else {
+        CHECK(g_s8b_hook_calls == 1 && g_s8b_poll_fired == 1 && interp_bridge_refresh_inplace_count() == n0,
+              "S8b refused: hook=%d fired=%d count+=%llu exp 1/1/0", g_s8b_hook_calls, g_s8b_poll_fired,
+              (unsigned long long)(interp_bridge_refresh_inplace_count() - n0));
+        printf("S8b a stop the host does not take in place still unwinds\n");
+      }
+      interp_bridge_set_refresh_inplace_hook(NULL);
+      interp_bridge_set_master_deadline(0);
+      g_s8b_on = 0; g_test_owner_root = 0; g_test_resume_count = 0;
+    }
+
+    /* S8c (task C): an IRQ due at an edge inside an owner-root frame. The host's hook (the frame driver's, here a
+     * stub) decides: UNWIND leaves it to the unwind as before; WAIT runs the next instruction first; TAKEN means
+     * the host pushed the frame, ran the handler and is back at the edge, so compiled code goes on (no unwind);
+     * DIVERTED means the handler returned elsewhere: the frame unwinds to that PC, not to its own block (rule 2).
+     * With the interpreter's multiply/divide running the hook is not asked and the frame unwinds. The hook gets the
+     * PB:PC of the instruction that starts at the edge. */
+    for (int mode = 0; mode < 5; mode++) {
+      static const int results[5] = {EDGE_IRQ_UNWIND, EDGE_IRQ_WAIT, EDGE_IRQ_TAKEN, EDGE_IRQ_DIVERTED, EDGE_IRQ_TAKEN};
+      memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);
+      g_test_owner_root = 1; g_test_resume_count = 1; g_test_snes.aluCtr = 0; g_s8c_alu = mode == 4;
+      g_s8c_on = 1; g_s8c_calls = 0; g_s8c_fired = 0; g_s8c_result = results[mode]; g_s8c_pc = 0;
+      g_c.master_cycles = 900;
+      g_test_irq_latch = 1;
+      interp_bridge_set_master_deadline(1000000);
+      interp_bridge_set_irq_deadline(test_next_irq_latch);
+      interp_bridge_set_edge_irq_hook(s8c_hook);
+      const uint64_t n0 = interp_bridge_edge_irq_count();
+      uint8_t prog[] = {0xEA, 0xEA, 0x4C,0x02,0x80};
+      load(0x8000, prog, sizeof prog);
+      uint8_t after[] = {0x1A, 0x4C,0x01,0x90};
+      load(0x9000, after, sizeof after);
+      uint8_t diverted[] = {0x4C,0x00,0xA0};
+      load(0xA000, diverted, sizeof diverted);
+      RAM[0x0200] = 0xFF; RAM[0x0201] = 0x8F;
+      g_c.S = 0x01FF;
+      (void)interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      const uint64_t taken = interp_bridge_edge_irq_count() - n0;
+      switch (mode) {
+      case 0: case 4:
+        CHECK(g_s8c_fired == 1 && g_s8c_calls == (mode == 0 ? 1 : 0) && taken == 0,
+              "S8c %s: fired=%d hook calls=%d taken=%llu exp 1/%d/0", mode ? "multiply running" : "unwind",
+              g_s8c_fired, g_s8c_calls, (unsigned long long)taken, mode == 0 ? 1 : 0);
+        break;
+      case 1:
+        CHECK(g_s8c_fired == 0 && g_s8c_calls == 1 && taken == 0 && g_c.A == 0x0043 &&
+              interp_bridge_lle_resume_pc() == 0x009001,
+              "S8c wait: fired=%d calls=%d taken=%llu A=%04X resume=$%06X exp 0/1/0/0043/$009001",
+              g_s8c_fired, g_s8c_calls, (unsigned long long)taken, g_c.A, (unsigned)interp_bridge_lle_resume_pc());
+        break;
+      case 2:
+        CHECK(g_s8c_fired == 0 && g_s8c_calls == 1 && taken == 1 && g_s8c_pc == S8O_PC && g_c.A == 0x0043 &&
+              interp_bridge_lle_resume_pc() == 0x009001,
+              "S8c taken: fired=%d calls=%d taken=%llu pc=$%06X A=%04X resume=$%06X exp 0/1/1/$%06X/0043/$009001",
+              g_s8c_fired, g_s8c_calls, (unsigned long long)taken, (unsigned)g_s8c_pc, g_c.A,
+              (unsigned)interp_bridge_lle_resume_pc(), (unsigned)S8O_PC);
+        break;
+      case 3:
+        CHECK(g_s8c_fired == 1 && g_s8c_calls == 1 && taken == 1 && interp_bridge_lle_resume_pc() == 0x00A000,
+              "S8c diverted: fired=%d calls=%d taken=%llu resume=$%06X exp 1/1/1/$00A000",
+              g_s8c_fired, g_s8c_calls, (unsigned long long)taken, (unsigned)interp_bridge_lle_resume_pc());
+        break;
+      }
+      interp_bridge_set_edge_irq_hook(NULL);
+      interp_bridge_set_irq_deadline(NULL);
+      interp_bridge_set_master_deadline(0);
+      g_test_irq_latch = 0; g_s8c_on = 0; g_test_owner_root = 0; g_test_resume_count = 0; g_test_snes.aluCtr = 0;
+    }
+    printf("S8c an IRQ at a compiled edge: taken in place, waited for, diverted to the owner, or unwound\n");
+
+    /* S8d (task D): a deadline unwind of a compiled frame is resumed by the owner-root probe alone. The root polls a
+     * deadline at its first edge and unwinds (run 1); the next run starts at that PC with the deadline gone and must
+     * re-enter the variant, with the frame records on (default) and with them off (SNESRECOMP_AOT_RECORDS=0): same
+     * entries, same state, same resume PC. */
+    for (int records = 1; records >= 0; records--) {
+      memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);
+      interp_bridge_set_aot_records(records);
+      g_test_owner_root = 1; g_test_resume_count = 1; g_test_snes.aluCtr = 0;
+      g_s8o_calls = 0; g_s8b_on = 1; g_s8b_hook_calls = 0; g_s8b_poll_fired = 0;
+      g_c.master_cycles = 900;
+      interp_bridge_set_master_deadline(1000);
+      uint8_t prog[] = {0xEA, 0xEA, 0x4C,0x02,0x80};
+      load(0x8000, prog, sizeof prog);
+      uint8_t after[] = {0x1A, 0x4C,0x01,0x90};
+      load(0x9000, after, sizeof after);
+      RAM[0x0200] = 0xFF; RAM[0x0201] = 0x8F;
+      g_c.S = 0x01FF;
+      (void)interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      CHECK(g_s8o_calls == 1 && g_s8b_poll_fired == 1 && interp_bridge_lle_resume_pc() == S8O_PC,
+            "S8d run 1 (records %d): calls=%d fired=%d resume=$%06X exp 1/1/$%06X", records, g_s8o_calls,
+            g_s8b_poll_fired, (unsigned)interp_bridge_lle_resume_pc(), (unsigned)S8O_PC);
+      interp_bridge_set_master_deadline(0);
+      (void)interp_bridge_run_until_quiescent(&g_c, S8O_PC);
+      CHECK(g_s8o_calls == 2 && g_s8b_poll_fired == 1 && g_c.A == 0x0043 && interp_bridge_lle_resume_pc() == 0x009001,
+            "S8d run 2 (records %d): calls=%d fired=%d A=%04X resume=$%06X exp 2/1/0043/$009001", records,
+            g_s8o_calls, g_s8b_poll_fired, g_c.A, (unsigned)interp_bridge_lle_resume_pc());
+      g_s8b_on = 0; g_test_owner_root = 0; g_test_resume_count = 0;
+    }
+    interp_bridge_set_aot_records(1);
+    printf("S8d a deadline resume works through the owner-root probe with and without frame records\n");
+
     /* S8v: the same suspended frame as S8r, but the resume table refuses its
      * variant. Nothing re-enters compiled code: the interpreter runs the
      * instruction at the record's PC itself (a JMP to itself, so the run ends
@@ -3975,6 +4167,71 @@ int main(int argc, char **argv) {
       g_test_snes.cart = saved_cart;
       g_test_snes.ram = saved_ram;
     }
+
+    /* S8e (task A, rule 6): the generated block head is one compare of the clock against the next event time
+     * (CPU_AOT_EDGE_DUE); cpu_aot_edge_events runs only when it fires. Here H=1104 (the HDMA point) falls 8 clocks into a
+     * 14-clock instruction and a refresh stall is owed. Before the point the head charges nothing; at the instruction's
+     * end it charges what the interpreter charges after an opcode, in its order (refresh, then the beam walk's halt):
+     * the same clock as the interpreter's by-hand sequence. The next due time is recomputed beyond the clock, so the
+     * following heads are compares only, and a second fire at the same edge charges nothing. Same under both timing
+     * references (the edge must not depend on the switch). */
+    for (int ref = 0; ref < 2; ref++) {
+      setenv("SNESRECOMP_TIMING_REF", ref ? "fpga" : "bsnes", 1);
+      static const uint8_t code[] = {0xEA, 0x60};
+      memset(RAM, 0, MEMSZ); init_cpu(); load(0x8000, code, sizeof code); g_c.PB = 0;
+      (void)interp_bridge_run(&g_c, 0x008000);   /* installs the compiled-instruction hooks */
+      /* This process runs with SNESRECOMP_AOT_LOG_CHECK on, whose pc hook needs every edge: the event time is then 0
+       * (checked first). The rest is the default case, the hook off, where the time is the next event. */
+      CHECK(g_cpu_aot_instruction_pc_hook && interp_bridge_edge_due(&g_c) == 0,
+            "S8e (%s): a per-edge consumer (the instruction record check) must make every edge due", ref ? "fpga" : "bsnes");
+      void (*const saved_pc_hook)(CpuState *, uint32_t) = g_cpu_aot_instruction_pc_hook;
+      g_cpu_aot_instruction_pc_hook = NULL;
+      const uint64_t base = 100000;
+      g_test_refresh_point = base + 1000000u;   /* refresh at the beam, its point far off */
+      uint64_t got[2];
+      for (int path = 0; path < 2; path++) {     /* 0: the interpreter's order, by hand; 1: the compiled block head */
+        g_c.master_cycles = base;                /* before the instruction: nothing is due yet */
+        g_test_stall_at = base + 8; g_test_stall_clocks = 24; g_test_stall_then = UINT64_MAX;
+        g_cpu_aot_edge_due = interp_bridge_edge_due(&g_c);
+        if (path == 1) {
+          /* the slice deadline is part of the same time: one compare covers it */
+          interp_bridge_set_master_deadline(base + 5);
+          CHECK(interp_bridge_edge_due(&g_c) == base + 5, "S8e (%s): deadline not folded into the event time",
+                ref ? "fpga" : "bsnes");
+          interp_bridge_set_master_deadline(0);
+          g_cpu_aot_edge_due = interp_bridge_edge_due(&g_c);
+          CHECK(g_cpu_aot_edge_due <= base + 8 && g_cpu_aot_edge_due > base,
+                "S8e (%s): next event time %llu, exp the HDMA point +8", ref ? "fpga" : "bsnes",
+                (unsigned long long)(g_cpu_aot_edge_due - base));
+          const uint64_t before = g_c.master_cycles;
+          S8E_BLOCK_HEAD(&g_c, 0x8000);
+          CHECK(g_c.master_cycles == before, "S8e (%s): the head charged %llu before the event time",
+                ref ? "fpga" : "bsnes", (unsigned long long)(g_c.master_cycles - before));
+        }
+        g_c.master_cycles = base + 14;           /* the compiled instruction's whole charge */
+        g_refresh_owed = 40;
+        if (path == 0) { snes_refresh_charge(); snes_sync_master_clock(&g_test_snes, g_c.master_cycles); }
+        else S8E_BLOCK_HEAD(&g_c, 0x8001);
+        got[path] = g_c.master_cycles;
+        if (path == 1) {
+          const uint64_t once = g_c.master_cycles;
+          CHECK(g_cpu_aot_edge_due > once, "S8e (%s): the event time %llu was not moved past the clock %llu",
+                ref ? "fpga" : "bsnes", (unsigned long long)g_cpu_aot_edge_due, (unsigned long long)once);
+          S8E_BLOCK_HEAD(&g_c, 0x8001);          /* the next head: a compare, no events */
+          cpu_aot_edge_events(&g_c, 0x8001);     /* a forced second fire at the same edge */
+          CHECK(g_c.master_cycles == once, "S8e (%s): a second edge at the same clock charged %llu more",
+                ref ? "fpga" : "bsnes", (unsigned long long)(g_c.master_cycles - once));
+        }
+        g_test_stall_at = UINT64_MAX; g_test_stall_clocks = 0;
+      }
+      CHECK(got[0] == base + 14 + 40 + 24 && got[1] == got[0],
+            "S8e (%s): interpreter order %llu, compiled edge %llu, exp +78 both", ref ? "fpga" : "bsnes",
+            (unsigned long long)(got[0] - base), (unsigned long long)(got[1] - base));
+      g_cpu_aot_instruction_pc_hook = saved_pc_hook;
+    }
+    g_test_refresh_point = UINT64_MAX;
+    unsetenv("SNESRECOMP_TIMING_REF");
+    printf("S8e the block head is one compare; the edge event charges refresh then the HDMA halt as the interpreter does\n");
 
     printf("\n==== interp_bridge Phase-1: %d/%d checks passed ====\n", g_check - g_fail, g_check);
     if (g_fail) { printf("RESULT: FAIL (%d)\n", g_fail); return 1; }

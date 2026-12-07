@@ -1146,6 +1146,10 @@ void snes_refresh_state_set(uint64_t phase, uint64_t charged_upto) {
   g_refresh_charged_upto = charged_upto;
 }
 
+/* A region-paced block's watchdog, run when its head fires (cpu_aot_edge_slow) instead of in every block: the block counter
+ * would never reach its limit at that rate, so this one always does the counter's turn (the host-time check). The clock tick
+ * in interp_bridge_edge_due fires the head at least every 65536 master clocks, i.e. well within 10000 blocks of work. */
+void WatchdogCheckEdge(void);
 // Called at loop headers in generated code — detect infinite loops
 void WatchdogCheck(void) {
   RtlGuestScopeCheckpoint();
@@ -1271,6 +1275,11 @@ void WatchdogCheck(void) {
       debug_server_profile_latch(snes_frame_counter); }
     longjmp(g_watchdog_jmp, 1);
   }
+}
+
+void WatchdogCheckEdge(void) {
+  g_watchdog_counter = 9999;   /* WatchdogCheck's next increment is the 10000th: the elapsed-time check */
+  WatchdogCheck();
 }
 
 Snes *SnesInit(const uint8 *data, int data_size) {

@@ -12,6 +12,7 @@ void RtlApuUnlock(void) {}
 SpcPlayer *g_spc_player;
 Snes *g_snes;
 CpuState g_cpu;
+uint64_t g_cpu_aot_edge_due;   /* defined by cpu_state.c in a game build; a register access clears it */
 
 /* The rest of the machine this does not exercise. */
 uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) { (void)adr; return fallback; }
