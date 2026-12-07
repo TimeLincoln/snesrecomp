@@ -839,7 +839,9 @@ extern void WatchdogCheckEdge(void) __attribute__((weak));
 /* What a region-paced block does when its head compare fires (emit_function.py): the edge events, then what the deadline
  * poll did at every block (nonzero: the slice deadline or an IRQ is due and the frame unwinds at this block), then the
  * watchdog. The watchdog's host-time check runs once per due time (the clock tick in interp_bridge_edge_due). */
+uint64_t g_cpu_aot_edge_slow_count;   /* how often a block head took the slow path (HANDBACK_STATS "edge_slow") */
 int cpu_aot_edge_slow(CpuState *cpu, uint16_t pc16) {
+    g_cpu_aot_edge_slow_count++;
     cpu_aot_edge_events(cpu, pc16);
     if (interp_bridge_lle_master_deadline_reached && interp_bridge_lle_master_deadline_reached(cpu)) return 1;
     /* the poll may have taken a stop in place (a later deadline, an IRQ handled): the time moves with it */
