@@ -437,12 +437,15 @@ uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
 /* Model the claimed immutable read through this harness's flat-memory bus.
  * The actual cpu_state implementation/latches have their own bus test. */
 static uint32_t g_plain_rom_low_claim = 0xFFFFFFFFu;  /* last claim below $8000 */
+static unsigned g_claims[0x10000];                    /* claims per address (low 16 bits) */
 bool cpu_read8_plain_rom(CpuState *cpu, uint8 bank, uint16 addr, uint8 *out) {
     if ((addr < 0x8000 && (bank & 0x7F) < 0x40) || !g_snes || !g_snes->cart ||
         (g_snes->cart->type != CART_LOROM && g_snes->cart->type != CART_HIROM) ||
         !cart_getRomPtr(g_snes->cart, bank, addr)) return false;
     if (addr < 0x8000) g_plain_rom_low_claim = ((uint32_t)bank << 16) | addr;
+    g_claims[((uint32_t)bank << 16 | addr) & 0xFFFFu]++;
     *out = cpu_read8(cpu, bank, addr);
+    cpu->open_bus = *out;   /* the product's claim latches the byte */
     return true;
 }
 /* Write-site attribution probe (S16): what the bridge published as the
@@ -4244,6 +4247,36 @@ int main(int argc, char **argv) {
     printf("S8e the block head is one compare; the edge event charges refresh then the HDMA halt as the interpreter does\n");
 
 
+
+
+    /* S-OPPEEK: the step head's opcode fetch and the interpreter's own fetch of it resolve a plain ROM mapping once
+     * instead of twice. Same routine both ways: registers, stack, master clock, cycles and the open-bus latch are
+     * identical; the claims at the opcode addresses are 2 per instruction with the old double lookup and 1 now
+     * (the operand reads are single either way). Only in a build whose bridge uses the fused ROM claim. */
+    { uint8_t c[] = {0xA9,0x09, 0xEA, 0x60};   /* LDA #$09 ; NOP ; RTS */
+      uint64_t clk[2], cyc[2]; uint16_t a[2], sp[2]; uint8_t ob[2]; unsigned head[2][3];
+      for (int pass = 0; pass < 2; pass++) {
+        memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+        load(0x8000, c, sizeof c);
+        cpu_push_jsr_return_frame(&g_c);
+        memset(g_claims, 0, sizeof g_claims);
+        interp_bridge_set_op_peek(pass == 1);
+        CHECK(interp_bridge_run(&g_c, 0x008000) == 1, "S-OPPEEK pass %d: rc", pass);
+        clk[pass] = g_c.master_cycles; cyc[pass] = g_c.cycles; a[pass] = g_c.A; sp[pass] = g_c.S; ob[pass] = g_c.open_bus;
+        head[pass][0] = g_claims[0x8000]; head[pass][1] = g_claims[0x8002]; head[pass][2] = g_claims[0x8003];
+      }
+      interp_bridge_set_op_peek(1);
+      CHECK(clk[0] == clk[1] && cyc[0] == cyc[1] && a[0] == a[1] && sp[0] == sp[1] && ob[0] == ob[1],
+            "S-OPPEEK: state differs: clock %llu/%llu cycles %llu/%llu A %04X/%04X S %04X/%04X open bus %02X/%02X",
+            (unsigned long long)clk[0], (unsigned long long)clk[1], (unsigned long long)cyc[0], (unsigned long long)cyc[1],
+            a[0], a[1], sp[0], sp[1], ob[0], ob[1]);
+#if SNESRECOMP_INTERP_FUSED_ROM_READ
+      CHECK(head[0][0] == 2 && head[0][1] == 2 && head[0][2] == 2 && head[1][0] == 1 && head[1][1] == 1 && head[1][2] == 1,
+            "S-OPPEEK: opcode claims old %u/%u/%u new %u/%u/%u, exp 2/2/2 and 1/1/1", head[0][0], head[0][1], head[0][2],
+            head[1][0], head[1][1], head[1][2]);
+#endif
+      (void)head;
+      printf("S-OPPEEK opcode resolved once, same state\n"); }
 
     /* S-DIAG: the diagnostic rings are decided once and never change what runs. The same scripted routine (a loop,
      * a call to an interpreted subroutine, a store) is run with the rings off and on: registers, stack, master

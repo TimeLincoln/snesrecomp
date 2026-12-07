@@ -802,7 +802,20 @@ static int bridge_read_is_stable(uint32_t adr) {
 #define SNESRECOMP_INTERP_FUSED_ROM_READ 0
 #endif
 
-static uint8_t bridge_bus_read(void *mem, uint32_t adr) {
+/* The step head's fetch of the opcode (bridge_fetch_op) is a real bus read, so it keeps every effect of one: epochs,
+ * the dynamic-value table, an APU flush, a register's read side effect, the open-bus latch, the cart's bus address,
+ * the access note. The interpreter then fetches the same byte again as its own first read. When the head's read was a
+ * plain stable ROM claim (the fused path below: the byte cannot change and the whole effect of the claim is the bus
+ * address and the latch), it leaves the byte here and that second read uses it instead of resolving the mapping a
+ * second time, doing the same two stores the claim does. Every other read, and a second read of any other address,
+ * takes the ordinary path. Cleared where a run starts (a ROM patch lands between runs, not inside one). */
+static uint32_t s_op_peek_adr;
+static uint8_t s_op_peek_val;
+static bool s_op_peek_valid;
+static bool s_op_peek_off;   /* tests: run the ordinary double lookup */
+void interp_bridge_set_op_peek(int on) { s_op_peek_off = !on; s_op_peek_valid = false; }
+
+static inline __attribute__((always_inline)) uint8_t bridge_bus_read_impl(void *mem, uint32_t adr, bool head) {
     CpuState *cpu = (CpuState *)mem;
     bridge_timing_bus(adr, true);
     bridge_note_access(adr, 0);
@@ -815,10 +828,24 @@ static uint8_t bridge_bus_read(void *mem, uint32_t adr) {
      * reference classifier/bus, including synchronization and diagnostics.
      * Below $8000 only the non-system banks can hold ROM (HiROM full banks,
      * LoROM mirrors); the claim itself rejects WRAM and SRAM there. */
-    if ((uint16_t)adr >= 0x8000 || (adr & 0x400000))
-        stable_rom = cpu_read8_plain_rom(cpu, (uint8_t)(adr >> 16),
-                                         (uint16_t)adr, &value);
+    if ((uint16_t)adr >= 0x8000 || (adr & 0x400000)) {
+        if (!head && s_op_peek_valid && s_op_peek_adr == adr) {
+            /* the claim's own effects, for the byte the step head resolved */
+            s_op_peek_valid = false;
+            value = s_op_peek_val;
+            g_snes->cart->cpuBusAddress = adr & 0xFFFFFFu;   /* what cart_note_cpu_bus stores */
+            cpu->open_bus = value;
+            stable_rom = 1;
+        } else {
+            stable_rom = cpu_read8_plain_rom(cpu, (uint8_t)(adr >> 16),
+                                             (uint16_t)adr, &value);
+        }
+    }
 #endif
+    if (head) {
+        s_op_peek_valid = stable_rom != 0 && !s_op_peek_off;
+        if (stable_rom) { s_op_peek_adr = adr; s_op_peek_val = value; }
+    }
     if (!stable_rom && !bridge_read_is_stable(adr)) s_interp_volatile_read_epoch++;
     int continuous=bridge_continuous_read(adr);
     if (continuous) {
@@ -841,6 +868,10 @@ static uint8_t bridge_bus_read(void *mem, uint32_t adr) {
     }
     return value;
 }
+static uint8_t bridge_bus_read(void *mem, uint32_t adr) { return bridge_bus_read_impl(mem, adr, false); }
+/* The opcode byte at the head of an interpreter step: bridge_bus_read, leaving a stable ROM byte for the
+ * interpreter's own fetch of it (see s_op_peek_*). */
+static uint8_t bridge_fetch_op(CpuState *cpu, uint32_t adr) { return bridge_bus_read_impl(cpu, adr, true); }
 /* The bridge's own look at instruction bytes (poll-shape recognition), not a
  * guest access: it must not count as a volatile read, or a shape check that
  * peeks below a bank's ROM window would disqualify the loop it is looking at. */
@@ -3492,6 +3523,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
     const int diag = (mode & INTERP_MODE_DIAG) != 0;
     const int rdb_loop = (mode & INTERP_MODE_RDB) != 0;
     (void)diag; (void)rdb_loop;
+    s_op_peek_valid = false;   /* a ROM patch lands between runs, not inside one */
     const int auto_quiescent = yield_pc == 0xFFFFFFFEu;
     const int compiled_resume = auto_quiescent && aot_resume_on();
     /* The owner-root probe's bitmap, fetched once per run: a run does not change the selected program. */
@@ -4494,7 +4526,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
                 }
             }
         }
-        const uint8_t  op = bridge_bus_read(cpu, pc_before);
+        const uint8_t  op = bridge_fetch_op(cpu, pc_before);
 #ifdef SNESRECOMP_INTERP_PROFILE
         if ((steps & 8191u) == 0) {
             static clock_t _rl_last = 0;

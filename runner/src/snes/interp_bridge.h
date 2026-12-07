@@ -305,6 +305,9 @@ void interp_bridge_debugger_attached(void);
  * This overrides the decision for runs that start afterwards (tests, a host that wants the rings at run time);
  * emulated state is the same either way. */
 void interp_bridge_set_diagnostics(int on);
+/* The step head's opcode fetch leaves a stable ROM byte for the interpreter's own fetch of it, which then does not
+ * resolve the mapping again (the effects are the same). Always on; off only so a test can run both ways. */
+void interp_bridge_set_op_peek(int on);
 void interp_bridge_reset_dynamic_cache(void);
 
 /* Optional H/V IRQ deadline for region-paced compiled code. The interpreter
