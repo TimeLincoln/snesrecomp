@@ -77,10 +77,12 @@ typedef struct Sa1Pattern {
   uint8_t n;
   uint8_t len[SA1_PATTERN_MAX], mem[SA1_PATTERN_MAX];
   uint16_t own;               /* sum of len */
+  uint16_t starts;            /* bit k: cycle k opens an instruction after the first of a merged block (cart_note_cpu_pattern admits the anticipated fetch the one-by-one log has there) */
   uint32_t first_addr, last_addr;   /* the opcode fetch; the address on the bus after the last cycle */
   const uint32_t *addr;       /* the bus address of every cycle (valid during the call), or NULL: then only first_addr and last_addr are known */
 } Sa1Pattern;
 void sa1_note_cpu_pattern(Sa1 *sa1, uint64_t start, const Sa1Pattern *pattern);
+bool sa1_cpu_irq_enabled(const Sa1 *sa1);   /* an enable of the SA-1's IRQ to the S-CPU is set */
 /* SA-1 accesses on shared memory, grant hits (answered with one compare), queries made (ownership lookups). */
 void sa1_grant_stats(uint64_t out[3]);
 /* Wait-loop sleeps made, the iterations in them, queries asked while a verified loop was running, accesses whose catch-up was deferred. */

@@ -3878,6 +3878,12 @@ bool sa1_quiescent(const Sa1 *sa1) {
   return true;
 }
 
+/* The S-CPU's view of the SA-1's IRQ can ever be up: an enable is set (SIE). Both clear: the line stays low however the SA-1 runs,
+ * until the S-CPU writes an enable (a register access of its own). */
+bool sa1_cpu_irq_enabled(const Sa1 *sa1) {
+  return sa1 && (sa1->io.cpu_irq_enable || sa1->io.chdma_irq_enable);
+}
+
 bool sa1_cpu_irq_pending(const Sa1 *sa1) {
   /* The line can only change with the SA-1 running, and it is only seen through the enables, which the S-CPU sets. */
   if (sa1 && sa1->deferred && (sa1->io.cpu_irq_enable || sa1->io.chdma_irq_enable) && !loop_cert((Sa1 *)sa1, sa1->sync_clock)) {

@@ -295,6 +295,7 @@ void cart_saveload_clocks(Cart *cart, SaveLoadInfo *sli);
  * shortcut that skips S-CPU time (idle replay, wait-loop fast-forward) stays
  * before it. Pure: it does not advance any chip. */
 uint64_t cart_coproc_quiet_until(const Cart *cart, uint64_t now);
+uint64_t cart_coproc_irq_quiet_until(const Cart *cart, uint64_t now);   /* the same for the S-CPU's IRQ line only (a block's due time) */
 void cart_note_cpu_bus(Cart *cart, uint8_t bank, uint16_t address);
 /* An S-CPU bus cycle for the SA-1's memory conflicts (sa1_note_cpu_cycle; kind: Sa1CpuCycleKind). */
 void cart_note_cpu_cycle(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind);

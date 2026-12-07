@@ -400,6 +400,7 @@ static uint64_t g_test_quiet = UINT64_MAX;
 uint64_t cart_coproc_quiet_until(const Cart *cart, uint64_t now) {
     (void)cart; (void)now; return g_test_quiet;
 }
+uint64_t cart_coproc_irq_quiet_until(const Cart *cart, uint64_t now) { (void)cart; (void)now; return g_test_quiet; }
 static uint64_t g_test_gsu_quiet = UINT64_MAX;
 uint64_t superfx_quiet_until(const SuperFx *fx, uint64_t now) {
     (void)fx; (void)now; return g_test_gsu_quiet;

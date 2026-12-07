@@ -326,6 +326,21 @@ uint64_t cart_coproc_quiet_until(const Cart *cart_in, uint64_t now) {
   return q;
 }
 
+/* cart_coproc_quiet_until for the S-CPU's IRQ poll only: the clock before which no coprocessor can raise the IRQ line the S-CPU sees.
+ * The other chips are as they are there; the SA-1's line is low while neither of its enables is set, whatever it runs. */
+uint64_t cart_coproc_irq_quiet_until(const Cart *cart_in, uint64_t now) {
+  if (!cart_in) return UINT64_MAX;
+  if (!cart_in->sa1) return cart_coproc_quiet_until(cart_in, now);
+  Cart *cart = (Cart *)cart_in;
+  uint64_t q = UINT64_MAX, t;
+  if (cart->superfx && (t = superfx_quiet_until(cart->superfx, now)) < q) q = t;
+  if (cart->cx4 && (t = cx4_quiet_until(cart->cx4, now)) < q) q = t;
+  if (cart->dsp1 && (t = dsp1_quiet_until(cart->dsp1, now)) < q) q = t;
+  if (cart->sdd1 && (t = sdd1_quiet_until(cart->sdd1, now)) < q) q = t;
+  if (sa1_cpu_irq_enabled(cart->sa1)) { cart_catch_up_coprocessors(cart); if (!sa1_quiescent(cart->sa1) && now < q) q = now; }
+  return q;
+}
+
 void cart_note_cpu_bus(Cart *cart, uint8_t bank, uint16_t address) {
   if (cart)
     cart->cpuBusAddress = ((uint32_t)bank << 16) | address;
@@ -442,7 +457,11 @@ void cart_note_cpu_pattern(Cart *cart, uint64_t start, const Sa1Pattern *p) {
   if (__builtin_expect(cart->cycleLogHook != NULL, 0)) cart->cycleLogHook();
   uint64_t t = start;
   for (unsigned i = 0; i < p->n; i++) {
-    cpu_log_admit(cart, t, p->len[i], p->addr ? p->addr[i] : i ? p->last_addr : p->first_addr, SA1_CPU_CYCLE_BUS);
+    const uint32_t adr = p->addr ? p->addr[i] : i ? p->last_addr : p->first_addr;
+    /* an instruction of a merged block after the first: the log one instruction at a time has its fetch anticipated at the previous
+     * one's end, then confirmed by the cycle; the same two admissions here, so the log is the same */
+    if ((p->starts >> i) & 1u) cpu_log_admit(cart, t, p->len[i], adr, SA1_CPU_CYCLE_NEXT);
+    cpu_log_admit(cart, t, p->len[i], adr, SA1_CPU_CYCLE_BUS);
     t += p->len[i];
   }
   if (cart->sa1) sa1_note_cpu_pattern(cart->sa1, start, p);

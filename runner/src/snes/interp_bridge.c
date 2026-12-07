@@ -704,6 +704,7 @@ static void bridge_ib_publish(uint32_t pc24, const AotShape *sh, const AotAccess
     const unsigned n = aot_shape_expand(sh, pc24, data, stack, bc);
     if (keep) memcpy(keep, bc, n * sizeof bc[0]);   /* a compiled instruction keeps the shape's cycles to check its record against */
     Sa1Pattern pat;
+    pat.starts = 0;
     unsigned total = 0, mem = 0;
     uint32_t last = bc[0].addr & 0xffffffu;
     for (unsigned k = 0; k < n; k++) {
@@ -2228,8 +2229,8 @@ void interp_bridge_set_lle_resume_pc(uint32_t pc) {
  * at the end of the instruction that made it, so it applies only at the
  * boundary right after that instruction: any later instruction or interrupt
  * entry moves the counter on. state: 0 none, 1 the poll saw I clear, 2 set. */
-static uint64_t s_irq_poll_cycles;
-static uint8_t  s_irq_poll_state;
+#define s_irq_poll_cycles g_irq_poll_cycles
+#define s_irq_poll_state g_irq_poll_state
 
 void interp_bridge_irq_poll_sampled(CpuState *cpu, uint8 i) {
     s_irq_poll_cycles = cpu->cycles;
@@ -2313,7 +2314,7 @@ void interp_bridge_rb_state_save(void *out) {
     s->lle_wai_yield          = s_lle_wai_yield;
     s->lle_master_deadline    = s_lle_master_deadline;
     s->irq_poll_cycles        = s_irq_poll_cycles;
-    s->irq_poll_state         = s_irq_poll_state;
+    s->irq_poll_state         = (uint32_t)s_irq_poll_state;
     memcpy(s->dynamic_values, s_bridge_dynamic_values,
            sizeof(s->dynamic_values));
 }
@@ -2357,7 +2358,7 @@ void interp_bridge_rb_state_load(const void *in) {
     s_lle_wai_yield               = s->lle_wai_yield;
     s_lle_master_deadline         = s->lle_master_deadline;
     s_irq_poll_cycles             = s->irq_poll_cycles;
-    s_irq_poll_state              = (uint8_t)s->irq_poll_state;
+    s_irq_poll_state              = s->irq_poll_state;
     s_aot_resume_n                = 0; /* host-side frames; the restored guest may not have them */
     bridge_alog_drop();                /* a compiled instruction not yet in the SA-1's log belongs to the replaced timeline */
     memcpy(s_bridge_dynamic_values, s->dynamic_values,
@@ -2381,7 +2382,7 @@ int interp_bridge_lle_took_quiescent(void) {
 }
 void interp_bridge_set_master_deadline(uint64_t master_clock) {
     s_lle_master_deadline = master_clock;
-    g_cpu_aot_edge_due = 0;
+    CPU_AOT_EDGE_RESET();
 }
 static int (*s_edge_irq_hook)(uint32_t edge_pc24, uint64_t *next_deadline, uint32_t *redirect_pc24);
 static uint64_t s_edge_irq_n;
@@ -2395,7 +2396,7 @@ void interp_bridge_set_refresh_inplace_hook(bool (*hook)(uint64_t *next_deadline
 uint64_t interp_bridge_refresh_inplace_count(void) { return s_refresh_inplace_n; }
 void interp_bridge_set_irq_deadline(uint64_t (*next_latch)(void)) {
     s_irq_next_latch = next_latch;
-    g_cpu_aot_edge_due = 0;
+    CPU_AOT_EDGE_RESET();
     s_aot_boundary_marked = 0;
     s_irq_cart_line = g_snes && g_snes->cart && (g_snes->cart->sa1 || g_snes->cart->coprocIrq);
 }
@@ -2743,11 +2744,15 @@ static struct {
     unsigned n, logged, acc_seen;   /* cycles of the latest expansion, cycles logged, accesses of the record at the last partial flush */
     uint32_t off;     /* the clocks of the cycles logged (a refresh stall not counted) */
     uint32_t next_pc24;
+    bool blk;         /* a merged block of no-access instructions (cpu_aot_blk_enter): published whole, there is no record to check */
+    unsigned blk_n;   /* its instructions */
+    uint32_t blk_last;   /* the address of its last cycle (what the bus holds after it) */
     AotBusCycle cy[AOT_SHAPE_MAX_CYCLES];
     unsigned long long insns, partial, bad_record, no_opcode, prefix_differs, length_differs, settled, foreign, dropped, bounce_settled;
 } s_alog;
 
 static unsigned long long s_pat_entries, s_pat_cycles, s_pat_plain_cycles;
+static unsigned long long s_blk_why[8], s_blk_entered, s_blk_insns, s_blk_declined, s_blk_due0, s_blk_due_n;   /* merged blocks: published, their instructions, refused, due-time recomputes that gave 0 / all */
 extern void sa1_grant_stats(uint64_t out[3]) __attribute__((weak));   /* test fixtures link without sa1.c */
 extern void sa1_loop_sleep_stats(uint64_t out[4]) __attribute__((weak));
 static void bridge_alog_report(void) {
@@ -2758,6 +2763,8 @@ static void bridge_alog_report(void) {
     uint64_t gr[3] = {0, 0, 0}, ls[4] = {0, 0, 0, 0};
     if (sa1_grant_stats) sa1_grant_stats(gr);
     if (sa1_loop_sleep_stats) sa1_loop_sleep_stats(ls);
+    fprintf(stderr, "[aot_blk_why] per_insn=%llu chk=%llu pchook=%llu cycwatch=%llu guest/trace=%llu no_beam_refresh=%llu inirq=%llu quiet=%llu\n", s_blk_why[0], s_blk_why[1], s_blk_why[2], s_blk_why[3], s_blk_why[4], s_blk_why[5], s_blk_why[6], s_blk_why[7]);
+    fprintf(stderr, "[aot_blk] entered=%llu insns=%llu declined=%llu due_recomputes=%llu due_zero=%llu\n", s_blk_entered, s_blk_insns, s_blk_declined, s_blk_due_n, s_blk_due0);
     fprintf(stderr, "[interp_sa1_queue] entries=%llu cycles=%llu mismatch=%llu per-cycle: pending %llu early %llu replay %llu size %llu refresh %llu\n", s_ib_entries, s_ib_cycles, s_ib_mismatch, s_ib_fallback[0], s_ib_fallback[1], s_ib_fallback[2], s_ib_fallback[3], s_ib_fallback[4]);
     fprintf(stderr, "[aot_sa1_lock] pattern_entries=%llu pattern_cycles=%llu plain_cycles=%llu sa1_accesses=%llu grant_hits=%llu queries=%llu "
             "sleeps=%llu sleep_iterations=%llu loop_queries=%llu deferred_accesses=%llu\n", s_pat_entries, s_pat_cycles, s_pat_plain_cycles,
@@ -2805,6 +2812,7 @@ static bool bridge_alog_emit_pattern(unsigned upto) {
     if (!s_alog.off && s_sa1_early_next) return false;
     const uint64_t i0 = s_aot_insn.start;
     Sa1Pattern pat;
+    pat.starts = 0;
     uint32_t addr[SA1_PATTERN_MAX];
     uint32_t cur = s_sa1_bus_adr;   /* the address on the bus: an internal cycle keeps it */
     unsigned total = 0;
@@ -2993,6 +3001,22 @@ static void bridge_alog_close(const CpuState *cpu, uint32_t next_pc24, bool at_b
     }
 }
 
+/* The merged block that began last has ended (the next instruction starts at next_pc24): as bridge_alog_close ends one instruction, with
+ * nothing to expand (its cycles are known whole) and the bus holding the address of its last cycle. */
+static void bridge_alog_close_blk(const CpuState *cpu, uint32_t next_pc24) {
+    s_ses_next_pc = next_pc24; s_ses_next_known = true; s_ses_more = false;
+    s_alog.insns += s_alog.blk_n;
+    s_alog.blk = false;
+    s_alog.closed = true;
+    s_alog_end_due = true;
+    s_alog.next_pc24 = next_pc24;
+    s_sa1_bus_adr = s_alog.blk_last;
+    if (g_snes && g_snes->cart) g_snes->cart->cpuBusAddress = s_sa1_bus_adr;
+    const uint64_t charged = cpu->master_cycles - s_aot_insn.start;
+    const uint64_t stall = s_sa1_refresh_logged || s_sa1_refresh_pending ? 40u : 0u;
+    if (charged != s_alog.off + stall) s_alog.length_differs++;
+}
+
 /* After the boundary's beam walk: the end of the instruction, then the sync the interpreter makes after each. */
 static void bridge_alog_end(const CpuState *cpu) {
     if (!s_alog_end_due) return;
@@ -3010,7 +3034,8 @@ static void bridge_alog_settle(const CpuState *cpu, uint32_t next_pc24) {
         s_alog.settled++;
         s_aot_insn.live = false;
         snes_refresh_charge();
-        bridge_alog_close(cpu, next_pc24, false);
+        if (s_alog.blk) bridge_alog_close_blk(cpu, next_pc24);
+        else bridge_alog_close(cpu, next_pc24, false);
     }
     if (s_alog_end_due) {
         if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
@@ -3038,7 +3063,7 @@ static void bridge_ses_report_once(void) {
 static void bridge_alog_drop(void) {
     if (s_alog.active) s_alog.dropped++;
     s_aot_insn.live = false;
-    s_alog.active = s_alog.closed = s_alog_end_due = s_alog.busy = s_alog.pre = false;
+    s_alog.active = s_alog.closed = s_alog_end_due = s_alog.busy = s_alog.pre = s_alog.blk = false;
     s_alog.logged = s_alog.n = s_alog.acc_seen = 0;
     s_alog.off = 0;
 }
@@ -3050,7 +3075,7 @@ static void bridge_alog_begin(const CpuState *cpu, uint32_t pc24) {
     bridge_sa1_insn_begin(cpu->master_cycles);
     s_alog.active = true;
     s_alog.closed = s_alog_end_due = false;
-    s_alog.pre = false;
+    s_alog.pre = s_alog.blk = false;
     s_alog.logged = s_alog.n = s_alog.acc_seen = 0;
     s_alog.off = 0;
 }
@@ -3110,6 +3135,11 @@ static void bridge_aot_check(AotRecord *r, uint32_t next_pc24) {
 
 /* g_cpu_aot_instruction_pc_hook: the instruction that began last has ended and the one at pc24 starts. */
 static void bridge_aot_record_close(CpuState *cpu, uint32_t next_pc24) {
+    if (s_alog.blk && s_alog.active) {   /* a merged block: no record, its entry is whole */
+        if (!s_aot_insn.cpu || s_aot_insn.cpu != cpu) bridge_alog_drop();
+        else bridge_alog_close_blk(cpu, next_pc24);
+        return;
+    }
     if (!s_aot_insn.live) return;
     s_aot_insn.live = false;
     if (!s_aot_insn.cpu || s_aot_insn.cpu != cpu) { bridge_alog_drop(); return; }
@@ -3135,13 +3165,22 @@ void interp_bridge_aot_check_stats(unsigned long long *checked, unsigned long lo
  *   - a coprocessor with an IRQ line that is not quiet (cart_coproc_quiet_until <= now);
  *   - a guest scope (the block budget counts blocks) or the beam trace (prints every block);
  *   - refresh not at the beam (the legacy per-line settle). */
-uint64_t interp_bridge_edge_due(const CpuState *cpu) {
+/* blk: the due time of a merged block (g_cpu_aot_blk_due): the SA-1's log and the record hooks that make every edge due for an
+ * instruction do not for a block, which they close as they close an instruction; the per-instruction debug consumers still do. */
+static uint64_t bridge_edge_due_impl(const CpuState *cpu, int mode) {
+    const bool blk = mode != 0;
     extern bool RtlGuestScopeActive(void) __attribute__((weak));
     extern FILE *g_beam_trace __attribute__((weak));
     if (!g_snes || !cpu) return 0;
-    if (g_cpu_aot_instruction_pc_hook || s_alog.on || s_alog_end_due) return 0;
-    if ((RtlGuestScopeActive && RtlGuestScopeActive()) || (&g_beam_trace && g_beam_trace)) return 0;
-    if (!snes_refresh_at_beam()) return 0;
+    if (blk) {
+        static int cyc_watch = -1;
+        if (cyc_watch < 0) cyc_watch = getenv("SNESRECOMP_CYC_WATCH") != NULL;
+        if (bridge_publish_per_insn()) { s_blk_why[0]++; return 0; }
+        if (s_aot_chk_on > 0) { s_blk_why[1]++; return 0; }
+        if (cyc_watch) { s_blk_why[3]++; return 0; }
+    } else if (g_cpu_aot_instruction_pc_hook || s_alog.on || s_alog_end_due) return 0;
+    if ((RtlGuestScopeActive && RtlGuestScopeActive()) || (&g_beam_trace && g_beam_trace)) { if (blk) s_blk_why[4]++; return 0; }
+    if (!snes_refresh_at_beam()) { if (blk) s_blk_why[5]++; return 0; }
     uint64_t due = cpu->master_cycles + 65536u;   /* the watchdog tick */
     if (s_lle_master_deadline && s_lle_master_deadline < due) due = s_lle_master_deadline;
     {
@@ -3153,10 +3192,13 @@ uint64_t interp_bridge_edge_due(const CpuState *cpu) {
     const uint64_t beam = snes_next_beam_point(g_snes);
     if (beam < due) due = beam;
     if (s_irq_next_latch) {
-        if (g_snes->inIrq) return 0;
-        if (s_irq_cart_line) {
-            const uint64_t q = cart_coproc_quiet_until(g_snes->cart, cpu->master_cycles);
-            if (q <= cpu->master_cycles) return 0;
+        /* mode 1: for a block entered with I set, which no IRQ is taken at or inside (irq_poll_i): the IRQ line and a coprocessor's
+         * quiet horizon do not bound it (the head picks the due time by I, CPU_AOT_BLK_FITS) */
+        if (mode == 2 && g_snes->inIrq) { s_blk_why[6]++; return 0; }
+        if (mode == 2 && s_irq_cart_line) {
+            const uint64_t q = mode == 2 ? cart_coproc_irq_quiet_until(g_snes->cart, cpu->master_cycles)
+                                         : cart_coproc_quiet_until(g_snes->cart, cpu->master_cycles);
+            if (q <= cpu->master_cycles) { if (mode == 2) s_blk_why[7]++; return 0; }
             if (q < due) due = q;
         }
         const uint64_t latch = s_irq_next_latch();
@@ -3169,6 +3211,13 @@ uint64_t interp_bridge_edge_due(const CpuState *cpu) {
     }
     return due;
 }
+uint64_t interp_bridge_edge_due(const CpuState *cpu) { return bridge_edge_due_impl(cpu, 0); }
+uint64_t interp_bridge_blk_due(const CpuState *cpu) {   /* for a block entered with I set */
+    const uint64_t d = bridge_edge_due_impl(cpu, 1);
+    s_blk_due_n++; if (!d) s_blk_due0++;
+    return d;
+}
+uint64_t interp_bridge_blk_irq_due(const CpuState *cpu) { return bridge_edge_due_impl(cpu, 2); }   /* with I clear */
 
 /* Install (or remove) the capture hooks for this run. */
 static void bridge_aot_capture_install(void) {
@@ -3235,6 +3284,92 @@ void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16) {
     extern int snes_frame_counter;
     fprintf(stderr, "[acyc] f=%d pc=$%06X start=%llu\n", snes_frame_counter,
             (unsigned)pc24, (unsigned long long)cpu->master_cycles);
+}
+
+/* A merged block of no-access instructions at the head of a run (generated code in block mode; designs/central-queue.md, C). The head
+ * has seen that nothing is due inside the block (CPU_AOT_BLK_FITS). The previous instruction closes first, as the head of an
+ * instruction closes it; then the block begins and its cycles are published whole in start order, contiguous, as entries of the
+ * pattern size (an instruction's cycles are never split), exactly the cycles the instructions would publish one by one; its end
+ * is the block's, closed by whatever comes next (bridge_alog_close_blk). False (nothing changed but that close): the block is
+ * not published here, the per-instruction path runs it. */
+enum { kBlkMaxInsns = 24, kBlkMaxCycles = 96 };
+/* The host's per-instruction hook (the beam frame driver's last-instruction record, a coverage recorder) sees every instruction of the
+ * block, in order, as the instructions' own begins would report them: nothing it can observe moves inside a block. */
+static void blk_pc_hook(const CpuAotBlkInsn *in, unsigned n) {
+    if (!g_interp_bridge_pc_hook) return;
+    for (unsigned i = 0; i < n; i++) g_interp_bridge_pc_hook(in[i].pc24, (in[i].mx & 2u) ? 1 : 0, (in[i].mx & 1u) ? 1 : 0);
+}
+bool cpu_aot_blk_enter(CpuState *cpu, const CpuAotBlkInsn *in, unsigned n) {
+    const uint32_t pc24 = in[0].pc24;
+    if (s_alog.active) cpu_aot_instruction_boundary_at(cpu, (uint16_t)pc24);
+    if (g_interp_hb_stats_on) for (unsigned i = 0; i < n; i++) interp_hb_stats_insn();
+    if (!s_alog.on) {   /* no consumer of the cycles: what an instruction's begin leaves for the beam walk */
+        blk_pc_hook(in, n);
+        s_aot_insn.pc24 = pc24; s_aot_insn.start = cpu->master_cycles; s_aot_insn.cpu = cpu;
+        s_halt_n = 0;
+        return true;
+    }
+    if (!s_ib.on || s_sa1_early_next || n > kBlkMaxInsns) { s_blk_declined++; return false; }
+    AotBusCycle bc[kBlkMaxCycles];
+    unsigned ci[kBlkMaxInsns + 1], cn = 0;   /* the first cycle of each instruction */
+    static const AotAccess none[INTERP816_DECODE_DATA];
+    static const AotAccess nostack[8];
+    uint32_t total = 0;
+    for (unsigned i = 0; i < n; i++) {
+        const AotShape *sh = aot_cycle_shape(in[i].op, cpu->emulation, in[i].mx & 2u, in[i].mx & 1u, 0u);
+        if (!sh || sh->n_stack || sh->n_data || sh->n > SA1_PATTERN_MAX || cn + sh->n > kBlkMaxCycles) return false;
+        ci[i] = cn;
+        cn += aot_shape_expand(sh, in[i].pc24, none, nostack, bc + cn);
+    }
+    ci[n] = cn;
+    uint8_t len[kBlkMaxCycles];
+    for (unsigned k = 0; k < cn; k++) { len[k] = bc[k].kind == AOT_CY_INTERNAL ? 6u : (uint8_t)bridge_region_speed(bc[k].addr); total += len[k]; }
+    const uint64_t i0 = cpu->master_cycles;
+    if (snes_refresh_at_beam()) {
+        const uint64_t p = snes_next_refresh(g_snes, i0 - 1u), point = p >= i0 ? p - i0 : 0;
+        if (point <= total) { s_ib_fallback[F_REFRESH]++; s_blk_declined++; return false; }
+    }
+    s_blk_entered++; s_blk_insns += n;
+    blk_pc_hook(in, n);
+    s_aot_insn.pc24 = pc24; s_aot_insn.start = i0; s_aot_insn.cpu = cpu;
+    bridge_alog_begin(cpu, pc24);
+    s_halt_n = 0;
+    s_alog.busy = true; s_ses_busy = true;
+    uint32_t last = bc[0].addr & 0xffffffu, off = 0;
+    for (unsigned a = 0; a < n;) {
+        unsigned b = a;   /* instructions a..b-1 make one entry: as many whole instructions as the pattern holds */
+        while (b < n && ci[b + 1] - ci[a] <= SA1_PATTERN_MAX) b++;
+        Sa1Pattern pat;
+        pat.starts = 0;
+        uint32_t addr[SA1_PATTERN_MAX], mem = 0, sum = 0;
+        for (unsigned i = a; i < b; i++) if (i) pat.starts |= (uint16_t)(1u << (ci[i] - ci[a]));   /* the instruction boundaries inside the block */
+        for (unsigned k = ci[a]; k < ci[b]; k++) {
+            const unsigned j = k - ci[a];
+            if (bc[k].kind != AOT_CY_INTERNAL) { last = bc[k].addr & 0xffffffu; mem = aot_lock_mem_class(last); }
+            addr[j] = last;
+            pat.len[j] = len[k];
+            pat.mem[j] = (uint8_t)mem;
+            sum += len[k];
+        }
+        pat.n = (uint8_t)(ci[b] - ci[a]);
+        pat.own = (uint16_t)sum;
+        pat.first_addr = addr[0];
+        pat.last_addr = last;
+        pat.addr = addr;
+        cpu_log_append_pattern(g_snes->cart, i0 + off, &pat);
+        off += sum;
+        s_ib_entries++; s_ib_cycles += pat.n;
+        a = b;
+    }
+    s_alog.busy = false; s_ses_busy = false;
+    s_ses_end = i0 + off;
+    s_alog.pre = true;
+    s_alog.blk = true;
+    s_alog.blk_n = n;
+    s_alog.blk_last = last;
+    s_alog.n = s_alog.logged = 0;
+    s_alog.off = off;
+    return true;
 }
 
 int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) {
@@ -5434,7 +5569,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
                  * +2 leak. frame: JSL(0x22)=3, JSR/JSR(abs,X)=2.
                  * A compiled resume joins here with the frame's own size. */
               aot_bounce:;
-                g_cpu_aot_edge_due = 0;   /* the interpreter ran since the last edge: recompute at the first one */
+                CPU_AOT_EDGE_RESET();   /* the interpreter ran since the last edge: recompute at the first one */
                 const uint8_t _fs = resume_fn ? resume_hrv : (op == 0x22) ? 3 : 2;
                 uint16_t _sp_pre = in.sp;
                 /* Compiled body paces its own APU (RtlApuRead/Write); un-suppress
@@ -5861,7 +5996,7 @@ void interp_bridge_debugger_attached(void) {
     const uint64_t dl = s_lle_master_deadline;
     const uint64_t now = g_cpu.master_cycles;
     if (dl && now < dl) s_lle_master_deadline = now ? now : 1;
-    g_cpu_aot_edge_due = 0;
+    CPU_AOT_EDGE_RESET();
 #endif
 }
 
@@ -5950,7 +6085,7 @@ static int interp_bridge_run_ex2(CpuState *cpu, uint32_t entry_pc24,
     g_cpu_aot_master_credit_hook = bridge_aot_credit_master;
     g_cpu_aot_instruction_boundary_hook = bridge_aot_boundary_hook;
     bridge_aot_capture_install();
-    g_cpu_aot_edge_due = 0;
+    CPU_AOT_EDGE_RESET();
     int _saved = g_interp_apu_driving;
 #ifdef SNES_COSIM
     /* Shared APU clock: leave the flag clear so interpreted HW touches pace

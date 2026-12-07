@@ -74,6 +74,72 @@ def _own_inline_skip(fn_entry_pc: int, inline_arg_map=None) -> int:
     return int(skip or 0)
 
 
+def _plan_block_runs(cfg, block_order, block_lines, block_per_insn_ir, bank, rom, mod_by_pc24, hook_by_pc24, live_sites, entry):
+    """{first key: [member records]} of the runs of no-access instructions that block mode merges (v2/block_runs.py)."""
+    from v2 import block_runs
+    from v2.region_pacing import plan, data_bytes
+    info = {}
+
+    def member(key):
+        pairs = block_per_insn_ir.get(key, [])
+        if len(pairs) != 1:
+            return None
+        insn = pairs[0][0]
+        pc24 = (bank << 16) | (key.pc & 0xFFFF)
+        live = pc24 in live_sites
+        if pc24 in mod_by_pc24 or pc24 in hook_by_pc24 or _irq_poll_sees_old_i(insn, live) or data_bytes(insn) != 0:
+            return None
+        cyc = _block_cycle_const(pairs)
+        pl = plan(insn, block_lines[key], cyc, live_operand=live)
+        if pl is None or not cyc:
+            return None
+        try:
+            po = rom_offset(bank, (key.pc - 1) & 0xFFFF)
+            if po < len(rom) and rom[po] == 0x28:
+                return None   # after a PLP the flags are checked at the head (the per-instruction path does)
+        except AssertionError:
+            pass
+        ml = block_runs.member_lines(insn, pl[1])
+        if ml is None:
+            return None
+        info[key] = (insn, ml[0], ml[1], cyc, pl[0])
+        return ml
+
+    runs = block_runs.build_runs(block_order, member, _label_for, lambda k: info[k][0].length,
+                                 lambda k: cfg.blocks[k].predecessors, entry)
+    return {run[0]: [(k,) + info[k] for k in run] for run in runs}
+
+
+def _emit_block_head(src, key, run, bank, rom, block_lines, block_per_insn_ir):
+    """The fast head of a run (designs/central-queue.md, C): one compare of the clock against the block due time, the ROM mapping check
+    over the run's bytes, the block's bus cycles published whole, then the members' bodies back to back with one charge. Anything
+    that is due inside, or a refusal of the runtime, takes the per-instruction path (L_x_i) which runs the same instructions one
+    by one. Nothing here is observable except through that path's own order."""
+    lab = _label_for(key)
+    pc24 = (bank << 16) | (key.pc & 0xFFFF)
+    total_len = sum(r[1].length for r in run)
+    total_cyc = sum(r[4] for r in run)
+    bound = sum(8 * r[1].length + 6 * (r[4] - r[1].length) for r in run)   # fetches at the slowest code region, internals at 6
+    src.append(f"    if (!CPU_AOT_BLK_FITS(cpu, {bound}u)) goto {lab}_i;")
+    if get_rom_mapping() == ROM_MAP_SA1:
+        src.append(f"    if (!cpu_aot_rom_mapping_matches(0x{pc24:06X}u, 0x{rom_offset(bank, key.pc & 0xFFFF):X}u, {total_len}u)) goto {lab}_i;")
+    ents = ", ".join(f"{{0x{(bank << 16) | (r[0].pc & 0xFFFF):06X}u, 0x{r[1].opcode:02X}u, {(1 if r[1].m_flag else 0) << 1 | (1 if r[1].x_flag else 0)}u, {r[1].length}u}}"
+                     for r in run)
+    src.append(f"    {{ static const CpuAotBlkInsn _bk[] = {{ {ents} }};")
+    src.append(f"      if (!cpu_aot_blk_enter(cpu, _bk, {len(run)}u)) goto {lab}_i; }}")
+    src.append(f"    cpu_trace_block(cpu, 0x{pc24:06X});")
+    last = run[-1][1]
+    src.append(f"    cpu->open_bus = 0x{rom[rom_offset(bank, (last.addr + last.length - 1) & 0xFFFF)]:02X}u;")
+    src.append(f"    cpu->cycles += {total_cyc};")
+    src.append("    cpu_add_aot_master_cycles(cpu, " + " + ".join(r[5] for r in run) + ");")
+    src.append("    {   /* the members' bodies, in a scope of their own: the per-instruction path declares the same temporaries */")
+    for r in run:
+        for ln in r[2]:
+            src.append(f"    {ln.strip()}")
+    src.append("    }")
+    src.append(f"    goto {run[-1][3]};")
+
+
 def _label_for(key: DecodeKey) -> str:
     """C label name for a block keyed by (pc, m, x)."""
     pc = key.pc & 0xFFFF
@@ -2459,9 +2525,18 @@ def emit_function(rom: bytes, bank: int, start: int,
         src.append('  extern uint8 g_snes_mod_hook_armed[];')
         src.append('  extern uint32 snes_mod_hook_dispatch(CpuState *cpu, '
                    'unsigned slot, uint32 pc24);')
+    # Block mode (v2/block_runs.py, designs/central-queue.md C): fast heads for runs of no-access instructions, each in front of the
+    # run's first instruction (whose own per-instruction block follows under the label L_x_i).
+    _run_by_head = {}
     _board_consumes = bus_pattern.board_has_consumer(rom, get_rom_mapping())
+    if region_paced and _board_consumes and bus_pattern.PUBLISH_GRANULARITY == "block":
+        _run_by_head = _plan_block_runs(cfg, block_order, block_lines, block_per_insn_ir, bank, rom, mod_by_pc24, hook_by_pc24,
+                                        set(live_operand_sites or ()) | set(mod_operand_sites or ()), cfg.entry)
     for i, key in enumerate(block_order):
         src.append(f"  {_label_for(key)}:")
+        if key in _run_by_head:
+            _emit_block_head(src, key, _run_by_head[key], bank, rom, block_lines, block_per_insn_ir)
+            src.append(f"  {_label_for(key)}_i:")
         # Trace block entry — gives us the SNES PC chain in the trace ring.
         block_pc24 = (bank << 16) | (key.pc & 0xFFFF)
         if region_paced:

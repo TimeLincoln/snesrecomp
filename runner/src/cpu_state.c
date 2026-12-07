@@ -831,6 +831,8 @@ void cpu_aot_instruction_boundary_at(CpuState *cpu, uint16_t pc16) {
  * a build without it (unit tests) skips it. */
 extern void rtl_settle_refresh_for_access(void) __attribute__((weak));
 extern uint64_t interp_bridge_edge_due(const CpuState *cpu) __attribute__((weak));
+extern uint64_t interp_bridge_blk_due(const CpuState *cpu) __attribute__((weak));
+extern uint64_t interp_bridge_blk_irq_due(const CpuState *cpu) __attribute__((weak));
 uint32_t g_cpu_aot_edge_pc24;
 uint64_t g_cpu_aot_edge_master;
 uint64_t g_cpu_aot_edge_due;
@@ -841,6 +843,8 @@ void cpu_aot_edge_events(CpuState *cpu, uint16_t pc16) {
     g_cpu_aot_edge_pc24 = ((uint32_t)cpu->PB << 16) | pc16;
     g_cpu_aot_edge_master = cpu->master_cycles;
     g_cpu_aot_edge_due = interp_bridge_edge_due ? interp_bridge_edge_due(cpu) : 0;
+    g_cpu_aot_blk_due = interp_bridge_blk_due ? interp_bridge_blk_due(cpu) : 0;
+    g_cpu_aot_blk_irq_due = interp_bridge_blk_irq_due ? interp_bridge_blk_irq_due(cpu) : 0;
 }
 
 extern int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) __attribute__((weak));
@@ -855,6 +859,8 @@ int cpu_aot_edge_slow(CpuState *cpu, uint16_t pc16) {
     if (interp_bridge_lle_master_deadline_reached && interp_bridge_lle_master_deadline_reached(cpu)) return 1;
     /* the poll may have taken a stop in place (a later deadline, an IRQ handled): the time moves with it */
     g_cpu_aot_edge_due = interp_bridge_edge_due ? interp_bridge_edge_due(cpu) : 0;
+    g_cpu_aot_blk_due = interp_bridge_blk_due ? interp_bridge_blk_due(cpu) : 0;
+    g_cpu_aot_blk_irq_due = interp_bridge_blk_irq_due ? interp_bridge_blk_irq_due(cpu) : 0;
     if (WatchdogCheckEdge) WatchdogCheckEdge();
     return 0;
 }

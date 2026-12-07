@@ -501,6 +501,24 @@ void cpu_aot_edge_events(CpuState *cpu, uint16_t pc16);
 int cpu_aot_edge_slow(CpuState *cpu, uint16_t pc16);
 extern uint64_t g_cpu_aot_edge_due;
 #define CPU_AOT_EDGE_DUE(cpu) __builtin_expect((cpu)->master_cycles >= g_cpu_aot_edge_due, 0)
+/* Block mode (designs/central-queue.md, C; Rule 7): the next clock a MERGED block of no-access instructions has to stop at, the same
+ * events as g_cpu_aot_edge_due but without the per-instruction consumers (the SA-1's log closes a block as it closed an instruction).
+ * 0 = every block takes the per-instruction path (SNESRECOMP_PUBLISH=insn, the check builds, a debug consumer). Reset with it. */
+__attribute__((weak)) uint64_t g_cpu_aot_blk_due, g_cpu_aot_blk_irq_due;   /* with I set / with I clear (the IRQ line and a chip's quiet horizon bound it) */
+/* The interrupt poll the last instruction made (interp_bridge.c irq_poll_i): state 0 none, 1 it saw I clear, 2 it saw I set, at that cycle count. */
+__attribute__((weak)) uint64_t g_irq_poll_cycles;
+__attribute__((weak)) uint32_t g_irq_poll_state;
+#define CPU_AOT_EDGE_RESET() do { g_cpu_aot_edge_due = 0; g_cpu_aot_blk_due = 0; g_cpu_aot_blk_irq_due = 0; } while (0)
+/* The head of a merged block: no poll of the last instruction is still owed at this boundary (after a CLI/SEI/REP/SEP/PLP the poll saw the
+ * old I), and the whole block ends before the next event; the IRQ line only bounds a block that starts with I clear. */
+#define CPU_AOT_BLK_FITS(cpu, clocks) __builtin_expect(!(g_irq_poll_state && g_irq_poll_cycles == (cpu)->cycles) && \
+    (cpu)->master_cycles + (clocks) < ((cpu)->_flag_I ? g_cpu_aot_blk_due : g_cpu_aot_blk_irq_due), 1)
+/* One merged instruction of a block: where it is, its opcode and widths (bit 1 = M, bit 0 = X). A block of them has no data or stack
+ * access whose address depends on a register, so its pattern is the shape table's cycles from the fetch addresses alone. Entered at the
+ * head of a run (generated code), true when the whole block is published and begun; false = nothing was changed beyond closing the
+ * previous instruction, take the per-instruction path. */
+typedef struct CpuAotBlkInsn { uint32_t pc24; uint8_t op, mx, len; } CpuAotBlkInsn;
+bool cpu_aot_blk_enter(CpuState *cpu, const CpuAotBlkInsn *insns, unsigned n);
 /* The edge cpu_aot_edge_events last reached: the PB:PC of the instruction that starts there and the clock at it. */
 extern uint32_t g_cpu_aot_edge_pc24;
 extern uint64_t g_cpu_aot_edge_master;
