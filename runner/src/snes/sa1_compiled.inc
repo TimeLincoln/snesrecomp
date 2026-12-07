@@ -114,6 +114,7 @@ static struct {
   uint64_t acc[4][W_N], fet[W_N], own_kind[2][8][4];   /* own_kind[0] accesses, [1] fetches: the entry's kind x memory */
   uint64_t run_n[32], run_clk[32], run_c[32], run_i[32], run_zero[32];
   uint64_t why_n[16], why_clk[16], why_c[16], why_i[16], why_zero[16], why_zero_clk[16];
+  uint64_t fe_acc[2][16], fe_tgt[2][16], fe_grant[2][2], fe_idle[2][2][2];
   uint64_t tot_clk, tot_adv, zero_n, zero_clk, tot_n, tot_c, tot_i, short_clk;
 } s_why;
 static unsigned sa1c_why_class(const Sa1C *S, unsigned m, uint64_t end, unsigned *kind, unsigned *kmem) {
@@ -136,6 +137,18 @@ static void sa1c_why_acc(const Sa1C *S, uint32_t a) {
   const unsigned w = sa1c_why_class(S, m, S->clk + sa1c_clocks(m), &kind, &kmem);
   s_why.acc[m][w]++;
   if (w == W_OWN) s_why.own_kind[0][kind & 7][kmem & 3]++;
+  if (w == W_FRONTIER) {   /* where the log ends relative to this access and to the run's target */
+    const Sa1 *sa1 = S->sa1;
+    const uint64_t le = sa1->cpu_ring_count > sa1->cpu_ring_first ? sa1->cpu_ring[(sa1->cpu_ring_count - 1) % SA1_CPU_RING].end : 0;
+    unsigned b1 = 0, b2 = 0;
+    const int64_t d1 = (int64_t)le - (int64_t)S->clk, d2 = (int64_t)S->target - (int64_t)le;
+    for (uint64_t v = d1 < 0 ? (uint64_t)-d1 : (uint64_t)d1; v; v >>= 1) b1++;
+    for (uint64_t v = d2 < 0 ? (uint64_t)-d2 : (uint64_t)d2; v; v >>= 1) b2++;
+    s_why.fe_acc[d1 < 0][b1 > 15 ? 15 : b1]++;
+    s_why.fe_tgt[d2 < 0][b2 > 15 ? 15 : b2]++;
+    s_why.fe_grant[sa1->grant_until[m] != 0][sa1->grant_from[m] > S->clk]++;
+    { const bool op = sa1->idle_count && sa1->idle[(sa1->idle_count - 1) % SA1_IDLE_SPANS].open; s_why.fe_idle[op][sa1->has_predicted][d1 < 0]++; }
+  }
 }
 static void sa1c_why_fetch(const Sa1C *S, uint32_t a) {
   const Sa1cPf *pf = S->pf;
@@ -186,6 +199,12 @@ static void sa1c_why_report(void) {
   fprintf(stderr, "WHY  total slow access %llu fetch %llu\n", (unsigned long long)ta, (unsigned long long)tf);
   for (unsigned t = 0; t < 2; t++) for (unsigned k = 0; k < 8; k++) for (unsigned m = 0; m < 4; m++)
     if (s_why.own_kind[t][k][m]) fprintf(stderr, "WHY  (2) own entry: %s limited by a %s entry on %s: %llu\n", t ? "fetch" : "access", kn[k], mn[m], (unsigned long long)s_why.own_kind[t][k][m]);
+  for (unsigned n = 0; n < 2; n++) for (unsigned b = 0; b < 16; b++) {
+    if (s_why.fe_acc[n][b]) fprintf(stderr, "WHY  frontier access: log end %s the access by 2^%u-ish clocks: %llu\n", n ? "BEFORE" : "after", b, (unsigned long long)s_why.fe_acc[n][b]);
+    if (s_why.fe_tgt[n][b]) fprintf(stderr, "WHY  frontier access: target %s log end by 2^%u-ish clocks: %llu\n", n ? "BEFORE" : "after", b, (unsigned long long)s_why.fe_tgt[n][b]);
+  }
+  fprintf(stderr, "WHY  frontier access: grant_until set/none x grant_from later: %llu %llu / %llu %llu\n", (unsigned long long)s_why.fe_grant[0][0], (unsigned long long)s_why.fe_grant[0][1], (unsigned long long)s_why.fe_grant[1][0], (unsigned long long)s_why.fe_grant[1][1]);
+  for (unsigned a = 0; a < 2; a++) for (unsigned b = 0; b < 2; b++) for (unsigned c = 0; c < 2; c++) fprintf(stderr, "WHY  frontier access: idle span open %u, predicted fetch %u, access beyond log end %u: %llu\n", a, b, c, (unsigned long long)s_why.fe_idle[a][b][c]);
   fprintf(stderr, "WHY catch-up runs: %llu, %llu clocks asked, %llu advanced, compiled instructions %llu, interpreted %llu; runs of <= 1 instruction: %llu (%.1f%% of runs, %.2f%% of the clocks)\n",
           (unsigned long long)s_why.tot_n, (unsigned long long)s_why.tot_clk, (unsigned long long)s_why.tot_adv, (unsigned long long)s_why.tot_c, (unsigned long long)s_why.tot_i,
           (unsigned long long)s_why.zero_n, s_why.tot_n ? 100.0 * s_why.zero_n / s_why.tot_n : 0.0, s_why.tot_clk ? 100.0 * s_why.zero_clk / s_why.tot_clk : 0.0);

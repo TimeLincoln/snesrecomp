@@ -570,6 +570,11 @@ static void idle_close(Sa1 *sa1, uint64_t at) {
   if (!s->open) return;
   s->open = false;
   s->end = at > s->start ? at : s->start;
+  /* a grant given inside the wait (grant_make) ends where the wait does: what follows is the log's, or a hole's */
+  for (int m = 1; m < 4; m++) {
+    if (!sa1->grant_until[m] || sa1->grant_until[m] <= s->end) continue;
+    if (s->end <= sa1->grant_from[m]) sa1->grant_from[m] = sa1->grant_until[m] = 0; else sa1->grant_until[m] = s->end;
+  }
 }
 
 /* The S-CPU waits from `start`: its latest cycle is the last it ran (a predicted next fetch is not),
@@ -1046,8 +1051,17 @@ static int s_grants_on = -1;   /* SNESRECOMP_SA1_GRANTS=1 turns grants on: measu
 static void grant_make(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
   if (s_grants_on < 0) { const char *e = getenv("SNESRECOMP_SA1_GRANTS"); s_grants_on = e && e[0] == '1'; }
   if (!s_grants_on) return;
-  const uint64_t until = loop_quiet_until(sa1, t0, 1u << memory, UINT64_MAX);
-  if (until <= t1) return;
+  uint64_t until = loop_quiet_until(sa1, t0, 1u << memory, UINT64_MAX);
+  if (until <= t1) {
+    /* In an open S-CPU wait on another memory the answer is "free" at every clock from the wait's start (cpu_holds_unlogged) past
+     * the log's end, until the wait ends (idle_close lowers the grant) or an entry on this memory is appended (grant_clamp). */
+    if (!sa1->idle_count || sa1->has_predicted) return;
+    const Sa1IdleSpan *sp = &sa1->idle[(sa1->idle_count - 1) % SA1_IDLE_SPANS];
+    if (!sp->open || sp->memory == memory || t0 < sp->start) return;
+    if (sa1->cpu_ring_count > sa1->cpu_ring_first && RING(sa1->cpu_ring_count - 1)->end > t0) return;
+    until = UINT64_MAX;
+    if (g_why_on) { s_qu_why = 1; s_qu_kind = 0; s_qu_mem = 0; }
+  }
   sa1->grant_from[memory] = t0;
   sa1->grant_until[memory] = until;
   if (g_why_on) { sa1->grant_why[memory] = s_qu_why; sa1->grant_kind[memory] = s_qu_kind; sa1->grant_mem[memory] = s_qu_mem; }
