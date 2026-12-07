@@ -385,13 +385,13 @@ def _generic_core(insn, m: int, x: int, shapes, raw: Optional[bytes]) -> Core:
     grp = sa1_shapes.groups(base)
     calls = [(li, mo) for li, ln in enumerate(body) for mo in _CALL_RE.finditer(ln)]
     if len(calls) != len(grp):
-        raise Unsupported(f"{len(calls)} accessor calls for {len(grp)} bus accesses")
+        raise Unsupported(f"{len(calls)} accessor calls for {len(grp)} bus accesses (op {insn.opcode:02X})")
     for (li, mo), g in zip(calls, grp):
         want_rw = "r" if mo.group(1) == "read" else "w"
         if want_rw != g["rw"] or (mo.group(2) == "16") != g["word"]:
-            raise Unsupported("accessor does not match the shape's access")
+            raise Unsupported(f"accessor does not match the shape's access (op {insn.opcode:02X})")
         if g["word"] and g["order"] == "hl" and want_rw == "r":
-            raise Unsupported("word read high byte first")
+            raise Unsupported(f"word read high byte first (op {insn.opcode:02X})")
     for bit, pos in ins.items():
         for g in grp:
             if g["first"] < pos <= g["last"]:
@@ -416,6 +416,12 @@ def _generic_core(insn, m: int, x: int, shapes, raw: Optional[bytes]) -> Core:
 
     out: List[str] = []
     prev_end = 0
+    # Every cycle up to the first accessor call is timed BEFORE any body line: a fetch that fails the compare stops the instruction
+    # (goto ab), and nothing of it may have happened by then (a body line that sets a register before its fetches would be made
+    # twice, once here and once by the interpreter). An instruction with no accessor call (INX, TAX, flags...) is timed whole first.
+    first_end = grp[0]["first"] if calls else len(base)
+    out += seg(0, first_end)
+    prev_end = first_end
     per_line: Dict[int, List[int]] = {}
     for k, (li, mo) in enumerate(calls):
         per_line.setdefault(li, []).append(k)
@@ -453,6 +459,8 @@ def _walk(insn, raw: Optional[bytes], cycles, addrs: Dict[Tuple[str, int], Tuple
                 out.append("sa1c_taken(S, S->clk);")
             out.append("SA1C_I();")
         else:
+            if (c.kind, c.idx) not in addrs:
+                raise Unsupported(f"access {c.kind}{c.idx} of opcode {insn.opcode:02X} has no address rule")
             lo, hi = addrs[(c.kind, c.idx)]
             out.append(f"SA1C_T({hi if c.hi else lo});")
     return out
@@ -491,34 +499,34 @@ def _flow_core(insn, m: int, x: int, shapes, raw: Optional[bytes]) -> Core:
     s = "_s"
     L = ["const uint16_t _s = cpu->S;"]
     if op == 0x20:
-        addrs = {("S", 0): (_a16("_s - 1u"), _a16("_s"))}
+        addrs = {("S", 0): (_a16("_s"), None), ("S", 1): (_a16("_s - 1u"), None)}   # PCH at s, PCL at s-1 (one byte per cycle, shape Sw0 Sw1)
         L += _walk(insn, raw, base, addrs)
         L += [f"sa1c_wr(S, {_a16('_s')}, 0x{ret >> 8:02X}u);", f"sa1c_wr(S, {_a16('_s - 1u')}, 0x{ret & 0xFF:02X}u);",
               "cpu->S = (uint16_t)(_s - 2u);", "sa1c_flow(S);"]
         t = (bank << 16) | a
         return Core(L, ("call", t, (t, m, x), fall, fall_pc))
     if op == 0x22:
-        addrs = {("S", 0): (_a16("_s"), None), ("S", 1): (_a16("_s - 2u"), _a16("_s - 1u"))}
+        addrs = {("S", 0): (_a16("_s"), None), ("S", 1): (_a16("_s - 1u"), None), ("S", 2): (_a16("_s - 2u"), None)}   # PB at s, PCH s-1, PCL s-2
         L += _walk(insn, raw, base, addrs)
         L += [f"sa1c_wr(S, {_a16('_s')}, cpu->PB);", f"sa1c_wr(S, {_a16('_s - 1u')}, 0x{ret >> 8:02X}u);",
               f"sa1c_wr(S, {_a16('_s - 2u')}, 0x{ret & 0xFF:02X}u);", "cpu->S = (uint16_t)(_s - 3u);", "sa1c_flow(S);"]
         t = insn.operand & 0xFFFFFF
         return Core(L, ("call", t, (t, m, x), fall, fall_pc))
     if op == 0x60:
-        addrs = {("S", 0): (_a16("_s + 1u"), _a16("_s + 2u"))}
+        addrs = {("S", 0): (_a16("_s + 1u"), None), ("S", 1): (_a16("_s + 2u"), None)}
         L += _walk(insn, raw, base, addrs)
         L += [f"const uint16_t _w = (uint16_t)(sa1c_rd(S, {_a16('_s + 1u')}) | ((uint16_t)sa1c_rd(S, {_a16('_s + 2u')}) << 8));",
               "cpu->S = (uint16_t)(_s + 2u);", "const uint32_t _r = ((uint32_t)cpu->PB << 16) | (uint16_t)(_w + 1u);", "sa1c_flow(S);"]
         return Core(L, ("dyn",))
     if op == 0x6B:
-        addrs = {("S", 0): (_a16("_s + 1u"), _a16("_s + 2u")), ("S", 1): (_a16("_s + 3u"), None)}
+        addrs = {("S", 0): (_a16("_s + 1u"), None), ("S", 1): (_a16("_s + 2u"), None), ("S", 2): (_a16("_s + 3u"), None)}
         L += _walk(insn, raw, base, addrs)
         L += [f"const uint16_t _w = (uint16_t)(sa1c_rd(S, {_a16('_s + 1u')}) | ((uint16_t)sa1c_rd(S, {_a16('_s + 2u')}) << 8));",
               f"const uint8_t _b = sa1c_rd(S, {_a16('_s + 3u')});", "cpu->S = (uint16_t)(_s + 3u);", "cpu->PB = _b;",
               "const uint32_t _r = ((uint32_t)_b << 16) | (uint16_t)(_w + 1u);", "sa1c_flow(S);"]
         return Core(L, ("dyn",))
     if op == 0x40:
-        addrs = {("S", 0): (_a16("_s + 1u"), None), ("S", 1): (_a16("_s + 2u"), _a16("_s + 3u")), ("S", 2): (_a16("_s + 4u"), None)}
+        addrs = {("S", 0): (_a16("_s + 1u"), None), ("S", 1): (_a16("_s + 2u"), None), ("S", 2): (_a16("_s + 3u"), None), ("S", 3): (_a16("_s + 4u"), None)}   # the interpreter pulls RTI byte by byte (Sr0..Sr3)
         L += _walk(insn, raw, base, addrs)
         L += [f"const uint8_t _p = sa1c_rd(S, {_a16('_s + 1u')});",
               f"const uint16_t _w = (uint16_t)(sa1c_rd(S, {_a16('_s + 2u')}) | ((uint16_t)sa1c_rd(S, {_a16('_s + 3u')}) << 8));",
@@ -782,6 +790,9 @@ def generate(rom: bytes, seeds: Iterable[Tuple[int, int, int]], shapes, mmc: Sa1
 def write_units(files: Dict[str, str], out_dir) -> None:
     out = pathlib.Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    for stale in out.glob("sa1c_gen_*.c"):   # a smaller unit count than the last run must not leave old units behind (duplicate symbols)
+        if stale.name not in files:
+            stale.unlink()
     for name, text in files.items():
         path = out / name
         if not path.exists() or path.read_text() != text:   # unchanged files keep their mtime (incremental builds)

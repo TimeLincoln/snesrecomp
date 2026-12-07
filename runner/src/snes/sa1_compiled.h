@@ -75,7 +75,7 @@ struct Sa1C {
   Sa1cPf pfu;                    /* ROM controller state at that instruction's start */
   Sa1cPf *pf;                    /* the live one (sa1->fetch) */
   const uint64_t *gfrom;         /* sa1->grant_from */
-  uint32_t nins, nwr;            /* instructions made and memory writes done since the last leave */
+  uint32_t nins, nwr, nins_edge;            /* instructions made and memory writes done since the last leave */
   uint8_t ob, ob0;               /* open bus, and its value at the start of the instruction (restored when the instruction is aborted) */
   uint8_t on;
   uint8_t rti_seen;              /* set by a compiled RTI: the run loop checks the return against the interrupt entry it made */

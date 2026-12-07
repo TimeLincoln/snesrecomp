@@ -53,7 +53,7 @@ def test_super_mmc_offsets():
     assert t.rom_offset(0xD0, 0x0000, size) == 0x100000             # DXB = 1 at reset
     assert t.rom_offset(0xD0, 0x0000, size, t.Sa1Mmc(bank_select=(0, 3, 2, 3))) == 0x300000
     # a switched low window: bank_mode[0] makes bank $00-$1F follow CXB
-    assert t.rom_offset(0x00, 0x8000, size, t.Sa1Mmc(bank_select=(5, 1, 2, 3), bank_mode=(True, False, False, False))) == 0x500000
+    assert t.rom_offset(0x00, 0x8000, size, t.Sa1Mmc(bank_select=(3, 1, 2, 3), bank_mode=(True, False, False, False))) == 0x300000
     assert t.rom_offset(0x00, 0x1000, size) is None                 # not ROM
     assert t.rom_offset(0xC0, 0x0000, 0x10000) == 0                 # mirrored into a small image
 
@@ -102,6 +102,12 @@ def test_cfg_entries_and_vector_seeds():
 # MODES lists the M/X modes (1 M1X1, 2 M1X0, 3 M0X1, 4 M0X0) the line holds for.
 _SHAPE_LINES = """
 EA 1234 0 0 : F I
+E8 1234 0 0 : F I
+AA 1234 0 0 : F I
+18 1234 0 0 : F I
+C8 1234 0 0 : F I
+1A 1234 0 0 : F I
+3A 1234 0 0 : F I
 58 1234 0 0 : F I
 78 1234 0 0 : F I
 28 1234 0 0 : F I I Sr0
@@ -182,6 +188,17 @@ def test_generated_instructions_carry_their_timing_inline():
     # PHA (8-bit): fetch, internal, stack write
     insn, c = _core("48")
     assert _index(c.lines, "SA1C_F(") < _index(c.lines, "SA1C_I();") < _index(c.lines, "cpu_write8(") and c.save
+
+
+def test_no_register_effect_before_the_instruction_is_timed():
+    # a fetch that fails its compare stops the instruction (goto ab): nothing of it may have happened (INX would be made twice)
+    for hexb in ("E8", "AA", "18", "C8", "1A", "3A"):
+        insn, c = _core(hexb)
+        eff = next(i for i, ln in enumerate(c.lines) if "cpu->" in ln and "cpu->x_flag" not in ln and "cpu->m_flag" not in ln and not ln.lstrip().startswith("if"))
+        assert _index(c.lines, "SA1C_F(") < eff, hexb
+    # an instruction with an access: its fetches before the lines that precede the access call too
+    insn, c = _core("BD 00 30")
+    assert _index(c.lines, "SA1C_F(0x008000u") < _index(c.lines, "cpu_read8(")
 
 
 def test_flow_instructions_time_everything_before_their_effects():

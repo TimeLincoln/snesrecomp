@@ -176,10 +176,9 @@ void sa1c_edge(Sa1C *S, uint32_t pc24) {
   Sa1 *sa1 = S->sa1;
   sa1c_store_regs(S, sa1->cpu);
   sa1->master_clock = S->clk;
-  sa1->instructions += S->nins;
-  S->insns += S->nins;
-  S->nins = 0;
-  sa1->step.pending = 0;
+  sa1->instructions += S->nins - S->nins_edge;   /* the count a trace line shows; sa1c_leave adds only what is not counted yet */
+  S->nins_edge = S->nins;
+  sa1->step.pending = poll_interrupt(sa1, sa1->cpu->i);   /* what sa1c_leave would store (an I change point's own poll is not shown here) */
   if (g_sa1_edge_trace) sa1_edge_trace_line(sa1, pc24);
   if (S->edge_hook) S->edge_hook(S->edge_ctx, pc24, S->clk);
 }
@@ -208,7 +207,7 @@ static void sa1c_enter(Sa1 *sa1, Sa1C *S, uint64_t target) {
   S->pfu_t0 = UINT64_MAX;
   S->pf = (Sa1cPf *)(void *)&sa1->fetch;
   S->gfrom = sa1->grant_from;
-  S->nins = 0;
+  S->nins = S->nins_edge = 0;
   S->ob = S->ob0 = sa1->open_bus;
   S->target = target;
   S->lh_on = !sa1->noskip && sa1->instructions >= S->lh_off_until;
@@ -227,18 +226,24 @@ static void sa1c_leave(Sa1 *sa1, Sa1C *S, uint32_t pc24) {
   if (S->clk > S->dev_clk) timer_advance(sa1, (uint32_t)(S->clk - S->dev_clk));
   S->dev_clk = S->clk;
   sa1->master_clock = S->clk;
-  interp816_account(INTERP816_DOMAIN_SA1, clocks / SA1_MASTER_CLOCKS_PER_CPU_CYCLE);
-  sa1->instructions += S->nins;
+  interp816_account_n(INTERP816_DOMAIN_SA1, clocks / SA1_MASTER_CLOCKS_PER_CPU_CYCLE, S->nins);   /* the run's instructions, not one */
+  sa1->instructions += S->nins - S->nins_edge;   /* nins_edge: already counted by a lockstep build's edge hook (0 otherwise) */
   S->insns += S->nins;
+  S->nins_edge = 0;
   sa1->open_bus = S->ob;
   if (S->ipend_valid) {   /* an I-bit change point (sa1c_iedge): the poll the interpreter made at its last cycle, with the old I */
     sa1->step.pending = S->ipend;
     sa1->step.pending_polled = true;
     S->ipend_valid = 0;
-  } else {
-    sa1->step.pending = 0;
-    sa1->step.pending_polled = false;   /* the next interpreted instruction polls at its start, as after any instruction whose poll saw nothing */
-  }
+  } else if (S->nins) {
+    /* sa1_step_end's poll: at the start of the last instruction's last cycle, with I as it is after the instruction (an I change point
+     * stored its own above). Nothing a run does changes a source, and the run ends before a timer match, so the state now is the state
+     * then; an interrupt raised later (the S-CPU's write after this catch-up) waits for the next instruction's poll, as in the
+     * interpreter. The poll is made only when that cycle started before the target (`ev_last_start < master_clock`): the last cycle
+     * is internal (2 clocks) when the clock is two past the target, a bus cycle ends before it. */
+    sa1->step.pending = poll_interrupt(sa1, c->i);
+    sa1->step.pending_polled = S->clk - 2 < S->target;
+  }   /* nothing made: the poll the interpreter stored stays */
   sa1->interrupt_vector_kind = 0;
   /* The loop engine saw none of these instructions: its history is void. */
   loop_restart(&sa1->loop);
@@ -434,6 +439,12 @@ uint32_t sa1c_run_to(Sa1 *sa1, uint64_t target) {
     /* the interrupt poll sa1_step makes at the start of an instruction */
     sa1_request_interrupt(sa1);
     const uint8_t pending = sa1->step.pending_polled ? sa1->step.pending : poll_interrupt(sa1, c->i);
+    if (!pending && sa1->step.pending_polled && poll_interrupt(sa1, c->i)) {
+      /* A source rose after the poll the last instruction stored (an S-CPU write between two syncs): this instruction's own poll, at
+       * its last cycle, sees it, so the interpreter makes it and the interrupt is taken at the next edge. Inside a run nothing rises. */
+      if (sa1_step(sa1, target)) break;
+      continue;
+    }
     if (pending) {
       /* Interrupt at an edge: the entry (pushes, vector, its bus cycles) is the interpreter's own step, then the handler is
        * entered compiled right here; its RTI is checked below against what the entry stacked. */
@@ -474,12 +485,28 @@ uint32_t sa1c_run_to(Sa1 *sa1, uint64_t target) {
 
 Sa1C *sa1c_of(Sa1 *sa1) { return sa1 ? sa1->comp : NULL; }
 
+static void sa1c_print_stats(const Sa1C *S) {
+  fprintf(stderr, "[sa1c] insns=%llu stops=%llu no_entry=%llu not_ready=%llu irq_entries=%llu rti_normal=%llu rti_diverted=%llu "
+            "slow_acc=%llu slow_fetch=%llu remaps=%llu loop_handoffs=%llu loop_giveups=%llu iedges=%llu inplace=%llu inplace_normal=%llu "
+            "inplace_diverted=%llu\n",
+            (unsigned long long)S->insns, (unsigned long long)S->stops, (unsigned long long)S->no_entry,
+            (unsigned long long)S->not_ready, (unsigned long long)S->irq_entries, (unsigned long long)S->rti_normal,
+            (unsigned long long)S->rti_diverted, (unsigned long long)S->slow_acc, (unsigned long long)S->slow_fetch,
+            (unsigned long long)S->remaps, (unsigned long long)S->loop_handoffs, (unsigned long long)S->loop_giveups,
+            (unsigned long long)S->iedges, (unsigned long long)S->inplace, (unsigned long long)S->inplace_normal,
+            (unsigned long long)S->inplace_diverted);
+}
+
+static Sa1C *s_stats_S;   /* the chip the exit report is for (SNESRECOMP_SA1_COMPILED_STATS=1); cleared when it is freed after reporting */
+static void sa1c_exit_report(void) { if (s_stats_S) sa1c_print_stats(s_stats_S); }
+
 static Sa1C *sa1c_make(Sa1 *sa1) {
   if (sa1->comp) return sa1->comp;
   Sa1C *S = (Sa1C *)calloc(1, sizeof *S);
   if (!S) return NULL;
   S->sa1 = sa1;
   sa1->comp = S;
+  if (getenv("SNESRECOMP_SA1_COMPILED_STATS")) { static int once; s_stats_S = S; if (!once) { once = 1; atexit(sa1c_exit_report); } }
   return S;
 }
 
@@ -537,16 +564,7 @@ static void sa1c_restart(Sa1 *sa1) {
 static void sa1c_free(Sa1 *sa1) {
   Sa1C *S = sa1->comp;
   if (!S) return;
-  if (getenv("SNESRECOMP_SA1_COMPILED_STATS"))
-    fprintf(stderr, "[sa1c] insns=%llu stops=%llu no_entry=%llu not_ready=%llu irq_entries=%llu rti_normal=%llu rti_diverted=%llu "
-            "slow_acc=%llu slow_fetch=%llu remaps=%llu loop_handoffs=%llu loop_giveups=%llu iedges=%llu inplace=%llu inplace_normal=%llu "
-            "inplace_diverted=%llu\n",
-            (unsigned long long)S->insns, (unsigned long long)S->stops, (unsigned long long)S->no_entry,
-            (unsigned long long)S->not_ready, (unsigned long long)S->irq_entries, (unsigned long long)S->rti_normal,
-            (unsigned long long)S->rti_diverted, (unsigned long long)S->slow_acc, (unsigned long long)S->slow_fetch,
-            (unsigned long long)S->remaps, (unsigned long long)S->loop_handoffs, (unsigned long long)S->loop_giveups,
-            (unsigned long long)S->iedges, (unsigned long long)S->inplace, (unsigned long long)S->inplace_normal,
-            (unsigned long long)S->inplace_diverted);
+  if (getenv("SNESRECOMP_SA1_COMPILED_STATS") && s_stats_S == S) { sa1c_print_stats(S); s_stats_S = NULL; }
   free((void *)S->hash);
   free(S);
   sa1->comp = NULL;
