@@ -70,7 +70,48 @@ static unsigned holes_in(Sa1 *sa1) {
   return holes;
 }
 
+/* The S-CPU's predicted next fetch lies before the entries of a DMA that follows it; the instruction after the DMA repeats the
+ * fetch at the same place and the repeat is the prediction becoming real, however many entries the DMA made (set-up, runs split
+ * by refreshes, tail): no second entry at that clock. */
+static void test_prediction_survives_a_long_dma(void) {
+  Sa1 *c = boot(bwram_a, 0x808000);
+  for (uint64_t at = 0; at < 1002; at += 6) note(c, at, 6, 0x808000, SA1_CPU_CYCLE_BUS);
+  note(c, 1002, 8, 0x808008, SA1_CPU_CYCLE_NEXT);
+  uint64_t t = 1010;
+  note(c, t, 14, 0x002100, SA1_CPU_CYCLE_DMA); t += 14;
+  for (unsigned r = 0; r < 4; r++) {   /* four runs of ROM slots, a refresh between each: ten entries after the prediction */
+    for (unsigned i = 0; i < 6; i++, t += 8) note(c, t, 8, 0xc00000, SA1_CPU_CYCLE_DMA);
+    note(c, t, 40, 0xc00000, SA1_CPU_CYCLE_REFRESH); t += 40;
+  }
+  note(c, t, 10, 0x002100, SA1_CPU_CYCLE_DMA);
+  const uint32_t before = c->cpu_ring_count;
+  note(c, 1002, 8, 0x808008, SA1_CPU_CYCLE_BUS);   /* the fetch the prediction named */
+  check(c->cpu_ring_count == before, "the repeat of a predicted fetch is not a second entry, after a DMA of many entries");
+  unsigned at1002 = 0;
+  Sa1 *sa1 = c;   /* for RING */
+  for (uint32_t i = c->cpu_ring_first; i < c->cpu_ring_count; i++) if (RING(i)->start == 1002) at1002++;
+  check(at1002 == 1, "one entry at the fetch's clock");
+  sa1_destroy(c);
+}
+
+/* One refresh point is one refresh: a DMA's tail logs the one it crosses, the next instruction's first cycle logs the one
+ * it passes; the second, over the first, is not an entry. A refresh 1364 clocks later is. */
+static void test_one_refresh_point_one_entry(void) {
+  Sa1 *c = boot(bwram_b, 0x808000);
+  for (uint64_t at = 0; at < 3000; at += 6) note(c, at, 6, 0x808000, SA1_CPU_CYCLE_BUS);
+  note(c, 3000, 40, 0x808000, SA1_CPU_CYCLE_REFRESH);
+  uint32_t n = c->cpu_ring_count;
+  note(c, 3004, 40, 0x808000, SA1_CPU_CYCLE_REFRESH);
+  check(c->cpu_ring_count == n, "a refresh over a refresh already logged is not logged again");
+  note(c, 3040, 6, 0x808000, SA1_CPU_CYCLE_BUS);
+  note(c, 4364, 40, 0x808000, SA1_CPU_CYCLE_REFRESH);
+  check(c->cpu_ring_count == n + 2, "the next refresh point, a line later, is an entry");
+  sa1_destroy(c);
+}
+
 int main(void) {
+  test_prediction_survives_a_long_dma();
+  test_one_refresh_point_one_entry();
   Sa1 *f = scene(bwram_a, true), *h = scene(bwram_b, false);
   const uint64_t setup0 = DMA_AT, slot0 = g_slot0, REFRESH_AT = g_refresh_at;
   /* free at t? */
