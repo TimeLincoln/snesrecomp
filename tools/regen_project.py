@@ -16,6 +16,20 @@ from tools.generation_recipe import load_recipe
 from tools.rom_identity import parse
 
 
+def generate_sa1c(rom, cfg, out_dir):
+    """Compiled SA-1 code (designs/sa1-compile.md): for an SA-1 cartridge, `<out_dir>_sa1c/` next to the S-CPU's generated C
+    (a sibling, so the S-CPU tree comparison above stays whole). SNESRECOMP_SA1_COMPILE=0 skips it; a failure only warns: the
+    SA-1 then runs interpreted, as before."""
+    if os.environ.get("SNESRECOMP_SA1_COMPILE", "1") == "0":
+        return
+    target = out_dir.with_name(out_dir.name + "_sa1c")
+    try:
+        subprocess.run([sys.executable, str(ROOT / "tools" / "sa1c_generate.py"), "--rom", str(rom), "--cfg", str(cfg),
+                        "--out", str(target)], check=True)
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print(f"regen_project: compiled SA-1 code not generated ({exc}); the SA-1 runs interpreted", file=sys.stderr)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-root", type=Path, default=Path.cwd())
@@ -73,6 +87,7 @@ def main(argv=None):
                    expected_crc32=identity.get("expected_crc32") or None,
                    expected_sha256=identity.get("expected_sha256") or None)
     generate(**options)
+    generate_sa1c(rom.resolve(), cfg, out_dir)
     if args.strict_idempotent:
         from tools.v2_compare_output import compare_output
         with tempfile.TemporaryDirectory(prefix="snesrecomp-regen-compare-") as temp:

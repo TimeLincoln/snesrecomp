@@ -801,6 +801,18 @@ function(snesrecomp_target_generated_code target gen_dir)
             endif()
         endif()
         target_sources(${target} PRIVATE ${_gen_sources})
+        # Compiled SA-1 code (tools/sa1c_generate.py, designs/sa1-compile.md): `<gen_dir>_sa1c/*.c`, present only for an SA-1
+        # cartridge. sa1.c finds its table through the weak `sa1c_generated_table`; without these files the SA-1 is interpreted.
+        file(GLOB _sa1c_sources CONFIGURE_DEPENDS "${gen_dir}_sa1c/*.c")
+        if(_sa1c_sources)
+            target_sources(${target} PRIVATE ${_sa1c_sources})
+            target_include_directories(${target} PRIVATE "${gen_dir}_sa1c")
+            if(NOT MSVC)
+                set_source_files_properties(${_sa1c_sources} PROPERTIES COMPILE_OPTIONS "-w")
+            endif()
+            list(LENGTH _sa1c_sources _sa1c_n)
+            message(STATUS "${target}: ${_sa1c_n} compiled SA-1 translation unit(s) from ${gen_dir}_sa1c")
+        endif()
         # Generated C is machine output: it is not held to the runner's
         # warning bar, and treating it as such buries real warnings from the
         # hand-written host code.

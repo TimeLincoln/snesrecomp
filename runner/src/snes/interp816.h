@@ -94,6 +94,25 @@ int      interp816_runOpcode(Interp816 *cpu);   /* runs one opcode; returns cycl
  * taken (the scratch's requests are cleared); the caller's handlers must not
  * touch devices. */
 int      interp816_replayOpcode(Interp816 *cpu);
+/* The cycles of the instruction at PB:PC, known before it runs: see interp816_decodeStart in interp816.c. `extras` are the
+ * dynamic extras of aot_cycle_shapes.h (AOT_X_DL, AOT_X_CROSS, AOT_X_TAKEN: the same values), `data` the bus addresses of the
+ * data accesses in program order (each pointer read, then the target for every access that touches it: lo, and hi for a word),
+ * `stack` those of the stack accesses (one byte each). */
+#define INTERP816_X_DL 1u
+#define INTERP816_X_CROSS 2u
+#define INTERP816_X_TAKEN 4u
+#define INTERP816_DECODE_DATA 4
+typedef struct { uint32_t lo, hi; } Interp816Access;
+typedef struct {
+    uint8_t extras, n_stack, n_ptr;
+    Interp816Access data[INTERP816_DECODE_DATA];
+    Interp816Access stack[8];
+} Interp816Decode;
+/* A byte of memory without a bus access (no side effect); false where there is none to give. */
+typedef bool (*Interp816PeekFn)(void *ctx, uint32_t adr, uint8_t *out);
+/* False when the cycles cannot be known at the start (an unpeekable operand or pointer byte; BRK, COP, WAI, STP). */
+bool interp816_decodeStart(const Interp816 *cpu, Interp816PeekFn peek, void *ctx, uint8_t *opcode, Interp816Decode *d);
+
 /* cfg `mod_operand`: asked, while an immediate is fetched, whether a mod has
  * given the instruction at pc24 another operand (runner/src/mod_operand.c). */
 typedef bool (*Interp816OperandOverride)(uint32_t pc24, uint16_t *value);
