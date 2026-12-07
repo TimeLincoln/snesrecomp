@@ -3,7 +3,7 @@
  * large enough to bind it. Every scenario here runs the same GSU program through the reference loop (the
  * per-instruction tests of old: guard counter, pc_hook_count test inside the step, pending tests after every
  * instruction) and through superfx_sync, and requires the same registers, caches, clocks, credit, RAM, hook calls
- * and the same clock at every replay completion. The trace ring is checked in both switch states.
+ * and the same clock at every replay completion. The trace ring is checked with the crash-log switch off and on.
  * No game ROM required. superfx.c is included whole to reach its static core. */
 #include <stddef.h>
 #include <stdint.h>
@@ -232,21 +232,37 @@ static void test_guard(void) {
   }
 }
 
-/* The trace ring is written only with the switch on; the counter always. */
+/* The crash-log switch selects the traced loop: the trace ring is written only then, and registers, caches, clocks, credit,
+ * RAM and the instruction counter are identical to the untraced loop over the same sync pattern. */
 static void test_trace(void) {
+  for (int fpga = 0; fpga < 2; fpga++)
+    for (unsigned i = 0; i < sizeof(kSteps) / sizeof(kSteps[0]); i++) {
+      Rig a = make(finite, sizeof finite, fpga), b = make(finite, sizeof finite, fpga);
+      start(&a); start(&b);
+      for (uint64_t t = kSteps[i]; t <= 3000; t += kSteps[i]) {
+        superfx_set_trace(0); superfx_sync(a.f, a.f->master_clock + kSteps[i]);
+        superfx_set_trace(1); superfx_sync(b.f, b.f->master_clock + kSteps[i]);
+      }
+      same(&a, &b, "trace off vs on");
+      destroy(&a); destroy(&b);
+    }
+  superfx_set_trace(0);
   Rig r = make(finite, sizeof finite, false);
   start(&r);
   superfx_sync(r.f, 3000);
   CHECK(r.f->instruction_count > 5, "instruction counter advances (%llu)", (unsigned long long)r.f->instruction_count);
-#if SNESRECOMP_SUPERFX_TRACE
-  const SuperFxTraceEntry *last = &r.f->trace[r.f->instruction_count & 255];
-  CHECK(last->sequence == r.f->instruction_count && last->opcode == 0x00, "trace ring holds the last instruction (STOP)");
-#else
   int any = 0;
   for (unsigned i = 0; i < 256; i++) any |= r.f->trace[i].sequence != 0;
-  CHECK(!any, "trace ring is untouched with the switch off");
-#endif
-  destroy(&r);
+  CHECK(!any && !superfx_trace_enabled(), "trace ring is untouched with the crash log off");
+  superfx_set_trace(1);
+  Rig q = make(finite, sizeof finite, false);
+  start(&q);
+  superfx_sync(q.f, 3000);
+  const SuperFxTraceEntry *last = &q.f->trace[q.f->instruction_count & 255];
+  CHECK(superfx_trace_enabled() && last->sequence == q.f->instruction_count && last->opcode == 0x00,
+        "trace ring holds the last instruction (STOP) with the crash log on");
+  superfx_set_trace(0);
+  destroy(&r); destroy(&q);
 }
 
 int main(void) {
@@ -257,7 +273,6 @@ int main(void) {
   test_guard();
   test_trace();
   if (failures) { fprintf(stderr, "superfx loop variants: %d failure(s)\n", failures); return 1; }
-  printf("superfx loop variants: all scenarios identical to the per-instruction loop (trace switch %d)\n",
-         SNESRECOMP_SUPERFX_TRACE);
+  printf("superfx loop variants: all scenarios identical to the per-instruction loop\n");
   return 0;
 }

@@ -126,6 +126,10 @@ typedef struct Config {
   // an exactly-60 Hz / vsync-correct display who want the perf.
   bool disable_frame_delay;
 
+  // Verbose crash log: record the interpreter's step/control-flow history and the GSU trace ring so halt/trap dumps
+  // can print them. Off by default (nothing is paid per instruction). [General] CrashLog = 1, --crash-log, SNESRECOMP_CRASH_LOG=1.
+  bool crash_log;
+
   // Boot straight to the game, skipping the GUI launcher, on subsequent runs.
   // Set from the launcher's dashboard checkbox. Force the launcher back with the
   // --launcher argument or by setting SkipLauncher = 0 in config.ini.

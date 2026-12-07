@@ -133,6 +133,11 @@ bool superfx_set_presentation_replay(SuperFx *fx, uint8_t task_bank,
                                      SuperFxReplayComplete *complete,
                                      void *context);
 
+/* The GSU's trace ring (last 256 instructions, read by the debug server and crash dumps) is written only by a loop variant
+ * chosen once: SNESRECOMP_CRASH_LOG=1, a debug-rings build, or this call (before the cores run). */
+void superfx_set_trace(int on);
+int superfx_trace_enabled(void);
+
 SuperFx *superfx_create(uint8_t *rom, uint32_t rom_size,
                         uint8_t *ram, uint32_t ram_size);
 void superfx_destroy(SuperFx *fx);

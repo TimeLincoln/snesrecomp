@@ -60,6 +60,7 @@
 #include "snes/snes.h"
 #include "snes/cart.h"
 #include "snes/superfx.h"
+#include "snes/interp_bridge.h"
 #include "snes/ws_shadow.h"
 #include "audio_trace.h"
 #include "audio_report.h"
@@ -4661,6 +4662,9 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
       ParseConfigFile("config.local.ini");
     }
   }
+  /* Verbose crash log: chosen once here, before any interpreter or GSU loop runs (SNESRECOMP_CRASH_LOG in the
+   * environment is read by the loops themselves). */
+  if (args.crash_log || g_config.crash_log) snesrecomp_crash_log_enable();
   /* [Enhancements] SuperFXOverclock: not accurate, so never in a TAS / tier verification run. */
   {
     bool refused;

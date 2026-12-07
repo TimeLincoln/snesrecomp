@@ -23,6 +23,20 @@
 
 enum { kSuperFxWsMaxExtra = 288, kSuperFxWsMaxWidth = 800 };
 
+/* The trace ring (the debug server's last 256 GSU instructions) is written by the traced step only. Chosen once per
+ * process: a debug-rings build, SNESRECOMP_CRASH_LOG=1 (the user switch), or superfx_set_trace(). */
+static int s_sfx_trace = -1;
+void superfx_set_trace(int on) { s_sfx_trace = on ? 1 : 0; }
+int superfx_trace_enabled(void) { return s_sfx_trace > 0; }
+static void sfx_trace_decide(void) {
+#if defined(SNESRECOMP_TRACE) && SNESRECOMP_TRACE
+  s_sfx_trace = 1;
+#else
+  const char *e = getenv("SNESRECOMP_CRASH_LOG");
+  s_sfx_trace = e && e[0] && e[0] != '0' ? 1 : 0;
+#endif
+}
+
 void superfx_saveload(SuperFx *fx, SaveLoadInfo *sli) {
   /* ROM/RAM pointers precede r; diagnostics and private presentation replay
    * follow irq_pending. Neither belongs to the emulated GSU state. */
@@ -211,6 +225,7 @@ struct SuperFxPcHookSlot {
 #define run_pc_hook run_pc_hook_bsnes
 #define run_one run_one_bsnes
 #define run_one_plain run_one_plain_bsnes
+#define run_one_traced run_one_traced_bsnes
 #define run_one_impl run_one_impl_bsnes
 #include "superfx_core.inc"
 #undef step_clocks
@@ -234,6 +249,7 @@ struct SuperFxPcHookSlot {
 #undef run_pc_hook
 #undef run_one
 #undef run_one_plain
+#undef run_one_traced
 #undef run_one_impl
 #undef SFX_FPGA
 #define SFX_FPGA 1
@@ -258,6 +274,7 @@ struct SuperFxPcHookSlot {
 #define run_pc_hook run_pc_hook_fpga
 #define run_one run_one_fpga
 #define run_one_plain run_one_plain_fpga
+#define run_one_traced run_one_traced_fpga
 #define run_one_impl run_one_impl_fpga
 #include "superfx_core.inc"
 #undef step_clocks
@@ -281,6 +298,7 @@ struct SuperFxPcHookSlot {
 #undef run_pc_hook
 #undef run_one
 #undef run_one_plain
+#undef run_one_traced
 #undef run_one_impl
 #undef SFX_FPGA
 
@@ -511,6 +529,7 @@ static unsigned s_default_overclock = 100;
 
 SuperFx *superfx_create(uint8_t *rom, uint32_t rom_size, uint8_t *ram, uint32_t ram_size) {
   SuperFx *f=(SuperFx*)calloc(1,sizeof(*f)); if(!f) return NULL;
+  if (s_sfx_trace < 0) sfx_trace_decide();
   f->rom=rom; f->rom_size=rom_size; f->rom_mask=rom_size-1;
   f->ram=ram; f->ram_size=ram_size; f->ram_mask=ram_size-1;
   f->fpga = snes_timing_ref() == SNES_TIMING_REF_FPGA;
@@ -683,7 +702,8 @@ SFX_INLINE void sync_loop_guarded(SuperFx *f, const bool fpga) {
       continue;
     }
 #endif
-    if (fpga) run_one_fpga(f); else run_one_bsnes(f);
+    if (s_sfx_trace > 0) { if (fpga) run_one_traced_fpga(f); else run_one_traced_bsnes(f); }
+    else if (fpga) run_one_fpga(f); else run_one_bsnes(f);
     if (f->presentation && f->presentation->pending)
       finish_presentation_replay(f);
     if (f->ws_replay_pending)
@@ -701,11 +721,12 @@ static void run_due_replays(SuperFx *f) {
     finish_widescreen_replay(f);
 }
 
-SFX_INLINE void sync_loop_fast(SuperFx *f, const bool fpga, const bool hooked) {
+SFX_INLINE void sync_loop_fast(SuperFx *f, const bool fpga, const bool hooked, const bool traced) {
   /* replay_due is 0 or 1: shifted past any credit, it turns the compare false. */
   while (f->clock_credit - ((int64_t)f->replay_due << 62) >= 6) {
-    if (fpga) { if (hooked) run_one_fpga(f); else run_one_plain_fpga(f); }
-    else      { if (hooked) run_one_bsnes(f); else run_one_plain_bsnes(f); }
+    if (traced) { if (fpga) run_one_traced_fpga(f); else run_one_traced_bsnes(f); }
+    else if (fpga) { if (hooked) run_one_fpga(f); else run_one_plain_fpga(f); }
+    else           { if (hooked) run_one_bsnes(f); else run_one_plain_bsnes(f); }
   }
 }
 
@@ -715,7 +736,9 @@ SFX_INLINE void sync_loop(SuperFx *f, const bool fpga) {
 #else
   for (;;) {
     if (f->clock_credit > kSuperFxGuardCredit) { sync_loop_guarded(f, fpga); return; }
-    if (f->pc_hook_count) sync_loop_fast(f, fpga, true); else sync_loop_fast(f, fpga, false);
+    if (s_sfx_trace > 0) sync_loop_fast(f, fpga, true, true);
+    else if (f->pc_hook_count) sync_loop_fast(f, fpga, true, false);
+    else sync_loop_fast(f, fpga, false, false);
     if (!f->replay_due) return;      /* the credit ran out */
     run_due_replays(f);              /* host callbacks may have changed the hooks or the credit: choose again */
   }

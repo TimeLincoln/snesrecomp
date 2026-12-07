@@ -305,6 +305,10 @@ void interp_bridge_debugger_attached(void);
  * This overrides the decision for runs that start afterwards (tests, a host that wants the rings at run time);
  * emulated state is the same either way. */
 void interp_bridge_set_diagnostics(int on);
+/* User switch for verbose crash logs: record the interpreter's step/edge rings and the GSU trace ring (variant loops chosen
+ * once, so nothing is paid per instruction when off). Env SNESRECOMP_CRASH_LOG=1 does the same without a call. */
+void snesrecomp_crash_log_enable(void);
+int interp_bridge_rings_enabled(void);
 /* The step head's opcode fetch leaves a stable ROM byte for the interpreter's own fetch of it, which then does not
  * resolve the mapping again (the effects are the same). Always on; off only so a test can run both ways. */
 void interp_bridge_set_op_peek(int on);

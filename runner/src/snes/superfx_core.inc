@@ -309,35 +309,35 @@ static bool run_pc_hook(SuperFx *f) {
   return false;
 }
 
+/* Build switch: compile the trace ring write in at all (default yes). Whether a run writes it is chosen once at run time
+ * (superfx_set_trace / SNESRECOMP_CRASH_LOG / a debug-rings build) and selects the traced step, so the untraced loop has no
+ * trace work and no test. */
 #ifndef SNESRECOMP_SUPERFX_TRACE
-#if defined(SNESRECOMP_TRACE) && SNESRECOMP_TRACE
 #define SNESRECOMP_SUPERFX_TRACE 1
-#else
-#define SNESRECOMP_SUPERFX_TRACE 0
-#endif
 #endif
 
-/* One instruction. `hooked` is a constant in each instantiation: the plain one (the sync loop of a core without PC
- * hooks) has no hook test at all; the generic run_one keeps it. The trace ring (the debug server's last 256
- * instructions) is written only in a build with SNESRECOMP_SUPERFX_TRACE (default: the debug rings); the instruction
- * counter stays. */
+/* One instruction. `hooked` and `traced` are constants in each instantiation: the plain one (the sync loop of a core
+ * without PC hooks) has no hook test at all; the generic run_one keeps it; the traced one also writes the debug server's
+ * last-256-instruction ring. The instruction counter stays in all. */
 #if defined(__GNUC__)
 __attribute__((always_inline))
 #endif
-static inline void run_one_impl(SuperFx *f, const bool hooked) {
+static inline void run_one_impl(SuperFx *f, const bool hooked, const bool traced) {
   if (!(f->sfr & SFR_G)) { step_clocks(f, 6); return; }
   if (hooked && f->pc_hook_count && run_pc_hook(f)) return;
   uint8_t op=f->pipeline;
   uint64_t sequence=++f->instruction_count;
 #if SNESRECOMP_SUPERFX_TRACE
-  SuperFxTraceEntry *trace=&f->trace[sequence&255];
-  trace->sequence=sequence;
-  trace->r15=rv(f,15);
-  trace->sfr=f->sfr;
-  trace->pbr=f->pbr;
-  trace->opcode=op;
+  if (traced) {
+    SuperFxTraceEntry *trace=&f->trace[sequence&255];
+    trace->sequence=sequence;
+    trace->r15=rv(f,15);
+    trace->sfr=f->sfr;
+    trace->pbr=f->pbr;
+    trace->opcode=op;
+  }
 #else
-  (void)sequence;
+  (void)traced; (void)sequence;
 #endif
   f->pipeline_pc=((uint32_t)f->pbr<<16)|rv(f,15);
   f->pipeline=read_opcode(f,rv(f,15));
@@ -349,6 +349,8 @@ static inline void run_one_impl(SuperFx *f, const bool hooked) {
   if(f->r[14].modified){ f->r[14].modified=false; update_rom_buffer(f); }
   if(f->r[15].modified) f->r[15].modified=false; else wr(f,15,rv(f,15)+1), f->r[15].modified=false;
 }
-static void run_one(SuperFx *f) { run_one_impl(f, true); }
+static void run_one(SuperFx *f) { run_one_impl(f, true, false); }
 /* Only for a core whose pc_hook_count is 0 for the whole loop (superfx_sync selects it). */
-static void run_one_plain(SuperFx *f) { run_one_impl(f, false); }
+static void run_one_plain(SuperFx *f) { run_one_impl(f, false, false); }
+/* The crash-log loop's step: hooked as the generic one, and the trace ring written. */
+static void run_one_traced(SuperFx *f) { run_one_impl(f, true, true); }

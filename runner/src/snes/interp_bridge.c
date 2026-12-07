@@ -3323,10 +3323,34 @@ void interp_bridge_dump_recent_edges(int n, FILE *out) {
     }
 }
 
+static int interp_diag_decided(void);
+int interp_bridge_rings_enabled(void) { return interp_diag_decided(); }
+
 void interp_bridge_dump_recent(int n, FILE *out) {
-    interp_bridge_dump_recent_steps(n, out);
-    interp_bridge_dump_recent_edges(n / 4 > 0 ? n / 4 : n, out);
+    if (!out) out = stderr;
+    if (!interp_diag_decided()) {
+        fprintf(out, "[interp_recent] step and control-flow history is not recorded in this run; "
+                     "set SNESRECOMP_CRASH_LOG=1 (or --crash-log, or CrashLog = 1 in [General]) to record it\n");
+    } else {
+        interp_bridge_dump_recent_steps(n, out);
+        interp_bridge_dump_recent_edges(n / 4 > 0 ? n / 4 : n, out);
+    }
     interp_bridge_dump_resume_ring(64, out);
+    if (g_snes && g_snes->cart && g_snes->cart->superfx) {
+        const SuperFx *gsu = g_snes->cart->superfx;
+        if (!superfx_trace_enabled()) {
+            fprintf(out, "[superfx_trace] GSU instruction history is not recorded in this run; "
+                         "set SNESRECOMP_CRASH_LOG=1 (or --crash-log, or CrashLog = 1 in [General]) to record it\n");
+        } else {
+            const uint64_t cnt = gsu->instruction_count;
+            fprintf(out, "[superfx_trace] last GSU instructions (of %llu):\n", (unsigned long long)cnt);
+            for (uint64_t q = cnt > 16 ? cnt - 15 : 1; q <= cnt; q++) {
+                const SuperFxTraceEntry *t = &gsu->trace[q & 255];
+                fprintf(out, "  #%llu r15=%04X sfr=%04X pbr=%02X op=%02X\n", (unsigned long long)t->sequence,
+                        (unsigned)t->r15, (unsigned)t->sfr, (unsigned)t->pbr, (unsigned)t->opcode);
+            }
+        }
+    }
 }
 
 /* Install the ring dump as cpu_state.c's halt-path hook (explicit hook, not
@@ -5392,6 +5416,14 @@ idle_replay_step_cap:
  * SNESRECOMP_INTERP_TRACE (bail dump), or SNESRECOMP_INTERP_RINGS=1 (rings and dump hooks). */
 static int s_interp_diag = -1;
 void interp_bridge_set_diagnostics(int on) { s_interp_diag = on ? 1 : 0; }
+/* The user-facing switch (SNESRECOMP_CRASH_LOG=1, the command-line flag --crash-log, config [General] CrashLog = 1; the
+ * host calls this once at startup): every history a halt/trap dump prints is recorded. Release builds default to off. */
+void snesrecomp_crash_log_enable(void) {
+    interp_bridge_set_diagnostics(1);
+    superfx_set_trace(1);
+}
+/* Whether the interpreter's histories are being recorded (decided once, as for the loop variants). */
+int interp_bridge_rings_enabled(void);
 static int interp_diag_decided(void) {
     int v = s_interp_diag;
     if (v < 0) {
@@ -5399,8 +5431,9 @@ static int interp_diag_decided(void) {
         v = 1;
 #else
         const char *r = getenv("SNESRECOMP_INTERP_RINGS");
+        const char *c = getenv("SNESRECOMP_CRASH_LOG");
         v = g_interp_hb_stats_on || getenv("SNESRECOMP_INTERP_TRACE") ||
-            (r && r[0] && r[0] != '0') ? 1 : 0;
+            (r && r[0] && r[0] != '0') || (c && c[0] && c[0] != '0') ? 1 : 0;
 #endif
         s_interp_diag = v;
     }

@@ -403,6 +403,9 @@ static uint64_t g_test_gsu_quiet = UINT64_MAX;
 uint64_t superfx_quiet_until(const SuperFx *fx, uint64_t now) {
     (void)fx; (void)now; return g_test_gsu_quiet;
 }
+static int g_test_gsu_trace;
+void superfx_set_trace(int on) { g_test_gsu_trace = on != 0; }
+int superfx_trace_enabled(void) { return g_test_gsu_trace; }
 /* The S-CPU cycles the SA-1 is given (S34): logged when a test puts this on the cart. */
 static struct { uint64_t start; uint32_t length, address; int kind; } g_sync_log[64];
 static unsigned g_sync_n;
@@ -4248,6 +4251,39 @@ int main(int argc, char **argv) {
 
 
 
+
+
+    /* S-CRASHLOG: the user switch (snesrecomp_crash_log_enable) selects the diagnostic variants of the interpreter and the
+     * GSU. Off, a dump prints one hint line naming the switch instead of empty history sections; on, it prints the
+     * history (here the step ring entries of a short routine). */
+    { uint8_t c[] = {0xA9,0x09, 0xEA, 0x60};
+      char *text[2] = {NULL, NULL}; size_t len[2] = {0, 0};
+      uint64_t clk[2]; uint16_t a[2];
+      for (int pass = 0; pass < 2; pass++) {
+        memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+        load(0x8000, c, sizeof c);
+        cpu_push_jsr_return_frame(&g_c);
+        interp_bridge_set_diagnostics(0);
+        g_test_gsu_trace = 0;
+        if (pass == 1) snesrecomp_crash_log_enable();
+        CHECK(interp_bridge_rings_enabled() == pass && superfx_trace_enabled() == pass,
+              "S-CRASHLOG pass %d: the switch must select the variants (interp %d, gsu %d)", pass,
+              interp_bridge_rings_enabled(), superfx_trace_enabled());
+        CHECK(interp_bridge_run(&g_c, 0x008000) == 1, "S-CRASHLOG pass %d: rc", pass);
+        clk[pass] = g_c.master_cycles; a[pass] = g_c.A;
+        FILE *m = open_memstream(&text[pass], &len[pass]);
+        interp_bridge_dump_recent(16, m);
+        fclose(m);
+      }
+      interp_bridge_set_diagnostics(1);
+      CHECK(clk[0] == clk[1] && a[0] == a[1], "S-CRASHLOG: state differs between the loops (%llu/%llu)",
+            (unsigned long long)clk[0], (unsigned long long)clk[1]);
+      CHECK(strstr(text[0], "SNESRECOMP_CRASH_LOG") && strstr(text[0], "not recorded") && !strstr(text[0], "[interp_recent] last"),
+            "S-CRASHLOG: dump with the rings off must print the hint only:\n%s", text[0]);
+      CHECK(strstr(text[1], "[interp_recent] last") && strstr(text[1], "$008000") && !strstr(text[1], "not recorded"),
+            "S-CRASHLOG: dump with the rings on must print the history:\n%s", text[1]);
+      free(text[0]); free(text[1]);
+      printf("S-CRASHLOG switch selects the variants, dumps hint or print\n"); }
 
     /* S-OPPEEK: the step head's opcode fetch and the interpreter's own fetch of it resolve a plain ROM mapping once
      * instead of twice. Same routine both ways: registers, stack, master clock, cycles and the open-bus latch are
