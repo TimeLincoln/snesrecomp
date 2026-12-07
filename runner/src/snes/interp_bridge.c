@@ -2578,11 +2578,13 @@ static struct {
     unsigned long long insns, partial, bad_record, no_opcode, prefix_differs, length_differs, settled, foreign, dropped, bounce_settled;
 } s_alog;
 
+static unsigned long long s_pat_entries, s_pat_cycles, s_pat_plain_cycles;
 static void bridge_alog_report(void) {
     fprintf(stderr, "[aot_sa1_log] compiled_insns=%llu partial_flushes=%llu bad_record=%llu no_opcode=%llu prefix_differs=%llu "
             "length_differs=%llu settled_late=%llu bounce_settled=%llu foreign_flush=%llu dropped=%llu\n",
             s_alog.insns, s_alog.partial, s_alog.bad_record, s_alog.no_opcode, s_alog.prefix_differs,
             s_alog.length_differs, s_alog.settled, s_alog.bounce_settled, s_alog.foreign, s_alog.dropped);
+    fprintf(stderr, "[aot_sa1_lock] pattern_entries=%llu pattern_cycles=%llu plain_cycles=%llu\n", s_pat_entries, s_pat_cycles, s_pat_plain_cycles);
 }
 
 /* A conditional branch whose compiler-resolved taken cycle is in the precharge (one charge) and whose target is the next
@@ -2605,17 +2607,74 @@ static void bridge_alog_resolve(AotRecord *r, uint8_t op) {
     r->taken_hint = r->pre_clocks == clocks ? 1 : 2;
 }
 
+/* SNESRECOMP_SA1_PATTERN_LOCKS=0: every cycle is its own entry (the default is one pattern entry per run of cycles). */
+static int s_pattern_locks = -1;
+static int s_pattern_hash = -1;
+
+/* The cycles [logged, upto) of s_alog.cy as ONE pattern entry through the log call (cpu_log_append_pattern): the same cycles, at the
+ * same clocks, with the same bus addresses (an internal cycle keeps the one before it) as the per-cycle path below would publish, when
+ * none of that path's special cases applies: no refresh stall pending or logged, no refresh point inside these cycles, the first cycle
+ * not moved up behind a halt. Returns false (nothing published) otherwise. */
+static bool bridge_alog_emit_pattern(unsigned upto) {
+    Cart *cart = g_snes->cart;
+    if (s_pattern_locks < 0) {
+        const char *e = getenv("SNESRECOMP_SA1_PATTERN_LOCKS");
+        s_pattern_locks = !(e && e[0] == '0');
+        const char *h = getenv("SNESRECOMP_SA1_LOG_HASH");
+        s_pattern_hash = h && *h;
+    }
+    if (!s_pattern_locks || !cart->noteCpuPattern) return false;
+    if (s_sa1_refresh_pending || s_sa1_refresh_logged) return false;
+    const unsigned n = upto - s_alog.logged;
+    if (!n || n > SA1_PATTERN_MAX) return false;
+    if (!s_alog.off && s_sa1_early_next) return false;
+    const uint64_t i0 = s_aot_insn.start;
+    Sa1Pattern pat;
+    uint32_t addr[SA1_PATTERN_MAX];
+    uint32_t cur = s_sa1_bus_adr;   /* the address on the bus: an internal cycle keeps it */
+    unsigned total = 0;
+    for (unsigned k = 0; k < n; k++) {
+        const AotBusCycle *c = &s_alog.cy[s_alog.logged + k];
+        const bool internal = c->kind == AOT_CY_INTERNAL;
+        if (!internal) cur = c->addr & 0xffffffu;
+        pat.len[k] = (uint8_t)(internal ? 6u : bridge_region_speed(c->addr));
+        pat.mem[k] = (uint8_t)aot_lock_mem_class(cur);
+        addr[k] = cur;
+        total += pat.len[k];
+    }
+    if (snes_refresh_at_beam()) {
+        const uint64_t p = snes_next_refresh(g_snes, i0 - 1u);
+        const uint64_t point = p >= i0 ? p - i0 : 0;
+        if (point <= s_alog.off + total) return false;   /* a refresh stall falls in these cycles: the per-cycle path places it */
+    }
+    pat.n = (uint8_t)n;
+    pat.own = (uint16_t)total;
+    pat.first_addr = addr[0];
+    pat.last_addr = cur;
+    pat.addr = s_pattern_hash ? addr : NULL;
+    cpu_log_append_pattern(cart, i0 + s_alog.off, &pat);
+    s_sa1_bus_adr = cur;
+    s_ses_end = i0 + s_alog.off + total;
+    s_alog.off += total;
+    s_alog.logged = upto;
+    cart->cpuBusAddress = cur;
+    s_pat_entries++; s_pat_cycles += n;
+    return true;
+}
+
 /* Log cycles [logged, upto) of s_alog.cy. */
 static void bridge_alog_emit(unsigned upto) {
     Cart *cart = g_snes->cart;
     const uint64_t i0 = s_aot_insn.start;
     s_alog.busy = true;
+    if (upto > s_alog.logged && bridge_alog_emit_pattern(upto)) { s_alog.busy = false; return; }
     for (; s_alog.logged < upto; s_alog.logged++) {
         const AotBusCycle *c = &s_alog.cy[s_alog.logged];
         const bool internal = c->kind == AOT_CY_INTERNAL;
         const unsigned length = internal ? 6u : bridge_region_speed(c->addr);
         bridge_sa1_note_cycle(i0, s_alog.off, length, !internal, c->addr);
         s_alog.off += length;
+        s_pat_plain_cycles++;
         if (!internal) cart->cpuBusAddress = c->addr & 0xffffffu;   /* what the bus-address note of the access leaves */
     }
     s_alog.busy = false;

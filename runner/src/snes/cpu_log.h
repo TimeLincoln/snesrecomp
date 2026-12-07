@@ -25,6 +25,13 @@ static inline void cpu_log_append(Cart *cart, uint64_t start, uint32_t length, u
   cart->noteCpuCycle(cart, start, length, address, kind);
 }
 
+/* One compiled instruction's bus cycles (back to back from `start`) as one entry, through the same append point: every cycle is
+ * admitted exactly as cpu_log_append would admit it (order, hash, anticipated fetch), the SA-1's ring stores the entry once. SA-1
+ * boards only (cart->noteCpuPattern is NULL otherwise). */
+static inline void cpu_log_append_pattern(Cart *cart, uint64_t start, const struct Sa1Pattern *pattern) {
+  cart->noteCpuPattern(cart, start, pattern);
+}
+
 /* The end of the published log (the frontier), 0 when nothing was published. */
 static inline uint64_t cpu_log_frontier(const Cart *cart) { return cart->logEnd; }
 

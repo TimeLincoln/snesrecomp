@@ -63,6 +63,7 @@ void sa1_set_cpu_bus_address(Sa1 *s, uint32_t a) { STUB_UNUSED(s); STUB_UNUSED(a
 void sa1_note_cpu_cycle(Sa1 *s, uint64_t t, uint32_t n, uint32_t a, Sa1CpuCycleKind k) {
   STUB_UNUSED(s); STUB_UNUSED(t); STUB_UNUSED(n); STUB_UNUSED(a); STUB_UNUSED(k);
 }
+void sa1_note_cpu_pattern(Sa1 *s, uint64_t t, const Sa1Pattern *p) { STUB_UNUSED(s); STUB_UNUSED(t); STUB_UNUSED(p); }
 void sa1_sync(Sa1 *s, uint64_t t) { STUB_UNUSED(s); STUB_UNUSED(t); }
 void sa1_sync_at(Sa1 *s, uint64_t t, uint32_t a) { STUB_UNUSED(s); STUB_UNUSED(t); STUB_UNUSED(a); }
 bool sa1_timing_is_accurate(void) { return true; }
