@@ -1,16 +1,12 @@
 /*
- * Compiled SA-1 code: the runtime half (designs/sa1-compile.md, sections 1 and 4). Included by sa1.c, after sa1_step_end and
- * before sa1_sync_timed, because it uses the file-static machinery of the SA-1 model (sa1_access, sa1_event, loop_read,
- * sa1_bus_write_raw, sa1_step_end, ...): a compiled instruction is made by the same functions the interpreter makes it with,
- * so the two tiers cannot disagree about waits, the ROM controller, the loop template, the timer or the interrupt poll.
+ * Compiled SA-1 code: the runtime half (designs/sa1-compile.md). Included by sa1.c after sa1_step and before sa1_sync_timed,
+ * because it uses the file-static model of the SA-1 (access_cycles_at, fetch_cycles, cpu_busy_until through them,
+ * timer_advance, sa1_bus_read_raw / sa1_bus_write_raw, sa1_step for interrupt entries): a compiled instruction is timed by the
+ * same functions the interpreter times it with, so waits, the ROM controller and the S-CPU priority rules cannot differ.
  *
- * One compiled instruction (sa1c_step):
- *   1. the body (generated) runs on a CpuState copy: values by peeks, accesses recorded, writes buffered, extras set;
- *   2. the shape table (aot_cycle_shapes, probed from interp816) turns the instruction + extras + recorded addresses into
- *      its bus cycles in order; each cycle is timed by sa1_access / sa1_event, the calls the interpreter's bus makes;
- *   3. if no access reaches the catch-up target the writes and registers are committed and sa1_step_end ends the step as it
- *      ends an interpreted one; otherwise nothing has changed (the ROM controller is restored) and sa1_step makes the
- *      instruction, with its partial/replay rules.
+ * What is NOT here any more: a per-instruction record/buffer/commit pass. Generated functions carry the timing inline
+ * (sa1_compiled.h); this file has the slow paths they call, the run loop, entering/leaving a compiled run (the register
+ * conversion Interp816 <-> CpuState happens there, once per run), the due/limit computation and the dispatch table.
  */
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -19,31 +15,25 @@
 #define SA1C_WEAK
 #endif
 
-#include "aot_cycle_shapes.h"
-
-/* Weak: a link without aot_cycle_shapes.c (unit tests of the plain SA-1) simply has no compiled tier. */
-extern const AotShape *aot_cycle_shape(uint8_t opcode, bool e, bool m, bool x, unsigned extras) SA1C_WEAK;
-extern unsigned aot_shape_expand(const AotShape *s, uint32_t pc24, const AotAccess *data, const AotAccess *stack,
-                                 AotBusCycle out[AOT_SHAPE_MAX_CYCLES]) SA1C_WEAK;
-extern void aot_cycle_shapes_init(void) SA1C_WEAK;
 const Sa1cTable *sa1c_generated_table(void) SA1C_WEAK;
 const Sa1cTable *sa1c_generated_table(void) { return NULL; }
 
-_Static_assert((int)SA1C_X_DL == (int)AOT_X_DL && (int)SA1C_X_CROSS == (int)AOT_X_CROSS && (int)SA1C_X_TAKEN == (int)AOT_X_TAKEN, "extras bits");
+_Static_assert(sizeof(Sa1cPf) == sizeof(Sa1RomPrefetch), "Sa1cPf mirrors Sa1RomPrefetch");
+_Static_assert(offsetof(Sa1cPf, next) == offsetof(Sa1RomPrefetch, next), "Sa1cPf.next");
+_Static_assert(offsetof(Sa1cPf, branch_read) == offsetof(Sa1RomPrefetch, branch_read), "Sa1cPf.branch_read");
+_Static_assert(offsetof(Sa1cPf, branch) == offsetof(Sa1RomPrefetch, branch), "Sa1cPf.branch");
+_Static_assert(offsetof(Sa1cWord, ready) == offsetof(Sa1RomWord, ready) && offsetof(Sa1cWord, valid) == offsetof(Sa1RomWord, valid), "Sa1cWord");
+_Static_assert((int)SA1C_M_ROM == (int)SA1_MEM_ROM && (int)SA1C_M_BWRAM == (int)SA1_MEM_BWRAM && (int)SA1C_M_IRAM == (int)SA1_MEM_IRAM, "memory ids");
 
 static inline Sa1C *sa1c_S(CpuState *cpu) { return (Sa1C *)(void *)cpu; }
 
-/* ---- Side-effect-free memory peek (the sa1_bus_read_raw map without open bus, extra_cycles and register effects) ---------- */
+/* ---- Side-effect-free peek (the sa1_bus_read_raw map without register effects and extra_cycles) ----------------------------- */
 
-static uint8_t sa1c_peek_raw(Sa1 *sa1, uint32_t address, uint8_t open_bus, bool *effect) {
+static inline bool sa1c_is_reg(uint32_t a) { return (a & 0x7f0000u) < 0x400000u && (uint16_t)a >= 0x2200 && (uint16_t)a < 0x2400; }
+
+static uint8_t sa1c_peek_raw(Sa1 *sa1, uint32_t address, uint8_t open_bus) {
   const uint8_t bank = (uint8_t)(address >> 16), canonical = bank & 0x7f;
   const uint16_t lo = (uint16_t)address;
-  *effect = false;
-  if (sa1_vector_address(sa1, address)) { *effect = true; return 0; }
-  if (canonical < 0x40 && lo >= 0x2200 && lo < 0x2400) {
-    if (lo == 0x2302 || lo == 0x230c || lo == 0x230d) { *effect = true; return 0; }   /* latch, variable-length port */
-    return io_read_sa1(sa1, lo);
-  }
   if (canonical < 0x40 && (lo < 0x0800 || (lo >= 0x3000 && lo < 0x3800))) return iram_read(sa1, lo);
   if (canonical < 0x40 && lo >= 0x6000 && lo < 0x8000) return bwram_read_sa1_window(sa1, lo);
   if (bank >= 0x40 && bank < 0x60) return bwram_read_raw(sa1, ((uint32_t)(bank - 0x40) << 16) | lo);
@@ -51,84 +41,141 @@ static uint8_t sa1c_peek_raw(Sa1 *sa1, uint32_t address, uint8_t open_bus, bool 
   return rom_cpu_read(sa1, bank, lo, open_bus);
 }
 
-static inline void sa1c_record(Sa1C *S, uint32_t addr, uint8_t width, uint8_t write, uint16_t val) {
-  if (S->nacc >= SA1C_MAX_ACC) { S->bad = 1; return; }
-  S->acc[S->nacc++] = (Sa1cAcc){addr, width, write, val};
-}
+/* ---- Limits, devices ------------------------------------------------------------------------------------------------------ */
 
-static inline uint32_t sa1c_addr(uint8_t bank, uint16_t addr) { return ((uint32_t)bank << 16) | addr; }
-/* the high byte of a word access wraps inside its bank, as the S-CPU emitter's cpu_read16 does */
-static inline uint32_t sa1c_hi_addr(uint32_t a) { return (a & 0xff0000u) | ((a + 1u) & 0xffffu); }
-
-static uint8_t sa1c_rd_one(Sa1C *S, uint32_t a) {
-  for (unsigned i = 0; i < S->nwr; i++) if (S->wr[i].addr == a) { S->bad = 1; return 0; }   /* read after write: the interpreter */
-  bool effect;
-  const uint8_t v = sa1c_peek_raw(S->sa1, a, S->ob, &effect);
-  if (effect) { S->bad = 1; return 0; }
-  S->ob = v;
-  return v;
-}
-
-uint8_t sa1c_rd8(CpuState *cpu, uint8_t bank, uint16_t addr) {
-  Sa1C *S = sa1c_S(cpu);
-  const uint32_t a = sa1c_addr(bank, addr);
-  const uint8_t v = sa1c_rd_one(S, a);
-  sa1c_record(S, a, 1, 0, v);
-  return v;
-}
-
-uint16_t sa1c_rd16(CpuState *cpu, uint8_t bank, uint16_t addr) {
-  Sa1C *S = sa1c_S(cpu);
-  const uint32_t a = sa1c_addr(bank, addr);
-  const uint8_t lo = sa1c_rd_one(S, a);
-  const uint8_t hi = sa1c_rd_one(S, sa1c_hi_addr(a));
-  const uint16_t v = (uint16_t)(lo | (hi << 8));
-  sa1c_record(S, a, 2, 0, v);
-  return v;
-}
-
-static void sa1c_write_one(Sa1C *S, uint32_t a, uint8_t v) {
-  if (S->nwr >= SA1C_MAX_WR) { S->bad = 1; return; }
-  S->wr[S->nwr++] = (Sa1cWr){a, v};
-  S->ob = v;
-}
-
-/* A write to the address (and width) the instruction just read is the write-back of a read-modify-write: one record, as the shape has one data index for both. */
-static void sa1c_record_write(Sa1C *S, uint32_t a, uint8_t width, uint16_t v) {
-  if (S->nacc && S->acc[S->nacc - 1].addr == a && S->acc[S->nacc - 1].width == width && S->acc[S->nacc - 1].write == 0) {
-    S->acc[S->nacc - 1].write = 2;
-    S->acc[S->nacc - 1].val = v;
-    return;
+/* lim[mem]: the latest clock an access on `mem` may end at: min(the grant, lim_time). A memory without a usable grant gets 0, so
+ * every access takes the slow path (which asks the log and makes a grant). */
+static void sa1c_refresh(Sa1C *S) {
+  const Sa1 *sa1 = S->sa1;
+  S->lim[SA1C_M_OTHER] = S->lim_time;
+  for (unsigned m = 1; m < 4; m++) {
+    uint64_t l = sa1->grant_until[m];
+    if (!l || sa1->grant_from[m] > S->clk) { S->lim[m] = 0; continue; }
+    S->lim[m] = l < S->lim_time ? l : S->lim_time;
   }
-  sa1c_record(S, a, width, 1, v);
 }
 
-void sa1c_wr8(CpuState *cpu, uint8_t bank, uint16_t addr, uint8_t value) {
-  Sa1C *S = sa1c_S(cpu);
-  const uint32_t a = sa1c_addr(bank, addr);
-  sa1c_record_write(S, a, 1, value);
-  sa1c_write_one(S, a, value);
+/* Events that the compiled tier does not time itself pull the limits to zero: the next instruction start finds nothing it may do
+ * and stops (rule 6: handled where it changes). */
+static void sa1c_pull(Sa1C *S) {
+  S->lim_time = 0;
+  S->due = 0;
+  S->lim[0] = S->lim[1] = S->lim[2] = S->lim[3] = 0;
 }
 
-void sa1c_wr16(CpuState *cpu, uint8_t bank, uint16_t addr, uint16_t value) {
-  Sa1C *S = sa1c_S(cpu);
-  const uint32_t a = sa1c_addr(bank, addr);
-  sa1c_record_write(S, a, 2, value);
-  sa1c_write_one(S, a, (uint8_t)value);
-  sa1c_write_one(S, sa1c_hi_addr(a), (uint8_t)(value >> 8));
+/* The last clock any access of this run may end at: before the catch-up target and before the next timer match (the interpreter
+ * makes the instruction a flag rises in, with its poll). */
+static void sa1c_set_limits(Sa1C *S, uint64_t target) {
+  const Sa1 *sa1 = S->sa1;
+  uint64_t lt = target ? target - 1 : 0;
+  const uint64_t t = timer_clocks_to_match(sa1);
+  if (t == 0) lt = 0;
+  else if (t != UINT64_MAX && S->dev_clk + t - 1 < lt) lt = S->dev_clk + t - 1;
+  S->lim_time = lt;
+  S->due = lt;
+  sa1c_refresh(S);
+}
+
+/* Bring the timer to the clock the current instruction started at, before a register access sees the devices. */
+static void sa1c_dev_sync(Sa1C *S) {
+  Sa1 *sa1 = S->sa1;
+  if (S->t0 > S->dev_clk) {
+    timer_advance(sa1, (uint32_t)(S->t0 - S->dev_clk));
+    S->dev_clk = S->t0;
+  }
+  sa1->master_clock = S->t0;
+}
+
+void sa1c_pf_save(Sa1C *S) {
+  if (S->pfu_t0 != S->t0) { memcpy(&S->pfu, S->pf, sizeof S->pfu); S->pfu_t0 = S->t0; }
+}
+
+/* A stop: the ROM controller and the clock go back to the instruction's start (the function restores its registers). */
+void sa1c_undo(Sa1C *S) {
+  if (S->pfu_t0 == S->t0) memcpy(S->pf, &S->pfu, sizeof *S->pf);
+  S->clk = S->t0;
+  S->stops++;
+}
+
+/* ---- Slow paths ----------------------------------------------------------------------------------------------------------- */
+
+bool sa1c_acc_slow(Sa1C *S, uint32_t a) {
+  Sa1 *sa1 = S->sa1;
+  S->slow_acc++;
+  const uint64_t end = S->clk + (uint64_t)access_cycles_at(sa1, a, S->clk, false) * SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+  sa1c_refresh(S);
+  if (end > S->lim_time) return false;
+  S->clk = end;
+  return true;
+}
+
+bool sa1c_fetch_slow(Sa1C *S, uint32_t a) {
+  Sa1 *sa1 = S->sa1;
+  S->slow_fetch++;
+  sa1c_pf_save(S);
+  const uint64_t end = S->clk + (uint64_t)fetch_cycles(sa1, false, a, S->clk) * SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+  sa1c_refresh(S);
+  if (end > S->lim_time) return false;   /* the instruction is not made; sa1c_undo puts the controller back */
+  S->clk = end;
+  return true;
+}
+
+uint8_t sa1c_reg_load8(Sa1C *S, uint32_t a) {
+  Sa1 *sa1 = S->sa1;
+  sa1c_dev_sync(S);
+  sa1->open_bus = S->ob;
+  const uint8_t v = sa1_bus_read_raw(sa1, a);   /* the effects ($2302 latch, $230C/D port) happen in access order */
+  sa1->writes++;
+  return v;
+}
+
+/* Registers: the write has its effect (mapping, DMA, timer, interrupt flags) in the SA-1 model; anything it can change stops the
+ * run at the next instruction edge. $2250-$2254 (the arithmetic unit) and $2258+ change nothing the run depends on. */
+void sa1c_reg_store8(Sa1C *S, uint32_t a, uint8_t v) {
+  Sa1 *sa1 = S->sa1;
+  sa1c_dev_sync(S);
+  sa1->writes++;
+  sa1_bus_write_raw(sa1, a, v);
+  const uint16_t lo = (uint16_t)a;
+  if (!(lo >= 0x2250 && lo <= 0x2254) && !(lo >= 0x2258 && lo < 0x2300)) sa1c_pull(S);
 }
 
 uint16_t sa1c_peek16(Sa1C *S, uint8_t bank, uint16_t addr) {
-  bool effect;
-  const uint32_t a = sa1c_addr(bank, addr);
-  const uint8_t lo = sa1c_peek_raw(S->sa1, a, S->ob, &effect);
-  const uint8_t hi = sa1c_peek_raw(S->sa1, sa1c_hi_addr(a), S->ob, &effect);
-  return (uint16_t)(lo | (hi << 8));
+  const uint32_t a = ((uint32_t)bank << 16) | addr, h = (a & 0xff0000u) | ((a + 1u) & 0xffffu);
+  if (sa1c_is_reg(a) || sa1c_is_reg(h)) return 0;
+  return (uint16_t)(sa1c_peek_raw(S->sa1, a, S->ob) | ((uint16_t)sa1c_peek_raw(S->sa1, h, S->ob) << 8));
 }
 
-/* ---- Register conversion Interp816 <-> CpuState ------------------------------------------------------------------------- */
+uint8_t sa1c_load8(Sa1C *S, uint32_t a) {
+  if (sa1c_is_reg(a)) return sa1c_reg_load8(S, a);
+  return sa1c_peek_raw(S->sa1, a, S->ob);
+}
 
-static void sa1c_load(Sa1C *S, const Interp816 *c) {
+void sa1c_store8(Sa1C *S, uint32_t a, uint8_t v) {
+  if (sa1c_is_reg(a)) { sa1c_reg_store8(S, a, v); return; }
+  S->sa1->writes++;
+  sa1_bus_write_raw(S->sa1, a, v);
+}
+
+#ifdef SA1C_EDGE_HOOK
+/* The edge trace / lockstep hook of a unit built with -DSA1C_EDGE_HOOK (the interpreter's sa1_step_end line, from compiled code). */
+static void sa1c_store_regs(const Sa1C *S, Interp816 *c);
+void sa1c_edge(Sa1C *S, uint32_t pc24) {
+  Sa1 *sa1 = S->sa1;
+  sa1c_store_regs(S, sa1->cpu);
+  sa1->master_clock = S->clk;
+  sa1->instructions += S->nins;
+  S->insns += S->nins;
+  S->nins = 0;
+  sa1->step.pending = 0;
+  if (g_sa1_edge_trace) sa1_edge_trace_line(sa1, pc24);
+  if (S->edge_hook) S->edge_hook(S->edge_ctx, pc24, S->clk);
+}
+#endif
+
+/* ---- Register conversion Interp816 <-> CpuState: once per compiled run ---------------------------------------------------- */
+
+static void sa1c_load_regs(Sa1C *S, const Interp816 *c) {
   CpuState *w = &S->w;
   w->A = c->a; w->X = c->x; w->Y = c->y; w->S = c->sp; w->D = c->dp; w->DB = c->db; w->PB = c->k;
   w->m_flag = c->mf; w->x_flag = c->xf; w->emulation = c->e;
@@ -136,141 +183,45 @@ static void sa1c_load(Sa1C *S, const Interp816 *c) {
   cpu_mirrors_to_p(w);
 }
 
-static void sa1c_store(const Sa1C *S, Interp816 *c, uint32_t next_pc24) {
+static void sa1c_store_regs(const Sa1C *S, Interp816 *c) {
   const CpuState *w = &S->w;
   c->a = w->A; c->x = w->X; c->y = w->Y; c->sp = w->S; c->dp = w->D; c->db = w->DB;
   c->mf = w->m_flag; c->xf = w->x_flag; c->e = w->emulation;
   c->c = w->_flag_C; c->z = w->_flag_Z; c->i = w->_flag_I; c->d = w->_flag_D; c->v = w->_flag_V; c->n = w->_flag_N;
-  c->k = (uint8_t)(next_pc24 >> 16);
-  c->pc = (uint16_t)next_pc24;
 }
 
-/* ---- The timing pass ------------------------------------------------------------------------------------------------------ */
-
-/* Assign the recorded accesses (program order) to the shape's data and stack slots (first appearance of each (class, index) in bus order). */
-static bool sa1c_partition(const AotShape *sh, const Sa1C *S, AotAccess *data, AotAccess *stack) {
-  unsigned next = 0;
-  uint8_t seen_d = 0, seen_s = 0;
-  for (unsigned i = 0; i < sh->n; i++) {
-    const AotCycle *c = &sh->c[i];
-    const bool is_d = c->kind == AOT_CY_DATA_READ || c->kind == AOT_CY_DATA_WRITE;
-    const bool is_s = c->kind == AOT_CY_STACK_READ || c->kind == AOT_CY_STACK_WRITE;
-    if (!is_d && !is_s) continue;
-    if (c->idx >= 8) return false;
-    uint8_t *seen = is_d ? &seen_d : &seen_s;
-    if (*seen & (1u << c->idx)) continue;
-    *seen |= (uint8_t)(1u << c->idx);
-    if (next >= S->nacc) return false;
-    const Sa1cAcc *a = &S->acc[next++];
-    if ((a->width == 2) != (c->word != 0)) return false;
-    AotAccess *dst = (is_d ? data : stack) + c->idx;
-    dst->lo = a->addr;
-    dst->hi = a->width == 2 ? sa1c_hi_addr(a->addr) : a->addr;
-  }
-  return next == S->nacc;
-}
-
-/* The value on the bus in the last cycle that had one: what the interpreter leaves in open_bus. */
-static uint8_t sa1c_last_bus_value(Sa1 *sa1, Sa1C *S, const AotBusCycle *cy, unsigned n) {
-  for (unsigned i = n; i-- > 0;) {
-    if (cy[i].kind == AOT_CY_INTERNAL) continue;
-    if (!cy[i].read) {
-      for (unsigned k = S->nwr; k-- > 0;) if (S->wr[k].addr == cy[i].addr) return S->wr[k].val;
-      return sa1->open_bus;
-    }
-    bool effect;
-    return sa1c_peek_raw(sa1, cy[i].addr, sa1->open_bus, &effect);
-  }
-  return sa1->open_bus;
-}
-
-static SA1_INLINE void sa1c_begin(Sa1 *sa1, uint64_t target) {
-  sa1->step.interrupt = false;
-  sa1->step.asleep = false;
-  sa1->step.vector_kind = 0;
-  sa1->step.start = sa1->master_clock;
-  sa1->step.count = 0;
-  sa1->tpl_ok = true;
-  sa1->step.fetch = sa1->step.fetch_resume = sa1->fetch;
+static void sa1c_enter(Sa1 *sa1, Sa1C *S, uint64_t target) {
+  sa1c_load_regs(S, sa1->cpu);
+  S->clk = S->t0 = S->dev_clk = sa1->master_clock;
+  S->pfu_t0 = UINT64_MAX;
+  S->pf = (Sa1cPf *)(void *)&sa1->fetch;
+  S->gfrom = sa1->grant_from;
+  S->nins = 0;
+  S->ob = sa1->open_bus;
   sa1->interrupt_vector_kind = 0;
-  sa1->ev_index = 0;
-  sa1->ev_events = 0;
-  sa1->ev_clock = sa1->step.start;
-  sa1->ev_target = target;
-  sa1->ev_stopped = false;
-  sa1->first_read_seen = false;
-  sa1->ev_resumed = false;
-  sa1->ev_running = true;
+  sa1c_set_limits(S, target);
 }
 
-/* Make one compiled instruction. True: made (state advanced). False: left to sa1_step, nothing changed. */
-static bool sa1c_step(Sa1 *sa1, Sa1C *S, const Sa1cEntry *e, uint64_t target, uint8_t pending) {
+/* Leave a compiled run at the instruction edge `pc24`: the interpreter's state is whole again (registers, clock, timer, count). */
+static void sa1c_leave(Sa1 *sa1, Sa1C *S, uint32_t pc24) {
   Interp816 *c = sa1->cpu;
-  S->extras = 0; S->bad = 0; S->nacc = 0; S->nwr = 0; S->ob = sa1->open_bus;
-  sa1c_load(S, c);
-  const uint32_t next = e->fn(S);
-  if (S->bad) { S->not_made_bad++; return false; }
-  const AotShape *sh = aot_cycle_shape(e->opcode, false, e->m != 0, e->x != 0, S->extras);
-  AotAccess data[8], stack[8];
-  AotBusCycle cy[AOT_SHAPE_MAX_CYCLES];
-  memset(data, 0, sizeof data);
-  memset(stack, 0, sizeof stack);
-  if (!sh || !sa1c_partition(sh, S, data, stack) || aot_shape_expand(sh, e->pc24, data, stack, cy) != sh->n) {
-    S->not_made_bad++;
-    return false;
-  }
-  /* timing pass: the calls the interpreter's bus and idle handler make, in the order of the shape */
-  const Sa1RomPrefetch fetch_before = sa1->fetch;
-  sa1c_begin(sa1, target);
-  bool stopped = false;
-  for (unsigned i = 0; i < sh->n && !stopped; i++) {
-    int r = 0;
-    switch (cy[i].kind) {
-    case AOT_CY_FETCH_OP: case AOT_CY_FETCH_OPERAND:
-    case AOT_CY_DATA_READ: case AOT_CY_STACK_READ: {
-      const bool fetch = cy[i].kind == AOT_CY_FETCH_OP || cy[i].kind == AOT_CY_FETCH_OPERAND;
-      loop_read(sa1, cy[i].addr);
-      r = sa1_access(sa1, cy[i].addr, fetch, true);
-      if (r == 0) {   /* the value the interpreter's bus keeps for a replay (saved state bytes equal in both tiers) */
-        bool effect;
-        sa1->step.value[sa1->ev_index - 1] = sa1c_peek_raw(sa1, cy[i].addr, sa1->open_bus, &effect);
-      }
-      break;
-    }
-    case AOT_CY_DATA_WRITE: case AOT_CY_STACK_WRITE:
-      r = sa1_access(sa1, cy[i].addr, false, true);
-      break;
-    default:
-      r = sa1_event(sa1, 1, false);
-      break;
-    }
-    if (r == 2) stopped = true;
-  }
-  sa1->ev_running = false;
-  if (stopped) {
-    sa1->fetch = fetch_before;
-    S->not_made_target++;
-    return false;
-  }
-  /* made: what sa1_step does before the opcode, then the commit, then the shared end */
-  sa1->cpu->nmiWanted = false;
-  sa1->cpu->irqWanted = false;
-  if (!sa1->step.pending_polled) sa1->step.pending = pending;
-  sa1->step.snapshot = *c;   /* the interpreter keeps the CPU at the instruction's start (it is in the saved state) */
-  const bool i_before = c->i;
-  const uint8_t open_bus = sa1c_last_bus_value(sa1, S, cy, sh->n);
-  for (unsigned i = 0; i < S->nwr; i++) {
-    sa1->writes++;
-    sa1_bus_write_raw(sa1, S->wr[i].addr, S->wr[i].val);
-  }
-  sa1->open_bus = open_bus;
-  sa1->first_read = e->opcode;
-  sa1->first_read_seen = true;
-  sa1c_store(S, c, next);
-  sa1_step_end(sa1, false, (int)sh->n, e->pc24, (uint8_t)((e->m << 1) | e->x), 0, target, i_before);
-  S->made++;
-  if (S->after_made) S->after_made(S->after_made_ctx, e->pc24);
-  return true;
+  sa1c_store_regs(S, c);
+  c->k = (uint8_t)(pc24 >> 16);
+  c->pc = (uint16_t)pc24;
+  const uint64_t clocks = S->clk - sa1->master_clock;
+  if (S->clk > S->dev_clk) timer_advance(sa1, (uint32_t)(S->clk - S->dev_clk));
+  S->dev_clk = S->clk;
+  sa1->master_clock = S->clk;
+  interp816_account(INTERP816_DOMAIN_SA1, clocks / SA1_MASTER_CLOCKS_PER_CPU_CYCLE);
+  sa1->instructions += S->nins;
+  S->insns += S->nins;
+  sa1->open_bus = S->ob;
+  sa1->step.pending = 0;
+  sa1->step.pending_polled = false;   /* the next interpreted instruction polls at its start, as after any instruction whose poll saw nothing */
+  sa1->interrupt_vector_kind = 0;
+  /* The loop engine saw none of these instructions: its history is void. */
+  loop_restart(&sa1->loop);
+  sa1->loop.head_valid = false;
 }
 
 /* ---- Dispatch ------------------------------------------------------------------------------------------------------------ */
@@ -328,35 +279,59 @@ static inline const Sa1cEntry *sa1c_lookup(const Sa1C *S, uint32_t pc24, uint8_t
   return NULL;
 }
 
-/* What must hold for compiled code to run at all this sync (constant across it except where the loop re-checks). */
+/* What must hold for compiled code to run at all this sync. */
 static bool sa1c_ready(const Sa1 *sa1, const Sa1C *S) {
   if (!S->on || !S->hash) return false;
-  if (!aot_cycle_shape || !aot_shape_expand) return false;
-  if (sa1_timing() == SA1_TIMING_HYBRID) return false;
+  if (sa1_timing() != SA1_TIMING_ACCURATE) return false;
   if (sa1->observer || g_tier2_capture_active || g_sa1_p0 || sa1->step.partial) return false;
   return true;
 }
+
+/* ---- The run loop ---------------------------------------------------------------------------------------------------------- */
 
 uint32_t sa1c_run_to(Sa1 *sa1, uint64_t target) {
   Sa1C *S = sa1 ? sa1->comp : NULL;
   if (!S) return 0;
   sa1c_map_refresh(sa1, S);
-  if (!sa1c_ready(sa1, S)) return 0;
+  if (!sa1c_ready(sa1, S)) { S->not_ready++; return 0; }
   uint32_t made = 0;
   while (sa1->master_clock < target) {
     Interp816 *c = sa1->cpu;
-    if (sa1->io.sa1_reset || sa1->io.sa1_ready || c->waiting || c->stopped) break;
-    if (c->e) { S->emu++; break; }
-    if (sa1->dma.kind) { S->dma++; break; }
-    /* the interrupt poll sa1_step makes at the start of an instruction: any pending entry is the interpreter's */
+    if (sa1->io.sa1_reset || sa1->io.sa1_ready || c->waiting || c->stopped || c->e || sa1->dma.kind || sa1->step.partial) break;
+    /* the interrupt poll sa1_step makes at the start of an instruction */
     sa1_request_interrupt(sa1);
     const uint8_t pending = sa1->step.pending_polled ? sa1->step.pending : poll_interrupt(sa1, c->i);
-    if (pending) { S->irq++; break; }
+    if (pending) {
+      /* Interrupt at an edge: the entry (pushes, vector, its bus cycles) is the interpreter's own step, then the handler is
+       * entered compiled right here; its RTI is checked below against what the entry stacked. */
+      const uint32_t ret = ((uint32_t)c->k << 16) | c->pc;
+      const uint16_t sp = c->sp;
+      const uint8_t mx = (uint8_t)((c->mf << 1) | c->xf);
+      if (sa1_step(sa1, target)) break;
+      S->irq_entries++;
+      S->irq_ret_pc24 = ret; S->irq_ret_sp = sp; S->irq_ret_mx = mx; S->irq_depth++;
+      continue;
+    }
     const uint32_t pc24 = ((uint32_t)c->k << 16) | c->pc;
     const Sa1cEntry *e = sa1c_lookup(S, pc24, c->mf, c->xf);
     if (!e) { S->no_entry++; break; }
-    if (!sa1c_step(sa1, S, e, target, pending)) break;
-    made++;
+    const uint64_t clk0 = sa1->master_clock;
+    sa1c_enter(sa1, S, target);
+    const uint32_t r = e->fn(S, SA1C_KEY(pc24, e->m, e->x));
+    const uint32_t next = r & 0xffffffu;
+    const bool rti = S->rti_seen;
+    S->rti_seen = 0;
+    made += S->nins;
+    sa1c_leave(sa1, S, next);
+    if (rti && S->irq_depth) {   /* RTI check: the same stack, the same place, the same mode as the entry saw */
+      S->irq_depth--;
+      if (next == S->irq_ret_pc24 && sa1->cpu->sp == S->irq_ret_sp && (uint8_t)((sa1->cpu->mf << 1) | sa1->cpu->xf) == S->irq_ret_mx)
+        S->rti_normal++;
+      else
+        S->rti_diverted++;   /* the handler rewrote its return: the run simply continues where it went */
+    }
+    if (r & SA1C_STOP) break;
+    if (sa1->master_clock == clk0) break;   /* no progress: leave it to the interpreter */
   }
   return made;
 }
@@ -382,7 +357,6 @@ void sa1c_set_table(Sa1 *sa1, const Sa1cTable *table) {
   S->map_valid = false;
   const char *env = getenv("SNESRECOMP_SA1_COMPILED");
   S->on = S->table != NULL && !(env && env[0] == '0');
-  if (aot_cycle_shapes_init) aot_cycle_shapes_init();
 }
 
 void sa1c_set_enabled(Sa1 *sa1, bool on) {
@@ -395,22 +369,16 @@ void sa1c_attach(Sa1 *sa1) {
   if (t) sa1c_set_table(sa1, t);
 }
 
-void sa1c_stats(const Sa1 *sa1, uint64_t out[9]) {
-  const Sa1C *S = sa1 ? sa1->comp : NULL;
-  memset(out, 0, 9 * sizeof *out);
-  if (!S) return;
-  out[0] = S->made; out[1] = S->not_made_target; out[2] = S->not_made_bad; out[3] = S->no_entry; out[4] = S->irq;
-  out[5] = S->dma; out[6] = S->partial; out[7] = S->emu; out[8] = S->remaps;
-}
-
 static void sa1c_free(Sa1 *sa1) {
   Sa1C *S = sa1->comp;
   if (!S) return;
   if (getenv("SNESRECOMP_SA1_COMPILED_STATS"))
-    fprintf(stderr, "[sa1c] made=%llu abort_target=%llu bad=%llu no_entry=%llu irq=%llu dma=%llu partial=%llu emu=%llu remaps=%llu\n",
-            (unsigned long long)S->made, (unsigned long long)S->not_made_target, (unsigned long long)S->not_made_bad,
-            (unsigned long long)S->no_entry, (unsigned long long)S->irq, (unsigned long long)S->dma,
-            (unsigned long long)S->partial, (unsigned long long)S->emu, (unsigned long long)S->remaps);
+    fprintf(stderr, "[sa1c] insns=%llu stops=%llu no_entry=%llu not_ready=%llu irq_entries=%llu rti_normal=%llu rti_diverted=%llu "
+            "slow_acc=%llu slow_fetch=%llu remaps=%llu\n",
+            (unsigned long long)S->insns, (unsigned long long)S->stops, (unsigned long long)S->no_entry,
+            (unsigned long long)S->not_ready, (unsigned long long)S->irq_entries, (unsigned long long)S->rti_normal,
+            (unsigned long long)S->rti_diverted, (unsigned long long)S->slow_acc, (unsigned long long)S->slow_fetch,
+            (unsigned long long)S->remaps);
   free((void *)S->hash);
   free(S);
   sa1->comp = NULL;
