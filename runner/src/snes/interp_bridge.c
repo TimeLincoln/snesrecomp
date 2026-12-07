@@ -3087,7 +3087,9 @@ static void bridge_aot_capture_install(void) {
         if (ib_env < 0) { const char *e = getenv("SNESRECOMP_SA1_INTERP_PATTERN"), *l = getenv("SNESRECOMP_SA1_PATTERN_LOCKS"); ib_env = !(e && e[0] == '0') && !(l && l[0] == '0'); }
         s_ib.on = on && ib_env && cart->noteCpuPattern;
         if (!s_ib.on) s_ib.published = false;
-        s_ib.check_abort = getenv("SNESRECOMP_INTERP_QUEUE_CHECK") != NULL;
+        static int qc_env = -1;   /* cached: this runs at every interp_bridge_run_ex2, and an uncached getenv scans the environment */
+        if (qc_env < 0) qc_env = getenv("SNESRECOMP_INTERP_QUEUE_CHECK") != NULL;
+        s_ib.check_abort = qc_env;
     }
     if (on) bridge_ses_report_once();
     g_cpu_aot_note_hook = s_aot_chk_on || on ? bridge_aot_note : NULL;
@@ -5086,7 +5088,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
         s_interp_bus_cpu=cpu;
         s_sa1_log = g_snes && g_snes->cart && g_snes->cart->noteCpuCycle;
         bridge_sa1_insn_begin(cpu->master_cycles);
-        bridge_ib_predict(&in);
+        if (s_ib.on) bridge_ib_predict(&in);   /* SA-1 boards only */
         s_halt_n = 0;
         s_access_adr=0;
         /* Optional first-divergence observability: bus callbacks receive only
