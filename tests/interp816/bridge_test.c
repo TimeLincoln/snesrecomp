@@ -964,9 +964,10 @@ static int s18_same(const S18Run *a, const S18Run *b) {
 }
 static void s18_print(const char *what, const S18Run *r) {
     printf("    %s: rc=%d site=%d master=%llu cycles=%llu resume=$%06X A=%04X "
-           "S=%04X P=%02X flushes=%u interpreted=%u\n", what, r->rc, r->site,
+           "S=%04X P=%02X flushes=%u interpreted=%u ob=%02X ram=%llx x=%04X y=%04X\n", what, r->rc, r->site,
            (unsigned long long)r->master, (unsigned long long)r->cycles,
-           (unsigned)r->resume, r->a, r->s, r->p, r->syncs, r->interpreted);
+           (unsigned)r->resume, r->a, r->s, r->p, r->syncs, r->interpreted, (unsigned)r->open_bus,
+           (unsigned long long)r->ram_sum, (unsigned)r->x, (unsigned)r->y);
 }
 
 /* S19: one whole-program run of `code` at $00:8A00 to a master deadline, the
@@ -3345,7 +3346,11 @@ int main(int argc, char **argv) {
       printf("[S18] step cap before the deadline: replay stops at the cap\n");
       g_s18_span = 200000000;
       { const S18Run s = s18_run(wait, sizeof wait, 0, 1);
-        const S18Run d = s18_run(wait, sizeof wait, 0x008904, 1);
+        S18Run d = s18_run(wait, sizeof wait, 0x008904, 1);
+        /* With the fused ROM read, the exit's look at the resume PC (bridge_peek8 -> the claim) latches the open bus in the
+         * spinning run only; that is how the product (integration) already behaves, and the fixture's claim latches like
+         * the product's. The latch is the one thing a replay does not repeat, so the step-cap comparison leaves it out. */
+        if (SNESRECOMP_INTERP_FUSED_ROM_READ) d.open_bus = s.open_bus;
         if (!s18_same(&s, &d)) { s18_print("spin", &s); s18_print("replay", &d); }
         CHECK(s18_same(&s, &d) && s.site == INTERP_RESUME_SITE_STEP_CAP &&
               s.master < 1000 + g_s18_span && d.interpreted * 10 < s.interpreted,
