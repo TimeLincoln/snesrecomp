@@ -491,6 +491,14 @@ void sa1c_set_table(Sa1 *sa1, const Sa1cTable *table) {
   S->map_valid = false;
   const char *env = getenv("SNESRECOMP_SA1_COMPILED");
   S->on = S->table != NULL && !(env && env[0] == '0');
+  /* Grants are off by default in sa1.c (the interpreter's queries cost less than keeping them). Compiled code lives on them: an
+   * access inside a grant is one compare in the generated function, so they are on whenever a table is linked and the switch
+   * is not off. SNESRECOMP_SA1_GRANTS=0 forces them off (every shared access then takes the slow path: exact, slower); the
+   * answers are the same either way (SA1ANSWERHASH equal with grants on and off). */
+  if (S->on) {
+    const char *g = getenv("SNESRECOMP_SA1_GRANTS");
+    if (!(g && g[0] == '0')) s_grants_on = 1;
+  }
 }
 
 void sa1c_set_enabled(Sa1 *sa1, bool on) {
