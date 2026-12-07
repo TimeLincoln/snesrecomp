@@ -89,6 +89,8 @@ typedef struct Sa1IdleSpan {
 static int g_why_on;                 /* SNESRECOMP_SA1_WHY=1: debug counters of the compiled tier's slow paths and catch-up runs (sa1_compiled.inc) */
 static uint8_t s_qu_why, s_qu_kind, s_qu_mem;   /* the last loop_quiet_until's reason (debug) */
 static uint64_t g_why_pub[8][3];     /* published entries by kind: calls, cycles, instructions' worth (debug) */
+static uint64_t g_why_skip[2];       /* instructions the loop engine skipped (closed form) or replayed, counted as made (debug) */
+static uint8_t g_why_stop;           /* why the compiled run ended: what the interpreter's next steps are for (debug; sa1_compiled.inc) */
 static uint8_t s_cu_why;             /* who asked for a catch-up (debug) */
 typedef struct Sa1RomWord {
   uint32_t word;              /* address of the word's even byte */
@@ -1050,6 +1052,7 @@ void sa1_grant_stats(uint64_t out[3]) { out[0] = s_gr_access; out[1] = s_gr_hit;
 static uint64_t s_ls_sleeps, s_ls_iters, s_ls_queries, s_ls_deferred;
 void sa1_loop_sleep_stats(uint64_t out[4]) { out[0] = s_ls_sleeps; out[1] = s_ls_iters; out[2] = s_ls_queries; out[3] = s_ls_deferred; }
 static uint64_t loop_quiet_until(const Sa1 *sa1, uint64_t w0, unsigned mem, uint64_t cap);
+static int s_grant_want;   /* a compiled slow path is asking: the query it makes also makes the grant (the interpreter's queries make none) */
 static int s_grants_on = -1;   /* SNESRECOMP_SA1_GRANTS=1 turns grants on: measured, they cost more instructions than the lookups they save, so off by default */
 static void grant_make(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
   if (s_grants_on < 0) { const char *e = getenv("SNESRECOMP_SA1_GRANTS"); s_grants_on = e && e[0] == '1'; }
@@ -1157,7 +1160,7 @@ static uint64_t cpu_busy_until(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
   ans_note(memory, t0, t1, r);
 #endif
   query_check(sa1, memory, t0, t1, r);
-  if (!r) grant_make(sa1, memory, t0, t1);
+  if (!r && s_grant_want) grant_make(sa1, memory, t0, t1);
   return r;
 }
 static bool cpu_holds_fast(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) { return cpu_busy_until(sa1, memory, t0, t1) != 0; }
@@ -3173,6 +3176,7 @@ static int loop_skip(Sa1 *sa1, uint32_t vi, uint32_t m, uint64_t target) {
   interp816_account_n(INTERP816_DOMAIN_SA1, cycles * k, ninstr * k);
   sa1->master_clock += span;
   sa1->instructions += k * ninstr;
+  g_why_skip[0] += k * ninstr;
   if (sa1->fetch.current.valid) { sa1->fetch.current.start += span; sa1->fetch.current.ready += span; }
   if (sa1->fetch.next.valid) sa1->fetch.next.start += span;
   if (sa1->fetch.branch) sa1->fetch.branch_read += span;
@@ -3324,6 +3328,7 @@ static int loop_replay(Sa1 *sa1, uint32_t vi, uint64_t target) {
     for (uint32_t i = 0; i < ninstr; i++) icl[i] += ends[i] - starts[i];
     if (g_sa1_p0 & 2u) p0_trace_replay(ninstr, starts, ends);
     sa1->instructions += ninstr;
+    g_why_skip[1] += ninstr;
     sa1->master_clock = clock;
     for (uint32_t i = 0; i < ninstr; i++) {
       Sa1LoopRec *r = &L->rec[L->rec_n++ % SA1_LOOP_RECS];
@@ -3543,7 +3548,9 @@ static SA1_INLINE void sa1_step_end(Sa1 *sa1, bool interrupt, int cycles, uint32
 
 /* One step of the timed models: an instruction, or an idle cycle, brought to `master_clock` at most. True: the sync ends
  * here (an access reached the clock; the instruction is rewound). The body is a do-while(0), so `continue` ends the step. */
-static SA1_INLINE bool sa1_step(Sa1 *sa1, uint64_t master_clock) {
+static bool sa1_step(Sa1 *sa1, uint64_t master_clock);
+static bool sa1_step_for_why(Sa1 *sa1, uint64_t master_clock);
+static SA1_INLINE bool sa1_step_raw(Sa1 *sa1, uint64_t master_clock) {
   do {
     if (!sa1->step.partial && (sa1->io.sa1_reset || sa1->io.sa1_ready)) {
       if (g_sa1_p0) p0.held_clocks += SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
@@ -3633,11 +3640,19 @@ SA1_P0_STEP(p0_step_skipped_loop)
 
 #include "sa1_compiled.inc"
 
+/* sa1_step with the WHY accounting of what the interpreter made (sa1_compiled.inc) */
+static bool sa1_step(Sa1 *sa1, uint64_t master_clock) {
+  if (__builtin_expect(g_why_on, 0)) return sa1c_why_step(sa1, master_clock);
+  return sa1_step_raw(sa1, master_clock);
+}
+static bool sa1_step_for_why(Sa1 *sa1, uint64_t master_clock) { return sa1_step_raw(sa1, master_clock); }
+
 /* The timed models (accurate, fast). */
 static void sa1_sync_timed_impl(Sa1 *sa1, uint64_t master_clock) {
   const uint64_t p0_begin = g_sa1_p0 ? p0_sync_begin() : 0;
   while (sa1->master_clock < master_clock) {
     bool stop;
+    if (g_why_on) g_why_stop = 0;
     if (sa1->comp) {   /* compiled instructions up to the target; the interpreter makes the one that cannot be (rule 2: any edge switches) */
       sa1c_run_to(sa1, master_clock);
       if (sa1->master_clock >= master_clock) break;

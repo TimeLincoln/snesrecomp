@@ -98,11 +98,13 @@ void sa1c_pf_save(Sa1C *S) {
 }
 
 /* A stop: the ROM controller and the clock go back to the instruction's start (the function restores its registers). */
+enum { WS_NOCOMP, WS_NR_OFF, WS_NR_PARTIAL, WS_HW, WS_LOOP, WS_POLL_RISE, WS_INT_ENTRY, WS_NO_ENTRY, WS_LIM_TARGET, WS_LIM_TIMER, WS_LIM_REGWRITE, WS_LEFT_UNCOMPILED, WS_IEDGE, WS_NOPROG, WS_LOOP_EXIT, WS_N };
 void sa1c_undo(Sa1C *S) {
   if (S->pfu_t0 == S->t0) memcpy(S->pf, &S->pfu, sizeof *S->pf);
   S->clk = S->t0;
   S->ob = S->ob0;   /* the instruction is not made: the bus value it saw first is the one before it */
   S->stops++;
+  if (__builtin_expect(g_why_on, 0)) g_why_stop = S->lim_time == 0 ? WS_LIM_REGWRITE : S->target && S->lim_time == S->target - 1 ? WS_LIM_TARGET : WS_LIM_TIMER;
 }
 
 /* ---- SNESRECOMP_SA1_WHY=1 (debug): why a compiled access or fetch took the slow path, and how the catch-up runs look ---------------- */
@@ -194,7 +196,59 @@ static void sa1c_why_run(Sa1 *sa1, uint64_t clk0, uint64_t target, uint8_t why, 
   s_why.fe_perrun[s_why_fe_run > 7 ? 7 : s_why_fe_run]++; s_why_fe_run = 0;
   if (di <= 1) { s_why.zero_n++; s_why.zero_clk += len; s_why.run_zero[b]++; s_why.why_zero[why]++; s_why.why_zero_clk[why] += len; }
 }
+/* Why the interpreter made an instruction (g_why_stop is set where the compiled run gives it up). */
+static const char *const s_ws_names[WS_N] = {"no compiled tier", "compiled tier not ready (off/timing/observer)", "not ready: partial instruction pending at the target",
+  "hardware state (reset, ready, wait, stop, e, DMA)", "inside a wait loop the loop engine holds", "interrupt source rose after the stored poll", "interrupt entry",
+  "no compiled entry for the pc", "run ended by the catch-up target", "run ended by the timer match", "run ended by a register write (limits pulled)",
+  "compiled code left to the interpreter (no code for the next pc)", "I-bit change point / in-place stop", "no progress", "after the loop engine's hand-off"};
+static struct { uint64_t n[WS_N], clocks[WS_N], steps[WS_N]; } s_wst;
+static Sa1 *s_why_sa1;
+#define WS_PCS 8192
+static struct { uint32_t pc; uint64_t n[WS_N]; } s_wpc[WS_PCS];
+static void sa1c_why_pc(uint32_t pc, unsigned why, uint64_t n) {
+  uint32_t h = (pc * 2654435761u) >> 19;
+  for (unsigned i = 0; i < WS_PCS; i++, h = (h + 1) & (WS_PCS - 1)) {
+    if (!s_wpc[h].pc) s_wpc[h].pc = pc | 0x1000000u;
+    if (s_wpc[h].pc == (pc | 0x1000000u)) { s_wpc[h].n[why] += n; return; }
+  }
+}
+static bool sa1c_why_step(Sa1 *sa1, uint64_t t) {
+  const Interp816 *c = sa1->cpu;
+  s_why_sa1 = sa1;
+  const uint32_t pc = ((uint32_t)c->k << 16) | c->pc;
+  const uint64_t i0 = sa1->instructions, k0 = g_why_skip[0] + g_why_skip[1], ck0 = sa1->master_clock;
+  const unsigned why = g_why_stop < WS_N ? g_why_stop : 0;
+  const bool r = sa1_step_for_why(sa1, t);
+  const uint64_t di = sa1->instructions - i0, dk = g_why_skip[0] + g_why_skip[1] - k0, ex = di > dk ? di - dk : 0;
+  s_wst.n[why] += ex; s_wst.steps[why]++; s_wst.clocks[why] += sa1->master_clock - ck0;
+  if (ex) sa1c_why_pc(pc, why, ex);
+  return r;
+}
+static void sa1c_why_steps_report(void) {
+  uint64_t tot = 0;
+  for (unsigned w = 0; w < WS_N; w++) tot += s_wst.n[w];
+  fprintf(stderr, "WHY interpreted instructions executed by the interpreter: %llu; skipped by the loop engine (closed form %llu, replayed %llu)\n",
+          (unsigned long long)tot, (unsigned long long)g_why_skip[0], (unsigned long long)g_why_skip[1]);
+  for (unsigned w = 0; w < WS_N; w++)
+    if (s_wst.steps[w]) fprintf(stderr, "WHY  interp %-62s steps %10llu  instructions %10llu (%5.1f%%)  clocks %llu\n", s_ws_names[w], (unsigned long long)s_wst.steps[w],
+                                (unsigned long long)s_wst.n[w], tot ? 100.0 * s_wst.n[w] / tot : 0.0, (unsigned long long)s_wst.clocks[w]);
+  /* top pcs (addresses only), with the reason that made most of them */
+  for (unsigned rank = 0; rank < 30; rank++) {
+    unsigned best = WS_PCS; uint64_t bn = 0;
+    for (unsigned i = 0; i < WS_PCS; i++) {
+      if (!s_wpc[i].pc) continue;
+      uint64_t n = 0; for (unsigned w = 0; w < WS_N; w++) n += s_wpc[i].n[w];
+      if (n > bn) { bn = n; best = i; }
+    }
+    if (best == WS_PCS) break;
+    unsigned bw = 0; for (unsigned w = 1; w < WS_N; w++) if (s_wpc[best].n[w] > s_wpc[best].n[bw]) bw = w;
+    { const uint32_t pc = s_wpc[best].pc & 0xffffffu; const uint8_t *rp = s_why_sa1 ? rom_cpu_ptr(s_why_sa1, (uint8_t)(pc >> 16), (uint16_t)pc) : NULL;
+      fprintf(stderr, "WHY  top pc %06X op %02X  instructions %llu  mostly: %s\n", (unsigned)pc, rp ? (unsigned)*rp : 0u, (unsigned long long)bn, s_ws_names[bw]); }
+    for (unsigned w = 0; w < WS_N; w++) s_wpc[best].n[w] = 0;
+  }
+}
 static void sa1c_why_report(void) {
+  sa1c_why_steps_report();
   static const char *const cu[13] = {"other/none", "ring_remove", "append overlap", "ring full", "S-CPU register ($22xx/$23xx) access", "S-CPU I-RAM/BW-RAM access", "memory pointer (DMA etc)",
     "irq pending query", "instruction/clock query (frame end, stats)", "state save/load", "S-CPU sync call (bus address)", "forced sync (sa1_sync)", "bridge"};
   static const char *const kn[8] = {"BUS", "REFRESH", "DMA", "NEXT", "HALT", "IDLE", "IDLE_END", "PATTERN"};
@@ -242,7 +296,9 @@ bool sa1c_acc_slow(Sa1C *S, uint32_t a) {
   Sa1 *sa1 = S->sa1;
   S->slow_acc++;
   if (__builtin_expect(g_why_on, 0)) sa1c_why_acc(S, a);
+  s_grant_want = 1;   /* the grant this query makes is for the accesses that follow (grants on demand) */
   const uint64_t end = S->clk + (uint64_t)access_cycles_at(sa1, a, S->clk, false) * SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+  s_grant_want = 0;
   sa1c_refresh(S);
   if (end > S->lim_time) return false;
   S->clk = end;
@@ -254,7 +310,9 @@ bool sa1c_fetch_slow(Sa1C *S, uint32_t a) {
   S->slow_fetch++;
   if (__builtin_expect(g_why_on, 0)) sa1c_why_fetch(S, a);
   sa1c_pf_save(S);
+  s_grant_want = 1;
   const uint64_t end = S->clk + (uint64_t)fetch_cycles(sa1, false, a, S->clk) * SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
+  s_grant_want = 0;
   sa1c_refresh(S);
   if (end > S->lim_time) return false;   /* the instruction is not made; sa1c_undo puts the controller back */
   S->clk = end;
@@ -546,14 +604,15 @@ uint32_t sa1c_iedge(Sa1C *S, uint8_t i_before, uint32_t next24, int mx_ok) {
   const uint8_t late = poll_interrupt(sa1, S->w._flag_I);
   if (!mx_ok) {
     S->ipend = pend; S->ipend_valid = 1;
+    if (late || pend) g_why_stop = WS_IEDGE;
     return next24 | (late || pend ? SA1C_STOP : 0);
   }
   if (pend) {
     /* at the target the interpreter makes no further step (the entry would start and be rewound: a partial the interpreter never had) */
-    if (S->nest >= 8 || S->clk >= S->target) { S->ipend = pend; S->ipend_valid = 1; return next24 | SA1C_STOP; }
+    if (S->nest >= 8 || S->clk >= S->target) { S->ipend = pend; S->ipend_valid = 1; g_why_stop = WS_IEDGE; return next24 | SA1C_STOP; }
     return sa1c_inplace(S, pend, next24);
   }
-  if (late) { S->ipend = 0; S->ipend_valid = 1; return next24 | SA1C_STOP; }
+  if (late) { S->ipend = 0; S->ipend_valid = 1; g_why_stop = WS_IEDGE; return next24 | SA1C_STOP; }
   return SA1C_CONT;
 }
 
@@ -572,13 +631,13 @@ uint32_t sa1c_run_to(Sa1 *sa1, uint64_t target) {
   Sa1C *S = sa1 ? sa1->comp : NULL;
   if (!S) return 0;
   sa1c_map_refresh(sa1, S);
-  if (!sa1c_ready(sa1, S)) { S->not_ready++; return 0; }
+  if (!sa1c_ready(sa1, S)) { S->not_ready++; g_why_stop = sa1->step.partial ? WS_NR_PARTIAL : WS_NR_OFF; return 0; }
   uint32_t made = 0;
   while (sa1->master_clock < target) {
     Interp816 *c = sa1->cpu;
-    if (sa1->io.sa1_reset || sa1->io.sa1_ready || c->waiting || c->stopped || c->e || sa1->dma.kind || sa1->step.partial) break;
+    if (sa1->io.sa1_reset || sa1->io.sa1_ready || c->waiting || c->stopped || c->e || sa1->dma.kind || sa1->step.partial) { g_why_stop = WS_HW; break; }
     /* inside a wait loop the loop engine holds (a verified loop sleeps and skips there): the interpreter's steps */
-    if (S->lh_active && sa1c_loop_armed(sa1, S, ((uint32_t)c->k << 16) | c->pc)) break;
+    if (S->lh_active && sa1c_loop_armed(sa1, S, ((uint32_t)c->k << 16) | c->pc)) { g_why_stop = WS_LOOP; break; }
     /* the interrupt poll sa1_step makes at the start of an instruction */
     sa1_request_interrupt(sa1);
     const uint8_t pending = sa1->step.pending_polled ? sa1->step.pending : poll_interrupt(sa1, c->i);
@@ -589,6 +648,7 @@ uint32_t sa1c_run_to(Sa1 *sa1, uint64_t target) {
       const uint32_t pc0 = ((uint32_t)c->k << 16) | c->pc;
       const Sa1cEntry *e0 = sa1c_lookup(S, pc0, c->mf, c->xf);
       if (!e0 || !sa1c_changes_i(sa1, e0)) {
+        g_why_stop = WS_POLL_RISE;
         if (sa1_step(sa1, target)) break;
         continue;
       }
@@ -599,6 +659,7 @@ uint32_t sa1c_run_to(Sa1 *sa1, uint64_t target) {
       const uint32_t ret = ((uint32_t)c->k << 16) | c->pc;
       const uint16_t sp = c->sp;
       const uint8_t mx = (uint8_t)((c->mf << 1) | c->xf);
+      g_why_stop = WS_INT_ENTRY;
       if (sa1_step(sa1, target)) break;
       S->irq_entries++;
       S->irq_ret_pc24 = ret; S->irq_ret_sp = sp; S->irq_ret_mx = mx; S->irq_depth++;
@@ -607,9 +668,10 @@ uint32_t sa1c_run_to(Sa1 *sa1, uint64_t target) {
     c->nmiWanted = false; c->irqWanted = false;   /* what sa1_step leaves after its poll (sa1_request_interrupt set them from the sources) */
     const uint32_t pc24 = ((uint32_t)c->k << 16) | c->pc;
     const Sa1cEntry *e = sa1c_lookup(S, pc24, c->mf, c->xf);
-    if (!e) { S->no_entry++; break; }
+    if (!e) { S->no_entry++; g_why_stop = WS_NO_ENTRY; break; }
     const uint64_t clk0 = sa1->master_clock;
     sa1c_enter(sa1, S, target);
+    g_why_stop = WS_LEFT_UNCOMPILED;
     const uint32_t r = e->fn(S, SA1C_KEY(pc24, e->m, e->x));
     const uint32_t next = r & 0xffffffu;
     const bool rti = S->rti_seen;
@@ -625,7 +687,7 @@ uint32_t sa1c_run_to(Sa1 *sa1, uint64_t target) {
         S->rti_diverted++;   /* the handler rewrote its return: the run simply continues where it went */
     }
     if (r & SA1C_STOP) break;
-    if (sa1->master_clock == clk0) break;   /* no progress: leave it to the interpreter */
+    if (sa1->master_clock == clk0) { g_why_stop = WS_NOPROG; break; }   /* no progress: leave it to the interpreter */
   }
   return made;
 }
