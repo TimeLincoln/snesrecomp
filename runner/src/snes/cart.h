@@ -57,6 +57,15 @@ struct Cart {
   Dsp1* dsp1;
   Sa1* sa1;
   Sdd1* sdd1;
+  /* ROM page table (cart.c, cart_rom_pages_*): derived from the mapping, never saved (rule 5), rebuilt at the points that
+   * change the mapping (load, reset, state load, SA-1 $2220-$2223, S-DD1 $4804-$4807). One entry per 8 KiB page of the
+   * 24-bit space, index (bank << 3) | (address >> 13). romPageBias is host pointer minus page-relative-to-bank address
+   * (so pointer = bias + address) for a page that is plain ROM throughout, else 0; romPageClass says what a 0 entry means. */
+  uintptr_t romPageBias[2048];
+  uint8_t romPageClass[2048];
+  uint8_t romPagePlain;       /* LoROM/ExLoROM/HiROM/ExHiROM: the cart whose ROM pages cpu_read8 may claim without cart_read */
+  uint8_t romPageBuilt;
+  uintptr_t romMapSig[8];     /* what the chip mapping registers select, to see whether a state load changed the mapping */
 };
 
 #define CART_LOROM        1
@@ -285,4 +294,31 @@ void cart_saveload(Cart *cart, SaveLoadInfo *sli);
 // return ROM only; SA-1 may also return its I-RAM or BW-RAM backing. Returns
 // NULL for I/O and switched-vector bytes.
 uint8_t *cart_getRomPtr(Cart *cart, uint8_t bank, uint16_t adr);
+
+/* ROM page table. SNESRECOMP_ROM_PAGE_TABLE=0 (compile time) keeps only the per-access derivation (cart_getRomPtr_ref), for
+ * differential testing; the default 1 answers from the table and falls back to the reference for any page not proven
+ * uniform. */
+#ifndef SNESRECOMP_ROM_PAGE_TABLE
+#define SNESRECOMP_ROM_PAGE_TABLE 1
+#endif
+enum { CART_PAGE_SLOW = 0,   /* no claim: derive per access (reference path) */
+       CART_PAGE_ROM = 1,    /* every address in the page is ROM at a fixed host offset (romPageBias) */
+       CART_PAGE_NONE = 2 }; /* no address in the page is ROM (cart_getRomPtr returns NULL) */
+/* The reference derivation: what the table must reproduce for every address. */
+uint8_t *cart_getRomPtr_ref(Cart *cart, uint8_t bank, uint16_t adr);
+/* Rebuild every page / the pages [page_first, 7] of banks [bank_first, bank_last]; returns the number of pages evaluated. */
+unsigned cart_rom_pages_rebuild(Cart *cart);
+unsigned cart_rom_pages_rebuild_range(Cart *cart, unsigned bank_first, unsigned bank_last, unsigned page_first);
+/* After a state load or reset: rebuild only if the chip mapping registers select something different. */
+void cart_rom_pages_refresh(Cart *cart);
+/* Host pointer for a page the table claims as ROM, else NULL (NULL does not mean "not ROM"). */
+static inline uint8_t *cart_rom_page_ptr(const Cart *cart, uint8_t bank, uint16_t adr) {
+#if SNESRECOMP_ROM_PAGE_TABLE
+  const uintptr_t b = cart->romPageBias[((unsigned)bank << 3) | (adr >> 13)];
+  return b ? (uint8_t *)(b + adr) : NULL;
+#else
+  (void)cart; (void)bank; (void)adr;
+  return NULL;
+#endif
+}
 #endif

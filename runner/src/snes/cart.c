@@ -56,6 +56,7 @@ void cart_reset(Cart* cart) {
   if (cart->dsp1) dsp1_reset(cart->dsp1);
   if (cart->sa1) sa1_reset(cart->sa1);
   if (cart->sdd1) sdd1_reset(cart->sdd1);
+  cart_rom_pages_refresh(cart);   /* the chips' mapping registers are back at their reset values */
   cart->lazyTarget = 0;
   cart->lazyClock = cart_chip_clock(cart);
 }
@@ -78,6 +79,7 @@ void cart_saveload(Cart *cart, SaveLoadInfo *sli) {
     sli->func(sli, &cart->cpuBusAddress, sizeof(cart->cpuBusAddress));
     sa1_saveload(cart->sa1, sli);
   }
+  cart_rom_pages_refresh(cart);   /* a load may have restored other mapping registers (a save leaves them as they are) */
   cart->lazyTarget = 0;
   cart->lazyClock = cart_chip_clock(cart);
 }
@@ -94,6 +96,9 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
   sdd1_destroy(cart->sdd1);
   cart->sdd1 = NULL;
   cart->type = type;
+  memset(cart->romPageBias, 0, sizeof cart->romPageBias);   /* derived from the old image: dropped before it is freed */
+  memset(cart->romPageClass, 0, sizeof cart->romPageClass);
+  cart->romPageBuilt = 0;
   if(cart->rom != NULL) free(cart->rom);
   if(cart->ram != NULL) free(cart->ram);
   cart->rom = malloc(romSize);
@@ -141,6 +146,7 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
   cart->lazyClock = 0;   /* fresh chips are at clock 0 */
   cart->coprocIrq = cart->superfx ? (const volatile uint8_t *)&cart->superfx->irq_pending
                   : cart->cx4 ? cx4_irq_line_ptr(cart->cx4) : NULL;
+  (void)cart_rom_pages_rebuild(cart);
 }
 
 /* ── Lazy synchronisation of the SuperFX, Cx4 and DSP-1 ─────────────────────
@@ -370,7 +376,7 @@ static inline uint8_t *cart_rom_at(const Cart *cart, uint32_t off) {
   return &cart->rom[(size & (size - 1)) == 0 ? off & (size - 1) : off % size];
 }
 
-uint8_t *cart_getRomPtr(Cart *cart, uint8_t bank, uint16_t adr) {
+uint8_t *cart_getRomPtr_ref(Cart *cart, uint8_t bank, uint16_t adr) {
   if (!cart || !cart->rom || cart->romSize == 0) return NULL;
   if (bank == 0x7e || bank == 0x7f) return NULL;
   /* Resolve the linear offset for the caller (SDD1 MMC path computes its own) */
@@ -481,6 +487,132 @@ case CART_CX4: {
       return NULL;
   }
   return cart_rom_at(cart, off);
+}
+
+/* ── ROM page table ──────────────────────────────────────────────────────────
+ * cart_getRomPtr_ref derives the mapping on every access (type switch, bank tests, mask, chip windows). The mapping only
+ * changes at a few points (load, reset, state load, the SA-1 Super MMC registers $2220-$2223, the S-DD1 bank registers
+ * $4804-$4807), so each 8 KiB page of the 24-bit space is evaluated there instead: a page the reference maps to one
+ * contiguous run of ROM bytes (checked at its first, middle and last byte) becomes a bias, so the pointer is bias + address;
+ * a page where it returns NULL throughout is CART_PAGE_NONE; anything else stays CART_PAGE_SLOW and keeps the reference.
+ * Every window the reference tests (chip registers, SRAM, Cx4/DSP-1 ports, the $4800 S-DD1 window, the $6000-$7FFF map
+ * holes) is aligned to a page or lies in a page the reference never maps to ROM. Derived state only: not saved (rule 5). */
+
+static int cart_sdd1_map_debug(void) {
+  static int on = -1;
+  if (on < 0) { const char *e = getenv("SNESRECOMP_MMC_MAP"); on = e && e[0] && e[0] != '0'; }
+  return on;
+}
+
+/* One page (bank, page 0-7). Probes never have side effects: the SA-1 pages claimed are ROM only, where
+ * sa1_cpu_memory_ptr neither catches the SA-1 up nor changes its loop state. */
+static void cart_rom_page_eval(Cart *cart, unsigned bank, unsigned page) {
+  const unsigned idx = (bank << 3) | page;
+  const uint16_t base = (uint16_t)(page << 13);
+  uint8_t *p0, *pm, *p1;
+  cart->romPageBias[idx] = 0;
+  cart->romPageClass[idx] = CART_PAGE_SLOW;
+  if (!cart->rom || cart->romSize == 0) return;
+  if (cart->type == CART_SA1) {
+    const unsigned c = bank & 0x7f;
+    const bool rom_region = bank >= 0xc0 || (c < 0x40 && base >= 0x8000);
+    if (!cart->sa1 || !rom_region || (c == 0 && page == 7)) return;   /* bank 0/$80 $E000-$FFFF: the vector switches */
+    p0 = sa1_cpu_memory_ptr(cart->sa1, (uint8_t)bank, base);
+    pm = sa1_cpu_memory_ptr(cart->sa1, (uint8_t)bank, (uint16_t)(base + 0x1000));
+    p1 = sa1_cpu_memory_ptr(cart->sa1, (uint8_t)bank, (uint16_t)(base + 0x1fff));
+    if (!p0 || pm != p0 + 0x1000 || p1 != p0 + 0x1fff) return;
+  } else {
+#if defined(SNESRECOMP_TRACE) && SNESRECOMP_TRACE
+    if (cart->type == CART_SDD1 && bank >= 0xc0) return;   /* the reference traces these */
+#endif
+    if (cart->type == CART_SDD1 && bank >= 0xc0 && cart_sdd1_map_debug()) return;   /* the reference prints these */
+    p0 = cart_getRomPtr_ref(cart, (uint8_t)bank, base);
+    pm = cart_getRomPtr_ref(cart, (uint8_t)bank, (uint16_t)(base + 0x1000));
+    p1 = cart_getRomPtr_ref(cart, (uint8_t)bank, (uint16_t)(base + 0x1fff));
+    if (!p0 && !pm && !p1) { cart->romPageClass[idx] = CART_PAGE_NONE; return; }
+    if (!p0 || pm != p0 + 0x1000 || p1 != p0 + 0x1fff) return;
+  }
+  cart->romPageBias[idx] = (uintptr_t)p0 - base;
+  cart->romPageClass[idx] = CART_PAGE_ROM;
+}
+
+unsigned cart_rom_pages_rebuild_range(Cart *cart, unsigned bank_first, unsigned bank_last, unsigned page_first) {
+  unsigned n = 0;
+  if (!cart) return 0;
+  for (unsigned b = bank_first; b <= bank_last && b < 256; b++)
+    for (unsigned pg = page_first; pg < 8; pg++) { cart_rom_page_eval(cart, b, pg); n++; }
+  return n;
+}
+
+/* What the chip's mapping registers select, as a few probes (one per independently mapped region). */
+static void cart_rom_map_sig(Cart *cart, uintptr_t out[8]) {
+  memset(out, 0, 8 * sizeof out[0]);
+  if (!cart->rom || cart->romSize == 0) return;
+  if (cart->type == CART_SA1 && cart->sa1) {
+    for (unsigned s = 0; s < 4; s++) {
+      out[s] = (uintptr_t)sa1_cpu_memory_ptr(cart->sa1, (uint8_t)(((s & 2) ? 0x80 : 0) | ((s & 1) ? 0x20 : 0)), 0x8000);
+      out[4 + s] = (uintptr_t)sa1_cpu_memory_ptr(cart->sa1, (uint8_t)(0xc0 + 16 * s), 0x0000);
+    }
+  } else if (cart->type == CART_SDD1 && cart->sdd1) {
+    for (unsigned s = 0; s < 4; s++) out[s] = (uintptr_t)cart_getRomPtr_ref(cart, (uint8_t)(0xc0 + 16 * s), 0x0000);
+    out[4] = (uintptr_t)cart_getRomPtr_ref(cart, 0x20, 0x8000);
+    out[5] = (uintptr_t)cart_getRomPtr_ref(cart, 0xa0, 0x8000);
+  }
+}
+
+/* The pages one signature slot decides. */
+static unsigned cart_rom_map_slot_rebuild(Cart *cart, unsigned slot) {
+  if (cart->type == CART_SA1) {
+    if (slot < 4) {   /* low window: 32 banks of $8000-$FFFF per 1 MiB segment */
+      const unsigned b0 = ((slot & 2) ? 0x80 : 0) | ((slot & 1) ? 0x20 : 0);
+      return cart_rom_pages_rebuild_range(cart, b0, b0 + 0x1f, 4);
+    }
+    return cart_rom_pages_rebuild_range(cart, 0xc0 + 16 * (slot - 4), 0xc0 + 16 * (slot - 4) + 15, 0);
+  }
+  if (cart->type == CART_SDD1) {
+    if (slot < 4) return cart_rom_pages_rebuild_range(cart, 0xc0 + 16 * slot, 0xc0 + 16 * slot + 15, 0);
+    if (slot == 4) return cart_rom_pages_rebuild_range(cart, 0x20, 0x3f, 4);
+    if (slot == 5) return cart_rom_pages_rebuild_range(cart, 0xa0, 0xbf, 4);
+  }
+  return 0;
+}
+
+/* Rebuild exactly the pages whose region now maps differently; returns the pages evaluated. */
+static unsigned cart_rom_pages_sync_map(Cart *cart) {
+  uintptr_t sig[8];
+  unsigned n = 0;
+  if (!cart->romPageBuilt) return 0;
+  cart_rom_map_sig(cart, sig);
+  for (unsigned i = 0; i < 8; i++)
+    if (sig[i] != cart->romMapSig[i]) n += cart_rom_map_slot_rebuild(cart, i);
+  memcpy(cart->romMapSig, sig, sizeof sig);
+  return n;
+}
+
+unsigned cart_rom_pages_rebuild(Cart *cart) {
+  if (!cart) return 0;
+  cart->romPagePlain = cart->type == CART_LOROM || cart->type == CART_EXLOROM ||
+                       cart->type == CART_HIROM || cart->type == CART_EXHIROM;
+  unsigned n = cart_rom_pages_rebuild_range(cart, 0, 255, 0);
+  cart->romPageBuilt = 1;
+  cart_rom_map_sig(cart, cart->romMapSig);
+  return n;
+}
+
+void cart_rom_pages_refresh(Cart *cart) {
+  if (cart) (void)cart_rom_pages_sync_map(cart);
+}
+
+uint8_t *cart_getRomPtr(Cart *cart, uint8_t bank, uint16_t adr) {
+#if SNESRECOMP_ROM_PAGE_TABLE
+  if (cart) {
+    const unsigned idx = ((unsigned)bank << 3) | (adr >> 13);
+    const uintptr_t b = cart->romPageBias[idx];
+    if (b) return (uint8_t *)(b + adr);
+    if (cart->romPageClass[idx] == CART_PAGE_NONE) return NULL;
+  }
+#endif
+  return cart_getRomPtr_ref(cart, bank, adr);
 }
 
 /* The S-CPU's data-bus latch, for reads the cartridge does not drive (Game Pak RAM while the GSU owns
@@ -619,9 +751,10 @@ case CART_CX4:
       break;
     case CART_SDD1:
       cart_sync_full(cart, cart_master_clock(cart));
-      if (cart_is_sdd1_window(cart, bank, adr))
+      if (cart_is_sdd1_window(cart, bank, adr)) {
         sdd1_write(cart->sdd1, adr, val);
-      else
+        if ((adr & 0xf) >= 4) (void)cart_rom_pages_sync_map(cart);   /* $4804-$4807: the bank registers */
+      } else
         cart_writeLorom(cart, bank, adr, val);
       break;
     case CART_SUPERFX:
@@ -641,6 +774,7 @@ case CART_CX4:
     case CART_SA1:
       cart_sync_full(cart, cart_master_clock(cart));
       sa1_cpu_write(cart->sa1, bank, adr, val);
+      if (adr >= 0x2220 && adr <= 0x2223 && (bank & 0x7f) < 0x40) (void)cart_rom_pages_sync_map(cart);   /* Super MMC bank registers */
       break;
   }
 }
