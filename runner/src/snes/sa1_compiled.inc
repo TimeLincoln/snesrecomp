@@ -416,7 +416,8 @@ uint32_t sa1c_iedge(Sa1C *S, uint8_t i_before, uint32_t next24, int mx_ok) {
     return next24 | (late || pend ? SA1C_STOP : 0);
   }
   if (pend) {
-    if (S->nest >= 8) { S->ipend = pend; S->ipend_valid = 1; return next24 | SA1C_STOP; }
+    /* at the target the interpreter makes no further step (the entry would start and be rewound: a partial the interpreter never had) */
+    if (S->nest >= 8 || S->clk >= S->target) { S->ipend = pend; S->ipend_valid = 1; return next24 | SA1C_STOP; }
     return sa1c_inplace(S, pend, next24);
   }
   if (late) { S->ipend = 0; S->ipend_valid = 1; return next24 | SA1C_STOP; }
@@ -424,6 +425,15 @@ uint32_t sa1c_iedge(Sa1C *S, uint8_t i_before, uint32_t next24, int mx_ok) {
 }
 
 /* ---- The run loop ---------------------------------------------------------------------------------------------------------- */
+
+/* Whether the instruction is one the generator gives an `sa1c_iedge` (CLI, SEI, PLP, and SEP/REP with the I bit in the operand). */
+static bool sa1c_changes_i(Sa1 *sa1, const Sa1cEntry *e) {
+  switch (e->opcode) {
+  case 0x58: case 0x78: case 0x28: return true;
+  case 0xE2: case 0xC2: return (sa1c_peek_raw(sa1, e->pc24 + 1u, sa1->open_bus) & 4u) != 0;
+  default: return false;
+  }
+}
 
 uint32_t sa1c_run_to(Sa1 *sa1, uint64_t target) {
   Sa1C *S = sa1 ? sa1->comp : NULL;
@@ -441,9 +451,14 @@ uint32_t sa1c_run_to(Sa1 *sa1, uint64_t target) {
     const uint8_t pending = sa1->step.pending_polled ? sa1->step.pending : poll_interrupt(sa1, c->i);
     if (!pending && sa1->step.pending_polled && poll_interrupt(sa1, c->i)) {
       /* A source rose after the poll the last instruction stored (an S-CPU write between two syncs): this instruction's own poll, at
-       * its last cycle, sees it, so the interpreter makes it and the interrupt is taken at the next edge. Inside a run nothing rises. */
-      if (sa1_step(sa1, target)) break;
-      continue;
+       * its last cycle, sees it, so the interpreter makes it and the interrupt is taken at the next edge. Inside a run nothing rises.
+       * An I-bit change point polls itself (sa1c_iedge: taken in place, at its edge): that one goes on compiled. */
+      const uint32_t pc0 = ((uint32_t)c->k << 16) | c->pc;
+      const Sa1cEntry *e0 = sa1c_lookup(S, pc0, c->mf, c->xf);
+      if (!e0 || !sa1c_changes_i(sa1, e0)) {
+        if (sa1_step(sa1, target)) break;
+        continue;
+      }
     }
     if (pending) {
       /* Interrupt at an edge: the entry (pushes, vector, its bus cycles) is the interpreter's own step, then the handler is
@@ -456,6 +471,7 @@ uint32_t sa1c_run_to(Sa1 *sa1, uint64_t target) {
       S->irq_ret_pc24 = ret; S->irq_ret_sp = sp; S->irq_ret_mx = mx; S->irq_depth++;
       continue;
     }
+    c->nmiWanted = false; c->irqWanted = false;   /* what sa1_step leaves after its poll (sa1_request_interrupt set them from the sources) */
     const uint32_t pc24 = ((uint32_t)c->k << 16) | c->pc;
     const Sa1cEntry *e = sa1c_lookup(S, pc24, c->mf, c->xf);
     if (!e) { S->no_entry++; break; }

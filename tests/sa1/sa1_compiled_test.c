@@ -100,7 +100,7 @@ static uint32_t f_prog(Sa1C *S, uint32_t key) {
   END(820F)
 }
 
-/* A handler: LDA #imm ; [STA $01FD] ; LDA #ack ; STA $220B ; RTI. The three handlers differ in the immediates. */
+/* A handler: [LDA #imm ; STA $01FD ;] [LDA #ack ; STA $220B ;] RTI. The handlers differ in the immediates. */
 static uint32_t handler(Sa1C *S, uint32_t key, uint8_t pc_low_patch, bool patch, uint8_t ack, uint16_t base) {
   CpuState *cpu = &S->w;
   (void)key;
@@ -115,12 +115,14 @@ static uint32_t handler(Sa1C *S, uint32_t key, uint8_t pc_low_patch, bool patch,
     sa1c_wr(S, 0x0001FDu, (uint8_t)cpu->A);
     S->nins++; SA1C_BEGIN(); pc += 3;
   }
-  HF(0, 0xA9); HF(1, ack); cpu->A = (uint16_t)((cpu->A & 0xFF00u) | ack); nz8(cpu, ack);
-  S->nins++; SA1C_BEGIN(); pc += 2;
-  HF(0, 0x8D); HF(1, 0x0B); HF(2, 0x22);
-  if (!sa1c_time_acc(S, 0x00220Bu)) goto stop;
-  sa1c_wr(S, 0x00220Bu, (uint8_t)cpu->A);
-  S->nins++; SA1C_BEGIN(); pc += 3;
+  if (ack) {   /* the acknowledge is a register write: it ends the run, so the RTI after it is the interpreter's (ack 0: no acknowledge) */
+    HF(0, 0xA9); HF(1, ack); cpu->A = (uint16_t)((cpu->A & 0xFF00u) | ack); nz8(cpu, ack);
+    S->nins++; SA1C_BEGIN(); pc += 2;
+    HF(0, 0x8D); HF(1, 0x0B); HF(2, 0x22);
+    if (!sa1c_time_acc(S, 0x00220Bu)) goto stop;
+    sa1c_wr(S, 0x00220Bu, (uint8_t)cpu->A);
+    S->nins++; SA1C_BEGIN(); pc += 3;
+  }
   {   /* RTI: all its cycles first, then the effects */
     const uint16_t s = cpu->S;
     HF(0, 0x40); SA1C_I(); SA1C_I();
@@ -141,7 +143,7 @@ stop:
 }
 static uint32_t f_irq(Sa1C *S, uint32_t key) { return handler(S, key, 0, false, 0x80, 0x100); }                 /* $8100 */
 static uint32_t f_nmi(Sa1C *S, uint32_t key) { return handler(S, key, 0, false, 0x10, 0x110); }                 /* $8110 */
-static uint32_t f_div(Sa1C *S, uint32_t key) { return handler(S, key, 0x0F, true, 0x80, 0x120); }              /* $8120: return to $820F */
+static uint32_t f_div(Sa1C *S, uint32_t key) { return handler(S, key, 0x0F, true, 0, 0x120); }              /* $8120: return to $820F */
 
 /* 8300 LDA $2302 ; 8303 STA $3200 ; 8306 BRA $8306 */
 static uint32_t f_latch(Sa1C *S, uint32_t key) {
@@ -252,7 +254,8 @@ static uint32_t f_ibit(Sa1C *S, uint32_t key) {
  * acknowledge: the pushed I is set, so RTI leaves it masked): a normal nested return. */
 static uint32_t f_sei(Sa1C *S, uint32_t key) {
   CpuState *cpu = &S->w;
-  switch (key) { KEY(8700, 1, 0); KEY(8701, 1, 0); KEY(8702, 1, 0); KEY(8703, 1, 0); default: return (key & 0xffffffu) | SA1C_STOP; }
+  switch (key) { KEY(86FF, 1, 0); KEY(8700, 1, 0); KEY(8701, 1, 0); KEY(8702, 1, 0); KEY(8703, 1, 0); default: return (key & 0xffffffu) | SA1C_STOP; }
+  INS(86FF, 1) SA1C_F(0x0086FFu, 0xEA); SA1C_I(); S->nins++; SA1C_EDGE(0x0086FFu); goto L_8700; END(86FF)
   INS(8700, 1)
     const uint8_t _ib = cpu->_flag_I;
     SA1C_F(0x008700u, 0x78); SA1C_I(); cpu->_flag_I = 1;
@@ -269,10 +272,11 @@ static uint32_t f_sei(Sa1C *S, uint32_t key) {
 static uint32_t f_inxrti(Sa1C *S, uint32_t key) {
   CpuState *cpu = &S->w;
   (void)key;
+  uint32_t at = 0x008140u;   /* the instruction being made: where a stop goes back to */
   SA1C_BEGIN();
   if (!sa1c_fetch(S, 0x008140u, 0xE8)) goto stop;
   SA1C_I(); cpu->X = (uint16_t)(cpu->X + 1); nz16(cpu, cpu->X);
-  S->nins++; SA1C_BEGIN(); SA1C_EDGE(0x008140u);
+  S->nins++; SA1C_BEGIN(); SA1C_EDGE(0x008140u); at = 0x008141u;
   {
     const uint16_t s = cpu->S;
     if (!sa1c_fetch(S, 0x008141u, 0x40)) goto stop;
@@ -289,7 +293,7 @@ static uint32_t f_inxrti(Sa1C *S, uint32_t key) {
   }
 stop:
   sa1c_undo(S);
-  return 0x008140u | SA1C_STOP;
+  return at | SA1C_STOP;
 }
 
 #define OFF(pc) ((pc) - 0x8000u)
@@ -304,7 +308,7 @@ static const Sa1cEntry s_entries[] = {
   E(8600, 0xEA, 1, f_ibit), E(8601, 0x58, 1, f_ibit), E(8602, 0xE8, 1, f_ibit), E(8603, 0xE8, 1, f_ibit), E(8604, 0x78, 1, f_ibit),
   E(8605, 0xE8, 1, f_ibit), E(8606, 0x28, 1, f_ibit), E(8607, 0xE8, 1, f_ibit), E(8608, 0xE8, 1, f_ibit), E(8609, 0xE2, 2, f_ibit),
   E(860B, 0xE8, 1, f_ibit), E(860C, 0xC2, 2, f_ibit), E(860E, 0xE8, 1, f_ibit), E(860F, 0xE8, 1, f_ibit), E(8610, 0x80, 2, f_ibit),
-  E(8700, 0x78, 1, f_sei), E(8701, 0xE8, 1, f_sei), E(8702, 0xE8, 1, f_sei), E(8703, 0x80, 2, f_sei),
+  E(86FF, 0xEA, 1, f_sei), E(8700, 0x78, 1, f_sei), E(8701, 0xE8, 1, f_sei), E(8702, 0xE8, 1, f_sei), E(8703, 0x80, 2, f_sei),
 };
 static const Sa1cTable s_table = {SA1C_ABI, (uint32_t)(sizeof s_entries / sizeof s_entries[0]), s_entries};
 
@@ -325,6 +329,7 @@ static bool same_deep(const Sa1 *a, const Sa1 *b) {
          poll_interrupt(a, a->cpu->i) == poll_interrupt(b, b->cpu->i);
 }
 
+static bool s_noskip;   /* sections whose reference steps are unbounded (a BRA-to-self would be skipped to the end of time) */
 static Sa1 *boot(uint8_t *bwram, uint16_t vector, bool compiled) {
   memset(bwram, 0, BWRAM_SIZE);
   Sa1 *chip = sa1_create(rom, ROM_SIZE, bwram, BWRAM_SIZE);
@@ -341,6 +346,7 @@ static Sa1 *boot(uint8_t *bwram, uint16_t vector, bool compiled) {
   io_write_sa1(chip, 0x2227, 0x80);
   sa1_set_cpu_bus_address(chip, 0x7e0000);
   chip->eager = true;
+  chip->noskip = s_noskip;
   chip->cpu->e = false; chip->cpu->mf = true; chip->cpu->xf = false;
   chip->cpu->sp = 0x01ff;
   for (unsigned i = 0; i < 8; i++) chip->iram[i] = (uint8_t)(0x11 * (i + 1));
@@ -513,8 +519,10 @@ static void due_and_resume(void) {
 /* ---- 3: IRQ and NMI in place, normal and diverted RTI -------------------------------------------------------------------------- */
 static void interrupts(void) {
   static uint8_t bw_a[BWRAM_SIZE], bw_b[BWRAM_SIZE];
-  uint64_t normal[3] = {0, 0, 0}, diverted[3] = {0, 0, 0};
-  for (int kind = 0; kind < 3; kind++)   /* 0 IRQ, 1 NMI, 2 IRQ whose handler rewrites its return address */
+  uint64_t normal[4] = {0, 0, 0, 0}, diverted[4] = {0, 0, 0, 0};
+  /* 0 IRQ, 1 NMI (both handlers acknowledge with a register write, which ends the compiled run: their RTI is the interpreter's),
+   * 2 IRQ whose handler rewrites its return address, 3 IRQ whose handler is INX ; RTI (no register write: the RTI is compiled and checked) */
+  for (int kind = 0; kind < 4; kind++)
     for (uint32_t seed = 1; seed <= 6; seed++) {
       Sa1 *a = boot(bw_a, 0x8200, true), *b = boot(bw_b, 0x8200, false);
       for (int k = 0; k < 2; k++) {
@@ -524,8 +532,9 @@ static void interrupts(void) {
         c->io.sa1_nmi_enable = true;
         build_log(c, seed, 40000, 1);
       }
-      if (kind == 2) {   /* IRQ vector -> the diverting handler */
-        io_write_cpu(a, 0x2207, 0x20); io_write_cpu(b, 0x2207, 0x20);
+      if (kind == 2 || kind == 3) {   /* IRQ vector -> the diverting handler / INX ; RTI */
+        const uint8_t v = kind == 2 ? 0x20 : 0x40;
+        io_write_cpu(a, 0x2207, v); io_write_cpu(b, 0x2207, v);
       }
       uint64_t t = 0;
       s_rand = seed * 17u + 3u;
@@ -533,11 +542,11 @@ static void interrupts(void) {
         t += 5 + rnd(40);
         sa1_sync_now(a, t);
         sa1_sync_now(b, t);
-        if (step % 37 == 20) {   /* the S-CPU raises the SA-1's IRQ / NMI at this clock */
+        if (step % 37 == (kind == 2 ? 2 : 20)) {   /* the S-CPU raises the SA-1's IRQ / NMI at this clock (kind 2: early, while the program is still in its loop: the handler patches the low byte of the return address) */
           io_write_cpu(a, 0x2200, kind == 1 ? 0x90 : 0x80);
           io_write_cpu(b, 0x2200, kind == 1 ? 0x90 : 0x80);
         }
-        if (!same_deep(a, b)) { check(0, kind == 0 ? "IRQ handler compiled == interpreter" : kind == 1 ? "NMI handler compiled == interpreter" : "diverted RTI compiled == interpreter"); break; }
+        if (!same_deep(a, b)) { check(0, kind == 0 ? "IRQ handler compiled == interpreter" : kind == 1 ? "NMI handler compiled == interpreter" : kind == 2 ? "diverted RTI compiled == interpreter" : "INX;RTI handler compiled == interpreter"); break; }
       }
       check(a->comp->irq_entries > 0, "the interrupt entry was made (by the interpreter) and the handler entered compiled");
       normal[kind] += a->comp->rti_normal;
@@ -545,8 +554,8 @@ static void interrupts(void) {
       sa1_destroy(a);
       sa1_destroy(b);
     }
-  check(normal[0] > 0 && diverted[0] == 0, "IRQ: RTI returned to where the interrupt was taken");
-  check(normal[1] > 0 && diverted[1] == 0, "NMI: RTI returned to where the interrupt was taken");
+  check(diverted[0] == 0 && diverted[1] == 0, "IRQ, NMI: no compiled RTI went anywhere but where the interrupt was taken");
+  check(normal[3] > 0 && diverted[3] == 0, "IRQ with a compiled RTI: it returned to where the interrupt was taken");
   check(diverted[2] > 0, "a rewritten return address was seen at RTI (a non-normal return)");
 }
 
@@ -622,8 +631,8 @@ static void ibit_edges(void) {
    * 2: IRQ taken right after SEI, handler INX;RTI (a normal nested return); 3: an NMI arriving inside the IRQ handler;
    * 4: a handler that rewrites its return address, entered at SEI/PLP edges */
   for (int kind = 0; kind <= 4; kind++)
-    for (uint64_t when = 6; when < 330; when += (kind == 3 ? 3 : 1)) {
-      const uint16_t entry = kind == 2 ? 0x8700 : 0x8600;
+    for (uint64_t when = kind == 2 ? 0 : 6; when < 330; when += (kind == 3 ? 3 : 1)) {   /* kind 2: raised before the SEI's own poll */
+      const uint16_t entry = kind == 2 ? 0x86FF : 0x8600;   /* kind 2: NOP ; SEI ; INX ; INX ; BRA (the NOP's poll is stored when the S-CPU raises the IRQ) */
       Sa1 *a = boot(bw_a, entry, true), *b = boot(bw_b, entry, false);
       for (int k = 0; k < 2; k++) {
         Sa1 *c = k ? b : a;
@@ -638,7 +647,7 @@ static void ibit_edges(void) {
       uint64_t t = 0;
       bool ok = true, raised = kind == 0;
       while (t < when + 700 && ok) {
-        t += raised ? 5 : 1 + t % 3;
+        t += raised ? (when % 3 == 0 ? 97 : 5) : 1 + t % 3;   /* short catch-ups end inside the entry; long ones let the interrupt be taken in place */
         if (!raised && t >= when) {
           sa1_sync_now(a, when); sa1_sync_now(b, when);
           io_write_cpu(a, 0x2200, 0x80); io_write_cpu(b, 0x2200, 0x80);
@@ -666,9 +675,12 @@ static void ibit_edges(void) {
 /* A hand-checked pair: CLI with an IRQ pending is taken after the FOLLOWING instruction; SEI with one pending is taken at once. */
 static void cli_sei_poll_rule(void) {
   static uint8_t bw_a[BWRAM_SIZE], bw_b[BWRAM_SIZE];
-  Sa1 *a = boot(bw_a, 0x8600, true), *b = boot(bw_b, 0x8600, false);
-  for (int k = 0; k < 2; k++) {
-    Sa1 *c = k ? b : a;
+  /* `r` is the interpreter synced to the same targets as `a`: an instruction that ends in a bus cycle exactly at the target is
+   * rewound (partial) by the interpreter and by compiled code alike, and `b`, stepped without a target, would not show that. */
+  static uint8_t bw_r[BWRAM_SIZE];
+  Sa1 *a = boot(bw_a, 0x8600, true), *b = boot(bw_b, 0x8600, false), *r = boot(bw_r, 0x8600, false);
+  for (int k = 0; k < 3; k++) {
+    Sa1 *c = k == 0 ? a : k == 1 ? b : r;
     arm_irq(c);
     c->cpu->i = true;
     build_log(c, 1, 6000, 0);
@@ -680,32 +692,36 @@ static void cli_sei_poll_rule(void) {
     const uint32_t pc = ((uint32_t)b->cpu->k << 16) | b->cpu->pc;
     if (sa1_step(b, UINT64_MAX / 4)) break;
     sa1_sync_now(a, b->master_clock);
+    sa1_sync_now(r, b->master_clock);
     char what[160];
     snprintf(what, sizeof what, "edge %u (instruction at %06X): compiled == interpreter", n, pc);
-    check(same_deep(a, b), what);
+    check(same_deep(a, r), what);
     if (!seen_irq_at && b->cpu->pc == 0x8100) seen_irq_at = n + 1;
   }
   check(seen_irq_at == 4, "NOP, CLI, INX (the instruction after CLI), then the IRQ entry: taken after the FOLLOWING instruction");
   sa1_destroy(a);
   sa1_destroy(b);
-  a = boot(bw_a, 0x8700, true); b = boot(bw_b, 0x8700, false);
-  for (int k = 0; k < 2; k++) {
-    Sa1 *c = k ? b : a;
+  sa1_destroy(r);
+  a = boot(bw_a, 0x8700, true); b = boot(bw_b, 0x8700, false); r = boot(bw_r, 0x8700, false);
+  for (int k = 0; k < 3; k++) {
+    Sa1 *c = k == 0 ? a : k == 1 ? b : r;
     arm_irq(c);
     build_log(c, 1, 6000, 0);
   }
-  io_write_cpu(a, 0x2207, 0x40); io_write_cpu(b, 0x2207, 0x40);
-  io_write_cpu(a, 0x2200, 0x80); io_write_cpu(b, 0x2200, 0x80);   /* pending before SEI's last cycle: not yet polled with I set */
+  io_write_cpu(a, 0x2207, 0x40); io_write_cpu(b, 0x2207, 0x40); io_write_cpu(r, 0x2207, 0x40);
+  io_write_cpu(a, 0x2200, 0x80); io_write_cpu(b, 0x2200, 0x80); io_write_cpu(r, 0x2200, 0x80);   /* pending before SEI's last cycle: not yet polled with I set */
   unsigned at = 0;
   for (unsigned n = 0; n < 8; n++) {
     if (sa1_step(b, UINT64_MAX / 4)) break;
     sa1_sync_now(a, b->master_clock);
-    check(same_deep(a, b), "SEI case: compiled == interpreter at every edge");
+    sa1_sync_now(r, b->master_clock);
+    check(same_deep(a, r), "SEI case: compiled == interpreter at every edge");
     if (!at && b->cpu->pc == 0x8140) at = n + 1;
   }
   check(at == 0 || at <= 2, "the IRQ pending at SEI is taken right after it (or before: it was polled with I clear)");
   sa1_destroy(a);
   sa1_destroy(b);
+  sa1_destroy(r);
 }
 
 /* ---- 8: the open bus value after an aborted instruction ------------------------------------------------------------------------- */
@@ -812,7 +828,8 @@ static void restart_reaches_compiled_state(void) {
   build_log(a, 4, s_log_from + 6000, 1);
   build_log(b, 4, s_log_from + 6000, 1);
   s_log_from = 0;
-  for (uint64_t t = a->master_clock + 97; t < a->master_clock + 3000; t += 131) {
+  const uint64_t t_restart = a->master_clock;
+  for (uint64_t t = t_restart + 97; t < t_restart + 3000; t += 131) {   /* the bound is fixed here: the clock moves with every sync */
     sa1_sync_now(a, t);
     sa1_sync_now(b, t);
     if (!same_deep(a, b)) { check(0, "after the restart: compiled == interpreter"); break; }
@@ -830,7 +847,7 @@ int main(void) {
   memset(rom + 0x100, 0xea, 0x100);
   static const uint8_t irq_h[] = {0xa9, 0x80, 0x8d, 0x0b, 0x22, 0x40};                              /* 8100 LDA #$80 ; STA $220B ; RTI */
   static const uint8_t nmi_h[] = {0xa9, 0x10, 0x8d, 0x0b, 0x22, 0x40};                              /* 8110 LDA #$10 ; STA $220B ; RTI */
-  static const uint8_t div_h[] = {0xa9, 0x0f, 0x8d, 0xfd, 0x01, 0xa9, 0x80, 0x8d, 0x0b, 0x22, 0x40};   /* 8120 return to $820F */
+  static const uint8_t div_h[] = {0xa9, 0x0f, 0x8d, 0xfd, 0x01, 0x40};   /* 8120 LDA #$0F ; STA $01FD ; RTI: returns to $820F, no acknowledge */
   static const uint8_t prog[] = {0xa2, 0x00, 0x00, 0xbd, 0x00, 0x30, 0x9d, 0x00, 0x31, 0xe8,        /* 8200 LDX #0 ; LDA $3000,X ; STA $3100,X ; INX */
                                  0xe0, 0x08, 0x00, 0xd0, 0xf4, 0x80, 0xfe};                          /* CPX #8 ; BNE $8203 ; BRA $820F */
   static const uint8_t latch[] = {0xad, 0x02, 0x23, 0x8d, 0x00, 0x32, 0x80, 0xfe};                  /* 8300 LDA $2302 ; STA $3200 ; BRA $8306 */
@@ -841,6 +858,7 @@ int main(void) {
   memcpy(rom + 0x140, inxrti, sizeof inxrti);
   memcpy(rom + 0x400, wait, sizeof wait);
   memcpy(rom + 0x600, ibit, sizeof ibit);
+  rom[0x6ff] = 0xea;   /* NOP before the SEI */
   memcpy(rom + 0x700, sei, sizeof sei);
   memcpy(rom + 0x100, irq_h, sizeof irq_h);
   memcpy(rom + 0x110, nmi_h, sizeof nmi_h);
@@ -853,8 +871,10 @@ int main(void) {
   }
   aot_cycle_shapes_init();
   shapes_match();
+  s_noskip = true;
   every_edge();
   due_and_resume();
+  s_noskip = false;
   interrupts();
   wait_loops();
   ibit_edges();
