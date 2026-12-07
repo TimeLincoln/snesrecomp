@@ -677,7 +677,9 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
      * taken to be. */
     sa1->has_predicted = false;
     const uint32_t count = sa1->cpu_ring_count, first = sa1->cpu_ring_first;
-    for (uint32_t i = count; i > first && i + 6 > count; --i) {
+    /* The prediction is followed by the entries of a DMA that began after it (set-up, runs, refreshes, tail: a long one has
+     * many), so it is looked for through the whole log. */
+    for (uint32_t i = count; i > first; --i) {
       const Sa1CpuCycle *p = RING(i - 1);
       if (p->predicted) {
         if (start < p->end) {
@@ -687,6 +689,8 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
             return;
           }
           ring_remove(sa1, i - 1);
+        } else if (kind == SA1_CPU_CYCLE_REFRESH) {
+          sa1->has_predicted = true;   /* a refresh inside a DMA that follows it: the next fetch is still the prediction's */
         }
         break;
       }
@@ -706,6 +710,14 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
   const uint32_t oldest = n - sa1->cpu_ring_first >= SA1_CPU_RING ? sa1->cpu_ring_first + 1 : sa1->cpu_ring_first;
   uint32_t j = n;   /* where the cycle goes: after those that start no later */
   while (j > oldest && RING(j - 1)->start > start) j--;
+  /* One refresh point is one refresh. A general DMA logs the ones its slots cross; the instruction that follows it logs the one
+   * its own first cycle passes: when both are the same point (its stall is charged once), the first one logged stays. */
+  if (kind == SA1_CPU_CYCLE_REFRESH) {
+    for (uint32_t k = j > oldest ? j - 1 : j; k <= j && k < n; k++) {
+      const Sa1CpuCycle *r = RING(k);
+      if (r->kind == SA1_CPU_CYCLE_REFRESH && r->start < start + length && start < r->end) return;
+    }
+  }
   /* Only a cycle that starts where the log ends leaves what the deferred calls looked at as it was. */
   if (sa1->deferred && (j < n || (n > sa1->cpu_ring_first && start < RING(n - 1)->end))) sa1_catch_up(sa1);
   /* A DMA's run of slots on one memory is one entry (a transfer outlasts the ring). */
