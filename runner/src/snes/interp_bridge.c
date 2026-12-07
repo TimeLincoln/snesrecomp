@@ -235,6 +235,15 @@ static void bridge_note_cycle(unsigned speed, bool read) {
  * internal cycle's end); a DRAM refresh that falls before that runs before the cycle (logged
  * once). An internal cycle keeps the address of the access before it on the bus. */
 static uint32_t s_sa1_bus_adr;
+/* the interpreter's collected cycles (see "The interpreter's instruction as one entry") */
+static struct {
+    bool on;             /* publish an interpreted instruction at its start (SA-1 board, accurate timing, pattern entries) */
+    bool published;      /* the running instruction's entry is in the log; its cycles are checked against it as they are made */
+    bool check_abort;    /* SNESRECOMP_INTERP_QUEUE_CHECK=1: a cycle that differs from its entry aborts */
+    unsigned n, k;       /* cycles of the entry; cycles made so far */
+    uint8_t len[SA1_PATTERN_MAX];
+    uint32_t addr[SA1_PATTERN_MAX];
+} s_ib;
 static bool s_sa1_refresh_logged;   /* the running instruction's refresh point is passed (its cycles after it are 40 later) */
 static uint32_t s_sa1_refresh_len;
 static bool s_sa1_refresh_pending;
@@ -324,6 +333,7 @@ void interp_bridge_note_halt(uint64_t start, uint64_t length) {
  * later. `pending`: the refresh point fell in the cycle just logged and the refresh is not logged yet. */
 /* Begin an instruction's SA-1 logging: no halts noted, no refresh yet, its first cycle at `i0`. */
 static inline void bridge_sa1_insn_begin(uint64_t i0) {
+    s_ib.published = false;
     s_ses_active = true;
     s_ses_next_known = s_ses_next_done = s_ses_more = false;
     s_ses_end = 0;
@@ -367,9 +377,41 @@ static void bridge_sa1_note_cycle(uint64_t i0, uint32_t off, unsigned length, bo
     bridge_sa1_publish_cycle(i0, off, length, has_adr, adr);
 }
 
+/* ---- The interpreter's instruction on the queue (designs/interpreter-queue.md) ----
+ * An interpreted instruction is published at its START, as ONE pattern entry (the entry compiled code publishes) with its
+ * whole cycle list and so its end: the SA-1's log leads the S-CPU's clock through the instruction. The cycles come from a
+ * timing-only replay of the instruction on a scratch copy of the interpreter (bridge_replay_*: ROM and WRAM are peeked, writes go
+ * nowhere), which is the model's own decode, not a second one. As the real instruction then runs, each cycle it makes is
+ * checked against the entry and nothing is published for it. An instruction the entry cannot stand for goes the per-cycle way,
+ * as before: an interrupt, wait or stop to take, more cycles than an entry holds, a byte the replay could not peek (I/O,
+ * cartridge RAM), a DRAM refresh point inside it, the first cycle moved up behind a general DMA.
+ * SNESRECOMP_SA1_INTERP_PATTERN=0: every cycle is its own entry (the former behavior). */
+static bool bridge_code_byte(uint32_t adr, uint8_t *out);
+static unsigned long long s_ib_entries, s_ib_cycles, s_ib_fallback[8], s_ib_mismatch;
+static void bridge_ib_mismatch(unsigned k, unsigned length, bool has_adr, uint32_t adr) {
+    s_ib_mismatch++;
+    if (s_ib.check_abort) {
+        fprintf(stderr, "INTERP_QUEUE mismatch: cycle %u of %u: made len %u adr %s%06X, entry len %u adr %06X\n", k, s_ib.n, length,
+                has_adr ? "" : "(internal) ", (unsigned)adr, k < s_ib.n ? (unsigned)s_ib.len[k] : 0u, k < s_ib.n ? (unsigned)s_ib.addr[k] : 0u);
+        extern uint32_t g_interp816_cur_pc;
+        fprintf(stderr, "  pc %06X entry:", (unsigned)g_interp816_cur_pc);
+        for (unsigned i = 0; i < s_ib.n; i++) fprintf(stderr, " %u@%06X", (unsigned)s_ib.len[i], (unsigned)s_ib.addr[i]);
+        fprintf(stderr, "\n  bytes:");
+        for (unsigned i = 0; i < 4; i++) { uint8_t b = 0; const bool ok = bridge_code_byte(g_interp816_cur_pc + i, &b); fprintf(stderr, " %s%02X", ok ? "" : "?", b); }
+        fprintf(stderr, "\n");
+        abort();
+    }
+}
 /* The interpreter's cycle: `off` is the bus and internal cycles so far, `i0` the CPU clock at the start. */
 static inline void bridge_note_sa1_cycle(unsigned length, bool read, bool has_adr, uint32_t adr) {
     (void)read;
+    if (__builtin_expect(s_ib.published, 1)) {   /* in the log already: the cycle is checked against the entry */
+        const unsigned k = s_ib.k++;
+        if (has_adr) s_sa1_bus_adr = adr;
+        if (k >= s_ib.n || s_ib.len[k] != length || (has_adr ? (adr & 0xffffffu) != s_ib.addr[k] : s_sa1_bus_adr != s_ib.addr[k]))
+            bridge_ib_mismatch(k, length, has_adr, adr);
+        return;
+    }
     bridge_sa1_note_cycle(s_interp_bus_cpu->master_cycles,
                           (uint32_t)(s_interp_bus_master + s_interp_idle_master), length, has_adr, adr);
 }
@@ -381,6 +423,7 @@ static inline void bridge_note_sa1_cycle(unsigned length, bool read, bool has_ad
  * and logs that predicted fetch (NEXT). Call after the halts noted during the instruction and in the
  * beam walk at its end (interp_bridge_note_halt), before the SA-1 is synced to `end`. */
 static void bridge_sa1_insn_end(uint64_t own_clocks, uint64_t end, uint32_t next_pc) {
+    if (s_ib.published) { if (s_ib.k != s_ib.n) bridge_ib_mismatch(s_ib.k, 0, false, 0); s_ib.published = false; }
     s_sa1_early_next = 0;
     if (s_sa1_refresh_pending) {
         /* the point fell in the last cycle: the refresh comes before the next fetch (a halt that started before its end
@@ -603,10 +646,25 @@ static void bridge_replay_cycle(BridgeReplay *r, unsigned speed, bool read, bool
     }
     r->n++;
 }
+static bool s_replay_bad;   /* a replay read could not peek its byte: its cycles are not known to be the real ones */
+static bool s_replay_unk;   /* a data read of a register or shared RAM (value not peeked) came; a read after it that is peeked is a pointer's target */
+/* A read whose value the replay does not know and needs not: the registers, I-RAM and BW-RAM windows (a loaded value decides no
+ * cycle, only a pointer would, and a pointer read from there is taken as bad when the pointer is then followed). */
+static bool bridge_replay_unknown_ok(uint32_t adr) {
+    const uint8_t bank = (uint8_t)(adr >> 16), b7 = bank & 0x7f;
+    const uint16_t a = (uint16_t)adr;
+    if (b7 < 0x40) return a >= 0x2000 && a < 0x8000;
+    return b7 >= 0x40 && b7 < 0x70;   /* BW-RAM banks */
+}
 static uint8_t bridge_replay_read(void *mem, uint32_t adr) {
-    bridge_replay_cycle((BridgeReplay *)mem, bridge_region_speed(adr), true, true, adr);
+    BridgeReplay *r = (BridgeReplay *)mem;
+    const unsigned k = r->n;
+    bridge_replay_cycle(r, bridge_region_speed(adr), true, true, adr);
     uint8_t v = 0;
-    return bridge_code_byte(adr, &v) ? v : 0;
+    if (bridge_code_byte(adr, &v)) { if (s_replay_unk) s_replay_bad = true; return v; }
+    if (k && bridge_replay_unknown_ok(adr)) { s_replay_unk = true; return 0; }
+    s_replay_bad = true;
+    return 0;
 }
 static void bridge_replay_write(void *mem, uint32_t adr, uint8_t val) {
     (void)val;
@@ -629,6 +687,61 @@ static void bridge_replay_once(const CpuState *c, uint32_t pc24, uint16_t sp,
     in->pc = (uint16_t)pc24; in->k = (uint8_t)(pc24 >> 16);
     in->brkHookEnabled = true;
     (void)interp816_replayOpcode(in);
+}
+
+
+/* The interpreted instruction about to run, published whole (see "The interpreter's instruction on the queue"). Called at its
+ * start, after bridge_sa1_insn_begin; `in` holds the registers it starts with. Nothing is changed when it declines.
+ * The cycles come from decode, not from running it: the instruction's shape (aot_cycle_shapes, the table compiled code uses:
+ * opcode, E/M/X, the extras) and the addresses of its data and stack accesses from the registers and operand bytes
+ * (interp816_decodeStart). */
+static bool bridge_decode_peek(void *ctx, uint32_t adr, uint8_t *out) { (void)ctx; return bridge_code_byte(adr, out); }
+static void bridge_ib_predict(const Interp816 *in) {
+    s_ib.published = false;
+    if (!s_ib.on || !s_sa1_log) return;
+    enum { F_PENDING, F_EARLY, F_REPLAY, F_SIZE, F_REFRESH, F_NONE };   /* F_REPLAY: the decode declined (a byte it cannot peek, BRK/COP/WAI/STP) */
+    if (in->irqWanted || in->nmiWanted || in->waiting || in->stopped) { s_ib_fallback[F_PENDING]++; return; }
+    if (s_sa1_early_next) { s_ib_fallback[F_EARLY]++; return; }
+    Interp816Decode d;
+    uint8_t op;
+    if (!interp816_decodeStart(in, bridge_decode_peek, NULL, &op, &d)) { s_ib_fallback[F_REPLAY]++; return; }
+    const AotShape *sh = aot_cycle_shape(op, in->e, in->mf, in->xf, d.extras);
+    if (!sh || sh->n_stack != d.n_stack || sh->n_data > INTERP816_DECODE_DATA || sh->n > SA1_PATTERN_MAX || sh->n > kBridgeCycleMax) {
+        s_ib_fallback[F_SIZE]++; return;
+    }
+    AotAccess data[INTERP816_DECODE_DATA], stack[8];
+    for (unsigned k = 0; k < INTERP816_DECODE_DATA; k++) { data[k].lo = d.data[k].lo; data[k].hi = d.data[k].hi; }
+    for (unsigned k = 0; k < 8; k++) { stack[k].lo = d.stack[k].lo; stack[k].hi = d.stack[k].hi; }
+    AotBusCycle bc[AOT_SHAPE_MAX_CYCLES];
+    const unsigned n = aot_shape_expand(sh, ((uint32_t)in->k << 16) | in->pc, data, stack, bc);
+    Sa1Pattern pat;
+    unsigned total = 0, mem = 0;
+    uint32_t last = bc[0].addr & 0xffffffu;
+    for (unsigned k = 0; k < n; k++) {
+        if (bc[k].kind == AOT_CY_INTERNAL) s_ib.len[k] = 6u;
+        else { s_ib.len[k] = (uint8_t)bridge_region_speed(bc[k].addr); last = bc[k].addr & 0xffffffu; mem = aot_lock_mem_class(last); }
+        s_ib.addr[k] = bc[k].kind == AOT_CY_INTERNAL ? last : (bc[k].addr & 0xffffffu);
+        pat.len[k] = s_ib.len[k];
+        pat.mem[k] = (uint8_t)mem;
+        total += pat.len[k];
+    }
+    const uint64_t i0 = s_sa1_insn_i0;
+    if (snes_refresh_at_beam()) {
+        const uint64_t p = snes_next_refresh(g_snes, i0 - 1u), point = p >= i0 ? p - i0 : 0;
+        if (point <= total) { s_ib_fallback[F_REFRESH]++; return; }   /* a refresh stall falls in it: the per-cycle path places it */
+    }
+    pat.n = (uint8_t)n;
+    pat.own = (uint16_t)total;
+    pat.first_addr = s_ib.addr[0];
+    pat.last_addr = last;
+    pat.addr = s_ib.addr;
+    s_ib.n = n; s_ib.k = 0;
+    s_ses_busy = true;
+    cpu_log_append_pattern(g_snes->cart, i0, &pat);
+    s_ses_busy = false;
+    s_ses_end = i0 + total;
+    s_ib.published = true;
+    s_ib_entries++; s_ib_cycles += n;
 }
 
 /* The cycles of the compiled instruction s_aot_insn names, in bus order, and
@@ -2637,6 +2750,7 @@ static void bridge_alog_report(void) {
     uint64_t gr[3] = {0, 0, 0}, ls[4] = {0, 0, 0, 0};
     if (sa1_grant_stats) sa1_grant_stats(gr);
     if (sa1_loop_sleep_stats) sa1_loop_sleep_stats(ls);
+    fprintf(stderr, "[interp_sa1_queue] entries=%llu cycles=%llu mismatch=%llu per-cycle: pending %llu early %llu replay %llu size %llu refresh %llu\n", s_ib_entries, s_ib_cycles, s_ib_mismatch, s_ib_fallback[0], s_ib_fallback[1], s_ib_fallback[2], s_ib_fallback[3], s_ib_fallback[4]);
     fprintf(stderr, "[aot_sa1_lock] pattern_entries=%llu pattern_cycles=%llu plain_cycles=%llu sa1_accesses=%llu grant_hits=%llu queries=%llu "
             "sleeps=%llu sleep_iterations=%llu loop_queries=%llu deferred_accesses=%llu\n", s_pat_entries, s_pat_cycles, s_pat_plain_cycles,
             (unsigned long long)gr[0], (unsigned long long)gr[1], (unsigned long long)gr[2],
@@ -2964,6 +3078,15 @@ static void bridge_aot_capture_install(void) {
     const bool on = env_on && cart && cart->logPublishes && cart->noteCpuCycle;
     if (!on && s_alog.on) bridge_alog_drop();
     s_alog.on = on;
+    {
+        static int ib_env = -1;
+        if (ib_env < 0) { const char *e = getenv("SNESRECOMP_SA1_INTERP_PATTERN"), *l = getenv("SNESRECOMP_SA1_PATTERN_LOCKS"); ib_env = !(e && e[0] == '0') && !(l && l[0] == '0'); }
+        s_ib.on = on && ib_env && cart->noteCpuPattern;
+        if (!s_ib.on) s_ib.published = false;
+        static int qc_env = -1;   /* cached: this runs at every interp_bridge_run_ex2, and an uncached getenv scans the environment */
+        if (qc_env < 0) qc_env = getenv("SNESRECOMP_INTERP_QUEUE_CHECK") != NULL;
+        s_ib.check_abort = qc_env;
+    }
     if (on) bridge_ses_report_once();
     g_cpu_aot_note_hook = s_aot_chk_on || on ? bridge_aot_note : NULL;
     g_cpu_aot_instruction_pc_hook = s_aot_chk_on || on ? bridge_aot_record_close : NULL;
@@ -4950,6 +5073,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
         s_interp_bus_cpu=cpu;
         s_sa1_log = g_snes && g_snes->cart && g_snes->cart->logPublishes && g_snes->cart->noteCpuCycle;
         bridge_sa1_insn_begin(cpu->master_cycles);
+        if (s_ib.on) bridge_ib_predict(&in);   /* SA-1 boards only */
         s_halt_n = 0;
         s_access_adr=0;
         /* Optional first-divergence observability: bus callbacks receive only

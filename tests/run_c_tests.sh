@@ -405,6 +405,15 @@ echo "=== AOT cycle shape table (derived from interp816) ==="
     "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
     "$ROOT/runner/src/snes/interp816.c" \
     -o "$OUT/aot_cycle_shapes_test"
+
+echo "=== interp816 decode at the start of an instruction (cycles known before it runs) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -O1 \
+    -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/interp816/decode_start_test.c" \
+    "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    -o "$OUT/decode_start_test"
+"$OUT/decode_start_test"
 "$OUT/aot_cycle_shapes_test"
 
 echo "=== DSP-1 bus/core shell ==="
@@ -641,6 +650,16 @@ done
     "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
     -o "$OUT/sa1_pattern_lock_test_hash"
 SNESRECOMP_SA1_TIMING=accurate "$OUT/sa1_pattern_lock_test_hash"
+
+echo "=== SA-1 compiled code (compiled instructions against the interpreter; designs/sa1-compile.md) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 -DSA1C_EDGE_HOOK \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/sa1/sa1_compiled_test.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
+    -o "$OUT/sa1_compiled_test"
+SNESRECOMP_SA1_TIMING=accurate "$OUT/sa1_compiled_test"
+(cd "$ROOT" && python3 -m pytest tests/v2/test_sa1_target.py -q)
 for mode in fast hybrid; do
   SNESRECOMP_SA1_TIMING=$mode "$OUT/sa1_test"
 done
