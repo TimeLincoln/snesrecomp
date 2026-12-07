@@ -75,6 +75,38 @@ def _own_inline_skip(fn_entry_pc: int, inline_arg_map=None) -> int:
     return int(skip or 0)
 
 
+_BLOCK_STATS = {}
+
+
+def _block_stats(cfg, block_order, runs, why, info):
+    """SNESRECOMP_BLOCK_STATS=1: static counts for the runs a function got and why the instruction after each run is not in it."""
+    import atexit, collections
+    if not _BLOCK_STATS:
+        _BLOCK_STATS.update(insns=collections.Counter(), runs=collections.Counter(), ends=collections.Counter(), lens=collections.Counter())
+        def _report():
+            import sys
+            for k, c in _BLOCK_STATS.items():
+                print("[block_stats] %s: %s" % (k, sorted(c.items(), key=lambda kv: -kv[1])[:40]), file=sys.stderr)
+        atexit.register(_report)
+    st = _BLOCK_STATS
+    in_run = set(k for r in runs for k in r)
+    st["insns"]["total"] += len(block_order)
+    st["insns"]["in a run"] += len(in_run)
+    for k in block_order:
+        if k not in in_run:
+            st["insns"]["not in a run: " + why.get(k, "member but alone (run of one)")] += 1
+    for r in runs:
+        st["runs"]["runs"] += 1
+        st["lens"][min(len(r), 24)] += 1
+        last = r[-1]
+        nxt = [sk for sk in cfg.blocks[last].successors]
+        if not nxt:
+            st["ends"]["no successor"] += 1
+        else:
+            n = nxt[0]
+            st["ends"]["next: " + (why.get(n, "member (join point / run cap)") if n not in in_run else "in another run")] += 1
+
+
 def _plan_block_runs(cfg, block_order, block_lines, block_per_insn_ir, bank, rom, mod_by_pc24, hook_by_pc24, live_sites, entry, plain=False):
     """{first key: [member records]} of the runs that block mode merges (v2/block_runs.py): no-access instructions, and on plain boards
     (`plain`) instructions with data or stack accesses too, whose runtime I/O guard sends them to their own per-instruction block."""
@@ -82,37 +114,58 @@ def _plan_block_runs(cfg, block_order, block_lines, block_per_insn_ir, bank, rom
     from v2.region_pacing import plan, data_bytes, mmio_guard, static_mmio
     from v2.region_pointers import MODES as _PTR_MODES
     info = {}
+    why = {}   # key -> why it is not a member (SNESRECOMP_BLOCK_STATS)
 
     def member(key):
+        r = member_(key)
+        if r is None and key not in why:
+            why[key] = "other"
+        return r
+
+    def member_(key):
         pairs = block_per_insn_ir.get(key, [])
         if len(pairs) != 1:
+            why[key] = "not one instruction"
             return None
         insn = pairs[0][0]
         pc24 = (bank << 16) | (key.pc & 0xFFFF)
         live = pc24 in live_sites
         nacc = data_bytes(insn)
         if pc24 in mod_by_pc24 or pc24 in hook_by_pc24 or _irq_poll_sees_old_i(insn, live) or (nacc != 0 and not plain):
+            why[key] = "hook/mod/irq-poll-sees-old-I" if (pc24 in mod_by_pc24 or pc24 in hook_by_pc24 or _irq_poll_sees_old_i(insn, live)) else "access (consumer board)"
             return None
-        if nacc is None or (nacc and (static_mmio(insn) or insn.mode in _PTR_MODES)):
+        if nacc is None:
+            why[key] = "flow/tiered/special (" + ("branch" if insn.mnem.startswith("B") or insn.mnem in ("JMP", "JSR", "JSL", "JML") else "return" if insn.mnem in ("RTS", "RTL", "RTI") else "other") + ")"
+            return None
+        if nacc and static_mmio(insn):
+            why[key] = "static I/O address"
+            return None
+        if nacc and insn.mode in _PTR_MODES:
+            why[key] = "pointer mode"
             return None
         cyc = _block_cycle_const(pairs)
         pl = plan(insn, block_lines[key], cyc, live_operand=live)
         if pl is None or not cyc or pl[2]:
+            why[key] = "no paced plan"
             return None
         try:
             po = rom_offset(bank, (key.pc - 1) & 0xFFFF)
             if po < len(rom) and rom[po] == 0x28:
+                why[key] = "after PLP"
                 return None   # after a PLP the flags are checked at the head (the per-instruction path does)
         except AssertionError:
             pass
         ml = block_runs.member_lines(insn, pl[1], access=plain)
         if ml is None:
+            why[key] = "excluded mnemonic or body shape (%s)" % insn.mnem
             return None
         info[key] = (insn, ml[0], ml[1], cyc, pl[0], mmio_guard(insn) if nacc else None, nacc)
         return ml
 
     runs = block_runs.build_runs(block_order, member, _label_for, lambda k: info[k][0].length,
                                  lambda k: cfg.blocks[k].predecessors, entry)
+    if os.environ.get("SNESRECOMP_BLOCK_STATS"):
+        _block_stats(cfg, block_order, runs, why, info)
     return {run[0]: [(k,) + info[k] for k in run] for run in runs}
 
 

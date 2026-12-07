@@ -57,3 +57,11 @@ def test_plain_board_keeps_static_io_and_flow_out_of_runs(monkeypatch):
     monkeypatch.setattr(bus_pattern, "PUBLISH_GRANULARITY", "block")
     c = _emit("A9128D0021A9338D012160")                              # STA $2100 is I/O for sure: not a member
     assert "CPU_AOT_BLK_FITS" not in c or "2100" not in c[c.index("CPU_AOT_BLK_FITS"):c.index("_i:")]
+
+
+def test_plain_board_merges_stack_ops(monkeypatch):
+    monkeypatch.setattr(bus_pattern, "board_has_consumer", lambda rom, mapping: False)
+    monkeypatch.setattr(bus_pattern, "PUBLISH_GRANULARITY", "block")
+    c = _emit("A9124868AA60")                                        # LDA #; PHA; PLA; TAX; RTS: stack ops are members
+    head = c[c.index("L_8000_M1X1:"):c.index("L_8000_M1X1_i:")]
+    assert "cpu_trace_stack_op" in head and head.count("cpu->S >= 0x1FFBu") == 2

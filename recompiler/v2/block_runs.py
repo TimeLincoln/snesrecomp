@@ -21,7 +21,7 @@ _EXCLUDE = {"RTS", "RTL", "RTI", "BRK", "COP", "WAI", "STP", "XCE", "WDM", "PLP"
 _GOTO = re.compile(r"goto (L_\w+);")
 _FORBID = re.compile(r"\b(goto|return)\b|cpu_clock_charge|cpu_add_aot_master_cycles|cpu->cycles|cpu_trace|cpu_aot_")
 # an access member (plain boards): its body charges its own dynamic extras (direct-page low byte, page crossing) and its paced accesses
-_FORBID_ACC = re.compile(r"\b(goto|return)\b|cpu_trace|cpu_aot_|interp_|RecompStack")
+_FORBID_ACC = re.compile(r"\b(goto|return)\b|cpu_trace_block|cpu_aot_|interp_|RecompStack")
 _ACC_NAMES = {"LDA", "STA", "ORA", "AND", "EOR", "ADC", "SBC", "CMP", "BIT", "STZ", "LDX", "LDY", "STX", "STY", "CPX", "CPY",
               "ASL", "LSR", "ROL", "ROR", "INC", "DEC", "TSB", "TRB",
               "PHA", "PLA", "PHX", "PLX", "PHY", "PLY", "PHB", "PLB", "PHD", "PLD", "PHK", "PHP"}
