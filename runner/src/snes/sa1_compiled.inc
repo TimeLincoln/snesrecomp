@@ -192,7 +192,7 @@ static void sa1c_store_regs(const Sa1C *S, Interp816 *c) {
 
 static void sa1c_enter(Sa1 *sa1, Sa1C *S, uint64_t target) {
   sa1c_load_regs(S, sa1->cpu);
-  S->clk = S->t0 = S->dev_clk = sa1->master_clock;
+  S->clk = S->clk0 = S->t0 = S->dev_clk = sa1->master_clock;
   S->pfu_t0 = UINT64_MAX;
   S->pf = (Sa1cPf *)(void *)&sa1->fetch;
   S->gfrom = sa1->grant_from;
@@ -208,7 +208,8 @@ static void sa1c_leave(Sa1 *sa1, Sa1C *S, uint32_t pc24) {
   sa1c_store_regs(S, c);
   c->k = (uint8_t)(pc24 >> 16);
   c->pc = (uint16_t)pc24;
-  const uint64_t clocks = S->clk - sa1->master_clock;
+  const uint64_t clocks = S->clk - S->clk0;
+  S->clk0 = S->clk;
   if (S->clk > S->dev_clk) timer_advance(sa1, (uint32_t)(S->clk - S->dev_clk));
   S->dev_clk = S->clk;
   sa1->master_clock = S->clk;

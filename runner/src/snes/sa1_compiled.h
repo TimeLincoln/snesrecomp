@@ -61,6 +61,7 @@ struct Sa1C {
   CpuState w;                    /* MUST be first (generated code reaches S from `cpu` by cast) */
   Sa1 *sa1;
   uint64_t clk;                  /* the SA-1's master clock, advanced by the inline timing */
+  uint64_t clk0;                 /* the clock the run was entered at */
   uint64_t t0;                   /* the clock at the start of the instruction being made (restored on a stop) */
   uint64_t lim[4];               /* per memory id: the latest clock an access may end at (grant, event, target) */
   uint64_t lim_time;             /* the same without the grant: events and target */

@@ -19,22 +19,22 @@
 #define SA1C_HI(a)        (((a) & 0xff0000u) | (((a) + 1u) & 0xffffu))   /* the high byte of a word wraps inside its bank */
 
 /* Timing only (a cycle whose effect the generator performs itself: flow instructions). */
-#define SA1C_T(a)         do { if (!sa1c_time_acc(S, (a))) goto SA1C_AB; } while (0)
+#define SA1C_T(a)         do { if (!sa1c_time_acc(S, (a))) { goto SA1C_AB; } } while (0)
 #define SA1C_I()          sa1c_internal(S)
-#define SA1C_F(a, byte)   do { if (!sa1c_fetch(S, (a), (byte))) goto SA1C_AB; } while (0)
+#define SA1C_F(a, byte)   do { if (!sa1c_fetch(S, (a), (byte))) { goto SA1C_AB; } } while (0)
 
-#define SA1C_RD8(b, a) ({ const uint32_t _a = SA1C_ADDR(b, a); if (!sa1c_time_acc(S, _a)) goto SA1C_AB; sa1c_rd(S, _a); })
+#define SA1C_RD8(b, a) ({ const uint32_t _a = SA1C_ADDR(b, a); if (!sa1c_time_acc(S, _a)) { goto SA1C_AB; } sa1c_rd(S, _a); })
 #define SA1C_RD16(b, a) ({ const uint32_t _a = SA1C_ADDR(b, a), _h = SA1C_HI(_a); \
-  if (!sa1c_time_acc(S, _a)) goto SA1C_AB; if (!sa1c_time_acc(S, _h)) goto SA1C_AB; \
+  if (!sa1c_time_acc(S, _a)) { goto SA1C_AB; } if (!sa1c_time_acc(S, _h)) { goto SA1C_AB; } \
   const uint8_t _lo = sa1c_rd(S, _a); (uint16_t)(_lo | ((uint16_t)sa1c_rd(S, _h) << 8)); })
 #define SA1C_WR8(b, a, v) do { const uint32_t _a = SA1C_ADDR(b, a); const uint8_t _v = (uint8_t)(v); \
-  if (!sa1c_time_acc(S, _a)) goto SA1C_AB; sa1c_wr(S, _a, _v); } while (0)
+  if (!sa1c_time_acc(S, _a)) { goto SA1C_AB; } sa1c_wr(S, _a, _v); } while (0)
 #define SA1C_WR16(b, a, v) do { const uint32_t _a = SA1C_ADDR(b, a), _h = SA1C_HI(_a); const uint16_t _v = (uint16_t)(v); \
-  if (!sa1c_time_acc(S, _a)) goto SA1C_AB; if (!sa1c_time_acc(S, _h)) goto SA1C_AB; \
+  if (!sa1c_time_acc(S, _a)) { goto SA1C_AB; } if (!sa1c_time_acc(S, _h)) { goto SA1C_AB; } \
   sa1c_wr(S, _a, (uint8_t)_v); sa1c_wr(S, _h, (uint8_t)(_v >> 8)); } while (0)
 /* A read-modify-write writes the high byte first (the shape's order). */
 #define SA1C_WR16R(b, a, v) do { const uint32_t _a = SA1C_ADDR(b, a), _h = SA1C_HI(_a); const uint16_t _v = (uint16_t)(v); \
-  if (!sa1c_time_acc(S, _h)) goto SA1C_AB; if (!sa1c_time_acc(S, _a)) goto SA1C_AB; \
+  if (!sa1c_time_acc(S, _h)) { goto SA1C_AB; } if (!sa1c_time_acc(S, _a)) { goto SA1C_AB; } \
   sa1c_wr(S, _h, (uint8_t)(_v >> 8)); sa1c_wr(S, _a, (uint8_t)_v); } while (0)
 
 #define cpu_read8(c, b, a)        SA1C_RD8(b, a)
