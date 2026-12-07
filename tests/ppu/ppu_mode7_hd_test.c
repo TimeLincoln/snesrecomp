@@ -56,6 +56,7 @@ static void setup(void) {
   p.screenEnabled[0] = 1;
   p.m7matrix[0] = p.m7matrix[3] = 512;
   for (int i = 0; i < 128; ++i) p.oam[2 * i] = 0xf000;
+  PpuSpriteListsInvalidate(&p);
   for (int i = 0; i < 0x4000; ++i) p.vram[i] = 1;
   for (unsigned i = 0; i < 64; ++i) p.vram[64 + i] |= (i + 1) << 8;
   for (unsigned i = 0; i < 256; ++i) p.cgram[i] = (uint16_t)((i & 31) | ((i >> 5) << 5));
@@ -135,6 +136,7 @@ static void sprite(unsigned priority) {
   p.obsel = 3; /* Sprite tile data at word $6000, outside the Mode 7 map. */
   p.oam[0] = 0;
   p.oam[1] = (uint16_t)(priority << 12);
+  PpuSpriteListsInvalidate(&p);
   for (unsigned y = 0; y < 8; ++y) p.vram[0x6000 + y] = 0x00ff;
   p.cgram[129] = 0x7c00;
 }

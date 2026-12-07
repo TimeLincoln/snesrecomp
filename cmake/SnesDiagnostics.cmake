@@ -1,5 +1,8 @@
 # One configuration property owns all forensic histories. Functional health
 # counters, replay recording, mod hooks and writes remain available to players.
+# Reverse-debugger step loop (debug_server.h SNESRECOMP_REVERSE_DEBUG): OFF in every release build; it only takes effect
+# together with the debug rings, because the debug server it calls into is part of those.
+option(SNESRECOMP_REVERSE_DEBUG "Build the interpreter's reverse-debugger step loop variant (needs the debug rings)" OFF)
 add_compile_definitions(SNESRECOMP_TRACE=$<BOOL:${SNESRECOMP_DEBUG_RINGS}>)
 list(APPEND SNESRECOMP_RUNNER_SOURCES
     "$<${SNESRECOMP_DEBUG_RINGS}:${SNESRECOMP_RUNNER_ROOT}/src/debug_server.c>"

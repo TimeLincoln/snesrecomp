@@ -42,6 +42,7 @@ int main(int argc, char **argv) {
     ppu_write(p, 0, 0x0f);
     /* H=4: range evaluation fetches sprite1's X byte; CPU latch still walks. */
     clock_h = 4; p->oam[2] = 0x3412; p->oam[5] = 0x7856;
+    PpuSpriteListsInvalidate(p);
     p->oamAdr = 5; p->oamInHigh = false; p->oamSecondWrite = false;
     assert(ppu_read(p, 0x38) == (on ? 0x12 : 0x56));
     assert(p->oamAdr == 5 && p->oamSecondWrite);

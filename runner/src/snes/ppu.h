@@ -176,6 +176,22 @@ typedef struct WindowLayer {
 #define PPU_SAVESTATE_REGS_SIZE 0x40
 #define PPU_SAVESTATE_MEM_SIZE 0x10420
 
+
+/* Derived OBJ range-test data: for each of 256 lines, a 128-bit set of the
+ * sprites whose vertical range covers it (the "row < height" test of OBJ
+ * evaluation, from Y, the size bit, OBSEL size and OBJ interlace). Patched
+ * where OAM or the size configuration changes; line evaluation only reads it.
+ * Not part of any save state. */
+typedef struct PpuSpriteLists {
+  uint8_t valid;
+  uint8_t key;          /* OBSEL size bits | (OBJ interlace << 3) the sets were built for */
+  uint8_t dirty[16];    /* sprites whose Y or size bit may have changed (set by OAM writes) */
+  uint8_t shadowY[128]; /* Y the line sets were built from, per sprite */
+  uint8_t shadowHi[32]; /* high OAM bytes the line sets were built from */
+  uint8_t covH[128];    /* rows applied per sprite (0 = none) */
+  uint64_t line[256][2];
+} PpuSpriteLists;
+
 struct Ppu {
   // Snes registers. Saved to snapshot. Need to be stable
   // -- START OF SNAPSHOT, 0x40 bytes
@@ -342,6 +358,9 @@ struct Ppu {
   uint8_t lastMosaicModulo;
   uint8_t lastBrightnessMult;
   bool lineHasSprites;
+  /* Derived (rule 5: never saved; zero = invalid, rebuilt on use after a
+   * load or reset). Per-line OBJ range candidates, see PpuSpriteLists. */
+  PpuSpriteLists spriteLists;
   // Active kPpuRenderFlags_* set by PpuBeginDrawing. Kept outside the stable
   // snapshot region because it is host rendering policy, not emulated state.
   uint32_t renderFlags;
@@ -728,6 +747,9 @@ void ppu_wlog_position(uint32_t *frame, int16_t *line);
 void ppu_saveload(Ppu *ppu, SaveLoadInfo *sli);
 void PpuBeginDrawing(Ppu *ppu, uint8_t *pixels, size_t pitch, uint32_t render_flags);
 void PpuResetWidescreenOamHistory(Ppu *ppu);
+/* Call after writing ppu->oam / highOam / obsel / setini other than through
+ * ppu_write: drops the derived sprite lists so the next line rebuilds them. */
+void PpuSpriteListsInvalidate(Ppu *ppu);
 
 /* Rollback seam for PPU state that lives WITHIN a frame.
  *

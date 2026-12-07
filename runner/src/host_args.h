@@ -64,6 +64,7 @@ typedef struct SnesrecompHostArgs {
   const char *load_state;
   const char *resume_state;
   int start_paused;           /* --paused */
+  int crash_log;              /* --crash-log */
   int force_launcher;         /* --launcher */
   int no_launcher;            /* --no-launcher */
   /* Headless capture (see desktop/headless_capture.h). All optional. */

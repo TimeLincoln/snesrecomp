@@ -34,6 +34,7 @@
 #include "common_cpu_infra.h"  /* cpu_arm_aot_resume / cpu_take_aot_resume */
 #include "snes/snes.h"
 #include "snes/cart.h"
+#include "snes/bus_class.inc"
 #include "snes/cx4.h"
 
 #ifndef SNESRECOMP_CPU_HW_DIAGNOSTICS
@@ -269,10 +270,14 @@ static inline void wlog_note(uint8 bank, uint16 addr, uint16 v, int width) {
  * be routed through the framework's WriteReg/ReadReg dispatch. The HW
  * register window is $2000-$5FFF in low banks ($00-$3F, $80-$BF). */
 static int is_hw_reg(uint8 bank, uint16 addr) {
+#if SNESRECOMP_BUS_CLASS_TABLE
+    return (cart_bus_class(bank, addr) & BUS_HW) != 0;
+#else
     if (addr < 0x2000 || addr >= 0x6000) return 0;
     if (bank <= 0x3F) return 1;
     if (bank >= 0x80 && bank <= 0xBF) return 1;
     return 0;
+#endif
 }
 
 /* Map a 24-bit logical address onto a g_sram offset for cart battery
@@ -428,8 +433,29 @@ static uint16 cpu_latch_read16(CpuState *cpu, uint16 value) {
     return value;
 }
 
+/* A ROM byte the page table claims on a plain cart (rom_page_ptr: never banks $7E/$7F, never chip pages), or NULL. Below $8000
+ * only the non-system banks, and not where cart battery RAM claims the address: the same test cpu_read8_plain_rom always made. */
+static inline uint8 *cpu_rom_page_byte(Cart *cart, uint8 bank, uint16 addr) {
+#if SNESRECOMP_ROM_PAGE_TABLE
+    if (cart && cart->romPagePlain) {
+        uint8 *p = cart_rom_page_ptr(cart, bank, addr);
+        if (p && (addr >= 0x8000 || ((bank & 0x7F) >= 0x40 && cpu_sram_offset(bank, addr) < 0)))
+            return p;
+    }
+#else
+    (void)cart; (void)bank; (void)addr;
+#endif
+    return NULL;
+}
+
 bool cpu_read8_plain_rom(CpuState *cpu, uint8 bank, uint16 addr, uint8 *out) {
     Cart *cart = g_snes ? g_snes->cart : NULL;
+    uint8 *fast = cpu_rom_page_byte(cart, bank, addr);
+    if (fast) {   /* one load and add; the bus address is one store */
+        cart->cpuBusAddress = ((uint32_t)bank << 16) | addr;
+        *out = cpu_latch_read8(cpu, *fast);
+        return true;
+    }
     /* Restrict to the ROM windows cpu_read8 hands to RomPtr: $8000-$FFFF, and
      * below $8000 only in the non-system banks ($40-$7D, $C0-$FF: HiROM full
      * banks, LoROM mirrors) unless SRAM claims the address. In the system
@@ -462,8 +488,13 @@ static bool cpu_cart_open_bus_window(uint8 bank, uint16 addr) {
 }
 
 uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
-    if (g_snes && g_snes->cart)
-        cart_note_cpu_bus(g_snes->cart, bank, addr);
+    if (g_snes && g_snes->cart) {
+        Cart *cart = g_snes->cart;
+        cart_note_cpu_bus(cart, bank, addr);
+        /* A plain-cart ROM page: what the chain below ends in (RomPtr) for these addresses, without deriving it again. */
+        uint8 *fast = cpu_rom_page_byte(cart, bank, addr);
+        if (fast) return cpu_latch_read8(cpu, *fast);
+    }
     int off = cpu_wram_offset(bank, addr);
     if (off >= 0) return cpu_latch_read8(cpu, cpu->ram[off]);
     if (is_hw_reg(bank, addr)) {

@@ -226,7 +226,9 @@ uint64_t snesrecomp_host_now_ns(void) {
 
 static uint64_t s_interp816_insns;
 static uint64_t s_interp816_cycles;
+#ifdef SNESRECOMP_INTERP_PROFILE
 uint64_t s_interp816_opcodes_run = 0; /* dev perf: per-bridge-call opcode count */
+#endif
 uint64_t interp816_insns_total(void)  { return s_interp816_insns; }
 uint64_t interp816_cycles_total(void) { return s_interp816_cycles; }
 
@@ -272,17 +274,44 @@ uint64_t interp816_domain_insns(Interp816Domain domain) {
  * it because a page that is all long-cycle opcodes and a page that is a tight
  * two-cycle loop want different fixes. */
 #define INTERP816_PAGE_COUNT 0x10000u
+/* Build switches (rule 6: no per-instruction diagnostics in a release build).
+ *   SNESRECOMP_INTERP_PROFILE      the dev samplers: PC hash sampler (SNESRECOMP_PHASE_MS), opcode-cost histogram
+ *                                  (SNESRECOMP_INTERP_OPCODE_HIST), the per-bridge-call opcode counter.
+ *   SNESRECOMP_INTERP_PAGE_TALLY   the per-page cycle/instruction map read by the debug server; defaults on with the
+ *                                  profile build or the debug rings (SNESRECOMP_TRACE), off in release. A test that
+ *                                  reads the tallies sets it to 1 on its command line.
+ * With a switch off the accessors return 0 and the code is not compiled; emulated state is not involved. */
+#ifndef SNESRECOMP_INTERP_PAGE_TALLY
+#if defined(SNESRECOMP_INTERP_PROFILE) || (defined(SNESRECOMP_TRACE) && SNESRECOMP_TRACE)
+#define SNESRECOMP_INTERP_PAGE_TALLY 1
+#else
+#define SNESRECOMP_INTERP_PAGE_TALLY 0
+#endif
+#endif
+#if SNESRECOMP_INTERP_PAGE_TALLY
 static uint64_t s_interp_page_cycles[INTERP816_PAGE_COUNT];
 static uint64_t s_interp_page_insns[INTERP816_PAGE_COUNT];
+#endif
 
 uint64_t interp816_page_cycles(unsigned page) {
+#if SNESRECOMP_INTERP_PAGE_TALLY
     return page < INTERP816_PAGE_COUNT ? s_interp_page_cycles[page] : 0;
+#else
+    (void)page;
+    return 0;
+#endif
 }
 uint64_t interp816_page_insns(unsigned page) {
+#if SNESRECOMP_INTERP_PAGE_TALLY
     return page < INTERP816_PAGE_COUNT ? s_interp_page_insns[page] : 0;
+#else
+    (void)page;
+    return 0;
+#endif
 }
 unsigned interp816_page_count(void) { return INTERP816_PAGE_COUNT; }
 
+#ifdef SNESRECOMP_INTERP_PROFILE
 /* Dev hotspot sampler (SNESRECOMP_PHASE_MS): top EXACT PCs executed by the
  * interpreter, dumped via interp816_perf_dump(). Keyed by a 12-bit hash of
  * the full pc24 so the dump shows the precise hot instruction, not a page. */
@@ -347,9 +376,55 @@ void interp816_opcode_hist_dump(void) {
     memset(s_oh_tot, 0, sizeof(s_oh_tot));
 }
 
+#endif /* SNESRECOMP_INTERP_PROFILE */
+
+/* The four power/interrupt request flags (irqWanted, nmiWanted, waiting, stopped) are adjacent bytes: one load of
+ * the four is the "pending word". Zero (the case of nearly every instruction) is the only thing the step tests;
+ * the cases are sorted out in interp816_runPending. The word is read from the flags themselves, so a flag set or
+ * cleared anywhere (WAI/STP, an interrupt taken, the SA-1 control writes) is seen at once and no mirror can go
+ * stale (rule 5: no field added to the saved block). */
+_Static_assert(sizeof(bool) == 1 && offsetof(Interp816, nmiWanted) == offsetof(Interp816, irqWanted) + 1 &&
+               offsetof(Interp816, waiting) == offsetof(Interp816, irqWanted) + 2 &&
+               offsetof(Interp816, stopped) == offsetof(Interp816, irqWanted) + 3,
+               "Interp816 request flags must be four adjacent bytes");
+static inline uint32_t interp816_pendingWord(const Interp816* cpu) {
+  uint32_t w;
+  memcpy(&w, &cpu->irqWanted, sizeof w);
+  return w;
+}
+
+/* The old per-flag prologue, run only when the pending word is not zero. Returns true with *ret set when the
+ * opcode slot was used up (stopped, still waiting, or an interrupt taken); false to run the opcode. */
+static bool interp816_runPending(Interp816* cpu, int* ret) {
+  if(cpu->stopped) { *ret = 1; return true; }
+
+  bool interruptPending = cpu->nmiWanted || cpu->irqWanted;
+  if(cpu->waiting) {
+    if(!interruptPending) { *ret = 1; return true; }
+    cpu->waiting = false;
+  }
+
+  if(cpu->nmiWanted) {
+    cpu->nmiWanted = false;
+    cpu->cyclesUsed = 7;
+    interp816_doInterrupt(cpu, false);
+    *ret = cpu->cyclesUsed;
+    return true;
+  }
+  if(!cpu->i && cpu->irqWanted) {
+    cpu->irqWanted = false;
+    cpu->cyclesUsed = 7;
+    interp816_doInterrupt(cpu, true);
+    *ret = cpu->cyclesUsed;
+    return true;
+  }
+  return false;
+}
+
 int interp816_runOpcode(Interp816* cpu) {
   s_imm.cpu = NULL;
   cpu->cyclesUsed = 0;
+#ifdef SNESRECOMP_INTERP_PROFILE
   s_interp816_opcodes_run++;
   /* getenv() walks the whole environment block on MSVC (~us) - cache it so
    * the hot path pays a branch, not a CRT call, per interpreted instruction.
@@ -368,25 +443,10 @@ int interp816_runOpcode(Interp816* cpu) {
       }
     }
   }
-  if(cpu->stopped) return 1;
-
-  bool interruptPending = cpu->nmiWanted || cpu->irqWanted;
-  if(cpu->waiting) {
-    if(!interruptPending) return 1;
-    cpu->waiting = false;
-  }
-
-  if(cpu->nmiWanted) {
-    cpu->nmiWanted = false;
-    cpu->cyclesUsed = 7;
-    interp816_doInterrupt(cpu, false);
-    return cpu->cyclesUsed;
-  }
-  if(!cpu->i && cpu->irqWanted) {
-    cpu->irqWanted = false;
-    cpu->cyclesUsed = 7;
-    interp816_doInterrupt(cpu, true);
-    return cpu->cyclesUsed;
+#endif
+  if(__builtin_expect(interp816_pendingWord(cpu) != 0, 0)) {
+    int r;
+    if(interp816_runPending(cpu, &r)) return r;
   }
 
   uint8_t opcode = interp816_readOpcode(cpu);
@@ -400,13 +460,18 @@ int interp816_runOpcode(Interp816* cpu) {
    * ns spent INSIDE doOpcode per opcode, sampled every 64 instructions so the
    * probe itself doesn't skew the number under test. Dumped via
    * interp816_opcode_hist_dump(). No behaviour change. */
+#ifdef SNESRECOMP_INTERP_PROFILE
   OPCODE_HIST_BEGIN();
+#endif
   for(int i = 0; cpu->idle && i < kIdleAfterOpcode[opcode]; i++) interp816_idle(cpu);
   interp816_doOpcode(cpu, opcode);
   for(int i = 0; cpu->idle && i < kIdleAtEnd[opcode]; i++) interp816_idle(cpu);
+#ifdef SNESRECOMP_INTERP_PROFILE
   OPCODE_HIST_END(opcode);
+#endif
   s_interp816_insns++;
   s_interp816_cycles += (uint64_t)cpu->cyclesUsed;
+#if SNESRECOMP_INTERP_PAGE_TALLY
   {
     /* Charge the page the OPCODE stood on (_pcb), not the post-execute PC,
      * so a branch or a jump is attributed to the routine that issued it. */
@@ -414,6 +479,7 @@ int interp816_runOpcode(Interp816* cpu) {
     s_interp_page_cycles[_pg] += (uint64_t)cpu->cyclesUsed;
     s_interp_page_insns[_pg]++;
   }
+#endif
 #ifdef SNES_COSIM
   { I816RingEnt* e = &g_i816_ring[g_i816_ring_head & (I816_RING_N - 1)];
     e->pc = _pcb; e->op = opcode; e->mf = _mf; e->xf = _xf;
@@ -428,17 +494,28 @@ int interp816_runOpcode(Interp816* cpu) {
 void interp816_tally_skipped(uint32_t pc24, unsigned cycles, uint64_t times) {
   s_interp816_insns += times;
   s_interp816_cycles += (uint64_t)cycles * times;
+#if SNESRECOMP_INTERP_PAGE_TALLY
   const unsigned pg = (unsigned)((pc24 >> 8) & 0xFFFFu);
   s_interp_page_cycles[pg] += (uint64_t)cycles * times;
   s_interp_page_insns[pg] += times;
+#else
+  (void)pc24;
+#endif
 }
 
 int interp816_replayOpcode(Interp816* cpu) {
-  const uint64_t opcodes_run = s_interp816_opcodes_run, insns = s_interp816_insns,
-                 cycles = s_interp816_cycles;
-  const uint32_t cur_pc = g_interp816_cur_pc, sample_skip = s_pc_sample_skip;
+#ifdef SNESRECOMP_INTERP_PROFILE
+  const uint64_t opcodes_run = s_interp816_opcodes_run;
+#endif
+  const uint64_t insns = s_interp816_insns, cycles = s_interp816_cycles;
+  const uint32_t cur_pc = g_interp816_cur_pc;
+#ifdef SNESRECOMP_INTERP_PROFILE
+  const uint32_t sample_skip = s_pc_sample_skip;
+#endif
+#if SNESRECOMP_INTERP_PAGE_TALLY
   const unsigned page = (unsigned)((((uint32_t)cpu->k << 16) | cpu->pc) >> 8) & 0xFFFFu;
   const uint64_t page_cycles = s_interp_page_cycles[page], page_insns = s_interp_page_insns[page];
+#endif
 #ifdef SNES_COSIM
   const uint64_t ring_head = g_i816_ring_head;
 #endif
@@ -447,13 +524,19 @@ int interp816_replayOpcode(Interp816* cpu) {
   cpu->waiting = cpu->stopped = false;
   const int used = interp816_runOpcode(cpu);
   s_imm = imm;
+#ifdef SNESRECOMP_INTERP_PROFILE
   s_interp816_opcodes_run = opcodes_run;
+#endif
   s_interp816_insns = insns;
   s_interp816_cycles = cycles;
   g_interp816_cur_pc = cur_pc;
+#ifdef SNESRECOMP_INTERP_PROFILE
   s_pc_sample_skip = sample_skip;
+#endif
+#if SNESRECOMP_INTERP_PAGE_TALLY
   s_interp_page_cycles[page] = page_cycles;
   s_interp_page_insns[page] = page_insns;
+#endif
 #ifdef SNES_COSIM
   g_i816_ring_head = ring_head;
 #endif

@@ -229,6 +229,57 @@ int main(void) {
     }
   }
 
+  /* Pending word: the stopped/waiting/NMI/IRQ prologue is one test of the four request bytes. Every combination of
+   * the four flags and I gives the outcome the per-flag tests gave: STP wins and costs 1; WAI with nothing pending
+   * costs 1 and keeps waiting; a request ends WAI; NMI is taken first (cleared, vector $9000); IRQ is taken only
+   * with I clear (vector $A000), otherwise it stays pending and the opcode runs. */
+  for (unsigned combo = 0; combo < 32; combo++) {
+    const bool irq = combo & 1, nmi = combo & 2, wait = combo & 4, stop = combo & 8, imask = combo & 16;
+    uint8_t c[] = {0xA9,0x42};
+    Interp816 *p = prep(c, sizeof c);
+    MEM[0xFFFA] = 0x00; MEM[0xFFFB] = 0x90;       /* emulation NMI vector  $9000 */
+    MEM[0xFFFE] = 0x00; MEM[0xFFFF] = 0xA0;       /* emulation IRQ/BRK     $A000 */
+    MEM[0xFFEA] = 0x00; MEM[0xFFEB] = 0x90;       /* native NMI vector     $9000 (prep runs in native mode) */
+    MEM[0xFFEE] = 0x00; MEM[0xFFEF] = 0xA0;       /* native IRQ            $A000 */
+    p->irqWanted = irq; p->nmiWanted = nmi; p->waiting = wait; p->stopped = stop; p->i = imask;
+    const int r = interp816_runOpcode(p);
+    const bool take_nmi = !stop && nmi;
+    const bool take_irq = !stop && !nmi && !imask && irq;
+    if (stop) {
+      CHECK(r == 1 && p->pc == 0x8000 && p->stopped && p->irqWanted == irq && p->nmiWanted == nmi && p->waiting == wait,
+            "pending combo %u: STP must cost 1 and change nothing (r=%d pc=%04X)", combo, r, p->pc);
+    } else if (wait && !irq && !nmi) {
+      CHECK(r == 1 && p->pc == 0x8000 && p->waiting, "pending combo %u: idle WAI must cost 1 and keep waiting", combo);
+    } else if (take_nmi) {
+      CHECK(r >= 7 && p->pc == 0x9000 && !p->nmiWanted && !p->waiting && p->irqWanted == irq,
+            "pending combo %u: NMI taken (r=%d pc=%04X)", combo, r, p->pc);
+    } else if (take_irq) {
+      CHECK(r >= 7 && p->pc == 0xA000 && !p->irqWanted && !p->waiting,
+            "pending combo %u: IRQ taken (r=%d pc=%04X)", combo, r, p->pc);
+    } else {
+      CHECK(p->pc == 0x8002 && (p->a & 0xFF) == 0x42 && !p->waiting && p->irqWanted == irq && !p->nmiWanted,
+            "pending combo %u: opcode must run with the request left as it was (pc=%04X)", combo, p->pc);
+    }
+  }
+  printf("pending word: all 32 flag combinations\n");
+
+  /* The release-build counters (instructions and cycles run) follow the scripted stream whichever profile
+   * switches are built: LDA #$01 ; INX ; NOP ; BRA -2 run 8 times. */
+  { uint8_t c[] = {0xA9,0x01, 0xE8, 0xEA, 0x80,0xFD};
+    Interp816 *p = prep(c, sizeof c);
+    const uint64_t i0 = interp816_insns_total(), c0 = interp816_cycles_total();
+    uint64_t sum = 0;
+    for (int i = 0; i < 8; i++) sum += (uint64_t)interp816_runOpcode(p);
+    CHECK(interp816_insns_total() - i0 == 8, "insn counter advanced %llu, exp 8",
+          (unsigned long long)(interp816_insns_total() - i0));
+    CHECK(interp816_cycles_total() - c0 == sum, "cycle counter advanced %llu, exp %llu",
+          (unsigned long long)(interp816_cycles_total() - c0), (unsigned long long)sum);
+    /* The page map is zero unless the tally switch is built; when built it holds the same cycles. */
+    const uint64_t pg = interp816_page_cycles(0x00) + interp816_page_cycles(0x80) + interp816_page_cycles(0x7F);
+    CHECK(pg == 0 || pg >= sum, "page tally %llu inconsistent with %llu cycles", (unsigned long long)pg,
+          (unsigned long long)sum);
+    printf("counters follow the scripted stream\n"); }
+
   printf("\n==== interp816 Phase-0: %d/%d checks passed ====\n", g_check - g_fail, g_check);
   if (g_fail) { printf("RESULT: FAIL (%d)\n", g_fail); return 1; }
   printf("RESULT: PASS\n");
