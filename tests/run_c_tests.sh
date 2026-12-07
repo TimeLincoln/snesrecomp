@@ -355,6 +355,7 @@ echo "=== interpreter and bridge ==="
     "$ROOT/runner/src/snes/interp_handback_stats.c" \
     "$ROOT/runner/src/snes/cx4.c" \
     -lm -o "$OUT/bridge_test"
+BRIDGE_TEST_NO_PATTERN=1 "$OUT/bridge_test"   # the same cases with every cycle its own entry
 "$OUT/bridge_test"
 
 echo "=== AOT cycle shape table (derived from interp816) ==="

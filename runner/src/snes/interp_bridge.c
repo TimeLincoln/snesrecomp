@@ -2617,7 +2617,6 @@ static void bridge_alog_resolve(AotRecord *r, uint8_t op) {
 
 /* SNESRECOMP_SA1_PATTERN_LOCKS=0: every cycle is its own entry (the default is one pattern entry per run of cycles). */
 static int s_pattern_locks = -1;
-static int s_pattern_hash = -1;
 
 /* The cycles [logged, upto) of s_alog.cy as ONE pattern entry through the log call (cpu_log_append_pattern): the same cycles, at the
  * same clocks, with the same bus addresses (an internal cycle keeps the one before it) as the per-cycle path below would publish, when
@@ -2628,8 +2627,6 @@ static bool bridge_alog_emit_pattern(unsigned upto) {
     if (s_pattern_locks < 0) {
         const char *e = getenv("SNESRECOMP_SA1_PATTERN_LOCKS");
         s_pattern_locks = !(e && e[0] == '0');
-        const char *h = getenv("SNESRECOMP_SA1_LOG_HASH");
-        s_pattern_hash = h && *h;
     }
     if (!s_pattern_locks || !cart->noteCpuPattern) return false;
     if (s_sa1_refresh_pending || s_sa1_refresh_logged) return false;
@@ -2659,7 +2656,7 @@ static bool bridge_alog_emit_pattern(unsigned upto) {
     pat.own = (uint16_t)total;
     pat.first_addr = addr[0];
     pat.last_addr = cur;
-    pat.addr = s_pattern_hash ? addr : NULL;
+    pat.addr = addr;   /* the call is made from this frame */
     cpu_log_append_pattern(cart, i0 + s_alog.off, &pat);
     s_sa1_bus_adr = cur;
     s_ses_end = i0 + s_alog.off + total;

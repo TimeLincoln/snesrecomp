@@ -78,7 +78,7 @@ typedef struct Sa1Pattern {
   uint8_t len[SA1_PATTERN_MAX], mem[SA1_PATTERN_MAX];
   uint16_t own;               /* sum of len */
   uint32_t first_addr, last_addr;   /* the opcode fetch; the address on the bus after the last cycle */
-  const uint32_t *addr;       /* the bus address of every cycle, or NULL (only the log hash needs them: SNESRECOMP_SA1_LOG_HASH) */
+  const uint32_t *addr;       /* the bus address of every cycle (valid during the call), or NULL: then only first_addr and last_addr are known */
 } Sa1Pattern;
 void sa1_note_cpu_pattern(Sa1 *sa1, uint64_t start, const Sa1Pattern *pattern);
 /* SA-1 accesses on shared memory, grant hits (answered with one compare), queries made (ownership lookups). */
