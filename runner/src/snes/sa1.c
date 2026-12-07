@@ -1029,9 +1029,9 @@ void sa1_grant_stats(uint64_t out[3]) { out[0] = s_gr_access; out[1] = s_gr_hit;
 static uint64_t s_ls_sleeps, s_ls_iters, s_ls_queries, s_ls_deferred;
 void sa1_loop_sleep_stats(uint64_t out[4]) { out[0] = s_ls_sleeps; out[1] = s_ls_iters; out[2] = s_ls_queries; out[3] = s_ls_deferred; }
 static uint64_t loop_quiet_until(const Sa1 *sa1, uint64_t w0, unsigned mem, uint64_t cap);
-static int s_grants_on = -1;   /* SNESRECOMP_SA1_GRANTS=0: every query is a lookup */
+static int s_grants_on = -1;   /* SNESRECOMP_SA1_GRANTS=1 turns grants on: measured, they cost more instructions than the lookups they save, so off by default */
 static void grant_make(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
-  if (s_grants_on < 0) { const char *e = getenv("SNESRECOMP_SA1_GRANTS"); s_grants_on = !(e && e[0] == '0'); }
+  if (s_grants_on < 0) { const char *e = getenv("SNESRECOMP_SA1_GRANTS"); s_grants_on = e && e[0] == '1'; }
   if (!s_grants_on) return;
   const uint64_t until = loop_quiet_until(sa1, t0, 1u << memory, UINT64_MAX);
   if (until <= t1) return;
