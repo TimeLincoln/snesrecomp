@@ -641,6 +641,16 @@ done
     "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
     -o "$OUT/sa1_pattern_lock_test_hash"
 SNESRECOMP_SA1_TIMING=accurate "$OUT/sa1_pattern_lock_test_hash"
+
+echo "=== SA-1 compiled code (compiled instructions against the interpreter; designs/sa1-compile.md) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/sa1/sa1_compiled_test.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
+    -o "$OUT/sa1_compiled_test"
+SNESRECOMP_SA1_TIMING=accurate "$OUT/sa1_compiled_test"
+(cd "$ROOT" && python3 -m pytest tests/v2/test_sa1_target.py -q)
 for mode in fast hybrid; do
   SNESRECOMP_SA1_TIMING=$mode "$OUT/sa1_test"
 done
