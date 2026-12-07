@@ -3840,8 +3840,19 @@ void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
     sli->func(sli, &sa1->step.vector_kind, sizeof(sa1->step.vector_kind));
     sli->func(sli, &sa1->step.count, sizeof(sa1->step.count));
     sli->func(sli, &sa1->step.start, sizeof(sa1->step.start));
-    sli->func(sli, sa1->step.end, sizeof(sa1->step.end));
-    sli->func(sli, sa1->step.value, sizeof(sa1->step.value));
+    /* Only the events already made mean anything: past `count` the arrays hold what an earlier instruction left there (the compiled
+     * tier does not record events), so a save holds zeros. */
+    {
+      uint16_t end[SA1_EVENT_LOG];
+      uint8_t value[SA1_EVENT_LOG];
+      memcpy(end, sa1->step.end, sizeof end);
+      memcpy(value, sa1->step.value, sizeof value);
+      if (!sli->loading)
+        for (uint32_t i = sa1->step.count < SA1_EVENT_LOG ? sa1->step.count : SA1_EVENT_LOG; i < SA1_EVENT_LOG; i++) end[i] = 0, value[i] = 0;
+      sli->func(sli, end, sizeof end);
+      sli->func(sli, value, sizeof value);
+      if (sli->loading) { memcpy(sa1->step.end, end, sizeof end); memcpy(sa1->step.value, value, sizeof value); }
+    }
     sli->func(sli, &sa1->step.pending, sizeof(sa1->step.pending));
     sli->func(sli, &sa1->step.pending_polled, sizeof(sa1->step.pending_polled));
     Interp816 snapshot = *sa1->cpu;   /* host fields (bus handlers) from the live CPU */

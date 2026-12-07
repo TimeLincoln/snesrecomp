@@ -807,6 +807,15 @@ static void restart_reaches_compiled_state(void) {
   sa1_sync_now(a, 3000);
   sa1_sync_now(b, 3000);
   check(same_deep(a, b), "before the restart: compiled == interpreter");
+  {   /* a save holds machine state only: the compiled run and the interpreter's save the same bytes (no event leftovers past `count`) */
+    static Snap sa, sb;
+    memset(&sa, 0, sizeof sa); memset(&sb, 0, sizeof sb);
+    sa.io.func = snap_data; sb.io.func = snap_data;
+    b->step.value[7] = 0x5a; b->step.end[7] = 99;   /* what an interpreted instruction leaves past `count` */
+    sa1_saveload(a, &sa.io);
+    sa1_saveload(b, &sb.io);
+    check(sa.pos == sb.pos && !memcmp(sa.bytes, sb.bytes, sa.pos), "a save of the compiled twin equals the interpreter's");
+  }
   Sa1C *S = a->comp;
   S->lh_off_until = 1234567; S->lh_active = 1; S->lh_head = 0x8403; S->irq_depth = 3; S->nest = 2; S->ipend_valid = 1; S->map_valid = true;
   /* cpu_clock_restart -> cpu_log_restart -> sa1_cpu_log_reset: the log starts over at the clock given; the SA-1's own state is kept */
