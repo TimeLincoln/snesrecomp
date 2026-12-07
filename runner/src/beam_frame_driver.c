@@ -414,7 +414,6 @@ static void log_nmi_entry(uint32_t resume_pc, uint64_t master) {
  * pushes and the two vector bytes, each as long as cpu_interrupt_entry_clocks prices it. `clocks` is that price plus what
  * the interrupted instruction's last cycle took beyond its 6; the sum of the lengths is `clocks`. Taken before the frame is
  * pushed (S is the interrupted stream's). Returns the number of cycles. */
-extern uint64_t g_refresh_charged_upto;
 static unsigned interrupt_sequence_cycles(uint32_t pc24, uint32_t vector_address, uint32_t clocks, uint32_t *adr, uint32_t *len) {
   if (!g_snes || !g_snes->cart || !g_snes->cart->noteCpuCycle) return 0;
   unsigned n = 0;
@@ -471,7 +470,7 @@ static uint32_t interrupt_enter(bool nmi) {
   }
   interp_bridge_irq_poll_reset();
   const uint64_t seq_start = g_cpu.master_cycles;
-  const uint64_t refresh_mark = g_refresh_charged_upto;
+  const uint64_t refresh_mark = seq_start - 1u;
   uint32_t seq_adr[8], seq_len[8];
   const unsigned seq_n = interrupt_sequence_cycles(s_resume_pc, vector_address, clocks, seq_adr, seq_len);
   cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);

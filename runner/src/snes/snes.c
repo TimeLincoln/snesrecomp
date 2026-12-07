@@ -1215,14 +1215,12 @@ static void snes_dma_note_slot(Snes *snes, uint32_t clocks, uint32_t address) {
     s_dma_refresh_next = snes_next_refresh(snes, from - 1u);
     s_dma_refresh_armed = true;
     /* A refresh point that the write's instruction passed after its own cycles (in the opcode fetch that precedes the DMA)
-     * is charged to the CPU clock at the end of the DMA with the others (snes_refresh_charge's watermark): its 40 clocks
-     * come first in the log, before the set-up, so that the log ends where the clock does. One the instruction logged
-     * itself (interp_bridge_sa1_log_shift) is in `from` already. */
-    extern uint64_t g_refresh_charged_upto __attribute__((weak));
+     * is charged to the CPU clock at the end of the DMA with the others (snes_refresh_charge), but is none of the points
+     * the slots cross: its 40 clocks come first in the log, before the set-up, so that the log ends where the clock does.
+     * One the instruction logged itself (interp_bridge_sa1_log_shift) is in `from` already. */
     extern uint32_t interp_bridge_sa1_log_shift(void) __attribute__((weak));
     const uint32_t logged = interp_bridge_sa1_log_shift ? interp_bridge_sa1_log_shift() : 0u;
-    if (&g_refresh_charged_upto && g_refresh_charged_upto && g_refresh_charged_upto < from && !logged &&
-        snes_next_refresh(snes, g_refresh_charged_upto) < from) {
+    if (s_master_clock_charge_hook && !logged && snes_next_refresh(snes, rtl_cpu_master_now() - 1u) < from) {
       snes->cart->noteCpuCycle(snes->cart, from, 40u, address, SA1_CPU_CYCLE_REFRESH);
       s_dma_refresh_shift += 40u;
       from += 40u;
