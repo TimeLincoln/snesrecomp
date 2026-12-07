@@ -3789,7 +3789,10 @@ void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
   sli->func(sli, &sa1->open_bus, sizeof(sa1->open_bus));
   sli->func(sli, &sa1->interrupt_vector_kind,
             sizeof(sa1->interrupt_vector_kind));
-  sli->func(sli, &sa1->extra_cycles, sizeof(sa1->extra_cycles));
+  /* extra_cycles counts the waits of the instruction being run (zeroed where the next one starts, and only the hybrid model
+   * reads it, right after that instruction): between instructions it is a leftover that also depends on which bus address
+   * the lazy sync had learned when the SA-1 read ROM (cpu_bus_owns_rom). Not machine state: a state holds 0. */
+  { uint32_t extra = 0; sli->func(sli, &extra, sizeof(extra)); if (sli->loading) sa1->extra_cycles = 0; }
   sli->func(sli, &sa1->cpu_bus_address, sizeof(sa1->cpu_bus_address));
   sa1->cpu_bus_memory = (uint8_t)cpu_memory(sa1->cpu_bus_address);
   /* v13: an instruction a sync stopped part-way (timed SA-1 models). */

@@ -290,8 +290,32 @@ static void end_interrupt(void) {
   sa1_destroy(chip);
 }
 
+/* A state holds machine state only (rule 5): extra_cycles is the leftover of the last instruction's bus waits (it depends on the
+ * bus address the S-CPU's sync had last learned, so on the sync path), zeroed where the next instruction starts. Two chips that
+ * differ only in it save the same bytes, and a load leaves it zero. */
+static void leftover_not_saved(void) {
+  static uint8_t bw_a[BWRAM_SIZE], bw_b[BWRAM_SIZE];
+  Sa1 *a = boot(bw_a, NULL, 0), *b = boot(bw_b, NULL, 0);
+  a->extra_cycles = 0x2b9f8;
+  b->extra_cycles = 0x5647e7;
+  static Snapshot sa, sb;
+  memset(&sa, 0, sizeof sa); memset(&sb, 0, sizeof sb);
+  sa.io.func = sb.io.func = snapshot_data;
+  sa1_saveload(a, &sa.io);
+  sa1_saveload(b, &sb.io);
+  check(sa.position == sb.position && !memcmp(sa.bytes, sb.bytes, sa.position), "states differing only in extra_cycles are equal");
+  EXPECT(a->extra_cycles, 0x2b9f8, "a save leaves extra_cycles as it is");
+  sa.position = 0; sa.load = true; sa.io.loading = true;
+  b->extra_cycles = 9;
+  sa1_saveload(b, &sa.io);
+  EXPECT(b->extra_cycles, 0, "a load leaves extra_cycles zero");
+  sa1_destroy(a);
+  sa1_destroy(b);
+}
+
 int main(void) {
   fill_rom();
+  leftover_not_saved();
   setenv("SNESRECOMP_SA1_CYCLE_CHECK", "1", 1);
   if (sa1_timing() != SA1_TIMING_ACCURATE) {
     /* The other models move a transfer at the register write. */

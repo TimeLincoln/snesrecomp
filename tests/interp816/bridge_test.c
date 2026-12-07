@@ -4165,6 +4165,23 @@ int main(int argc, char **argv) {
                          (unsigned long long)ref[bad].start - base, ref[bad].length, ref[bad].address, ref[bad].kind);
           else CHECK(1, "%s, %s: %u entries equal", cases[k].what, env[v].what, g_sync_n);
       }
+      /* A state holds no leftover of the last interpreted instruction: the bus-timing counters are zeroed (unless an instruction is
+       * being run), whichever tier ran the instructions before (rule 5). Fields at 40 (u64 bus_master), 48 (u32 bus_cycles), 52
+       * (int bus_timing_active) of the bridge blob. */
+      { uint8_t blob[2048];
+        extern void interp_bridge_rb_state_save(void *), interp_bridge_rb_state_clear_host_history(void *);
+        interp_bridge_rb_state_save(blob);
+        uint64_t master = 0x1800; uint32_t cycles = 3; int active = 0;
+        memcpy(blob + 40, &master, 8); memcpy(blob + 48, &cycles, 4); memcpy(blob + 52, &active, 4);
+        interp_bridge_rb_state_clear_host_history(blob);
+        memcpy(&master, blob + 40, 8); memcpy(&cycles, blob + 48, 4);
+        CHECK(master == 0 && cycles == 0, "a state holds no bus-timing leftover: %llu, %u", (unsigned long long)master, cycles);
+        master = 0x1800; cycles = 3; active = 1;
+        memcpy(blob + 40, &master, 8); memcpy(blob + 48, &cycles, 4); memcpy(blob + 52, &active, 4);
+        interp_bridge_rb_state_clear_host_history(blob);
+        memcpy(&master, blob + 40, 8); memcpy(&cycles, blob + 48, 4);
+        CHECK(master == 0x1800 && cycles == 3, "inside an instruction the counters are kept: %llu, %u", (unsigned long long)master, cycles);
+      }
       /* A state load drops a pending compiled instruction: nothing more of it reaches the log afterwards (what its accesses published stays). */
       { uint8_t blob[2048];
         extern size_t interp_bridge_rb_state_size(void);
