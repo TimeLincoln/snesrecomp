@@ -3740,9 +3740,13 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
          * continuing. Compiled out unless the reverse-debugger build switch is on, and
          * then run only in the loop variant a run selects once a debugger is attached. */
         if (rdb_loop) {
+            /* g_main_cpu_cycles_estimate is saved state (rtl_apu_pace_resync_get) and feeds the netplay probe: the hook's
+             * own +24 per block is debug bookkeeping and must not move it, so a run is the same with the switch on or off. */
+            const uint64_t pace_estimate = g_main_cpu_cycles_estimate;
             sync_interp_to_cpu(&in, cpu);
             debug_on_block_enter(pc_before, in.a, in.x, in.y);
             sync_cpu_to_interp(cpu, &in);
+            g_main_cpu_cycles_estimate = pace_estimate;
         }
 #endif
         /* IRQs are sampled between instructions.  An auto-quiescent whole-

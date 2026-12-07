@@ -1365,7 +1365,12 @@ void cpu_trace_block(CpuState *cpu, uint32_t pc24) {
     /* v2 emits cpu_trace_block() at every block boundary. Feed that existing
      * hook into the bounded Tier-2 TCP ring so reverse-debug builds actually
      * expose the block history they allocate and advertise. */
-    debug_on_block_enter(pc24, cpu->A, cpu->X, cpu->Y);
+    {   /* saved state (rtl_apu_pace_resync_get): the hook's bookkeeping must not move the pacing estimate */
+        extern uint64_t g_main_cpu_cycles_estimate;
+        const uint64_t pace_estimate = g_main_cpu_cycles_estimate;
+        debug_on_block_enter(pc24, cpu->A, cpu->X, cpu->Y);
+        g_main_cpu_cycles_estimate = pace_estimate;
+    }
 #endif
     debug_server_on_trace_block(cpu, pc24);
     cpu_trace_mx_async_check(cpu, pc24);
