@@ -186,6 +186,7 @@ void ppu_saveload(Ppu *ppu, SaveLoadInfo *sli) {
   memcpy(oam_before, ppu->oam, sizeof(oam_before));
   memcpy(high_before, ppu->highOam, sizeof(high_before));
   sli->func(sli, &ppu->cgram, PPU_SAVESTATE_MEM_SIZE);
+  ppu->spriteLists.valid = 0; /* derived data: rebuilt from the loaded OAM */
   if (memcmp(vram_before, ppu->vram, sizeof(vram_before)) != 0) ppu->vramWriteCount++;
   if (memcmp(oam_before, ppu->oam, sizeof(oam_before)) != 0 ||
       memcmp(high_before, ppu->highOam, sizeof(high_before)) != 0)
@@ -3338,6 +3339,163 @@ static bool ppu_objInRange(const Ppu *ppu, const PpuObjPos *o, int line) {
   return (line >= o->y && line < endY) || ((uint8_t)endY < o->y && line < (uint8_t)endY);
 }
 
+/* ---- Per-line sprite candidates (derived; rule 6) ----
+ * OBJ evaluation tests every OAM entry against the line before anything else.
+ * The vertical part of that test depends on Y, the size bit, OBSEL's size mode
+ * and OBJ interlace only, so it is kept as a per-line set of sprites and
+ * patched where one of those changes: ppu_write marks the sprites an OAM write
+ * can affect, and a change of the size configuration rebuilds the table. Line
+ * evaluation reads the sets. The horizontal range test, the 32-sprite and
+ * 34-sliver limits and the $213E flags stay in ppu_evaluateSprites, so the
+ * selected sprites and their order are the same as with the full walk.
+ *
+ *   PPU_SPRITE_WALK_LEGACY=1      select candidates by the old full walk
+ *   PPU_SPRITE_LISTS_GUARD=0      trust the write-time marks only (default 1
+ *                                 also compares Y and the high table against
+ *                                 what the sets were built from each line, so
+ *                                 a direct poke of ppu->oam is still seen)
+ *   PPU_SPRITE_LISTS_VERIFY=1     check the sets against the walk every line
+ */
+#ifndef PPU_SPRITE_WALK_LEGACY
+#define PPU_SPRITE_WALK_LEGACY 0
+#endif
+#ifndef PPU_SPRITE_LISTS_GUARD
+#define PPU_SPRITE_LISTS_GUARD 1
+#endif
+#ifndef PPU_SPRITE_LISTS_VERIFY
+#define PPU_SPRITE_LISTS_VERIFY 0
+#endif
+
+void PpuSpriteListsInvalidate(Ppu *ppu) {
+  if (ppu) ppu->spriteLists.valid = 0;
+}
+
+static inline void ppu_spriteMarkSprite(Ppu *ppu, unsigned slot) {
+  ppu->spriteLists.dirty[(slot >> 3) & 15] |= (uint8_t)(1u << (slot & 7));
+}
+
+/* A high-table byte holds the X bit and size bit of four sprites. */
+static inline void ppu_spriteMarkHighByte(Ppu *ppu, unsigned hidx) {
+  ppu->spriteLists.dirty[(hidx >> 1) & 15] |= (uint8_t)(0xfu << ((hidx & 1) << 2));
+}
+
+/* Rows a sprite covers (what ppu_evaluateSprites compares `row` against). */
+static int ppu_spriteRows(const Ppu *ppu, unsigned slot) {
+  PpuObjPos geo;
+  ppu_objPosition(ppu, (uint8_t)slot, &geo);
+  return PPU_objInterlace(ppu) ? geo.h / 2 : geo.h;
+}
+
+static inline uint8_t ppu_spriteConfigKey(const Ppu *ppu) {
+  return (uint8_t)(PPU_objSize(ppu) | (PPU_objInterlace(ppu) ? 8 : 0));
+}
+
+static void ppu_spriteSetBits(PpuSpriteLists *l, unsigned slot, unsigned y, unsigned rows, bool on) {
+  const uint64_t bit = 1ull << (slot & 63);
+  const unsigned half = slot >> 6;
+  for (unsigned k = 0; k < rows; k++) {
+    if (on) l->line[(y + k) & 255][half] |= bit;
+    else l->line[(y + k) & 255][half] &= ~bit;
+  }
+}
+
+/* Bring one sprite's line coverage in step with the live OAM. */
+static void ppu_spriteRefresh(Ppu *ppu, unsigned slot) {
+  PpuSpriteLists *l = &ppu->spriteLists;
+  const uint8_t y = (uint8_t)(ppu->oam[slot * 2] >> 8);
+  const uint8_t hi = ppu->highOam[slot >> 2];
+  const unsigned shift = (slot & 3) << 1;
+  if (y == l->shadowY[slot] && ((hi ^ l->shadowHi[slot >> 2]) >> shift & 2) == 0)
+    return;
+  ppu_spriteSetBits(l, slot, l->shadowY[slot], l->covH[slot], false);
+  const unsigned rows = (unsigned)ppu_spriteRows(ppu, slot);
+  ppu_spriteSetBits(l, slot, y, rows, true);
+  l->shadowY[slot] = y;
+  l->covH[slot] = (uint8_t)rows;
+  /* Only the size bit of this sprite is recorded as seen. */
+  l->shadowHi[slot >> 2] =
+      (uint8_t)((l->shadowHi[slot >> 2] & ~(2u << shift)) | (hi & (2u << shift)));
+}
+
+static void ppu_spriteRebuildAll(Ppu *ppu) {
+  PpuSpriteLists *l = &ppu->spriteLists;
+  memset(l, 0, sizeof(*l));
+  l->key = ppu_spriteConfigKey(ppu);
+  for (unsigned slot = 0; slot < 128; slot++) {
+    const uint8_t y = (uint8_t)(ppu->oam[slot * 2] >> 8);
+    const unsigned rows = (unsigned)ppu_spriteRows(ppu, slot);
+    ppu_spriteSetBits(l, slot, y, rows, true);
+    l->shadowY[slot] = y;
+    l->covH[slot] = (uint8_t)rows;
+  }
+  for (unsigned b = 0; b < 32; b++) l->shadowHi[b] = ppu->highOam[b] & 0xaa;
+  l->valid = 1;
+}
+
+/* The reference: slots passing the vertical test, in evaluation order. */
+static int ppu_spriteCandidatesWalk(const Ppu *ppu, int line, unsigned first_slot,
+                                    uint8_t *out) {
+  int n = 0;
+  for (unsigned i = 0; i < 128; i++) {
+    const unsigned slot = (first_slot + i) & 127;
+    const uint8_t row = (uint8_t)(line - (ppu->oam[slot * 2] >> 8));
+    if (row < ppu_spriteRows(ppu, slot)) out[n++] = (uint8_t)slot;
+  }
+  return n;
+}
+
+static int ppu_spriteCandidates(Ppu *ppu, int line, unsigned first_slot, uint8_t *out) {
+#if PPU_SPRITE_WALK_LEGACY
+  return ppu_spriteCandidatesWalk(ppu, line, first_slot, out);
+#else
+  if (line < 0 || line > 255) return ppu_spriteCandidatesWalk(ppu, line, first_slot, out);
+  PpuSpriteLists *l = &ppu->spriteLists;
+  if (!l->valid || l->key != ppu_spriteConfigKey(ppu)) {
+    ppu_spriteRebuildAll(ppu);
+  } else {
+    for (unsigned g = 0; g < 16; g++) {
+      uint8_t d = l->dirty[g];
+      while (d) {
+        const unsigned b = (unsigned)__builtin_ctz(d);
+        d &= (uint8_t)(d - 1);
+        ppu_spriteRefresh(ppu, g * 8 + b);
+      }
+    }
+#if PPU_SPRITE_LISTS_GUARD
+    for (unsigned slot = 0; slot < 128; slot++) ppu_spriteRefresh(ppu, slot);
+#endif
+  }
+  memset(l->dirty, 0, sizeof(l->dirty));
+
+  /* Slots first_slot..127, then 0..first_slot-1, each in ascending order. */
+  const uint64_t *m = l->line[line];
+  const uint64_t all = ~0ull;
+  const uint64_t ge_lo = first_slot < 64 ? all << first_slot : 0;
+  const uint64_t ge_hi = first_slot < 64 ? all : all << (first_slot - 64);
+  uint64_t part[4] = { m[0] & ge_lo, m[1] & ge_hi, m[0] & ~ge_lo, m[1] & ~ge_hi };
+  int n = 0;
+  for (int p = 0; p < 4; p++) {
+    uint64_t bits = part[p];
+    while (bits) {
+      out[n++] = (uint8_t)(((unsigned)(p & 1) << 6) + (unsigned)__builtin_ctzll(bits));
+      bits &= bits - 1;
+    }
+  }
+#if PPU_SPRITE_LISTS_VERIFY
+  {
+    uint8_t ref[128];
+    const int rn = ppu_spriteCandidatesWalk(ppu, line, first_slot, ref);
+    if (rn != n || memcmp(ref, out, (size_t)n) != 0) {
+      fprintf(stderr, "sprite lists differ from the walk at line %d first %u (%d vs %d)\n",
+              line, first_slot, n, rn);
+      abort();
+    }
+  }
+#endif
+  return n;
+#endif
+}
+
 static bool ppu_evaluateSprites(Ppu* ppu, int line) {
   if(ppu->extraObjectCount) {
     memset(ppu->objectColors,0,sizeof(ppu->objectColors));
@@ -3357,7 +3515,10 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
 
   // Range evaluation walks OAM forward, but tile fetching walks the accepted
   // sprites backward. This is observable when the 34-sliver limit is reached.
-  for(int i = 0; i < 128; i++) {
+  uint8_t candidates[128];
+  const int candidateCount = ppu_spriteCandidates(ppu, line, first_slot, candidates);
+  for(int ci = 0; ci < candidateCount; ci++) {
+    index = (uint8_t)(candidates[ci] << 1);
     uint8_t y = ppu->oam[index] >> 8;
     uint8_t row = line - y;
     PpuObjPos geo;
@@ -3393,7 +3554,6 @@ static bool ppu_evaluateSprites(Ppu* ppu, int line) {
         }
       }
     }
-    index += 2;
   }
 
   for(int i = spritesFound; i > 0; i--) {
@@ -3930,6 +4090,7 @@ static void raster_picture_get(PpuRasterPicture *out, const Ppu *ppu) {
 static void raster_picture_set(Ppu *ppu, const PpuRasterPicture *in) {
   memcpy(&ppu->inidisp, in->regs, sizeof(in->regs));
   memcpy(ppu->cgram, in->memory, sizeof(in->memory));
+  ppu->spriteLists.valid = 0;
   PpuRollbackResidue ports;
   ppu_rb_residue_get(ppu, &ports);
   memcpy(&ports, &in->ports, offsetof(PpuRollbackResidue, wsOamMotionLastLine));
@@ -4359,6 +4520,7 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
       if(ppu->oamInHigh) {
         int hidx = ((ppu->oamAdr & 0xf) << 1) | ppu->oamSecondWrite;
         ppu->highOam[hidx] = val;
+        ppu_spriteMarkHighByte(ppu, (unsigned)hidx);
         ppu->oamWriteCount++;
         if (g_ppu_wlog_src != kPpuWlogReplay)
           debug_server_on_oam_write(1, (uint16_t)hidx, (uint16_t)val);
@@ -4376,6 +4538,7 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
             unsigned slot = widx >> 1;
             ppu->wsOamFullXValid[slot >> 3] &= ~(1u << (slot & 7));
           }
+          if (!(widx & 1)) ppu_spriteMarkSprite(ppu, widx >> 1);
           ppu->oam[ppu->oamAdr++] = word;
           ppu->oamWriteCount++;
           if (g_ppu_wlog_src != kPpuWlogReplay)

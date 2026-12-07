@@ -5585,6 +5585,7 @@ static void cmd_render_inject(const char *args) {
     memcpy((uint8_t *)g_ppu->vram + vlo, vbuf, vlen);
     if (olen >= 512) memcpy((uint8_t *)g_ppu->oam, obuf, 512);
     if (olen >= 544) memcpy(g_ppu->highOam, obuf + 512, 32);
+    PpuSpriteListsInvalidate(g_ppu);
     if (clen >= 512) memcpy((uint8_t *)g_ppu->cgram, cbuf, 512);
 
     static uint8_t px[256 * 4 * 240];
