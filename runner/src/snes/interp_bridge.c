@@ -879,7 +879,20 @@ static int bridge_read_is_stable(uint32_t adr) {
 #define SNESRECOMP_INTERP_FUSED_ROM_READ 0
 #endif
 
-static uint8_t bridge_bus_read(void *mem, uint32_t adr) {
+/* The step head's fetch of the opcode (bridge_fetch_op) is a real bus read, so it keeps every effect of one: epochs,
+ * the dynamic-value table, an APU flush, a register's read side effect, the open-bus latch, the cart's bus address,
+ * the access note. The interpreter then fetches the same byte again as its own first read. When the head's read was a
+ * plain stable ROM claim (the fused path below: the byte cannot change and the whole effect of the claim is the bus
+ * address and the latch), it leaves the byte here and that second read uses it instead of resolving the mapping a
+ * second time, doing the same two stores the claim does. Every other read, and a second read of any other address,
+ * takes the ordinary path. Cleared where a run starts (a ROM patch lands between runs, not inside one). */
+static uint32_t s_op_peek_adr;
+static uint8_t s_op_peek_val;
+static bool s_op_peek_valid;
+static bool s_op_peek_off;   /* tests: run the ordinary double lookup */
+void interp_bridge_set_op_peek(int on) { s_op_peek_off = !on; s_op_peek_valid = false; }
+
+static inline __attribute__((always_inline)) uint8_t bridge_bus_read_impl(void *mem, uint32_t adr, bool head) {
     CpuState *cpu = (CpuState *)mem;
     bridge_timing_bus(adr, true);
     bridge_note_access(adr, 0);
@@ -892,10 +905,24 @@ static uint8_t bridge_bus_read(void *mem, uint32_t adr) {
      * reference classifier/bus, including synchronization and diagnostics.
      * Below $8000 only the non-system banks can hold ROM (HiROM full banks,
      * LoROM mirrors); the claim itself rejects WRAM and SRAM there. */
-    if ((uint16_t)adr >= 0x8000 || (adr & 0x400000))
-        stable_rom = cpu_read8_plain_rom(cpu, (uint8_t)(adr >> 16),
-                                         (uint16_t)adr, &value);
+    if ((uint16_t)adr >= 0x8000 || (adr & 0x400000)) {
+        if (!head && s_op_peek_valid && s_op_peek_adr == adr) {
+            /* the claim's own effects, for the byte the step head resolved */
+            s_op_peek_valid = false;
+            value = s_op_peek_val;
+            g_snes->cart->cpuBusAddress = adr & 0xFFFFFFu;   /* what cart_note_cpu_bus stores */
+            cpu->open_bus = value;
+            stable_rom = 1;
+        } else {
+            stable_rom = cpu_read8_plain_rom(cpu, (uint8_t)(adr >> 16),
+                                             (uint16_t)adr, &value);
+        }
+    }
 #endif
+    if (head) {
+        s_op_peek_valid = stable_rom != 0 && !s_op_peek_off;
+        if (stable_rom) { s_op_peek_adr = adr; s_op_peek_val = value; }
+    }
     if (!stable_rom && !bridge_read_is_stable(adr)) s_interp_volatile_read_epoch++;
     int continuous=bridge_continuous_read(adr);
     if (continuous) {
@@ -918,6 +945,10 @@ static uint8_t bridge_bus_read(void *mem, uint32_t adr) {
     }
     return value;
 }
+static uint8_t bridge_bus_read(void *mem, uint32_t adr) { return bridge_bus_read_impl(mem, adr, false); }
+/* The opcode byte at the head of an interpreter step: bridge_bus_read, leaving a stable ROM byte for the
+ * interpreter's own fetch of it (see s_op_peek_*). */
+static uint8_t bridge_fetch_op(CpuState *cpu, uint32_t adr) { return bridge_bus_read_impl(cpu, adr, true); }
 /* The bridge's own look at instruction bytes (poll-shape recognition), not a
  * guest access: it must not count as a volatile read, or a shape check that
  * peeks below a bank's ROM window would disqualify the loop it is looking at. */
@@ -1285,6 +1316,9 @@ static int      s_interp_pctrace    = 0;
 static int      s_lle_wai_yield     = 0;
 static int      s_lle_quiescent_yield = 0;
 static uint64_t s_lle_master_deadline = 0;
+#if SNESRECOMP_REVERSE_DEBUG
+static volatile int g_rdb_attached;   /* a debugger is attached: runs start in the debug step loop */
+#endif
 /* H/V IRQ deadline source armed by the host (NULL = off), and the master
  * clock of the last instruction boundary region-paced code reported. */
 static uint64_t (*s_irq_next_latch)(void) = 0;
@@ -3390,10 +3424,34 @@ void interp_bridge_dump_recent_edges(int n, FILE *out) {
     }
 }
 
+static int interp_diag_decided(void);
+int interp_bridge_rings_enabled(void) { return interp_diag_decided(); }
+
 void interp_bridge_dump_recent(int n, FILE *out) {
-    interp_bridge_dump_recent_steps(n, out);
-    interp_bridge_dump_recent_edges(n / 4 > 0 ? n / 4 : n, out);
+    if (!out) out = stderr;
+    if (!interp_diag_decided()) {
+        fprintf(out, "[interp_recent] step and control-flow history is not recorded in this run; "
+                     "set SNESRECOMP_CRASH_LOG=1 (or --crash-log, or CrashLog = 1 in [General]) to record it\n");
+    } else {
+        interp_bridge_dump_recent_steps(n, out);
+        interp_bridge_dump_recent_edges(n / 4 > 0 ? n / 4 : n, out);
+    }
     interp_bridge_dump_resume_ring(64, out);
+    if (g_snes && g_snes->cart && g_snes->cart->superfx) {
+        const SuperFx *gsu = g_snes->cart->superfx;
+        if (!superfx_trace_enabled()) {
+            fprintf(out, "[superfx_trace] GSU instruction history is not recorded in this run; "
+                         "set SNESRECOMP_CRASH_LOG=1 (or --crash-log, or CrashLog = 1 in [General]) to record it\n");
+        } else {
+            const uint64_t cnt = gsu->instruction_count;
+            fprintf(out, "[superfx_trace] last GSU instructions (of %llu):\n", (unsigned long long)cnt);
+            for (uint64_t q = cnt > 16 ? cnt - 15 : 1; q <= cnt; q++) {
+                const SuperFxTraceEntry *t = &gsu->trace[q & 255];
+                fprintf(out, "  #%llu r15=%04X sfr=%04X pbr=%02X op=%02X\n", (unsigned long long)t->sequence,
+                        (unsigned)t->r15, (unsigned)t->sfr, (unsigned)t->pbr, (unsigned)t->opcode);
+            }
+        }
+    }
 }
 
 /* Install the ring dump as cpu_state.c's halt-path hook (explicit hook, not
@@ -3567,14 +3625,30 @@ static uint32_t aot_resume_return_pc(CpuState *cpu, uint16_t entry_s, uint8_t hr
     return (bank << 16) | (uint16_t)(((hi << 8) | lo) + 1u);
 }
 
-static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
+/* The step loop is instantiated twice when the reverse-debugger build switch is on: once plain, once with the
+ * per-instruction debugger hook (rdb_loop). The variant is chosen where a run starts, from the attach flag, so no
+ * per-instruction test is needed (rule 6). A build with the switch off has the plain loop only. */
+enum { INTERP_MODE_DIAG = 1u, INTERP_MODE_RDB = 2u };
+#if defined(__GNUC__)
+#define INTERP_RUN_INLINE static inline __attribute__((always_inline))
+#else
+#define INTERP_RUN_INLINE static inline
+#endif
+INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
                                  uint16_t s_exit, uint32_t *out_landing,
                                  uint32_t *out_return_pc,
                                  uint32_t yield_pc, uint16_t yield_flag_addr,
                                  uint8_t yield_flag_value,
                                  int reset_cap_on_bounce,
                                  const uint32_t *stop_pcs, int n_stop,
-                                 int stop_on_rti, RunRings *rings) {
+                                 int stop_on_rti, RunRings *rings,
+                                 const unsigned mode) {
+    /* mode bits (constants once the wrapper's call is inlined): INTERP_MODE_DIAG keeps the diagnostic rings and the
+     * handback counters (edge ring, step ring, interp_hb_stats_*); INTERP_MODE_RDB adds the debugger hook. */
+    const int diag = (mode & INTERP_MODE_DIAG) != 0;
+    const int rdb_loop = (mode & INTERP_MODE_RDB) != 0;
+    (void)diag; (void)rdb_loop;
+    s_op_peek_valid = false;   /* a ROM patch lands between runs, not inside one */
     const int auto_quiescent = yield_pc == 0xFFFFFFFEu;
     const int compiled_resume = auto_quiescent && aot_resume_on();
     /* The owner-root probe's bitmap, fetched once per run: a run does not change the selected program. */
@@ -3642,7 +3716,7 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
      * looks like a transfer in the frame that made it. */
     uint32_t edge_from = 0, edge_expect = entry_pc24 & 0xFFFFFFu;
     uint8_t edge_op = 0;
-    interp_edge_note(0, entry_pc24, INTERP_EDGE_ENTRY, 0, (uint16_t)cpu->S);
+    if (diag) interp_edge_note(0, entry_pc24, INTERP_EDGE_ENTRY, 0, (uint16_t)cpu->S);
 
     const uint64_t run = ++s_interp_run_epoch;
     QuiescentState *const qring = rings->qring;   /* slots valid only when .run == run */
@@ -3764,10 +3838,17 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
          * interpreted instructions arrive here. Synchronize the live bridge
          * registers so breakpoint-time TCP snapshots report the state the
          * interpreter will execute, then accept debugger register edits before
-         * continuing. This is compiled out of production builds. */
-        sync_interp_to_cpu(&in, cpu);
-        debug_on_block_enter(pc_before, in.a, in.x, in.y);
-        sync_cpu_to_interp(cpu, &in);
+         * continuing. Compiled out unless the reverse-debugger build switch is on, and
+         * then run only in the loop variant a run selects once a debugger is attached. */
+        if (rdb_loop) {
+            /* g_main_cpu_cycles_estimate is saved state (rtl_apu_pace_resync_get) and feeds the netplay probe: the hook's
+             * own +24 per block is debug bookkeeping and must not move it, so a run is the same with the switch on or off. */
+            const uint64_t pace_estimate = g_main_cpu_cycles_estimate;
+            sync_interp_to_cpu(&in, cpu);
+            debug_on_block_enter(pc_before, in.a, in.x, in.y);
+            sync_cpu_to_interp(cpu, &in);
+            g_main_cpu_cycles_estimate = pace_estimate;
+        }
 #endif
         /* IRQs are sampled between instructions.  An auto-quiescent whole-
          * program run must return to its owning scheduler as soon as either
@@ -4574,7 +4655,7 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
                 }
             }
         }
-        const uint8_t  op = bridge_bus_read(cpu, pc_before);
+        const uint8_t  op = bridge_fetch_op(cpu, pc_before);
 #ifdef SNESRECOMP_INTERP_PROFILE
         if ((steps & 8191u) == 0) {
             static clock_t _rl_last = 0;
@@ -4636,6 +4717,7 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
             if (itn < 8) head[itn] = _e;
             if (trace) ring[itn & 255] = _e;
             itn++;
+            if (diag) {
             extern int snes_frame_counter;
             ITraceRecentEnt *_g =
                 &g_itrace_recent[g_itrace_recent_n++ & (ITRACE_RECENT_LEN - 1)];
@@ -4645,6 +4727,7 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
                 interp_edge_note(edge_from, pc_before,
                                  interp_edge_kind_for_op(edge_op), edge_op,
                                  in.sp);
+            }
             edge_from = pc_before & 0xFFFFFFu;
             edge_op = op;
             edge_expect = interp_fallthrough_pc(pc_before, op, in.mf, in.xf);
@@ -4768,7 +4851,7 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
                             resume_entry_s = r->entry_s;
                             resume_hrv = r->hrv;
                             s_native_resumes++;
-                            if (g_interp_hb_stats_on) interp_hb_stats_resume(0);
+                            if (diag && g_interp_hb_stats_on) interp_hb_stats_resume(0);
                             goto aot_bounce;
                         }
                     }
@@ -4792,11 +4875,11 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
                     resume_entry_s = in.sp;
                     resume_hrv = HRV_OWNER_ROOT;
                     s_native_resumes++;
-                    if (g_interp_hb_stats_on) interp_hb_stats_resume(7);
+                    if (diag && g_interp_hb_stats_on) interp_hb_stats_resume(7);
                     goto aot_bounce;
                 }
             }
-            if (g_interp_hb_stats_on) interp_hb_stats_resume(hb_r);
+            if (diag && g_interp_hb_stats_on) interp_hb_stats_resume(hb_r);
         }
         const uint8_t coverage_mx = (uint8_t)((in.mf << 1) | in.xf);
         const uint8_t coverage_e = in.e;
@@ -4880,7 +4963,7 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
             }
             g_interp_bridge_steps++;
             cpu->cycles        += (uint64_t)_cyc;
-            if (g_interp_hb_stats_on) interp_hb_stats_step(pc_before, (unsigned)_cyc, in.sp, steps == 0);
+            if (diag && g_interp_hb_stats_on) interp_hb_stats_step(pc_before, (unsigned)_cyc, in.sp, steps == 0);
             interp816_account(INTERP816_DOMAIN_SCPU, (uint64_t)_cyc);
             cpu_clock_charge(cpu, _master);
             if (irq_poll_sees_old_i(op))
@@ -5105,14 +5188,14 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
                                                 cpu->m_flag ? 1 : 0,
                                                 cpu->x_flag ? 1 : 0);
                 s_lle_next_unwind_is_deadline = 0;
-                interp_edge_note(pc_before, target, INTERP_EDGE_AOT_CALL, op,
+                if (diag) interp_edge_note(pc_before, target, INTERP_EDGE_AOT_CALL, op,
                                  (uint16_t)_sp_pre);
                 g_interp_wlog_pc24 = 0;
-                if (g_interp_hb_stats_on) interp_hb_stats_run_begin(resume_fn != NULL, cpu->cycles);
+                if (diag && g_interp_hb_stats_on) interp_hb_stats_run_begin(resume_fn != NULL, cpu->cycles);
                 RecompReturn _air = resume_fn
                     ? cpu_dispatch_resume_paired(cpu, target, resume_entry_s, _fs, resume_fn)
                     : cpu_dispatch_pc_paired(cpu, target, _fs);
-                if (g_interp_hb_stats_on && resume_fn) interp_hb_stats_run_end(cpu->cycles);
+                if (diag && g_interp_hb_stats_on && resume_fn) interp_hb_stats_run_end(cpu->cycles);
                 if (resume_fn && resume_hrv == HRV_OWNER_ROOT && !(_air != RECOMP_RETURN_NORMAL && s_lle_unwind_active)) {
                     /* A root has no host caller: it leaves only through an unwind to its owner. */
                     extern const char *g_last_recomp_func;
@@ -5225,7 +5308,7 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
                             }
                             in.k  = (uint8)((s_lle_unwind_pc24 >> 16) & 0xFF);
                             in.pc = (uint16)(s_lle_unwind_pc24 & 0xFFFF);
-                            interp_edge_note(pc_before, s_lle_unwind_pc24,
+                            if (diag) interp_edge_note(pc_before, s_lle_unwind_pc24,
                                              INTERP_EDGE_EXTERNAL, op, in.sp);
                             edge_expect = s_lle_unwind_pc24 & 0xFFFFFFu;
                             if (_ibrw)
@@ -5431,6 +5514,69 @@ idle_replay_step_cap:
       g_interp_total_steps += (uint64_t)(steps > 0 ? steps : 0); }
 #endif
     return 0;
+}
+
+/* Whether the interpreter keeps its diagnostic rings (control-flow edge ring with its dedupe scan, the step ring) and
+ * the handback counters, decided once per process: always in a debug-rings build (SNESRECOMP_TRACE, which owns the
+ * forensic histories), and in a release build only when asked for: SNESRECOMP_HANDBACK_STATS=FILE (counters),
+ * SNESRECOMP_INTERP_TRACE (bail dump), or SNESRECOMP_INTERP_RINGS=1 (rings and dump hooks). */
+static int s_interp_diag = -1;
+void interp_bridge_set_diagnostics(int on) { s_interp_diag = on ? 1 : 0; }
+/* The user-facing switch (SNESRECOMP_CRASH_LOG=1, the command-line flag --crash-log, config [General] CrashLog = 1; the
+ * host calls this once at startup): every history a halt/trap dump prints is recorded. Release builds default to off. */
+void snesrecomp_crash_log_enable(void) {
+    interp_bridge_set_diagnostics(1);
+    superfx_set_trace(1);
+}
+/* Whether the interpreter's histories are being recorded (decided once, as for the loop variants). */
+int interp_bridge_rings_enabled(void);
+static int interp_diag_decided(void) {
+    int v = s_interp_diag;
+    if (v < 0) {
+#if defined(SNESRECOMP_TRACE) && SNESRECOMP_TRACE
+        v = 1;
+#else
+        const char *r = getenv("SNESRECOMP_INTERP_RINGS");
+        const char *c = getenv("SNESRECOMP_CRASH_LOG");
+        v = g_interp_hb_stats_on || getenv("SNESRECOMP_INTERP_TRACE") ||
+            (r && r[0] && r[0] != '0') || (c && c[0] && c[0] != '0') ? 1 : 0;
+#endif
+        s_interp_diag = v;
+    }
+    return v;
+}
+
+static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
+                                 uint16_t s_exit, uint32_t *out_landing,
+                                 uint32_t *out_return_pc,
+                                 uint32_t yield_pc, uint16_t yield_flag_addr,
+                                 uint8_t yield_flag_value,
+                                 int reset_cap_on_bounce,
+                                 const uint32_t *stop_pcs, int n_stop,
+                                 int stop_on_rti, RunRings *rings) {
+#define INTERP_RUN_BODY(m) \
+    _interp_run_core_body(cpu, entry_pc24, s_exit, out_landing, out_return_pc, yield_pc, yield_flag_addr, \
+                          yield_flag_value, reset_cap_on_bounce, stop_pcs, n_stop, stop_on_rti, rings, (m))
+#if SNESRECOMP_REVERSE_DEBUG
+    if (g_rdb_attached) return INTERP_RUN_BODY(INTERP_MODE_DIAG | INTERP_MODE_RDB);
+#endif
+    if (interp_diag_decided()) return INTERP_RUN_BODY(INTERP_MODE_DIAG);
+    return INTERP_RUN_BODY(0u);
+#undef INTERP_RUN_BODY
+}
+
+/* A debugger attached while the interpreter may be mid-run: pull the deadline to now so a run that spans
+ * slices unwinds at the next instruction edge, and the resumed run selects the debug loop. Only an armed
+ * deadline is pulled (0 = none armed, the run ends on its own). Called from the debug server's network
+ * thread: one aligned 64-bit store, and the hook only moves the deadline earlier. */
+void interp_bridge_debugger_attached(void) {
+#if SNESRECOMP_REVERSE_DEBUG
+    g_rdb_attached = 1;
+    const uint64_t dl = s_lle_master_deadline;
+    const uint64_t now = g_cpu.master_cycles;
+    if (dl && now < dl) s_lle_master_deadline = now ? now : 1;
+    g_cpu_aot_edge_due = 0;
+#endif
 }
 
 static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,

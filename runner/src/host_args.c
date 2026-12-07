@@ -32,6 +32,8 @@ void snesrecomp_host_args_usage(const char *program, const char *extra) {
           "  --expose-coverage-mod show the optional Coverage Capture mod.\n"
           "  --coverage-capture=on|off override capture for this run.\n"
           "  --paused              start paused.\n"
+          "  --crash-log           record interpreter/GSU history for halt and crash dumps\n"
+          "                        (also SNESRECOMP_CRASH_LOG=1 or [General] CrashLog = 1).\n"
           "  --script <path>       run an input script.\n"
           "  --framedump <dir>     write frames to this directory.\n"
           "  --capture-out <dir>   headless: write presented frames (PNG) here.\n"
@@ -93,6 +95,7 @@ int snesrecomp_host_args_parse(int *argc_io, char ***argv_io,
     if (strcmp(a, "--no-launcher") == 0) { out->no_launcher = 1; continue; }
     if (strcmp(a, "--launcher") == 0) { out->force_launcher = 1; continue; }
     if (strcmp(a, "--paused") == 0) { out->start_paused = 1; continue; }
+    if (strcmp(a, "--crash-log") == 0) { out->crash_log = 1; continue; }
 
     if (!strcmp(a, "--expose-coverage-mod")) {
       out->expose_coverage_mod = 1; continue;

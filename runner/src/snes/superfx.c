@@ -23,6 +23,20 @@
 
 enum { kSuperFxWsMaxExtra = 288, kSuperFxWsMaxWidth = 800 };
 
+/* The trace ring (the debug server's last 256 GSU instructions) is written by the traced step only. Chosen once per
+ * process: a debug-rings build, SNESRECOMP_CRASH_LOG=1 (the user switch), or superfx_set_trace(). */
+static int s_sfx_trace = -1;
+void superfx_set_trace(int on) { s_sfx_trace = on ? 1 : 0; }
+int superfx_trace_enabled(void) { return s_sfx_trace > 0; }
+static void sfx_trace_decide(void) {
+#if defined(SNESRECOMP_TRACE) && SNESRECOMP_TRACE
+  s_sfx_trace = 1;
+#else
+  const char *e = getenv("SNESRECOMP_CRASH_LOG");
+  s_sfx_trace = e && e[0] && e[0] != '0' ? 1 : 0;
+#endif
+}
+
 void superfx_saveload(SuperFx *fx, SaveLoadInfo *sli) {
   /* ROM/RAM pointers precede r; diagnostics and private presentation replay
    * follow irq_pending. Neither belongs to the emulated GSU state. */
@@ -210,6 +224,9 @@ struct SuperFxPcHookSlot {
 #define instruction instruction_bsnes
 #define run_pc_hook run_pc_hook_bsnes
 #define run_one run_one_bsnes
+#define run_one_plain run_one_plain_bsnes
+#define run_one_traced run_one_traced_bsnes
+#define run_one_impl run_one_impl_bsnes
 #include "superfx_core.inc"
 #undef step_clocks
 #undef sync_rom
@@ -231,6 +248,9 @@ struct SuperFxPcHookSlot {
 #undef instruction
 #undef run_pc_hook
 #undef run_one
+#undef run_one_plain
+#undef run_one_traced
+#undef run_one_impl
 #undef SFX_FPGA
 #define SFX_FPGA 1
 #define step_clocks step_clocks_fpga
@@ -253,6 +273,9 @@ struct SuperFxPcHookSlot {
 #define instruction instruction_fpga
 #define run_pc_hook run_pc_hook_fpga
 #define run_one run_one_fpga
+#define run_one_plain run_one_plain_fpga
+#define run_one_traced run_one_traced_fpga
+#define run_one_impl run_one_impl_fpga
 #include "superfx_core.inc"
 #undef step_clocks
 #undef sync_rom
@@ -274,6 +297,9 @@ struct SuperFxPcHookSlot {
 #undef instruction
 #undef run_pc_hook
 #undef run_one
+#undef run_one_plain
+#undef run_one_traced
+#undef run_one_impl
 #undef SFX_FPGA
 
 
@@ -503,6 +529,7 @@ static unsigned s_default_overclock = 100;
 
 SuperFx *superfx_create(uint8_t *rom, uint32_t rom_size, uint8_t *ram, uint32_t ram_size) {
   SuperFx *f=(SuperFx*)calloc(1,sizeof(*f)); if(!f) return NULL;
+  if (s_sfx_trace < 0) sfx_trace_decide();
   f->rom=rom; f->rom_size=rom_size; f->rom_mask=rom_size-1;
   f->ram=ram; f->ram_size=ram_size; f->ram_mask=ram_size-1;
   f->fpga = snes_timing_ref() == SNES_TIMING_REF_FPGA;
@@ -643,10 +670,22 @@ int superfx_job_log(SuperFxJob *out, int cap) {
 #else
 #define SFX_INLINE static inline
 #endif
-/* The instruction loop of one sync call, with the timing reference a constant: the variant is chosen once per call. */
-SFX_INLINE void sync_loop(SuperFx *f, const bool fpga) {
+/* The instruction loop of one sync call, with the timing reference a constant: the variant is chosen once per call.
+ *
+ * Per instruction the loop makes one compare, the credit against its floor (rule 6). Everything else is handled where
+ * it changes: a core with PC hooks runs the hooked variant of the step and one without runs the plain one (chosen
+ * here, and again after anything that may run host callbacks); a STOP that raises a presentation or widescreen
+ * replay sets replay_due, which pushes the compare below the floor so the loop leaves at the clock the replay was
+ * raised, runs it, and goes on; the iteration guard of old (2,000,000, only a runaway stop) cannot bind unless the
+ * credit exceeds it, since every iteration spends at least one clock, so the counter exists only in the loop for such
+ * a credit. */
+enum { kSuperFxLoopGuard = 2000000 };
+/* the credit above which the guard could bind: iterations <= credit - 5, as the loop needs 6 to start one */
+enum { kSuperFxGuardCredit = kSuperFxLoopGuard + 5 };
+
+SFX_INLINE void sync_loop_guarded(SuperFx *f, const bool fpga) {
   /* Six clocks is the longest idle quantum and the normal uncached access. */
-  unsigned guard=0; while(f->clock_credit>=6 && guard++<2000000) {
+  unsigned guard=0; while(f->clock_credit>=6 && guard++<kSuperFxLoopGuard) {
 #if SNESRECOMP_SUPERFX_IDLE_NATIVE
     /* A stopped GSU has no observers between idle quanta. Retire buffered
      * accesses and pending replay callbacks through the scalar path first;
@@ -663,12 +702,47 @@ SFX_INLINE void sync_loop(SuperFx *f, const bool fpga) {
       continue;
     }
 #endif
-    if (fpga) run_one_fpga(f); else run_one_bsnes(f);
+    if (s_sfx_trace > 0) { if (fpga) run_one_traced_fpga(f); else run_one_traced_bsnes(f); }
+    else if (fpga) run_one_fpga(f); else run_one_bsnes(f);
     if (f->presentation && f->presentation->pending)
       finish_presentation_replay(f);
     if (f->ws_replay_pending)
       finish_widescreen_replay(f);
   }
+  f->replay_due = 0;
+}
+
+/* The replays raised by the instruction the loop just left after, in the order the per-instruction tests ran them. */
+static void run_due_replays(SuperFx *f) {
+  f->replay_due = 0;
+  if (f->presentation && f->presentation->pending)
+    finish_presentation_replay(f);
+  if (f->ws_replay_pending)
+    finish_widescreen_replay(f);
+}
+
+SFX_INLINE void sync_loop_fast(SuperFx *f, const bool fpga, const bool hooked, const bool traced) {
+  /* replay_due is 0 or 1: shifted past any credit, it turns the compare false. */
+  while (f->clock_credit - ((int64_t)f->replay_due << 62) >= 6) {
+    if (traced) { if (fpga) run_one_traced_fpga(f); else run_one_traced_bsnes(f); }
+    else if (fpga) { if (hooked) run_one_fpga(f); else run_one_plain_fpga(f); }
+    else           { if (hooked) run_one_bsnes(f); else run_one_plain_bsnes(f); }
+  }
+}
+
+SFX_INLINE void sync_loop(SuperFx *f, const bool fpga) {
+#if SNESRECOMP_SUPERFX_IDLE_NATIVE
+  sync_loop_guarded(f, fpga);
+#else
+  for (;;) {
+    if (f->clock_credit > kSuperFxGuardCredit) { sync_loop_guarded(f, fpga); return; }
+    if (s_sfx_trace > 0) sync_loop_fast(f, fpga, true, true);
+    else if (f->pc_hook_count) sync_loop_fast(f, fpga, true, false);
+    else sync_loop_fast(f, fpga, false, false);
+    if (!f->replay_due) return;      /* the credit ran out */
+    run_due_replays(f);              /* host callbacks may have changed the hooks or the credit: choose again */
+  }
+#endif
 }
 
 void superfx_sync(SuperFx *f, uint64_t master) {
