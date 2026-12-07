@@ -15,6 +15,7 @@ typedef struct Sa1 Sa1;
 typedef struct Sdd1 Sdd1;
 
 #include "snes.h"
+struct Sa1Pattern;
 
 struct Cart {
   Snes* snes;
@@ -43,6 +44,9 @@ struct Cart {
   /* cart_note_cpu_cycle where a coprocessor times itself against the S-CPU's cycles, else
    * NULL: the console calls it through here, with no link dependency on the cart. */
   void (*noteCpuCycle)(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind);
+  /* The S-CPU's cycles of one compiled instruction as one pattern-lock entry (sa1.h Sa1Pattern); SA-1 boards only, else NULL.
+   * Does not run cycleLogHook (the bridge calls it from its own flush of closed instructions). */
+  void (*noteCpuPattern)(Cart *cart, uint64_t start, const struct Sa1Pattern *pattern);
   /* Compiled S-CPU instructions in the SA-1's cycle log (interp_bridge.c, compiled-bus-log J6); set by the bridge, NULL unless a
    * compiled instruction's cycles are logged (SA-1 board, accurate timing: sa1TimingAccurate, fixed when the board is made):
    *  - sa1PresyncHook runs before an SA-1 board's sync (cart_sync_coprocessors) and logs the cycles of the running compiled
@@ -290,6 +294,7 @@ void cart_set_master_clock_source(Cart *cart, const uint64_t *master_clock);
 void cart_note_cpu_bus(Cart *cart, uint8_t bank, uint16_t address);
 /* An S-CPU bus cycle for the SA-1's memory conflicts (sa1_note_cpu_cycle; kind: Sa1CpuCycleKind). */
 void cart_note_cpu_cycle(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind);
+void cart_note_cpu_pattern(Cart *cart, uint64_t start, const struct Sa1Pattern *pattern);
 
 // TODO: how to handle reset & load? (especially where to init ram)
 

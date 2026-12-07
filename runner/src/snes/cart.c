@@ -79,6 +79,7 @@ void cart_saveload(Cart *cart, SaveLoadInfo *sli) {
   if (cart->dsp1) dsp1_saveload(cart->dsp1, sli);
   if (cart->sdd1) sdd1_saveload(cart->sdd1, sli);
   if (cart->sa1) {
+    sa1_catch_up(cart->sa1);   /* the S-CPU's closed instructions are in the log (and the bus address) first */
     sli->func(sli, &cart->cpuBusAddress, sizeof(cart->cpuBusAddress));
     sa1_saveload(cart->sa1, sli);
   }
@@ -143,6 +144,7 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
                            cart->ram, cart->ramSize);
     s_log_hash_on = cart_log_hash_enabled();
     cart->noteCpuCycle = cart_note_cpu_cycle;
+    cart->noteCpuPattern = cart_note_cpu_pattern;
     cart->sa1TimingAccurate = sa1_timing_is_accurate();
   }
   cart->lazyTarget = 0;
@@ -415,6 +417,21 @@ void cart_note_cpu_cycle(Cart *cart, uint64_t start, uint32_t length, uint32_t a
   if (cart) cpu_log_admit(cart, start, length, address, kind);
   if (cart && cart->sa1)
     sa1_note_cpu_cycle(cart->sa1, start, length, address, (Sa1CpuCycleKind)kind);
+}
+
+/* One compiled instruction's bus cycles as one entry (Sa1Pattern), through the same append point: every cycle of the pattern is
+ * admitted as the plain call for it would be (the same order check, hash, confirmation of the anticipated fetch, frontier), then the
+ * SA-1's ring stores the entry once. The pattern's cycles run back to back from `start`. */
+void cart_note_cpu_pattern(Cart *cart, uint64_t start, const Sa1Pattern *p) {
+  if (!cart) return;
+  cart->logIncoming = start;
+  if (__builtin_expect(cart->cycleLogHook != NULL, 0)) cart->cycleLogHook();
+  uint64_t t = start;
+  for (unsigned i = 0; i < p->n; i++) {
+    cpu_log_admit(cart, t, p->len[i], p->addr ? p->addr[i] : i ? p->last_addr : p->first_addr, SA1_CPU_CYCLE_BUS);
+    t += p->len[i];
+  }
+  if (cart->sa1) sa1_note_cpu_pattern(cart->sa1, start, p);
 }
 
 /* SNESRECOMP_SA1_LOG_HASH (default off): FNV-1a over every S-CPU cycle-log entry the SA-1

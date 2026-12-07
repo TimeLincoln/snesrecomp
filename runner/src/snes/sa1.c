@@ -62,6 +62,14 @@ typedef struct Sa1CpuCycle {
   uint8_t memory;             /* SA1_MEM_* the address is on, worked out once */
   uint8_t predicted;          /* a NEXT cycle: replaced by the next instruction's own */
   uint8_t hole;               /* it starts after the end of the entry before it (ring_fix) */
+  /* Pattern lock (kind SA1_CPU_CYCLE_PATTERN, designs/sa1-pattern-locks.md): `pk` back-to-back iterations of the `pn` cycles
+   * whose lengths and memories are pl[] and pm[], `pL` clocks per iteration; end = start + pk * pL. For such an entry `length`,
+   * `memory` and `address` are those of its LAST cycle (what "the S-CPU goes on with cycles like the latest" needs). For
+   * every entry `pmask` has a bit (1 << SA1_MEM_*) for each memory a cycle of it is on. */
+  uint8_t pmask;
+  uint8_t pn;
+  uint32_t pL, pk;
+  uint8_t pl[SA1_PATTERN_MAX], pm[SA1_PATTERN_MAX];
   /* Entries before this one, in the ring's order: on each memory (SA1_MEM_*) and with a hole before them. Only the
    * differences mean anything (the oldest entry's counts are not zero). */
   uint32_t before[5];
@@ -201,12 +209,13 @@ typedef struct Sa1LoopVisit {
 } Sa1LoopVisit;
 /* One cycle of an instruction as the model timed it: an internal cycle (k 0, `a` its clocks), a data access (1) or a program
  * fetch (2) at address `a`, or one the template cannot replay (3: made beside a DMA). */
-typedef struct Sa1TplEv { uint32_t a; uint8_t k; } Sa1TplEv;
+typedef struct Sa1TplEv { uint32_t a; uint8_t k; uint16_t off, len; } Sa1TplEv;   /* off, len: where the cycle starts in its instruction and how long it was (loop_sleep_lim) */
 enum { SA1_REC_FLOW = 1, SA1_REC_BRANCH = 2, SA1_REC_TPL = 4 };
 typedef struct Sa1LoopRec { uint32_t pc; uint16_t clocks; uint8_t cycles, flags, nev; uint32_t e0; } Sa1LoopRec;
 typedef struct Sa1Loop {
   uint32_t head;              /* target of the latest backward flow */
   bool head_valid;
+  uint8_t sleep_backoff;      /* attempts to skip after a sleep that failed because the verified iteration itself was held */
   uint32_t visits;            /* visits of the head since the history was cleared */
   uint32_t rec_n;
   uint32_t writes_seen, ext_seen;
@@ -258,7 +267,10 @@ struct Sa1 {
   /* Lookup aids for cpu_holds(): the log index of the latest BUS cycle (-1: none) and where the
    * last lookup's search ended (the SA-1 asks for clocks that move on slowly). */
   int64_t cpu_ring_last_bus;
-  uint32_t cpu_ring_hint_q;
+  /* Grants (designs/sa1-pattern-locks.md): per memory the clock range [grant_from, grant_until) in which the published log holds the
+   * memory at no clock: a query for a window inside it answers 0 with one compare. Empty (0, 0) when unknown. */
+  uint64_t grant_from[4], grant_until[4];
+  uint32_t cpu_ring_hint_q[4];   /* per memory: the SA-1 asks for clocks that move on, per memory they only move forward */
   bool has_predicted;                 /* a predicted NEXT cycle is in the log (a few entries from its end) */
   Sa1IdleSpan idle[SA1_IDLE_SPANS];   /* the latest waits, in time order */
   uint32_t idle_count;
@@ -321,6 +333,9 @@ struct Sa1 {
    * instruction boundaries; sync_clock (the latest clock asked for) is what it is brought to at the next point where
    * something observes it (sa1_catch_up). Not saved: the state is caught up first. */
   bool deferred;
+  bool deferred_bus_valid;     /* the latest deferred call went by a verified loop (loop_defer_ok): its bus address is set at the catch-up */
+  uint32_t deferred_bus;
+  bool nodeferloop;            /* never defer for a verified loop (SNESRECOMP_SA1_NODEFERLOOP=1, tests) */
   bool eager;                  /* never defer (SNESRECOMP_SA1_EAGER=1, tests) */
   uint64_t gap_end;            /* start of the cycle after it */
   bool gap_pending;            /* a cycle was logged after a stretch with none: lookups in it want the state at the next sync call */
@@ -431,6 +446,25 @@ static int cpu_memory(uint32_t cpu) {
 
 #define RING(i) (&sa1->cpu_ring[(i) % SA1_CPU_RING])
 
+/* An entry that stands for S-CPU bus cycles (the latest of them says what the S-CPU goes on with). */
+static inline bool ring_buslike(const Sa1CpuCycle *c) { return c->kind == SA1_CPU_CYCLE_BUS || c->kind == SA1_CPU_CYCLE_PATTERN; }
+/* The counts of entries on each memory (an entry is on every memory one of its cycles is on). */
+static inline void ring_on_add(Sa1 *sa1, const Sa1CpuCycle *c, int delta) {
+  for (int m = 0; m < 4; m++) if (c->pmask >> m & 1) sa1->cpu_ring_on[m] += (uint32_t)delta;
+}
+
+static inline void grant_reset(Sa1 *sa1) { memset(sa1->grant_from, 0, sizeof sa1->grant_from); memset(sa1->grant_until, 0, sizeof sa1->grant_until); }
+static uint64_t s_late_clamps;
+/* An entry appended below the end of a grant on a memory it uses: with entries appended in start order and a grant ending at the
+ * published log's end or at a predicted fetch this does not happen; counted (SA1ANSWERHASH line) and made safe by lowering the grant. */
+static void grant_clamp(Sa1 *sa1, uint8_t pmask, uint64_t start) {
+  for (int m = 1; m < 4; m++) {
+    if (!(pmask >> m & 1) || !sa1->grant_until[m] || start >= sa1->grant_until[m]) continue;
+    if (start <= sa1->grant_from[m]) sa1->grant_from[m] = sa1->grant_until[m] = 0; else sa1->grant_until[m] = start;
+    s_late_clamps++;
+  }
+}
+
 /* Measurement hooks (sa1_p0.h, env SNESRECOMP_SA1_P0_STATS / SNESRECOMP_SA1_TRACE_HASH; default off). */
 static unsigned g_sa1_p0;
 static void p0_note_access(uint32_t address);
@@ -475,8 +509,9 @@ SA1_COLD static void log_check(const Sa1 *sa1, uint32_t index) {
     const Sa1CpuCycle *p = RING(index - 1);
     if (p->start > c->start) s_log_unordered++;
     if (p->end > c->start) {
-      s_log_overlap[p->kind][c->kind]++;
-      s_log_overlap_clocks[p->kind][c->kind] += (p->end < c->end ? p->end : c->end) - c->start;
+      const unsigned pk = p->kind == SA1_CPU_CYCLE_PATTERN ? 0u : p->kind, ck = c->kind == SA1_CPU_CYCLE_PATTERN ? 0u : c->kind;   /* a pattern lock counts as a bus cycle */
+      s_log_overlap[pk][ck]++;
+      s_log_overlap_clocks[pk][ck] += (p->end < c->end ? p->end : c->end) - c->start;
     }
   }
 }
@@ -487,12 +522,17 @@ static void ring_fix(Sa1 *sa1, uint32_t from) {
   const uint32_t n = sa1->cpu_ring_count, first = sa1->cpu_ring_first;
   if (from < first) from = first;
   uint32_t acc[5] = {0, 0, 0, 0, 0};
-  if (from > first) memcpy(acc, RING(from - 1)->before, sizeof acc), acc[RING(from - 1)->memory]++, acc[4] += RING(from - 1)->hole;
+  if (from > first) {
+    const Sa1CpuCycle *p = RING(from - 1);
+    memcpy(acc, p->before, sizeof acc);
+    for (int m = 0; m < 4; m++) acc[m] += p->pmask >> m & 1;
+    acc[4] += p->hole;
+  }
   for (uint32_t i = from; i < n; i++) {
     Sa1CpuCycle *c = RING(i);
     c->hole = i > first && c->start > RING(i - 1)->end;
     memcpy(c->before, acc, sizeof acc);
-    acc[c->memory]++;
+    for (int m = 0; m < 4; m++) acc[m] += c->pmask >> m & 1;
     acc[4] += c->hole;
   }
   memcpy(sa1->cpu_ring_before_end, acc, sizeof acc);
@@ -500,20 +540,21 @@ static void ring_fix(Sa1 *sa1, uint32_t from) {
 
 /* A cycle that no longer is the S-CPU's next: the predicted NEXT cycle goes (`index`: it is at the end
  * of the log, or a few entries before it when a general DMA's slots were logged after it). */
-static void ring_remove(Sa1 *sa1, uint32_t index) {
-  if (sa1->deferred) sa1_catch_up(sa1);   /* the SA-1 is run on the log as the deferred calls saw it */
+static void ring_remove_impl(Sa1 *sa1, uint32_t index, bool catch_up) {
+  if (catch_up && sa1->deferred) sa1_catch_up(sa1);   /* the SA-1 is run on the log as the deferred calls saw it */
   const uint32_t n = sa1->cpu_ring_count, oldest = sa1->cpu_ring_first;
-  sa1->cpu_ring_on[RING(index)->memory]--;
+  ring_on_add(sa1, RING(index), -1);
   for (uint32_t i = index; i + 1 < n; i++) *RING(i) = *RING(i + 1);
   sa1->cpu_ring_count = n - 1;
   ring_fix(sa1, index);
   if (sa1->cpu_ring_last_bus >= (int64_t)index) {
     int64_t i = (int64_t)n - 2;
-    while (i >= (int64_t)oldest && RING((uint32_t)i)->kind != SA1_CPU_CYCLE_BUS) i--;
+    while (i >= (int64_t)oldest && !ring_buslike(RING((uint32_t)i))) i--;
     sa1->cpu_ring_last_bus = i >= (int64_t)oldest ? i : -1;
   }
 }
 static uint64_t s_pred_cut;   /* predicted fetches cut by a cycle that is not their repeat */
+static void ring_remove(Sa1 *sa1, uint32_t index) { ring_remove_impl(sa1, index, true); }
 static void ring_pop(Sa1 *sa1) { ring_remove(sa1, sa1->cpu_ring_count - 1); }
 
 static void idle_close(Sa1 *sa1, uint64_t at) {
@@ -614,7 +655,8 @@ static void note_gap(Sa1 *sa1, uint64_t until) {
 }
 
 /* Put an entry in the log at index j (the log is in order of start). */
-static void ring_put(Sa1 *sa1, uint32_t j, uint64_t start, uint32_t length, uint32_t address, uint8_t kind, uint8_t predicted) {
+static void ring_put(Sa1 *sa1, uint32_t j, uint64_t start, uint32_t length, uint32_t address, uint8_t kind, uint8_t predicted,
+                     const Sa1Pattern *pat, uint32_t reps) {
   const uint32_t n = sa1->cpu_ring_count;
   for (uint32_t i = n; i > j; --i) *RING(i) = *RING(i - 1);
   if (sa1->cpu_ring_last_bus >= (int64_t)j) sa1->cpu_ring_last_bus++;
@@ -627,11 +669,86 @@ static void ring_put(Sa1 *sa1, uint32_t j, uint64_t start, uint32_t length, uint
   c->memory = (uint8_t)cpu_memory(c->address);
   c->kind = kind;
   c->predicted = predicted;
-  sa1->cpu_ring_on[c->memory]++;
-  if (g_sa1_p0 && kind == SA1_CPU_CYCLE_BUS) { g_p0_cpu_cycles[c->memory]++; g_p0_cpu_clocks[c->memory] += length; }
+  c->pmask = (uint8_t)(1u << c->memory);
+  c->pn = 0; c->pL = 0; c->pk = 0;
+  if (pat) {   /* a pattern lock: `length` is its last cycle's, the entry spans one iteration so far */
+    c->pn = pat->n; c->pL = pat->own; c->pk = reps;
+    c->end = start + (uint64_t)pat->own * reps;
+    c->length = pat->len[pat->n - 1];
+    c->memory = pat->mem[pat->n - 1];
+    c->pmask = 0;
+    for (unsigned i = 0; i < pat->n; i++) { c->pl[i] = pat->len[i]; c->pm[i] = pat->mem[i]; c->pmask |= (uint8_t)(1u << pat->mem[i]); }
+  }
+  ring_on_add(sa1, c, 1);
+  grant_clamp(sa1, c->pmask, start);
+  if (g_sa1_p0 && ring_buslike(c)) { g_p0_cpu_cycles[c->memory]++; g_p0_cpu_clocks[c->memory] += length; }
   ring_fix(sa1, j);
-  if (kind == SA1_CPU_CYCLE_BUS && sa1->cpu_ring_last_bus < (int64_t)j) sa1->cpu_ring_last_bus = j;
+  if (ring_buslike(c) && sa1->cpu_ring_last_bus < (int64_t)j) sa1->cpu_ring_last_bus = j;
   if (log_check_on()) { log_check(sa1, j); if (j + 1 < n + 1) log_check(sa1, j + 1); }
+}
+
+
+/* One compiled instruction's cycles as one entry: the same log as noting each cycle with sa1_note_cpu_cycle(BUS), stored once. The
+ * entry is appended where the log ends (start order, cpu_log.h). Where the log ends in a predicted fetch that is the instruction's
+ * own first cycle, that cycle is the predicted entry confirmed and the entry holds the cycles after it; a different prediction is
+ * cut as for a plain cycle. */
+void sa1_note_cpu_pattern(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat) {
+  if (!sa1 || !pat || !pat->n || pat->n > SA1_PATTERN_MAX || !pat->own) return;
+  if (sa1->deferred && sa1->cpu_ring_count - sa1->cpu_ring_first >= SA1_CPU_RING - 4 &&
+      RING(sa1->cpu_ring_first)->end + 2 * SA1_CPU_RING_REACH >= (sa1->step.partial ? sa1->step.start : sa1->master_clock))
+    sa1_catch_up(sa1);
+  idle_close(sa1, start);   /* the S-CPU runs again */
+  Sa1Pattern rest;
+  unsigned skip = 0;
+  if (sa1->has_predicted) {
+    sa1->has_predicted = false;
+    const uint32_t count = sa1->cpu_ring_count, first = sa1->cpu_ring_first;
+    for (uint32_t i = count; i > first; --i) {
+      Sa1CpuCycle *p = RING(i - 1);
+      if (p->predicted) {
+        if (start < p->end) {
+          if (start == p->start && pat->len[0] == p->length && (pat->first_addr & 0xffffffu) == p->address) {
+            p->predicted = false;   /* the prediction was right: its cycle is the entry's first */
+            skip = 1;
+          } else {
+            s_pred_cut++;
+            ring_remove(sa1, i - 1);
+          }
+        }
+        break;
+      }
+    }
+  }
+  if (skip) {
+    start += pat->len[0];
+    if (pat->n == 1) return;
+    rest.n = (uint8_t)(pat->n - 1);
+    rest.own = (uint16_t)(pat->own - pat->len[0]);
+    memcpy(rest.len, pat->len + 1, rest.n);
+    memcpy(rest.mem, pat->mem + 1, rest.n);
+    rest.first_addr = 0;
+    rest.last_addr = pat->last_addr;
+    rest.addr = NULL;
+    pat = &rest;
+  }
+  uint32_t n = sa1->cpu_ring_count;   /* the log goes back only through cpu_log_restart */
+  const uint32_t oldest = n - sa1->cpu_ring_first >= SA1_CPU_RING ? sa1->cpu_ring_first + 1 : sa1->cpu_ring_first;
+  const uint32_t j = n;   /* appended in start order: the entry goes at the end */
+  if (sa1->deferred && n > sa1->cpu_ring_first && start < RING(n - 1)->end) sa1_catch_up(sa1);
+  (void)oldest;
+  if (n - sa1->cpu_ring_first >= SA1_CPU_RING) {
+    if (gapstat_on()) gapstat_final(sa1);
+    ring_on_add(sa1, RING(sa1->cpu_ring_first), -1);
+    sa1->cpu_ring_first++;
+  }
+  if (j == sa1->cpu_ring_first || start > RING(j - 1)->end) {
+    const bool first = j == sa1->cpu_ring_first;
+    gapstat(sa1, first ? 2 : 3, start, first ? 0 : start - RING(j - 1)->end, first, SA1_CPU_CYCLE_BUS);
+    if (first || (sa1->idle_count && sa1->idle[(sa1->idle_count - 1) % SA1_IDLE_SPANS].end == start))
+      note_gap(sa1, start);
+  }
+  if (pat->n == 1) ring_put(sa1, j, start, pat->len[0], pat->last_addr, SA1_CPU_CYCLE_BUS, 0, NULL, 0);
+  else ring_put(sa1, j, start, pat->len[pat->n - 1], pat->last_addr, SA1_CPU_CYCLE_PATTERN, 0, pat, 1);
 }
 
 void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t address,
@@ -709,7 +826,7 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
   }
   if (n - sa1->cpu_ring_first >= SA1_CPU_RING) {   /* the oldest cycle's slot is taken */
     if (gapstat_on()) gapstat_final(sa1);
-    sa1->cpu_ring_on[RING(sa1->cpu_ring_first)->memory]--;
+    ring_on_add(sa1, RING(sa1->cpu_ring_first), -1);
     sa1->cpu_ring_first++;
   }
   if (j == sa1->cpu_ring_first || start > RING(j - 1)->end) {
@@ -720,7 +837,7 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
       note_gap(sa1, start);
   }
   if (j < n && RING(j)->start > start + length) gapstat(sa1, 4, start, RING(j)->start - start - length, false, 0);
-  ring_put(sa1, j, start, length, address, (uint8_t)kind, predicted);
+  ring_put(sa1, j, start, length, address, (uint8_t)kind, predicted, NULL, 0);
 }
 
 /* Whether S-CPU cycle `c` holds `memory` at some clock in [t0, t1). The S-CPU has I-RAM while
@@ -731,7 +848,34 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
  * WINDOW), whenever the S-CPU's address is on them, a read or not. DRAM refresh runs SYSCLK as
  * five 8-clock cycles, in which the SA-1 reads ROM only in the first half (captures of the
  * speed test); I-RAM is free then. */
+/* A pattern lock: the first cycle of its unrolled cycles, in time order, that holds `memory` somewhere in [t0, t1), by the
+ * rule of a BUS entry; the answer is that cycle's end. Starts at the cycle t0 falls in (iteration from the clock, cycle from
+ * the lengths of one iteration): nothing is expanded and the work is the few cycles the window covers. */
+static uint64_t pat_busy_end(const Sa1CpuCycle *c, int memory, uint64_t t0, uint64_t t1) {
+  if (!(c->pmask >> memory & 1)) return 0;
+  const uint64_t lo = t0 > c->start ? t0 : c->start;
+  if (lo >= c->end) return 0;
+  const uint64_t d = lo - c->start;
+  uint64_t it = d / c->pL;
+  uint32_t within = (uint32_t)(d - it * c->pL), i = 0, cum = 0;
+  while (i + 1 < c->pn && cum + c->pl[i] <= within) cum += c->pl[i++];
+  uint64_t cs = c->start + it * c->pL + cum;
+  for (;;) {
+    for (; i < c->pn; i++) {
+      const uint64_t ce = cs + c->pl[i];
+      if (cs >= t1) return 0;
+      if (c->pm[i] == memory) {
+        const uint64_t from = c->pl[i] <= 4 ? cs : memory == SA1_MEM_IRAM ? ce - 4 : cs + 4;
+        if (from < t1 && t0 < ce) return ce;
+      }
+      cs = ce;
+    }
+    if (++it >= c->pk) return 0;
+    i = 0;
+  }
+}
 static uint64_t cycle_busy_end(const Sa1CpuCycle *c, int memory, uint64_t t0, uint64_t t1) {
+  if (c->kind == SA1_CPU_CYCLE_PATTERN) return pat_busy_end(c, memory, t0, t1);
   if (c->memory != memory) return 0;
   const uint64_t end = c->end;
   if (c->kind == SA1_CPU_CYCLE_BUS) {
@@ -795,8 +939,8 @@ static bool cpu_holds_scan(const Sa1 *sa1, int memory, uint64_t t0, uint64_t t1)
   const Sa1CpuCycle *latest = NULL;
   for (uint32_t i = n; i > oldest; --i) {
     const Sa1CpuCycle *c = &sa1->cpu_ring[(i - 1) % SA1_CPU_RING];
-    const uint64_t end = c->start + c->length;
-    if (c->kind == SA1_CPU_CYCLE_BUS && (!latest || end > latest->start + latest->length))
+    const uint64_t end = c->end;
+    if (ring_buslike(c) && (!latest || end > latest->end))
       latest = c;
     if (end + SA1_CPU_RING_REACH < t0) break;
     if (c->start >= t1 || end <= t0) continue;
@@ -838,7 +982,7 @@ static bool cpu_holds(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
  *   own_next_free(memory, at, length, ...): the first clock on the grid at + j * step whose window of `length` is free,
  *     found by jumping from busy stretch to busy stretch (free_cycle_from / free_pair).
  * Values never travel here: what a write changes goes through the log's replay and the read ledger. */
-static uint64_t cpu_busy_until(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
+static uint64_t cpu_busy_until_impl(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
   sa1->loop_mem |= (uint8_t)(1u << memory);
   /* No logged cycle is on `memory`, so none holds it, and what stands past the log (the latest
    * BUS cycle's memory, or the address on the bus) is not it either. */
@@ -849,11 +993,11 @@ static uint64_t cpu_busy_until(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
   const uint32_t n = sa1->cpu_ring_count;
   const uint32_t oldest = sa1->cpu_ring_first;
   if (n > oldest && RING(n - 1)->end + SA1_CPU_RING_SKEW > t0) {
-    uint32_t q = sa1->cpu_ring_hint_q;
+    uint32_t q = sa1->cpu_ring_hint_q[memory];   /* this memory's cursor: its queries move on, whatever the others ask */
     if (q < oldest || q > n) q = oldest;
     while (q < n && RING(q)->end + SA1_CPU_RING_SKEW <= t0) q++;
     while (q > oldest && RING(q - 1)->end + SA1_CPU_RING_SKEW > t0) q--;
-    sa1->cpu_ring_hint_q = q;
+    sa1->cpu_ring_hint_q[memory] = q;
     bool logged = false;
     for (; q < n; q++) {
       const Sa1CpuCycle *c = RING(q);
@@ -873,6 +1017,121 @@ static uint64_t cpu_busy_until(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
     if (next >= n || RING(next)->end + SA1_CPU_RING_REACH >= t0) latest = RING((uint32_t)sa1->cpu_ring_last_bus);
   }
   return cpu_holds_unlogged(sa1, memory, t0, t1, latest) ? t0 + 1 : 0;
+}
+/* ---- Grants ----
+ * Per memory, how far the S-CPU's published log holds it at no clock: a query that found `memory` free for [t0, t1) takes from the
+ * log's per-memory counts how far that goes (loop_quiet_until: to the next entry on the memory, a hole, a predicted fetch, at most
+ * the end of the published log, the frontier) and keeps [t0, until). A later query inside it answers 0 with one compare, no lookup.
+ * Entries are appended in start order (cpu_log.h), at or after the latest entry's start, and a predicted fetch is where the grant
+ * stops, so what is appended later starts at or after `until` and a grant is never invalidated; a state load or reset clears them
+ * (the only resets). Values never come through here: the S-CPU's writes reach the SA-1 through the log's replay and the read
+ * ledger, which no grant touches. */
+static uint64_t s_gr_access, s_gr_hit, s_gr_query;
+void sa1_grant_stats(uint64_t out[3]) { out[0] = s_gr_access; out[1] = s_gr_hit; out[2] = s_gr_query; }
+/* Wait-loop sleeps (designs/sa1-loop-sleep.md): jumps of whole iterations made in one step, the iterations in them, ownership queries
+ * made while the history was a verified loop (loop.cert), and S-CPU accesses whose catch-up was deferred for a verified loop. */
+static uint64_t s_ls_sleeps, s_ls_iters, s_ls_queries, s_ls_deferred;
+void sa1_loop_sleep_stats(uint64_t out[4]) { out[0] = s_ls_sleeps; out[1] = s_ls_iters; out[2] = s_ls_queries; out[3] = s_ls_deferred; }
+static uint64_t loop_quiet_until(const Sa1 *sa1, uint64_t w0, unsigned mem, uint64_t cap);
+static int s_grants_on = -1;   /* SNESRECOMP_SA1_GRANTS=1 turns grants on: measured, they cost more instructions than the lookups they save, so off by default */
+static void grant_make(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
+  if (s_grants_on < 0) { const char *e = getenv("SNESRECOMP_SA1_GRANTS"); s_grants_on = e && e[0] == '1'; }
+  if (!s_grants_on) return;
+  const uint64_t until = loop_quiet_until(sa1, t0, 1u << memory, UINT64_MAX);
+  if (until <= t1) return;
+  sa1->grant_from[memory] = t0;
+  sa1->grant_until[memory] = until;
+}
+/* Built with -DSA1_ANSWER_HASH: FNV-1a over every answer of the ownership timeline's question (memory, window, answer), printed at
+ * exit as "SA1ANSWERHASH hash=... count=...". The SA-1 asks what its own run needs, which depends on the answers, so two runs
+ * with equal hashes were answered equally at every t asked (grants on or off, pattern locks on or off). */
+#ifdef SA1_ANSWER_HASH
+static uint64_t s_ans_hash = 1469598103934665603ULL, s_ans_count, s_gr_mismatch;
+static void ans_report(void) {
+  fprintf(stderr, "SA1ANSWERHASH hash=%016llx count=%llu grant_mismatch=%llu late_clamps=%llu\n", (unsigned long long)s_ans_hash, (unsigned long long)s_ans_count,
+          (unsigned long long)s_gr_mismatch, (unsigned long long)s_late_clamps);
+}
+static void ans_note(int memory, uint64_t t0, uint64_t t1, uint64_t r) {
+  static int once;
+  if (!once) { once = 1; atexit(ans_report); }
+  const uint64_t v[4] = {(uint64_t)memory, t0, t1, r};
+  for (int i = 0; i < 4; i++) for (int b = 0; b < 8; b++) { s_ans_hash ^= (v[i] >> (8 * b)) & 0xffu; s_ans_hash *= 1099511628211ULL; }
+  s_ans_count++;
+}
+#endif
+/* The published log's entries as single cycles, newest first: what a pattern entry stands for, expanded in the reader's own scratch
+ * (the log is never expanded in place). */
+static unsigned ent_expand(const Sa1CpuCycle *e, Sa1CpuCycle out[SA1_PATTERN_MAX]) {
+  if (e->kind != SA1_CPU_CYCLE_PATTERN) { out[0] = *e; return 1; }
+  uint64_t t = e->start;
+  for (unsigned i = 0; i < e->pn; i++) {
+    memset(&out[i], 0, sizeof out[i]);
+    out[i].start = t; out[i].length = e->pl[i]; out[i].end = t + e->pl[i]; out[i].memory = e->pm[i]; out[i].kind = SA1_CPU_CYCLE_BUS;
+    out[i].address = i + 1 == e->pn ? e->address : 0;
+    t += e->pl[i];
+  }
+  return e->pn;
+}
+/* SNESRECOMP_SA1_QUERY_CHECK=1 (debug): every ownership query is answered twice, by the fast path (grants, cursors, pattern arithmetic)
+ * and by expanding the same published log into single cycles from the newest entry back, with nothing cached. They must agree on
+ * whether the window is free; on the first difference both answers and the entries around the window are printed and the run
+ * aborts. A difference is a consumer bug; none, with a result that differs from the reference, means the published log differs. */
+static bool cpu_holds_expanded(const Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
+  bool logged = false;
+  const Sa1CpuCycle *latest = NULL;
+  Sa1CpuCycle lat;
+  for (uint32_t i = sa1->cpu_ring_count; i > sa1->cpu_ring_first; --i) {
+    Sa1CpuCycle cy[SA1_PATTERN_MAX];
+    for (unsigned q = ent_expand(RING(i - 1), cy); q > 0; --q) {
+      const Sa1CpuCycle *c = &cy[q - 1];
+      if (c->kind == SA1_CPU_CYCLE_BUS && (!latest || c->end > latest->end)) { lat = *c; latest = &lat; }
+      if (c->end + SA1_CPU_RING_REACH < t0) goto done;
+      if (c->start >= t1 || c->end <= t0) continue;
+      logged = true;
+      if (cycle_holds(c, memory, t0, t1)) return true;
+    }
+  }
+done:
+  if (logged) return false;
+  return cpu_holds_unlogged(sa1, memory, t0, t1, latest);
+}
+static int s_qc_on = -1;   /* -1: not read yet; the hot path tests it inline */
+static void query_check_run(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1, uint64_t fast) {
+  if (s_qc_on < 0) s_qc_on = getenv("SNESRECOMP_SA1_QUERY_CHECK") != NULL;
+  if (!s_qc_on) return;
+  const bool ref = cpu_holds_expanded(sa1, memory, t0, t1);
+  if (ref == (fast != 0)) return;
+  fprintf(stderr, "SA1 QUERY_CHECK mismatch: mem %d window %llu-%llu fast=%llu expanded=%d count=%u first=%u\n", memory, (unsigned long long)t0,
+          (unsigned long long)t1, (unsigned long long)fast, (int)ref, sa1->cpu_ring_count, sa1->cpu_ring_first);
+  for (uint32_t i = sa1->cpu_ring_first; i < sa1->cpu_ring_count; i++) {
+    const Sa1CpuCycle *c = RING(i);
+    if (c->end + 40 < t0 || c->start > t1 + 40) continue;
+    fprintf(stderr, "  [%u] %llu+%u k%d mem%d pred%d pn%u pL%u\n", i, (unsigned long long)c->start, c->length, c->kind, c->memory, c->predicted, c->pn, c->pL);
+  }
+  fprintf(stderr, "  grant mem%d [%llu,%llu)\n", memory, (unsigned long long)sa1->grant_from[memory], (unsigned long long)sa1->grant_until[memory]);
+  abort();
+}
+#define query_check(sa1, memory, t0, t1, fast) do { if (__builtin_expect(s_qc_on != 0, 0)) query_check_run(sa1, memory, t0, t1, fast); } while (0)
+static uint64_t cpu_busy_until(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
+  if (t0 >= sa1->grant_from[memory] && t1 <= sa1->grant_until[memory] && sa1->grant_until[memory]) {   /* granted: free for the whole window */
+    s_gr_hit++;
+    sa1->loop_mem |= (uint8_t)(1u << memory);
+#ifdef SA1_ANSWER_HASH
+    ans_note(memory, t0, t1, 0);   /* the answer a query would give is hashed too, and checked against it */
+    if (cpu_busy_until_impl(sa1, memory, t0, t1) != 0) s_gr_mismatch++;
+#endif
+    query_check(sa1, memory, t0, t1, 0);
+    return 0;
+  }
+  s_gr_query++;
+  if (sa1->loop.cert) s_ls_queries++;
+  const uint64_t r = cpu_busy_until_impl(sa1, memory, t0, t1);
+#ifdef SA1_ANSWER_HASH
+  ans_note(memory, t0, t1, r);
+#endif
+  query_check(sa1, memory, t0, t1, r);
+  if (!r) grant_make(sa1, memory, t0, t1);
+  return r;
 }
 static bool cpu_holds_fast(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) { return cpu_busy_until(sa1, memory, t0, t1) != 0; }
 
@@ -980,6 +1239,7 @@ static SA1_INLINE uint32_t access_cycles_with(Sa1 *sa1, bool dma, uint32_t addre
     if (sa1_bwram_address(address)) return 2;
     return 1;
   }
+  if (sa1_rom_address(address) || sa1_bwram_address(address) || sa1_iram_address(address)) s_gr_access++;
   if (sa1_rom_address(address)) {
     if (fetch) return fetch_cycles(sa1, dma, address, at);
     const uint64_t from = dma_cpu_free(sa1, dma, SA1_MEM_ROM, at, step);
@@ -2304,6 +2564,7 @@ Sa1 *sa1_create(uint8_t *rom, uint32_t rom_size,
   }
   sa1->eager = getenv("SNESRECOMP_SA1_EAGER") != NULL;
   sa1->noskip = getenv("SNESRECOMP_SA1_NOSKIP") != NULL;
+  sa1->nodeferloop = getenv("SNESRECOMP_SA1_NODEFERLOOP") != NULL;
   sa1->noreplay = getenv("SNESRECOMP_SA1_NOREPLAY") != NULL;
   sa1->noclosed = getenv("SNESRECOMP_SA1_NOCLOSED") != NULL;
   p0_init();
@@ -2328,11 +2589,13 @@ void sa1_cpu_log_reset(Sa1 *sa1) {
   sa1->cpu_ring_count = 0;
   sa1->cpu_ring_first = 0;
   sa1->cpu_ring_last_bus = -1;
-  sa1->cpu_ring_hint_q = 0;
+  memset(sa1->cpu_ring_hint_q, 0, sizeof sa1->cpu_ring_hint_q);
+  grant_reset(sa1);
   sa1->has_predicted = false;
   sa1->idle_count = 0;
   sa1->idle_memories = 0;
   sa1->deferred = false;
+  sa1->deferred_bus_valid = false;
 }
 
 void sa1_reset(Sa1 *sa1) {
@@ -2369,7 +2632,8 @@ void sa1_reset(Sa1 *sa1) {
   sa1->cpu_ring_count = 0;
   sa1->cpu_ring_first = 0;
   sa1->cpu_ring_last_bus = -1;
-  sa1->cpu_ring_hint_q = 0;
+  memset(sa1->cpu_ring_hint_q, 0, sizeof sa1->cpu_ring_hint_q);
+  grant_reset(sa1);
   sa1->has_predicted = false;
   sa1->idle_count = 0;
   sa1->idle_memories = 0;
@@ -2377,6 +2641,7 @@ void sa1_reset(Sa1 *sa1) {
   memset(&sa1->dma, 0, sizeof(sa1->dma));
   sa1->sync_clock = 0;
   sa1->deferred = false;
+  sa1->deferred_bus_valid = false;
   sa1->gap_pending = false;
   memset(&sa1->loop, 0, offsetof(Sa1Loop, visit));
 }
@@ -2484,6 +2749,11 @@ static void timer_skip(Sa1 *sa1, uint64_t clocks) {
   sa1->v_counter = (uint16_t)((sa1->v_counter + total / hp) % vp);
 }
 
+/* Two entries with the same cycles (a pattern lock: the same lengths and memories in the same order). */
+static inline bool ent_same_shape(const Sa1CpuCycle *e, const Sa1CpuCycle *f) {
+  return e->pn == f->pn && e->pL == f->pL && e->pk == f->pk && !memcmp(e->pl, f->pl, e->pn) && !memcmp(e->pm, f->pm, e->pn);
+}
+
 /* Up to which clock the S-CPU's log, as the SA-1's lookups see it, repeats with the period `p` from `w0` on (0: not at
  * all): a wait (WAI) that has its cycles `length` apart, a period of a multiple of that; or logged cycles that equal the
  * ones `p` earlier, one after the other with no hole (a lookup in a hole goes by what the S-CPU did last). */
@@ -2522,7 +2792,7 @@ static uint64_t loop_env_until(const Sa1 *sa1, uint64_t w0, uint64_t p, uint64_t
   for (; j + c < n; j++) {
     const Sa1CpuCycle *e = RING(j), *f = RING(j + c);
     if (e->predicted || f->predicted || f->start != e->start + p || f->end != e->end + p || f->kind != e->kind ||
-        f->memory != e->memory || f->length != e->length || RING(j + 1)->start > e->end)
+        f->memory != e->memory || f->length != e->length || RING(j + 1)->start > e->end || !ent_same_shape(e, f))
       break;
   }
   if (j == jt) return 0;
@@ -2577,8 +2847,10 @@ static uint64_t loop_quiet_until(const Sa1 *sa1, uint64_t w0, unsigned mem, uint
   return end > w0 ? end : 0;
 }
 
-static struct { uint64_t visits, tries, skips, clocks, instructions, no_env, no_room, no_env_quiet, by_regime[5]; } s_loop_stat;
+static struct { uint64_t visits, tries, skips, clocks, instructions, no_env, no_room, no_env_quiet, by_regime[5], sleep_tries, sleep_ok; } s_loop_stat;
 static const Sa1 *s_loop_sa1;
+static int s_sl_last;
+static uint64_t s_sl_why[9];   /* why loop_sleep_lim answered 0, by site (stats) */
 static void loop_stat_report(void) {
   const uint64_t total = s_loop_sa1 ? s_loop_sa1->master_clock : 0;
   fprintf(stderr, "SA1LOOP skipped clocks by log: no model (fast) %llu, wait on no shared memory %llu, wait on shared memory %llu, repeating cycles %llu, S-CPU off the loop's memories %llu\n",
@@ -2588,6 +2860,7 @@ static void loop_stat_report(void) {
     fprintf(stderr, "SA1LOOP replay runs=%llu iterations=%llu instructions=%llu clocks=%llu (closed-form skipped instructions %llu, all %llu)\n",
             (unsigned long long)s_loop_sa1->replay_runs, (unsigned long long)s_loop_sa1->replay_iters, (unsigned long long)s_loop_sa1->replay_instr,
             (unsigned long long)s_loop_sa1->replay_clocks, (unsigned long long)s_loop_stat.instructions, (unsigned long long)s_loop_sa1->instructions);
+  fprintf(stderr, "SA1LOOP sleep tries=%llu ok=%llu; no windows %llu, no complete stretch %llu, stretch ends before the horizon %llu, S-CPU wait %llu, no room before target %llu, verified iteration held %llu, first iteration held %llu, slept %llu\n", (unsigned long long)s_loop_stat.sleep_tries, (unsigned long long)s_loop_stat.sleep_ok, (unsigned long long)s_sl_why[1], (unsigned long long)s_sl_why[2], (unsigned long long)s_sl_why[3], (unsigned long long)s_sl_why[4], (unsigned long long)s_sl_why[5], (unsigned long long)s_sl_why[6], (unsigned long long)s_sl_why[7], (unsigned long long)s_sl_why[8]);
   fprintf(stderr, "SA1LOOP visits=%llu tries=%llu skips=%llu skipped_clocks=%llu skipped_instructions=%llu no_env=%llu no_room=%llu no_env_without_shared_cycles=%llu sa1_clocks=%llu share=%.4f\n",
           (unsigned long long)s_loop_stat.visits, (unsigned long long)s_loop_stat.tries, (unsigned long long)s_loop_stat.skips,
           (unsigned long long)s_loop_stat.clocks, (unsigned long long)s_loop_stat.instructions,
@@ -2601,6 +2874,186 @@ static bool loop_stat_on(void) {
     if (on) atexit(loop_stat_report);
   }
   return on;
+}
+
+/* ---- Loop sleep: how many whole iterations of a verified loop nothing in the log can change ----
+ * The verified period (records u->rec .. v->rec) has, for each of its bus cycles, a start and a length relative to the period's
+ * start (Sa1TplEv.off/len and the records' clocks): the lookups the model made for the cycle lie in a window around it. A window
+ * is [cycle start - 4, cycle end + 4) for an access on I-RAM, BW-RAM or ROM data (the lookups are [start, end)), and for a ROM
+ * program fetch [start of the fetch two ROM fetches before - back, end + fwd) (the ROM controller's read of a word starts no
+ * earlier than the latest word it had to read, back and fwd being the margins of loop_skip). Iteration j of the loop (j = 0 the
+ * verified one) has them `j * p` later. A lookup answers "free" unless an entry of the log holds that memory in its window
+ * (cycle_busy_end), so while no entry holds a memory in any window of iteration j, the iteration takes what the verified one took
+ * (the same accesses, none waits). The sleep is the first iteration some entry holds a window of: the loop is jumped to before
+ * it in one step, and run by the model from there, across the event. Entries are looked at once each, not once per iteration:
+ * a plain cycle by arithmetic on its hold interval, a pattern by the bitmap of the clocks it holds modulo its period (the first
+ * iteration whose window meets a held clock is found over at most pL / gcd(p, pL) iterations, as the residues repeat after that).
+ * What is not an entry of the log (an S-CPU wait, a hole, a predicted fetch, a window the log does not
+ * cover) is not decided here: loop_quiet_until bounds the stretch (holes, anticipated fetch, frontier) and a wait refuses. */
+enum { SA1_SLEEP_WINS = 64, SA1_SLEEP_PL = 256, SA1_SLEEP_WORK = 20000 };
+typedef struct Sa1SleepWin { int64_t w0, w1; uint8_t mem; } Sa1SleepWin;   /* a window, in clocks from the verified iteration's start */
+
+static inline int64_t sleep_floor_div(int64_t a, int64_t b) { int64_t q = a / b; return (a % b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q; }
+static inline uint8_t sleep_mem_of(uint32_t address) {
+  return sa1_rom_address(address) ? SA1_MEM_ROM : sa1_bwram_address(address) ? SA1_MEM_BWRAM : sa1_iram_address(address) ? SA1_MEM_IRAM : SA1_MEM_OTHER;
+}
+
+/* The windows of the period `u`..`v` (the verified iteration starts at u->clock). Returns their number, 0 when they cannot all be
+ * known (a record without its cycles, a cycle made beside a DMA, too many). */
+static unsigned sleep_windows(const Sa1Loop *L, const Sa1LoopVisit *u, const Sa1LoopVisit *v, uint64_t p, int64_t back, int64_t fwd, Sa1SleepWin *w) {
+  int64_t fs[SA1_SLEEP_WINS];   /* starts of the ROM program fetches, in order */
+  unsigned nw = 0, nf = 0;
+  int64_t ioff = 0;
+  for (uint32_t r = u->rec; r != v->rec; r++) {
+    const Sa1LoopRec *rec = &L->rec[r % SA1_LOOP_RECS];
+    if (!(rec->flags & SA1_REC_TPL) || rec->clocks == 0xffffu || L->ev_n - rec->e0 > SA1_LOOP_EVS) return 0;
+    for (uint32_t j = 0; j < rec->nev; j++) {
+      const Sa1TplEv *e = &L->evs[(rec->e0 + j) % SA1_LOOP_EVS];
+      if (e->k == 3) return 0;
+      if (!e->k) continue;
+      const uint8_t mem = sleep_mem_of(e->a);
+      if (mem == SA1_MEM_OTHER) continue;
+      if (nw >= SA1_SLEEP_WINS) return 0;
+      const int64_t s = ioff + e->off;
+      w[nw].mem = mem;
+      w[nw].w0 = s - 4;
+      w[nw].w1 = s + e->len + 4;
+      if (mem == SA1_MEM_ROM && e->k == 2) { w[nw].w0 = INT64_MIN; fs[nf++] = s; }   /* worked out below */
+      nw++;
+    }
+    ioff += rec->clocks;
+  }
+  if ((uint64_t)ioff != p) return 0;
+  unsigned f = 0;
+  for (unsigned i = 0; i < nw; i++) {
+    if (w[i].w0 != INT64_MIN) continue;
+    int64_t idx = (int64_t)f - 2, periods = 0;
+    while (idx < 0) { idx += nf; periods++; }
+    const int64_t prev = fs[idx] - periods * (int64_t)p;
+    w[i].w0 = prev - back;
+    w[i].w1 += fwd - 4;   /* the cycle's end plus fwd */
+    f++;
+  }
+  return nw;
+}
+
+/* Does any clock of the cyclic bitmap `bm` (period `pl` clocks) in [x, x + wd) (x any, taken modulo pl) have its bit set? */
+static bool sleep_bits_any(const uint64_t *bm, uint32_t pl, int64_t x, int64_t wd) {
+  if (wd >= (int64_t)pl) return true;   /* callers only ask when the bitmap is not empty */
+  uint32_t a = (uint32_t)(((x % (int64_t)pl) + (int64_t)pl) % (int64_t)pl);
+  uint32_t left = (uint32_t)wd;
+  while (left) {
+    uint32_t n = pl - a < left ? pl - a : left;
+    for (uint32_t i = a; i < a + n;) {
+      const uint32_t word = i >> 6, bit = i & 63u, take = 64 - bit < a + n - i ? 64 - bit : a + n - i;
+      const uint64_t mask = (take == 64 ? ~0ull : ((1ull << take) - 1)) << bit;
+      if (bm[word] & mask) return true;
+      i += take;
+    }
+    left -= n;
+    a = 0;
+  }
+  return false;
+}
+
+static inline unsigned sleep_gcd(unsigned a, unsigned b) { while (b) { unsigned t = a % b; a = b; b = t; } return a; }
+
+/* The first iteration j >= 0 (relative to the verified one at `base`) in whose windows entry `c` (seen up to `lim`) holds a memory:
+ * INT64_MAX when none up to `jmax`; `work` is the budget left (counted down; at 0 the entry is taken as holding from j). */
+static int64_t sleep_entry_first(const Sa1CpuCycle *c, uint64_t lim, uint64_t base, uint64_t p, const Sa1SleepWin *w, unsigned nw, int64_t jmax, unsigned *work) {
+  const int64_t B = (int64_t)base, P = (int64_t)p;
+  int64_t first = INT64_MAX;
+  if (c->kind != SA1_CPU_CYCLE_PATTERN) {
+    for (unsigned i = 0; i < nw; i++) {
+      const int m = w[i].mem;
+      if (!(c->pmask >> m & 1)) continue;
+      int64_t hs = (int64_t)c->start;
+      const int64_t he = (int64_t)c->end;
+      if (c->kind == SA1_CPU_CYCLE_BUS) hs = c->length <= 4 ? hs : m == SA1_MEM_IRAM ? he - 4 : hs + 4;
+      else if (c->kind == SA1_CPU_CYCLE_REFRESH && m == SA1_MEM_IRAM) continue;
+      int64_t j = sleep_floor_div(hs - B - w[i].w1, P) + 1;
+      if (j < 0) j = 0;
+      if (j * P < he - B - w[i].w0 && j < first) first = j;
+    }
+    return first;
+  }
+  /* a pattern: the clocks it holds, per memory, modulo its period */
+  const uint32_t pl = c->pL;
+  if (pl == 0 || pl > SA1_SLEEP_PL) return 0;   /* not analyzed: held from the start */
+  uint64_t bm[4][SA1_SLEEP_PL / 64];
+  memset(bm, 0, sizeof bm);
+  uint32_t off = 0;
+  for (uint32_t k = 0; k < c->pn; k++) {
+    const uint32_t len = c->pl[k], m = c->pm[k];
+    const uint32_t from = len <= 4 ? 0 : m == SA1_MEM_IRAM ? len - 4 : 4;
+    for (uint32_t t = off + from; t < off + len && t < pl; t++) bm[m & 3][t >> 6] |= 1ull << (t & 63);
+    off += len;
+  }
+  const int64_t S = (int64_t)c->start, E = (int64_t)(lim < c->end ? lim : c->end);
+  const unsigned period = pl / sleep_gcd(pl, (unsigned)(p % pl ? p % pl : pl));
+  for (unsigned i = 0; i < nw; i++) {
+    const int m = w[i].mem;
+    if (!(c->pmask >> m & 1)) continue;
+    const int64_t wd = w[i].w1 - w[i].w0;
+    /* the iterations whose window meets [S, E): B + jP + w1 > S and B + jP + w0 < E */
+    int64_t j0 = sleep_floor_div(S - B - w[i].w1, P) + 1;
+    if (j0 < 0) j0 = 0;
+    for (unsigned n = 0; n < period; n++) {
+      const int64_t j = j0 + n;
+      if (j > jmax || j >= first || B + j * P + w[i].w0 >= E) break;
+      if (*work == 0) { if (j < first) first = j; break; }
+      (*work)--;
+      if (sleep_bits_any(bm[m], pl, B + j * P + w[i].w0 - S, wd)) { first = j; break; }
+    }
+  }
+  return first;
+}
+
+/* At the loop's head visit `v` (the period began at `u`): the clock the last iteration that can be skipped ends at (the iterations
+ * from the visit on, whole ones, none held by an entry of the log), 0 when none, or when it is not known. `cap` is the clock the
+ * skipped iterations must end by (target, timer). */
+static uint64_t loop_sleep_lim(Sa1 *sa1, const Sa1LoopVisit *u, const Sa1LoopVisit *v, uint64_t p, int64_t back, int64_t fwd, uint64_t cap) {
+  s_sl_last = 0;
+  const Sa1Loop *L = &sa1->loop;
+  Sa1SleepWin w[SA1_SLEEP_WINS];
+  const unsigned nw = sleep_windows(L, u, v, p, back, fwd, w);
+  if (!nw) { s_sl_why[1]++; return 0; }
+  int64_t wmin = 0, wmax = 0;
+  for (unsigned i = 0; i < nw; i++) { if (w[i].w0 < wmin) wmin = w[i].w0; if (w[i].w1 > wmax) wmax = w[i].w1; }
+  const uint64_t base = u->clock, w0 = base > (uint64_t)-wmin ? base - (uint64_t)-wmin : 0;
+  /* the stretch the log is complete in (no hole, no anticipated cycle, not past the frontier) from the first window on */
+  const uint64_t hard = loop_quiet_until(sa1, w0, 0u, UINT64_MAX);
+  if (!hard) { s_sl_why[2]++; return 0; }
+  if (hard < base + (uint64_t)wmax + p) { s_sl_why[3]++; return 0; }
+  /* an S-CPU wait is answered from the wait, not from entries */
+  for (uint32_t i = sa1->idle_count, n = 0; i > 0 && n < SA1_IDLE_SPANS; --i, ++n) {
+    const Sa1IdleSpan *s = &sa1->idle[(i - 1) % SA1_IDLE_SPANS];
+    if (s->end > w0 && s->start < hard) { s_sl_why[4]++; return 0; }
+  }
+  /* iterations j = 1..jmax are the skipped ones: the last window must end by `hard` and the iteration by `cap` */
+  int64_t jmax = (int64_t)((hard - base - (uint64_t)wmax) / p);
+  if (cap >= base + 2 * p) { const int64_t jc = (int64_t)((cap - base) / p) - 1; if (jc < jmax) jmax = jc; } else { s_sl_why[5]++; return 0; }   /* iteration j ends at base + (j + 1) p */
+  if (jmax < 1) { s_sl_why[5]++; return 0; }
+  const uint32_t n = sa1->cpu_ring_count, first = sa1->cpu_ring_first;
+  uint32_t lo = first, hi = n;
+  while (lo < hi) { const uint32_t mid = lo + (hi - lo) / 2; if (RING(mid)->end + SA1_CPU_RING_SKEW > w0) hi = mid; else lo = mid + 1; }
+  uint32_t a = lo;
+  int64_t conflict = INT64_MAX;
+  unsigned work = SA1_SLEEP_WORK;
+  const uint64_t last_clock = base + (uint64_t)jmax * p + (uint64_t)wmax;   /* the last clock any window reaches */
+  for (uint32_t i = a; i < n; i++) {
+    const Sa1CpuCycle *c = RING(i);
+    if (c->start >= last_clock) break;
+    if (!(c->pmask & 0xeu)) continue;   /* on no shared memory */
+    const int64_t j = sleep_entry_first(c, c->end, base, p, w, nw, jmax, &work);
+    if (j < conflict) conflict = j;
+    if (conflict <= 0) { s_sl_why[6]++; s_sl_last = 6; return 0; }   /* the verified iteration itself was held: its timing is not the base one */
+  }
+  /* iterations 1..conflict-1 are free; the conflicting one is run by the model */
+  const int64_t free_to = conflict == INT64_MAX ? jmax : (conflict - 1 < jmax ? conflict - 1 : jmax);
+  if (free_to < 1) { s_sl_why[7]++; return 0; }
+  s_sl_why[8]++;
+  return base + (uint64_t)(free_to + 1) * p;   /* the clock the last skipped iteration ends at */
 }
 
 /* The state at visit `vi` equals the ones `m` and `2m` visits before: skip whole periods ahead if the log, the timer
@@ -2641,6 +3094,16 @@ static int loop_skip(Sa1 *sa1, uint32_t vi, uint32_t m, uint64_t target) {
       env = loop_quiet_until(sa1, w0, mem ? mem : 0xeu, lim + fwd);
       if (env) regime = 4;
     }
+    if (!env && !retry) {   /* entries on what the loop looks at, none in a window of the iterations: sleep to the first that is */
+      uint64_t sl = 0;
+      if (L->sleep_backoff) L->sleep_backoff--;
+      else {
+        sl = loop_sleep_lim(sa1, u, v, p, (int64_t)back, (int64_t)fwd, lim);
+        if (!sl && s_sl_last == 6) L->sleep_backoff = 31;   /* the same S-CPU entry holds the window for a while: do not look again at once */
+      }
+      if (stats) { s_loop_stat.sleep_tries++; if (sl) s_loop_stat.sleep_ok++; }
+      if (sl) { env = sl + fwd; regime = 4; }
+    }
     if (stats && !env) {   /* how many of them had no S-CPU cycle on ROM, I-RAM or BW-RAM in the window (not used) */
       s_loop_stat.no_env++;
       bool shared = false;
@@ -2675,6 +3138,8 @@ static int loop_skip(Sa1 *sa1, uint32_t vi, uint32_t m, uint64_t target) {
   if (g_sa1_p0 & 2u) p0_trace_skipped((uint32_t)ninstr, k, p);
   sa1->loop_skips++;
   sa1->loop_clocks += span;
+  s_ls_sleeps++;
+  s_ls_iters += k;
   /* The visits kept go on as if the periods had been run: the machine is at a state like the latest visit's, `span` later. */
   for (uint32_t i = L->visits > SA1_LOOP_VISITS ? L->visits - SA1_LOOP_VISITS : 0; i < L->visits; i++) {
     L->visit[i % SA1_LOOP_VISITS].clock += span;
@@ -2770,6 +3235,7 @@ static int loop_replay(Sa1 *sa1, uint32_t vi, uint64_t target) {
   const Sa1LoopKey key0 = v->key;   /* the ring of visits is written over as the run goes on */
   const uint64_t v_rec = v->rec, u_rec = u->rec;
   Sa1TplEv ev[SA1_REPLAY_MAXE];
+  uint16_t eo[SA1_REPLAY_MAXE], el[SA1_REPLAY_MAXE];   /* where each cycle of the latest iteration started in its instruction, and its length */
   uint32_t total = 0;
   for (uint32_t i = 0; i < ninstr; i++) {
     const Sa1LoopRec *r = &L->rec[(u->rec + i) % SA1_LOOP_RECS], *q = &L->rec[(w->rec + i) % SA1_LOOP_RECS];
@@ -2796,7 +3262,9 @@ static int loop_replay(Sa1 *sa1, uint32_t vi, uint64_t target) {
       uint64_t last = clock;
       for (uint32_t j = e0[i]; j < e0[i + 1]; j++) {
         last = clock;
+        eo[j] = (uint16_t)(clock - starts[i]);
         clock += ev[j].k ? (uint64_t)access_cycles_at(sa1, ev[j].a, clock, ev[j].k == 2) * step : ev[j].a;
+        el[j] = (uint16_t)(clock - last);
       }
       if (flags[i] & (SA1_REC_FLOW | SA1_REC_BRANCH)) { sa1->fetch.current.valid = false; sa1->fetch.next.valid = false; }
       if (flags[i] & SA1_REC_BRANCH) { sa1->fetch.branch = true; sa1->fetch.branch_read = last; }
@@ -2817,7 +3285,11 @@ static int loop_replay(Sa1 *sa1, uint32_t vi, uint64_t target) {
       Sa1LoopRec *r = &L->rec[L->rec_n++ % SA1_LOOP_RECS];
       r->pc = pc[i]; r->clocks = (uint16_t)(ends[i] - starts[i]); r->cycles = cyc[i];
       r->flags = flags[i]; r->nev = nev[i]; r->e0 = L->ev_n;
-      for (uint32_t j = e0[i]; j < e0[i + 1]; j++) L->evs[L->ev_n++ % SA1_LOOP_EVS] = ev[j];
+      for (uint32_t j = e0[i]; j < e0[i + 1]; j++) {
+        L->evs[L->ev_n++ % SA1_LOOP_EVS] = ev[j];
+        L->evs[(L->ev_n - 1) % SA1_LOOP_EVS].off = eo[j];
+        L->evs[(L->ev_n - 1) % SA1_LOOP_EVS].len = el[j];
+      }
     }
     {
       const uint32_t vn = L->visits++;
@@ -2884,7 +3356,10 @@ static void loop_note(Sa1 *sa1, uint32_t pc0, uint32_t pc1, int cycles, uint32_t
     r->flags = (uint8_t)(SA1_REC_TPL | (changes_flow(sa1->first_read) ? SA1_REC_FLOW : 0) | (ends_in_taken_branch(sa1, cycles) ? SA1_REC_BRANCH : 0));
     r->nev = sa1->step.count;
     r->e0 = L->ev_n;
-    for (uint32_t i = 0; i < sa1->step.count; i++) L->evs[L->ev_n++ % SA1_LOOP_EVS] = (Sa1TplEv){sa1->tpl_a[i], sa1->tpl_k[i]};
+    for (uint32_t i = 0; i < sa1->step.count; i++) {
+      const uint16_t from = i ? sa1->step.end[i - 1] : 0;
+      L->evs[L->ev_n++ % SA1_LOOP_EVS] = (Sa1TplEv){sa1->tpl_a[i], sa1->tpl_k[i], from, (uint16_t)(sa1->step.end[i] - from)};
+    }
   }
   if (L->cert) {   /* the instruction is the period's next one, or the verification is gone */
     if (interrupt || L->cert_i >= L->cert_len || L->rec[(L->cert_base + L->cert_i) % SA1_LOOP_RECS].pc != pc0) L->cert = false;
@@ -3155,6 +3630,7 @@ static void sa1_sync_now(Sa1 *sa1, uint64_t master_clock) {
 void sa1_catch_up(Sa1 *sa1) {
   if (!sa1 || !sa1->deferred) return;
   sa1->deferred = false;
+  if (sa1->deferred_bus_valid) { sa1->deferred_bus_valid = false; sa1_set_cpu_bus_address(sa1, sa1->deferred_bus); }
   sa1_sync_now(sa1, sa1->sync_clock);
 }
 
@@ -3178,6 +3654,27 @@ void sa1_catch_up(Sa1 *sa1) {
 #ifndef SA1_LAZY_MARGIN
 #define SA1_LAZY_MARGIN 4u
 #endif
+/* An S-CPU access at clock `T` on `bus_address` that the log cannot vouch for (no entry covers T plus the margin, a wait is open, or a
+ * hole is being crossed) is left to the next look at the SA-1 when the SA-1 is in a verified loop and all of this holds:
+ *  1. loop_cert at T: the loop's registers, interrupt state and open bus repeat, it writes nothing, nothing else runs (no DMA, no
+ *     observer), and the timer has no match up to T;
+ *  2. the access is not in the loop's read set (loop_scpu_hits): it changes nothing the loop sees, and a write to it is caught up
+ *     before it as always (sa1_cpu_write);
+ *  3. what the immediate run would answer for the stretch the log does not cover is "free" for every memory the loop looked up (the
+ *     memory of the access, of the bus address the SA-1 holds, of an S-CPU wait in the last spans and of the latest logged cycle are
+ *     not in the loop's memories).
+ * The bus address is set at the catch-up (the latest one), as a sync at every call would have left it. */
+static bool loop_defer_ok(Sa1 *sa1, uint64_t T, uint32_t bus_address) {
+  const Sa1Loop *L = &sa1->loop;
+  if (!L->cert || !L->visits || !L->cert_m || sa1->eager || sa1->noskip || sa1->nodeferloop) return false;
+  if (loop_scpu_hits(sa1, (uint8_t)(bus_address >> 16), (uint16_t)bus_address, true)) return false;
+  uint8_t M = sa1->loop_mem;
+  for (uint32_t i = 0; i < L->cert_m && i < L->visits && i < SA1_LOOP_VISITS; i++) M |= L->visit[(L->visits - 1 - i) % SA1_LOOP_VISITS].mem;
+  uint8_t guess = (uint8_t)((1u << cpu_memory(bus_address & 0xffffffu)) | (1u << sa1->cpu_bus_memory) | sa1->idle_memories);
+  if (sa1->cpu_ring_last_bus >= (int64_t)sa1->cpu_ring_first) guess |= (uint8_t)(1u << RING((uint32_t)sa1->cpu_ring_last_bus)->memory);
+  if (M & guess & 0xeu) return false;
+  return loop_cert(sa1, T);
+}
 void sa1_sync_at(Sa1 *sa1, uint64_t master_clock, uint32_t bus_address) {
   if (!sa1) return;
   if (sa1_timing() != SA1_TIMING_HYBRID) {
@@ -3186,6 +3683,14 @@ void sa1_sync_at(Sa1 *sa1, uint64_t master_clock, uint32_t bus_address) {
     if (n > sa1->cpu_ring_first && master_clock + SA1_LAZY_MARGIN <= RING(n - 1)->end && !open_wait && !sa1->gap_pending && !sa1->eager) {
       if (master_clock > sa1->sync_clock) sa1->sync_clock = master_clock;
       sa1->deferred = true;
+      return;
+    }
+    if (loop_defer_ok(sa1, master_clock, bus_address)) {   /* a verified loop: see loop_defer_ok */
+      if (master_clock > sa1->sync_clock) sa1->sync_clock = master_clock;
+      sa1->deferred = true;
+      sa1->deferred_bus = bus_address & 0xffffffu;
+      sa1->deferred_bus_valid = true;
+      s_ls_deferred++;
       return;
     }
     sa1_catch_up(sa1);
@@ -3270,6 +3775,8 @@ uint64_t sa1_master_clock(const Sa1 *sa1) {
 void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
   sa1_catch_up(sa1);
   if (!sa1 || !sli) return;
+  /* A save must not touch execution: the engine's caches (grants, loop engine, recorded instruction) are dropped on a load only,
+   * which the caller says (SaveLoadInfo.loading). */
   interp816_saveload(sa1->cpu, sli);
   sli->func(sli, &sa1->io, sizeof(sa1->io));
   sli->func(sli, sa1->iram, sizeof(sa1->iram));
@@ -3318,6 +3825,9 @@ void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
     memset(&sa1->dma, 0, sizeof(sa1->dma));
     sa1->sync_clock = sa1->master_clock;
   }
-  memset(&sa1->loop, 0, offsetof(Sa1Loop, visit));
-  sa1->tpl_ok = false;   /* a loaded instruction in progress has no recorded cycles */
+  if (sli->loading) {
+    grant_reset(sa1);
+    memset(&sa1->loop, 0, offsetof(Sa1Loop, visit));
+    sa1->tpl_ok = false;   /* a loaded instruction in progress has no recorded cycles */
+  }
 }

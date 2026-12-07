@@ -418,6 +418,16 @@ static void note_cpu_cycle(Cart *cart, uint64_t start, uint32_t length, uint32_t
     }
     g_sync_n++;
 }
+/* A pattern entry noted as the single cycles it stands for (what the log's order check and hash admit); S36/S37 run with it. */
+static unsigned g_pat_calls;
+static void note_cpu_pattern(Cart *cart, uint64_t start, const Sa1Pattern *p) {
+    uint64_t t = start;
+    g_pat_calls++;
+    for (unsigned i = 0; i < p->n; i++) {
+        note_cpu_cycle(cart, t, p->len[i], p->addr[i], SA1_CPU_CYCLE_BUS);
+        t += p->len[i];
+    }
+}
 uint32_t snes_refresh_stall(const Snes *snes, uint64_t start, uint32_t lead) {
     return snes_refresh_at_beam() && snes_next_refresh(snes, start - 1u) <= start + lead ? 40u : 0u;
 }
@@ -4090,6 +4100,7 @@ int main(int argc, char **argv) {
       g_test_cart_ptr = &g_test_cart;
       g_test_cart.sa1 = (Sa1 *)(void *)&g_test_cart_sa1_placeholder;
       g_test_cart.noteCpuCycle = note_cpu_cycle;
+      g_test_cart.noteCpuPattern = getenv("BRIDGE_TEST_NO_PATTERN") ? NULL : note_cpu_pattern;
       g_test_cart.sa1TimingAccurate = true;
       g_snes_hdma_edge_hook = NULL;
       g_test_halt_note = true;
@@ -4181,12 +4192,14 @@ int main(int argc, char **argv) {
         CHECK(g_sync_n >= 3, "the instruction after the load is logged: %u entries", g_sync_n);
       }
       g_test_halt_note = false;
+      CHECK(!g_test_cart.noteCpuPattern || g_pat_calls > 0, "compiled instructions were published as pattern entries (%u)", g_pat_calls);
       /* a board without an SA-1 takes the hooks off */
       g_test_cart.sa1 = NULL;
       { static const uint8_t code[] = {0xEA, 0x60};
         memset(RAM, 0, MEMSZ); init_cpu(); load(0x8000, code, sizeof code); g_c.PB = 0; (void)interp_bridge_run(&g_c, 0x008000); }
       CHECK(!g_test_cart.sa1PresyncHook && !g_test_cart.cycleLogHook, "SA-1 log hooks removed without an SA-1 board");
       g_test_cart.noteCpuCycle = NULL;
+      g_test_cart.noteCpuPattern = NULL;
       g_test_cart.sa1TimingAccurate = false;
       g_test_cart_ptr = NULL;
       g_test_snes.cart = saved_cart;

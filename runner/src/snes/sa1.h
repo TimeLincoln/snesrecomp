@@ -63,10 +63,28 @@ void sa1_set_cpu_bus_address(Sa1 *sa1, uint32_t address);
  */
 typedef enum {
   SA1_CPU_CYCLE_BUS, SA1_CPU_CYCLE_REFRESH, SA1_CPU_CYCLE_DMA, SA1_CPU_CYCLE_NEXT, SA1_CPU_CYCLE_HALT,
-  SA1_CPU_CYCLE_IDLE, SA1_CPU_CYCLE_IDLE_END
+  SA1_CPU_CYCLE_IDLE, SA1_CPU_CYCLE_IDLE_END,
+  SA1_CPU_CYCLE_PATTERN   /* a log entry only, never passed to sa1_note_cpu_cycle: see sa1_note_cpu_pattern */
 } Sa1CpuCycleKind;
 void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t address,
                         Sa1CpuCycleKind kind);
+/* A pattern lock (designs/sa1-pattern-locks.md): the S-CPU's cycles of one compiled instruction as one log entry, from `start`:
+ * the length in clocks, the shared memory (SA1_MEM_*) and the bus address of each bus cycle in order, back to back. Exactly the
+ * log that noting the cycles one by one as SA1_CPU_CYCLE_BUS makes (cpu_log_append_pattern admits each cycle through the one
+ * append point), only stored compactly: the ring keeps lengths and memories, readers expand a pattern in their own scratch. */
+#define SA1_PATTERN_MAX 16
+typedef struct Sa1Pattern {
+  uint8_t n;
+  uint8_t len[SA1_PATTERN_MAX], mem[SA1_PATTERN_MAX];
+  uint16_t own;               /* sum of len */
+  uint32_t first_addr, last_addr;   /* the opcode fetch; the address on the bus after the last cycle */
+  const uint32_t *addr;       /* the bus address of every cycle (valid during the call), or NULL: then only first_addr and last_addr are known */
+} Sa1Pattern;
+void sa1_note_cpu_pattern(Sa1 *sa1, uint64_t start, const Sa1Pattern *pattern);
+/* SA-1 accesses on shared memory, grant hits (answered with one compare), queries made (ownership lookups). */
+void sa1_grant_stats(uint64_t out[3]);
+/* Wait-loop sleeps made, the iterations in them, queries asked while a verified loop was running, accesses whose catch-up was deferred. */
+void sa1_loop_sleep_stats(uint64_t out[4]);
 void sa1_sync(Sa1 *sa1, uint64_t master_clock);
 /* sa1_sync with the S-CPU's bus address (set when the SA-1 is run); the run may be left until sa1_catch_up. */
 void sa1_sync_at(Sa1 *sa1, uint64_t master_clock, uint32_t bus_address);

@@ -105,10 +105,23 @@ static void stepping(uint32_t cpu_bus_address, const char *label) {
     partials += b->step.partial;
     if (t == 777) {   /* a savestate wherever this clock falls */
       Snapshot s = {.io = {.func = snapshot_data}};
+      /* a save does not touch execution: the loop engine, the recorded instruction and the grants are as they were */
+      Sa1Loop loop_before = b->loop;
+      const bool tpl_before = b->tpl_ok;
+      uint64_t grants_before[8];
+      memcpy(grants_before, b->grant_from, sizeof b->grant_from);
+      memcpy(grants_before + 4, b->grant_until, sizeof b->grant_until);
       sa1_saveload(b, &s.io);
+      check(!memcmp(&loop_before, &b->loop, sizeof loop_before) && tpl_before == b->tpl_ok &&
+            !memcmp(grants_before, b->grant_from, sizeof b->grant_from) && !memcmp(grants_before + 4, b->grant_until, sizeof b->grant_until),
+            "a save leaves the loop engine, the recorded instruction and the grants alone");
       s.position = 0;
       s.load = true;
+      s.io.loading = true;
+      /* a load drops the engine's caches: dirty ones in the target are gone after it */
+      c->loop.head_valid = true; c->loop.visits = 7; c->tpl_ok = true; c->grant_from[1] = 1; c->grant_until[1] = 99;
       sa1_saveload(c, &s.io);
+      check(!c->loop.head_valid && !c->loop.visits && !c->tpl_ok && !c->grant_until[1], "a load drops the loop engine, the recorded instruction and the grants");
       memcpy(c->bwram, b->bwram, BWRAM_SIZE);
       check(same(b, c), "state after load");
     }

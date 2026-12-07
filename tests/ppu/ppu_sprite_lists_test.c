@@ -299,13 +299,13 @@ static void test_state_load(Ppu *ppu, uint8_t *pixels) {
     fresh(ppu, pixels, mode, mode & 1);
     random_oam(ppu, 50);
     compare_all_lines(ppu, "before save");
-    MemSli save = { { mem_func, NULL }, blob, 0, true };
+    MemSli save = { { mem_func, NULL, false }, blob, 0, true };
     ppu_saveload(ppu, &save.base);
 
     fresh(other, px2, (mode + 1) & 7, 0);      /* different OAM and OBSEL */
     random_oam(other, 30);
     compare_all_lines(other, "other, pre-load");
-    MemSli load = { { mem_func, NULL }, blob, 0, false };
+    MemSli load = { { mem_func, NULL, true }, blob, 0, false };
     ppu_saveload(other, &load.base);
     CHECK(memcmp(other->oam, ppu->oam, sizeof ppu->oam) == 0, "loaded OAM equals saved");
     compare_all_lines(other, "after load");

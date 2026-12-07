@@ -200,11 +200,13 @@ unsigned aot_shape_expand(const AotShape *s, uint32_t pc24, const AotAccess *dat
     return s->n;
 }
 
-static unsigned aot_record_expand_impl(const AotRecord *r, uint8_t opcode, AotBusCycle out[AOT_SHAPE_MAX_CYCLES], int *why, bool prefix) {
+/* The dynamic extras the emitted code charged (D.l != 0, branch taken, page cross), from the record: the part of the
+ * expansion that picks the shape. False with *why set when the record does not fit the opcode. */
+bool aot_record_extras(const AotRecord *r, uint8_t opcode, unsigned *extras_out, int *why) {
     const bool e = r->e, m = r->m, x = r->x;
     *why = AOT_REC_OK;
-    if (!r->charges) { if (prefix) return 0; *why = AOT_REC_BAD_CHARGES; return 0; }
-    if (r->n > AOT_REC_MAX_ACCESSES) { *why = AOT_REC_OVERFLOW; return 0; }
+    if (!r->charges) { *why = AOT_REC_BAD_CHARGES; return false; }
+    if (r->n > AOT_REC_MAX_ACCESSES) { *why = AOT_REC_OVERFLOW; return false; }
     /* The extras the emitted code charged: D.l first (known from the register), the rest is the one other extra
      * this opcode has (a branch's taken, an index page cross). */
     const unsigned mask = aot_cycle_shape_extras_mask(opcode, e, m, x);
@@ -222,7 +224,17 @@ static unsigned aot_record_expand_impl(const AotRecord *r, uint8_t opcode, AotBu
         if (r->taken_hint) { if (r->taken_hint == 2) extras |= AOT_X_TAKEN; }
         else if (s0 && (uint16_t)r->next_pc24 != (uint16_t)(r->pc24 + s0->len)) extras |= AOT_X_TAKEN;
     }
-    if (left) { *why = AOT_REC_BAD_EXTRAS; return 0; }
+    if (left) { *why = AOT_REC_BAD_EXTRAS; return false; }
+    *extras_out = extras;
+    return true;
+}
+
+static unsigned aot_record_expand_impl(const AotRecord *r, uint8_t opcode, AotBusCycle out[AOT_SHAPE_MAX_CYCLES], int *why, bool prefix) {
+    const bool e = r->e, m = r->m, x = r->x;
+    unsigned extras = 0;
+    *why = AOT_REC_OK;
+    if (!r->charges && prefix) return 0;
+    if (!aot_record_extras(r, opcode, &extras, why)) return 0;
     const AotShape *s = aot_cycle_shape(opcode, e, m, x, extras);
     if (!s) { *why = AOT_REC_BAD_EXTRAS; return 0; }
     /* The captured accesses are in program order, which is the order of the shape's first touches. The shape counts a
@@ -283,4 +295,105 @@ unsigned aot_record_expand(const AotRecord *r, uint8_t opcode, AotBusCycle out[A
 
 unsigned aot_record_expand_prefix(const AotRecord *r, uint8_t opcode, AotBusCycle out[AOT_SHAPE_MAX_CYCLES], int *why) {
     return aot_record_expand_impl(r, opcode, out, why, true);
+}
+
+/* ---- Pattern locks (see aot_cycle_shapes.h) ---- */
+unsigned aot_lock_mem_class(uint32_t cpu) {
+    /* sa1.c: sa1_rom_address, then BW-RAM (the S-CPU's views), then I-RAM */
+    if ((cpu & 0x408000u) == 0x008000u || (cpu & 0xc00000u) == 0xc00000u) return AOT_MEM_ROM;
+    if ((cpu & 0x40e000u) == 0x006000u || (cpu & 0xf00000u) == 0x400000u) return AOT_MEM_BWRAM;
+    if ((cpu & 0x40f800u) == 0x003000u) return AOT_MEM_IRAM;
+    return AOT_MEM_OTHER;
+}
+
+/* cpu_state.c cpu_region_speed with MEMSEL as a parameter. */
+unsigned aot_region_speed_for(uint32_t adr, bool fast) {
+    const uint8_t bank = (uint8_t)(adr >> 16);
+    const uint16_t a = (uint16_t)adr;
+    if (bank >= 0x40 && bank <= 0x7f) return 8;
+    if (bank >= 0xc0) return fast ? 6 : 8;
+    if (a >= 0x8000) {
+        if (bank <= 0x3f) return 8;
+        return fast ? 6 : 8;
+    }
+    if (a < 0x2000) return 8;
+    if (a < 0x4000) return 6;
+    if (a < 0x4200) return 12;
+    if (a < 0x6000) return 6;
+    return 8;
+}
+
+bool aot_lock_from_cycles(const AotBusCycle *c, unsigned n, bool fast, AotLockCycles *out) {
+    if (!n || n > AOT_LOCK_MAX) return false;
+    out->n = (uint8_t)n; out->own = 0;
+    uint8_t mem = AOT_MEM_OTHER;
+    uint32_t last = c[0].addr;
+    for (unsigned i = 0; i < n; i++) {
+        if (c[i].kind == AOT_CY_INTERNAL) out->len[i] = 6;
+        else {
+            out->len[i] = (uint8_t)aot_region_speed_for(c[i].addr, fast);
+            mem = (uint8_t)aot_lock_mem_class(c[i].addr);
+            last = c[i].addr & 0xffffffu;
+        }
+        out->mem[i] = mem;
+        out->own = (uint16_t)(out->own + out->len[i]);
+    }
+    out->first_addr = c[0].addr & 0xffffffu;
+    out->last_addr = last;
+    return true;
+}
+
+typedef struct { uint32_t pc24; uint16_t key; AotLockCycles v; bool valid; } LockCacheEnt;
+enum { LOCK_CACHE = 1024 };
+static LockCacheEnt s_lock_cache[LOCK_CACHE];
+
+bool aot_lock_from_record(const AotRecord *r, uint8_t opcode, bool fast, AotLockCycles *out, int *why) {
+    unsigned extras;
+    if (!aot_record_extras(r, opcode, &extras, why)) return false;
+    const AotShape *s = aot_cycle_shape(opcode, r->e, r->m, r->x, extras);
+    if (!s) { *why = AOT_REC_BAD_EXTRAS; return false; }
+    if (!s->n_data && !s->n_stack) {
+        /* every cycle is a fetch or internal: the pc and the shape say it all */
+        const uint16_t key = (uint16_t)(opcode | (aot_shape_mode(r->e, r->m, r->x) << 8) | (extras << 11) | ((fast ? 1u : 0u) << 15));
+        LockCacheEnt *ce = &s_lock_cache[((r->pc24 * 2654435761u) >> 8 ^ key) % LOCK_CACHE];
+        if (ce->valid && ce->pc24 == r->pc24 && ce->key == key) { *out = ce->v; return true; }
+        AotBusCycle cy[AOT_SHAPE_MAX_CYCLES];
+        AotAccess none[1] = {{0, 0}};
+        aot_shape_expand(s, r->pc24, none, none, cy);
+        if (!aot_lock_from_cycles(cy, s->n, fast, out)) { *why = AOT_REC_BAD_ACCESSES; return false; }
+        ce->pc24 = r->pc24; ce->key = key; ce->v = *out; ce->valid = true;
+        return true;
+    }
+    AotBusCycle cy[AOT_SHAPE_MAX_CYCLES];
+    const unsigned n = aot_record_expand(r, opcode, cy, why);
+    if (!n) return false;
+    return aot_lock_from_cycles(cy, n, fast, out);
+}
+
+bool aot_block_shape_compose(const AotBlockInsn *insns, unsigned ninsn, AotBlockShape *out) {
+    out->n = 0;
+    uint8_t prev_mem = 0xff;   /* the previous cycle's memory, 0xff: not static */
+    for (unsigned k = 0; k < ninsn; k++) {
+        const AotBlockInsn *in = &insns[k];
+        const AotShape *s = aot_cycle_shape(in->opcode, in->e, in->m, in->x, in->extras);
+        if (!s || out->n + s->n > AOT_BLOCK_MAX_CYCLES) return false;
+        for (unsigned i = 0; i < s->n; i++) {
+            const AotCycle *c = &s->c[i];
+            AotBlockCycle *o = &out->c[out->n++];
+            o->kind = c->kind;
+            o->dyn = c->kind == AOT_CY_DATA_READ || c->kind == AOT_CY_DATA_WRITE || c->kind == AOT_CY_STACK_READ ||
+                     c->kind == AOT_CY_STACK_WRITE;
+            if (c->kind == AOT_CY_FETCH_OP || c->kind == AOT_CY_FETCH_OPERAND) {
+                const uint32_t a = (in->pc24 & 0xff0000u) | ((in->pc24 + c->idx) & 0xffffu);
+                o->mem = prev_mem = (uint8_t)aot_lock_mem_class(a);
+                o->len_slow = (uint8_t)aot_region_speed_for(a, false);
+                o->len_fast = (uint8_t)aot_region_speed_for(a, true);
+            } else if (o->dyn) {
+                o->mem = 0xff; o->len_slow = o->len_fast = 0; prev_mem = 0xff;
+            } else {   /* internal */
+                o->mem = prev_mem; o->len_slow = o->len_fast = 6;
+            }
+        }
+    }
+    return true;
 }

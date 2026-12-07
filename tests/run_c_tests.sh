@@ -369,6 +369,7 @@ echo "=== interpreter and bridge ==="
     "$ROOT/runner/src/snes/interp_handback_stats.c" \
     "$ROOT/runner/src/snes/cx4.c" \
     -lm -o "$OUT/bridge_test"
+BRIDGE_TEST_NO_PATTERN=1 "$OUT/bridge_test"   # the same cases with every cycle its own entry
 "$OUT/bridge_test"
 
 # The same fixture with the reverse-debugger step-loop variant compiled in (build switch on).
@@ -621,6 +622,25 @@ done
 for mode in accurate fast; do
   SNESRECOMP_SA1_TIMING=$mode "$OUT/sa1_filled_log_test"
 done
+
+echo "=== SA-1 pattern locks (the S-CPU's compiled instructions as one entry each, appended through the one log call) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/sa1/sa1_pattern_lock_test.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
+    -o "$OUT/sa1_pattern_lock_test"
+for mode in accurate fast; do
+  SNESRECOMP_SA1_TIMING=$mode "$OUT/sa1_pattern_lock_test"
+done
+# the same run with the answers hashed (SA1_ANSWER_HASH): grant hits are hashed as the answer a lookup gives and compared to it
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 -DSA1_ANSWER_HASH \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/sa1/sa1_pattern_lock_test.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
+    -o "$OUT/sa1_pattern_lock_test_hash"
+SNESRECOMP_SA1_TIMING=accurate "$OUT/sa1_pattern_lock_test_hash"
 for mode in fast hybrid; do
   SNESRECOMP_SA1_TIMING=$mode "$OUT/sa1_test"
 done
