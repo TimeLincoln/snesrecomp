@@ -28,7 +28,7 @@
 #include "snes/port_wait_core.h"
 
 static unsigned g_failures;
-#define CHECK(cond, ...) do { if (!(cond)) { if (g_failures++ < 30) { printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } } while (0)
+#define CHECK(cond, ...) do { if (!(cond)) { if (g_failures++ < 400) { printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } } while (0)
 
 static uint64_t g_rng = 0x9E3779B97F4A7C15ull;
 static uint32_t rnd(void) { g_rng ^= g_rng << 13; g_rng ^= g_rng >> 7; g_rng ^= g_rng << 17; return (uint32_t)(g_rng >> 16); }
@@ -54,22 +54,19 @@ static uint8_t seen(const Sched *s, unsigned port, uint64_t m) {
     for (unsigned i = 0; i < s->n; i++) if (s->ch[i].port == port && s->ch[i].t <= m) v = s->ch[i].value;
     return v;
 }
-static bool f_base(void *c, unsigned port, uint64_t lo, uint64_t hi, uint8_t *v) {
-    const Sched *s = c;
-    for (unsigned i = 0; i < s->n; i++) if (s->ch[i].port == port && s->ch[i].t > lo && s->ch[i].t <= hi) return false;
-    *v = seen(s, port, lo);
-    return true;
-}
-static int f_change(void *c, unsigned mask, const uint8_t base[4], uint64_t after, uint64_t upto, uint64_t *when) {
+static bool f_value(void *c, unsigned port, uint64_t m, uint8_t *v) { *v = seen(c, port, m); return true; }
+static int f_change(void *c, unsigned mask, const uint8_t base[4], uint64_t after, uint64_t upto, uint64_t when[4], uint64_t *known) {
     Sched *s = c;
     if (upto > s->max_upto) s->max_upto = upto;
     bool found = false;
+    memset(when, 0, 4 * sizeof *when);
     for (unsigned i = 0; i < s->n; i++) {
         const Change *x = &s->ch[i];
         if (!((mask >> x->port) & 1u) || x->t <= after || x->t > upto || x->value == base[x->port]) continue;
-        if (!found || x->t < *when) *when = x->t;
+        if (!when[x->port] || x->t < when[x->port]) when[x->port] = x->t;
         found = true;
     }
+    *known = upto;
     return found;
 }
 
@@ -98,7 +95,7 @@ typedef struct { bool exited; uint64_t t_exit, t_end; uint64_t skipped, plans, r
 static Outcome drive(Sched *s, const PwLoop *L, const uint8_t cv[4], uint64_t t, uint64_t upto, uint64_t limit, uint64_t room,
                      bool wait, bool exact) {
     Outcome o; memset(&o, 0, sizeof o);
-    const PwEnv env = { s, f_next, f_stall, f_base, f_change };
+    const PwEnv env = { s, f_next, f_stall, f_value, f_change };
     for (;;) {
         if (t + room >= limit) break;
         uint64_t t1 = t, u1 = upto;
@@ -108,7 +105,7 @@ static Outcome drive(Sched *s, const PwLoop *L, const uint8_t cv[4], uint64_t t,
         if (!wait) continue;
         PwPlan p;
         o.plans++;
-        if (!pw_plan(&env, L, t, upto, limit, room, UINT64_MAX, &p) || !p.iterations) { o.refused++; continue; }
+        if (!pw_plan(&env, L, t, upto, limit, room, UINT64_MAX, NULL, &p) || !p.iterations) { o.refused++; continue; }
         /* the n iterations the plan skips must all be repeats */
         uint64_t t2 = t, u2 = upto, t3 = t, u3 = upto;
         for (uint64_t i = 0; i < p.iterations; i++) {
@@ -179,8 +176,7 @@ static void test_plan_random(void) {
         Sched sa = s, sb = s;
         const uint64_t upto0 = 0;   /* watermark: the first step resets it, as after a teleport */
         const Outcome spin = drive(&sa, &L, cv, t0, upto0, limit, room, false, false);
-        bool exact = s.n <= 1;   /* one change, and every read is of its port (other ports' reads stop at it too: the plan is conservative) */
-        for (unsigned k = 0; k < L.n_reads; k++) if (s.n && L.reads[k].port != s.ch[0].port) exact = false;
+        bool exact = s.n <= 1;   /* one change: the first iteration that sees it is left to run, nothing earlier */
         const Outcome wait = drive(&sb, &L, cv, t0, upto0, limit, room, true, exact);
         CHECK(spin.exited == wait.exited && spin.t_end == wait.t_end && (!spin.exited || spin.t_exit == wait.t_exit),
               "iter %u: spin exit=%d t_exit=%llu t_end=%llu, wait exit=%d t_exit=%llu t_end=%llu", iter, spin.exited,
@@ -202,29 +198,82 @@ static void test_plan_pinned(void) {
     L.n_reads = 1; L.reads[0].step = 0; L.reads[0].port = 0; L.reads[0].lead = 26;
     Sched s; memset(&s, 0, sizeof s); s.phase = 1000000;   /* no refresh in range */
     s.init[0] = 0x11;
-    const PwEnv env = { &s, f_next, f_stall, f_base, f_change };
+    const PwEnv env = { &s, f_next, f_stall, f_value, f_change };
     PwPlan p;
     /* iteration i starts at t0 + 50 i; its read samples at t0 + 50 i + 26. A change visible from exactly that clock is seen. */
     const uint64_t t0 = 1000;
     s.n = 1; s.ch[0].port = 0; s.ch[0].value = 0x22;
     s.ch[0].t = t0 + 50 * 7 + 26;
-    CHECK(pw_plan(&env, &L, t0, 1, 100000, 0, UINT64_MAX, &p) && p.iterations == 7, "write on a read clock: skipped %llu, want 7", (unsigned long long)p.iterations);
+    CHECK(pw_plan(&env, &L, t0, 1, 100000, 0, UINT64_MAX, NULL, &p) && p.iterations == 7, "write on a read clock: skipped %llu, want 7", (unsigned long long)p.iterations);
     s.ch[0].t = t0 + 50 * 7 + 27;
-    CHECK(pw_plan(&env, &L, t0, 1, 100000, 0, UINT64_MAX, &p) && p.iterations == 8, "write one clock after: skipped %llu, want 8", (unsigned long long)p.iterations);
+    CHECK(pw_plan(&env, &L, t0, 1, 100000, 0, UINT64_MAX, NULL, &p) && p.iterations == 8, "write one clock after: skipped %llu, want 8", (unsigned long long)p.iterations);
     s.ch[0].t = t0 + 50 * 7 + 25;
-    CHECK(pw_plan(&env, &L, t0, 1, 100000, 0, UINT64_MAX, &p) && p.iterations == 7, "write one clock before: skipped %llu, want 7", (unsigned long long)p.iterations);
+    CHECK(pw_plan(&env, &L, t0, 1, 100000, 0, UINT64_MAX, NULL, &p) && p.iterations == 7, "write one clock before: skipped %llu, want 7", (unsigned long long)p.iterations);
     /* a write between two reads of the same iteration (second read 40 clocks into step 1's 14? use a 2-read shape) */
     L.n_reads = 2; L.reads[1].step = 1; L.reads[1].port = 1; L.reads[1].lead = 8;   /* second read at +36+8 = +44 */
     s.init[1] = 0x33;
     s.ch[0].port = 1; s.ch[0].value = 0x34; s.ch[0].t = t0 + 50 * 3 + 30;           /* after iteration 3's first read, before its second */
-    CHECK(pw_plan(&env, &L, t0, 1, 100000, 0, UINT64_MAX, &p) && p.iterations == 3, "write between reads: skipped %llu, want 3", (unsigned long long)p.iterations);
+    CHECK(pw_plan(&env, &L, t0, 1, 100000, 0, UINT64_MAX, NULL, &p) && p.iterations == 3, "write between reads: skipped %llu, want 3", (unsigned long long)p.iterations);
     /* the limit */
     s.n = 0; s.max_upto = 0;
-    CHECK(pw_plan(&env, &L, t0, 1, t0 + 500, 0, UINT64_MAX, &p) && p.iterations == 10 && !p.change, "limit hit: skipped %llu, want 10", (unsigned long long)p.iterations);
+    CHECK(pw_plan(&env, &L, t0, 1, t0 + 500, 0, UINT64_MAX, NULL, &p) && p.iterations == 10 && !p.change, "limit hit: skipped %llu, want 10", (unsigned long long)p.iterations);
     CHECK(s.max_upto <= t0 + 500, "limit: asked to run to %llu", (unsigned long long)s.max_upto);
-    /* a change inside the span of the iteration that just ran: the baseline is unknown, nothing is skipped */
+    /* a change inside the span of the iteration that just ran, after its read: the first skipped iteration sees it, nothing is skipped */
     s.n = 1; s.ch[0].port = 0; s.ch[0].value = 0x22; s.ch[0].t = t0 - 10;
-    CHECK(!pw_plan(&env, &L, t0, 1, 100000, 0, UINT64_MAX, &p) && p.why == 2, "change inside the last iteration must refuse");
+    CHECK(pw_plan(&env, &L, t0, 1, 100000, 0, UINT64_MAX, NULL, &p) && p.iterations == 0 && p.change, "change after the last read: skipped %llu, want 0", (unsigned long long)p.iterations);
+    /* ... and one before its read is part of the baseline: the loop is waiting for the next change (none), up to the limit */
+    s.ch[0].t = t0 - 30;
+    CHECK(pw_plan(&env, &L, t0, 1, t0 + 500, 0, UINT64_MAX, NULL, &p) && p.iterations == 10 && !p.change, "change before the last read: skipped %llu, want 10", (unsigned long long)p.iterations);
+}
+
+/* The runtime passes the real sample clocks of the last iteration (a stall the model does not know made it longer): the baseline is
+ * the value at THOSE clocks. A change between the modeled clock and the real one is part of the baseline, not a stop. */
+static void test_plan_observed(void) {
+    PwLoop L; memset(&L, 0, sizeof L);
+    L.n_steps = 2; L.master[0] = 36; L.master[1] = 14;
+    L.n_reads = 1; L.reads[0].step = 0; L.reads[0].port = 0; L.reads[0].lead = 26;
+    Sched s; memset(&s, 0, sizeof s); s.phase = 1000000; s.init[0] = 0x11;
+    const PwEnv env = { &s, f_next, f_stall, f_value, f_change };
+    const uint64_t t0 = 1000;   /* modeled read of the last iteration: 976 */
+    s.n = 1; s.ch[0].port = 0; s.ch[0].value = 0x22; s.ch[0].t = 980;
+    PwPlan p;
+    const uint64_t real_late = 984;     /* the real read came 8 clocks later than modeled: it saw 0x22 */
+    CHECK(pw_plan(&env, &L, t0, 1, t0 + 500, 0, UINT64_MAX, &real_late, &p) && p.iterations == 10 && !p.change,
+          "real read after the change: baseline is the new value, skipped %llu want 10", (unsigned long long)p.iterations);
+    const uint64_t real_early = 976;    /* it saw the old value: the change is ahead, the first iteration sees it */
+    CHECK(pw_plan(&env, &L, t0, 1, t0 + 500, 0, UINT64_MAX, &real_early, &p) && p.iterations == 0 && p.change,
+          "real read before the change: skipped %llu want 0", (unsigned long long)p.iterations);
+}
+
+/* Every offset of the change within the loop's period (and past it): the first iteration whose read is at or after it runs for real. */
+static void test_plan_every_offset(void) {
+    for (unsigned two = 0; two < 2; two++) {
+        PwLoop L; memset(&L, 0, sizeof L);
+        L.n_steps = 2; L.master[0] = 36; L.master[1] = 14;
+        L.n_reads = 1; L.reads[0].step = 0; L.reads[0].port = 0; L.reads[0].lead = 26;
+        if (two) { L.n_reads = 2; L.reads[1].step = 1; L.reads[1].port = 1; L.reads[1].lead = 8; }
+        const uint64_t t0 = 1000;
+        for (unsigned port = 0; port < (two ? 2u : 1u); port++) {
+            for (uint64_t t = t0 - 60; t <= t0 + 50 * 5 + 60; t++) {
+                Sched s; memset(&s, 0, sizeof s); s.phase = 1000000;
+                s.init[0] = 0x11; s.init[1] = 0x33;
+                s.n = 1; s.ch[0].port = (uint8_t)port; s.ch[0].value = port ? 0x34 : 0x22; s.ch[0].t = t;
+                const PwEnv env = { &s, f_next, f_stall, f_value, f_change };
+                PwPlan p;
+                const uint64_t limit = t0 + 50 * 20;
+                CHECK(pw_plan(&env, &L, t0, 1, limit, 0, UINT64_MAX, NULL, &p), "plan refused at offset %llu", (unsigned long long)t);
+                /* iteration j (starting t0 + 50 j) reads this port at +26 (port 0) or +44 (port 1); the iteration just run, j = -1 */
+                const uint64_t rd = port ? 44 : 26;
+                uint64_t want;
+                if (t <= t0 - 50 + rd) want = 20;                       /* before the last read: baseline, no change ahead */
+                else if (t <= t0 + rd) want = 0;
+                else want = (t - t0 - rd + 49) / 50;
+                if (want > 20) want = 20;
+                CHECK(p.iterations == want, "port %u change at %llu: skipped %llu, want %llu", port, (unsigned long long)t,
+                      (unsigned long long)p.iterations, (unsigned long long)want);
+            }
+        }
+    }
 }
 
 /* ---- B: the APU publisher -------------------------------------------------------------------------------------------- */
@@ -247,6 +296,14 @@ static const uint8_t g_prog[] = {
     0xBC,                /* 20D: INC A */
     0x2F, 0xF2,          /* 20E: BRA 202 */
 };
+
+/* The earliest change over the watched ports (the plan wants them per port; most of these tests watch one). */
+static int nc(PwApuDev *d, unsigned mask, const uint8_t base[4], uint64_t after, uint64_t upto, uint64_t *when) {
+    uint64_t w[4], known;
+    const int f = pw_apu_next_change(d, mask, base, after, upto, w, &known);
+    if (f == 1) { *when = 0; for (unsigned p = 0; p < 4; p++) if (w[p] && (!*when || w[p] < *when)) *when = w[p]; }
+    return f;
+}
 
 static Apu *new_apu_prog(const uint8_t *prog, size_t n) {
     Apu *a = apu_init();
@@ -292,7 +349,7 @@ static void test_apu_publisher(void) {
     for (unsigned i = 0; i < 40; i++) {   /* many runs: compaction keeps the ring below its size; never an abort */
         uint64_t when = 0;
         const uint64_t upto = after + 100000;
-        const int f = pw_apu_next_change(&dev, 0x3, base, after, upto, &when);
+        const int f = nc(&dev, 0x3, base, after, upto, &when);
         CHECK(f == 1, "run %u: no change found", i);
         if (!f) break;
         CHECK(when > prev_when, "run %u: changes out of order (%llu after %llu)", i, (unsigned long long)when, (unsigned long long)prev_when);
@@ -318,7 +375,7 @@ static void test_apu_publisher(void) {
     pw_apu_open(&devb, b, &g_clk);
     uint8_t bb[4] = { 0 };
     uint64_t when = 0, aft = 0;
-    for (unsigned i = 0; i < 11; i++) { CHECK(pw_apu_next_change(&devb, 1, bb, aft, aft + 50000, &when) == 1, "setup"); bb[0] = b->outPorts[0]; aft = when; }
+    for (unsigned i = 0; i < 11; i++) { CHECK(nc(&devb, 1, bb, aft, aft + 50000, &when) == 1, "setup"); bb[0] = b->outPorts[0]; aft = when; }
     const uint64_t far = 3000;
     Apu *c = new_apu();
     apu_runThroughCycle(c, far, 1u << 20);
@@ -331,7 +388,7 @@ static void test_apu_publisher(void) {
     pw_apu_open(&devd, d, &g_clk);
     uint8_t bd[4] = { 0 };
     const uint64_t lim = a_vis(NULL, 0) + 3 * AFF_P;   /* before the first write's visible time */
-    CHECK(pw_apu_next_change(&devd, 1, bd, 0, lim, &when) == 0, "change before it can exist");
+    CHECK(nc(&devd, 1, bd, 0, lim, &when) == 0, "change before it can exist");
     uint64_t lastc; a_last(NULL, lim, &lastc);
     CHECK(d->portClock <= lastc + 1, "limit: portClock %llu, last %llu", (unsigned long long)d->portClock, (unsigned long long)lastc);
 
@@ -341,10 +398,10 @@ static void test_apu_publisher(void) {
     PwApuDev devg; memset(&devg, 0, sizeof devg);
     pw_apu_open(&devg, g, &g_clk);
     uint8_t bg[4] = { 0 };
-    CHECK(pw_apu_next_change(&devg, 1, bg, 0, 20000, &when) == 1, "setup g");
-    CHECK(!pw_apu_base(&devg, 0, when - 10, when + 10, &v), "a window with a write inside must refuse");
-    CHECK(pw_apu_base(&devg, 0, when, when + 5, &v) && v == g->outPorts[0], "window after the write: value %02X", v);
-    CHECK(pw_apu_base(&devg, 0, 0, when - 1, &v) && v == 0, "window before the write: value %02X", v);
+    CHECK(nc(&devg, 1, bg, 0, 20000, &when) == 1, "setup g");
+    CHECK(pw_apu_value_at(&devg, 0, when - 1, &v) && v == 0, "just before the write: %02X", v);
+    CHECK(pw_apu_value_at(&devg, 0, when, &v) && v == g->outPorts[0], "on the write's clock: value %02X", v);
+    CHECK(pw_apu_value_at(&devg, 0, 5, &v) && v == 0, "long before the write: value %02X", v);
 
     /* A burst larger than the raw log (8) and than the channel (64) with no stop mask: the history is dropped, never a lost entry
      * or an abort; the window of the lost writes then refuses, a later quiet one answers. */
@@ -355,7 +412,7 @@ static void test_apu_publisher(void) {
     devh.mask = 0;
     announce_run_to(&devh.ch, lim2);
     CHECK(devh.ch.count < ANNOUNCE_RING, "channel count %u", devh.ch.count);
-    CHECK(!pw_apu_base(&devh, 0, a_vis(NULL, 50), a_vis(NULL, 400), &v), "lost history must refuse");
+    CHECK(!pw_apu_value_at(&devh, 0, a_vis(NULL, 50), &v), "lost history must refuse");
     CHECK(devh.ch.frontier >= a_vis(NULL, 5000), "frontier %llu after a run to %llu", (unsigned long long)devh.ch.frontier, (unsigned long long)lim2);
     for (Apu **p = (Apu *[]){ ref, a, b, c, d, g, h, NULL }; *p; p++) apu_free(*p);
 }
@@ -394,17 +451,37 @@ static void test_two_ports_one_opcode(void) {
     pw_apu_open(&devb, b, &g_clk);
     uint8_t base[4] = { 0, 0, 0, 0 };
     uint64_t w0 = 0, w1 = 0;
-    CHECK(pw_apu_next_change(&devb, 0x3, base, 0, a_vis(NULL, 3000), &w0) == 1, "query 1");
+    CHECK(nc(&devb, 0x3, base, 0, a_vis(NULL, 3000), &w0) == 1, "query 1");
     base[0] = 1;
-    CHECK(pw_apu_next_change(&devb, 0x2, base, 0, a_vis(NULL, 3000), &w1) == 1 && w1 >= w0, "port 1 write found after the port 0 one: %llu %llu", (unsigned long long)w1, (unsigned long long)w0);
+    CHECK(nc(&devb, 0x2, base, 0, a_vis(NULL, 3000), &w1) == 1 && w1 >= w0, "port 1 write found after the port 0 one: %llu %llu", (unsigned long long)w1, (unsigned long long)w0);
     apu_free(a); apu_free(b);
+}
+
+/* A ring full of entries the consumer is past does not stop the publisher: they fold into the port's base value up to fold_before. */
+static void test_ring_fold(void) {
+    Apu *a = new_apu();
+    PwApuDev dev; memset(&dev, 0, sizeof dev);
+    pw_apu_open(&dev, a, &g_clk);
+    for (unsigned i = 0; announce_space(&dev.ch) > 0; i++) announce_publish(&dev.ch, PW_DEV_APU, 0, 0x55, 10 + i);
+    uint8_t base[4] = { 0x55, 0, 0, 0 };
+    uint64_t when;
+    dev.fold_before = 0;
+    CHECK(nc(&dev, 1, base, 100, a_vis(NULL, 2000), &when) == -1, "a ring full of recent entries gives unknown, not a loss");
+    dev.fold_before = 5000;
+    uint8_t v = 0;
+    CHECK(pw_apu_value_at(&dev, 0, 6000, &v), "after folding the value at 6000 is known");
+    CHECK(nc(&dev, 1, base, 5000, a_vis(NULL, 2000), &when) == 1 && when > 5000, "the publisher runs again after the fold");
+    apu_free(a);
 }
 
 int main(void) {
     test_plan_pinned();
+    test_plan_every_offset();
+    test_plan_observed();
     test_plan_random();
     test_apu_publisher();
     test_two_ports_one_opcode();
+    test_ring_fold();
     if (g_failures) { printf("port_wait_test: %u failures\n", g_failures); return 1; }
     printf("port_wait_test: ok\n");
     return 0;

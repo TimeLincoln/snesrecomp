@@ -20,6 +20,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdlib.h>
 #include "announce.h"
 #include "apu.h"
 
@@ -46,6 +47,7 @@ typedef struct PwApuDev {
   uint8_t cur[4];          /* a port's value after its newest published entry */
   uint64_t valid_from[4];  /* init_val is the value only from this master clock on (history lost before it) */
   uint8_t mask;            /* ports the run stops on */
+  uint64_t fold_before;    /* the consumer needs no entry older than this master clock (0: unknown, keep 70000 clocks) */
   bool attached;
 } PwApuDev;
 
@@ -145,59 +147,61 @@ static inline void pw_apu_open(PwApuDev *d, Apu *apu, const PwClock *clk) {
   pw_apu_publish(d, 4);
 }
 
-/* The value port `port` shows throughout master clocks (lo, hi]; false if a write lands inside, or the history is not known. */
 /* Free ring slots for the next call (the run publishes one entry per call). If the ring holds more than 56 recent entries the
  * channel does not run and the plan answers `unknown` (no skip). */
 static inline void pw_apu_room(PwApuDev *d) {
-  if (announce_space(&d->ch) < 8u) pw_apu_compact_before(d, d->ch.frontier > 70000u ? d->ch.frontier - 70000u : 0);
+  if (announce_space(&d->ch) < 8u)
+    pw_apu_compact_before(d, d->fold_before ? d->fold_before : d->ch.frontier > 70000u ? d->ch.frontier - 70000u : 0);
 }
 
-static inline bool pw_apu_base(PwApuDev *d, unsigned port, uint64_t lo, uint64_t hi, uint8_t *value) {
+/* The value a read of `port` sampled at master clock m sees (the newest entry with time <= m); false if the history is not known. */
+static inline bool pw_apu_value_at(PwApuDev *d, unsigned port, uint64_t m, uint8_t *value) {
   d->mask = 0;
   pw_apu_room(d);
-  while (d->ch.frontier < hi) {
+  while (d->ch.frontier < m) {
     const uint64_t before = d->ch.frontier;
     pw_apu_room(d);
-    announce_run_to(&d->ch, hi);
-    if (d->ch.frontier == before) return false;
+    announce_run_to(&d->ch, m);
+    if (d->ch.frontier == before) { return false; }
   }
-  bool have = false; uint8_t v = 0;
+  bool have = false; uint8_t v = 0; uint64_t vt = 0;
   for (uint32_t i = 0; i < d->ch.count; i++) {
     const AnnounceEntry *e = &d->ch.e[(d->ch.head + i) % ANNOUNCE_RING];
-    if ((e->what & 3) != port) continue;
-    if (e->time > hi) continue;
-    if (e->time > lo) return false;
-    v = (uint8_t)e->value; have = true;           /* later entries of the port overwrite earlier ones */
+    if ((e->what & 3) != port || e->time > m) continue;
+    if (!have || e->time >= vt) { v = (uint8_t)e->value; vt = e->time; have = true; }   /* equal times: the later entry */
   }
   if (!have) {
-    if (lo < d->valid_from[port]) return false;
+    if (m < d->valid_from[port]) { return false; }
     v = d->init_val[port];
   }
   *value = v;
   return true;
 }
 
-/* First announced change (a write to a port in `mask` whose value differs from base[port]) after master clock `after`, running the
- * SPC700 no further than the last cycle a read at `upto` sees (and stopping at the change). 1 found, 0 none through upto. */
+/* First announced change per watched port (an entry of a port in `mask` whose value differs from base[port]) after master clock
+ * `after`: when[p] its time, 0 for none found. The SPC700 runs no further than the last cycle a read at `upto` sees, and stops
+ * at the first change on any watched port; `known` is the clock the announced history is complete through (>= every when[p]).
+ * 1 found, 0 none through upto (known >= upto), -1 unknown. */
 static inline int pw_apu_next_change(PwApuDev *d, unsigned mask, const uint8_t base[4], uint64_t after, uint64_t upto,
-                                     uint64_t *when) {
+                                     uint64_t when[4], uint64_t *known) {
   for (;;) {
-    bool found = false; uint64_t best = 0;
+    bool found = false;
     for (unsigned p = 0; p < 4; p++) {
+      when[p] = 0;
       if (!((mask >> p) & 1u)) continue;
       uint64_t from = after + 1u; AnnounceEntry e;
       while (announce_next(&d->ch, (uint16_t)p, from, &e)) {
-        if (e.value != base[p]) { if (!found || e.time < best) best = e.time; found = true; break; }
+        if (e.value != base[p]) { when[p] = e.time; found = true; break; }
         from = e.time + 1u;
       }
     }
-    if (found) { *when = best; return 1; }
+    if (found) { *known = d->ch.frontier; return 1; }
     if (pw_apu_backlog(d)) {   /* the rest of a burst: announced now, at the same time or later, before any SPC700 time passes */
       pw_apu_room(d);
       pw_apu_publish(d, 1);
       continue;
     }
-    if (d->ch.frontier >= upto) return 0;
+    if (d->ch.frontier >= upto) { *known = d->ch.frontier; return 0; }
     const uint64_t before = d->ch.frontier;
     d->mask = (uint8_t)mask;
     pw_apu_room(d);
@@ -220,8 +224,8 @@ typedef struct PwEnv {
   void *ctx;
   uint64_t (*refresh_next)(void *ctx, uint64_t after);                    /* first refresh point after `after` */
   uint32_t (*refresh_stall)(void *ctx, uint64_t start, uint32_t lead);    /* stall a read `lead` into a step at `start` pays */
-  bool (*base)(void *ctx, unsigned port, uint64_t lo, uint64_t hi, uint8_t *value);
-  int (*next_change)(void *ctx, unsigned mask, const uint8_t base[4], uint64_t after, uint64_t upto, uint64_t *when);
+  bool (*value_at)(void *ctx, unsigned port, uint64_t m, uint8_t *value);   /* what a read sampled at m sees */
+  int (*next_change)(void *ctx, unsigned mask, const uint8_t base[4], uint64_t after, uint64_t upto, uint64_t when[4], uint64_t *known);
 } PwEnv;
 
 typedef struct PwPlan {
@@ -257,21 +261,42 @@ static inline uint64_t pw_iter(const PwEnv *e, const PwLoop *L, uint64_t t, uint
 /* `t0`: the clock at the loop head after an iteration that ran for real; `upto0`: the refresh watermark; the loop is charged
  * while t + room < limit, at most max_iter iterations (the idle_loop_charge rule). */
 static inline int pw_plan(const PwEnv *e, const PwLoop *L, uint64_t t0, uint64_t upto0, uint64_t limit, uint64_t room,
-                          uint64_t max_iter, PwPlan *out) {
+                          uint64_t max_iter, const uint64_t *observed, PwPlan *out) {
   memset(out, 0, sizeof *out);
   if (!L->n_reads || !L->n_steps) { out->why = 3; return 0; }
   uint64_t iter_master = 0;
   for (unsigned i = 0; i < L->n_steps; i++) iter_master += L->master[i];
-  /* The value each port shows to the reads of the iteration that just ran: it must not change anywhere in its span. */
+  /* The iteration that just ran: find its start s (the clock after the earlier step, which is where the refresh watermark stood),
+   * by running the arithmetic forward and matching its end, so each of its reads has its exact sample clock. */
+  uint64_t rl[PW_MAX_READS] = {0}, rtmp[PW_MAX_READS];
+  if (observed) {   /* the runtime saw the real sample clocks of the iteration that just ran */
+    memcpy(rl, observed, L->n_reads * sizeof rl[0]);
+  } else {
+    int matches = 0; bool ambiguous = false;
+    for (unsigned kk = 0; kk <= L->n_steps; kk++) {
+      const uint64_t pen = (uint64_t)PW_REFRESH_CLOCKS * kk;
+      if (t0 < iter_master + pen) continue;
+      const uint64_t s = t0 - iter_master - pen;
+      uint64_t up = s;
+      memset(rtmp, 0, sizeof rtmp);
+      if (pw_iter(e, L, s, &up, rtmp) == t0) {
+        if (!matches++) memcpy(rl, rtmp, sizeof rl);
+        else if (memcmp(rl, rtmp, sizeof rl)) ambiguous = true;
+      }
+    }
+    if (!matches || ambiguous) { out->why = 4; return 0; }
+  }
+  /* What each port showed to the last iteration's reads (they must agree per port), and where its first read was. */
   unsigned mask = 0; uint8_t base[4] = {0, 0, 0, 0};
-  const uint64_t span = iter_master + (uint64_t)PW_REFRESH_CLOCKS * (L->n_steps + 1u);
-  const uint64_t lo = t0 > span ? t0 - span : 0;
+  uint64_t first_read = UINT64_MAX;
   for (unsigned k = 0; k < L->n_reads; k++) {
     const unsigned p = L->reads[k].port & 3u;
-    if ((mask >> p) & 1u) continue;
-    if (!e->base(e->ctx, p, lo, t0, &base[p])) { out->why = 2; return 0; }
-    mask |= 1u << p;
+    uint8_t v;
+    if (!e->value_at(e->ctx, p, rl[k], &v)) { out->why = 2; return 0; }
+    if ((mask >> p) & 1u) { if (v != base[p]) { out->why = 2; return 0; } continue; }
+    base[p] = v; mask |= 1u << p;
   }
+  for (unsigned k = 0; k < L->n_reads; k++) if (rl[k] < first_read) first_read = rl[k];
   /* Pass 1: the iterations that fit, and the last read's clock. */
   uint64_t t = t0, up = upto0, rm[PW_MAX_READS], last_read = 0, n = 0;
   while (n < max_iter && t + room < limit) {
@@ -281,17 +306,22 @@ static inline int pw_plan(const PwEnv *e, const PwLoop *L, uint64_t t0, uint64_t
   }
   out->candidates = n;
   if (!n) { out->why = 1; return 0; }
-  uint64_t change = 0;
-  const int found = e->next_change(e->ctx, mask, base, t0, last_read, &change);
+  uint64_t when[4], known = 0, change = 0;
+  const int found = e->next_change(e->ctx, mask, base, first_read, last_read, when, &known);
   if (found < 0) { out->why = 3; return 0; }
   if (!found) { out->iterations = n; return 1; }
-  /* Pass 2: stop before the first iteration with a read at or after the change. */
+  for (unsigned p = 0; p < 4; p++) if (when[p] && (!change || when[p] < change)) change = when[p];
+  /* Pass 2: stop before the first iteration with a read that sees a changed value: a read of a port with an announced change at or
+   * after it, or (for the other ports, whose history is complete only through `known`) a read past that. */
   t = t0; up = upto0;
   uint64_t i = 0;
   for (; i < n; i++) {
     const uint64_t t_next = pw_iter(e, L, t, &up, rm);
     bool hit = false;
-    for (unsigned k = 0; k < L->n_reads; k++) if (rm[k] >= change) hit = true;
+    for (unsigned k = 0; k < L->n_reads; k++) {
+      const unsigned p = L->reads[k].port & 3u;
+      if (when[p] ? rm[k] >= when[p] : rm[k] > known) hit = true;
+    }
     if (hit) break;
     t = t_next;
   }

@@ -2716,8 +2716,22 @@ static void rtl_apu_master_frame_end_locked(void) {
 }
 
 /* A CPU read of an APU port: sync to that access's own clock. */
+/* The last four CPU reads of $2140-$2143: address and the master clock each was sampled at (the port wait reads its last
+ * iteration's real sample clocks here instead of deriving them). */
+static struct { uint16_t adr; uint64_t m; } s_recent_port_reads[4];
+static uint64_t s_recent_port_read_n;
+bool rtl_apu_recent_port_read(unsigned back, uint16_t *adr, uint64_t *m) {
+  if (back >= 4 || back >= s_recent_port_read_n) return false;
+  const unsigned i = (unsigned)((s_recent_port_read_n - 1 - back) & 3u);
+  *adr = s_recent_port_reads[i].adr; *m = s_recent_port_reads[i].m;
+  return true;
+}
 void rtl_sync_apu_for_access_locked(uint16_t adr) {
   s_apu_access_adr = adr;
+  if (adr >= 0x2140 && adr <= 0x2143) {
+    const unsigned i = (unsigned)(s_recent_port_read_n++ & 3u);
+    s_recent_port_reads[i].adr = adr; s_recent_port_reads[i].m = rtl_apu_access_master();
+  }
   rtl_sync_apu_to_cpu_locked();
   s_apu_access_adr = 0;
 }

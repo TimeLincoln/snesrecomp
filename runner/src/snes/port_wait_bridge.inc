@@ -19,9 +19,10 @@
 extern bool rtl_apu_read_last_at(uint64_t m, uint64_t *cycle) __attribute__((weak));
 extern uint64_t rtl_apu_visible_master(uint64_t c) __attribute__((weak));
 extern bool rtl_port_wait_env_ok(void) __attribute__((weak));
+extern bool rtl_apu_recent_port_read(unsigned back, uint16_t *adr, uint64_t *m) __attribute__((weak));
 extern void RtlApuUnlock(void) __attribute__((weak));
 
-typedef struct InterpPortWaitStats { uint64_t calls, waits, iterations, hits, refused_limit, refused_base, refused_room, refused_shape; } InterpPortWaitStats;
+typedef struct InterpPortWaitStats { uint64_t calls, waits, iterations, hits, refused_limit, refused_base, refused_room, refused_shape, room_deadline, room_event, zero_change, refused_history; } InterpPortWaitStats;
 static InterpPortWaitStats s_pw_stats;
 static PwApuDev s_pw_dev;
 
@@ -40,16 +41,16 @@ static const PwClock s_pw_clock = { NULL, pw_clk_read_last, pw_clk_visible };
 
 static uint64_t pw_env_refresh_next(void *ctx, uint64_t after) { (void)ctx; return snes_next_refresh(g_snes, after); }
 static uint32_t pw_env_refresh_stall(void *ctx, uint64_t start, uint32_t lead) { (void)ctx; return snes_refresh_stall(g_snes, start, lead); }
-static bool pw_env_base(void *ctx, unsigned port, uint64_t lo, uint64_t hi, uint8_t *v) { return pw_apu_base((PwApuDev *)ctx, port, lo, hi, v); }
-static int pw_env_next_change(void *ctx, unsigned mask, const uint8_t base[4], uint64_t after, uint64_t upto, uint64_t *when) {
-    return pw_apu_next_change((PwApuDev *)ctx, mask, base, after, upto, when);
+static bool pw_env_value_at(void *ctx, unsigned port, uint64_t m, uint8_t *v) { return pw_apu_value_at((PwApuDev *)ctx, port, m, v); }
+static int pw_env_next_change(void *ctx, unsigned mask, const uint8_t base[4], uint64_t after, uint64_t upto, uint64_t when[4], uint64_t *known) {
+    return pw_apu_next_change((PwApuDev *)ctx, mask, base, after, upto, when, known);
 }
 
 /* `cpu` stands at the back edge of a poll loop, after an iteration it ran for real (the closing branch just taken). Returns the
  * iterations charged; the caller goes on to the loop head, where the iteration that sees the change (or the next event) runs. */
 uint64_t interp_bridge_port_wait(CpuState *cpu, uint32_t head_pc24) {
     if (!s_idle_loops || cpu->emulation || !idle_loop_head_bit(head_pc24) || !pw_enabled()) return 0;
-    if (!announce_init || !announce_run_to || !apu_runThroughCycleStop || !&g_apu_pace_cycles_estimate || !rtl_port_wait_env_ok || !rtl_apu_read_last_at || !rtl_apu_visible_master || !RtlApuUnlock) return 0;
+    if (!announce_init || !announce_run_to || !apu_runThroughCycleStop || !&g_apu_pace_cycles_estimate || !rtl_port_wait_env_ok || !rtl_apu_read_last_at || !rtl_apu_visible_master || !RtlApuUnlock || !rtl_apu_recent_port_read) return 0;
     if (!g_snes || !g_snes->apu || !snes_refresh_at_beam() || !rtl_port_wait_env_ok()) return 0;
     s_pw_stats.calls++;
     const IdleLoopEntry *first;
@@ -71,16 +72,29 @@ uint64_t interp_bridge_port_wait(CpuState *cpu, uint32_t head_pc24) {
         L.n_steps = (unsigned)c.n; L.n_reads = c.n_port;
         for (int i = 0; i < c.n; i++) L.master[i] = c.master[i];
         for (unsigned i = 0; i < c.n_port; i++) { L.reads[i].step = c.port[i].step; L.reads[i].port = c.port[i].port; L.reads[i].lead = c.port[i].lead; }
-        const PwEnv env = { &s_pw_dev, pw_env_refresh_next, pw_env_refresh_stall, pw_env_base, pw_env_next_change };
+        const PwEnv env = { &s_pw_dev, pw_env_refresh_next, pw_env_refresh_stall, pw_env_value_at, pw_env_next_change };
         const uint64_t room = s_idle_ff_margin < 0 ? 0 : (uint64_t)(s_idle_ff_margin + 1) * (c.iter_master + IDLE_FF_REFRESH_CLOCKS);
         extern uint64_t g_refresh_charged_upto;
+        /* The sample clocks the iteration that just ran really read at: its last n_reads port reads, newest last. */
+        uint64_t observed[PW_MAX_READS]; bool observed_ok = true;
+        for (unsigned k = 0; k < L.n_reads && observed_ok; k++) {
+            uint16_t adr; uint64_t m;
+            if (!rtl_apu_recent_port_read(L.n_reads - 1u - k, &adr, &m) || (adr & 3u) != L.reads[k].port || m > cpu->master_cycles) observed_ok = false;
+            else observed[k] = m;
+        }
         PwPlan plan;
         RtlApuLock();
         pw_apu_open(&s_pw_dev, g_snes->apu, &s_pw_clock);
-        const int planned = pw_plan(&env, &L, cpu->master_cycles, g_refresh_charged_upto, limit, room, UINT64_MAX, &plan);
+        s_pw_dev.fold_before = 0;
+        if (observed_ok) { s_pw_dev.fold_before = observed[0]; for (unsigned k = 1; k < L.n_reads; k++) if (observed[k] < s_pw_dev.fold_before) s_pw_dev.fold_before = observed[k]; }
+        int planned = pw_plan(&env, &L, cpu->master_cycles, g_refresh_charged_upto, limit, room, UINT64_MAX, observed_ok ? observed : NULL, &plan);
         RtlApuUnlock();
         if (!planned || !plan.iterations) {
-            if (plan.why == 1) s_pw_stats.refused_room++; else if (plan.why == 2) s_pw_stats.refused_base++; else s_pw_stats.refused_shape++;
+            if (planned && plan.change) s_pw_stats.zero_change++;
+            else if (plan.why == 1) { s_pw_stats.refused_room++; if (limit == s_lle_master_deadline) s_pw_stats.room_deadline++; else s_pw_stats.room_event++; }
+            else if (plan.why == 2) s_pw_stats.refused_base++;
+            else if (plan.why == 3 || plan.why == 4) s_pw_stats.refused_history++;
+            else s_pw_stats.refused_shape++;
             return 0;
         }
         const uint64_t done = idle_loop_charge(cpu, &c, limit, plan.iterations);
