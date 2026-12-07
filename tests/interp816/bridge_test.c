@@ -4130,7 +4130,7 @@ int main(int argc, char **argv) {
                          (unsigned long long)ref[bad].start - base, ref[bad].length, ref[bad].address, ref[bad].kind);
           else CHECK(1, "%s, %s: %u entries equal", cases[k].what, env[v].what, g_sync_n);
       }
-      /* A state load drops a pending compiled instruction: nothing of it reaches the log afterwards. */
+      /* A state load drops a pending compiled instruction: nothing more of it reaches the log afterwards (what its accesses published stays). */
       { uint8_t blob[2048];
         extern size_t interp_bridge_rb_state_size(void);
         extern void interp_bridge_rb_state_save(void *), interp_bridge_rb_state_load(const void *);
@@ -4144,6 +4144,7 @@ int main(int argc, char **argv) {
         g_cpu_aot_note_hook(&g_c, CPU_AOT_NOTE_R8, 0, 0x9000);
         interp_bridge_rb_state_save(blob);
         interp_bridge_rb_state_load(blob);
+        g_sync_n = 0;   /* the cycles of the access were published when it was captured (nothing published is taken back) */
         g_c.master_cycles = 5024;
         cpu_aot_instruction_boundary_at(&g_c, 0x8003);
         CHECK(g_sync_n == 0, "a state load dropped the pending instruction: %u entries logged (exp 0)", g_sync_n);

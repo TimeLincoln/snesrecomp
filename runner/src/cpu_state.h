@@ -436,6 +436,20 @@ uint32_t  cpu_region_speed(uint32_t adr);
  * refresh, DMA and interpreted instructions must not call this helper. */
 extern void (*g_cpu_aot_master_credit_hook)(CpuState *cpu, uint64 clocks);
 void cpu_add_aot_master_cycles(CpuState *cpu, uint64 clocks);
+/* The S-CPU's master clock is written ONLY here (designs/log-entry.md; tests/test_master_clock_writers.py greps for any other
+ * writer). cpu_clock_charge: clocks spent by an instruction's cycles, a stretch or a stall (the clock goes on by them);
+ * cpu_clock_set: the clock jumps (reset, a state load, parked time, a skipped wait). The entry that accounts for the clocks is
+ * published through cpu_log_append (snes/cpu_log.h) by the producer that spends them: compiled code charges ahead of its
+ * instruction's entries (the instruction is published at its boundary), every other producer appends the entry with the
+ * charge. In check builds the clock may lead the published log by the instruction in flight only (cpu_log_check_clock). */
+static inline void cpu_clock_charge(CpuState *cpu, uint64_t clocks) { cpu->master_cycles += clocks; }
+static inline void cpu_clock_set(CpuState *cpu, uint64_t clock) { cpu->master_cycles = clock; }
+/* cpu_clock_restart: the clock is a different timeline's (reset, a state load, a rewind or rollback load). It sets the clock and,
+ * through the hook the runner installs, restarts the S-CPU bus-time log at it: the log, every consumer's cursor and the frontier
+ * (cpu_log_restart in snes/cpu_log.h). Nothing is inferred from a backward jump of the entries. cpu_clock_set is for forward
+ * moves of the same timeline (parked time, a skipped wait, the refresh stall) and keeps the log. */
+extern void (*g_cpu_clock_restart_hook)(uint64_t clock);
+static inline void cpu_clock_restart(CpuState *cpu, uint64_t clock) { cpu->master_cycles = clock; if (g_cpu_clock_restart_hook) g_cpu_clock_restart_hook(clock); }
 /* A region-paced instruction that stays compiled, at its start: reported as
  * the interpreter reports each of its instructions (g_interp_bridge_pc_hook). */
 void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16);

@@ -46,7 +46,6 @@ enum {
                              * append would overwrite one it may still need (lazy catch-up) */
   SA1_CPU_RING_REACH = 512, /* clocks a logged cycle is trusted to say what the S-CPU does on */
   SA1_CPU_RING_SKEW = 64,   /* clocks an entry's end may lie before an earlier entry's (a cycle inside a refresh) */
-  SA1_CPU_RING_JUMP = 1 << 20,   /* clocks the log's time may go back before it is taken as a new start */
   SA1_IDLE_SPANS = 8,       /* S-CPU waits (WAI) kept for the conflict checks */
   SA1_WAIT_LIMIT = 64,      /* SA-1 cycles one access waits at most */
 };
@@ -514,6 +513,7 @@ static void ring_remove(Sa1 *sa1, uint32_t index) {
     sa1->cpu_ring_last_bus = i >= (int64_t)oldest ? i : -1;
   }
 }
+static uint64_t s_pred_cut;   /* predicted fetches cut by a cycle that is not their repeat */
 static void ring_pop(Sa1 *sa1) { ring_remove(sa1, sa1->cpu_ring_count - 1); }
 
 static void idle_close(Sa1 *sa1, uint64_t at) {
@@ -528,10 +528,6 @@ static void idle_close(Sa1 *sa1, uint64_t at) {
  * and it goes on idling on that address. */
 static void idle_open(Sa1 *sa1, uint64_t start, uint32_t length) {
   idle_close(sa1, start);
-  if (sa1->idle_count) {
-    const Sa1IdleSpan *last = &sa1->idle[(sa1->idle_count - 1) % SA1_IDLE_SPANS];
-    if (start + SA1_CPU_RING_JUMP < last->start) sa1->idle_count = 0;   /* the clock went back: a state was loaded */
-  }
   if (sa1->cpu_ring_count > sa1->cpu_ring_first && RING(sa1->cpu_ring_count - 1)->predicted) ring_pop(sa1);
   sa1->has_predicted = false;
   const uint32_t address = sa1->cpu_ring_last_bus >= (int64_t)sa1->cpu_ring_first
@@ -649,23 +645,8 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
   if (kind == SA1_CPU_CYCLE_IDLE) { idle_open(sa1, start, length); return; }
   if (kind == SA1_CPU_CYCLE_IDLE_END) { idle_close(sa1, start); return; }
   if (kind == SA1_CPU_CYCLE_BUS || kind == SA1_CPU_CYCLE_NEXT) idle_close(sa1, start);   /* the S-CPU runs again */
-  if (kind == SA1_CPU_CYCLE_HALT) {
-    /* The cycles of the instruction that lie after the halt's start come after the halt. */
-    if (!length) return;
-    uint32_t moved = UINT32_MAX;
-    if (sa1->deferred && sa1->cpu_ring_count > sa1->cpu_ring_first && RING(sa1->cpu_ring_count - 1)->start >= start)
-      sa1_catch_up(sa1);   /* cycles move */
-    for (uint32_t i = sa1->cpu_ring_count, oldest = sa1->cpu_ring_first;
-         i > oldest && RING(i - 1)->start >= start; --i) {
-      Sa1CpuCycle *c = RING(i - 1);
-      c->start += length;
-      c->end += length;
-      gapstat(sa1, 0, c->start, 0, false, 0);
-      moved = i - 1;
-    }
-    if (moved != UINT32_MAX) ring_fix(sa1, moved);
-    return;
-  }
+  /* A halt is a note for the producers (the cycles behind it are published after its stretches): no entry, nothing moves. */
+  if (kind == SA1_CPU_CYCLE_HALT) return;
   if (!length) return;
   bool predicted = false;
   if (kind == SA1_CPU_CYCLE_NEXT) {
@@ -688,6 +669,8 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
             q->predicted = false;   /* the prediction was right: the cycle is the entry (deferred calls saw it as it is) */
             return;
           }
+          /* The prediction is cut by this cycle (an interrupt entry, a different fetch): its effective end is this start. */
+          s_pred_cut++;
           ring_remove(sa1, i - 1);
         } else if (kind == SA1_CPU_CYCLE_REFRESH) {
           sa1->has_predicted = true;   /* a refresh inside a DMA that follows it: the next fetch is still the prediction's */
@@ -696,20 +679,9 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
       }
     }
   }
-  uint32_t n = sa1->cpu_ring_count;
-  if (n && start + SA1_CPU_RING_JUMP < RING(n - 1)->start) {   /* the clock went back: a state was loaded */
-    sa1->cpu_ring_count = n = 0;
-    sa1->has_predicted = false;
-    sa1->idle_count = 0;
-    sa1->idle_memories = 0;
-    sa1->cpu_ring_first = 0;
-    sa1->cpu_ring_last_bus = -1;
-    memset(sa1->cpu_ring_on, 0, sizeof sa1->cpu_ring_on);
-    memset(sa1->cpu_ring_before_end, 0, sizeof sa1->cpu_ring_before_end);
-  }
+  uint32_t n = sa1->cpu_ring_count;   /* the log only goes back through cpu_log_restart (a state load, a reset) */
   const uint32_t oldest = n - sa1->cpu_ring_first >= SA1_CPU_RING ? sa1->cpu_ring_first + 1 : sa1->cpu_ring_first;
-  uint32_t j = n;   /* where the cycle goes: after those that start no later */
-  while (j > oldest && RING(j - 1)->start > start) j--;
+  const uint32_t j = n;   /* the log is appended to in start order (cpu_log.h): the cycle goes at the end */
   /* One refresh point is one refresh. A general DMA logs the ones its slots cross; the instruction that follows it logs the one
    * its own first cycle passes: when both are the same point (its stall is charged once), the first one logged stays. */
   if (kind == SA1_CPU_CYCLE_REFRESH) {
@@ -2345,6 +2317,22 @@ void sa1_destroy(Sa1 *sa1) {
   if (!sa1) return;
   interp816_free(sa1->cpu);
   free(sa1);
+}
+
+/* The S-CPU log restarts (cpu_log_restart): the ring, the idle spans, the predicted fetch, the lookup hints and what the deferred calls
+ * looked at. The SA-1's own machine state is the loaded state's. */
+void sa1_cpu_log_reset(Sa1 *sa1) {
+  if (!sa1) return;
+  memset(sa1->cpu_ring_on, 0, sizeof sa1->cpu_ring_on);
+  memset(sa1->cpu_ring_before_end, 0, sizeof sa1->cpu_ring_before_end);
+  sa1->cpu_ring_count = 0;
+  sa1->cpu_ring_first = 0;
+  sa1->cpu_ring_last_bus = -1;
+  sa1->cpu_ring_hint_q = 0;
+  sa1->has_predicted = false;
+  sa1->idle_count = 0;
+  sa1->idle_memories = 0;
+  sa1->deferred = false;
 }
 
 void sa1_reset(Sa1 *sa1) {

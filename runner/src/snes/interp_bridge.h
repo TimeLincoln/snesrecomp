@@ -271,6 +271,8 @@ void interp_bridge_set_lle_resume_pc(uint32_t pc);
  * bridge's business, and the caller only has to store and hand it back.
  */
 size_t interp_bridge_rb_state_size(void);
+/* The S-CPU log restarts (cpu_log_restart): what the bridge held for the instruction in flight belongs to the replaced timeline. */
+void interp_bridge_log_restart(void);
 #define INTERP_BRIDGE_STATE_CAPACITY 1024u
 /* Read-only validation before restoring a persisted execution context. */
 bool   interp_bridge_rb_state_valid(const void *in, size_t size);

@@ -34,7 +34,7 @@ def test_region_pacing_requires_instruction_blocks():
 def test_all_region_master_charges_use_origin_credit_api(code):
     source = _emit(code)
     assert "cpu_add_aot_master_cycles(cpu," in source
-    assert "cpu->master_cycles +=" not in source
+    assert "cpu->master_cycles +=" not in source and "cpu_clock_charge(" not in source
 
 
 @pytest.mark.parametrize("code", ["AD 40 21 60", "B1 10 60", "02 01 60", "54 7E 7F 60", "FB 60"])

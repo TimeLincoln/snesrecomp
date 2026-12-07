@@ -11,6 +11,7 @@
 #include "snes/dsp.h"
 #include "snes/msu1.h"
 #include "snes/interp_bridge.h"
+#include "snes/cpu_log.h"
 #include "snes/tier2_capture.h"
 #include "sha256.h"
 #include "program_module.h"
@@ -65,8 +66,14 @@ const char *rtl_game_title(void) {
                                                      : "unknown";
 }
 
+/* cpu_clock_restart's hook: the clock is a different timeline's, the S-CPU bus-time log starts again at it (snes/cpu_log.h). */
+static void rtl_log_restart(uint64_t clock) {
+  if (g_snes && g_snes->cart) cpu_log_restart(g_snes->cart, clock);
+  interp_bridge_log_restart();
+}
+
 static void rtl_snes_charge_master_cycles(Snes *snes, uint64_t clocks) {
-  g_cpu.master_cycles += clocks;
+  cpu_clock_charge(&g_cpu, clocks);
   snes_sync_master_clock(snes, g_cpu.master_cycles);
 }
 
@@ -1105,7 +1112,7 @@ void snes_refresh_charge(void) {
       m += 40u;
       s_next = snes_next_refresh(g_snes, s_next);
     }
-    g_cpu.master_cycles = m;
+    cpu_clock_set(&g_cpu, m);
     g_refresh_charged_upto = m;
     s_next_from = m;
     return;
@@ -1120,7 +1127,7 @@ void snes_refresh_charge(void) {
   }
   if (lines) {
     s_refresh_phase -= lines * 1364u;
-    g_cpu.master_cycles += 40u * lines;
+    cpu_clock_charge(&g_cpu, 40u * lines);
   }
   g_refresh_charged_upto = g_cpu.master_cycles;
 }
@@ -1299,6 +1306,7 @@ Snes *SnesInit(const uint8 *data, int data_size) {
 #else
   g_snes = snes_init(g_ram);
   snes_set_master_clock_charge_hook(rtl_snes_charge_master_cycles);
+  g_cpu_clock_restart_hook = rtl_log_restart;
   snes_set_wram_write_log_hook(wlog_addr_note_direct);
   /* The CpuState's WRAM pointer is host state, not simulation state: no reset
    * path sets it, and a CpuState that never had it dereferences NULL on the

@@ -73,7 +73,7 @@ def plan(insn, lines, cpu_cycles, *, live_operand=False):
     paced = re.sub(r"\bcpu_(read|write)(8|16)\(", r"cpu_\1\2_paced(", text)
     # Dynamic DP/page/branch additions are native instruction time too. Credit
     # at its origin, never infer elapsed time around nested mixed-tier calls.
-    paced = re.sub(r"cpu->master_cycles\s*\+=\s*([^;]+);",
+    paced = re.sub(r"cpu_clock_charge\(cpu,\s*(.+?)\);",
                    r"cpu_add_aot_master_cycles(cpu, \1);", paced).split("\n")
     return " + ".join(costs), paced, []
 
