@@ -566,7 +566,7 @@ echo "=== lazy coprocessor sync, per chip ==="
     -o "$OUT/sa1_timer_span_test"
 "$OUT/sa1_timer_span_test"
 
-"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_INTERP_PAGE_TALLY=1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/sa1/sa1_timing_test.c" \
     "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
