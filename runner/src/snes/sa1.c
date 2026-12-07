@@ -86,6 +86,9 @@ typedef struct Sa1IdleSpan {
   bool open;
 } Sa1IdleSpan;
 
+static int g_why_on;                 /* SNESRECOMP_SA1_WHY=1: debug counters of the compiled tier's slow paths and catch-up runs (sa1_compiled.inc) */
+static uint8_t s_qu_why, s_qu_kind, s_qu_mem;   /* the last loop_quiet_until's reason (debug) */
+static uint8_t s_cu_why;             /* who asked for a catch-up (debug) */
 typedef struct Sa1RomWord {
   uint32_t word;              /* address of the word's even byte */
   uint64_t start;             /* master clock its read may start */
@@ -271,6 +274,7 @@ struct Sa1 {
   /* Grants (designs/sa1-pattern-locks.md): per memory the clock range [grant_from, grant_until) in which the published log holds the
    * memory at no clock: a query for a window inside it answers 0 with one compare. Empty (0, 0) when unknown. */
   uint64_t grant_from[4], grant_until[4];
+  uint8_t grant_why[4], grant_kind[4], grant_mem[4];   /* SNESRECOMP_SA1_WHY (debug): what ended the grant: 1 log end, 2 own entry (kind, memory), 3 hole, 4 predicted */
   uint32_t cpu_ring_hint_q[4];   /* per memory: the SA-1 asks for clocks that move on, per memory they only move forward */
   bool has_predicted;                 /* a predicted NEXT cycle is in the log (a few entries from its end) */
   Sa1IdleSpan idle[SA1_IDLE_SPANS];   /* the latest waits, in time order */
@@ -544,7 +548,7 @@ static void ring_fix(Sa1 *sa1, uint32_t from) {
 /* A cycle that no longer is the S-CPU's next: the predicted NEXT cycle goes (`index`: it is at the end
  * of the log, or a few entries before it when a general DMA's slots were logged after it). */
 static void ring_remove_impl(Sa1 *sa1, uint32_t index, bool catch_up) {
-  if (catch_up && sa1->deferred) sa1_catch_up(sa1);   /* the SA-1 is run on the log as the deferred calls saw it */
+  if (catch_up && sa1->deferred) { s_cu_why = 1; sa1_catch_up(sa1); }   /* the SA-1 is run on the log as the deferred calls saw it */
   const uint32_t n = sa1->cpu_ring_count, oldest = sa1->cpu_ring_first;
   ring_on_add(sa1, RING(index), -1);
   for (uint32_t i = index; i + 1 < n; i++) *RING(i) = *RING(i + 1);
@@ -698,8 +702,9 @@ static void ring_put(Sa1 *sa1, uint32_t j, uint64_t start, uint32_t length, uint
 void sa1_note_cpu_pattern(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat) {
   if (!sa1 || !pat || !pat->n || pat->n > SA1_PATTERN_MAX || !pat->own) return;
   if (sa1->deferred && sa1->cpu_ring_count - sa1->cpu_ring_first >= SA1_CPU_RING - 4 &&
-      RING(sa1->cpu_ring_first)->end + 2 * SA1_CPU_RING_REACH >= (sa1->step.partial ? sa1->step.start : sa1->master_clock))
-    sa1_catch_up(sa1);
+      RING(sa1->cpu_ring_first)->end + 2 * SA1_CPU_RING_REACH >= (sa1->step.partial ? sa1->step.start : sa1->master_clock)) {
+    s_cu_why = 3; sa1_catch_up(sa1);
+  }
   idle_close(sa1, start);   /* the S-CPU runs again */
   Sa1Pattern rest;
   unsigned skip = 0;
@@ -737,7 +742,7 @@ void sa1_note_cpu_pattern(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat) {
   uint32_t n = sa1->cpu_ring_count;   /* the log goes back only through cpu_log_restart */
   const uint32_t oldest = n - sa1->cpu_ring_first >= SA1_CPU_RING ? sa1->cpu_ring_first + 1 : sa1->cpu_ring_first;
   const uint32_t j = n;   /* appended in start order: the entry goes at the end */
-  if (sa1->deferred && n > sa1->cpu_ring_first && start < RING(n - 1)->end) sa1_catch_up(sa1);
+  if (sa1->deferred && n > sa1->cpu_ring_first && start < RING(n - 1)->end) { s_cu_why = 2; sa1_catch_up(sa1); }
   (void)oldest;
   if (n - sa1->cpu_ring_first >= SA1_CPU_RING) {
     if (gapstat_on()) gapstat_final(sa1);
@@ -760,8 +765,9 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
   /* The oldest cycles go when the ring is full: the SA-1 is caught up first if it may still look at the one that does
    * (it looks back no more than the reach, and a rewound instruction from its start). */
   if (sa1->deferred && sa1->cpu_ring_count - sa1->cpu_ring_first >= SA1_CPU_RING - 4 &&
-      RING(sa1->cpu_ring_first)->end + 2 * SA1_CPU_RING_REACH >= (sa1->step.partial ? sa1->step.start : sa1->master_clock))
-    sa1_catch_up(sa1);
+      RING(sa1->cpu_ring_first)->end + 2 * SA1_CPU_RING_REACH >= (sa1->step.partial ? sa1->step.start : sa1->master_clock)) {
+    s_cu_why = 3; sa1_catch_up(sa1);
+  }
   if (kind == SA1_CPU_CYCLE_IDLE) { idle_open(sa1, start, length); return; }
   if (kind == SA1_CPU_CYCLE_IDLE_END) { idle_close(sa1, start); return; }
   if (kind == SA1_CPU_CYCLE_BUS || kind == SA1_CPU_CYCLE_NEXT) idle_close(sa1, start);   /* the S-CPU runs again */
@@ -811,7 +817,7 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
     }
   }
   /* Only a cycle that starts where the log ends leaves what the deferred calls looked at as it was. */
-  if (sa1->deferred && (j < n || (n > sa1->cpu_ring_first && start < RING(n - 1)->end))) sa1_catch_up(sa1);
+  if (sa1->deferred && (j < n || (n > sa1->cpu_ring_first && start < RING(n - 1)->end))) { s_cu_why = 2; sa1_catch_up(sa1); }
   /* A DMA's run of slots on one memory is one entry (a transfer outlasts the ring). */
   if (kind == SA1_CPU_CYCLE_DMA && j > oldest) {
     Sa1CpuCycle *last = RING(j - 1);
@@ -1044,6 +1050,7 @@ static void grant_make(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
   if (until <= t1) return;
   sa1->grant_from[memory] = t0;
   sa1->grant_until[memory] = until;
+  if (g_why_on) { sa1->grant_why[memory] = s_qu_why; sa1->grant_kind[memory] = s_qu_kind; sa1->grant_mem[memory] = s_qu_mem; }
 }
 /* Built with -DSA1_ANSWER_HASH: FNV-1a over every answer of the ownership timeline's question (memory, window, answer), printed at
  * exit as "SA1ANSWERHASH hash=... count=...". The SA-1 asks what its own run needs, which depends on the answers, so two runs
@@ -2329,7 +2336,7 @@ uint8_t sa1_cpu_read(Sa1 *sa1, uint8_t bank, uint16_t address,
     const bool reg = canonical < 0x40 && address >= 0x2200 && address < 0x2400;
     const bool mem = (canonical < 0x40 && ((address >= 0x3000 && address < 0x3800) || (address >= 0x6000 && address < 0x8000))) || (bank >= 0x40 && bank < 0x50);
     /* a verified loop writes no memory: what the S-CPU reads there is the same whatever the SA-1 has run */
-    if (reg || (mem && !loop_cert(sa1, sa1->sync_clock))) sa1_catch_up(sa1);
+    if (reg || (mem && !loop_cert(sa1, sa1->sync_clock))) { s_cu_why = reg ? 4 : 5; sa1_catch_up(sa1); }
   }
   if (canonical < 0x40 && address >= 0x2200 && address < 0x2400)
     result = io_read_cpu(sa1, address, open_bus);
@@ -2352,7 +2359,7 @@ void sa1_cpu_write(Sa1 *sa1, uint8_t bank, uint16_t address, uint8_t data) {
     const bool reg = canonical < 0x40 && address >= 0x2200 && address < 0x2400;
     const bool mem = (canonical < 0x40 && ((address >= 0x3000 && address < 0x3800) || (address >= 0x6000 && address < 0x8000))) || (bank >= 0x40 && bank < 0x50);
     /* a write the loop's reads do not see, with the loop certain to go on to this clock: the SA-1 need not be there yet */
-    if (reg || (mem && (loop_scpu_hits(sa1, bank, address, false) || !loop_cert(sa1, sa1->sync_clock)))) sa1_catch_up(sa1);
+    if (reg || (mem && (loop_scpu_hits(sa1, bank, address, false) || !loop_cert(sa1, sa1->sync_clock)))) { s_cu_why = reg ? 4 : 5; sa1_catch_up(sa1); }
   }
   if (loop_scpu_hits(sa1, bank, address, false)) { sa1->loop.cert = false; sa1->ext_writes++; }   /* after the catch-up: the SA-1 instructions before the write ran before it */
   uint8_t canonical = bank & 0x7f;
@@ -2835,7 +2842,7 @@ static uint64_t loop_quiet_until(const Sa1 *sa1, uint64_t w0, unsigned mem, uint
   if (a >= n || RING(a)->start > w0 || RING(a)->end <= w0) return 0;
 #define BEFORE(k, m) ((k) < n ? RING(k)->before[m] : sa1->cpu_ring_before_end[m])
   /* the first entry from a on that is on `mem` (the counts of those memories rise past it) or has a hole before it (from a+1) */
-  uint32_t e = n;
+  uint32_t e = n, e0 = n;
   for (int pass = 0; pass < 2; pass++) {
     uint32_t l = a + pass, h = e;
     while (l < h) {
@@ -2847,12 +2854,20 @@ static uint64_t loop_quiet_until(const Sa1 *sa1, uint64_t w0, unsigned mem, uint
     }
     e = l;
     if (e <= a) return 0;
+    if (pass == 0) e0 = e;
   }
 #undef BEFORE
   if (sa1->has_predicted)
     for (uint32_t i = n; i > e && i + 8 > n; --i)
       if (RING(i - 1)->predicted && i - 1 < e) e = i - 1;
   if (e <= a) return 0;
+  if (g_why_on) {
+    s_qu_kind = 0; s_qu_mem = 0;
+    if (e < n && RING(e)->predicted) s_qu_why = 4;             /* the predicted next fetch */
+    else if (e < e0) s_qu_why = 3;                             /* a hole before the entry */
+    else if (e >= n) s_qu_why = 1;                             /* the log's end */
+    else { s_qu_why = 2; s_qu_kind = (uint8_t)RING(e)->kind; s_qu_mem = (uint8_t)RING(e)->memory; }
+  }
   uint64_t end = RING(e - 1)->end;
   if (e < n && RING(e)->start < end) end = RING(e)->start;
   if (end > cap) end = cap;
@@ -3602,7 +3617,7 @@ SA1_P0_STEP(p0_step_skipped_loop)
 #include "sa1_compiled.inc"
 
 /* The timed models (accurate, fast). */
-static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
+static void sa1_sync_timed_impl(Sa1 *sa1, uint64_t master_clock) {
   const uint64_t p0_begin = g_sa1_p0 ? p0_sync_begin() : 0;
   while (sa1->master_clock < master_clock) {
     bool stop;
@@ -3621,6 +3636,20 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
   }
   if (sa1->dma.active) dma_advance(sa1, master_clock);
   if (g_sa1_p0) p0_sync_end(p0_begin);
+}
+
+static void sa1c_why_run(Sa1 *sa1, uint64_t clk0, uint64_t target, uint8_t why, uint64_t ins0, uint64_t cins0);
+static uint64_t sa1c_why_cins(const Sa1 *sa1);
+static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
+  if (__builtin_expect(g_why_on, 0)) {
+    const uint64_t clk0 = sa1->master_clock, ins0 = sa1->instructions, cins0 = sa1c_why_cins(sa1);
+    const uint8_t why = s_cu_why;
+    s_cu_why = 0;
+    sa1_sync_timed_impl(sa1, master_clock);
+    sa1c_why_run(sa1, clk0, master_clock, why, ins0, cins0);
+    return;
+  }
+  sa1_sync_timed_impl(sa1, master_clock);
 }
 
 static void sa1_sync_now(Sa1 *sa1, uint64_t master_clock) {
@@ -3665,7 +3694,7 @@ static void sa1_sync_now(Sa1 *sa1, uint64_t master_clock) {
 
 /* Bring the SA-1 to the latest clock the S-CPU asked for (what a sync at every instruction boundary would have done). */
 void sa1_catch_up(Sa1 *sa1) {
-  if (!sa1 || !sa1->deferred) return;
+  if (!sa1 || !sa1->deferred) { s_cu_why = 0; return; }
   sa1->deferred = false;
   if (sa1->deferred_bus_valid) { sa1->deferred_bus_valid = false; sa1_set_cpu_bus_address(sa1, sa1->deferred_bus); }
   sa1_sync_now(sa1, sa1->sync_clock);
@@ -3730,8 +3759,9 @@ void sa1_sync_at(Sa1 *sa1, uint64_t master_clock, uint32_t bus_address) {
       s_ls_deferred++;
       return;
     }
-    sa1_catch_up(sa1);
+    s_cu_why = 10; sa1_catch_up(sa1);
   }
+  s_cu_why = 10;
   sa1_set_cpu_bus_address(sa1, bus_address);
   sa1_sync_now(sa1, master_clock);
   /* lookups in the stretch before a cycle logged after a gap go on until the SA-1 is past it (an access that waited is
@@ -3742,7 +3772,9 @@ void sa1_sync_at(Sa1 *sa1, uint64_t master_clock, uint32_t bus_address) {
 /* The SA-1 at `master_clock` now (no deferring). */
 void sa1_sync(Sa1 *sa1, uint64_t master_clock) {
   if (!sa1) return;
+  s_cu_why = 11;
   sa1_catch_up(sa1);
+  s_cu_why = 11;
   sa1_sync_now(sa1, master_clock);
 }
 
@@ -3750,8 +3782,9 @@ uint8_t *sa1_cpu_memory_ptr(Sa1 *sa1, uint8_t bank, uint16_t address) {
   if (!sa1) return NULL;
   uint8_t canonical = bank & 0x7f;
   if (sa1->deferred && ((canonical < 0x40 && ((address >= 0x3000 && address < 0x3800) || (address >= 0x6000 && address < 0x8000))) ||
-                        (bank >= 0x40 && bank < 0x50)))
-    sa1_catch_up(sa1);
+                        (bank >= 0x40 && bank < 0x50))) {
+    s_cu_why = 6; sa1_catch_up(sa1);
+  }
   if (loop_scpu_hits(sa1, bank, address, true)) { sa1->loop.cert = false; sa1->ext_writes++; }   /* a pointer into ROM (or elsewhere) changes nothing the loop sees */
   if (canonical < 0x40 && address >= 0x3000 && address < 0x3800)
     return &sa1->iram[address & 0x07ff];
@@ -3792,24 +3825,28 @@ bool sa1_quiescent(const Sa1 *sa1) {
 
 bool sa1_cpu_irq_pending(const Sa1 *sa1) {
   /* The line can only change with the SA-1 running, and it is only seen through the enables, which the S-CPU sets. */
-  if (sa1 && sa1->deferred && (sa1->io.cpu_irq_enable || sa1->io.chdma_irq_enable) && !loop_cert((Sa1 *)sa1, sa1->sync_clock))
-    sa1_catch_up((Sa1 *)sa1);
+  if (sa1 && sa1->deferred && (sa1->io.cpu_irq_enable || sa1->io.chdma_irq_enable) && !loop_cert((Sa1 *)sa1, sa1->sync_clock)) {
+    s_cu_why = 7; sa1_catch_up((Sa1 *)sa1);
+  }
   return sa1 &&
       ((sa1->io.cpu_irq_enable && sa1->io.cpu_irq_flag) ||
        (sa1->io.chdma_irq_enable && sa1->io.chdma_irq_flag));
 }
 
 uint64_t sa1_instructions_executed(const Sa1 *sa1) {
+  s_cu_why = 8;
   sa1_catch_up((Sa1 *)sa1);
   return sa1 ? sa1->instructions : 0;
 }
 
 uint64_t sa1_master_clock(const Sa1 *sa1) {
+  s_cu_why = 8;
   sa1_catch_up((Sa1 *)sa1);
   return sa1 ? sa1->master_clock : 0;
 }
 
 void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
+  s_cu_why = 9;
   sa1_catch_up(sa1);
   if (!sa1 || !sli) return;
   /* A save must not touch execution: the engine's caches (grants, loop engine, recorded instruction) are dropped on a load only,

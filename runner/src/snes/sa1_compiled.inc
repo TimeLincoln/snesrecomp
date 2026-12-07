@@ -105,11 +105,104 @@ void sa1c_undo(Sa1C *S) {
   S->stops++;
 }
 
+/* ---- SNESRECOMP_SA1_WHY=1 (debug): why a compiled access or fetch took the slow path, and how the catch-up runs look ---------------- */
+enum { W_FRONTIER = 1, W_OWN, W_HOLE, W_PRED, W_EV_TARGET, W_EV_TIMER, W_NOGRANT, W_ODD_NOWORD, W_ODD_NOTREADY, W_EVEN_NONEXT, W_OTHER, W_N };
+static const char *const s_why_names[W_N] = {"-", "(1) log end (frontier)", "(2) own S-CPU entry on the memory", "(2h) hole in the log", "(2p) predicted next fetch",
+  "(3) event: catch-up target", "(3) event: timer match / pulled", "(4) no grant (none or not yet)", "(5) odd byte: word not held", "(5) odd byte: word not ready",
+  "(5) even byte: word not prefetched", "(5) other"};
+static struct {
+  uint64_t acc[4][W_N], fet[W_N], own_kind[2][8][4];   /* own_kind[0] accesses, [1] fetches: the entry's kind x memory */
+  uint64_t run_n[32], run_clk[32], run_c[32], run_i[32], run_zero[32];
+  uint64_t why_n[16], why_clk[16], why_c[16], why_i[16], why_zero[16], why_zero_clk[16];
+  uint64_t tot_clk, tot_adv, zero_n, zero_clk, tot_n, tot_c, tot_i, short_clk;
+} s_why;
+static unsigned sa1c_why_class(const Sa1C *S, unsigned m, uint64_t end, unsigned *kind, unsigned *kmem) {
+  const Sa1 *sa1 = S->sa1;
+  *kind = *kmem = 0;
+  if (end > S->lim_time) return S->target && S->lim_time == S->target - 1 ? W_EV_TARGET : W_EV_TIMER;
+  if (m == SA1C_M_OTHER) return W_OTHER;
+  const uint64_t l = S->lim[m];
+  if (!l) return W_NOGRANT;
+  if (end > l) {
+    if (sa1->grant_until[m] != l) return W_OTHER;
+    *kind = sa1->grant_kind[m]; *kmem = sa1->grant_mem[m];
+    return sa1->grant_why[m] ? sa1->grant_why[m] : W_OTHER;
+  }
+  return W_OTHER;
+}
+static void sa1c_why_acc(const Sa1C *S, uint32_t a) {
+  const unsigned m = sa1c_mem(a);
+  unsigned kind, kmem;
+  const unsigned w = sa1c_why_class(S, m, S->clk + sa1c_clocks(m), &kind, &kmem);
+  s_why.acc[m][w]++;
+  if (w == W_OWN) s_why.own_kind[0][kind & 7][kmem & 3]++;
+}
+static void sa1c_why_fetch(const Sa1C *S, uint32_t a) {
+  const Sa1cPf *pf = S->pf;
+  const uint64_t t = S->clk;
+  const uint32_t w = a & 0xfffffeu;
+  unsigned kind = 0, kmem = 0, r;
+  if (a & 1u) {
+    if (!(pf->current.valid && pf->current.word == w)) r = W_ODD_NOWORD;
+    else if (pf->current.ready > t + 2) r = W_ODD_NOTREADY;
+    else r = sa1c_why_class(S, SA1C_M_OTHER, t + 2, &kind, &kmem);
+  } else if (!(pf->next.valid && pf->next.word == w)) r = W_EVEN_NONEXT;
+  else {
+    const uint64_t from = pf->next.start, ready = from + 4;
+    if (from < S->gfrom[SA1C_M_ROM]) r = W_NOGRANT;
+    else if (ready > S->lim[SA1C_M_ROM]) r = sa1c_why_class(S, SA1C_M_ROM, ready, &kind, &kmem);
+    else r = sa1c_why_class(S, SA1C_M_OTHER, ready > t + 2 ? ready : t + 2, &kind, &kmem);
+  }
+  s_why.fet[r]++;
+  if (r == W_OWN) s_why.own_kind[1][kind & 7][kmem & 3]++;
+}
+static uint64_t sa1c_why_cins(const Sa1 *sa1) { return sa1->comp ? sa1->comp->insns : 0; }
+static void sa1c_why_run(Sa1 *sa1, uint64_t clk0, uint64_t target, uint8_t why, uint64_t ins0, uint64_t cins0) {
+  const uint64_t len = target > clk0 ? target - clk0 : 0, adv = sa1->master_clock > clk0 ? sa1->master_clock - clk0 : 0;
+  const uint64_t di = sa1->instructions - ins0, dc = sa1c_why_cins(sa1) - cins0, dint = di - dc;
+  unsigned b = 0;
+  for (uint64_t v = len; v; v >>= 1) b++;
+  if (b > 31) b = 31;
+  if (why > 15) why = 0;
+  s_why.run_n[b]++; s_why.run_clk[b] += len; s_why.run_c[b] += dc; s_why.run_i[b] += dint;
+  s_why.why_n[why]++; s_why.why_clk[why] += len; s_why.why_c[why] += dc; s_why.why_i[why] += dint;
+  s_why.tot_n++; s_why.tot_clk += len; s_why.tot_adv += adv; s_why.tot_c += dc; s_why.tot_i += dint;
+  if (di <= 1) { s_why.zero_n++; s_why.zero_clk += len; s_why.run_zero[b]++; s_why.why_zero[why]++; s_why.why_zero_clk[why] += len; }
+}
+static void sa1c_why_report(void) {
+  static const char *const cu[13] = {"other/none", "ring_remove", "append overlap", "ring full", "S-CPU register ($22xx/$23xx) access", "S-CPU I-RAM/BW-RAM access", "memory pointer (DMA etc)",
+    "irq pending query", "instruction/clock query (frame end, stats)", "state save/load", "S-CPU sync call (bus address)", "forced sync (sa1_sync)", "bridge"};
+  static const char *const kn[8] = {"BUS", "REFRESH", "DMA", "NEXT", "HALT", "IDLE", "IDLE_END", "PATTERN"};
+  static const char *const mn[4] = {"other", "ROM", "BW-RAM", "I-RAM"};
+  fprintf(stderr, "WHY slow paths (compiled tier): reasons the inline compare failed\n");
+  uint64_t ta = 0, tf = 0;
+  for (unsigned w = 1; w < W_N; w++) { for (unsigned m = 0; m < 4; m++) ta += s_why.acc[m][w]; tf += s_why.fet[w]; }
+  for (unsigned w = 1; w < W_N; w++) {
+    uint64_t a = 0; for (unsigned m = 0; m < 4; m++) a += s_why.acc[m][w];
+    fprintf(stderr, "WHY  %-40s access %10llu (%5.1f%%)  [ROM %llu BW-RAM %llu I-RAM %llu other %llu]  fetch %10llu (%5.1f%%)\n", s_why_names[w], (unsigned long long)a, ta ? 100.0 * a / ta : 0.0,
+            (unsigned long long)s_why.acc[1][w], (unsigned long long)s_why.acc[2][w], (unsigned long long)s_why.acc[3][w], (unsigned long long)s_why.acc[0][w],
+            (unsigned long long)s_why.fet[w], tf ? 100.0 * s_why.fet[w] / tf : 0.0);
+  }
+  fprintf(stderr, "WHY  total slow access %llu fetch %llu\n", (unsigned long long)ta, (unsigned long long)tf);
+  for (unsigned t = 0; t < 2; t++) for (unsigned k = 0; k < 8; k++) for (unsigned m = 0; m < 4; m++)
+    if (s_why.own_kind[t][k][m]) fprintf(stderr, "WHY  (2) own entry: %s limited by a %s entry on %s: %llu\n", t ? "fetch" : "access", kn[k], mn[m], (unsigned long long)s_why.own_kind[t][k][m]);
+  fprintf(stderr, "WHY catch-up runs: %llu, %llu clocks asked, %llu advanced, compiled instructions %llu, interpreted %llu; runs of <= 1 instruction: %llu (%.1f%% of runs, %.2f%% of the clocks)\n",
+          (unsigned long long)s_why.tot_n, (unsigned long long)s_why.tot_clk, (unsigned long long)s_why.tot_adv, (unsigned long long)s_why.tot_c, (unsigned long long)s_why.tot_i,
+          (unsigned long long)s_why.zero_n, s_why.tot_n ? 100.0 * s_why.zero_n / s_why.tot_n : 0.0, s_why.tot_clk ? 100.0 * s_why.zero_clk / s_why.tot_clk : 0.0);
+  for (unsigned b = 0; b < 32; b++)
+    if (s_why.run_n[b]) fprintf(stderr, "WHY  length %s%llu..%llu clocks: runs %llu  clocks %llu  compiled %llu  interpreted %llu  (<=1 instruction: %llu)\n", b ? "" : "0 ", b ? 1ull << (b - 1) : 0ull,
+            b ? (1ull << b) - 1 : 0ull, (unsigned long long)s_why.run_n[b], (unsigned long long)s_why.run_clk[b], (unsigned long long)s_why.run_c[b], (unsigned long long)s_why.run_i[b], (unsigned long long)s_why.run_zero[b]);
+  for (unsigned w = 0; w < 13; w++)
+    if (s_why.why_n[w]) fprintf(stderr, "WHY  trigger %-45s runs %10llu  clocks %12llu  compiled %10llu  interpreted %10llu  (<=1 instruction: %llu runs, %llu clocks)\n", cu[w], (unsigned long long)s_why.why_n[w],
+            (unsigned long long)s_why.why_clk[w], (unsigned long long)s_why.why_c[w], (unsigned long long)s_why.why_i[w], (unsigned long long)s_why.why_zero[w], (unsigned long long)s_why.why_zero_clk[w]);
+}
+
 /* ---- Slow paths ----------------------------------------------------------------------------------------------------------- */
 
 bool sa1c_acc_slow(Sa1C *S, uint32_t a) {
   Sa1 *sa1 = S->sa1;
   S->slow_acc++;
+  if (__builtin_expect(g_why_on, 0)) sa1c_why_acc(S, a);
   const uint64_t end = S->clk + (uint64_t)access_cycles_at(sa1, a, S->clk, false) * SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
   sa1c_refresh(S);
   if (end > S->lim_time) return false;
@@ -120,6 +213,7 @@ bool sa1c_acc_slow(Sa1C *S, uint32_t a) {
 bool sa1c_fetch_slow(Sa1C *S, uint32_t a) {
   Sa1 *sa1 = S->sa1;
   S->slow_fetch++;
+  if (__builtin_expect(g_why_on, 0)) sa1c_why_fetch(S, a);
   sa1c_pf_save(S);
   const uint64_t end = S->clk + (uint64_t)fetch_cycles(sa1, false, a, S->clk) * SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
   sa1c_refresh(S);
@@ -522,6 +616,7 @@ static Sa1C *sa1c_make(Sa1 *sa1) {
   if (!S) return NULL;
   S->sa1 = sa1;
   sa1->comp = S;
+  if (getenv("SNESRECOMP_SA1_WHY")) { static int once_w; g_why_on = 1; if (!once_w) { once_w = 1; atexit(sa1c_why_report); } }
   if (getenv("SNESRECOMP_SA1_COMPILED_STATS")) { static int once; s_stats_S = S; if (!once) { once = 1; atexit(sa1c_exit_report); } }
   return S;
 }
