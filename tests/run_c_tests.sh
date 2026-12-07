@@ -767,6 +767,20 @@ echo "=== announce channel ==="
     -o "$OUT/announce_test"
 "$OUT/announce_test"
 
+echo "=== port wait (SPC700 port announcements, poll-loop plan) ==="
+for APU_NATIVE in 0 1; do
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_APU_NATIVE=$APU_NATIVE \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/spc" \
+    "$ROOT/tests/port_wait/port_wait_test.c" \
+    "$ROOT/runner/src/snes/apu.c" \
+    "$ROOT/runner/src/snes/spc.c" \
+    "$ROOT/runner/src/snes/dsp.c" \
+    "$ROOT/runner/src/snes/dsp_clock.c" \
+    "$ROOT/runner/src/snes/announce.c" \
+    -o "$OUT/port_wait_test_$APU_NATIVE"
+"$OUT/port_wait_test_$APU_NATIVE"
+done
+
 echo "=== runtime dispatch ==="
 "$CC" -std=c11 -Wall -Wextra -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \

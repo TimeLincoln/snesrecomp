@@ -41,6 +41,7 @@ static const uint8_t bootRom[0x40] = {
  * taken to land on (SPC cycles, default 0). */
 static int s_access_cycles = -1;
 static int apu_accessCycles(void);
+static void apu_pubNote(Apu* apu, unsigned port, uint8_t val);
 /* The TEST register ($F0), kept xor its power-on value in pad[0] (see apu.h). */
 #define APU_TEST_POWER 0x0a
 static inline uint8_t apu_test(const Apu* apu) { return (uint8_t)(apu->pad[0] ^ APU_TEST_POWER); }
@@ -184,6 +185,7 @@ void apu_reset(Apu* apu) {
   apu->cycles = 0;
   memset(apu->inPorts, 0, sizeof(apu->inPorts));
   memset(apu->outPorts, 0, sizeof(apu->outPorts));
+  memset(&apu->pub, 0, sizeof(apu->pub));
   /* The prescaler's first tick comes timer_phase cycles before the period ends: stage 1 is high for the last half of
    * each 128 (16) cycle period and the tick is its falling edge. bsnes' timeline puts the power-on phase two cycles after
    * the period (-1; test_timer_speed3's wait-state rows); the FPGA core's counter is one cycle before it (1). See
@@ -379,6 +381,100 @@ bool apu_runThroughCycle(Apu* apu, uint64_t last, uint32_t max_cycles) {
     apu_runCycles(apu, span);
     max_cycles -= span;
   }
+  apu->holdActive = false;
+  apu->held = false;
+  return done;
+}
+
+int apu_access_cycles_on(void) { return apu_accessCycles(); }
+
+/* A write by the SPC700 to $F4+port at its own cycle: announce it, and end a stop-on-change run on a changed value. */
+static void apu_pubNote(Apu* apu, unsigned port, uint8_t val) {
+  ApuPortPub *p = &apu->pub;
+  const uint32_t i = p->count[port]++ % APU_PUB_DEPTH;
+  p->cycle[port][i] = apu->portClock + apu->spc->accessCycle;
+  p->value[port][i] = val;
+  const bool changed = val != apu->outPorts[port];
+  p->last[port] = val;
+  if (changed && ((p->stopMask >> port) & 1u)) {
+    p->stopped = true;
+#if SNESRECOMP_APU_NATIVE
+    apu->runLeft = 0;
+#else
+    apu->held = true;
+#endif
+  }
+}
+
+bool apu_pub_valid(const Apu* apu, unsigned port) {
+  return apu->pub.last[port & 3] == apu->outPorts[port & 3];
+}
+
+uint64_t apu_pub_known_through(const Apu* apu) {
+  return apu->portClock ? apu->portClock - 1u : 0;
+}
+
+bool apu_pub_base(const Apu* apu, unsigned port, uint64_t lo, uint64_t hi, uint8_t *value) {
+  port &= 3;
+  const ApuPortPub *p = &apu->pub;
+  if (!apu_pub_valid(apu, port) || hi < lo) return false;
+  const uint32_t n = p->count[port] < APU_PUB_DEPTH ? p->count[port] : APU_PUB_DEPTH;
+  /* Newest first: the value shown at `hi` is the newest entry at or before it. */
+  bool have = false;
+  uint8_t v = 0;
+  for (uint32_t k = 0; k < n; k++) {
+    const uint32_t i = (p->count[port] - 1u - k) % APU_PUB_DEPTH;
+    const uint64_t c = p->cycle[port][i];
+    if (c > hi) continue;
+    if (c > lo) return false;          /* a write inside the window */
+    v = p->value[port][i];
+    have = true;
+    break;
+  }
+  if (!have) {
+    if (p->count[port] != 0) return false;   /* every retained write is later than hi, or older ones were dropped */
+    v = apu->outPorts[port];
+  }
+  *value = v;
+  return true;
+}
+
+bool apu_pub_next_change(const Apu* apu, unsigned mask, const uint8_t base[4], uint64_t after, uint64_t *cycle) {
+  const ApuPortPub *p = &apu->pub;
+  bool found = false;
+  for (unsigned port = 0; port < 4; port++) {
+    if (!((mask >> port) & 1u)) continue;
+    const uint32_t n = p->count[port] < APU_PUB_DEPTH ? p->count[port] : APU_PUB_DEPTH;
+    for (uint32_t k = 0; k < n; k++) {   /* oldest first of the retained ones */
+      const uint32_t i = (p->count[port] - n + k) % APU_PUB_DEPTH;
+      const uint64_t c = p->cycle[port][i];
+      if (c <= after || p->value[port][i] == base[port]) continue;
+      if (!found || c < *cycle) *cycle = c;
+      found = true;
+      break;
+    }
+  }
+  return found;
+}
+
+bool apu_runThroughCycleStop(Apu* apu, uint64_t last, uint32_t max_cycles, uint8_t stop_mask, bool *changed) {
+  apu_accessCycles();
+  apu->held = false;
+  apu->holdActive = true;
+  apu->holdTarget = last;
+  apu->pub.stopMask = stop_mask;
+  apu->pub.stopped = false;
+  bool done = true;
+  while (apu->portClock <= last && !apu->held && !apu->pub.stopped) {
+    if (!max_cycles) { done = false; break; }
+    uint64_t distance = last + 1 - apu->portClock;
+    uint32_t span = distance > max_cycles ? max_cycles : (uint32_t)distance;
+    apu_runCycles(apu, span);
+    max_cycles -= span;
+  }
+  if (changed) *changed = apu->pub.stopped;
+  apu->pub.stopMask = 0;
+  apu->pub.stopped = false;
   apu->holdActive = false;
   apu->held = false;
   return done;
@@ -729,6 +825,7 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
     case 0xf7: {
       apu_portLog(apu, 'W', val, adr - 0xf4u);
       audio_trace_on_spc_port_write((uint8_t)(adr - 0xf4), val);
+      apu_pubNote(apu, adr - 0xf4u, val);
       apu->outPorts[adr - 0xf4] = val;
       break;
     }

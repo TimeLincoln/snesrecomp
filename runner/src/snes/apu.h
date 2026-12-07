@@ -35,6 +35,20 @@ typedef struct ApuPortWrite {
   uint8_t val;
 } ApuPortWrite;
 
+/* The SPC700's writes to its CPU-facing ports ($F4-$F7, the S-CPU's $2140-$2143) announce themselves: each write is an entry
+ * (port, value, SPC cycle of the write) in a short per-port ring, so the S-CPU side can ask "what did port p show at cycle c",
+ * "is it quiet over a window" and "run the SPC forward to the next change" instead of polling (designs/LATER.md, two-way queue).
+ * Host state, not serialized: a state load or HLE port reset leaves `last` stale and the readers see that (apu_pub_valid). */
+#define APU_PUB_DEPTH 8u
+typedef struct ApuPortPub {
+  uint64_t cycle[4][APU_PUB_DEPTH];
+  uint8_t value[4][APU_PUB_DEPTH];
+  uint32_t count[4];   /* writes announced so far, per port */
+  uint8_t last[4];     /* the value after the latest entry */
+  uint8_t stopMask;    /* ports whose value-changing write ends a run (apu_runThroughCycleStop) */
+  bool stopped;
+} ApuPortPub;
+
 struct Apu {
   Spc* spc;
   Dsp* dsp;
@@ -87,6 +101,7 @@ struct Apu {
   uint8_t timerAhead[3];
   /* The same for the per-clock S-DSP (dsp_clock.c), stepped to a $F3 access's cycle. */
   uint8_t dspAhead;
+  ApuPortPub pub;
 };
 
 /*
@@ -169,6 +184,18 @@ bool apu_finishHleTransfer(Apu* apu, uint16_t final_pc,
 bool apu_enqueuePortWriteAt(Apu* apu, uint8_t port, uint8_t val, uint64_t target);
 /* Run the SPC through cycle `last`: every opcode whose port accesses all land
  * by then runs, the first that would touch a port later waits. */
+/* apu_runThroughCycle that also ends right after the SPC700 writes a port in `stop_mask` (bit p = port p) with a value different from
+ * the one shown: the run stops after that write's opcode, never later. *changed is set when it did. */
+bool apu_runThroughCycleStop(Apu* apu, uint64_t last, uint32_t max_cycles, uint8_t stop_mask, bool *changed);
+/* Port announcements. apu_pub_valid: the ring describes outPorts[port] (no write bypassed it). apu_pub_base: the value port `port`
+ * shows throughout SPC cycles (lo, hi] when no write to it falls in that window; false otherwise (a write inside, or unknown).
+ * apu_pub_next_change: the first announced write after cycle `after` to a port in `mask` whose value differs from base[port]
+ * (cycle and port out); false when none is announced yet. apu_pub_known_through: writes at cycles <= this are all announced. */
+bool apu_pub_valid(const Apu* apu, unsigned port);
+bool apu_pub_base(const Apu* apu, unsigned port, uint64_t lo, uint64_t hi, uint8_t *value);
+bool apu_pub_next_change(const Apu* apu, unsigned mask, const uint8_t base[4], uint64_t after, uint64_t *cycle);
+uint64_t apu_pub_known_through(const Apu* apu);
+int apu_access_cycles_on(void);
 bool apu_runThroughCycle(Apu* apu, uint64_t last, uint32_t max_cycles);
 /* Drop pending events and reset the guest-to-SPC mapping. */
 void apu_clearPortQueue(Apu* apu);
