@@ -172,6 +172,25 @@ static inline bool sa1c_fetch(Sa1C *S, uint32_t a, uint8_t b) {
         return true;
       }
     }
+    return sa1c_fetch_slow(S, a);
+  }
+  /* A word the controller neither holds nor prefetched (the first fetch after a flow, an odd byte of a word not held): it is read
+   * now, or from the branch's last cycle after a taken branch (fetch_cycles). With ROM free for the read's two cycles (the grant)
+   * and no event inside, it is the same read as the slow path's, made here. */
+  if (!(a & 1u) || !(pf->current.valid && pf->current.word == w)) {
+    const uint64_t from = pf->branch && pf->branch_read < t ? pf->branch_read : t, ready = from + 4;
+    if (!(pf->next.valid && pf->next.word == w) && from >= S->gfrom[SA1C_M_ROM] && ready <= S->lim[SA1C_M_ROM]) {
+      const uint64_t done = ready > t + 2 ? ready : t + 2;
+      if (done <= S->lim[SA1C_M_OTHER]) {
+        sa1c_pf_save(S);
+        pf->current = (Sa1cWord){w, from, ready, true};
+        const uint64_t start = ready > t ? ready : t;
+        pf->next = (Sa1cWord){(w & 0xff0000u) | ((w + 2u) & 0xfffeu), start, 0, true};
+        pf->branch = false;
+        S->clk = done;
+        return true;
+      }
+    }
   }
   return sa1c_fetch_slow(S, a);
 }

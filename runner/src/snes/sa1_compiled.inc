@@ -114,7 +114,7 @@ static struct {
   uint64_t acc[4][W_N], fet[W_N], own_kind[2][8][4];   /* own_kind[0] accesses, [1] fetches: the entry's kind x memory */
   uint64_t run_n[32], run_clk[32], run_c[32], run_i[32], run_zero[32];
   uint64_t why_n[16], why_clk[16], why_c[16], why_i[16], why_zero[16], why_zero_clk[16];
-  uint64_t fe_acc[2][16], fe_tgt[2][16], fe_grant[2][2], fe_idle[2][2][2];
+  uint64_t fe_acc[2][16], fe_tgt[2][16], fe_grant[2][2], fe_idle[2][2][2], fe_cls[6][3][3], fe_tg2[6][2][16], fe_perrun[8];
   uint64_t tot_clk, tot_adv, zero_n, zero_clk, tot_n, tot_c, tot_i, short_clk;
 } s_why;
 static unsigned sa1c_why_class(const Sa1C *S, unsigned m, uint64_t end, unsigned *kind, unsigned *kmem) {
@@ -131,24 +131,34 @@ static unsigned sa1c_why_class(const Sa1C *S, unsigned m, uint64_t end, unsigned
   }
   return W_OTHER;
 }
+static uint64_t s_why_fe_run;   /* frontier failures in the catch-up run being made */
+/* A slow path that failed at the log's end: where the access, the S-CPU's clock and the run's target are against the published log,
+ * and what the log's last entry (an instruction's, a wait's) is. */
+static void sa1c_why_frontier(const Sa1C *S, unsigned m, uint64_t end) {
+  const Sa1 *sa1 = S->sa1;
+  s_why_fe_run++;
+  if (sa1->cpu_ring_count <= sa1->cpu_ring_first) { s_why.fe_cls[5][0][0]++; return; }
+  const Sa1CpuCycle *last = &sa1->cpu_ring[(sa1->cpu_ring_count - 1) % SA1_CPU_RING];
+  const Sa1CpuCycle *real = last;   /* the last entry that is not the predicted fetch: the instruction's end */
+  if (last->predicted && sa1->cpu_ring_count - 1 > sa1->cpu_ring_first) real = &sa1->cpu_ring[(sa1->cpu_ring_count - 2) % SA1_CPU_RING];
+  const bool open = sa1->idle_count && sa1->idle[(sa1->idle_count - 1) % SA1_IDLE_SPANS].open;
+  const unsigned cls = open ? 4 : real->kind == SA1_CPU_CYCLE_PATTERN ? 0 : real->kind == SA1_CPU_CYCLE_BUS ? 1 : real->kind == SA1_CPU_CYCLE_DMA ? 2 : 3;
+  const unsigned pos = end <= real->end ? 0 : end <= last->end ? 1 : 2;   /* inside the instruction / in the predicted fetch / beyond the log */
+  const unsigned sc = sa1->sync_clock <= real->end ? 0 : sa1->sync_clock <= last->end ? 1 : 2;   /* the S-CPU's clock: same */
+  s_why.fe_cls[cls][pos][sc]++;
+  const int64_t d = (int64_t)S->target - (int64_t)last->end;
+  unsigned b = 0;
+  for (uint64_t v = d < 0 ? (uint64_t)-d : (uint64_t)d; v; v >>= 1) b++;
+  s_why.fe_tg2[cls][d < 0][b > 15 ? 15 : b]++;
+  (void)m;
+}
 static void sa1c_why_acc(const Sa1C *S, uint32_t a) {
   const unsigned m = sa1c_mem(a);
   unsigned kind, kmem;
   const unsigned w = sa1c_why_class(S, m, S->clk + sa1c_clocks(m), &kind, &kmem);
   s_why.acc[m][w]++;
   if (w == W_OWN) s_why.own_kind[0][kind & 7][kmem & 3]++;
-  if (w == W_FRONTIER) {   /* where the log ends relative to this access and to the run's target */
-    const Sa1 *sa1 = S->sa1;
-    const uint64_t le = sa1->cpu_ring_count > sa1->cpu_ring_first ? sa1->cpu_ring[(sa1->cpu_ring_count - 1) % SA1_CPU_RING].end : 0;
-    unsigned b1 = 0, b2 = 0;
-    const int64_t d1 = (int64_t)le - (int64_t)S->clk, d2 = (int64_t)S->target - (int64_t)le;
-    for (uint64_t v = d1 < 0 ? (uint64_t)-d1 : (uint64_t)d1; v; v >>= 1) b1++;
-    for (uint64_t v = d2 < 0 ? (uint64_t)-d2 : (uint64_t)d2; v; v >>= 1) b2++;
-    s_why.fe_acc[d1 < 0][b1 > 15 ? 15 : b1]++;
-    s_why.fe_tgt[d2 < 0][b2 > 15 ? 15 : b2]++;
-    s_why.fe_grant[sa1->grant_until[m] != 0][sa1->grant_from[m] > S->clk]++;
-    { const bool op = sa1->idle_count && sa1->idle[(sa1->idle_count - 1) % SA1_IDLE_SPANS].open; s_why.fe_idle[op][sa1->has_predicted][d1 < 0]++; }
-  }
+  if (w == W_FRONTIER) sa1c_why_frontier(S, m, S->clk + sa1c_clocks(m));
 }
 static void sa1c_why_fetch(const Sa1C *S, uint32_t a) {
   const Sa1cPf *pf = S->pf;
@@ -167,6 +177,7 @@ static void sa1c_why_fetch(const Sa1C *S, uint32_t a) {
     else r = sa1c_why_class(S, SA1C_M_OTHER, ready > t + 2 ? ready : t + 2, &kind, &kmem);
   }
   s_why.fet[r]++;
+  if (r == W_FRONTIER) sa1c_why_frontier(S, SA1C_M_OTHER, t + 2);
   if (r == W_OWN) s_why.own_kind[1][kind & 7][kmem & 3]++;
 }
 static uint64_t sa1c_why_cins(const Sa1 *sa1) { return sa1->comp ? sa1->comp->insns : 0; }
@@ -180,6 +191,7 @@ static void sa1c_why_run(Sa1 *sa1, uint64_t clk0, uint64_t target, uint8_t why, 
   s_why.run_n[b]++; s_why.run_clk[b] += len; s_why.run_c[b] += dc; s_why.run_i[b] += dint;
   s_why.why_n[why]++; s_why.why_clk[why] += len; s_why.why_c[why] += dc; s_why.why_i[why] += dint;
   s_why.tot_n++; s_why.tot_clk += len; s_why.tot_adv += adv; s_why.tot_c += dc; s_why.tot_i += dint;
+  s_why.fe_perrun[s_why_fe_run > 7 ? 7 : s_why_fe_run]++; s_why_fe_run = 0;
   if (di <= 1) { s_why.zero_n++; s_why.zero_clk += len; s_why.run_zero[b]++; s_why.why_zero[why]++; s_why.why_zero_clk[why] += len; }
 }
 static void sa1c_why_report(void) {
@@ -205,6 +217,14 @@ static void sa1c_why_report(void) {
   }
   fprintf(stderr, "WHY  frontier access: grant_until set/none x grant_from later: %llu %llu / %llu %llu\n", (unsigned long long)s_why.fe_grant[0][0], (unsigned long long)s_why.fe_grant[0][1], (unsigned long long)s_why.fe_grant[1][0], (unsigned long long)s_why.fe_grant[1][1]);
   for (unsigned a = 0; a < 2; a++) for (unsigned b = 0; b < 2; b++) for (unsigned c = 0; c < 2; c++) fprintf(stderr, "WHY  frontier access: idle span open %u, predicted fetch %u, access beyond log end %u: %llu\n", a, b, c, (unsigned long long)s_why.fe_idle[a][b][c]);
+  { static const char *const cn[6] = {"compiled-pattern", "single/interpreted bus", "dma", "other(refresh,halt..)", "S-CPU wait open", "ring empty"}, *const pn[3] = {"inside instruction", "in predicted fetch", "beyond log"};
+    for (unsigned c = 0; c < 6; c++) for (unsigned p = 0; p < 3; p++) for (unsigned q = 0; q < 3; q++)
+      if (s_why.fe_cls[c][p][q]) fprintf(stderr, "WHY  FE last entry %-24s access end %-20s S-CPU clock %-20s: %llu\n", cn[c], pn[p], pn[q], (unsigned long long)s_why.fe_cls[c][p][q]);
+    for (unsigned c = 0; c < 6; c++) for (unsigned n = 0; n < 2; n++) for (unsigned b = 0; b < 16; b++)
+      if (s_why.fe_tg2[c][n][b]) fprintf(stderr, "WHY  FE last entry %-24s target %s log end by 2^%u-ish: %llu\n", cn[c], n ? "BEFORE" : "after", b, (unsigned long long)s_why.fe_tg2[c][n][b]);
+    for (unsigned i = 0; i < 8; i++) fprintf(stderr, "WHY  FE failures per catch-up run: %u%s runs %llu\n", i, i == 7 ? "+" : "", (unsigned long long)s_why.fe_perrun[i]); }
+  { static const char *const kk[8] = {"BUS", "REFRESH", "DMA", "NEXT(predicted)", "HALT", "IDLE", "IDLE_END", "PATTERN calls"};
+    for (unsigned k = 0; k < 8; k++) if (g_why_pub[k][0]) fprintf(stderr, "WHY  published into the SA-1 log: %-16s calls %llu cycles %llu\n", kk[k], (unsigned long long)g_why_pub[k][0], (unsigned long long)g_why_pub[k][1]); }
   fprintf(stderr, "WHY catch-up runs: %llu, %llu clocks asked, %llu advanced, compiled instructions %llu, interpreted %llu; runs of <= 1 instruction: %llu (%.1f%% of runs, %.2f%% of the clocks)\n",
           (unsigned long long)s_why.tot_n, (unsigned long long)s_why.tot_clk, (unsigned long long)s_why.tot_adv, (unsigned long long)s_why.tot_c, (unsigned long long)s_why.tot_i,
           (unsigned long long)s_why.zero_n, s_why.tot_n ? 100.0 * s_why.zero_n / s_why.tot_n : 0.0, s_why.tot_clk ? 100.0 * s_why.zero_clk / s_why.tot_clk : 0.0);

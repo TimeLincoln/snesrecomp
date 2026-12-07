@@ -88,6 +88,7 @@ typedef struct Sa1IdleSpan {
 
 static int g_why_on;                 /* SNESRECOMP_SA1_WHY=1: debug counters of the compiled tier's slow paths and catch-up runs (sa1_compiled.inc) */
 static uint8_t s_qu_why, s_qu_kind, s_qu_mem;   /* the last loop_quiet_until's reason (debug) */
+static uint64_t g_why_pub[8][3];     /* published entries by kind: calls, cycles, instructions' worth (debug) */
 static uint8_t s_cu_why;             /* who asked for a catch-up (debug) */
 typedef struct Sa1RomWord {
   uint32_t word;              /* address of the word's even byte */
@@ -705,6 +706,7 @@ static void ring_put(Sa1 *sa1, uint32_t j, uint64_t start, uint32_t length, uint
  * own first cycle, that cycle is the predicted entry confirmed and the entry holds the cycles after it; a different prediction is
  * cut as for a plain cycle. */
 void sa1_note_cpu_pattern(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat) {
+  if (g_why_on) { g_why_pub[7][0]++; g_why_pub[7][1] += pat->n; }
   if (!sa1 || !pat || !pat->n || pat->n > SA1_PATTERN_MAX || !pat->own) return;
   if (sa1->deferred && sa1->cpu_ring_count - sa1->cpu_ring_first >= SA1_CPU_RING - 4 &&
       RING(sa1->cpu_ring_first)->end + 2 * SA1_CPU_RING_REACH >= (sa1->step.partial ? sa1->step.start : sa1->master_clock)) {
@@ -767,6 +769,7 @@ void sa1_note_cpu_pattern(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat) {
 void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t address,
                         Sa1CpuCycleKind kind) {
   if (!sa1) return;
+  if (g_why_on) { g_why_pub[kind & 7][0]++; g_why_pub[kind & 7][1]++; }
   /* The oldest cycles go when the ring is full: the SA-1 is caught up first if it may still look at the one that does
    * (it looks back no more than the reach, and a rewound instruction from its start). */
   if (sa1->deferred && sa1->cpu_ring_count - sa1->cpu_ring_first >= SA1_CPU_RING - 4 &&
