@@ -29,6 +29,7 @@ static void setup(unsigned mode,unsigned flags) {
   memset(&p,0,sizeof(p));ppu_reset(&p);
   p.inidisp=15;p.bgmode=mode;p.screenEnabled[0]=16;
   for(unsigned i=0;i<128;++i)p.oam[i*2]=0xf000;
+  PpuSpriteListsInvalidate(&p);
   p.cgram[0]=31; /* backdrop red; opaque black must remain opaque */
   PpuSetExtraObjects(&p,&object,1);
   PpuBeginDrawing(&p,(uint8_t *)frame,256*4,flags);

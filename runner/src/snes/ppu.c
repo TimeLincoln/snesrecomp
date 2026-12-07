@@ -128,8 +128,12 @@ static bool s_replay_vram_busy;
 static void raster_note_line0(Ppu *ppu);
 
 
+static int s_spriteListsGuard; /* see the sprite candidate sets */
+
 Ppu* ppu_init(void) {
   Ppu* ppu = calloc(1, sizeof(Ppu));  /* zero padding: saveload/co-sim hash determinism */
+  const char *guard_env = getenv("SNESRECOMP_SPRITE_LISTS_GUARD");
+  if (guard_env && *guard_env) s_spriteListsGuard = *guard_env != '0';
   if (ppu)
     ppu->wsOamMotionGraceOn = 1;
   ppu->wsOamMotionLastLine = -1;
@@ -3350,18 +3354,23 @@ static bool ppu_objInRange(const Ppu *ppu, const PpuObjPos *o, int line) {
  * selected sprites and their order are the same as with the full walk.
  *
  *   PPU_SPRITE_WALK_LEGACY=1      select candidates by the old full walk
- *   PPU_SPRITE_LISTS_GUARD=0      trust the write-time marks only (default 1
- *                                 also compares Y and the high table against
+ *   PPU_SPRITE_LISTS_GUARD=1      also compare Y and the high table against
  *                                 what the sets were built from each line, so
- *                                 a direct poke of ppu->oam is still seen)
+ *                                 a direct poke of ppu->oam is still seen
+ *                                 (debugging; default 0 trusts the write-time
+ *                                 marks, and every writer that bypasses
+ *                                 ppu_write calls PpuSpriteListsInvalidate)
  *   PPU_SPRITE_LISTS_VERIFY=1     check the sets against the walk every line
  */
 #ifndef PPU_SPRITE_WALK_LEGACY
 #define PPU_SPRITE_WALK_LEGACY 0
 #endif
 #ifndef PPU_SPRITE_LISTS_GUARD
-#define PPU_SPRITE_LISTS_GUARD 1
+#define PPU_SPRITE_LISTS_GUARD 0
 #endif
+/* Guard on/off: the build default, overridable once at ppu_init by the
+ * environment variable SNESRECOMP_SPRITE_LISTS_GUARD=0|1. */
+static int s_spriteListsGuard = PPU_SPRITE_LISTS_GUARD;
 #ifndef PPU_SPRITE_LISTS_VERIFY
 #define PPU_SPRITE_LISTS_VERIFY 0
 #endif
@@ -3464,9 +3473,8 @@ static int ppu_spriteCandidates(Ppu *ppu, int line, unsigned first_slot, uint8_t
         ppu_spriteRefresh(ppu, g * 8 + b);
       }
     }
-#if PPU_SPRITE_LISTS_GUARD
-    for (unsigned slot = 0; slot < 128; slot++) ppu_spriteRefresh(ppu, slot);
-#endif
+    if (s_spriteListsGuard)
+      for (unsigned slot = 0; slot < 128; slot++) ppu_spriteRefresh(ppu, slot);
   }
   memset(l->dirty, 0, sizeof(l->dirty));
 

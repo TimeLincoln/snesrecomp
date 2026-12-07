@@ -62,6 +62,7 @@ static void put_obj(Ppu *ppu, int slot, int raw_x, int y, bool large,
     ppu->oam[slot * 2 + 1] = oam1;
     ppu->highOam[hi] &= (uint8_t)~(3u << shift);
     ppu->highOam[hi] |= (uint8_t)((((raw_x >> 8) & 1) | (large ? 2 : 0)) << shift);
+    PpuSpriteListsInvalidate(ppu);
 }
 
 /* Tile (row r, column c) of the 16x16-tile sheet is solid color r + 1. */
@@ -72,6 +73,7 @@ static void setup(Ppu *ppu, uint8_t *pixels, int obsel_mode) {
     ppu->obsel = (uint8_t)(obsel_mode << 5);
     memset(ppu->highOam, 0, sizeof ppu->highOam);
     for (int slot = 0; slot < 128; slot++) ppu->oam[slot * 2] = 0x6400;  /* clear of line 0 at every size */
+    PpuSpriteListsInvalidate(ppu);
     for (int r = 0; r < 16; r++)
         for (int c = 0; c < 16; c++) {
             uint8_t color = (uint8_t)(r + 1);

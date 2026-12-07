@@ -181,6 +181,53 @@ static void test_edges(Ppu *ppu, uint8_t *pixels) {
   }
 }
 
+static bool walk_has(Ppu *ppu, int line, uint8_t slot) {
+  uint8_t c[128];
+  int n = ppu_spriteCandidatesWalk(ppu, line, 0, c);
+  for (int i = 0; i < n; i++) if (c[i] == slot) return true;
+  return false;
+}
+
+/* Direct pokes: with the guard off they are seen after PpuSpriteListsInvalidate
+ * (and not before: the sets are only patched where writes are known); with the
+ * guard on an un-invalidated poke is detected. */
+static void test_poke_invalidate_and_guard(Ppu *ppu, uint8_t *pixels) {
+  const int saved_guard = s_spriteListsGuard;
+  s_spriteListsGuard = 0;
+  for (int mode = 0; mode < 8; mode += 2) {
+    fresh(ppu, pixels, mode, mode & 1);
+    random_oam(ppu, 0);
+    compare_all_lines(ppu, "poke: before");           /* sets are built */
+    put_obj(ppu, 5, 40, 100, false, 0);                /* was elsewhere */
+    put_obj(ppu, 6, 400 & 511, 101, true, 0);          /* Y, X high bit and size */
+    ppu->highOam[10] ^= 0xaa;                          /* sizes of sprites 40..43 */
+    ppu->oam[2 * 41] = (uint16_t)(ppu->oam[2 * 41] + 0x1100);
+    ppu->oam[1] = 0x1234;                              /* tile/attr only */
+    PpuSpriteListsInvalidate(ppu);
+    compare_all_lines(ppu, "poke: invalidated, guard off");
+  }
+  /* guard off, no invalidate: stale by design (documents the contract) */
+  fresh(ppu, pixels, 0, 0);
+  put_obj(ppu, 5, 40, 200, false, 0);
+  compare_all_lines(ppu, "poke: setup");
+  put_obj(ppu, 5, 40, 100, false, 0);
+  CHECK(walk_has(ppu, 100, 5) && !has_slot(ppu, 100, 5),
+        "guard off: an un-invalidated poke is not seen");
+  PpuSpriteListsInvalidate(ppu);
+  CHECK(has_slot(ppu, 100, 5), "guard off: seen after Invalidate");
+
+  /* guard on: the same un-invalidated poke is detected */
+  s_spriteListsGuard = 1;
+  fresh(ppu, pixels, 0, 0);
+  put_obj(ppu, 5, 40, 200, false, 0);
+  compare_all_lines(ppu, "guard: setup");
+  put_obj(ppu, 5, 40, 100, false, 0);
+  CHECK(has_slot(ppu, 100, 5), "guard on: an un-invalidated poke is detected");
+  put_obj(ppu, 7, 80, 30, true, 0);
+  compare_all_lines(ppu, "guard: poke without invalidate");
+  s_spriteListsGuard = saved_guard;
+}
+
 /* Writes between lines through the register interface take effect on the next
  * line evaluated, exactly as the walk would see them. */
 static void test_midframe(Ppu *ppu, uint8_t *pixels) {
@@ -218,13 +265,15 @@ static void test_midframe(Ppu *ppu, uint8_t *pixels) {
     }
     compare_line(ppu, line, "mid-frame");
   }
-  /* a direct poke of ppu->oam (no register write) is seen too (guard) */
+  /* a direct poke of ppu->oam (no register write) is seen after Invalidate */
   put_obj(ppu, 9, 30, 77, false, 0);
+  PpuSpriteListsInvalidate(ppu);
   compare_line(ppu, 77, "direct poke");
   CHECK(has_slot(ppu, 77, 9), "poked sprite appears on its line");
   /* forced blank: evaluation is skipped by the caller; lists stay consistent */
   ppu->inidisp = 0x8f;
   put_obj(ppu, 9, 30, 90, true, 0);
+  PpuSpriteListsInvalidate(ppu);
   ppu->inidisp = 0x0f;
   compare_all_lines(ppu, "after forced blank");
 }
@@ -271,6 +320,7 @@ int main(void) {
   test_random(ppu, pixels);
   test_edges(ppu, pixels);
   test_midframe(ppu, pixels);
+  test_poke_invalidate_and_guard(ppu, pixels);
   test_state_load(ppu, pixels);
   ppu_free(ppu);
   if (g_failed) { fprintf(stderr, "%d of %u check(s) failed\n", g_failed, g_checks); return 1; }

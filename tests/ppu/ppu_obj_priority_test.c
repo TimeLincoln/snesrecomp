@@ -83,6 +83,7 @@ static void setup(Ppu *ppu, uint8_t mode, int bg, int bg_prio, int obj_prio) {
     memset(ppu->highOam, 0, sizeof ppu->highOam);
     ppu->oam[0] = 0x0000;                                        /* x 0, y 0 */
     ppu->oam[1] = (uint16_t)((obj_prio & 3) << 12);              /* tile 0, priority */
+    PpuSpriteListsInvalidate(ppu);
 }
 
 static void render_frame(Ppu *ppu, uint8_t *pixels, uint32_t flags) {

@@ -68,6 +68,7 @@ static void setup_solid_obj(Ppu *ppu, int slot, int x, int y) {
         ppu->highOam[high_index] |= (uint8_t)(1u << x_high_bit);
     else
         ppu->highOam[high_index] &= (uint8_t)~(1u << x_high_bit);
+    PpuSpriteListsInvalidate(ppu);
 }
 
 static void setup_one_sprite_line(Ppu *ppu, int raw_x) {
@@ -77,6 +78,7 @@ static void setup_one_sprite_line(Ppu *ppu, int raw_x) {
     for (int slot = 0; slot < 128; slot++)
         ppu->oam[slot * 2] = 0xf000;
     setup_solid_obj(ppu, 0, raw_x, 0);
+    PpuSpriteListsInvalidate(ppu);
     for (size_t i = 0; i < sizeof ppu->vram / sizeof ppu->vram[0]; i++)
         ppu->vram[i] = 0xffff;
     ppu->cgram[0] = 0;
@@ -233,6 +235,7 @@ int main(void) {
         int size_bit = ((slot & 3) * 2) + 1;
         ppu->highOam[high_byte] |= (uint8_t)(1u << size_bit);
     }
+    PpuSpriteListsInvalidate(ppu);
     for (size_t i = 0; i < sizeof ppu->vram / sizeof ppu->vram[0]; i++)
         ppu->vram[i] = 0xffff;
 
@@ -522,6 +525,7 @@ int main(void) {
         for (int slot = 0; slot < 128; slot++)
             ppu->oam[slot * 2] = 0xf000;
         ppu->oam[0] = 0x0000;
+        PpuSpriteListsInvalidate(ppu);
         for (size_t i = 0; i < sizeof ppu->vram / sizeof ppu->vram[0]; i++)
             ppu->vram[i] = 0xffff;
         ppu->cgram[0] = 0;
@@ -548,6 +552,7 @@ int main(void) {
         for (int slot = 0; slot < 128; slot++)
             ppu->oam[slot * 2] = 0xf000;
         ppu->oam[0] = 0x0000;
+        PpuSpriteListsInvalidate(ppu);
         for (size_t i = 0; i < sizeof ppu->vram / sizeof ppu->vram[0]; i++)
             ppu->vram[i] = 0xffff;
         ppu->cgram[0] = 0;
@@ -824,6 +829,7 @@ color_math_clamped_done:
         for (unsigned slot=1;slot<=5;slot++) {
             setup_solid_obj(ppu,slot,-96,0);
             ppu->highOam[slot>>2]|=1u<<((slot&3)*2+1);
+            PpuSpriteListsInvalidate(ppu);
         }
         PpuBeginDrawing(ppu,(uint8_t *)wide,sizeof wide,flags);
         PpuSetExtraSpace(ppu,128);render_one_line(ppu);
