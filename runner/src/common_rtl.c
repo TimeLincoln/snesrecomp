@@ -194,16 +194,9 @@ void RtlNetplayAudioReset(void) {
    * wall-clock netplay accumulator to reset. */
 }
 
-// Main-CPU cycle estimate, incremented per RDB_BLOCK_HOOK in debug_on_block_enter.
-// Used to pace APU catchup realistically: real SNES is ~3.58 MHz main / ~1.024 MHz APU,
-// ratio ~3.5:1. Prior code hardcoded apuCatchupCycles=32 per APU port touch regardless
-// of elapsed main-CPU time, which let APU stay artificially synchronized -- SMW boot's
-// "wait for APU ack" loops resolved instantly, racing through ~200 frames worth of game
-// logic in ~95 frames. Tracking real elapsed cycles makes those waits actually wait.
-uint64_t g_main_cpu_cycles_estimate = 0;
 // APU-port-touch-only estimate (issue #4). Only touches of $2140-$217F
-// count toward APU catch-up pacing. The general estimate above counts
-// EVERY HW-reg touch, which wildly over-counts during load-heavy phases:
+// count toward APU catch-up pacing. Counting EVERY HW-reg touch
+// (the former general estimate) over-counted: it wildly over-counts during load-heavy phases:
 // graphics decompression hammers $2118/$2122 thousands of times per
 // frame, and the next APU-port access used to convert that entire
 // fictional backlog into SPC cycles at once. Measured on MMX (audio_trace
@@ -265,7 +258,8 @@ double RtlLastFramePeriods(void) {
   static int whole_fields = -1;   /* A/B switch: SNESRECOMP_PACE_WHOLE_FIELDS=1 */
   if (whole_fields < 0) { const char *e = getenv("SNESRECOMP_PACE_WHOLE_FIELDS"); whole_fields = e && e[0] == '1'; }
   if (rtl_apu_master_clock() && !whole_fields)
-    return rtl_pace_periods(g_apu_frame_clock.last_master_run, quantized);
+    return rtl_pace_periods(g_cpu.master_cycles >= g_apu_frame_clock.start_master
+                              ? g_cpu.master_cycles - g_apu_frame_clock.start_master : 0, quantized);
   return quantized;
 }
 
@@ -498,7 +492,10 @@ static uint64_t fp_fnv1a(const uint8_t *p, size_t n) {
 /* v15: the SA-1's normal DMA in progress (accurate model), its latest sync clock and its ROM
  *      controller's words, after the SA-1 instruction state. Older files load with no DMA running
  *      and the words read again. */
-#define RTL_SAV_VERSION 15u /* SA-1 DMA in progress. */
+/* v16: the central bus queue (designs/central-queue.md) is the one clock: the execution chunk (residue version 10) no longer
+ *      holds CpuState.coprocessor_master_cycles, the main-CPU cycle estimate or the APU frame clock's last_master_run (24 bytes
+ *      fewer). A v15 state loads with those fields ignored (rtl_execution_state_from_legacy). Saves record machine state only. */
+#define RTL_SAV_VERSION 16u /* The queue is the one clock. */
 /* States are build-specific. Older blobs lack required live DSP phases. */
 #define RTL_SAV_VERSION_MIN 11u
 /* Independent of sizes supplied by an untrusted snapshot or title payload. */
@@ -670,7 +667,6 @@ void rtl_reset_host_pacing(void) {
   g_apu_frame_time_valid = false;
   g_apu_frame_clock = (RtlApuFrameClock){0};
   g_apu_frame_start_master = g_cpu.master_cycles;
-  g_main_cpu_cycles_estimate = 0;
   g_apu_pace_cycles_estimate = 0;
   g_apu_last_sync_cycles = 0;
   // master_cycles is monotonic across soft reset (RtlReset doesn't re-init
@@ -1322,6 +1318,10 @@ size_t RtlSnapshotGuestLayout(uint32 *version_out, size_t *wram_offset_out) {
   return rtl_snapshot_guest_layout(RTL_SAV_VERSION, version_out, wram_offset_out);
 }
 
+size_t RtlSnapshotGuestSizeFor(uint32 version) {
+  return rtl_snapshot_guest_layout(version, NULL, NULL);
+}
+
 size_t RtlSnapshotGuestSize(uint32 *version_out) {
   return RtlSnapshotGuestLayout(version_out, NULL);
 }
@@ -1471,7 +1471,8 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
  */
 
 #define RTL_RB_RESIDUE_MAGIC 0x53524252u /* 'RBRS' */
-#define RTL_RB_RESIDUE_VERSION 9u
+#define RTL_RB_RESIDUE_VERSION 10u
+#define RTL_RB_RESIDUE_LEGACY_VERSION 9u   /* state version 15: 24 bytes more, see RTL_SAV_VERSION */
 
 typedef struct RtlRollbackResidue {
   uint32 magic;
@@ -1483,7 +1484,6 @@ typedef struct RtlRollbackResidue {
   uint64_t apu_last_sync_cycles;
   uint64_t apu_last_sync_master;
   uint64_t apu_frame_start_master;
-  uint64_t main_cpu_cycles_estimate;
   int      frame_counter;
   uint8    apu_frame_time_valid;
   uint8    pad[3];
@@ -1573,23 +1573,21 @@ size_t RtlRollbackSnapshotBound(void) {
  * branches on what it reads. */
 static void rtl_apu_pace_resync_get(uint64_t *pace, uint64_t *last_sync,
                                     uint64_t *last_master, uint64_t *frame_start,
-                                    uint64_t *main_cycles, uint8 *time_valid) {
+                                    uint8 *time_valid) {
   *pace = g_apu_pace_cycles_estimate;
   *last_sync = g_apu_last_sync_cycles;
   *last_master = g_apu_last_sync_master;
   *frame_start = g_apu_frame_start_master;
-  *main_cycles = g_main_cpu_cycles_estimate;
   *time_valid = g_apu_frame_time_valid ? 1u : 0u;
 }
 
 static void rtl_apu_pace_resync_set(uint64_t pace, uint64_t last_sync,
                                     uint64_t last_master, uint64_t frame_start,
-                                    uint64_t main_cycles, uint8 time_valid) {
+                                    uint8 time_valid) {
   g_apu_pace_cycles_estimate = pace;
   g_apu_last_sync_cycles = last_sync;
   g_apu_last_sync_master = last_master;
   g_apu_frame_start_master = frame_start;
-  g_main_cpu_cycles_estimate = main_cycles;
   g_apu_frame_time_valid = time_valid != 0;
 }
 
@@ -1641,7 +1639,6 @@ static void rtl_rb_residue_capture(RtlRollbackResidue *r) {
   rtl_apu_pace_resync_get(&r->apu_pace_cycles_estimate,
                           &r->apu_last_sync_cycles, &r->apu_last_sync_master,
                           &r->apu_frame_start_master,
-                          &r->main_cpu_cycles_estimate,
                           &r->apu_frame_time_valid);
   rtl_mmio_shadow_resync_get(&r->memsel, &r->last_hdmaen,
                              &r->interp_apu_driving);
@@ -1664,7 +1661,7 @@ static void rtl_rb_residue_apply(const RtlRollbackResidue *r) {
   snes_frame_counter = r->frame_counter;
   rtl_apu_pace_resync_set(r->apu_pace_cycles_estimate, r->apu_last_sync_cycles,
                           r->apu_last_sync_master, r->apu_frame_start_master,
-                          r->main_cpu_cycles_estimate, r->apu_frame_time_valid);
+                          r->apu_frame_time_valid);
   rtl_mmio_shadow_resync_set(r->memsel, r->last_hdmaen,
                              r->interp_apu_driving);
   snes_refresh_state_set(r->refresh_phase, r->refresh_charged_upto);
@@ -1808,6 +1805,79 @@ void RtlApplyExecutionState(void) {
     s_loaded_execution.apu_frame_clock = g_apu_frame_clock;
   if (s_loaded_execution_valid) rtl_rb_residue_apply(&s_loaded_execution);
   s_loaded_execution_valid = false;
+}
+
+/* The execution chunk of state version 15 (residue version 9) held three more 8-byte fields, all dropped in version 16: the end of
+ * CpuState (coprocessor_master_cycles), main_cpu_cycles_estimate (before frame_counter) and the end of the APU frame clock
+ * (last_master_run). Everything else is in the same order, so the current layout is the legacy one with those bytes cut out. */
+#define RTL_LEGACY_DROPPED 24u
+size_t RtlExecutionStateSizeFor(uint32 version) {
+  return RtlExecutionStateSize() + (version < 16u ? RTL_LEGACY_DROPPED : 0u);
+}
+
+/* `data` is [u32 size][legacy residue][cx4 clock][dsp1 clock] (RtlExecutionStateSizeFor(15) bytes); `out` receives the same chunk in
+ * the current layout (RtlExecutionStateSize() bytes). */
+static bool rtl_execution_state_from_legacy(const void *data, size_t size, uint8 *out) {
+  if (!data || size != RtlExecutionStateSizeFor(15u)) return false;
+  const uint8 *in = (const uint8 *)data;
+  uint32 stored;
+  memcpy(&stored, in, sizeof stored);
+  if (stored != sizeof(RtlRollbackResidue) + RTL_LEGACY_DROPPED) return false;
+  const size_t a = offsetof(RtlRollbackResidue, cpu) + sizeof(CpuState);   /* coprocessor_master_cycles sat here */
+  const size_t b = offsetof(RtlRollbackResidue, frame_counter);            /* main_cpu_cycles_estimate sat here (current coordinates) */
+  const uint8 *old = in + sizeof stored;
+  uint8 *dst = out + sizeof stored;
+  const uint32 now = sizeof(RtlRollbackResidue);
+  memcpy(out, &now, sizeof now);
+  memcpy(dst, old, a);
+  memcpy(dst + a, old + a + 8, b - a);
+  memcpy(dst + b, old + b + 16, sizeof(RtlRollbackResidue) - b);           /* ends before the old last_master_run */
+  RtlRollbackResidue r;
+  memcpy(&r, dst, sizeof r);
+  if (r.version != RTL_RB_RESIDUE_LEGACY_VERSION) return false;
+  r.version = RTL_RB_RESIDUE_VERSION;
+  memcpy(dst, &r, sizeof r);
+  memcpy(dst + sizeof r, in + sizeof stored + sizeof(RtlRollbackResidue) + RTL_LEGACY_DROPPED,
+         size - sizeof stored - sizeof(RtlRollbackResidue) - RTL_LEGACY_DROPPED);   /* the chips' clocks */
+  return true;
+}
+
+bool RtlExecutionStateValidFor(const void *data, size_t size, uint32 version) {
+  if (version >= 16u) return RtlExecutionStateValid(data, size);
+  uint8 *now = (uint8 *)malloc(RtlExecutionStateSize());
+  if (!now) return false;
+  bool ok = rtl_execution_state_from_legacy(data, size, now) && RtlExecutionStateValid(now, RtlExecutionStateSize());
+  free(now);
+  return ok;
+}
+
+/* A state of version 15: the legacy chunk is read as stored and converted; the dropped fields are ignored. */
+bool RtlLoadExecutionStateFor(SaveLoadInfo *sli, uint32 version) {
+  if (version >= 16u) return RtlLoadExecutionState(sli);
+  s_loaded_execution_valid = false;
+  const size_t legacy = RtlExecutionStateSizeFor(version);
+  const size_t head = sizeof(uint32) + sizeof(RtlRollbackResidue) + RTL_LEGACY_DROPPED;
+  uint8 *old = (uint8 *)calloc(1, legacy), *now = (uint8 *)malloc(RtlExecutionStateSize());
+  bool ok = old && now;
+  if (ok) {
+    uint32 stored = 0;
+    sli->func(sli, &stored, sizeof stored);
+    memcpy(old, &stored, sizeof stored);
+    ok = stored == sizeof(RtlRollbackResidue) + RTL_LEGACY_DROPPED;
+    if (ok) {
+      sli->func(sli, old + sizeof stored, head - sizeof stored);
+      cart_saveload_clocks(g_snes->cart, sli);   /* the chips' clocks follow, as in the current chunk (the buffer's tail stays zero) */
+      ok = rtl_execution_state_from_legacy(old, legacy, now);
+    }
+  }
+  if (ok) {
+    memcpy(&s_loaded_execution, now + sizeof(uint32), sizeof s_loaded_execution);
+    s_loaded_execution_keeps_clock = false;
+    s_loaded_execution_valid = s_loaded_execution.magic == RTL_RB_RESIDUE_MAGIC &&
+                               s_loaded_execution.version == RTL_RB_RESIDUE_VERSION;
+  }
+  free(old); free(now);
+  return s_loaded_execution_valid;
 }
 
 /* Layout: [guest blob][game execution state][its length, u32][residue].

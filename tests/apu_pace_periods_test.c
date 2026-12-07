@@ -14,12 +14,11 @@ int main(void) {
   assert(rtl_pace_periods(10, 1.0) == RTL_PACE_PERIODS_MIN);          /* degenerate: clamped */
   assert(fabs(rtl_pace_periods(F * 43, 1.0) - 43.0) < 1e-9);          /* loader spanning many fields */
 
-  /* The clock records the real run next to the floored APU duration. */
+  /* The clock keeps the floored APU duration (the real run is the S-CPU clock's, not a copy here). */
   RtlApuFrameClock c = {0};
   rtl_apu_clock_begin(&c, 1000);
   (void)rtl_apu_clock_finish(&c, 1000 + F * 8 / 10);
   assert(c.last_duration == RTL_APU_CYCLES_PER_FRAME);                /* APU floor unchanged */
-  assert(c.last_master_run == F * 8 / 10);
   /* Wall time over a mean-1.0 sequence equals emulated time exactly. */
   double wall = 0; uint64_t master = 0;
   const uint64_t runs[4] = {F * 81 / 100, F * 119 / 100, F * 95 / 100, F * 105 / 100};

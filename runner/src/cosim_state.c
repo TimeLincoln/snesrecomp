@@ -36,7 +36,6 @@ extern uint64_t   g_ref_cycles;
 extern CpuState g_cpu;
 extern uint64_t g_apu_pace_cycles_estimate;
 extern uint64_t g_apu_last_sync_master;
-extern uint64_t g_main_cpu_cycles_estimate;
 extern uint8_t  g_memsel;
 #endif
 
@@ -105,7 +104,6 @@ static uint64_t hash_pace(void) {
     uint64_t h = FNV_OFF;
     h = fnv_bytes(h, &g_apu_pace_cycles_estimate, 8);
     h = fnv_bytes(h, &g_apu_last_sync_master, 8);
-    h = fnv_bytes(h, &g_main_cpu_cycles_estimate, 8);
     h = fnv_bytes(h, &g_memsel, 1);
     return h;
 #endif

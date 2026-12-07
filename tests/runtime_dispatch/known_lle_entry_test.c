@@ -29,7 +29,6 @@ int snes_frame_counter;
 const char *g_last_recomp_func = "known_lle_entry_test";
 uint8 *g_sram;
 int g_sram_size;
-uint64_t g_main_cpu_cycles_estimate;
 uint64_t g_apu_pace_cycles_estimate;
 Snes *g_snes;
 uint8 g_ram[0x20000];

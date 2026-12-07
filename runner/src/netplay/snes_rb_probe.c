@@ -30,12 +30,11 @@ extern int snes_frame_counter;
 extern CpuState g_cpu;
 extern Snes *g_snes;
 extern uint64_t g_apu_pace_cycles_estimate;
-extern uint64_t g_main_cpu_cycles_estimate;
 
 /* Per-pass cycle accounting, to separate "the frame executed differently"
  * from "the frame was charged differently for the same execution". */
 typedef struct {
-    uint64_t master, pace, blocks;
+    uint64_t master, pace;
     double   catchup;
     uint16_t hpos;
 } ProbeCycles;
@@ -44,7 +43,6 @@ static void probe_cycles(ProbeCycles *c)
 {
     c->master  = g_cpu.master_cycles;
     c->pace    = g_apu_pace_cycles_estimate;
-    c->blocks  = g_main_cpu_cycles_estimate;
     c->catchup = g_snes->apuCatchupCycles;
     c->hpos    = g_snes->hPos;
 }
@@ -371,10 +369,9 @@ void snes_rb_probe_after_frame(uint32_t inputs)
             if (bad >= 0)
                 fprintf(stderr,
                         "rb_probe:   pass3 charged: master+%llu pace+%llu "
-                        "blocks+%llu catchup %.3f->%.3f hPos %u->%u\n",
+                        "catchup %.3f->%.3f hPos %u->%u\n",
                         (unsigned long long)(c1.master - c0.master),
                         (unsigned long long)(c1.pace - c0.pace),
-                        (unsigned long long)(c1.blocks - c0.blocks),
                         c0.catchup, c1.catchup,
                         (unsigned)c0.hpos, (unsigned)c1.hpos);
             if (bad >= 0)

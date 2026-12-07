@@ -96,7 +96,7 @@ Per-subsystem sub-hashes (FNV-1a via a `HashSli` `SaveLoadInfo`):
 - `sio` — the `snes` blob `hPos..divideResult` (H/V pos, apuCatchupCycles, IRQ/NMI/timers,
   joypad, mult/div) + `ramAdr`.
 - `pace` — recomp-only: `g_apu_pace_cycles_estimate`, `g_apu_last_sync_master`,
-  `g_main_cpu_cycles_estimate`, `g_memsel`, the 4 APU I/O port latches. (Provenance for the
+  `g_memsel`, the 4 APU I/O port latches. (Provenance for the
   synthetic clock IF it's the producer — included as state, not assumed culprit.)
 - `clk` (REPORTED, not compared) — `cycles`, `master_cycles`.
 

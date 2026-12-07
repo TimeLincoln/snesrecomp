@@ -117,3 +117,59 @@ int main(void) {
 '''
     path=tmp_path/'execution-check.c';path.write_text(text,encoding='utf-8')
     execute(compiler(),path,tmp_path/'execution-check.exe')
+
+
+def test_older_state_version_loads_with_dropped_fields_ignored(tmp_path):
+    """State version 15 held three more 8-byte fields (the end of CpuState, the main-CPU cycle estimate, the end of the APU frame
+    clock): a chunk of that layout converts to the current one with those bytes cut out, everything else equal."""
+    source=(ROOT/'runner/src/common_rtl.c').read_text(encoding='utf-8')
+    types=source[source.index('#define RTL_RB_RESIDUE_MAGIC'):source.index('size_t RtlRollbackSnapshotBound(')]
+    body=(function(source,'size_t RtlExecutionStateSize(')+function(source,'bool RtlExecutionStateValid(')+
+          '\n#define RTL_LEGACY_DROPPED 24u\n'+function(source,'size_t RtlExecutionStateSizeFor(')+
+          function(source,'static bool rtl_execution_state_from_legacy(')+'\n'+function(source,'bool RtlExecutionStateValidFor('))
+    text='''#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+#include "common_rtl.h"
+#include "cpu_state.h"
+#include "apu_frame_clock.h"
+#include "snes/snes.h"
+#include "snes/apu.h"
+#include "snes/cart.h"
+#include "snes/ppu.h"
+static Snes machine;
+Snes *g_snes=&machine;
+size_t interp_bridge_rb_state_size(void) {return 16;}
+bool interp_bridge_rb_state_valid(const void *p,size_t n) {
+  return n==16 && ((const uint8_t *)p)[0]==17;
+}
+'''+types+body+'''
+int main(void) {
+  Cart cart={0};machine.cart=&cart;cart.cx4=(struct Cx4 *)1;
+  const size_t now=RtlExecutionStateSize();
+  assert(RtlExecutionStateSizeFor(16)==now && RtlExecutionStateSizeFor(15)==now+24);
+  uint8_t *cur=calloc(1,now),*old=calloc(1,now+24),*out=calloc(1,now);
+  RtlRollbackResidue state={0};state.magic=RTL_RB_RESIDUE_MAGIC;state.version=RTL_RB_RESIDUE_VERSION;
+  state.interp[0]=17;state.ppu_rb.vramIncrement=1;state.frame_counter=1234;state.cpu.master_cycles=0x1122334455667788ull;
+  state.apu_frame_clock.last_duration=99;state.beam_master_last=77;
+  uint32_t len=sizeof state;memcpy(cur,&len,4);memcpy(cur+4,&state,sizeof state);cur[4+sizeof state]=0x5a;
+  assert(RtlExecutionStateValid(cur,now) && RtlExecutionStateValidFor(cur,now,16));
+  /* the legacy chunk: the same bytes with the three dropped fields (marked 0xEE) put back, residue version 9 */
+  RtlRollbackResidue prev=state;prev.version=9;
+  const size_t a=offsetof(RtlRollbackResidue,cpu)+sizeof(CpuState),b=offsetof(RtlRollbackResidue,frame_counter);
+  const uint8_t *r=(const uint8_t *)&prev;uint8_t *o=old+4;
+  len=sizeof state+24;memcpy(old,&len,4);
+  memcpy(o,r,a);memset(o+a,0xee,8);memcpy(o+a+8,r+a,b-a);memset(o+b+8,0xee,8);memcpy(o+b+16,r+b,sizeof state-b);
+  memset(o+sizeof state+16,0xee,8);
+  memcpy(old+4+sizeof state+24,cur+4+sizeof state,now-4-sizeof state);
+  assert(RtlExecutionStateValidFor(old,now+24,15));
+  assert(!RtlExecutionStateValidFor(old,now,15) && !RtlExecutionStateValidFor(old,now+23,15));
+  assert(rtl_execution_state_from_legacy(old,now+24,out));
+  assert(!memcmp(out,cur,now));   /* the converted chunk is the current one, dropped bytes gone */
+  old[4+offsetof(RtlRollbackResidue,version)]=10;   /* a v15 file whose residue claims the current version is refused */
+  assert(!RtlExecutionStateValidFor(old,now+24,15));
+  return 0;
+}
+'''
+    path=tmp_path/'legacy-check.c';path.write_text(text,encoding='utf-8')
+    execute(compiler(),path,tmp_path/'legacy-check.exe')

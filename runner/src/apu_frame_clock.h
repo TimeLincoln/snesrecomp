@@ -8,9 +8,6 @@
  * frames. Keep its elapsed time when beginning the following iteration. */
 typedef struct RtlApuFrameClock {
   uint64_t start_master, start_guest, next_guest, last_duration;
-  /* Master clocks the last iteration really ran (no one-field floor). Host
-   * pacing only; never feeds the APU timeline. */
-  uint64_t last_master_run;
 } RtlApuFrameClock;
 
 static inline void rtl_apu_clock_begin(RtlApuFrameClock *clock, uint64_t master) {
@@ -32,7 +29,6 @@ static inline uint64_t rtl_apu_clock_finish(RtlApuFrameClock *clock,
   uint64_t minimum = clock->start_guest + RTL_APU_CYCLES_PER_FRAME;
   if (end < minimum) end = minimum;  /* WAI still advances a hardware frame. */
   clock->last_duration = end - clock->start_guest;
-  clock->last_master_run = master >= clock->start_master ? master - clock->start_master : 0;
   clock->next_guest = end;
   /* Leave the current origin intact: raster IRQs can still touch APU ports
    * between the completed game iteration and the next clock_begin. */

@@ -17,7 +17,6 @@ const char *g_last_recomp_func = "cart_cpu_bus_latch_test";
 uint8 *g_sram;
 uint8 g_ram[0x20000];
 int g_sram_size;
-uint64_t g_main_cpu_cycles_estimate;
 uint64_t g_apu_pace_cycles_estimate;
 Snes *g_snes;
 const RamRoutineGuard g_ram_routine_guards[] = {{0}};

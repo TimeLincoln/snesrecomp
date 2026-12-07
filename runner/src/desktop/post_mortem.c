@@ -68,7 +68,6 @@
 extern uint8_t g_ram[0x20000];
 extern CpuState g_cpu;
 extern int snes_frame_counter;
-extern uint64_t g_main_cpu_cycles_estimate;
 
 extern const char *g_recomp_stack[];
 extern int g_recomp_stack_top;
@@ -198,7 +197,7 @@ static void dump_status_json(FILE *f) {
         "    \"dbpb_write_idx\": %llu\n"
         "  },\n",
         snes_frame_counter,
-        (unsigned long long)g_main_cpu_cycles_estimate,
+        (unsigned long long)g_cpu.master_cycles,
         (unsigned long long)trace_idx,
         (unsigned long long)dbpb_idx);
 }

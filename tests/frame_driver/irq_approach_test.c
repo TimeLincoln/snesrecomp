@@ -30,6 +30,10 @@ size_t RtlExecutionStateSize(void) { return 0; }
 bool RtlExecutionStateValid(const void *in, size_t size) { (void)in; return size == 0; }
 void RtlSaveExecutionState(SaveLoadInfo *s) { (void)s; }
 bool RtlLoadExecutionState(SaveLoadInfo *s) { (void)s; return true; }
+size_t RtlSnapshotGuestSizeFor(uint32 v) { (void)v; return 8; }
+size_t RtlExecutionStateSizeFor(uint32_t v) { (void)v; return 0; }
+bool RtlExecutionStateValidFor(const void *in, size_t size, uint32_t v) { (void)in; (void)v; return size == 0; }
+bool RtlLoadExecutionStateFor(SaveLoadInfo *s, uint32_t v) { (void)s; (void)v; return true; }
 void RtlApplyExecutionState(void) {}
 void RtlStateStreamFail(SaveLoadInfo *s) { (void)s; assert(!"state stream failed"); }
 void (*g_interp_bridge_pc_hook)(uint32_t pc24, int m_flag, int x_flag);

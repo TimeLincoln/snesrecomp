@@ -175,12 +175,6 @@ typedef struct CpuState {
      * old +256-main-cycles-per-APU-touch synthetic estimate (the off-cue root).
      * Charged in the same one-add-per-block spot as `cycles` (near-free). */
     uint64_t master_cycles;
-
-    /* Master-clock timestamp visible to cartridge coprocessors during the
-     * current generated basic block. Generated blocks latch this before
-     * applying their aggregate cycle charge, so a device cannot execute to
-     * the end of the block before observing a CPU bus access inside it. */
-    uint64_t coprocessor_master_cycles;
 } CpuState;
 
 /* NB: NLR pending-skip state is intentionally NOT a CpuState field.

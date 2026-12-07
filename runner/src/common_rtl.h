@@ -38,9 +38,6 @@ extern Ppu *g_ppu;
 extern Dma *g_dma;
 extern uint8 g_snesrecomp_last_hdmaen;
 
-// Main-CPU cycle estimate for APU pacing. Incremented per RDB_BLOCK_HOOK.
-// See common_rtl.c rtl_accumulate_apu_catchup() for usage.
-extern uint64_t g_main_cpu_cycles_estimate;
 // APU-port-touch-only estimate; the only counter that feeds APU catch-up.
 // See the definition in common_rtl.c for the issue #4 rationale.
 extern uint64_t g_apu_pace_cycles_estimate;
@@ -346,6 +343,8 @@ void RtlSetQuickSaveRoot(const char *root);
 /* Current RTLS guest prefix, including its header but excluding title extras.
  * For opt-in preflight of states written by this exact guest schema. */
 size_t RtlSnapshotGuestSize(uint32 *version_out);
+/* The guest layout of an older state version this build still loads (version 15 for 16). */
+size_t RtlSnapshotGuestSizeFor(uint32 version);
 /* Same nonmutating current-schema query, also locating the serialized 128 KiB
  * WRAM range via the actual serializer. The offset is relative to the RTLS
  * header (not a guard envelope). Returns zero on failure; callers must still
@@ -371,6 +370,10 @@ bool RtlLoadExecutionState(struct SaveLoadInfo *sli);
 /* Nonmutating preflight for the current build's complete execution chunk. */
 size_t RtlExecutionStateSize(void);
 bool RtlExecutionStateValid(const void *data, size_t size);
+/* The same for a state of `version`: version 15 states hold 24 bytes more (fields the queue made obsolete), ignored on load. */
+size_t RtlExecutionStateSizeFor(uint32_t version);
+bool RtlExecutionStateValidFor(const void *data, size_t size, uint32_t version);
+bool RtlLoadExecutionStateFor(struct SaveLoadInfo *sli, uint32_t version);
 /* Unread bytes in a snapshot stream, or SIZE_MAX for an unknown stream.
  * Lets game chunks distinguish historical layouts without probing past EOF. */
 size_t RtlStateBytesRemaining(struct SaveLoadInfo *sli);

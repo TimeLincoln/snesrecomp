@@ -34,13 +34,14 @@ static bool refuse(const char *why, uint32_t a, uint32_t b) {
 bool snes_beam_frame_driver_state_preflight(const void *data, size_t size) {
   if (!data || size < 8) return refuse("state too short", (uint32_t)size, 8);
   uint32_t expected_version, version;
-  /* Only the version this build writes: a state of an older version is refused (no conversion). Within the version
-   * nothing about the build that saved it may refuse the state: the size is fixed by the version and the layout. */
-  size_t guest = RtlSnapshotGuestSize(&expected_version);
+  /* The version this build writes, and the one before it (the queue version dropped three fields: they are ignored on load). Within
+   * a version nothing about the build that saved it may refuse the state: the size is fixed by the version and the layout. */
+  (void)RtlSnapshotGuestSize(&expected_version);
   memcpy(&version, (const uint8_t *)data + 4, sizeof version);
-  if (version != expected_version)
-    return refuse("state version differs from the one this build reads (state, build)", version, expected_version);
-  size_t execution = RtlExecutionStateSize();
+  if (version != expected_version && version + 1 != expected_version)
+    return refuse("state version differs from the ones this build reads (state, build)", version, expected_version);
+  size_t guest = version == expected_version ? RtlSnapshotGuestSize(&expected_version) : RtlSnapshotGuestSizeFor(version);
+  size_t execution = RtlExecutionStateSizeFor(version);
   size_t raster = ppu_rasterStateSize();
   size_t extra = sizeof(BeamFrameState) + execution + raster;
   if (!guest || guest > SIZE_MAX - extra) return refuse("no guest layout for this state version", version, 0);
@@ -50,7 +51,7 @@ bool snes_beam_frame_driver_state_preflight(const void *data, size_t size) {
   const uint8_t *chunk = (const uint8_t *)data + guest;
   memcpy(&state, chunk, sizeof state);
   if (!beam_state_valid(&state)) return refuse("beam driver chunk invalid", state.magic, state.size);
-  if (!RtlExecutionStateValid(chunk + sizeof state, execution)) return refuse("execution chunk invalid", 0, 0);
+  if (!RtlExecutionStateValidFor(chunk + sizeof state, execution, version)) return refuse("execution chunk invalid", 0, 0);
   if (!ppu_rasterStateValid(chunk + sizeof state + execution, raster)) return refuse("raster chunk invalid", 0, 0);
   return true;
 }
@@ -67,10 +68,9 @@ void snes_beam_frame_driver_state_save(SaveLoadInfo *sli) {
 }
 
 void snes_beam_frame_driver_state_load(SaveLoadInfo *sli, uint32_t version) {
-  (void)version;
   BeamFrameState state;
   sli->func(sli, &state, sizeof state);
-  if (!beam_state_valid(&state) || !RtlLoadExecutionState(sli) ||
+  if (!beam_state_valid(&state) || !RtlLoadExecutionStateFor(sli, version) ||
       !ppu_rasterStateLoad(sli)) {
     RtlStateStreamFail(sli);
     return;

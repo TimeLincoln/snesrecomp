@@ -313,38 +313,15 @@ static int cpu_sram_offset(uint8 bank, uint16 addr) {
     return -1;
 }
 
-/* APU pacing: every HW-register touch advances the main-CPU cycle
- * estimate. v1 did this in `debug_on_block_enter` (RDB_BLOCK_HOOK); v2
- * doesn't emit those, so without this bump g_main_cpu_cycles_estimate
- * stays at 0, snes_catchupApu never advances the SPC, and SMW's
- * "wait for $2140 == $BBAA" poll loop spins forever waiting for a
- * response that the APU can't produce.
- *
- * Per-touch granularity is overshooting reality (real CPU does ~6
- * cycles per insn, far less than 24 per touch) but the SPC handshake
- * doesn't care about precise timing — it just needs *some* cycles to
- * elapse so the IPL ROM runs to the point of writing $BBAA. */
 #include <stdio.h>
 #include <stdlib.h>   /* getenv/strtol for the SNES_COSIM write watchpoint */
-/* APU pacing: every HW-register touch advances the main-CPU cycle
- * estimate. v1 did this in `debug_on_block_enter`; v2 doesn't emit
- * those, so without this bump the SPC never advances and SMW's
- * "wait for $2140 == $BBAA" handshake spins forever.
- *
- * The 256-cycle increment is tuned to roughly match v1's per-block
- * pacing amortised over the recomp's tight CPU read loops. The
- * minimum-cycle floor in snes_catchupApu (snes.c) ensures the SPC
- * actually progresses on each call.
- *
- * Only APU-port touches ($2140-$217F) feed the APU catch-up counter
+/* APU pacing: only APU-port touches ($2140-$217F) feed the APU catch-up counter
  * (issue #4): general HW touches massively over-count during load-heavy
  * phases ($2118 decompression spam) and used to convert into SPC-cycle
  * bursts that overflowed the DSP output ring at scene transitions,
  * audibly skipping the music. Handshake loops poll the ports themselves,
- * so APU touches alone keep every upload/ack protocol self-pacing. The
- * all-touch estimate stays for trace timestamps and diagnostics. */
+ * so APU touches alone keep every upload/ack protocol self-pacing. */
 static inline void cpu_pace_cycles(uint16 addr) {
-    g_main_cpu_cycles_estimate += 256;
     if (addr >= 0x2140 && addr <= 0x217F)
         g_apu_pace_cycles_estimate += 256;
 }
@@ -1656,7 +1633,6 @@ void cpu_state_init(CpuState *cpu, uint8 *ram) {
     cpu->open_bus = 0;
     cpu->cycles = 0;
     cpu_clock_restart(cpu, 0);
-    cpu->coprocessor_master_cycles = 0;
     cpu->ram = ram;
     /* NLR pending-skip is NOT on CpuState — it's a function-local in
      * each emitted v2 function. See cpu_state.h for design rationale. */

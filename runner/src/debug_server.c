@@ -75,7 +75,6 @@ extern Cpu *g_snes_cpu;
 extern Dma *g_dma;
 extern Snes *g_snes;
 // APU pacing counter; defined in common_rtl.c.
-extern uint64_t g_main_cpu_cycles_estimate;
 extern uint8 g_ram[0x20000];
 extern uint8 *g_sram;
 extern int g_sram_size;
@@ -587,8 +586,8 @@ static uint8_t reg_latest_value(uint16_t adr) {
 }
 
 /* g_cpu_trace_idx is declared (non-volatile) in cpu_trace.h; do not
- * redeclare here. snes_frame_counter and g_main_cpu_cycles_estimate
- * have other extern declarations earlier in this file. */
+ * redeclare here. snes_frame_counter has another extern declaration
+ * earlier in this file. */
 
 static void dma_tripwire_check(uint8_t mdmaen);
 static void dma_tripwire_arm_default(void) {
@@ -617,7 +616,7 @@ static void dma_tripwire_check(uint8_t mdmaen) {
         /* MATCH — snapshot. */
         s_dma_tripwire.triggered = 1;
         s_dma_tripwire.frame = snes_frame_counter;
-        s_dma_tripwire.main_cycles = g_main_cpu_cycles_estimate;
+        s_dma_tripwire.main_cycles = g_cpu.master_cycles;
         s_dma_tripwire.trace_idx = g_cpu_trace_idx;
         s_dma_tripwire.channel = (uint8_t)ch;
         s_dma_tripwire.dmap   = reg_latest_value((uint16_t)(base + 0));
@@ -1197,13 +1196,6 @@ void debug_on_block_enter(uint32_t pc, uint32_t a, uint32_t x, uint32_t y) {
     // index even when the block trace itself isn't being recorded.
     g_block_counter++;
     s_current_block_pc = pc & 0xFFFFFFu;
-
-    // Main-CPU cycle estimate: ~24 cycles per basic block (typically
-    // 3-5 65816 instructions averaging ~6 cycles each). Used for trace
-    // timestamps and diagnostics. APU catch-up pacing deliberately does
-    // NOT read this counter any more — it paces from APU-port touches
-    // only (g_apu_pace_cycles_estimate, see common_rtl.c, issue #4).
-    g_main_cpu_cycles_estimate += 24;
 
     // Tier 3 WRAM anchors: snapshot full WRAM every N blocks when armed.
     if (s_anchor_active && (g_block_counter % s_anchor_interval) == 0) {
@@ -5979,7 +5971,7 @@ static void cmd_get_v2_cpu(const char *args) {
              (unsigned)interp_bridge_lle_resume_pc(),
              (unsigned long long)g_cpu.cycles,
              (unsigned long long)g_cpu.master_cycles,
-             (unsigned long long)g_main_cpu_cycles_estimate,
+             (unsigned long long)g_cpu.master_cycles,
              (unsigned long long)cu_calls, (unsigned long long)cu_cycles,
              g_snes && g_snes->apu && g_snes->apu->spc ? g_snes->apu->spc->pc : 0,
              (unsigned long long)g_apu_timer0_total_ticks,

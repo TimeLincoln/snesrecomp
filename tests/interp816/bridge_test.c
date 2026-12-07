@@ -837,12 +837,10 @@ static void load(uint32 pc24, const uint8_t *code, int len) {
 
 /* With the reverse-debugger build switch on, the debug step loop calls debug_on_block_enter per interpreted
  * instruction once a debugger is attached; the fixture records the calls. */
-uint64_t g_main_cpu_cycles_estimate;   /* saved state in the product; the real hook adds 24 per call */
 static unsigned g_rdb_hook_calls;
 static uint32_t g_rdb_hook_pcs[8];
 void debug_on_block_enter(uint32_t pc, uint32_t a, uint32_t x, uint32_t y) {
     (void)a; (void)x; (void)y;
-    g_main_cpu_cycles_estimate += 24;   /* what debug_server.c's hook does */
     if (g_rdb_hook_calls < 8) g_rdb_hook_pcs[g_rdb_hook_calls] = pc;
     g_rdb_hook_calls++;
 }
@@ -4389,12 +4387,11 @@ int main(int argc, char **argv) {
      * interp_bridge_debugger_attached() the debug loop calls the hook once per interpreted instruction (pc 008000,
      * 008002) and the registers, stack and master clock are the same. */
     { uint8_t c[] = {0xA9,0x09, 0x60};
-      uint64_t clk[2], est[2]; uint16_t a[2], sp[2];
+      uint64_t clk[2]; uint16_t a[2], sp[2];
       for (int pass = 0; pass < 2; pass++) {
         memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
         load(0x8000, c, sizeof c);
         cpu_push_jsr_return_frame(&g_c);
-        g_main_cpu_cycles_estimate = 1000;
 #if SNESRECOMP_REVERSE_DEBUG
         g_rdb_hook_calls = 0;
         if (pass == 1) interp_bridge_debugger_attached();
@@ -4402,7 +4399,7 @@ int main(int argc, char **argv) {
         if (pass == 1) interp_bridge_debugger_attached();   /* a no-op without the switch */
 #endif
         CHECK(interp_bridge_run(&g_c, 0x008000) == 1, "S-RDB pass %d: rc", pass);
-        clk[pass] = g_c.master_cycles; a[pass] = g_c.A; sp[pass] = g_c.S; est[pass] = g_main_cpu_cycles_estimate;
+        clk[pass] = g_c.master_cycles; a[pass] = g_c.A; sp[pass] = g_c.S;
 #if SNESRECOMP_REVERSE_DEBUG
         if (pass == 0)
           CHECK(g_rdb_hook_calls == 0, "S-RDB: plain loop called the debugger hook %u times", g_rdb_hook_calls);
@@ -4412,9 +4409,6 @@ int main(int argc, char **argv) {
                 (unsigned)g_rdb_hook_pcs[0], (unsigned)g_rdb_hook_pcs[1]);
 #endif
       }
-      /* the pacing estimate is saved state: identical with the debug loop on or off (and untouched by the hook) */
-      CHECK(est[0] == est[1] && est[0] == 1000, "S-RDB: g_main_cpu_cycles_estimate %llu/%llu, exp 1000/1000",
-            (unsigned long long)est[0], (unsigned long long)est[1]);
       CHECK(clk[0] == clk[1] && a[0] == a[1] && sp[0] == sp[1],
             "S-RDB: state differs between loops: clock %llu/%llu A %04X/%04X S %04X/%04X",
             (unsigned long long)clk[0], (unsigned long long)clk[1], a[0], a[1], sp[0], sp[1]);
