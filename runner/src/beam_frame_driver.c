@@ -320,7 +320,7 @@ static void record_pc(uint32_t pc24, int m_flag, int x_flag) {
   s_last_dma = g_snes_dma_charged;
 }
 
-/* Refresh stops taken inside compiled code (SNESRECOMP_REFRESH_STOP_INPLACE=1, default off): what the field loop does
+/* Refresh stops taken inside compiled code (SNESRECOMP_REFRESH_STOP_INPLACE, default on, =0 turns it off): what the field loop does
  * between two slices that only a DRAM refresh point ended, done in place, so compiled code is not unwound for it.
  * The bridge asks (interp_bridge_set_refresh_inplace_hook) when its deadline is reached; this answers true with the
  * next deadline only when the field loop would have done nothing but run the next slice:
@@ -332,7 +332,7 @@ static void record_pc(uint32_t pc24, int m_flag, int x_flag) {
 static uint64_t s_slice_cpu_end;
 static int refresh_inplace_enabled(void) {
   static int on = -1;
-  if (on < 0) { const char *e = getenv("SNESRECOMP_REFRESH_STOP_INPLACE"); on = e && e[0] && e[0] != '0'; }
+  if (on < 0) { const char *e = getenv("SNESRECOMP_REFRESH_STOP_INPLACE"); on = !(e && e[0] == '0'); }
   return on;
 }
 static uint64_t next_refresh_stop(uint64_t now);
@@ -457,7 +457,7 @@ static void take_interrupt(uint64_t frame_end, bool nmi) {
   update_resume_pc();
 }
 
-/* An H/V (or coprocessor) IRQ taken at an instruction edge inside compiled code (SNESRECOMP_EDGE_IRQ=1, default off;
+/* An H/V (or coprocessor) IRQ taken at an instruction edge inside compiled code (SNESRECOMP_EDGE_IRQ, default on, =0 turns it off;
  * interp_bridge.h EDGE_IRQ_*). It does what the field loop does between the slice that stopped at the IRQ latch and the
  * next slice, with the same functions: sync the beam to the clock, the approach rule (finish_irq_approach: the
  * instruction before the IRQ must have its last cycle after the line is seen, else one more instruction runs, here:
@@ -468,7 +468,7 @@ static void take_interrupt(uint64_t frame_end, bool nmi) {
 static uint64_t s_slice_frame_end;
 static int edge_irq_enabled(void) {
   static int on = -1;
-  if (on < 0) { const char *e = getenv("SNESRECOMP_EDGE_IRQ"); on = e && e[0] && e[0] != '0'; }
+  if (on < 0) { const char *e = getenv("SNESRECOMP_EDGE_IRQ"); on = !(e && e[0] == '0'); }
   return on;
 }
 static int edge_irq_inplace(uint32_t edge_pc24, uint64_t *next_deadline, uint32_t *redirect_pc24) {
@@ -490,8 +490,13 @@ static int edge_irq_inplace(uint32_t edge_pc24, uint64_t *next_deadline, uint32_
   /* The handler ran inside a running frame: the owner's stop PC (update_resume_pc) is that frame's entry, not the
    * handler's return address. The RTI says where the handler returned to. */
   s_resume_pc = interp_bridge_last_rti_pc24();
+  /* The field loop runs no further slice once the clock is at the end of the CPU half (its `while` ends): the owner
+   * yields at this edge instead of running the instruction there, which would end the field one instruction later
+   * than the unwind does (the field-end clock feeds the APU guest clock, RtlApuFrameClock). Yielding to the handler's
+   * return address is the same unwind as for a handler that returned elsewhere. */
+  const bool field_over = s_slice_cpu_end && g_cpu.master_cycles >= s_slice_cpu_end;
   const bool normal = s_resume_pc == edge_pc24 && g_cpu.S == s0 && g_cpu.m_flag == m0 && g_cpu.x_flag == x0 &&
-                      g_cpu.emulation == e0;
+                      g_cpu.emulation == e0 && !field_over;
   /* Back in the refresh slice: its next stop, as run_frame_exact would set it. */
   uint64_t d = next_refresh_stop(g_cpu.master_cycles);
   if (s_slice_cpu_end && d > s_slice_cpu_end) d = s_slice_cpu_end;

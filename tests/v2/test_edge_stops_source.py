@@ -29,11 +29,11 @@ def test_interrupt_entry_is_one_function_for_the_field_loop_and_the_edge():
     assert "interrupt_enter(false)" in _body(DRIVER, "static int edge_irq_inplace(uint32_t edge_pc24, uint64_t *next_deadline, uint32_t *redirect_pc24) {")
 
 
-def test_in_place_stops_are_opt_in_and_only_from_refresh_slices():
+def test_in_place_stops_are_default_on_and_only_from_refresh_slices():
     for name, env in (("refresh_inplace_enabled", "SNESRECOMP_REFRESH_STOP_INPLACE"),
                       ("edge_irq_enabled", "SNESRECOMP_EDGE_IRQ")):
         body = _body(DRIVER, f"static int {name}(void) {{")
-        assert env in body and "on = -1" in body and "e[0] != '0'" in body   # unset = off
+        assert env in body and "on = -1" in body and "on = !(e && e[0] == '0')" in body   # unset = on, =0 = off
     for fn in ("static bool refresh_stop_inplace(uint64_t *next_deadline) {", "static int edge_irq_inplace(uint32_t edge_pc24, uint64_t *next_deadline, uint32_t *redirect_pc24) {"):
         body = _body(DRIVER, fn)
         assert "s_deadline >= s_hard_deadline" in body     # a hard stop (field end, single step, handler slice) unwinds
@@ -54,3 +54,11 @@ def test_frame_records_have_an_off_switch_and_the_probe_stays_on():
     assert "aot_records_on()" in cap
     tail = _body(BRIDGE, "static void aot_resume_capture_tail(")
     assert "aot_records_on()" in tail
+
+
+def test_edge_irq_yields_at_the_field_end_like_the_unwind():
+    # After the nested handler the field loop runs no further slice once the clock is at the end of the CPU half; the owner
+    # must yield at the edge too, or the field ends one instruction later than in the unwind (APU guest clock, saved states).
+    body = _body(DRIVER, "static int edge_irq_inplace(uint32_t edge_pc24, uint64_t *next_deadline, uint32_t *redirect_pc24) {")
+    assert "field_over = s_slice_cpu_end && g_cpu.master_cycles >= s_slice_cpu_end" in body
+    assert "&& !field_over" in body
