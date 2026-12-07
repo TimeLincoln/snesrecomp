@@ -2459,6 +2459,7 @@ def emit_function(rom: bytes, bank: int, start: int,
         src.append('  extern uint8 g_snes_mod_hook_armed[];')
         src.append('  extern uint32 snes_mod_hook_dispatch(CpuState *cpu, '
                    'unsigned slot, uint32 pc24);')
+    _board_consumes = bus_pattern.board_has_consumer(rom, get_rom_mapping())
     for i, key in enumerate(block_order):
         src.append(f"  {_label_for(key)}:")
         # Trace block entry — gives us the SNES PC chain in the trace ring.
@@ -2590,7 +2591,8 @@ def emit_function(rom: bytes, bank: int, start: int,
             # Published at its start with the addresses computed here from the registers (v2/bus_pattern.py), not decoded at run time.
             _pub_ops = [rom[rom_offset(bank, (_insn.addr + 1 + _k) & 0xFFFF)] for _k in range(min(3, _insn.length - 1))
                         if rom_offset(bank, (_insn.addr + 1 + _k) & 0xFFFF) < len(rom)]
-            _pub = bus_pattern.pub_stmt(_insn.opcode, bytes(_pub_ops), 1 if _insn.m_flag else 0, 1 if _insn.x_flag else 0, block_pc24)
+            _pub = bus_pattern.pub_stmt(_insn.opcode, bytes(_pub_ops), 1 if _insn.m_flag else 0, 1 if _insn.x_flag else 0, block_pc24) \
+                if _board_consumes else None
             if _pub:
                 src.append('    ' + _pub)
         if _cyc_const:

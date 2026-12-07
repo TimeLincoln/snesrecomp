@@ -60,6 +60,21 @@ def publish_header() -> str:
     return f"/* generated: publish granularity of the compiled code */\n#define SNESRECOMP_GEN_PUBLISH_{PUBLISH_GRANULARITY.upper()} 1\n"
 
 
+_PLAIN_HEADER = {"lorom": 0x7FD6, "exlorom": 0x7FD6, "hirom": 0xFFD6, "exhirom": 0x40FFD6}
+
+
+def board_has_consumer(rom, mapping) -> bool:
+    """False only for a board known to have no consumer of the S-CPU's cycles (a plain ROM [+RAM] cart: mapping LoROM/HiROM/ExLoROM/ExHiROM and
+    the header's chipset byte 0-2); the runtime publishes nothing there either (Cart::logPublishes), so no publish statement is emitted.
+    Any doubt (a coprocessor or unknown board, a header out of reach) keeps them. SNESRECOMP_PUBLISH_ALWAYS=1 keeps them everywhere."""
+    if _os.environ.get("SNESRECOMP_PUBLISH_ALWAYS") == "1":
+        return True
+    off = _PLAIN_HEADER.get(mapping)
+    if off is None or off >= len(rom):
+        return True
+    return rom[off] > 2
+
+
 POINTER = {"IDP", "IDX", "IDY", "IDL", "ILY", "ISY"}
 RUNTIME = POINTER | {"RTI"}
 # (pull mask, native mask, count) of the stack accesses, program order; the PHM/PHX/PLM/PLX forms depend on the widths.
