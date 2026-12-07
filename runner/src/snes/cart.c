@@ -6,6 +6,7 @@
 #include "../types.h"
 #include "cart.h"
 #include "cpu_log.h"
+#include "../cpu_state.h"
 #include "snes.h"
 #include "superfx.h"
 #include "cx4.h"
@@ -39,6 +40,7 @@ Cart* cart_init(Snes* snes) {
 }
 
 void cart_free(Cart* cart) {
+  if (g_cpu_log_end_ptr == &cart->logEnd) g_cpu_log_end_ptr = &g_cpu_log_end_dummy;
   superfx_destroy(cart->superfx);
   cx4_destroy(cart->cx4);
   dsp1_destroy(cart->dsp1);
@@ -149,6 +151,7 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
                        type == CART_SA1;
   s_log_hash_on = cart_log_hash_enabled();
   cart->logLean = !cart->sa1 && !s_log_hash_on;
+  g_cpu_log_end_ptr = (cart->logLean && !cart->logPublishes) ? &cart->logEnd : &g_cpu_log_end_dummy;   /* a plain board: the charge is the lean entry */
   cart->lazyTarget = 0;
   cart->lazyClock = 0;   /* fresh chips are at clock 0 */
   cart->coprocIrq = cart->superfx ? (const volatile uint8_t *)&cart->superfx->irq_pending
