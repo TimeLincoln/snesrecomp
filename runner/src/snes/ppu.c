@@ -3444,11 +3444,14 @@ static int ppu_spriteCandidatesWalk(const Ppu *ppu, int line, unsigned first_slo
   return n;
 }
 
+/* Test seam: nonzero selects the full walk at run time (differential tests). */
+int g_ppu_sprite_walk_force;
+
 static int ppu_spriteCandidates(Ppu *ppu, int line, unsigned first_slot, uint8_t *out) {
 #if PPU_SPRITE_WALK_LEGACY
   return ppu_spriteCandidatesWalk(ppu, line, first_slot, out);
 #else
-  if (line < 0 || line > 255) return ppu_spriteCandidatesWalk(ppu, line, first_slot, out);
+  if (g_ppu_sprite_walk_force || line < 0 || line > 255) return ppu_spriteCandidatesWalk(ppu, line, first_slot, out);
   PpuSpriteLists *l = &ppu->spriteLists;
   if (!l->valid || l->key != ppu_spriteConfigKey(ppu)) {
     ppu_spriteRebuildAll(ppu);
