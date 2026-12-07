@@ -40,7 +40,6 @@ Cart* cart_init(Snes* snes) {
 }
 
 void cart_free(Cart* cart) {
-  if (g_cpu_log_end_ptr == &cart->logEnd) g_cpu_log_end_ptr = &g_cpu_log_end_dummy;
   superfx_destroy(cart->superfx);
   cx4_destroy(cart->cx4);
   dsp1_destroy(cart->dsp1);
@@ -151,7 +150,6 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
                        type == CART_SA1;
   s_log_hash_on = cart_log_hash_enabled();
   cart->logLean = !cart->sa1 && !s_log_hash_on;
-  g_cpu_log_end_ptr = (cart->logLean && !cart->logPublishes) ? &cart->logEnd : &g_cpu_log_end_dummy;   /* a plain board: the charge is the lean entry */
   cart->lazyTarget = 0;
   cart->lazyClock = 0;   /* fresh chips are at clock 0 */
   cart->coprocIrq = cart->superfx ? (const volatile uint8_t *)&cart->superfx->irq_pending
@@ -335,6 +333,7 @@ void cart_note_cpu_bus(Cart *cart, uint8_t bank, uint16_t address) {
 
 void cpu_log_reset(Cart *cart) {
   cart->logLastStart = cart->logEnd = cart->logAccessStart = 0;
+  g_frontier = 0;
   cart->logRefreshStart = cart->logRefreshEnd = 0;
   cart->logPred = false;
   cart->logCount = 0;
@@ -344,7 +343,7 @@ void cpu_log_restart(Cart *cart, uint64_t clock) {
   if (!cart) return;
   cpu_log_reset(cart);
   cart->logAccessStart = clock;
-  cart->logEnd = clock;   /* the frontier: nothing is published yet, the loaded clock is where the log will start */
+  g_frontier = cart->logEnd = clock;   /* the frontier: nothing is published yet, the loaded clock is where the log will start */
   if (cart->sa1) sa1_cpu_log_reset(cart->sa1);
 }
 
@@ -360,13 +359,13 @@ void cpu_log_dump(const Cart *cart, FILE *out) {
 
 bool cpu_log_check_clock(Cart *cart, uint64_t clock, uint64_t in_flight) {
 #if CPU_LOG_CHECK
-  if (!cart->logCount || clock <= cart->logEnd + in_flight) return true;
+  if (!cart->logCount || clock <= cpu_log_frontier(cart) + in_flight) return true;
   static int count_only = -1;
   if (count_only < 0) count_only = getenv("SNESRECOMP_LOG_CHECK_COUNT") != NULL;
   cart->logOrderViolations++;
   if (!count_only || cart->logOrderViolations <= 12) {
     fprintf(stderr, "CPULOG: the clock runs ahead of the log: clock=%llu, the log ends at %llu (allowed lead %llu)\n",
-            (unsigned long long)clock, (unsigned long long)cart->logEnd, (unsigned long long)in_flight);
+            (unsigned long long)clock, (unsigned long long)cpu_log_frontier(cart), (unsigned long long)in_flight);
     cpu_log_dump(cart, stderr);
   }
   if (!count_only) abort();
@@ -422,7 +421,7 @@ static void cpu_log_admit(Cart *cart, uint64_t start, uint32_t length, uint32_t 
   if (kind == SA1_CPU_CYCLE_REFRESH) { cart->logRefreshStart = start; cart->logRefreshEnd = start + length; }
   if (kind != SA1_CPU_CYCLE_IDLE_END) {
     cart->logLastStart = start;
-    cart->logEnd = start + length;
+    cart->logEnd = g_frontier = start + length;
   }
 }
 

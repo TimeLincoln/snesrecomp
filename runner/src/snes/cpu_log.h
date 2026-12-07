@@ -14,6 +14,7 @@
 #define SNESRECOMP_CPU_LOG_H
 
 #include "cart.h"
+#include "../cpu_state.h"
 #include "sa1.h"
 #include <stdio.h>
 
@@ -31,7 +32,7 @@ static inline void cpu_log_append(Cart *cart, uint64_t start, uint32_t length, u
   if (cart->logLean && !cart->cycleLogHook) {
     if (kind == SA1_CPU_CYCLE_HALT || (!length && kind != SA1_CPU_CYCLE_IDLE_END)) return;
     if (kind == SA1_CPU_CYCLE_BUS) cart->logAccessStart = start;
-    if (kind != SA1_CPU_CYCLE_IDLE_END) { cart->logLastStart = start; cart->logEnd = start + length; }
+    if (kind != SA1_CPU_CYCLE_IDLE_END) { cart->logLastStart = start; cart->logEnd = g_frontier = start + length; }
     return;
   }
 #endif
@@ -52,7 +53,8 @@ static inline void cpu_log_append_pattern(Cart *cart, uint64_t start, const stru
 static inline uint64_t cpu_log_access_time(const Cart *cart) { return cart->logAccessStart; }
 
 /* The end of the published log (the frontier), 0 when nothing was published. */
-static inline uint64_t cpu_log_frontier(const Cart *cart) { return cart->logEnd; }
+/* A board with no consumer that keeps history has the one global, g_frontier, which every charge and lean entry moves. */
+static inline uint64_t cpu_log_frontier(const Cart *cart) { return cart->logLean && !cart->logPublishes ? g_frontier : cart->logEnd; }
 
 /* The debug-build check on the producers' clocks: the S-CPU's clock never runs ahead of the log end by more than the
  * instruction being published (`in_flight` clocks: 0 at an instruction boundary, where the instruction and the predicted

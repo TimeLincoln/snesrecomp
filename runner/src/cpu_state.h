@@ -437,11 +437,10 @@ void cpu_add_aot_master_cycles(CpuState *cpu, uint64 clocks);
  * instruction's entries (the instruction is published at its boundary), every other producer appends the entry with the
  * charge. In check builds the clock may lead the published log by the instruction in flight only (cpu_log_check_clock). */
 /* The lean entry of a board with no consumer that keeps history (designs/central-queue.md): the charge is the entry (start = the clock before,
- * length = clocks), and moves the frontier (Cart::logEnd, set at cart_load; a dummy where the board publishes real entries). */
-/* weak definitions in every unit that sees this: the linker keeps one of each, so any link (a test, generated code) has them */
-__attribute__((weak)) uint64_t g_cpu_log_end_dummy;
-__attribute__((weak)) uint64_t *g_cpu_log_end_ptr = &g_cpu_log_end_dummy;
-static inline void cpu_clock_charge(CpuState *cpu, uint64_t clocks) { cpu->master_cycles += clocks; *g_cpu_log_end_ptr = cpu->master_cycles; }
+ * length = clocks) and moves the frontier, g_frontier (read through cpu_log_frontier in snes/cpu_log.h; a board that publishes real entries
+ * has its own frontier, Cart::logEnd). Weak, so any link (a test, generated code) has it. */
+__attribute__((weak)) uint64_t g_frontier;
+static inline void cpu_clock_charge(CpuState *cpu, uint64_t clocks) { cpu->master_cycles += clocks; g_frontier = cpu->master_cycles; }
 static inline void cpu_clock_set(CpuState *cpu, uint64_t clock) { cpu->master_cycles = clock; }
 /* cpu_clock_restart: the clock is a different timeline's (reset, a state load, a rewind or rollback load). It sets the clock and,
  * through the hook the runner installs, restarts the S-CPU bus-time log at it: the log, every consumer's cursor and the frontier
