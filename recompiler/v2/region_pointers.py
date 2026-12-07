@@ -91,7 +91,7 @@ def plan(insn, lines, cpu_cycles):
     # actual pointer's page comparison; stores already include indexing cost.
     if insn.mode == d.INDIR_Y and insn.x_flag and xcross_add(insn.opcode):
         body.append(f"if (({name}_pointer >> 8) != (({name}_pointer + cpu->Y) >> 8)) {{ cpu->cycles += 1; cpu_add_aot_master_cycles(cpu, 6); }}")
-    text = re.sub(r"cpu->master_cycles\s*\+=\s*([^;]+);",
+    text = re.sub(r"cpu_clock_charge\(cpu,\s*(.+?)\);",
                   r"cpu_add_aot_master_cycles(cpu, \1);", text)
     body.extend(text.split("\n"))
     pc = insn.addr & 0xFFFF

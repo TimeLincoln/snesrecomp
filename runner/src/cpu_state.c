@@ -792,6 +792,7 @@ void cpu_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
  * The 16-bit forms charge both bytes at their own regions (they can straddle
  * a region boundary, e.g. $00:1FFF->$00:2000). */
 void (*g_cpu_aot_master_credit_hook)(CpuState *cpu, uint64 clocks) = NULL;
+void (*g_cpu_clock_restart_hook)(uint64_t clock) = NULL;
 void (*g_cpu_aot_instruction_boundary_hook)(CpuState *cpu) = NULL;
 
 void cpu_aot_instruction_boundary(CpuState *cpu) {
@@ -853,7 +854,7 @@ int cpu_aot_edge_slow(CpuState *cpu, uint16_t pc16) {
 void (*g_cpu_aot_note_hook)(CpuState *cpu, unsigned kind, uint8_t bank, uint16_t addr) = NULL;
 
 static inline void cpu_aot_charge(CpuState *cpu, uint64 clocks) {
-    cpu->master_cycles += clocks;
+    cpu_clock_charge(cpu, clocks);
     if (g_cpu_aot_master_credit_hook)
         g_cpu_aot_master_credit_hook(cpu, clocks);
 }
@@ -863,7 +864,7 @@ static inline void cpu_aot_charge(CpuState *cpu, uint64 clocks) {
 void cpu_add_aot_master_cycles(CpuState *cpu, uint64 clocks) {
     if (__builtin_expect(g_cpu_aot_note_hook != NULL, 0))
         g_cpu_aot_note_hook(cpu, CPU_AOT_NOTE_CHARGE, 0, (uint16_t)clocks);
-    cpu->master_cycles += clocks;
+    cpu_clock_charge(cpu, clocks);
     if (g_cpu_aot_master_credit_hook)
         g_cpu_aot_master_credit_hook(cpu, clocks);
 }
@@ -1623,7 +1624,7 @@ void cpu_state_init(CpuState *cpu, uint8 *ram) {
     cpu->_flag_D = 0;
     cpu->open_bus = 0;
     cpu->cycles = 0;
-    cpu->master_cycles = 0;
+    cpu_clock_restart(cpu, 0);
     cpu->coprocessor_master_cycles = 0;
     cpu->ram = ram;
     /* NLR pending-skip is NOT on CpuState — it's a function-local in

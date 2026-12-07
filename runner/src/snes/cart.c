@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include "../types.h"
 #include "cart.h"
+#include "cpu_log.h"
 #include "snes.h"
 #include "superfx.h"
 #include "cx4.h"
@@ -17,7 +18,8 @@ extern uint32_t g_interp816_cur_pc;
 
 static int cart_log_hash_enabled(void);
 static uint64_t cart_chip_clock(const Cart *cart);
-static void cart_note_cpu_cycle_hashed(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind);
+static int s_log_hash_on;
+static void cart_log_hash_entry(uint64_t start, uint32_t length, uint32_t address, int kind);
 static uint8_t cart_readLorom(Cart* cart, uint8_t bank, uint16_t adr);
 static void cart_writeLorom(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val);
 static uint8_t cart_readHirom(Cart* cart, uint8_t bank, uint16_t adr);
@@ -55,6 +57,7 @@ void cart_reset(Cart* cart) {
   if (cart->cx4) cx4_reset(cart->cx4);
   if (cart->dsp1) dsp1_reset(cart->dsp1);
   if (cart->sa1) sa1_reset(cart->sa1);
+  cpu_log_reset(cart);   /* the clock goes on (a soft reset) or restarts (cpu_clock_restart); the entries before are gone either way */
   if (cart->sdd1) sdd1_reset(cart->sdd1);
   cart->lazyTarget = 0;
   cart->lazyClock = cart_chip_clock(cart);
@@ -133,8 +136,8 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
   if (type == CART_SA1) {
     cart->sa1 = sa1_create(cart->rom, cart->romSize,
                            cart->ram, cart->ramSize);
-    cart->noteCpuCycle = cart_log_hash_enabled()
-        ? cart_note_cpu_cycle_hashed : cart_note_cpu_cycle;
+    s_log_hash_on = cart_log_hash_enabled();
+    cart->noteCpuCycle = cart_note_cpu_cycle;
     cart->sa1TimingAccurate = sa1_timing_is_accurate();
   }
   cart->lazyTarget = 0;
@@ -310,8 +313,100 @@ void cart_note_cpu_bus(Cart *cart, uint8_t bank, uint16_t address) {
     cart->cpuBusAddress = ((uint32_t)bank << 16) | address;
 }
 
+void cpu_log_reset(Cart *cart) {
+  cart->logLastStart = cart->logEnd = 0;
+  cart->logRefreshStart = cart->logRefreshEnd = 0;
+  cart->logPred = false;
+  cart->logCount = 0;
+}
+
+void cpu_log_restart(Cart *cart, uint64_t clock) {
+  if (!cart) return;
+  cpu_log_reset(cart);
+  cart->logEnd = clock;   /* the frontier: nothing is published yet, the loaded clock is where the log will start */
+  if (cart->sa1) sa1_cpu_log_reset(cart->sa1);
+}
+
+void cpu_log_dump(const Cart *cart, FILE *out) {
+  const uint32_t n = cart->logCount < 64 ? cart->logCount : 64;
+  for (uint32_t i = 0; i < n; i++) {
+    const uint32_t k = (cart->logCount - n + i) & 63;
+    fprintf(out, "  entry %u: start=%llu length=%u address=%06x kind=%d\n", cart->logCount - n + i,
+            (unsigned long long)cart->logRecent[k].start, cart->logRecent[k].length, cart->logRecent[k].address,
+            cart->logRecent[k].kind);
+  }
+}
+
+bool cpu_log_check_clock(Cart *cart, uint64_t clock, uint64_t in_flight) {
+#if CPU_LOG_CHECK
+  if (!cart->logCount || clock <= cart->logEnd + in_flight) return true;
+  static int count_only = -1;
+  if (count_only < 0) count_only = getenv("SNESRECOMP_LOG_CHECK_COUNT") != NULL;
+  cart->logOrderViolations++;
+  if (!count_only || cart->logOrderViolations <= 12) {
+    fprintf(stderr, "CPULOG: the clock runs ahead of the log: clock=%llu, the log ends at %llu (allowed lead %llu)\n",
+            (unsigned long long)clock, (unsigned long long)cart->logEnd, (unsigned long long)in_flight);
+    cpu_log_dump(cart, stderr);
+  }
+  if (!count_only) abort();
+  return false;
+#else
+  (void)cart; (void)clock; (void)in_flight;
+  return true;
+#endif
+}
+
+/* The one append point's rules (cpu_log.h). Kinds: Sa1CpuCycleKind. HALT is a note (the S-CPU's clock goes on past a stretch
+ * that follows as entries), IDLE/IDLE_END open and close a wait: only the start order applies to them. The call that repeats
+ * the anticipated fetch is that entry, confirmed. */
+static void cart_log_hash_entry(uint64_t start, uint32_t length, uint32_t address, int kind);
+static void cpu_log_admit(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind) {
+  if (kind == SA1_CPU_CYCLE_HALT) return;
+  if (!length && kind != SA1_CPU_CYCLE_IDLE_END) return;
+  if (kind == SA1_CPU_CYCLE_BUS && cart->logPred && start == cart->logPredStart && length == cart->logPredLength &&
+      address == cart->logPredAddress) {
+    cart->logPred = false;   /* the fetch the instruction before predicted: that entry, confirmed */
+    return;
+  }
+#if CPU_LOG_CHECK
+  if (cart->logCount && start < cart->logLastStart) {
+    static int count_only = -1;
+    if (count_only < 0) count_only = getenv("SNESRECOMP_LOG_CHECK_COUNT") != NULL;
+    cart->logOrderViolations++;
+    if (!count_only || cart->logOrderViolations <= 12) {
+      fprintf(stderr, "CPULOG: out-of-order append: start=%llu length=%u address=%06x kind=%d, the latest entry starts at %llu\n",
+              (unsigned long long)start, length, address, kind, (unsigned long long)cart->logLastStart);
+      fprintf(stderr, "  anticipated fetch: open=%d start=%llu length=%u address=%06x\n", cart->logPred,
+              (unsigned long long)cart->logPredStart, cart->logPredLength, cart->logPredAddress);
+      cpu_log_dump(cart, stderr);
+    }
+    if (!count_only) abort();
+  }
+  {
+    const uint32_t k = cart->logCount & 63;
+    cart->logRecent[k].start = start; cart->logRecent[k].length = length;
+    cart->logRecent[k].address = address; cart->logRecent[k].kind = (uint8_t)kind;
+  }
+#endif
+  cart->logCount++;
+  if (s_log_hash_on) cart_log_hash_entry(start, length, address, kind);
+  if (kind == SA1_CPU_CYCLE_NEXT) {
+    cart->logPred = true;
+    cart->logPredStart = start; cart->logPredLength = length; cart->logPredAddress = address;
+  } else if (kind == SA1_CPU_CYCLE_BUS || kind == SA1_CPU_CYCLE_IDLE) {
+    cart->logPred = false;   /* a cycle that is not the predicted fetch: the prediction is cut by it */
+  }
+  if (kind == SA1_CPU_CYCLE_REFRESH) { cart->logRefreshStart = start; cart->logRefreshEnd = start + length; }
+  if (kind != SA1_CPU_CYCLE_IDLE_END) {
+    cart->logLastStart = start;
+    cart->logEnd = start + length;
+  }
+}
+
 void cart_note_cpu_cycle(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind) {
+  if (cart) cart->logIncoming = start;
   if (cart && __builtin_expect(cart->cycleLogHook != NULL, 0)) cart->cycleLogHook();
+  if (cart) cpu_log_admit(cart, start, length, address, kind);
   if (cart && cart->sa1)
     sa1_note_cpu_cycle(cart->sa1, start, length, address, (Sa1CpuCycleKind)kind);
 }
@@ -343,8 +438,8 @@ static void cart_log_hash_report(void) {
           (unsigned long long)s_log_hash, (unsigned long long)s_log_count);
 }
 
-static void cart_note_cpu_cycle_hashed(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind) {
-  if (cart && __builtin_expect(cart->cycleLogHook != NULL, 0)) cart->cycleLogHook();   /* before the entry is hashed: a compiled instruction's cycles come first */
+/* The hash covers the entries of the log (appended: not a confirmation, not a note), in the order they were appended. */
+static void cart_log_hash_entry(uint64_t start, uint32_t length, uint32_t address, int kind) {
   if (!s_log_hash_atexit) {
     s_log_hash_atexit = 1;
     atexit(cart_log_hash_report);
@@ -355,7 +450,17 @@ static void cart_note_cpu_cycle_hashed(Cart *cart, uint64_t start, uint32_t leng
   cart_log_hash_mix(address);
   cart_log_hash_mix((uint64_t)(uint32_t)kind);
   s_log_count++;
-  cart_note_cpu_cycle(cart, start, length, address, kind);
+  /* SNESRECOMP_SA1_LOG_HASH_EVERY=n prints the running hash every n entries; SNESRECOMP_SA1_LOG_WINDOW=a-b prints entries a..b
+   * (to find where two runs' logs first differ). */
+  static unsigned long every = (unsigned long)-1, wa, wb;
+  if (every == (unsigned long)-1) {
+    const char *e = getenv("SNESRECOMP_SA1_LOG_HASH_EVERY"), *w = getenv("SNESRECOMP_SA1_LOG_WINDOW");
+    every = e ? strtoul(e, NULL, 10) : 0;
+    if (w) sscanf(w, "%lu-%lu", &wa, &wb);
+  }
+  if (every && s_log_count % every == 0) fprintf(stderr, "SA1LOGCK %llu %016llx\n", (unsigned long long)s_log_count, (unsigned long long)s_log_hash);
+  if (wb && s_log_count >= wa && s_log_count <= wb)
+    fprintf(stderr, "SA1LOGENT %llu %llu %u %06x %d\n", (unsigned long long)s_log_count, (unsigned long long)start, length, address, kind);
 }
 
 static uint64_t cart_master_clock(const Cart *cart) {

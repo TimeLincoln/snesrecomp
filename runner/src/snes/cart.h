@@ -52,6 +52,16 @@ struct Cart {
   void (*sa1PresyncHook)(void);
   void (*cycleLogHook)(void);
   bool sa1TimingAccurate;
+  /* The S-CPU's log, as the one append point sees it (cart_note_cpu_cycle, cpu_log.h): the start of the latest entry, the end of
+   * the published log (the frontier: consumers never read past it), the anticipated next fetch (NEXT) still open, and, in
+   * check builds, the latest entries for the report an out-of-order append prints. Zero = nothing published. */
+  uint64_t logLastStart, logEnd, logIncoming;   /* logIncoming: the start of the entry being appended (for the cycle-log hook) */
+  uint64_t logRefreshStart, logRefreshEnd;   /* the latest refresh entry */
+  bool logPred;
+  uint64_t logPredStart;
+  uint32_t logPredLength, logPredAddress;
+  struct { uint64_t start; uint32_t length, address; uint8_t kind; } logRecent[64];
+  uint32_t logCount, logOrderViolations;
   SuperFx* superfx;
   Cx4* cx4;
   Dsp1* dsp1;

@@ -1669,6 +1669,7 @@ static void rtl_rb_residue_apply(const RtlRollbackResidue *r) {
                              r->interp_apu_driving);
   snes_refresh_state_set(r->refresh_phase, r->refresh_charged_upto);
   interp_bridge_rb_state_load(r->interp);
+  cpu_clock_restart(&g_cpu, g_cpu.master_cycles);   /* a different timeline's clock: the S-CPU log restarts at it */
   dma_hdma_pending_init_set(g_snes->dma, r->hdma_pending_init);
   ppu_rb_residue_set(g_snes->ppu, &r->ppu_rb);
   g_apu_frame_clock = r->apu_frame_clock;

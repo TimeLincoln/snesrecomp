@@ -716,6 +716,11 @@ static uint32_t snes_hdma_halt(const Snes *snes, uint64_t trigger, uint32_t work
     return halt;
   }
   if (work) {
+    /* A request raised before the instruction being walked (inside an interrupt entry, say) takes the bus where that
+     * instruction begins: the log is appended in start order, what lies before it is published. */
+    extern uint64_t interp_bridge_halt_floor(void) __attribute__((weak));
+    const uint64_t floor = interp_bridge_halt_floor ? interp_bridge_halt_floor() : 0u;
+    if (floor > trigger) trigger = floor;
     snes_note_halt(snes, trigger, work + 18u);
     snes_note_hdma_cycles(snes, trigger, trigger + 18u, work, trigger + work + 18u);
   }

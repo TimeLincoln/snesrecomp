@@ -136,7 +136,7 @@ static uint32_t s_last_pc;
 /* Parked time: the beam, APU and coprocessors advance; the CPU does not. */
 static void advance_parked(uint64_t until) {
   s_last_pc = 0; /* no instruction ran: nothing to finish before an interrupt */
-  g_cpu.master_cycles = until;
+  cpu_clock_set(&g_cpu, until);
   snes_refresh_exempt();
   snes_sync_master_clock_parked(g_snes, g_cpu.master_cycles);
   cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
@@ -475,7 +475,7 @@ static uint32_t interrupt_enter(bool nmi) {
   const unsigned seq_n = interrupt_sequence_cycles(s_resume_pc, vector_address, clocks, seq_adr, seq_len);
   cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);
   g_cpu.cycles += cycles;
-  g_cpu.master_cycles += clocks;
+  cpu_clock_charge(&g_cpu, clocks);
   snes_refresh_charge(); /* a refresh point inside the sequence stalls it */
   interrupt_log_sequence(seq_start, refresh_mark, seq_n, seq_adr, seq_len);
   if (nmi) log_nmi_entry(s_resume_pc, g_cpu.master_cycles);

@@ -609,6 +609,14 @@ echo "=== Super Multitap protocol ==="
     -o "$OUT/multitap_test"
 "$OUT/multitap_test"
 
+echo "=== S-CPU bus-time log: the one append call ==="
+"$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_LOG_CHECK=1 -ffunction-sections -fdata-sections \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
+    "$ROOT/tests/cart/cpu_log_test.c" \
+    "$ROOT/runner/src/snes/cart.c" \
+    $GC_SECTIONS_LINKER -o "$OUT/cpu_log_test"
+"$OUT/cpu_log_test"
+
 echo "=== LoROM Game Pak RAM read/write symmetry ==="
 "$CC" -std=c11 -Wall -Wextra -O1 -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \

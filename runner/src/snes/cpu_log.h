@@ -1,0 +1,45 @@
+/* The S-CPU's log of bus time: ONE append call for every producer (designs/log-entry.md).
+ *
+ * Every producer of S-CPU bus time publishes through cpu_log_append (= cart_note_cpu_cycle, the cart's noteCpuCycle):
+ * interpreted and compiled instruction cycles, interrupt entry, DMA/HDMA set-up, slots and tail, refresh, the predicted next
+ * fetch, wait idling. Entries are appended in START order. Enforced here, in one place:
+ *  - check builds (CPU_LOG_CHECK: debug builds, or -DSNESRECOMP_LOG_CHECK=1) print the latest entries and abort on an entry that
+ *    starts before the latest one; release builds pay nothing;
+ *  - an entry that starts inside the anticipated end of an earlier one (the predicted fetch) is the next entry and cuts it:
+ *    its effective end is min(its end, the next entry's start). Nothing is moved or replaced;
+ *  - the entry the first cycle of the next instruction repeats (same start, length, address as the predicted fetch) is that
+ *    entry, confirmed: it is not appended again.
+ * cart->logEnd is the frontier: the end of the published log. */
+#ifndef SNESRECOMP_CPU_LOG_H
+#define SNESRECOMP_CPU_LOG_H
+
+#include "cart.h"
+
+#if defined(SNESRECOMP_LOG_CHECK) || !defined(NDEBUG)
+#define CPU_LOG_CHECK 1
+#else
+#define CPU_LOG_CHECK 0
+#endif
+
+static inline void cpu_log_append(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind) {
+  cart->noteCpuCycle(cart, start, length, address, kind);
+}
+
+/* The end of the published log (the frontier), 0 when nothing was published. */
+static inline uint64_t cpu_log_frontier(const Cart *cart) { return cart->logEnd; }
+
+/* The debug-build check on the producers' clocks: the S-CPU's clock never runs ahead of the log end by more than the
+ * instruction being published (`in_flight` clocks: 0 at an instruction boundary, where the instruction and the predicted
+ * fetch after it are published). Nothing in release builds. Returns false (after printing, or aborting) on a violation. */
+bool cpu_log_check_clock(Cart *cart, uint64_t clock, uint64_t in_flight);
+
+/* Forget the log. */
+void cpu_log_reset(Cart *cart);
+/* The clock is a different timeline's (cpu_clock_restart: reset, state load, rewind/rollback load): reset the S-CPU log, every
+ * consumer cursor (the SA-1's ring, idle spans, predicted-fetch and lookup hints, deferral) and the frontier, to `clock`.
+ * This is the only way the log goes back; an append that starts before the latest entry without it is an order violation. */
+void cpu_log_restart(Cart *cart, uint64_t clock);
+/* Print the latest entries (what an abort prints). */
+void cpu_log_dump(const Cart *cart, FILE *out);
+
+#endif
