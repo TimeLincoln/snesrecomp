@@ -320,10 +320,15 @@ static void bridge_sa1_insn_end(uint64_t own_clocks, uint64_t end, uint32_t next
     uint64_t next_at = end;
     s_sa1_early_next = 0;
     if (s_sa1_refresh_pending) {
-        /* the point fell in the last cycle: the refresh comes before the next fetch (with halts in
-         * the instruction the clocks past its cycles are theirs, and the refresh is not placed) */
+        /* the point fell in the last cycle: the refresh comes before the next fetch (a halt that starts before it
+         * owns the clocks past the instruction's cycles, and the refresh is not placed) */
         s_sa1_refresh_pending = false;
-        if (!s_sa1_halt_n)
+        /* Halts that start after the refresh (a general DMA's halt is noted 40 clocks later for it, interp_bridge_sa1_log_shift)
+         * leave the refresh in the log as well, or its 40 clocks would be a hole before them. */
+        bool halts_after = true;
+        for (unsigned h = 0; h < s_sa1_halt_n; h++)
+            if (s_sa1_halts[h].start < s_sa1_insn_i0 + own_clocks + 40u) halts_after = false;
+        if (halts_after)
             g_snes->cart->noteCpuCycle(g_snes->cart, s_sa1_insn_i0 + own_clocks, 40u, next_pc, SA1_CPU_CYCLE_REFRESH);
     }
     if (s_sa1_halt_n) {
@@ -332,9 +337,10 @@ static void bridge_sa1_insn_end(uint64_t own_clocks, uint64_t end, uint32_t next
             (s_sa1_refresh_logged ? s_sa1_refresh_len : 0u);
         bool after = false;
         for (unsigned h = 0; h < s_sa1_halt_n; h++)
-            if (s_sa1_halts[h].start >= own) after = true;
+            if (s_sa1_halts[h].start > own) after = true;
         /* everything the CPU clock took beyond those cycles (the halts, and the DRAM refreshes
-         * charged in them) lies after the fetch */
+         * charged in them) lies after the fetch. A halt that starts exactly where the cycles end (an HDMA that took
+         * the bus before the next opcode fetch) lies before it: the fetch is the preempted cycle and follows the halt. */
         if (after && end > own) { s_sa1_early_next = end - own; s_sa1_early_at = end; next_at = own; }
         s_sa1_halt_n = 0;
     }
