@@ -696,24 +696,12 @@ static void bridge_replay_once(const CpuState *c, uint32_t pc24, uint16_t sp,
  * opcode, E/M/X, the extras) and the addresses of its data and stack accesses from the registers and operand bytes
  * (interp816_decodeStart). */
 static bool bridge_decode_peek(void *ctx, uint32_t adr, uint8_t *out) { (void)ctx; return bridge_code_byte(adr, out); }
-static void bridge_ib_predict(const Interp816 *in, AotBusCycle *keep) {
-    s_ib.published = false;
-    if (!s_ib.on || !s_sa1_log) return;
-    enum { F_PENDING, F_EARLY, F_REPLAY, F_SIZE, F_REFRESH, F_NONE };   /* F_REPLAY: the decode declined (a byte it cannot peek, BRK/COP/WAI/STP) */
-    if (in->irqWanted || in->nmiWanted || in->waiting || in->stopped) { s_ib_fallback[F_PENDING]++; return; }
-    if (s_sa1_early_next) { s_ib_fallback[F_EARLY]++; return; }
-    Interp816Decode d;
-    uint8_t op;
-    if (!interp816_decodeStart(in, bridge_decode_peek, NULL, &op, &d)) { s_ib_fallback[F_REPLAY]++; return; }
-    const AotShape *sh = aot_cycle_shape(op, in->e, in->mf, in->xf, d.extras);
-    if (!sh || sh->n_stack != d.n_stack || sh->n_data > INTERP816_DECODE_DATA || sh->n > SA1_PATTERN_MAX || sh->n > kBridgeCycleMax) {
-        s_ib_fallback[F_SIZE]++; return;
-    }
-    AotAccess data[INTERP816_DECODE_DATA], stack[8];
-    for (unsigned k = 0; k < INTERP816_DECODE_DATA; k++) { data[k].lo = d.data[k].lo; data[k].hi = d.data[k].hi; }
-    for (unsigned k = 0; k < 8; k++) { stack[k].lo = d.stack[k].lo; stack[k].hi = d.stack[k].hi; }
+enum { F_PENDING, F_EARLY, F_REPLAY, F_SIZE, F_REFRESH, F_NONE };   /* F_REPLAY: the decode declined (a byte it cannot peek, BRK/COP/WAI/STP) */
+/* The instruction's shape expanded with its data and stack addresses, published as ONE pattern entry at its start (the interpreter's
+ * decode and the code generator's emitted addresses, cpu_aot_pub, both end here). Nothing is changed when it declines. */
+static void bridge_ib_publish(uint32_t pc24, const AotShape *sh, const AotAccess *data, const AotAccess *stack, AotBusCycle *keep) {
     AotBusCycle bc[AOT_SHAPE_MAX_CYCLES];
-    const unsigned n = aot_shape_expand(sh, ((uint32_t)in->k << 16) | in->pc, data, stack, bc);
+    const unsigned n = aot_shape_expand(sh, pc24, data, stack, bc);
     if (keep) memcpy(keep, bc, n * sizeof bc[0]);   /* a compiled instruction keeps the shape's cycles to check its record against */
     Sa1Pattern pat;
     unsigned total = 0, mem = 0;
@@ -743,6 +731,24 @@ static void bridge_ib_predict(const Interp816 *in, AotBusCycle *keep) {
     s_ses_end = i0 + total;
     s_ib.published = true;
     s_ib_entries++; s_ib_cycles += n;
+}
+
+static void bridge_ib_predict(const Interp816 *in, AotBusCycle *keep) {
+    s_ib.published = false;
+    if (!s_ib.on || !s_sa1_log) return;
+    if (in->irqWanted || in->nmiWanted || in->waiting || in->stopped) { s_ib_fallback[F_PENDING]++; return; }
+    if (s_sa1_early_next) { s_ib_fallback[F_EARLY]++; return; }
+    Interp816Decode d;
+    uint8_t op;
+    if (!interp816_decodeStart(in, bridge_decode_peek, NULL, &op, &d)) { s_ib_fallback[F_REPLAY]++; return; }
+    const AotShape *sh = aot_cycle_shape(op, in->e, in->mf, in->xf, d.extras);
+    if (!sh || sh->n_stack != d.n_stack || sh->n_data > INTERP816_DECODE_DATA || sh->n > SA1_PATTERN_MAX || sh->n > kBridgeCycleMax) {
+        s_ib_fallback[F_SIZE]++; return;
+    }
+    AotAccess data[INTERP816_DECODE_DATA], stack[8];
+    for (unsigned k = 0; k < INTERP816_DECODE_DATA; k++) { data[k].lo = d.data[k].lo; data[k].hi = d.data[k].hi; }
+    for (unsigned k = 0; k < 8; k++) { stack[k].lo = d.stack[k].lo; stack[k].hi = d.stack[k].hi; }
+    bridge_ib_publish(((uint32_t)in->k << 16) | in->pc, sh, data, stack, keep);
 }
 
 /* The cycles of the compiled instruction s_aot_insn names, in bus order, and
@@ -2849,6 +2855,53 @@ static void bridge_alog_emit(unsigned upto) {
     s_alog.busy = false;
 }
 
+static void bridge_alog_predict(const CpuState *cpu, uint32_t pc24);
+/* A compiled instruction publishes itself at its START with the addresses the generator computed (recompiler/v2/bus_pattern.py: the
+ * same address rules as interp816_decodeStart, checked against it by a test): its opcode and widths, the dynamic extras that pick
+ * the shape (D.l != 0, a page cross, a taken branch), `data` as lo/hi pairs and `stack` as single addresses in program order. Called
+ * right after cpu_aot_insn_begin; it ends in the same append as the interpreter's (bridge_ib_publish), so one owner publishes it. */
+/* SNESRECOMP_PUBLISH=insn (the check builds imply it): publish per instruction wherever that path exists at run time; code generated in
+ * block mode is then published per instruction as the interpreter's is. One switch for compiled, plain-board and interpreted publishing. */
+bool bridge_publish_per_insn(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("SNESRECOMP_PUBLISH");
+#if CPU_LOG_CHECK
+        v = 1;
+#else
+        v = e && !strcmp(e, "insn");
+#endif
+        (void)e;
+    }
+    return v != 0;
+}
+
+void cpu_aot_pub(const CpuState *cpu, uint32_t pc24, unsigned op, unsigned mx, unsigned extras, const uint32_t *data, const uint32_t *stack, unsigned n_stack) {
+    if (!s_alog.on || !s_ib.on || !s_alog.active || s_alog.pre || !s_sa1_log) return;
+    if (s_sa1_early_next) { s_ib_fallback[F_EARLY]++; return; }
+    const AotShape *sh = aot_cycle_shape((uint8_t)op, cpu->emulation, mx & 2u, mx & 1u, extras);
+    if (!sh || sh->n_stack != n_stack || sh->n_data > INTERP816_DECODE_DATA || sh->n > SA1_PATTERN_MAX || sh->n > kBridgeCycleMax) {
+        s_ib_fallback[F_SIZE]++; return;
+    }
+    AotAccess d[INTERP816_DECODE_DATA], st[8];
+    for (unsigned k = 0; k < INTERP816_DECODE_DATA; k++) { d[k].lo = data[2 * k]; d[k].hi = data[2 * k + 1]; }
+    for (unsigned k = 0; k < 8; k++) { st[k].lo = k < n_stack ? stack[k] : 0u; st[k].hi = 0u; }
+    s_alog.busy = true;
+    bridge_ib_publish(pc24, sh, d, st, s_alog.cy);
+    s_alog.busy = false;
+    if (!s_ib.published) return;
+    s_alog.pre = true;
+    s_alog.n = s_alog.logged = s_ib.n;
+    s_alog.off = (uint32_t)(s_ses_end - s_sa1_insn_i0);
+    s_ib.k = s_ib.n;
+}
+
+/* An instruction whose addresses the generator cannot give (a pointer it must read first, e.g. (dp),Y): decoded at its start as the
+ * interpreter's is. */
+void cpu_aot_pub_decode(const CpuState *cpu, uint32_t pc24) {
+    if (s_alog.on && s_alog.active && !s_alog.pre) bridge_alog_predict(cpu, pc24);
+}
+
 /* The access in flight is cycle `cycle` of the published instruction: its time is where that cycle starts (cpu_log_access_time). */
 static inline void bridge_set_access_time(unsigned cycle) {
     uint64_t t = s_sa1_insn_i0;
@@ -3168,7 +3221,7 @@ void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16) {
     s_aot_insn.start = cpu->master_cycles;
     s_aot_insn.cpu = cpu;
     if (g_cpu_aot_note_hook) bridge_aot_record_begin(cpu, pc24);
-    if (s_alog.on) { bridge_alog_begin(cpu, pc24); bridge_alog_predict(cpu, pc24); }
+    if (s_alog.on) bridge_alog_begin(cpu, pc24);
     s_halt_n = 0;   /* the halts noted from here on are this instruction's (interp_bridge_last_cycle_start) */
     if (g_interp_bridge_pc_hook)
         g_interp_bridge_pc_hook(pc24, cpu->m_flag ? 1 : 0, cpu->x_flag ? 1 : 0);

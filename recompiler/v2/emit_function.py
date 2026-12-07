@@ -35,6 +35,7 @@ from v2.decoder import (  # noqa: E402
 )
 from v2.cfg import V2Block, V2CFG, build_cfg  # noqa: E402
 from v2.lowering import lower  # noqa: E402
+from v2 import bus_pattern  # noqa: E402
 from v2.codegen import emit_op, _transfer_target_expr  # noqa: E402
 from v2.naming import (  # noqa: E402
     default_func_name as _default_func_name,
@@ -2586,6 +2587,12 @@ def emit_function(rom: bytes, bank: int, start: int,
             # Compiled from here on: reported as the interpreter reports each
             # instruction (the bridge's PC hook).
             src.append(f'    cpu_aot_insn_begin(cpu, 0x{block_pc24 & 0xFFFF:04X}u);')
+            # Published at its start with the addresses computed here from the registers (v2/bus_pattern.py), not decoded at run time.
+            _pub_ops = [rom[rom_offset(bank, (_insn.addr + 1 + _k) & 0xFFFF)] for _k in range(min(3, _insn.length - 1))
+                        if rom_offset(bank, (_insn.addr + 1 + _k) & 0xFFFF) < len(rom)]
+            _pub = bus_pattern.pub_stmt(_insn.opcode, bytes(_pub_ops), 1 if _insn.m_flag else 0, 1 if _insn.x_flag else 0, block_pc24)
+            if _pub:
+                src.append('    ' + _pub)
         if _cyc_const:
             src.append(f'    cpu->cycles += {_cyc_const};')
             _spd_expr, _spd_const = _block_speed(bank, key.pc)

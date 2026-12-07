@@ -447,6 +447,27 @@ static inline void cpu_clock_restart(CpuState *cpu, uint64_t clock) { cpu->maste
 /* A region-paced instruction that stays compiled, at its start: reported as
  * the interpreter reports each of its instructions (g_interp_bridge_pc_hook). */
 void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16);
+/* A compiled instruction's bus cycles, published at its start (interp_bridge.c): `op`, `mx` (bit 1 = M, bit 0 = X), the extras that pick
+ * its shape (AOT_X_*: D.l != 0, a page cross, a taken branch), `data` as lo/hi pairs (4 accesses) and `stack` as n_stack addresses in
+ * program order, all computed by emitted code from the registers at the start (recompiler/v2/bus_pattern.py). cpu_aot_pub_decode: the
+ * instruction's addresses need a read (a pointer): decoded at run time as the interpreter's are. */
+void cpu_aot_pub(const CpuState *cpu, uint32_t pc24, unsigned op, unsigned mx, unsigned extras, const uint32_t *data, const uint32_t *stack, unsigned n_stack);
+void cpu_aot_pub_decode(const CpuState *cpu, uint32_t pc24);
+/* Address rules shared with interp816 (interp816_dpAdr, decode_stack) for the emitted code above. */
+static inline uint32_t cpu_aot_dpadr(const CpuState *cpu, uint32_t n) {
+    if (cpu->emulation && (cpu->D & 0xffu) == 0) return (cpu->D & 0xff00u) | (n & 0xffu);
+    return (cpu->D + n) & 0xffffu;
+}
+/* The stack accesses of one instruction: `n` of them, bit i of `pull` set for a pull, bit i of `native` set for a 65816 addition
+ * (which keeps S out of page 1 in emulation mode until the instruction ends). */
+static inline void cpu_aot_stack(const CpuState *cpu, unsigned n, unsigned pull, unsigned native, uint32_t *out) {
+    uint16_t s = cpu->S;
+    for (unsigned i = 0; i < n; i++) {
+        const int wrap = cpu->emulation && !((native >> i) & 1u);
+        if ((pull >> i) & 1u) { s++; if (wrap) s = (uint16_t)((s & 0xffu) | 0x100u); out[i] = s; }
+        else { out[i] = s; s--; if (wrap) s = (uint16_t)((s & 0xffu) | 0x100u); }
+    }
+}
 /* Access capture for the compiled-instruction record (interp_bridge.c, aot_cycle_shapes.h). Nullable and null unless the
  * record is wanted (SNESRECOMP_AOT_LOG_CHECK): each paced access, and each cpu_add_aot_master_cycles call made by emitted
  * code (the precharge, then the dynamic extras), reports itself here (its clocks in `addr`); the helpers' own charges do not. */
