@@ -340,6 +340,7 @@ enum { EDGE_IRQ_UNWIND = 0, EDGE_IRQ_WAIT = 1, EDGE_IRQ_TAKEN = 2, EDGE_IRQ_DIVE
 void interp_bridge_set_edge_irq_hook(int (*hook)(uint32_t edge_pc24, uint64_t *next_deadline,
                                                  uint32_t *redirect_pc24));
 uint64_t interp_bridge_edge_irq_count(void);
+uint32_t interp_bridge_last_rti_pc24(void);   /* the return address of the last RTI run under the bridge */
 /* Frame records of a deadline unwind on/off (SNESRECOMP_AOT_RECORDS, default on): off leaves the owner-root probe as the
  * only way back into compiled code. */
 void interp_bridge_set_aot_records(int on);

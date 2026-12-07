@@ -1974,6 +1974,10 @@ static int bridge_cooperative_yield(CpuState *cpu, const Interp816 *in,
     return 1;
 }
 uint32 interp_bridge_lle_resume_pc(void) { return s_lle_resume_pc24; }
+/* Where the last RTI executed under the bridge returned to (interpreted or compiled): the PC a handler run to its RTI
+ * ended at. s_lle_resume_pc24 is the owner's stop PC and says nothing about a handler run inside a running frame. */
+static uint32_t s_last_rti_pc24;
+uint32_t interp_bridge_last_rti_pc24(void) { return s_last_rti_pc24; }
 int interp_bridge_lle_unwind_pending(void) { return s_lle_unwind_active; }
 void interp_bridge_set_lle_resume_pc(uint32_t pc) {
     lle_resume_set(pc, INTERP_RESUME_SITE_EXTERNAL, 0);
@@ -2877,6 +2881,7 @@ int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) {
 }
 
 RecompReturn interp_bridge_aot_rti(CpuState *cpu, uint32 popped_pc24) {
+    s_last_rti_pc24 = popped_pc24 & 0xFFFFFFu;
     if (s_interp_bridge_depth > 0 && s_interp_owner_is_scheduler) {
         /* The handler's frame is done, not suspended: nothing to resume later. */
         s_aot_captured = 1;
@@ -4895,6 +4900,7 @@ static int _interp_run_core_impl(CpuState *cpu, uint32_t entry_pc24,
          * P/PC/PB here; host control flow deliberately discards guest PC/PB.
          * Do not continue interpreting at the placeholder return address. */
         if (stop_on_rti && op == 0x40) {
+            s_last_rti_pc24 = ((uint32_t)in.k << 16) | in.pc;
             sync_interp_to_cpu(&in, cpu);
             bridge_apu_flush(cpu);
             return 1;

@@ -487,7 +487,9 @@ static int edge_irq_inplace(uint32_t edge_pc24, uint64_t *next_deadline, uint32_
   set_slice_deadline(s_slice_frame_end, s_slice_frame_end);
   (void)interp_bridge_run_interrupt_nested(&g_cpu, vector);
   snes_refresh_charge();
-  update_resume_pc();
+  /* The handler ran inside a running frame: the owner's stop PC (update_resume_pc) is that frame's entry, not the
+   * handler's return address. The RTI says where the handler returned to. */
+  s_resume_pc = interp_bridge_last_rti_pc24();
   const bool normal = s_resume_pc == edge_pc24 && g_cpu.S == s0 && g_cpu.m_flag == m0 && g_cpu.x_flag == x0 &&
                       g_cpu.emulation == e0;
   /* Back in the refresh slice: its next stop, as run_frame_exact would set it. */
