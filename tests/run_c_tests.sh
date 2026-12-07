@@ -1148,6 +1148,15 @@ echo "=== Super FX PC hooks ==="
     -o "$OUT/superfx_pc_hook_test"
 "$OUT/superfx_pc_hook_test"
 
+echo "=== Super FX loop variants (hooked/plain step, replay deadline, guard) vs the per-instruction loop ==="
+for TRACE in 0 1; do
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_TRACE=$TRACE \
+    -I "$ROOT/runner/src" \
+    "$ROOT/tests/superfx/loop_variants_test.c" \
+    -o "$OUT/superfx_loop_variants_test_$TRACE"
+"$OUT/superfx_loop_variants_test_$TRACE"
+done
+
 # Both include common_rtl.c whole; -fwhole-program drops the host entry
 # points they do not exercise instead of linking the full runtime. Its
 # desktop config header needs SDL headers, not the library. -Umain undoes the
