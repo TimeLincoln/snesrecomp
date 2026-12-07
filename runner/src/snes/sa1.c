@@ -12,6 +12,7 @@
  */
 #include "sa1.h"
 
+#include "sa1_compiled.h"
 #include "interp816.h"
 #include "tier2_capture.h"
 
@@ -349,6 +350,8 @@ struct Sa1 {
   bool noclosed;               /* never skip in closed form (SNESRECOMP_SA1_NOCLOSED=1, tests: replay alone) */
   uint64_t replay_runs, replay_iters, replay_instr, replay_clocks;   /* iterations run from the template, see loop_replay */
   Sa1Loop loop;
+  /* Compiled SA-1 code (sa1_compiled.inc, designs/sa1-compile.md): NULL when none is linked. Not saved. */
+  Sa1C *comp;
 };
 
 static uint8_t sa1_bus_read(void *opaque, uint32_t address);
@@ -2549,6 +2552,9 @@ static void sa1_request_interrupt(Sa1 *sa1) {
   if (irq) sa1->interrupt_vector_kind = 2;
 }
 
+static void sa1_edge_trace_init(void);
+static void sa1c_free(Sa1 *sa1);
+
 Sa1 *sa1_create(uint8_t *rom, uint32_t rom_size,
                 uint8_t *bwram, uint32_t bwram_size) {
   Sa1 *sa1 = (Sa1 *)calloc(1, sizeof(*sa1));
@@ -2568,6 +2574,8 @@ Sa1 *sa1_create(uint8_t *rom, uint32_t rom_size,
   sa1->noreplay = getenv("SNESRECOMP_SA1_NOREPLAY") != NULL;
   sa1->noclosed = getenv("SNESRECOMP_SA1_NOCLOSED") != NULL;
   p0_init();
+  sa1_edge_trace_init();
+  sa1c_attach(sa1);
   interp816_set_brk_hook_enabled(sa1->cpu, false);
   interp816_set_idle_handler(sa1->cpu, sa1_idle);
   sa1_reset(sa1);
@@ -2576,6 +2584,7 @@ Sa1 *sa1_create(uint8_t *rom, uint32_t rom_size,
 
 void sa1_destroy(Sa1 *sa1) {
   if (!sa1) return;
+  sa1c_free(sa1);
   interp816_free(sa1->cpu);
   free(sa1);
 }
@@ -3431,6 +3440,64 @@ static void loop_note(Sa1 *sa1, uint32_t pc0, uint32_t pc1, int cycles, uint32_t
 
 #include "sa1_p0.h"
 
+#include "sa1_edge_trace.h"
+
+/* The end of a step that made its instruction (or interrupt entry): everything after the opcode ran. Shared by the
+ * interpreter (sa1_step) and by compiled instructions (sa1_compiled.inc), so the two tiers leave the same state at every
+ * instruction edge (rule 1; designs/sa1-compile.md). `i_before`: the I flag at the instruction's start. */
+static SA1_INLINE void sa1_step_end(Sa1 *sa1, bool interrupt, int cycles, uint32_t capture_pc, uint8_t capture_mx,
+                                    uint8_t capture_e, uint64_t master_clock, bool i_before) {
+    if (cycles < 1) cycles = 1;
+    check_cycles(sa1, interrupt, cycles);
+    /* Poll for the next instruction at this one's last cycle, with the I flag
+     * as it was then (CLI, SEI, PLP, REP and SEP change it after the poll; an
+     * interrupt entry does not poll). */
+    if (interrupt) {
+      sa1->step.pending = 0;
+      sa1->step.pending_polled = true;
+    } else if (sa1->ev_last_start < master_clock) {
+      if (sa1->dma.active) dma_advance(sa1, sa1->ev_last_start);
+      uint8_t op = sa1->first_read;
+      bool i = (op == 0x58 || op == 0x78 || op == 0x28 || op == 0xc2 || op == 0xe2)
+             ? i_before : sa1->cpu->i;
+      sa1->step.pending = poll_interrupt(sa1, i);
+      sa1->step.pending_polled = true;
+    } else {
+      sa1->step.pending_polled = false;
+    }
+    if (!sa1->ev_resumed) sa1->fetch = sa1->step.fetch_resume;
+    if (sa1_timing() == SA1_TIMING_ACCURATE) {
+      /* The ROM controller reads the target of a jump, call, return, interrupt or taken
+       * branch again, even a word it holds (hardware: a jump to the next instruction costs as
+       * much as any other); a taken branch reads it from its last cycle on. */
+      const bool branch = !interrupt && ends_in_taken_branch(sa1, cycles);
+      if (interrupt || branch || changes_flow(sa1->first_read)) {
+        sa1->fetch.current.valid = false;
+        sa1->fetch.next.valid = false;
+      }
+      if (branch) {
+        sa1->fetch.branch = true;
+        sa1->fetch.branch_read = sa1->ev_last_start;
+      }
+    } else if (ends_in_rom_jump(sa1, interrupt, cycles)) {
+      sa1_event(sa1, access_cycles(sa1, ((uint32_t)sa1->cpu->k << 16) | sa1->cpu->pc, sa1->ev_clock), false);
+    }
+    sa1->step.partial = false;
+    if (g_tier2_capture_active)
+      tier2_capture_cpu_instruction(1, capture_pc, capture_mx, capture_e, (unsigned)cycles);
+    uint32_t clocks = (uint32_t)(sa1->ev_clock - sa1->step.start);
+    sa1->master_clock = sa1->ev_clock;
+    if (sa1->dma.kind && !sa1->dma.active && sa1->master_clock >= sa1->dma.end) dma_retire(sa1);
+    timer_advance(sa1, clocks);
+    interp816_account(INTERP816_DOMAIN_SA1,
+                      clocks / SA1_MASTER_CLOCKS_PER_CPU_CYCLE);
+    sa1->instructions++;
+    sa1->interrupt_vector_kind = 0;
+    if (g_sa1_p0) p0_commit(sa1, capture_pc, capture_mx, capture_e, interrupt, cycles, clocks, master_clock);
+    loop_note(sa1, capture_pc, ((uint32_t)sa1->cpu->k << 16) | sa1->cpu->pc, cycles, clocks, interrupt, master_clock);
+  if (__builtin_expect(g_sa1_edge_trace != NULL, 0)) sa1_edge_trace_line(sa1, capture_pc);
+}
+
 /* One step of the timed models: an instruction, or an idle cycle, brought to `master_clock` at most. True: the sync ends
  * here (an access reached the clock; the instruction is rewound). The body is a do-while(0), so `continue` ends the step. */
 static SA1_INLINE bool sa1_step(Sa1 *sa1, uint64_t master_clock) {
@@ -3504,54 +3571,7 @@ static SA1_INLINE bool sa1_step(Sa1 *sa1, uint64_t master_clock) {
       if (sa1->dma.active) dma_advance(sa1, sa1->ev_clock < master_clock ? sa1->ev_clock : master_clock);
       return true;
     }
-    if (cycles < 1) cycles = 1;
-    check_cycles(sa1, interrupt, cycles);
-    /* Poll for the next instruction at this one's last cycle, with the I flag
-     * as it was then (CLI, SEI, PLP, REP and SEP change it after the poll; an
-     * interrupt entry does not poll). */
-    if (interrupt) {
-      sa1->step.pending = 0;
-      sa1->step.pending_polled = true;
-    } else if (sa1->ev_last_start < master_clock) {
-      if (sa1->dma.active) dma_advance(sa1, sa1->ev_last_start);
-      uint8_t op = sa1->first_read;
-      bool i = (op == 0x58 || op == 0x78 || op == 0x28 || op == 0xc2 || op == 0xe2)
-             ? sa1->step.snapshot.i : sa1->cpu->i;
-      sa1->step.pending = poll_interrupt(sa1, i);
-      sa1->step.pending_polled = true;
-    } else {
-      sa1->step.pending_polled = false;
-    }
-    if (!sa1->ev_resumed) sa1->fetch = sa1->step.fetch_resume;
-    if (sa1_timing() == SA1_TIMING_ACCURATE) {
-      /* The ROM controller reads the target of a jump, call, return, interrupt or taken
-       * branch again, even a word it holds (hardware: a jump to the next instruction costs as
-       * much as any other); a taken branch reads it from its last cycle on. */
-      const bool branch = !interrupt && ends_in_taken_branch(sa1, cycles);
-      if (interrupt || branch || changes_flow(sa1->first_read)) {
-        sa1->fetch.current.valid = false;
-        sa1->fetch.next.valid = false;
-      }
-      if (branch) {
-        sa1->fetch.branch = true;
-        sa1->fetch.branch_read = sa1->ev_last_start;
-      }
-    } else if (ends_in_rom_jump(sa1, interrupt, cycles)) {
-      sa1_event(sa1, access_cycles(sa1, ((uint32_t)sa1->cpu->k << 16) | sa1->cpu->pc, sa1->ev_clock), false);
-    }
-    sa1->step.partial = false;
-    if (g_tier2_capture_active)
-      tier2_capture_cpu_instruction(1, capture_pc, capture_mx, capture_e, (unsigned)cycles);
-    uint32_t clocks = (uint32_t)(sa1->ev_clock - sa1->step.start);
-    sa1->master_clock = sa1->ev_clock;
-    if (sa1->dma.kind && !sa1->dma.active && sa1->master_clock >= sa1->dma.end) dma_retire(sa1);
-    timer_advance(sa1, clocks);
-    interp816_account(INTERP816_DOMAIN_SA1,
-                      clocks / SA1_MASTER_CLOCKS_PER_CPU_CYCLE);
-    sa1->instructions++;
-    sa1->interrupt_vector_kind = 0;
-    if (g_sa1_p0) p0_commit(sa1, capture_pc, capture_mx, capture_e, interrupt, cycles, clocks, master_clock);
-    loop_note(sa1, capture_pc, ((uint32_t)sa1->cpu->k << 16) | sa1->cpu->pc, cycles, clocks, interrupt, master_clock);
+    sa1_step_end(sa1, interrupt, cycles, capture_pc, capture_mx, capture_e, master_clock, sa1->step.snapshot.i);
   } while (0);
   return false;
 }
@@ -3568,11 +3588,17 @@ SA1_P0_STEP(p0_step_work)
 SA1_P0_STEP(p0_step_detected_loop)
 SA1_P0_STEP(p0_step_skipped_loop)
 
+#include "sa1_compiled.inc"
+
 /* The timed models (accurate, fast). */
 static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
   const uint64_t p0_begin = g_sa1_p0 ? p0_sync_begin() : 0;
   while (sa1->master_clock < master_clock) {
     bool stop;
+    if (sa1->comp) {   /* compiled instructions up to the target; the interpreter makes the one that cannot be (rule 2: any edge switches) */
+      sa1c_run_to(sa1, master_clock);
+      if (sa1->master_clock >= master_clock) break;
+    }
     if (__builtin_expect(g_sa1_p0 & 4u, 0)) {
       const int cls = (sa1->step.partial || sa1->step.asleep || sa1->io.sa1_reset || sa1->io.sa1_ready) ? 0 : p0_split_class(sa1);
       stop = cls == P0_CLS_SKIPPED ? p0_step_skipped_loop(sa1, master_clock)
