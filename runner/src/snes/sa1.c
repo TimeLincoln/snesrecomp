@@ -548,12 +548,22 @@ static void idle_open(Sa1 *sa1, uint64_t start, uint32_t length) {
 }
 
 /* A hole in the log before `until`: the lookups there (no logged cycle overlaps) go by the state at the S-CPU's sync
- * calls, so those calls run the SA-1 at once until it is past `until` (sa1_sync_at). */
-/* SNESRECOMP_SA1_GAPSTAT=1: the holes in the log, counted at the point where note_gap is called, by site, by what the S-CPU
+ * calls, so those calls run the SA-1 at once until it is past `until` (sa1_sync_at).
+ * Rule 1a: DMA/HDMA set-up, tail, halt and the refresh inside a long DMA are stretches of the ownership timeline now, so a
+ * running log has no holes and nothing is noted for them (SNESRECOMP_SA1_GAPSTAT still counts any that appear, by site).
+ * What stays, and why it cannot go yet: the first cycle after boot or a state load (the log has no past to fill it, the
+ * lookups before it answer from the S-CPU's address at the call) and the first cycle after a wait (the S-CPU's idle
+ * cycles are an IDLE span, not log entries, until a later change logs them as stretches). */
+/* SNESRECOMP_SA1_GAPSTAT=1: the holes in the log, counted where one appears (note_gap, for those that stay), by site, by what the S-CPU
  * was doing (idle wait open / just ended, ring empty after boot or a state load, other) and by size; and for a cycle appended
  * after a hole, by its kind and the kind of the entry before it. With every S-CPU cycle logged (compiled or interpreted) the
  * J7 note expected only boot, state load and waits; the DMA/HDMA setup and end clocks are holes too (design 12.13). */
 static uint64_t s_gapc[5][4][5], s_gapk[8][8];
+/* The holes that stay: counted when the oldest entry leaves the log, in the state every consumer saw. Those at a moment of
+ * appending (above) include the ones a later entry fills (the S-CPU's next fetch is logged after the stretches of a halt that
+ * came before it); these are the final ones, by the kinds around them and by whether a wait covers them. */
+static uint64_t s_gapfin[8][8][2], s_gapfin_dropped;
+static unsigned s_gapfin_shown;
 static void gapstat_report(void) {
   static const char *const site[5] = {"halt-moved", "dma-merge", "append-first", "append-after-gap", "next-entry-later"};
   static const char *const cls[4] = {"ring-empty(boot/load)", "after-idle(wait)", "other", "idle-open(wait)"};
@@ -563,6 +573,11 @@ static void gapstat_report(void) {
     if (s_gapc[a][c][b]) fprintf(stderr, "GAPSTAT site=%s class=%s gap=%s n=%llu\n", site[a], cls[c], bkt[b], (unsigned long long)s_gapc[a][c][b]);
   for (int a = 0; a < 8; a++) for (int b = 0; b < 8; b++)
     if (s_gapk[a][b]) fprintf(stderr, "GAPSTAT append-after-gap new=%s after=%s n=%llu\n", kind[a], kind[b], (unsigned long long)s_gapk[a][b]);
+  fprintf(stderr, "GAPSTAT final: %llu entries left the log\n", (unsigned long long)s_gapfin_dropped);
+  for (int a = 0; a < 8; a++) for (int b = 0; b < 8; b++)
+    if (s_gapfin[a][b][0] || s_gapfin[a][b][1])
+      fprintf(stderr, "GAPSTAT final-hole %s then %s: in a wait %llu, not in a wait %llu\n", kind[a], kind[b],
+              (unsigned long long)s_gapfin[a][b][0], (unsigned long long)s_gapfin[a][b][1]);
 }
 static bool gapstat_on(void) {
   static int on = -1;
@@ -578,6 +593,24 @@ static void gapstat(const Sa1 *sa1, int site, uint64_t start, uint64_t gap, bool
   }
   s_gapc[site][c][gap == 0 ? 0 : gap <= 8 ? 1 : gap <= 64 ? 2 : gap <= 512 ? 3 : 4]++;
   if (site == 3) s_gapk[new_kind & 7][sa1->cpu_ring_count > sa1->cpu_ring_first ? RING(sa1->cpu_ring_count - 1)->kind & 7 : 7]++;
+}
+static void gapstat_final(const Sa1 *sa1) {
+  s_gapfin_dropped++;
+  if (sa1->cpu_ring_count <= sa1->cpu_ring_first + 1) return;
+  const Sa1CpuCycle *e0 = RING(sa1->cpu_ring_first), *e1 = RING(sa1->cpu_ring_first + 1);
+  if (e1->start <= e0->end) return;
+  bool wait = false;   /* a wait's idle cycles are not entries: the hole is theirs */
+  for (uint32_t q = 0; q < sa1->idle_count && q < SA1_IDLE_SPANS; q++) {
+    const Sa1IdleSpan *sp = &sa1->idle[(sa1->idle_count - 1 - q) % SA1_IDLE_SPANS];
+    if (sp->start < e1->start && (sp->open || sp->end > e0->end)) wait = true;
+  }
+  s_gapfin[e0->kind & 7][e1->kind & 7][wait ? 0 : 1]++;
+  if (!wait && s_gapfin_shown < 8) {
+    s_gapfin_shown++;
+    fprintf(stderr, "GAPSTAT final-hole example: %llu clocks after kind %d at %llu+%u, before kind %d at %llu\n",
+            (unsigned long long)(e1->start - e0->end), e0->kind, (unsigned long long)e0->start, e0->length, e1->kind,
+            (unsigned long long)e1->start);
+  }
 }
 static void note_gap(Sa1 *sa1, uint64_t until) {
   if (!sa1->gap_pending || until > sa1->gap_end) sa1->gap_end = until;
@@ -628,7 +661,6 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
       c->start += length;
       c->end += length;
       gapstat(sa1, 0, c->start, 0, false, 0);
-      note_gap(sa1, c->start);
       moved = i - 1;
     }
     if (moved != UINT32_MAX) ring_fix(sa1, moved);
@@ -645,7 +677,9 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
      * taken to be. */
     sa1->has_predicted = false;
     const uint32_t count = sa1->cpu_ring_count, first = sa1->cpu_ring_first;
-    for (uint32_t i = count; i > first && i + 6 > count; --i) {
+    /* The prediction is followed by the entries of a DMA that began after it (set-up, runs, refreshes, tail: a long one has
+     * many), so it is looked for through the whole log. */
+    for (uint32_t i = count; i > first; --i) {
       const Sa1CpuCycle *p = RING(i - 1);
       if (p->predicted) {
         if (start < p->end) {
@@ -655,6 +689,8 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
             return;
           }
           ring_remove(sa1, i - 1);
+        } else if (kind == SA1_CPU_CYCLE_REFRESH) {
+          sa1->has_predicted = true;   /* a refresh inside a DMA that follows it: the next fetch is still the prediction's */
         }
         break;
       }
@@ -674,6 +710,14 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
   const uint32_t oldest = n - sa1->cpu_ring_first >= SA1_CPU_RING ? sa1->cpu_ring_first + 1 : sa1->cpu_ring_first;
   uint32_t j = n;   /* where the cycle goes: after those that start no later */
   while (j > oldest && RING(j - 1)->start > start) j--;
+  /* One refresh point is one refresh. A general DMA logs the ones its slots cross; the instruction that follows it logs the one
+   * its own first cycle passes: when both are the same point (its stall is charged once), the first one logged stays. */
+  if (kind == SA1_CPU_CYCLE_REFRESH) {
+    for (uint32_t k = j > oldest ? j - 1 : j; k <= j && k < n; k++) {
+      const Sa1CpuCycle *r = RING(k);
+      if (r->kind == SA1_CPU_CYCLE_REFRESH && r->start < start + length && start < r->end) return;
+    }
+  }
   /* Only a cycle that starts where the log ends leaves what the deferred calls looked at as it was. */
   if (sa1->deferred && (j < n || (n > sa1->cpu_ring_first && start < RING(n - 1)->end))) sa1_catch_up(sa1);
   /* A DMA's run of slots on one memory is one entry (a transfer outlasts the ring). */
@@ -685,22 +729,25 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
         last->length += (uint32_t)(start + length - last->end);
         last->end = start + length;
       }
-      if (j < n && RING(j)->start > last->end) { gapstat(sa1, 1, start, RING(j)->start - last->end, false, 0); note_gap(sa1, RING(j)->start); }
+      if (j < n && RING(j)->start > last->end) gapstat(sa1, 1, start, RING(j)->start - last->end, false, 0);
       if (j < n) ring_fix(sa1, j);
       if (log_check_on() && j < n && last->end > RING(j)->start) { s_log_overlap[2][RING(j)->kind]++; s_log_overlap_clocks[2][RING(j)->kind] += last->end - RING(j)->start; }
       return;
     }
   }
   if (n - sa1->cpu_ring_first >= SA1_CPU_RING) {   /* the oldest cycle's slot is taken */
+    if (gapstat_on()) gapstat_final(sa1);
     sa1->cpu_ring_on[RING(sa1->cpu_ring_first)->memory]--;
     sa1->cpu_ring_first++;
   }
   if (j == sa1->cpu_ring_first || start > RING(j - 1)->end) {
     const bool first = j == sa1->cpu_ring_first;
     gapstat(sa1, first ? 2 : 3, start, first ? 0 : start - RING(j - 1)->end, first, kind);
-    note_gap(sa1, start);
+    /* Only the holes the stretches cannot close: the log's start (boot, state load) and the end of a wait. */
+    if (first || (sa1->idle_count && sa1->idle[(sa1->idle_count - 1) % SA1_IDLE_SPANS].end == start))
+      note_gap(sa1, start);
   }
-  if (j < n && RING(j)->start > start + length) { gapstat(sa1, 4, start, RING(j)->start - start - length, false, 0); note_gap(sa1, RING(j)->start); }
+  if (j < n && RING(j)->start > start + length) gapstat(sa1, 4, start, RING(j)->start - start - length, false, 0);
   ring_put(sa1, j, start, length, address, (uint8_t)kind, predicted);
 }
 

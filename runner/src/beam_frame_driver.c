@@ -409,6 +409,51 @@ static void log_nmi_entry(uint32_t resume_pc, uint64_t master) {
   fflush(f);
 }
 
+/* The interrupt sequence's bus cycles for the cartridge's cycle log (the SA-1 sees the S-CPU's bus): the read at the resume
+ * PC (the opcode that is not executed; it repeats the fetch the interrupted instruction predicted), one internal cycle, the
+ * pushes and the two vector bytes, each as long as cpu_interrupt_entry_clocks prices it. `clocks` is that price plus what
+ * the interrupted instruction's last cycle took beyond its 6; the sum of the lengths is `clocks`. Taken before the frame is
+ * pushed (S is the interrupted stream's). Returns the number of cycles. */
+static unsigned interrupt_sequence_cycles(uint32_t pc24, uint32_t vector_address, uint32_t clocks, uint32_t *adr, uint32_t *len) {
+  if (!g_snes || !g_snes->cart || !g_snes->cart->noteCpuCycle) return 0;
+  unsigned n = 0;
+  adr[n] = pc24 & 0xFFFFFFu; len[n++] = cpu_region_speed(pc24 & 0xFFFFFFu);
+  adr[n] = pc24 & 0xFFFFFFu; len[n++] = 6u;   /* internal: the bus keeps the read's address */
+  uint16_t s = g_cpu.S;
+  for (unsigned k = g_cpu.emulation ? 3u : 4u; k; k--) {
+    adr[n] = s; len[n++] = cpu_region_speed(s);
+    s = g_cpu.emulation ? (uint16_t)(0x0100u | (uint8_t)(s - 1u)) : (uint16_t)(s - 1u);
+  }
+  adr[n] = vector_address & 0xFFFFFFu; len[n++] = cpu_region_speed(vector_address & 0xFFFFFFu);
+  const uint32_t hi = (vector_address & 0xFF0000u) | (uint16_t)(vector_address + 1u);
+  adr[n] = hi; len[n++] = cpu_region_speed(hi);
+  uint32_t sum = 0;
+  for (unsigned i = 0; i < n; i++) sum += len[i];
+  if (clocks > sum) len[0] += clocks - sum;   /* the interrupted instruction's last cycle read the opcode: its speed */
+  return n;
+}
+/* Log them from `start`; a refresh the charge added (the clock is past the cycles' end) goes after the cycle the point
+ * fell in, as the interpreter's bridge places one, and the later cycles lie after it. */
+static void interrupt_log_sequence(uint64_t start, uint64_t refresh_mark, unsigned n, const uint32_t *adr, const uint32_t *len) {
+  if (!n) return;
+  uint32_t sum = 0;
+  for (unsigned i = 0; i < n; i++) sum += len[i];
+  const uint64_t extra = g_cpu.master_cycles - (start + sum);
+  uint64_t point = UINT64_MAX;
+  if (extra && snes_refresh_at_beam()) point = snes_next_refresh(g_snes, refresh_mark);
+  uint64_t t = start;
+  bool placed = !extra;
+  for (unsigned i = 0; i < n; i++) {
+    g_snes->cart->noteCpuCycle(g_snes->cart, t, len[i], adr[i], SA1_CPU_CYCLE_BUS);
+    t += len[i];
+    if (!placed && (point <= t || i + 1 == n)) {
+      g_snes->cart->noteCpuCycle(g_snes->cart, t, extra > 0xffffffffu ? 0xffffffffu : (uint32_t)extra, adr[i], SA1_CPU_CYCLE_REFRESH);
+      t += extra;
+      placed = true;
+    }
+  }
+}
+
 /* The interrupt sequence up to the handler's first instruction, from the instruction the CPU stopped before
  * (s_resume_pc): the same cycle charges, frame push and event lines for the field loop's entry and for an entry at an
  * edge inside compiled code (edge_irq_inplace). Returns the vector. */
@@ -424,10 +469,15 @@ static uint32_t interrupt_enter(bool nmi) {
     if (read > 6u) clocks += read - 6u;
   }
   interp_bridge_irq_poll_reset();
+  const uint64_t seq_start = g_cpu.master_cycles;
+  const uint64_t refresh_mark = seq_start - 1u;
+  uint32_t seq_adr[8], seq_len[8];
+  const unsigned seq_n = interrupt_sequence_cycles(s_resume_pc, vector_address, clocks, seq_adr, seq_len);
   cpu_push_interrupt_frame_at(&g_cpu, s_resume_pc);
   g_cpu.cycles += cycles;
   g_cpu.master_cycles += clocks;
   snes_refresh_charge(); /* a refresh point inside the sequence stalls it */
+  interrupt_log_sequence(seq_start, refresh_mark, seq_n, seq_adr, seq_len);
   if (nmi) log_nmi_entry(s_resume_pc, g_cpu.master_cycles);
   EVLOG(g_cpu.master_cycles, nmi ? SNES_EV_NMI_ENTRY : SNES_EV_IRQ_ENTRY, s_resume_pc, vector);
   if (nmi && s_hooks && s_hooks->nmi_taken) s_hooks->nmi_taken();
