@@ -365,6 +365,7 @@ set(SNESRECOMP_RUNNER_SOURCES
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/hd_jobs.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/ppu_legacy.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/sa1.c
+    ${SNESRECOMP_RUNNER_ROOT}/src/snes/announce.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/sdd1.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/ws_shadow.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/snes.c
