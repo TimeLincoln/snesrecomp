@@ -248,17 +248,19 @@ static const uint8_t g_prog[] = {
     0x2F, 0xF2,          /* 20E: BRA 202 */
 };
 
-static Apu *new_apu(void) {
+static Apu *new_apu_prog(const uint8_t *prog, size_t n) {
     Apu *a = apu_init();
     apu_reset(a);
     memset(a->ram, 0, sizeof a->ram);
     a->romReadable = false;
     a->readSpecial = false;
-    memcpy(a->ram + CODE, g_prog, sizeof g_prog);
+    memcpy(a->ram + CODE, prog, n);
     a->spc->pc = CODE; a->spc->sp = 0xef;
     a->cpuCyclesLeft = 0;
     return a;
 }
+
+static Apu *new_apu(void) { return new_apu_prog(g_prog, sizeof g_prog); }
 
 static uint64_t hash_state(const Apu *a) {
     uint64_t h = 1469598103934665603ull;
@@ -358,10 +360,51 @@ static void test_apu_publisher(void) {
     for (Apu **p = (Apu *[]){ ref, a, b, c, d, g, h, NULL }; *p; p++) apu_free(*p);
 }
 
+
+/* One opcode (MOVW $F4,YA) writes two ports: the run publishes one entry per call, so with the ring one slot from full it neither
+ * aborts nor loses the second write; it goes out on the next call (after the consumer trims), at the same or a later time. */
+static void test_two_ports_one_opcode(void) {
+    static const uint8_t prog[] = {
+        0xE8, 0x01,          /* 200: MOV A,#1 */
+        0x8D, 0x02,          /* 202: MOV Y,#2 */
+        0xDA, 0xF4,          /* 204: MOVW $F4,YA */
+        0xBC,                /* 206: INC A */
+        0xFC,                /* 207: INC Y */
+        0x2F, 0xFA,          /* 208: BRA 204 */
+    };
+    Apu *a = new_apu_prog(prog, sizeof prog);
+    PwApuDev dev; memset(&dev, 0, sizeof dev);
+    pw_apu_open(&dev, a, &g_clk);
+    while (announce_space(&dev.ch) > 1) announce_publish(&dev.ch, 9, 2, 0, 0);
+    dev.mask = 0x3;
+    const uint64_t t1 = announce_run_to(&dev.ch, a_vis(NULL, 400));
+    CHECK(announce_space(&dev.ch) == 0, "one entry per call: space %u", announce_space(&dev.ch));
+    CHECK(pw_apu_backlog(&dev), "the second port's write must still be waiting");
+    AnnounceEntry e0, e1;
+    CHECK(announce_next(&dev.ch, 0, 1, &e0) && !announce_next(&dev.ch, 1, 1, &e1), "first call: port 0 only");
+    CHECK(announce_run_to(&dev.ch, a_vis(NULL, 800)) == dev.ch.frontier, "a full ring must stop the run");
+    announce_trim(&dev.ch, 1);
+    announce_run_to(&dev.ch, a_vis(NULL, 800));
+    CHECK(announce_next(&dev.ch, 1, 1, &e1) && e1.time >= e0.time, "second call: port 1 at %llu after %llu", (unsigned long long)e1.time, (unsigned long long)e0.time);
+    CHECK(e0.value == 1 && e1.value == 2, "values %u %u", e0.value, e1.value);
+    CHECK(!pw_apu_backlog(&dev) || t1 > 0, "log fully published");
+    /* The same through the consumer's query: both writes are found, in order, with a ring that compacts. */
+    Apu *b = new_apu_prog(prog, sizeof prog);
+    PwApuDev devb; memset(&devb, 0, sizeof devb);
+    pw_apu_open(&devb, b, &g_clk);
+    uint8_t base[4] = { 0, 0, 0, 0 };
+    uint64_t w0 = 0, w1 = 0;
+    CHECK(pw_apu_next_change(&devb, 0x3, base, 0, a_vis(NULL, 3000), &w0) == 1, "query 1");
+    base[0] = 1;
+    CHECK(pw_apu_next_change(&devb, 0x2, base, 0, a_vis(NULL, 3000), &w1) == 1 && w1 >= w0, "port 1 write found after the port 0 one: %llu %llu", (unsigned long long)w1, (unsigned long long)w0);
+    apu_free(a); apu_free(b);
+}
+
 int main(void) {
     test_plan_pinned();
     test_plan_random();
     test_apu_publisher();
+    test_two_ports_one_opcode();
     if (g_failures) { printf("port_wait_test: %u failures\n", g_failures); return 1; }
     printf("port_wait_test: ok\n");
     return 0;

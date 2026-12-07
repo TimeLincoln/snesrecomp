@@ -49,8 +49,7 @@ typedef struct PwApuDev {
   bool attached;
 } PwApuDev;
 
-static inline uint64_t pw_apu_publish(PwApuDev *d);
-static inline void pw_apu_compact(PwApuDev *d);
+static inline uint64_t pw_apu_publish(PwApuDev *d, unsigned max_entries);
 
 static inline void pw_apu_attach(PwApuDev *d, Apu *apu, const PwClock *clk, uint64_t now_known) {
   announce_init(&d->ch, d, NULL, NULL);
@@ -64,33 +63,29 @@ static inline void pw_apu_attach(PwApuDev *d, Apu *apu, const PwClock *clk, uint
   d->attached = true;
 }
 
-/* Drop everything but each port's newest entry (the ring holds ANNOUNCE_RING; announce_publish would drop the oldest silently). */
-static inline void pw_apu_compact(PwApuDev *d) {
-  AnnounceEntry keep[4]; bool have[4] = {false, false, false, false};
-  for (uint32_t i = 0; i < d->ch.count; i++) {
-    const AnnounceEntry *e = &d->ch.e[(d->ch.head + i) % ANNOUNCE_RING];
-    const unsigned p = e->what & 3u;
-    if (have[p]) { d->init_val[p] = (uint8_t)keep[p].value; d->valid_from[p] = keep[p].time; }   /* the dropped entry becomes the base */
-    keep[p] = *e; have[p] = true;
-  }
-  const uint64_t fr = d->ch.frontier;
+/* Drop the entries older than `before` (consumers have read past them: the plan asks about a window a few thousand clocks wide),
+ * keeping what the newest dropped entry of each port said as that port's base value from its time on. Nothing newer is touched:
+ * an unconsumed entry is never lost. */
+static inline void pw_apu_compact_before(PwApuDev *d, uint64_t before) {
   AnnounceChannel *ch = &d->ch;
-  ch->head = 0; ch->count = 0;
-  /* publish in time order */
-  for (unsigned n = 0; n < 4; n++) {
-    int best = -1;
-    for (unsigned p = 0; p < 4; p++) if (have[p] && (best < 0 || keep[p].time < keep[best].time)) best = (int)p;
-    if (best < 0) break;
-    announce_publish(ch, keep[best].device, keep[best].what, keep[best].value, keep[best].time);
-    have[best] = false;
+  while (ch->count && ch->e[ch->head].time < before) {
+    const AnnounceEntry *e = &ch->e[ch->head];
+    const unsigned p = e->what & 3u;
+    d->init_val[p] = (uint8_t)e->value; d->valid_from[p] = e->time;
+    ch->head = (ch->head + 1) % ANNOUNCE_RING; ch->count--;
   }
-  ch->frontier = fr;
 }
 
-/* Put the SPC700's new writes on the channel; raise the frontier to the clock the SPC700 is known through. Returns the
- * time of the newest entry published (0 if none). */
-static inline uint64_t pw_apu_publish(PwApuDev *d) {
+static inline bool pw_apu_backlog(const PwApuDev *d) {
+  for (unsigned p = 0; p < 4; p++) if (d->published[p] != d->apu->pub.count[p]) return true;
+  return false;
+}
+
+/* At most `max_entries` entries per call (the channel's run contract is one): the rest of a burst stays in the SPC700's log and goes
+ * out on the next call, with the same or a later time. The frontier is raised only when the log is fully published. */
+static inline uint64_t pw_apu_publish(PwApuDev *d, unsigned max_entries) {
   Apu *a = d->apu;
+  unsigned published = 0;
   uint64_t newest = 0;
   bool lossy = false;
   for (unsigned p = 0; p < 4; p++)
@@ -102,7 +97,7 @@ static inline uint64_t pw_apu_publish(PwApuDev *d) {
     return 0;
   }
   /* merge the ports' new entries in time order */
-  for (;;) {
+  while (published < max_entries && announce_space(&d->ch) > 0) {
     int best = -1; uint64_t bc = 0;
     for (unsigned p = 0; p < 4; p++) {
       if (d->published[p] == a->pub.count[p]) continue;
@@ -111,12 +106,13 @@ static inline uint64_t pw_apu_publish(PwApuDev *d) {
     }
     if (best < 0) break;
     const uint32_t i = d->published[best]++ % APU_PUB_DEPTH;
-    if (d->ch.count >= ANNOUNCE_RING - 4u) pw_apu_compact(d);
     if (a->pub.value[best][i] == d->cur[best]) continue;     /* a write of the shown value changes nothing observable */
     newest = d->clk->visible(d->clk->ctx, a->pub.cycle[best][i]);
     d->cur[best] = a->pub.value[best][i];
     announce_publish(&d->ch, PW_DEV_APU, (uint16_t)best, a->pub.value[best][i], newest);
+    published++;
   }
+  if (pw_apu_backlog(d)) return newest;   /* more to publish: not complete through the known clock yet */
   /* complete through the last master clock whose read sees only cycles <= known */
   if (known) {
     const uint64_t t = d->clk->visible(d->clk->ctx, known + 1u);
@@ -125,16 +121,19 @@ static inline uint64_t pw_apu_publish(PwApuDev *d) {
   return newest;
 }
 
-/* announce channel run callback. */
+/* announce channel run callback: at most one entry per call. */
 static inline uint64_t pw_apu_run(void *dev, uint64_t limit) {
   PwApuDev *d = (PwApuDev *)dev;
+  if (pw_apu_backlog(d)) {   /* the second write of an opcode that wrote two ports: no SPC700 time passes */
+    const uint64_t t = pw_apu_publish(d, 1);
+    return t ? (t < limit ? t : limit) : d->ch.frontier;
+  }
   uint64_t last;
   if (!d->clk->read_last(d->clk->ctx, limit, &last)) return d->ch.frontier;
-  const uint64_t before = d->ch.count ? d->ch.e[(d->ch.head + d->ch.count - 1u) % ANNOUNCE_RING].time : 0;
   bool changed = false;
   const bool done = apu_runThroughCycleStop(d->apu, last, 1u << 22, d->mask, &changed);
-  const uint64_t newest = pw_apu_publish(d);
-  if (changed && newest >= before && newest) return newest < limit ? newest : limit;   /* stopped at the change */
+  const uint64_t newest = pw_apu_publish(d, 1);
+  if (newest && (changed || pw_apu_backlog(d))) return newest < limit ? newest : limit;   /* stopped at the change */
   return done ? limit : d->ch.frontier;
 }
 
@@ -143,17 +142,25 @@ static inline void pw_apu_open(PwApuDev *d, Apu *apu, const PwClock *clk) {
     pw_apu_attach(d, apu, clk, 0);
   }
   d->ch.run = pw_apu_run; d->ch.dev = d; d->ch.horizon = NULL;
-  pw_apu_publish(d);
+  pw_apu_publish(d, 4);
 }
 
 /* The value port `port` shows throughout master clocks (lo, hi]; false if a write lands inside, or the history is not known. */
-static inline void pw_apu_room(PwApuDev *d) { if (announce_space(&d->ch) < 8u) pw_apu_compact(d); }
+/* Free ring slots for the next call (the run publishes one entry per call). If the ring holds more than 56 recent entries the
+ * channel does not run and the plan answers `unknown` (no skip). */
+static inline void pw_apu_room(PwApuDev *d) {
+  if (announce_space(&d->ch) < 8u) pw_apu_compact_before(d, d->ch.frontier > 70000u ? d->ch.frontier - 70000u : 0);
+}
 
 static inline bool pw_apu_base(PwApuDev *d, unsigned port, uint64_t lo, uint64_t hi, uint8_t *value) {
   d->mask = 0;
   pw_apu_room(d);
-  if (d->ch.frontier < hi) announce_run_to(&d->ch, hi);
-  if (d->ch.frontier < hi) return false;
+  while (d->ch.frontier < hi) {
+    const uint64_t before = d->ch.frontier;
+    pw_apu_room(d);
+    announce_run_to(&d->ch, hi);
+    if (d->ch.frontier == before) return false;
+  }
   bool have = false; uint8_t v = 0;
   for (uint32_t i = 0; i < d->ch.count; i++) {
     const AnnounceEntry *e = &d->ch.e[(d->ch.head + i) % ANNOUNCE_RING];
@@ -174,7 +181,7 @@ static inline bool pw_apu_base(PwApuDev *d, unsigned port, uint64_t lo, uint64_t
  * SPC700 no further than the last cycle a read at `upto` sees (and stopping at the change). 1 found, 0 none through upto. */
 static inline int pw_apu_next_change(PwApuDev *d, unsigned mask, const uint8_t base[4], uint64_t after, uint64_t upto,
                                      uint64_t *when) {
-  for (int pass = 0; pass < 2; pass++) {
+  for (;;) {
     bool found = false; uint64_t best = 0;
     for (unsigned p = 0; p < 4; p++) {
       if (!((mask >> p) & 1u)) continue;
@@ -185,13 +192,19 @@ static inline int pw_apu_next_change(PwApuDev *d, unsigned mask, const uint8_t b
       }
     }
     if (found) { *when = best; return 1; }
-    if (pass) break;
+    if (pw_apu_backlog(d)) {   /* the rest of a burst: announced now, at the same time or later, before any SPC700 time passes */
+      pw_apu_room(d);
+      pw_apu_publish(d, 1);
+      continue;
+    }
+    if (d->ch.frontier >= upto) return 0;
+    const uint64_t before = d->ch.frontier;
     d->mask = (uint8_t)mask;
     pw_apu_room(d);
     announce_run_to(&d->ch, upto);
     d->mask = 0;
+    if (d->ch.frontier == before && !pw_apu_backlog(d)) return d->ch.frontier >= upto ? 0 : -1;   /* no progress: unknown */
   }
-  return 0;
 }
 
 /* ---- the plan ------------------------------------------------------------------------------------------------------- */
@@ -270,6 +283,7 @@ static inline int pw_plan(const PwEnv *e, const PwLoop *L, uint64_t t0, uint64_t
   if (!n) { out->why = 1; return 0; }
   uint64_t change = 0;
   const int found = e->next_change(e->ctx, mask, base, t0, last_read, &change);
+  if (found < 0) { out->why = 3; return 0; }
   if (!found) { out->iterations = n; return 1; }
   /* Pass 2: stop before the first iteration with a read at or after the change. */
   t = t0; up = upto0;
