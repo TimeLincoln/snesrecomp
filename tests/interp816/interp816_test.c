@@ -239,6 +239,8 @@ int main(void) {
     Interp816 *p = prep(c, sizeof c);
     MEM[0xFFFA] = 0x00; MEM[0xFFFB] = 0x90;       /* emulation NMI vector  $9000 */
     MEM[0xFFFE] = 0x00; MEM[0xFFFF] = 0xA0;       /* emulation IRQ/BRK     $A000 */
+    MEM[0xFFEA] = 0x00; MEM[0xFFEB] = 0x90;       /* native NMI vector     $9000 (prep runs in native mode) */
+    MEM[0xFFEE] = 0x00; MEM[0xFFEF] = 0xA0;       /* native IRQ            $A000 */
     p->irqWanted = irq; p->nmiWanted = nmi; p->waiting = wait; p->stopped = stop; p->i = imask;
     const int r = interp816_runOpcode(p);
     const bool take_nmi = !stop && nmi;
