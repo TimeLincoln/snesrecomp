@@ -88,6 +88,10 @@ typedef struct SuperFx {
   uint16_t pc_hook_count, pc_hook_cap;
   bool redirect_pending;
   uint16_t redirect_pc;
+  /* Host-only, not saved. Set by the instruction that raises a presentation or widescreen replay (STOP); the sync
+   * loop's one compare (clock_credit against its floor) folds it in, so the loop leaves at the clock the replay was
+   * raised and the replay runs there. 0 = nothing raised. */
+  uint8_t replay_due;
 
   /* Optional presentation-only enhancement state. Architectural GSU state
    * above remains authoritative and always follows native hardware behavior. */
