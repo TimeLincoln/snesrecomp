@@ -2579,12 +2579,20 @@ static struct {
 } s_alog;
 
 static unsigned long long s_pat_entries, s_pat_cycles, s_pat_plain_cycles;
+extern void sa1_grant_stats(uint64_t out[3]) __attribute__((weak));   /* test fixtures link without sa1.c */
+extern void sa1_loop_sleep_stats(uint64_t out[4]) __attribute__((weak));
 static void bridge_alog_report(void) {
     fprintf(stderr, "[aot_sa1_log] compiled_insns=%llu partial_flushes=%llu bad_record=%llu no_opcode=%llu prefix_differs=%llu "
             "length_differs=%llu settled_late=%llu bounce_settled=%llu foreign_flush=%llu dropped=%llu\n",
             s_alog.insns, s_alog.partial, s_alog.bad_record, s_alog.no_opcode, s_alog.prefix_differs,
             s_alog.length_differs, s_alog.settled, s_alog.bounce_settled, s_alog.foreign, s_alog.dropped);
-    fprintf(stderr, "[aot_sa1_lock] pattern_entries=%llu pattern_cycles=%llu plain_cycles=%llu\n", s_pat_entries, s_pat_cycles, s_pat_plain_cycles);
+    uint64_t gr[3] = {0, 0, 0}, ls[4] = {0, 0, 0, 0};
+    if (sa1_grant_stats) sa1_grant_stats(gr);
+    if (sa1_loop_sleep_stats) sa1_loop_sleep_stats(ls);
+    fprintf(stderr, "[aot_sa1_lock] pattern_entries=%llu pattern_cycles=%llu plain_cycles=%llu sa1_accesses=%llu grant_hits=%llu queries=%llu "
+            "sleeps=%llu sleep_iterations=%llu loop_queries=%llu deferred_accesses=%llu\n", s_pat_entries, s_pat_cycles, s_pat_plain_cycles,
+            (unsigned long long)gr[0], (unsigned long long)gr[1], (unsigned long long)gr[2],
+            (unsigned long long)ls[0], (unsigned long long)ls[1], (unsigned long long)ls[2], (unsigned long long)ls[3]);
 }
 
 /* A conditional branch whose compiler-resolved taken cycle is in the precharge (one charge) and whose target is the next

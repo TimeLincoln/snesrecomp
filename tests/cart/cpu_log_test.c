@@ -28,6 +28,7 @@ static Cart *fresh(void) {
   static Cart cart;
   memset(&cart, 0, sizeof cart);
   cart.noteCpuCycle = cart_note_cpu_cycle;
+  cart.noteCpuPattern = cart_note_cpu_pattern;
   return &cart;
 }
 
@@ -48,6 +49,30 @@ int main(void) {
   cpu_log_append(c, 1068, 6, 0, SA1_CPU_CYCLE_IDLE);
   check(c->logOrderViolations == 0, "in-order appends of every kind are not violations");
   check(c->logCount == 6, "six entries");
+
+  /* a pattern entry is admitted cycle by cycle through the same point: the same count, end, order check and confirmation */
+  c = fresh();
+  Cart *plain = malloc(sizeof *plain);
+  memset(plain, 0, sizeof *plain);
+  plain->noteCpuCycle = cart_note_cpu_cycle;
+  { Sa1Pattern p;
+    memset(&p, 0, sizeof p);
+    p.n = 3; p.len[0] = 8; p.len[1] = 6; p.len[2] = 8; p.own = 22; p.first_addr = 0x008001; p.last_addr = 0x7e0010;
+    cpu_log_append(c, 700, 8, 0x008000, SA1_CPU_CYCLE_BUS);
+    cpu_log_append(c, 708, 8, 0x008001, SA1_CPU_CYCLE_NEXT);
+    cpu_log_append_pattern(c, 708, &p);   /* its first cycle is the anticipated fetch */
+    cpu_log_append(plain, 700, 8, 0x008000, SA1_CPU_CYCLE_BUS);
+    cpu_log_append(plain, 708, 8, 0x008001, SA1_CPU_CYCLE_NEXT);
+    cpu_log_append(plain, 708, 8, 0x008001, SA1_CPU_CYCLE_BUS);
+    cpu_log_append(plain, 716, 6, 0x008001, SA1_CPU_CYCLE_BUS);
+    cpu_log_append(plain, 722, 8, 0x7e0010, SA1_CPU_CYCLE_BUS);
+    check(c->logCount == plain->logCount && c->logEnd == plain->logEnd && c->logEnd == 730 && c->logLastStart == plain->logLastStart,
+          "a pattern entry leaves the log where its cycles one by one do (count, end, latest start)");
+    check(c->logOrderViolations == 0, "and is in order");
+    cpu_log_append_pattern(c, 720, &p);   /* starts before the latest entry: a violation like a plain cycle */
+    check(c->logOrderViolations == 1, "a pattern that starts before the latest entry trips the order check");
+  }
+  free(plain);
 
   /* the call that repeats the anticipated fetch is that entry, confirmed */
   c = fresh();
