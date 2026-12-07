@@ -635,6 +635,14 @@ echo "=== unmapped cartridge reads return open bus ==="
     $GC_SECTIONS_LINKER -o "$OUT/cart_unmapped_read_test"
 "$OUT/cart_unmapped_read_test"
 
+echo "=== ROM page table equals the per-access derivation (all cart types, register writes, state load) ==="
+"$CC" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 -ffunction-sections -fdata-sections \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
+    "$ROOT/tests/cart/cart_rom_page_table_test.c" \
+    "$ROOT/runner/src/snes/cart.c" \
+    $GC_SECTIONS_LINKER -o "$OUT/cart_rom_page_table_test"
+"$OUT/cart_rom_page_table_test"
+
 echo "=== Cx4 bus/event log (default off, observation only) ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
