@@ -2207,6 +2207,10 @@ void interp_bridge_rb_state_clear_host_history(void *blob) {
     if (!s || s->magic != INTERP_BRIDGE_RB_MAGIC) return;
     s->write_epoch = s->continuous_read_epoch = s->dynamic_progress_epoch = 0;
     memset(s->dynamic_values, 0, sizeof(s->dynamic_values));
+    /* The bus-timing counters are the scratch of the instruction being interpreted (zeroed where the next one starts):
+     * between instructions they hold whatever the last interpreted instruction left, which a compiled run does not
+     * produce. Not machine state, so a state does not carry them (rule 5). */
+    if (!s->bus_timing_active) { s->bus_master = 0; s->bus_cycles = 0; }
 }
 
 static void bridge_alog_drop(void);

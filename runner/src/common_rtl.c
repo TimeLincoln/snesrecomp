@@ -1782,6 +1782,10 @@ void RtlSaveExecutionState(SaveLoadInfo *sli) {
   rtl_rb_residue_capture(&r);
   r.cpu.ram = NULL; /* Never persist a process address. */
   interp_bridge_rb_state_clear_host_history(r.interp);
+  /* The chips' clock source is noted where an instruction (interpreter) or a block (compiled code) starts: at an edge
+   * it is the start of the last one, which differs by tier. Every consumer is reached through such a start or an
+   * interrupt entry, which note the clock first, so the clock itself is what a state records (rule 5). */
+  r.cpu.coprocessor_master_cycles = r.cpu.master_cycles;
   uint32 size = sizeof(r);
   sli->func(sli, &size, sizeof(size));
   sli->func(sli, &r, sizeof(r));
