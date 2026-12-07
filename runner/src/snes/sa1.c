@@ -3884,6 +3884,26 @@ bool sa1_cpu_irq_enabled(const Sa1 *sa1) {
   return sa1 && (sa1->io.cpu_irq_enable || sa1->io.chdma_irq_enable);
 }
 
+/* The quiet horizon of the S-CPU's IRQ line (design: the SA-1 announces its line changes as entries, plus "cannot change before T").
+ * Exact, with no SA-1 running: the line already high is no horizon (`now`); an enable clear holds it low until an S-CPU write; the
+ * SA-1 in a verified loop (loop_cert: it writes nothing, no DMA, no observer) cannot raise it until an S-CPU write it watches
+ * (those catch the SA-1 up first, sa1_cpu_write) or the timer matches, so the horizon is the timer's match (UINT64_MAX when none).
+ * Anything else: 0, the SA-1 must be run (announce: "run the publisher to min(limit, next change)"). */
+static uint64_t s_iq[6];   /* disabled, line high, held, not in a certified loop, timer bound, unbounded */
+void sa1_irq_quiet_stats(uint64_t out[6]) { for (int i = 0; i < 6; i++) out[i] = s_iq[i]; }
+uint64_t sa1_cpu_irq_quiet_until(const Sa1 *sa1_in, uint64_t now) {
+  Sa1 *sa1 = (Sa1 *)sa1_in;
+  if (!sa1 || !sa1_cpu_irq_enabled(sa1)) { s_iq[0]++; return UINT64_MAX; }
+  if ((sa1->io.cpu_irq_enable && sa1->io.cpu_irq_flag) || (sa1->io.chdma_irq_enable && sa1->io.chdma_irq_flag)) { s_iq[1]++; return now; }
+  if (sa1->io.sa1_reset || sa1->io.sa1_ready) { s_iq[2]++; return UINT64_MAX; }
+  if (!loop_cert(sa1, sa1->master_clock + 1)) { s_iq[3]++; return 0; }
+  const uint64_t tm = timer_clocks_to_match(sa1);
+  if (tm == UINT64_MAX) { s_iq[5]++; return UINT64_MAX; }
+  s_iq[4]++;
+  const uint64_t slack = SA1_CERT_SLACK;
+  return tm > slack ? sa1->master_clock + tm - slack : now;
+}
+
 bool sa1_cpu_irq_pending(const Sa1 *sa1) {
   /* The line can only change with the SA-1 running, and it is only seen through the enables, which the S-CPU sets. */
   if (sa1 && sa1->deferred && (sa1->io.cpu_irq_enable || sa1->io.chdma_irq_enable) && !loop_cert((Sa1 *)sa1, sa1->sync_clock)) {

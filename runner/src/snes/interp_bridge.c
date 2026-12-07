@@ -2752,9 +2752,11 @@ static struct {
 } s_alog;
 
 static unsigned long long s_pat_entries, s_pat_cycles, s_pat_plain_cycles;
+static unsigned long long s_blk_who[7], s_blk_gap[5];
 static unsigned long long s_blk_why[8], s_blk_entered, s_blk_insns, s_blk_declined, s_blk_due0, s_blk_due_n;   /* merged blocks: published, their instructions, refused, due-time recomputes that gave 0 / all */
 extern void sa1_grant_stats(uint64_t out[3]) __attribute__((weak));   /* test fixtures link without sa1.c */
 extern void sa1_loop_sleep_stats(uint64_t out[4]) __attribute__((weak));
+extern void sa1_irq_quiet_stats(uint64_t out[6]) __attribute__((weak));
 static void bridge_alog_report(void) {
     fprintf(stderr, "[aot_sa1_log] compiled_insns=%llu partial_flushes=%llu bad_record=%llu no_opcode=%llu prefix_differs=%llu "
             "length_differs=%llu settled_late=%llu bounce_settled=%llu foreign_flush=%llu dropped=%llu\n",
@@ -2763,6 +2765,8 @@ static void bridge_alog_report(void) {
     uint64_t gr[3] = {0, 0, 0}, ls[4] = {0, 0, 0, 0};
     if (sa1_grant_stats) sa1_grant_stats(gr);
     if (sa1_loop_sleep_stats) sa1_loop_sleep_stats(ls);
+    if (sa1_irq_quiet_stats) { uint64_t q[6]; sa1_irq_quiet_stats(q); fprintf(stderr, "[aot_irq_quiet] disabled=%llu line_high=%llu held=%llu not_in_loop=%llu timer_bound=%llu unbounded=%llu\n", (unsigned long long)q[0], (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4], (unsigned long long)q[5]); }
+    fprintf(stderr, "[aot_blk_due] who: lle=%llu refresh=%llu beam=%llu irqq=%llu latch=%llu apu=%llu wd=%llu gap<16=%llu <64=%llu <256=%llu <1024=%llu more=%llu\n", s_blk_who[1], s_blk_who[2], s_blk_who[3], s_blk_who[4], s_blk_who[5], s_blk_who[6], s_blk_who[0], s_blk_gap[0], s_blk_gap[1], s_blk_gap[2], s_blk_gap[3], s_blk_gap[4]);
     fprintf(stderr, "[aot_blk_why] per_insn=%llu chk=%llu pchook=%llu cycwatch=%llu guest/trace=%llu no_beam_refresh=%llu inirq=%llu quiet=%llu\n", s_blk_why[0], s_blk_why[1], s_blk_why[2], s_blk_why[3], s_blk_why[4], s_blk_why[5], s_blk_why[6], s_blk_why[7]);
     fprintf(stderr, "[aot_blk] entered=%llu insns=%llu declined=%llu due_recomputes=%llu due_zero=%llu\n", s_blk_entered, s_blk_insns, s_blk_declined, s_blk_due_n, s_blk_due0);
     fprintf(stderr, "[interp_sa1_queue] entries=%llu cycles=%llu mismatch=%llu per-cycle: pending %llu early %llu replay %llu size %llu refresh %llu\n", s_ib_entries, s_ib_cycles, s_ib_mismatch, s_ib_fallback[0], s_ib_fallback[1], s_ib_fallback[2], s_ib_fallback[3], s_ib_fallback[4]);
@@ -3182,15 +3186,16 @@ static uint64_t bridge_edge_due_impl(const CpuState *cpu, int mode) {
     if ((RtlGuestScopeActive && RtlGuestScopeActive()) || (&g_beam_trace && g_beam_trace)) { if (blk) s_blk_why[4]++; return 0; }
     if (!snes_refresh_at_beam()) { if (blk) s_blk_why[5]++; return 0; }
     uint64_t due = cpu->master_cycles + 65536u;   /* the watchdog tick */
-    if (s_lle_master_deadline && s_lle_master_deadline < due) due = s_lle_master_deadline;
+    int who = 0;
+    if (s_lle_master_deadline && s_lle_master_deadline < due) { due = s_lle_master_deadline; who = 1; }
     {
         extern uint64_t g_refresh_charged_upto;
         const uint64_t r = snes_next_refresh(g_snes, g_refresh_charged_upto > cpu->master_cycles ? cpu->master_cycles
                                                                                                  : g_refresh_charged_upto);
-        if (r < due) due = r;
+        if (r < due) { due = r; who = 2; }
     }
     const uint64_t beam = snes_next_beam_point(g_snes);
-    if (beam < due) due = beam;
+    if (beam < due) { due = beam; who = 3; }
     if (s_irq_next_latch) {
         /* mode 1: for a block entered with I set, which no IRQ is taken at or inside (irq_poll_i): the IRQ line and a coprocessor's
          * quiet horizon do not bound it (the head picks the due time by I, CPU_AOT_BLK_FITS) */
@@ -3199,16 +3204,17 @@ static uint64_t bridge_edge_due_impl(const CpuState *cpu, int mode) {
             const uint64_t q = mode == 2 ? cart_coproc_irq_quiet_until(g_snes->cart, cpu->master_cycles)
                                          : cart_coproc_quiet_until(g_snes->cart, cpu->master_cycles);
             if (q <= cpu->master_cycles) { if (mode == 2) s_blk_why[7]++; return 0; }
-            if (q < due) due = q;
+            if (q < due) { due = q; who = 4; }
         }
         const uint64_t latch = s_irq_next_latch();
-        if (latch && latch < due) due = latch;
+        if (latch && latch < due) { due = latch; who = 5; }
     }
     if (s_apu_pending_master) {
         const uint64_t thresh = bridge_bounce_flush_thresh();
         const uint64_t at = cpu->master_cycles + (thresh > s_apu_pending_master ? thresh - s_apu_pending_master : 0);
-        if (at < due) due = at;
+        if (at < due) { due = at; who = 6; }
     }
+    if (mode == 1) { s_blk_who[who]++; const uint64_t g = due - cpu->master_cycles; s_blk_gap[g < 16 ? 0 : g < 64 ? 1 : g < 256 ? 2 : g < 1024 ? 3 : 4]++; }
     return due;
 }
 uint64_t interp_bridge_edge_due(const CpuState *cpu) { return bridge_edge_due_impl(cpu, 0); }

@@ -337,7 +337,11 @@ uint64_t cart_coproc_irq_quiet_until(const Cart *cart_in, uint64_t now) {
   if (cart->cx4 && (t = cx4_quiet_until(cart->cx4, now)) < q) q = t;
   if (cart->dsp1 && (t = dsp1_quiet_until(cart->dsp1, now)) < q) q = t;
   if (cart->sdd1 && (t = sdd1_quiet_until(cart->sdd1, now)) < q) q = t;
-  if (sa1_cpu_irq_enabled(cart->sa1)) { cart_catch_up_coprocessors(cart); if (!sa1_quiescent(cart->sa1) && now < q) q = now; }
+  if (sa1_cpu_irq_enabled(cart->sa1)) {
+    t = sa1_cpu_irq_quiet_until(cart->sa1, now);   /* exact horizon (a verified loop, no SA-1 running) */
+    if (!t) { cart_catch_up_coprocessors(cart); if (!sa1_quiescent(cart->sa1)) t = now; else t = UINT64_MAX; }
+    if (t < q) q = t;
+  }
   return q;
 }
 
