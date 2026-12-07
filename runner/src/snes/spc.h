@@ -56,7 +56,15 @@ struct Spc {
 Spc* spc_init(Apu* apu);
 void spc_free(Spc* spc);
 void spc_reset(Spc* spc);
+/* Run one opcode, choosing the variant from TEST (apu.h pad[0]): for single steps. The run loops in apu.c and
+ * apu_native.inc choose once and call the variant functions below. */
 int spc_runOpcode(Spc* spc);
+/* The variant for TEST at its power-on value (pad[0] == 0 at the call): no wait-state or probe tests per access and none
+ * at the end. A TEST write inside it makes apu_cpuWrite end the loop that called it (apu.h inFastLoop) and the cost
+ * returned is the general one. */
+int spc_runOpcodeFast(Spc* spc);
+/* The general variant, for any TEST value. */
+int spc_runOpcodeGeneral(Spc* spc);
 /* Dry-run the next opcode without side effects: the last cycle (from the
  * opcode's first) on which it reads or writes $F4-$F7, or -1 if it does not. */
 int spc_probePortCycle(Spc* spc);

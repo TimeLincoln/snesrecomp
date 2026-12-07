@@ -456,10 +456,35 @@ extern uint64_t g_spc_pc_histogram[1];
 #endif
 extern int g_spc_pc_max_seen;
 
-void apu_cycle(Apu* apu) {
+/* The variant of the SPC core to run (spc.h): the general one when TEST is not at its power-on value. The run loops choose
+ * once per entry and again after an opcode reports that TEST left (fast loop) or returned to (general loop) its default. */
+#ifdef SNESRECOMP_SPC_BUS_LOG
+extern int g_spc_forceGeneral;  /* test seam (tests/spc): the general variant whatever TEST holds */
+#define APU_GENERAL(apu) ((apu)->pad[0] != 0 || g_spc_forceGeneral)
+#else
+#define APU_GENERAL(apu) ((apu)->pad[0] != 0)
+#endif
+
+/* A write to TEST ($F0) from inside the fast loop: pull the loop's end condition to now so the loop ends after this opcode
+ * (and, per-cycle, this cycle); the outer loop restores the real budget and chooses the variant again. Cold. */
+static void apu_leaveFastLoop(Apu* apu) {
+  apu->leaveFast = true;
+#if SNESRECOMP_APU_NATIVE
+  apu->runSaved = apu->runLeft;
+  apu->runLeft = 0;
+#else
+  apu->held = true;
+#endif
+}
+
+/* One APU cycle with the opcode variant fixed by the caller (a constant after inlining). The general variant returns true
+ * when TEST is back at its default after the opcode that has just started, so the loop chooses again; the fast one never
+ * does (a TEST write ends its loop through apu_leaveFastLoop). The cycle itself is complete either way. */
+static inline __attribute__((always_inline)) bool apu_cycle_impl(Apu* apu, const bool general) {
+  bool reselect = false;
   apu_drainPortQueue(apu);
   if(apu->cpuCyclesLeft == 0) {
-    if (apu_holdOpcode(apu)) { apu->held = true; return; }
+    if (apu_holdOpcode(apu)) { apu->held = true; return false; }
     { static long long lo = -2, hi = 0;
       if (lo == -2) { const char *e = getenv("SNESRECOMP_SPC_EXEC_LOG"); lo = -1; if (e) sscanf(e, "%lld-%lld", &lo, &hi); }
       if (lo >= 0 && (long long)apu->portClock >= lo && (long long)apu->portClock <= hi)
@@ -472,7 +497,12 @@ void apu_cycle(Apu* apu) {
     g_spc_pc_histogram[apu->spc->pc]++;
     if (apu->spc->pc > g_spc_pc_max_seen) g_spc_pc_max_seen = apu->spc->pc;
 #endif
-    apu->cpuCyclesLeft = spc_runOpcode(apu->spc);
+    if (general) {
+      apu->cpuCyclesLeft = (uint8_t)spc_runOpcodeGeneral(apu->spc);
+      reselect = !APU_GENERAL(apu);
+    } else {
+      apu->cpuCyclesLeft = (uint8_t)spc_runOpcodeFast(apu->spc);
+    }
   }
   apu->cpuCyclesLeft--;
 
@@ -497,6 +527,12 @@ void apu_cycle(Apu* apu) {
 
   apu->cycles++;
   apu->portClock++;
+  return reselect;
+}
+
+void apu_cycle(Apu* apu) {
+  if (APU_GENERAL(apu)) apu_cycle_impl(apu, true);
+  else apu_cycle_impl(apu, false);
 }
 
 #if SNESRECOMP_APU_NATIVE
@@ -507,7 +543,17 @@ void apu_runCycles(Apu* apu, uint32_t clocks) {
 #if SNESRECOMP_APU_NATIVE
   apu_runCycles_native(apu, clocks);
 #else
-  while (clocks-- && !apu->held) apu_cycle(apu);
+  while (clocks && !apu->held) {
+    if (APU_GENERAL(apu)) {
+      while (clocks && !apu->held) { clocks--; if (apu_cycle_impl(apu, true)) break; }
+    } else {
+      /* The fast loop's only end conditions are the budget and held; a TEST write sets held (apu_leaveFastLoop). */
+      apu->inFastLoop = true;
+      while (clocks && !apu->held) { clocks--; apu_cycle_impl(apu, false); }
+      apu->inFastLoop = false;
+      if (apu->leaveFast) { apu->leaveFast = false; apu->held = false; }
+    }
+  }
 #endif
 }
 
@@ -634,6 +680,7 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
        * timer enable pulls each stage-1 line low: a line that was high gives its falling-edge pulse. */
       if(apu->spc->p) break;
       apu_timersTo(apu, apu->spc->accessCycle);
+      if (__builtin_expect(apu->inFastLoop, 0)) apu_leaveFastLoop(apu);
       const bool was = apu_timerGate(apu);
       apu->pad[0] = (uint8_t)(val ^ APU_TEST_POWER);
       apu_refreshReadSpecial(apu);

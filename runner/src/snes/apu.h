@@ -54,6 +54,14 @@ struct Apu {
   /* Derived (not saved; apu_refreshReadSpecial): the IPL ROM is readable or TEST bit 2 makes RAM read $5A. The read
    * path tests this one byte and takes the slow cases out of line. */
   bool readSpecial;
+  /* Run-loop state (host scratch, not saved): the fast SPC loop is running (inFastLoop); a TEST write inside it set
+   * leaveFast and pulled the loop's end condition to now (native: runLeft clamped to 0 with the real budget in runSaved,
+   * per-cycle loop: held set); the outer loop clears them and selects the variant again. runLeft is the native loop's
+   * remaining clocks. */
+  bool inFastLoop;
+  bool leaveFast;
+  uint32_t runLeft;
+  uint32_t runSaved;
   /* Port event state stays after the main [ram,pad+6) region. Canonical
    * timer/DSP advance debt is serialized separately. Callback lead is host state, so the
    * queue and its mapping are deliberately reset rather than serialized. */
