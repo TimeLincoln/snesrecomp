@@ -365,6 +365,7 @@ bool sa1c_acc_slow(Sa1C *S, uint32_t a) {
   s_grant_want = 1;   /* the grant this query makes is for the accesses that follow (grants on demand) */
   const uint64_t end = S->clk + (uint64_t)access_cycles_at(sa1, a, S->clk, false) * SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
   s_grant_want = 0;
+  grant_flush(sa1);
   if (__builtin_expect(g_why_on, 0)) sa1c_aud_after(S, s_aud_m, s_aud_t0, s_aud_w);
   sa1c_refresh(S);
   if (end > S->lim_time) return false;
@@ -380,6 +381,7 @@ bool sa1c_fetch_slow(Sa1C *S, uint32_t a) {
   s_grant_want = 1;
   const uint64_t end = S->clk + (uint64_t)fetch_cycles(sa1, false, a, S->clk) * SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
   s_grant_want = 0;
+  grant_flush(sa1);
   if (__builtin_expect(g_why_on, 0)) sa1c_aud_after(S, s_aud_m, s_aud_t0, s_aud_w);
   sa1c_refresh(S);
   if (end > S->lim_time) return false;   /* the instruction is not made; sa1c_undo puts the controller back */

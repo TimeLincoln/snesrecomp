@@ -1154,6 +1154,17 @@ static void query_check_run(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1, uint
   abort();
 }
 #define query_check(sa1, memory, t0, t1, fast) do { if (__builtin_expect(s_qc_on != 0, 0)) query_check_run(sa1, memory, t0, t1, fast); } while (0)
+/* A compiled slow path's query may answer "free" several times (one per window it steps through); the grant is made once per memory,
+ * from the last of those answers, when the query is done (grant_flush). */
+static uint64_t s_gw_t0[4], s_gw_t1[4];
+static uint8_t s_gw_has;
+static void grant_flush(Sa1 *sa1) {
+  while (s_gw_has) {
+    const int m = __builtin_ctz(s_gw_has);
+    s_gw_has &= (uint8_t)(s_gw_has - 1u);
+    grant_make(sa1, m, s_gw_t0[m], s_gw_t1[m]);
+  }
+}
 static uint64_t cpu_busy_until(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
   if (t0 >= sa1->grant_from[memory] && t1 <= sa1->grant_until[memory] && sa1->grant_until[memory]) {   /* granted: free for the whole window */
     s_gr_hit++;
@@ -1172,7 +1183,7 @@ static uint64_t cpu_busy_until(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
   ans_note(memory, t0, t1, r);
 #endif
   query_check(sa1, memory, t0, t1, r);
-  if (!r && s_grant_want) grant_make(sa1, memory, t0, t1);
+  if (!r && s_grant_want) { s_gw_t0[memory] = t0; s_gw_t1[memory] = t1; s_gw_has |= (uint8_t)(1u << memory); }   /* the grant is made once, at the query's last free answer */
   return r;
 }
 static bool cpu_holds_fast(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) { return cpu_busy_until(sa1, memory, t0, t1) != 0; }
