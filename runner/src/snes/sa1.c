@@ -1394,6 +1394,7 @@ static int sa1_event(Sa1 *sa1, uint32_t cycles, bool access) {
     return 2;
   }
   sa1->ev_clock = end;
+  sa1->step.value[i] = 0;   /* only a read has a value: not what an earlier instruction left here (a save holds the array) */
   sa1->tpl_k[i] = 0;
   sa1->tpl_a[i] = cycles * SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
   sa1->step.end[i] = (uint16_t)(end - sa1->step.start);
