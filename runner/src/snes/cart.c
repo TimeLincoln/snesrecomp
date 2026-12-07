@@ -141,13 +141,14 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
   if (type == CART_SA1) {
     cart->sa1 = sa1_create(cart->rom, cart->romSize,
                            cart->ram, cart->ramSize);
-    s_log_hash_on = cart_log_hash_enabled();
   }
   /* The central bus queue is on every board (cpu_log.h); the S-CPU's instructions publish where a chip consumes them. */
   cart->noteCpuCycle = cart_note_cpu_cycle;
   cart->noteCpuPattern = cart_note_cpu_pattern;
   cart->logPublishes = type == CART_SUPERFX || type == CART_CX4 || type == CART_DSP1 || type == CART_DSP1_HIROM || type == CART_SDD1 ||
                        type == CART_SA1;
+  s_log_hash_on = cart_log_hash_enabled();
+  cart->logLean = !cart->sa1 && !s_log_hash_on;
   cart->lazyTarget = 0;
   cart->lazyClock = 0;   /* fresh chips are at clock 0 */
   cart->coprocIrq = cart->superfx ? (const volatile uint8_t *)&cart->superfx->irq_pending

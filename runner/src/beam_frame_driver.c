@@ -7,6 +7,7 @@
  * (tools/mesen_scene, irq_log=1): 2-4 IRQs per field at those lines. Each
  * rule below is a way the scaffold's earlier driver broke that chain. */
 #include "beam_frame_driver.h"
+#include "snes/cpu_log.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -168,7 +169,7 @@ static uint64_t s_wai_rise;
  * 6-clock cycles on the address of its last cycle from the end of WAI's own cycles. */
 static void wai_note_idle(uint64_t at, bool begin) {
   if (!g_snes || !g_snes->cart || !g_snes->cart->noteCpuCycle) return;
-  g_snes->cart->noteCpuCycle(g_snes->cart, at, begin ? BFD_WAI_IDLE_CLOCKS : 0, 0,
+  cpu_log_append(g_snes->cart, at, begin ? BFD_WAI_IDLE_CLOCKS : 0, 0,
                              begin ? SA1_CPU_CYCLE_IDLE : SA1_CPU_CYCLE_IDLE_END);
 }
 
@@ -444,10 +445,10 @@ static void interrupt_log_sequence(uint64_t start, uint64_t refresh_mark, unsign
   uint64_t t = start;
   bool placed = !extra;
   for (unsigned i = 0; i < n; i++) {
-    g_snes->cart->noteCpuCycle(g_snes->cart, t, len[i], adr[i], SA1_CPU_CYCLE_BUS);
+    cpu_log_append(g_snes->cart, t, len[i], adr[i], SA1_CPU_CYCLE_BUS);
     t += len[i];
     if (!placed && (point <= t || i + 1 == n)) {
-      g_snes->cart->noteCpuCycle(g_snes->cart, t, extra > 0xffffffffu ? 0xffffffffu : (uint32_t)extra, adr[i], SA1_CPU_CYCLE_REFRESH);
+      cpu_log_append(g_snes->cart, t, extra > 0xffffffffu ? 0xffffffffu : (uint32_t)extra, adr[i], SA1_CPU_CYCLE_REFRESH);
       t += extra;
       placed = true;
     }

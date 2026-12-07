@@ -271,11 +271,11 @@ static uint64_t s_ses_halts, s_ses_cut, s_ses_refresh_shared, s_ses_clamped;
 static void ses_publish_refresh(uint64_t at, uint32_t adr) {
     const Cart *c = g_snes->cart;
     if (c->logRefreshEnd > at && c->logRefreshStart < at + 40u) { s_ses_refresh_shared++; return; }
-    g_snes->cart->noteCpuCycle(g_snes->cart, at, 40u, adr, SA1_CPU_CYCLE_REFRESH);
+    cpu_log_append(g_snes->cart, at, 40u, adr, SA1_CPU_CYCLE_REFRESH);
 }
 static void ses_publish_next(uint64_t at, uint32_t pc) {
     s_ses_busy = true;
-    g_snes->cart->noteCpuCycle(g_snes->cart, at, bridge_region_speed(pc), pc, SA1_CPU_CYCLE_NEXT);
+    cpu_log_append(g_snes->cart, at, bridge_region_speed(pc), pc, SA1_CPU_CYCLE_NEXT);
     s_ses_busy = false;
 }
 /* A halt of `length` clocks from `start` (HDMA, general DMA), noted before its stretches are published. */
@@ -353,7 +353,7 @@ static void bridge_sa1_publish_cycle(uint64_t i0, uint32_t off, unsigned length,
         s_sa1_refresh_pending = false;
         ses_publish_refresh(i0 + off, s_sa1_bus_adr);
     }
-    g_snes->cart->noteCpuCycle(g_snes->cart, i0 + off + (logged ? 40u : 0u), length, s_sa1_bus_adr, SA1_CPU_CYCLE_BUS);
+    cpu_log_append(g_snes->cart, i0 + off + (logged ? 40u : 0u), length, s_sa1_bus_adr, SA1_CPU_CYCLE_BUS);
     s_ses_end = i0 + off + (logged ? 40u : 0u) + length;
     if (!logged && point <= off + length) {
         s_sa1_refresh_logged = true;

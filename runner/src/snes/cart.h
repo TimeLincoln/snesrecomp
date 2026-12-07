@@ -63,6 +63,7 @@ struct Cart {
    * (interpreted and compiled). Without one the queue keeps no history and the S-CPU's instruction cycles are not published. */
   uint64_t logAccessStart;
   bool logPublishes;
+  bool logLean;   /* no consumer keeps history (no SA-1 ring, no hash): cpu_log_append only moves the frontier */
   uint64_t logLastStart, logEnd, logIncoming;   /* logIncoming: the start of the entry being appended (for the cycle-log hook) */
   uint64_t logRefreshStart, logRefreshEnd;   /* the latest refresh entry */
   bool logPred;

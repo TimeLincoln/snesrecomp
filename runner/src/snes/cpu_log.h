@@ -14,6 +14,7 @@
 #define SNESRECOMP_CPU_LOG_H
 
 #include "cart.h"
+#include "sa1.h"
 #include <stdio.h>
 
 #if defined(SNESRECOMP_LOG_CHECK) || !defined(NDEBUG)
@@ -23,6 +24,17 @@
 #endif
 
 static inline void cpu_log_append(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind) {
+#if !CPU_LOG_CHECK
+  /* A board where no consumer needs history (no SA-1 ring, no cycle hook, no hash): the append only moves the frontier and notes
+   * the access time, a couple of stores, and the same values cpu_log_admit leaves (a confirmed predicted fetch repeats its
+   * start and end). Check builds take the one full path so the order assertion covers every producer. */
+  if (cart->logLean && !cart->cycleLogHook) {
+    if (kind == SA1_CPU_CYCLE_HALT || (!length && kind != SA1_CPU_CYCLE_IDLE_END)) return;
+    if (kind == SA1_CPU_CYCLE_BUS) cart->logAccessStart = start;
+    if (kind != SA1_CPU_CYCLE_IDLE_END) { cart->logLastStart = start; cart->logEnd = start + length; }
+    return;
+  }
+#endif
   cart->noteCpuCycle(cart, start, length, address, kind);
 }
 

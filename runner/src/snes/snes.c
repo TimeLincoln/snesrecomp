@@ -8,6 +8,7 @@
 #include <assert.h>
 #include <time.h>
 #include "snes.h"
+#include "cpu_log.h"
 #include "cpu.h"
 #include "apu.h"
 #include "dma.h"
@@ -1152,7 +1153,7 @@ static void snes_note_halt(const Snes *snes, uint64_t start, uint64_t length) {
   extern void interp_bridge_note_halt(uint64_t start, uint64_t length) __attribute__((weak));
   if (interp_bridge_note_halt) interp_bridge_note_halt(start, length);
   if (!snes->cart || !snes->cart->noteCpuCycle) return;
-  snes->cart->noteCpuCycle(snes->cart, start, length > 0xffffffffu ? 0xffffffffu : (uint32_t)length, 0,
+  cpu_log_append(snes->cart, start, length > 0xffffffffu ? 0xffffffffu : (uint32_t)length, 0,
                            SA1_CPU_CYCLE_HALT);
 }
 
@@ -1163,7 +1164,7 @@ static void snes_note_halt(const Snes *snes, uint64_t start, uint64_t length) {
 #define SNES_DMA_HOLD_ADDRESS 0x002100u
 static void snes_note_dma_hold(const Snes *snes, uint64_t from, uint64_t to) {
   if (!snes->cart || !snes->cart->noteCpuCycle || to <= from) return;
-  snes->cart->noteCpuCycle(snes->cart, from, to - from > 0xffffffffu ? 0xffffffffu : (uint32_t)(to - from),
+  cpu_log_append(snes->cart, from, to - from > 0xffffffffu ? 0xffffffffu : (uint32_t)(to - from),
                            SNES_DMA_HOLD_ADDRESS, SA1_CPU_CYCLE_DMA);
 }
 /* The bus slots of the HDMA work just done, starting at `base`, for the SA-1. The slots are the work's
@@ -1179,7 +1180,7 @@ static void snes_note_hdma_cycles(const Snes *snes, uint64_t halt_start, uint64_
     if (slots[i].offset >= work) continue;
     const uint32_t length = slots[i].offset + slots[i].length > work ? work - slots[i].offset : slots[i].length;
     snes_note_dma_hold(snes, cursor, base + slots[i].offset);
-    snes->cart->noteCpuCycle(snes->cart, base + slots[i].offset, length, slots[i].address,
+    cpu_log_append(snes->cart, base + slots[i].offset, length, slots[i].address,
                              SA1_CPU_CYCLE_DMA);
     if (base + slots[i].offset + length > cursor) cursor = base + slots[i].offset + length;
   }
@@ -1211,7 +1212,7 @@ static void snes_dma_note_slot(Snes *snes, uint32_t clocks, uint32_t address) {
   const uint64_t end = s_master_clock_charge_hook ? rtl_cpu_master_now() + s_dma_note_lead
                                                   : snes->beamMasterLast;
   if (!snes_refresh_at_beam()) {
-    snes->cart->noteCpuCycle(snes->cart, end - clocks, clocks, address, SA1_CPU_CYCLE_DMA);
+    cpu_log_append(snes->cart, end - clocks, clocks, address, SA1_CPU_CYCLE_DMA);
     return;
   }
   uint64_t from = end - clocks + s_dma_refresh_shift;
@@ -1226,7 +1227,7 @@ static void snes_dma_note_slot(Snes *snes, uint32_t clocks, uint32_t address) {
     extern uint32_t interp_bridge_sa1_log_shift(void) __attribute__((weak));
     const uint32_t logged = interp_bridge_sa1_log_shift ? interp_bridge_sa1_log_shift() : 0u;
     if (s_master_clock_charge_hook && !logged && snes_next_refresh(snes, rtl_cpu_master_now() - 1u) < from) {
-      snes->cart->noteCpuCycle(snes->cart, from, 40u, address, SA1_CPU_CYCLE_REFRESH);
+      cpu_log_append(snes->cart, from, 40u, address, SA1_CPU_CYCLE_REFRESH);
       s_dma_refresh_shift += 40u;
       from += 40u;
       to += 40u;
@@ -1234,14 +1235,14 @@ static void snes_dma_note_slot(Snes *snes, uint32_t clocks, uint32_t address) {
   }
   while (s_dma_refresh_next <= to) {
     const uint64_t point = s_dma_refresh_next;
-    if (point > from) snes->cart->noteCpuCycle(snes->cart, from, (uint32_t)(point - from), address, SA1_CPU_CYCLE_DMA);
-    snes->cart->noteCpuCycle(snes->cart, point, 40u, address, SA1_CPU_CYCLE_REFRESH);
+    if (point > from) cpu_log_append(snes->cart, from, (uint32_t)(point - from), address, SA1_CPU_CYCLE_DMA);
+    cpu_log_append(snes->cart, point, 40u, address, SA1_CPU_CYCLE_REFRESH);
     s_dma_refresh_shift += 40u;
     from = point + 40u;
     to += 40u;
     s_dma_refresh_next = snes_next_refresh(snes, point);
   }
-  if (to > from) snes->cart->noteCpuCycle(snes->cart, from, (uint32_t)(to - from), address, SA1_CPU_CYCLE_DMA);
+  if (to > from) cpu_log_append(snes->cart, from, (uint32_t)(to - from), address, SA1_CPU_CYCLE_DMA);
 }
 static void snes_dma_byte_slot(Snes *snes, uint32_t clocks) { snes_dma_note_slot(snes, clocks, dma_slot_address(snes->dma)); }
 /* The set-up and tail of a general DMA: the bus is held, nothing on a shared memory (snes_note_dma_hold). */

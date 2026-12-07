@@ -675,6 +675,12 @@ echo "=== S-CPU bus-time log: the one append call ==="
     "$ROOT/tests/cart/cpu_log_test.c" \
     "$ROOT/runner/src/snes/cart.c" \
     $GC_SECTIONS_LINKER -o "$OUT/cpu_log_test"
+"$CC" -std=c11 -Wall -Wextra -O1 -DNDEBUG -ffunction-sections -fdata-sections \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
+    "$ROOT/tests/cart/cpu_log_lean_test.c" \
+    "$ROOT/runner/src/snes/cart.c" \
+    $GC_SECTIONS_LINKER -o "$OUT/cpu_log_lean_test"
+"$OUT/cpu_log_lean_test"
 "$OUT/cpu_log_test"
 
 echo "=== LoROM Game Pak RAM read/write symmetry ==="
