@@ -29,6 +29,7 @@
 #include "snes/ppu.h"
 #include "snes/dma.h"
 #include "snes/cart.h"
+#include "snes/cpu_log.h"
 #include "snes/dsp1.h"
 #include "snes/interp816.h"
 #include "types.h"
@@ -392,6 +393,10 @@ static bool run_one_frame(void) {
         cosim_insn(((uint32_t)cpu->k << 16) | (uint32_t)cpu->pc);
         s_pc_ring[s_pc_seq++ & 31u] =
             ((uint32_t)cpu->k << 16) | (uint32_t)cpu->pc;
+        /* The reference model times a whole instruction at once: it publishes the instruction's start (its opcode fetch) to the
+         * queue, the time every cartridge access inside it is synced to. */
+        if (snes->cart && snes->cart->noteCpuCycle)
+            cpu_log_append(snes->cart, g_ref_master_cycles, 8u, ((uint32_t)cpu->k << 16) | cpu->pc, SA1_CPU_CYCLE_BUS);
         int cyc = interp816_runOpcode(cpu);         /* CPU bus cycles */
         s_cpu_insns++;
         if (cyc <= 0) cyc = 1;
@@ -453,7 +458,6 @@ int main(int argc, char **argv) {
     if (!data) { fprintf(stderr, "ref: cannot read ROM '%s'\n", rom); return 1; }
 
     g_snes = snes_init(g_ram);
-    cart_set_master_clock_source(g_snes->cart, &g_ref_master_cycles);
     g_ppu = g_snes->ppu;
     if (!snes_loadRom(g_snes, data, (int)size)) { fprintf(stderr, "ref: loadRom failed\n"); return 1; }
     snes_reset(g_snes, true);

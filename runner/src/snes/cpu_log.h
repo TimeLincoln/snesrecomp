@@ -14,6 +14,7 @@
 #define SNESRECOMP_CPU_LOG_H
 
 #include "cart.h"
+#include <stdio.h>
 
 #if defined(SNESRECOMP_LOG_CHECK) || !defined(NDEBUG)
 #define CPU_LOG_CHECK 1
@@ -27,10 +28,16 @@ static inline void cpu_log_append(Cart *cart, uint64_t start, uint32_t length, u
 
 /* One compiled instruction's bus cycles (back to back from `start`) as one entry, through the same append point: every cycle is
  * admitted exactly as cpu_log_append would admit it (order, hash, anticipated fetch), the SA-1's ring stores the entry once. SA-1
- * boards only (cart->noteCpuPattern is NULL otherwise). */
+ * the other consumers read the frontier and the access time only. */
 static inline void cpu_log_append_pattern(Cart *cart, uint64_t start, const struct Sa1Pattern *pattern) {
   cart->noteCpuPattern(cart, start, pattern);
 }
+
+/* The time of the S-CPU access in flight: the start of the bus cycle entry the producer published for it before the access reached
+ * the cartridge (interpreted: as the cycle is made; compiled: through the access, the presync hook of the board). The cartridge
+ * syncs every chip to this time (cart.c, cart_sync_access); no other copy of "now" is read. Equal to the clock where the log
+ * restarted until a bus cycle is published. */
+static inline uint64_t cpu_log_access_time(const Cart *cart) { return cart->logAccessStart; }
 
 /* The end of the published log (the frontier), 0 when nothing was published. */
 static inline uint64_t cpu_log_frontier(const Cart *cart) { return cart->logEnd; }

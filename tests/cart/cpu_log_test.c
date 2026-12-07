@@ -125,6 +125,34 @@ int main(void) {
     check(c->logOrderViolations == 0 && c->logCount == fresh_run.logCount && c->logEnd == fresh_run.logEnd &&
           c->logLastStart == fresh_run.logLastStart, "after a restart the log equals a fresh run from that clock, order check clean");
   }
+  /* the queue is on every board (cart_load sets the append point); the S-CPU's instructions publish where a chip consumes them.
+   * Producers of every kind append in start order through the one point on each board: the order check is clean everywhere, the
+   * frontier is the end of the latest entry, and the access time is the latest bus cycle's start (not a stretch's, not a refresh's). */
+  {
+    static uint8_t rom[0x8000], ram[0x2000];
+    static const int kinds[] = { CART_LOROM, CART_SUPERFX, CART_CX4, CART_SDD1, CART_SA1 };
+    for (unsigned b = 0; b < sizeof kinds / sizeof *kinds; b++) {
+      static Cart board;
+      memset(&board, 0, sizeof board);
+      cart_load(&board, kinds[b], rom, sizeof rom, sizeof ram);
+      c = &board;
+      check(c->noteCpuCycle == cart_note_cpu_cycle && c->noteCpuPattern == cart_note_cpu_pattern, "the append point is set on every board");
+      check(c->logPublishes == (kinds[b] != CART_LOROM), "S-CPU instructions publish on boards with a consumer only");
+      cpu_log_restart(c, 100);
+      check(cpu_log_access_time(c) == 100, "the access time starts at the restart clock");
+      cpu_log_append(c, 100, 8, 0x008000, SA1_CPU_CYCLE_BUS);           /* S-CPU, interpreted or compiled */
+      check(cpu_log_access_time(c) == 100, "a bus cycle is the access time");
+      cpu_log_append(c, 108, 40, 0x008001, SA1_CPU_CYCLE_REFRESH);      /* refresh */
+      cpu_log_append(c, 148, 16, 0x002100, SA1_CPU_CYCLE_DMA);          /* DMA / HDMA slot */
+      cpu_log_append(c, 164, 8, 0x00fffe, SA1_CPU_CYCLE_BUS);           /* interrupt entry cycle */
+      cpu_log_append(c, 172, 6, 0, SA1_CPU_CYCLE_IDLE);                 /* wait */
+      check(cpu_log_access_time(c) == 164, "refresh, DMA and idle are not accesses");
+      check(c->logOrderViolations == 0 && c->logCount == 5 && cpu_log_frontier(c) == 178, "producers in start order: clean, frontier at the end");
+      cpu_log_append(c, 170, 8, 0x008000, SA1_CPU_CYCLE_BUS);           /* a producer behind the frontier's latest start: a violation */
+      check(c->logOrderViolations == 1, "an out-of-order producer trips the check on every board");
+    }
+  }
+
   /* reset: the entries before are gone */
   c = fresh();
   cpu_log_append(c, 9000, 8, 0x008000, SA1_CPU_CYCLE_BUS);

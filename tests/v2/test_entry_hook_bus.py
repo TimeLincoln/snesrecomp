@@ -50,7 +50,6 @@ void ObserveEntry(const CpuState *cpu, uint32 pc) {
                 entry_state.emulation!=before.emulation ||
                 entry_state.cycles!=before.cycles ||
                 entry_state.master_cycles!=before.master_cycles ||
-                entry_state.coprocessor_master_cycles!=before.coprocessor_master_cycles ||
                 result!=RECOMP_RETURN_NORMAL || g_other_exits ||
                 cpu.S!=before.S+frame ||
                 cpu.PB!=before.PB || /* paired caller owns PB restoration */

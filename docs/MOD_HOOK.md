@@ -125,7 +125,6 @@ and one branch:
       if (_mh == 0x90A41Cu) goto L_A41C_M0X0;
       if (_mh == 0x90A47Bu) goto L_A47B_M0X0;
     }
-    cpu->coprocessor_master_cycles = cpu->master_cycles;
     cpu->cycles += ...;
 ```
 

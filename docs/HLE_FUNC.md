@@ -184,8 +184,8 @@ scheduler's frame deadline, and coprocessors. Charging nothing is not a crash,
 but the frame boundary moves and bit-exact comparison with the plain build is
 lost. The stub also never checks `interp_bridge_lle_master_deadline_reached`.
 A helper that runs for a long time inside the LLE scheduler should yield
-through `interp_bridge_lle_yield_unwind` as generated blocks do. Any coprocessor
-access needs `cpu->coprocessor_master_cycles` latched first.
+through `interp_bridge_lle_yield_unwind` as generated blocks do. A coprocessor
+access is synced to the time of its own entry in the central bus queue (designs/central-queue.md); nothing is latched by hand.
 
 ### State
 

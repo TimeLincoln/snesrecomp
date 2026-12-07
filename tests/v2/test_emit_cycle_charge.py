@@ -25,9 +25,8 @@ def test_linear_block_charges_static_cycles():
     # The same bank-0 body can execute through its FastROM bank-80 mirror.
     charge = "cpu_clock_charge(cpu, 11 * ((g_memsel && (cpu->PB & 0x80)) ? 6 : 8));"
     assert charge in src, src
-    assert src.index(
-        "cpu->coprocessor_master_cycles = cpu->master_cycles;"
-    ) < src.index(charge), src
+    # No copy of "now" for the cartridge is emitted: the chips sync to the access's entry in the queue.
+    assert "coprocessor_master_cycles" not in src, src
 
 
 def test_width_widens_static_charge():

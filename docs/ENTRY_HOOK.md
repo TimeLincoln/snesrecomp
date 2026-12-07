@@ -101,7 +101,6 @@ deadline check and before the block's static cycle charge:
       return interp_bridge_lle_yield_unwind(cpu, ...0x9437u);
     }
     HostSawSpriteList(cpu, 0x009437u);
-    cpu->coprocessor_master_cycles = cpu->master_cycles;
     cpu->cycles += ...;
 ```
 

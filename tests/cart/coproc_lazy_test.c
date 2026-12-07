@@ -103,7 +103,6 @@ typedef enum { K_GSU, K_CX4, K_DSP_HLE, K_DSP_LLE, K_SDD1 } Kind;
 
 static void twin_init(Twin *t, Kind k) {
   memset(t, 0, sizeof(*t));
-  t->cart.masterClock = &t->clock;
   t->cart.rom = k == K_GSU ? gsu_rom : cx4_rom;
   t->cart.romSize = k == K_GSU ? sizeof gsu_rom : sizeof cx4_rom;
   t->cart.ram = t->ram;
@@ -165,6 +164,7 @@ static void chip_rw_target(Kind k, unsigned r, uint8_t *bank, uint16_t *adr) {
 
 static void do_tick(Twin *t, uint64_t clk, int eager) {
   t->clock = clk;
+  t->cart.logAccessStart = clk;   /* the access's entry in the queue */
   cart_sync_coprocessors(&t->cart, clk);
   if (eager) cart_catch_up_coprocessors(&t->cart);
 }
@@ -312,7 +312,7 @@ static void test_gsu_long(uint8_t hi, uint64_t end) {
     static Twin tw;
     twin_init(&tw, K_GSU);
     cart_write(&tw.cart, 0, 0x3034, 0); cart_write(&tw.cart, 0, 0x301e, 0); cart_write(&tw.cart, 0, 0x301f, hi);
-    tw.clock = 0; cart_sync_coprocessors(&tw.cart, end);
+    tw.clock = 0; tw.cart.logAccessStart = 0; cart_sync_coprocessors(&tw.cart, end);
     cart_catch_up_coprocessors(&tw.cart);
     check(tw.cart.superfx->master_clock == end, "superfx: chunked catch-up reaches the target");
     check(tw.cart.superfx->instruction_count == a->instruction_count,
@@ -492,9 +492,58 @@ static void test_cx4_status_samples(void) {
   }
 }
 
+/* A chip is synced to its access's own time: the start of the bus cycle entry the producer published for the access (cpu_log.h,
+ * cart_sync_access). The cart is given entries in start order through the append point; a register read after each entry leaves
+ * the chip at that entry's start, whatever boundary syncs ran before (a boundary at the end of the instruction, ahead of the access,
+ * leaves the chip where it is: never set back). */
+static void test_access_time(Kind k, const char *name) {
+  static Twin t;
+  twin_init(&t, k);
+  twin_irq_wire(&t);
+  t.cart.noteCpuCycle = cart_note_cpu_cycle;
+  t.cart.noteCpuPattern = cart_note_cpu_pattern;
+  t.cart.logPublishes = 1;
+  uint8_t bank; uint16_t adr;
+  chip_rw_target(k, 1, &bank, &adr);
+  char what[160];
+  uint64_t at = 5000;
+  cpu_log_restart(&t.cart, at);
+  for (unsigned i = 0; i < 40; i++) {
+    at += 8 + (rng() % 700);
+    cpu_log_append(&t.cart, at, 8, 0x008000 + i, SA1_CPU_CYCLE_BUS);
+    check(cpu_log_access_time(&t.cart) == at, "the access time is the bus entry's start");
+    (void)cart_read(&t.cart, bank, adr);
+    if (k != K_SDD1) {
+      /* the chip is run to its access's time (it ends inside its own instruction past it: lazyClock is the target it was synced to) */
+      snprintf(what, sizeof what, "%s: the chip is synced to its access's published time (%llu, target %llu)", name,
+               (unsigned long long)at, (unsigned long long)t.cart.lazyClock);
+      check(t.cart.lazyClock == at && cart_chip_clock(&t.cart) >= at, what);
+    }
+    /* a DMA stretch and a refresh between the accesses are not an access: the time stays the bus entry's */
+    cpu_log_append(&t.cart, at + 8, 40, 0, SA1_CPU_CYCLE_REFRESH);
+    cpu_log_append(&t.cart, at + 48, 16, 0x2100, SA1_CPU_CYCLE_DMA);
+    check(cpu_log_access_time(&t.cart) == at, "a stretch is not an access");
+    at += 64;
+    /* the boundary sync at the end of the instruction runs ahead of the next access: an access before it does not set the chip back */
+    cart_sync_coprocessors(&t.cart, (i & 1) ? at + 100 : at);
+    if (k != K_SDD1 && (i & 1)) {
+      cpu_log_append(&t.cart, at + 4, 8, 0x008000, SA1_CPU_CYCLE_BUS);
+      (void)cart_read(&t.cart, bank, adr);
+      check(t.cart.lazyClock == at + 100, "an access inside a span already synced never sets the chip back");
+      at += 100;
+    }
+  }
+  twin_free(&t);
+}
+
 int main(void) {
   build_gsu_rom();
   build_cx4_rom();
+  test_access_time(K_GSU, "superfx");
+  test_access_time(K_CX4, "cx4");
+  test_access_time(K_DSP_HLE, "dsp1 hle");
+  test_access_time(K_DSP_LLE, "dsp1 lle");
+  test_access_time(K_SDD1, "sdd1");
   test_irq_possible();
   test_long_equals_steps();
   test_cx4_status_samples();

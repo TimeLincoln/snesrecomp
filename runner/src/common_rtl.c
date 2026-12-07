@@ -1782,10 +1782,6 @@ void RtlSaveExecutionState(SaveLoadInfo *sli) {
   rtl_rb_residue_capture(&r);
   r.cpu.ram = NULL; /* Never persist a process address. */
   interp_bridge_rb_state_clear_host_history(r.interp);
-  /* The chips' clock source is noted where an instruction (interpreter) or a block (compiled code) starts: at an edge
-   * it is the start of the last one, which differs by tier. Every consumer is reached through such a start or an
-   * interrupt entry, which note the clock first, so the clock itself is what a state records (rule 5). */
-  r.cpu.coprocessor_master_cycles = r.cpu.master_cycles;
   uint32 size = sizeof(r);
   sli->func(sli, &size, sizeof(size));
   sli->func(sli, &r, sizeof(r));
@@ -2125,10 +2121,8 @@ void WriteReg(uint16 reg, uint8 value) {
     return;
   }
   if (reg >= 0x3000 && reg < 0x3300 && g_snes->cart->type == CART_SUPERFX) {
-    /* AOT code reaches the GSU through this direct-register fast path rather
-     * than the normal CPU bus.  Bring the coprocessor up to the CPU's current
-     * master clock before either side observes or changes its registers. */
-    cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
+    /* AOT code reaches the GSU through this direct-register fast path rather than the normal CPU bus; cart_write syncs the chip to
+     * the access's own time, taken from its entry in the queue. */
     cart_write(g_snes->cart, 0, reg, value);
   } else if (reg >= 0x2100 && reg < 0x2140) {
     ppu_write(g_ppu, reg & 0xff, value);   /* journals itself */
@@ -2164,7 +2158,6 @@ void WriteReg(uint16 reg, uint8 value) {
      * $4804-$4807 MMC selects were silently dropped and the chip could
      * never activate (Star Ocean's boot hung in the SPC700 upload feeding
      * it raw compressed data). */
-    cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
     cart_write(g_snes->cart, 0, reg, value);
   }
   debug_server_on_reg_write(reg, value);
@@ -2193,7 +2186,6 @@ uint8 ReadRegOpenBus(uint16 reg, uint8 open_bus) {
                  (reg >= 0x4200 && reg < 0x4220)))
     snes_sync_master_clock(g_snes, g_cpu.master_cycles);
   if (reg >= 0x3000 && reg < 0x3300 && g_snes->cart->type == CART_SUPERFX) {
-    cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
     return cart_read(g_snes->cart, 0, reg);
   }
   if (reg >= 0x2100 && reg < 0x2140) {
@@ -2227,7 +2219,6 @@ uint8 ReadRegOpenBus(uint16 reg, uint8 open_bus) {
              g_snes->cart->type == CART_SDD1) {
     /* S-DD1 register reads: mirror the write path so ioRead (bsnes)
      * semantics apply under the interpreter instead of returning open bus. */
-    cart_sync_coprocessors(g_snes->cart, g_cpu.master_cycles);
     return cart_read(g_snes->cart, 0, reg);
   }
   return open_bus;

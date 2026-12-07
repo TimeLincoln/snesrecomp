@@ -2532,13 +2532,9 @@ def emit_function(rom: bytes, bank: int, start: int,
                                        local_labels, func_name))
         if block_pc24 in hook_by_pc24:
             src.append(f'    {hook_by_pc24[block_pc24]}(cpu, 0x{block_pc24:06X}u);')
-        # Cartridge coprocessors observe CPU bus accesses no earlier than this
-        # architectural block boundary. The aggregate static charge below
-        # advances the frame clock to the end of the block before its emitted
-        # operations run; exposing that future timestamp to DSP-1 can let
-        # firmware consume a word before the CPU has written it.
-        src.append(
-            '    cpu->coprocessor_master_cycles = cpu->master_cycles;')
+        # No copy of "now" is written for the cartridge: a coprocessor is synced to the time of the access's own entry in the
+        # central bus queue (designs/central-queue.md), never to the block's end that the static charge below advances the
+        # frame clock to.
         # Axis-2: charge this block's static 65816 CPU cycles as one constant
         # add (recompiler/snes_cycles.py). Near-free. Runtime-only modifiers
         # (D.l/page-cross/branch-taken) are charged dynamically in block_lines.

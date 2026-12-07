@@ -2369,7 +2369,8 @@ int main(int argc, char **argv) {
         interp_bridge_set_master_deadline(0);
         g_aot_deadline_unwind = 0; g_aot_paced_boundary = 0;
         g_test_line_at = 0; g_test_line_byte = 0;
-        g_test_cart.sa1 = NULL; g_test_cart.coprocIrq = NULL;
+        g_test_cart.sa1 = NULL;
+        g_test_cart.logPublishes = false; g_test_cart.coprocIrq = NULL;
       }
     }
 
@@ -2712,19 +2713,19 @@ int main(int argc, char **argv) {
       interp_bridge_set_master_deadline(0);
       g_test_resume_count = 0; g_s8r_frame = 0; }
 
-    /* S8p on coprocessor carts: the step runs in place only where the chip's
-     * sync is by clock alone and the chip is stopped (GSU, Cx4); refused for an
-     * SA-1 (its cycle log: noteCpuCycle) and for a running chip. */
+    /* S8p on coprocessor carts: a step in place publishes nothing to the central bus queue, so it is refused on every board that has
+     * a consumer of the S-CPU's cycles or of an access's time (cart.logPublishes: SA-1, GSU, Cx4, ...), stopped chip or not. */
     { static uint8_t placeholder;
       static uint8_t cx4_rom[0x10000], cx4_ram[0x2000];
       Cx4 *cx4 = cx4_create(cx4_rom, sizeof cx4_rom, cx4_ram, sizeof cx4_ram);
       struct { const char *what; int expect; } cs[] = {
-          {"GSU stopped", 1}, {"GSU running", 0}, {"Cx4 halted", 1}, {"Cx4 running", 0}, {"SA-1", 0} };
+          {"GSU stopped", 0}, {"GSU running", 0}, {"Cx4 halted", 0}, {"Cx4 running", 0}, {"SA-1", 0} };
       for (unsigned k = 0; k < sizeof cs / sizeof *cs; k++) {
         extern int g_tier2_capture_active;
         const int capture_saved = g_tier2_capture_active;
         g_tier2_capture_active = 0;
         g_test_cart.superfx = NULL; g_test_cart.cx4 = NULL; g_test_cart.sa1 = NULL;
+        g_test_cart.logPublishes = true;
         g_test_gsu_quiet = UINT64_MAX;
         if (k < 2) { g_test_cart.superfx = (SuperFx *)(void *)&placeholder; g_test_gsu_quiet = k ? 0 : UINT64_MAX; }
         else if (k < 4) { g_test_cart.cx4 = cx4; cx4_reset(cx4); if (k == 3) cx4_write(cx4, 0x7f4f, 0); }
@@ -2752,6 +2753,7 @@ int main(int argc, char **argv) {
         interp_bridge_set_master_deadline(0);
         g_test_resume_count = 0; g_s8r_frame = 0; }
       g_test_cart.superfx = NULL; g_test_cart.cx4 = NULL; g_test_cart.sa1 = NULL;
+      g_test_cart.logPublishes = false;
       g_test_gsu_quiet = UINT64_MAX;
       cx4_destroy(cx4); }
 
@@ -3699,6 +3701,7 @@ int main(int argc, char **argv) {
       Cart *const saved_cart = g_test_snes.cart;
       g_test_snes.cart = &g_test_cart;
       g_test_cart.sa1 = (Sa1 *)(void *)&g_test_cart_sa1_placeholder;
+      g_test_cart.logPublishes = true;
       g_test_cart.noteCpuCycle = note_cpu_cycle;
       for (unsigned k = 0; k < sizeof cases / sizeof *cases; k++) {
           memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
@@ -3727,6 +3730,7 @@ int main(int argc, char **argv) {
       }
       g_test_cart.noteCpuCycle = NULL;
       g_test_cart.sa1 = NULL;
+      g_test_cart.logPublishes = false;
       g_test_snes.cart = saved_cart; }
 
     /* S33: a line's HDMA inside a compiled (region-paced) instruction takes
@@ -4099,9 +4103,9 @@ int main(int argc, char **argv) {
       g_test_snes.cart = &g_test_cart;
       g_test_cart_ptr = &g_test_cart;
       g_test_cart.sa1 = (Sa1 *)(void *)&g_test_cart_sa1_placeholder;
+      g_test_cart.logPublishes = true;
       g_test_cart.noteCpuCycle = note_cpu_cycle;
       g_test_cart.noteCpuPattern = getenv("BRIDGE_TEST_NO_PATTERN") ? NULL : note_cpu_pattern;
-      g_test_cart.sa1TimingAccurate = true;
       g_snes_hdma_edge_hook = NULL;
       g_test_halt_note = true;
       /* Install the hooks for an SA-1 board (the bridge does at the start of a run). */
@@ -4212,12 +4216,12 @@ int main(int argc, char **argv) {
       CHECK(!g_test_cart.noteCpuPattern || g_pat_calls > 0, "compiled instructions were published as pattern entries (%u)", g_pat_calls);
       /* a board without an SA-1 takes the hooks off */
       g_test_cart.sa1 = NULL;
+      g_test_cart.logPublishes = false;
       { static const uint8_t code[] = {0xEA, 0x60};
         memset(RAM, 0, MEMSZ); init_cpu(); load(0x8000, code, sizeof code); g_c.PB = 0; (void)interp_bridge_run(&g_c, 0x008000); }
       CHECK(!g_test_cart.sa1PresyncHook && !g_test_cart.cycleLogHook, "SA-1 log hooks removed without an SA-1 board");
       g_test_cart.noteCpuCycle = NULL;
       g_test_cart.noteCpuPattern = NULL;
-      g_test_cart.sa1TimingAccurate = false;
       g_test_cart_ptr = NULL;
       g_test_snes.cart = saved_cart;
       g_test_snes.ram = saved_ram;

@@ -1383,8 +1383,6 @@ static void bridge_aot_instruction_boundary(CpuState *cpu) {
 static void bridge_alog_end(const CpuState *cpu);
 static bool s_alog_end_due;   /* a compiled instruction's end is left to log (bridge_alog_end) */
 static void bridge_aot_boundary_hook(CpuState *cpu) {
-    /* The beam walk below reads the cart at the clock the instruction ended at, as the interpreter's does. */
-    if (__builtin_expect(s_alog_end_due, 0)) cpu->coprocessor_master_cycles = cpu->master_cycles;
     if (g_snes && cpu->master_cycles >= snes_next_beam_point(g_snes))
         snes_sync_master_clock(g_snes, cpu->master_cycles);
     if (__builtin_expect(s_alog_end_due, 0)) bridge_alog_end(cpu);   /* the SA-1's log: the instruction that ended (after the walk above) */
@@ -1712,7 +1710,6 @@ static uint64_t idle_loop_charge(CpuState *cpu, const IdleLoopCost *c,
             if (apu_pending) {
                 s_apu_pending_master += c->master[i];
                 if (s_apu_pending_master >= bridge_bounce_flush_thresh()) {
-                    cpu->coprocessor_master_cycles = cpu->master_cycles;
                     snes_sync_master_clock(g_snes, cpu->master_cycles);
                     bridge_apu_flush(cpu);
                 }
@@ -1721,7 +1718,6 @@ static uint64_t idle_loop_charge(CpuState *cpu, const IdleLoopCost *c,
         n++;
     }
     if (n) {
-        cpu->coprocessor_master_cycles = cpu->master_cycles;
         snes_sync_master_clock(g_snes, cpu->master_cycles);
         cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
         s_idle_ff_stats.skips++;
@@ -2815,7 +2811,6 @@ static void bridge_alog_settle(const CpuState *cpu, uint32_t next_pc24) {
         bridge_alog_close(cpu, next_pc24, false);
     }
     if (s_alog_end_due) {
-        ((CpuState *)cpu)->coprocessor_master_cycles = cpu->master_cycles;   /* the walk reads the cart at the instruction's end */
         if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
         bridge_alog_end(cpu);
     }
@@ -2957,7 +2952,8 @@ static void bridge_aot_capture_install(void) {
         s_aot_chk_on = e && e[0] && e[0] != '0';
         if (s_aot_chk_on) atexit(bridge_aot_check_report);
     }
-    /* Compiled instructions go into the SA-1's S-CPU cycle log: SA-1 board, accurate timing (SNESRECOMP_AOT_SA1_LOG=0 off) */
+    /* Compiled instructions go into the central bus queue on every board with a consumer of the S-CPU's cycles or of an access's
+     * time (cart->logPublishes; SNESRECOMP_AOT_SA1_LOG=0 off) */
     static int env_on = -1;
     if (env_on < 0) {
         const char *e = getenv("SNESRECOMP_AOT_SA1_LOG");
@@ -2965,7 +2961,7 @@ static void bridge_aot_capture_install(void) {
         if (env_on && (s_aot_chk_on || getenv("SNESRECOMP_AOT_SA1_LOG_STATS"))) atexit(bridge_alog_report);
     }
     Cart *const cart = g_snes ? g_snes->cart : NULL;
-    const bool on = env_on && cart && cart->sa1 && cart->noteCpuCycle && cart->sa1TimingAccurate;
+    const bool on = env_on && cart && cart->logPublishes && cart->noteCpuCycle;
     if (!on && s_alog.on) bridge_alog_drop();
     s_alog.on = on;
     if (on) bridge_ses_report_once();
@@ -4006,7 +4002,6 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
                         if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
                         if (g_snes && g_snes->cart)
                             cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
-                        cpu->coprocessor_master_cycles = cpu->master_cycles;
                         if (in.pc == 0x84B5u) break;
                         continue;
                     }
@@ -4022,7 +4017,6 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
                     if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
                     if (g_snes && g_snes->cart)
                         cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
-                    cpu->coprocessor_master_cycles = cpu->master_cycles;
                     if (auto_quiescent && !in.i && g_snes && g_snes->inIrq) {
                         lle_resume_set(0xC084B4u, INTERP_RESUME_SITE_D9_IRQ, in.sp);
                         sync_interp_to_cpu(&in, cpu);
@@ -4042,7 +4036,6 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
                         if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
                         if (g_snes && g_snes->cart)
                             cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
-                        cpu->coprocessor_master_cycles = cpu->master_cycles;
                     } else {
                         BRIDGE_CHARGE_REPLAYED(cpu, 2u);
                         cpu_clock_charge(cpu, 12u);
@@ -4050,7 +4043,6 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
                         if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
                         if (g_snes && g_snes->cart)
                             cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
-                        cpu->coprocessor_master_cycles = cpu->master_cycles;
                         break;
                     }
                 }
@@ -4322,14 +4314,12 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
                                 snes_refresh_charge();
                                 cpu->open_bus = idle_cost_at(idle_cost, (unsigned)e, run)->open_bus;
                                 if (cpu->master_cycles >= beam_event) {
-                                    cpu->coprocessor_master_cycles = cpu->master_cycles;
                                     snes_sync_master_clock(g_snes, cpu->master_cycles);
                                     beam_event = idle_beam_event(g_snes, 1);
                                 }
                                 if (apu_pending) {
                                     s_apu_pending_master += idle_cost_at(idle_cost, (unsigned)e, run)->master;
                                     if (s_apu_pending_master >= bridge_bounce_flush_thresh()) {
-                                        cpu->coprocessor_master_cycles = cpu->master_cycles;
                                         snes_sync_master_clock(g_snes, cpu->master_cycles);
                                         bridge_apu_flush(cpu);
                                     }
@@ -4341,7 +4331,6 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
                             in.c = at->c; in.z = at->z; in.v = at->v; in.n = at->n;
                             in.i = at->i; in.d = at->d; in.mf = at->mf;
                             in.xf = at->xf; in.e = at->e;
-                            cpu->coprocessor_master_cycles = cpu->master_cycles;
                             snes_sync_master_clock(g_snes, cpu->master_cycles);
                             if (g_snes->cart)
                                 cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
@@ -4963,7 +4952,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
         s_aot_insn.cpu=NULL; s_aot_insn.live=false;
         s_interp_bus_timing_active=1;
         s_interp_bus_cpu=cpu;
-        s_sa1_log = g_snes && g_snes->cart && g_snes->cart->noteCpuCycle;
+        s_sa1_log = g_snes && g_snes->cart && g_snes->cart->logPublishes && g_snes->cart->noteCpuCycle;
         bridge_sa1_insn_begin(cpu->master_cycles);
         s_halt_n = 0;
         s_access_adr=0;
@@ -4975,7 +4964,6 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
         g_interp_wlog_pc24 = pc_before & 0xFFFFFFu;
         if (wlog_state_sync)
             sync_interp_to_cpu(&in, cpu);
-        cpu->coprocessor_master_cycles = cpu->master_cycles;
         if (s_interp_pctrace && steps < 4)
             fprintf(stderr, "[pctrace] step=%ld pre-runOpcode pc=%06X\n",
                     steps, (unsigned)pc_before);
@@ -5039,7 +5027,6 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
             /* DRAM refresh tax — shared watermark with the AOT tier's
              * WatchdogCheck charge; see common_cpu_infra.c. */
             snes_refresh_charge();
-            cpu->coprocessor_master_cycles = cpu->master_cycles;
             if (g_snes) snes_sync_master_clock(g_snes, cpu->master_cycles);
             if (s_sa1_log) {
                 /* The SA-1 may be brought up to here before the next instruction runs: the
@@ -6249,7 +6236,7 @@ int interp_bridge_step_in_place(CpuState *cpu, uint32_t pc24, unsigned len) {
      * step does after the opcode (below); in place only while they are
      * stopped, so no IRQ they would raise goes unpolled between here and the
      * next boundary the owning interpreter would have polled it at. */
-    if (g_snes->cart && (g_snes->cart->sa1 || g_snes->cart->noteCpuCycle))
+    if (g_snes->cart && g_snes->cart->logPublishes)
         return 0;
     if (g_snes->cart) cart_catch_up_coprocessors(g_snes->cart);   /* lazily synced */
     if (g_snes->cart && g_snes->cart->superfx &&
@@ -6307,7 +6294,6 @@ int interp_bridge_step_in_place(CpuState *cpu, uint32_t pc24, unsigned len) {
     s_halt_n = 0;
     s_access_adr = 0;
     g_interp_wlog_pc24 = pc24;
-    cpu->coprocessor_master_cycles = cpu->master_cycles;
     if (g_interp_bridge_pc_hook)
         g_interp_bridge_pc_hook(pc24, in.mf ? 1 : 0, in.xf ? 1 : 0);
     if (s_idle_poll_count) s_idle_poll_now = 0;
@@ -6337,7 +6323,6 @@ int interp_bridge_step_in_place(CpuState *cpu, uint32_t pc24, unsigned len) {
         interp816_account(INTERP816_DOMAIN_SCPU, (uint64_t)cyc);
         cpu_clock_charge(cpu, master);
         snes_refresh_charge();
-        cpu->coprocessor_master_cycles = cpu->master_cycles;
         snes_sync_master_clock(g_snes, cpu->master_cycles);
         if (g_snes->cart)
             cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);

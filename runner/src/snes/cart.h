@@ -27,8 +27,7 @@ struct Cart {
   uint32_t romImageSize;
   uint8_t* ram;
   uint32_t ramSize;
-  const uint64_t* masterClock;
-  /* The S-CPU's open-bus latch (cpu_state.c), wired by the host next to masterClock; NULL = 0. */
+  /* The S-CPU's open-bus latch (cpu_state.c), wired by the host; NULL = 0. */
   const uint8_t* cpuOpenBus;
   uint32_t cpuBusAddress;
   /* Lazy coprocessor catch-up (cart.c): the S-CPU clock the SuperFX, Cx4 or
@@ -41,24 +40,29 @@ struct Cart {
   uint64_t lazyClock;
   /* The chip's IRQ-line byte (SuperFx.irq_pending / Cx4 irq_line), or NULL (then the slow path decides). */
   const volatile uint8_t *coprocIrq;
-  /* cart_note_cpu_cycle where a coprocessor times itself against the S-CPU's cycles, else
-   * NULL: the console calls it through here, with no link dependency on the cart. */
+  /* The central bus queue's append point (cpu_log.h, designs/central-queue.md), set on every board by cart_load: cart_note_cpu_cycle
+   * and cart_note_cpu_pattern. The console calls it through here, with no link dependency on the cart. */
   void (*noteCpuCycle)(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind);
-  /* The S-CPU's cycles of one compiled instruction as one pattern-lock entry (sa1.h Sa1Pattern); SA-1 boards only, else NULL.
+  /* The S-CPU's cycles of one compiled instruction as one pattern-lock entry (sa1.h Sa1Pattern).
    * Does not run cycleLogHook (the bridge calls it from its own flush of closed instructions). */
   void (*noteCpuPattern)(Cart *cart, uint64_t start, const struct Sa1Pattern *pattern);
   /* Compiled S-CPU instructions in the SA-1's cycle log (interp_bridge.c, compiled-bus-log J6); set by the bridge, NULL unless a
-   * compiled instruction's cycles are logged (SA-1 board, accurate timing: sa1TimingAccurate, fixed when the board is made):
+   * compiled instruction's cycles are logged (boards with logPublishes):
    *  - sa1PresyncHook runs before an SA-1 board's sync (cart_sync_coprocessors) and logs the cycles of the running compiled
    *    instruction up to its latest bus access, which the interpreter has logged by then;
    *  - cycleLogHook runs before every cycle entry noteCpuCycle takes, so any other producer (DMA, HALT, wait) finds the
    *    compiled instruction's cycles already logged. */
   void (*sa1PresyncHook)(void);
   void (*cycleLogHook)(void);
-  bool sa1TimingAccurate;
   /* The S-CPU's log, as the one append point sees it (cart_note_cpu_cycle, cpu_log.h): the start of the latest entry, the end of
    * the published log (the frontier: consumers never read past it), the anticipated next fetch (NEXT) still open, and, in
    * check builds, the latest entries for the report an out-of-order append prints. Zero = nothing published. */
+  /* logAccessStart: the start of the latest bus cycle entry (kind BUS, a confirmed predicted fetch included): the time of the
+   * S-CPU access in flight, which every chip is synced to (cpu_log_access_time). logPublishes: the board has a consumer of the
+   * S-CPU's cycles or of an access's time (SA-1, Super FX, Cx4, S-DD1, DSP-1): the S-CPU's instructions publish their cycles
+   * (interpreted and compiled). Without one the queue keeps no history and the S-CPU's instruction cycles are not published. */
+  uint64_t logAccessStart;
+  bool logPublishes;
   uint64_t logLastStart, logEnd, logIncoming;   /* logIncoming: the start of the entry being appended (for the cycle-log hook) */
   uint64_t logRefreshStart, logRefreshEnd;   /* the latest refresh entry */
   bool logPred;
@@ -290,7 +294,6 @@ void cart_saveload_clocks(Cart *cart, SaveLoadInfo *sli);
  * shortcut that skips S-CPU time (idle replay, wait-loop fast-forward) stays
  * before it. Pure: it does not advance any chip. */
 uint64_t cart_coproc_quiet_until(const Cart *cart, uint64_t now);
-void cart_set_master_clock_source(Cart *cart, const uint64_t *master_clock);
 void cart_note_cpu_bus(Cart *cart, uint8_t bank, uint16_t address);
 /* An S-CPU bus cycle for the SA-1's memory conflicts (sa1_note_cpu_cycle; kind: Sa1CpuCycleKind). */
 void cart_note_cpu_cycle(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind);
