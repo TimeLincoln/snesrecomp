@@ -67,6 +67,15 @@ struct Cart {
   Dsp1* dsp1;
   Sa1* sa1;
   Sdd1* sdd1;
+  /* ROM page table (cart.c, cart_rom_pages_*): derived from the mapping, never saved (rule 5), rebuilt at the points that
+   * change the mapping (load, reset, state load, SA-1 $2220-$2223, S-DD1 $4804-$4807). One entry per 8 KiB page of the
+   * 24-bit space, index (bank << 3) | (address >> 13). romPageBias is host pointer minus page-relative-to-bank address
+   * (so pointer = bias + address) for a page that is plain ROM throughout, else 0; romPageClass says what a 0 entry means. */
+  uintptr_t romPageBias[2048];
+  uint8_t romPageClass[2048];
+  uint8_t romPagePlain;       /* LoROM/ExLoROM/HiROM/ExHiROM: the cart whose ROM pages cpu_read8 may claim without cart_read */
+  uint8_t romPageBuilt;
+  uintptr_t romMapSig[8];     /* what the chip mapping registers select, to see whether a state load changed the mapping */
 };
 
 #define CART_LOROM        1
@@ -295,4 +304,76 @@ void cart_saveload(Cart *cart, SaveLoadInfo *sli);
 // return ROM only; SA-1 may also return its I-RAM or BW-RAM backing. Returns
 // NULL for I/O and switched-vector bytes.
 uint8_t *cart_getRomPtr(Cart *cart, uint8_t bank, uint16_t adr);
+
+/* ROM page table. SNESRECOMP_ROM_PAGE_TABLE=0 (compile time) keeps only the per-access derivation (cart_getRomPtr_ref), for
+ * differential testing; the default 1 answers from the table and falls back to the reference for any page not proven
+ * uniform. */
+#ifndef SNESRECOMP_ROM_PAGE_TABLE
+#define SNESRECOMP_ROM_PAGE_TABLE 1
+#endif
+enum { CART_PAGE_SLOW = 0,   /* no claim: derive per access (reference path) */
+       CART_PAGE_ROM = 1,    /* every address in the page is ROM at a fixed host offset (romPageBias) */
+       CART_PAGE_NONE = 2 }; /* no address in the page is ROM (cart_getRomPtr returns NULL) */
+/* The reference derivation: what the table must reproduce for every address. */
+uint8_t *cart_getRomPtr_ref(Cart *cart, uint8_t bank, uint16_t adr);
+/* Rebuild every page / the pages [page_first, 7] of banks [bank_first, bank_last]; returns the number of pages evaluated. */
+unsigned cart_rom_pages_rebuild(Cart *cart);
+unsigned cart_rom_pages_rebuild_range(Cart *cart, unsigned bank_first, unsigned bank_last, unsigned page_first);
+/* After a state load or reset: rebuild only if the chip mapping registers select something different. */
+void cart_rom_pages_refresh(Cart *cart);
+/* Host pointer for a page the table claims as ROM, else NULL (NULL does not mean "not ROM"). */
+static inline uint8_t *cart_rom_page_ptr(const Cart *cart, uint8_t bank, uint16_t adr) {
+#if SNESRECOMP_ROM_PAGE_TABLE
+  const uintptr_t b = cart->romPageBias[((unsigned)bank << 3) | (adr >> 13)];
+  return b ? (uint8_t *)(b + adr) : NULL;
+#else
+  (void)cart; (void)bank; (void)adr;
+  return NULL;
+#endif
+}
+/* Bus class table (audit "bus-class"): what the bus path asks of an address in the system banks ($00-$3F/$80-$BF) -- is it
+ * a hardware register, an APU port, a continuously changing read, low WRAM, any non-ROM window below $8000. The answer is
+ * a function of the 16-bit address alone (the same in every system bank and every cart type), so the table is constant
+ * and needs no rebuild; the only cart-dependent part (S-DD1's $40-$7F/$C0-$FF MMC window reads) is the cart type test in
+ * cart_bus_continuous. SNESRECOMP_BUS_CLASS_TABLE=0 keeps the per-access compares (the *_ref functions) for differential
+ * testing. The rules are in cart_bus_class_sys_ref. */
+#ifndef SNESRECOMP_BUS_CLASS_TABLE
+#define SNESRECOMP_BUS_CLASS_TABLE 1
+#endif
+enum { BUS_HW = 1,        /* $2000-$5FFF: PPU/APU/CPU/DMA registers, expansion, coprocessor registers */
+       BUS_APU = 2,       /* $2140-$217F */
+       BUS_CONT = 4,      /* reads that change by themselves or by the read protocol (quiescent detector must not skip them) */
+       BUS_LOWWRAM = 8,   /* $0000-$1FFF: the WRAM mirror */
+       BUS_SYSIO = 16 };  /* $2000-$7FFF: everything below ROM in a system bank */
+/* One definition (bus_class.inc, in cpu_state.c), filled by cart_bus_class_init (idempotent: called at startup by a constructor
+ * where the compiler has one, and from SnesInit; tests call it in setup). */
+extern uint8_t cart_bus_class_sys[65536];
+void cart_bus_class_init(void);
+static inline int cart_bus_is_system(uint8_t bank) { return bank < 0x40 || (bank >= 0x80 && bank < 0xc0); }
+/* The per-access derivation the table reproduces (the former is_hw_reg / bridge_is_apu_port / bridge_continuous_read /
+ * bridge_read_is_stable compares), for a system bank. */
+static inline unsigned cart_bus_class_sys_ref(uint16_t a) {
+  unsigned c = 0;
+  if (a >= 0x2000 && a < 0x6000) c |= BUS_HW;
+  if (a >= 0x2140 && a <= 0x217f) c |= BUS_APU;
+  if (a < 0x2000 || (a >= 0x2134 && a < 0x2180) || (a >= 0x3000 && a < 0x3300) || a == 0x4016 || a == 0x4017 || a == 0x4212)
+    c |= BUS_CONT;
+  if (a < 0x2000) c |= BUS_LOWWRAM;
+  if (a >= 0x2000 && a < 0x8000) c |= BUS_SYSIO;
+  return c;
+}
+/* Class bits of (bank, addr); 0 outside the system banks. */
+static inline unsigned cart_bus_class(uint8_t bank, uint16_t a) {
+  if (!cart_bus_is_system(bank)) return 0;
+#if SNESRECOMP_BUS_CLASS_TABLE
+  return cart_bus_class_sys[a];
+#else
+  return cart_bus_class_sys_ref(a);
+#endif
+}
+/* bridge_continuous_read: outside the system banks only an S-DD1 cart's MMC window is dynamic. */
+static inline int cart_bus_continuous(const Cart *cart, uint8_t bank, uint16_t a) {
+  if (!cart_bus_is_system(bank)) return cart && cart->type == CART_SDD1;
+  return (cart_bus_class(bank, a) & BUS_CONT) != 0;
+}
 #endif
