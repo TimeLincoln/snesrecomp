@@ -2554,6 +2554,7 @@ static void sa1_request_interrupt(Sa1 *sa1) {
 
 static void sa1_edge_trace_init(void);
 static void sa1c_free(Sa1 *sa1);
+static void sa1c_restart(Sa1 *sa1);   /* reset / state load / log restart: what the compiled tier keeps between runs (sa1_compiled.inc) */
 
 Sa1 *sa1_create(uint8_t *rom, uint32_t rom_size,
                 uint8_t *bwram, uint32_t bwram_size) {
@@ -2605,6 +2606,7 @@ void sa1_cpu_log_reset(Sa1 *sa1) {
   sa1->idle_memories = 0;
   sa1->deferred = false;
   sa1->deferred_bus_valid = false;
+  sa1c_restart(sa1);
 }
 
 void sa1_reset(Sa1 *sa1) {
@@ -2653,6 +2655,7 @@ void sa1_reset(Sa1 *sa1) {
   sa1->deferred_bus_valid = false;
   sa1->gap_pending = false;
   memset(&sa1->loop, 0, offsetof(Sa1Loop, visit));
+  sa1c_restart(sa1);
 }
 
 void sa1_set_cpu_bus_address(Sa1 *sa1, uint32_t address) {
@@ -3863,5 +3866,6 @@ void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
     grant_reset(sa1);
     memset(&sa1->loop, 0, offsetof(Sa1Loop, visit));
     sa1->tpl_ok = false;   /* a loaded instruction in progress has no recorded cycles */
+    sa1c_restart(sa1);     /* rule 5: nothing compiled-specific is saved; on a load what the compiled tier keeps between runs starts over (never on a save) */
   }
 }

@@ -1,5 +1,5 @@
 /* Compiled SA-1 code against the interpreter (designs/sa1-compile.md, "Tests"). Built against sa1.c itself (it #includes it, as
- * sa1_loop_sleep_test.c does) with -DSA1C_EDGE_HOOK, and with hand-written functions that are what the generator emits for these
+ * the other SA-1 tests do) with -DSA1C_EDGE_HOOK, and with hand-written functions that are what the generator emits for these
  * instructions (same macros, same cycle order, same stop protocol); the inline timing, the slow paths, the run loop, entry/leave
  * and the resume table are the real ones.
  *
@@ -39,6 +39,10 @@ enum { ROM_SIZE = 0x200000, BWRAM_SIZE = 0x2000 };
 static uint8_t rom[ROM_SIZE];
 
 #define note(...) sa1_note_cpu_cycle(__VA_ARGS__)
+/* The bus address a pattern's cycle on a memory carries (the canonical one of the memory, as sa1_pattern_lock_test.c). */
+static uint32_t pat_canon_address(uint8_t mem) {
+  switch (mem) { case SA1_MEM_ROM: return 0x008000u; case SA1_MEM_BWRAM: return 0x006000u; case SA1_MEM_IRAM: return 0x003000u; default: return 0x7e0000u; }
+}
 static uint32_t s_rand = 1;
 static uint32_t rnd(uint32_t n) {
   s_rand = s_rand * 1664525u + 1013904223u;
@@ -345,9 +349,10 @@ static Sa1 *boot(uint8_t *bwram, uint16_t vector, bool compiled) {
   return chip;
 }
 
+static uint64_t s_log_from;   /* where the scripted log starts (0, or the clock a restart began the log at) */
 static void build_log(Sa1 *chip, uint32_t seed, uint64_t end, int mix) {
   s_rand = seed * 7919u + 13u;
-  uint64_t at = 0;
+  uint64_t at = s_log_from;
   while (at < end) {
     if (mix == 0 || rnd(100) < 60) { note(chip, at, 6, 0x7e0000, SA1_CPU_CYCLE_BUS); at += 6; continue; }
     const unsigned what = rnd(mix == 1 ? 3 : 7);
@@ -369,7 +374,8 @@ static void build_log(Sa1 *chip, uint32_t seed, uint64_t end, int mix) {
     }
     }
   }
-  sa1_note_cpu_frontier(chip, end);
+  /* The frontier is the end of the published log (the last entry's end): nothing to set. Every cycle above was appended in start
+   * order through the one append point, as a producer does (designs/log-entry.md). */
 }
 
 /* ---- 0: the cycle sequences above are the interpreter's shapes ---------------------------------------------------------------- */
@@ -768,6 +774,40 @@ static void switch_mapping_holds(void) {
   sa1_destroy(a);
 }
 
+/* ---- 9: reset, state load and log restart reach the compiled state (rule 5: nothing compiled-specific is saved) ------------------- */
+static void restart_reaches_compiled_state(void) {
+  static uint8_t bw_a[BWRAM_SIZE], bw_b[BWRAM_SIZE];
+  Sa1 *a = boot(bw_a, 0x8400, true), *b = boot(bw_b, 0x8400, false);
+  build_log(a, 2, 6000, 1);
+  build_log(b, 2, 6000, 1);
+  sa1_sync_now(a, 3000);
+  sa1_sync_now(b, 3000);
+  check(same_deep(a, b), "before the restart: compiled == interpreter");
+  Sa1C *S = a->comp;
+  S->lh_off_until = 1234567; S->lh_active = 1; S->lh_head = 0x8403; S->irq_depth = 3; S->nest = 2; S->ipend_valid = 1; S->map_valid = true;
+  /* cpu_clock_restart -> cpu_log_restart -> sa1_cpu_log_reset: the log starts over at the clock given; the SA-1's own state is kept */
+  sa1_cpu_log_reset(a);
+  sa1_cpu_log_reset(b);
+  check(!S->lh_active && !S->lh_off_until && !S->irq_depth && !S->nest && !S->ipend_valid && !S->map_valid,
+        "a log restart clears what the compiled tier keeps between runs");
+  s_log_from = (a->master_clock / 6) * 6;
+  build_log(a, 4, s_log_from + 6000, 1);
+  build_log(b, 4, s_log_from + 6000, 1);
+  s_log_from = 0;
+  for (uint64_t t = a->master_clock + 97; t < a->master_clock + 3000; t += 131) {
+    sa1_sync_now(a, t);
+    sa1_sync_now(b, t);
+    if (!same_deep(a, b)) { check(0, "after the restart: compiled == interpreter"); break; }
+  }
+  check(a->comp->insns > 0 && b->comp->insns == 0, "the compiled tier ran again after the restart");
+  /* a reset starts over the same way */
+  S->lh_off_until = 99; S->irq_depth = 1;
+  sa1_reset(a);
+  check(!S->lh_off_until && !S->irq_depth, "a reset clears them too");
+  sa1_destroy(a);
+  sa1_destroy(b);
+}
+
 int main(void) {
   memset(rom + 0x100, 0xea, 0x100);
   static const uint8_t irq_h[] = {0xa9, 0x80, 0x8d, 0x0b, 0x22, 0x40};                              /* 8100 LDA #$80 ; STA $220B ; RTI */
@@ -804,6 +844,7 @@ int main(void) {
   open_bus_after_abort();
   register_effects();
   switch_mapping_holds();
+  restart_reaches_compiled_state();
   if (fails) return 1;
   puts("sa1_compiled_test: PASS");
   return 0;

@@ -65,7 +65,12 @@ static void sa1c_pull(Sa1C *S) {
 }
 
 /* The last clock any access of this run may end at: before the catch-up target and before the next timer match (the interpreter
- * makes the instruction a flag rises in, with its poll). */
+ * makes the instruction a flag rises in, with its poll).
+ * HOOK (two-way queue, designs/sa1-compile.md section 5): interrupt sources announce themselves as queue entries with a raise
+ * time T; then `due` here is min(target, timer match, the head entry's take edge) and sa1c_iedge recomputes the take edge at an
+ * I-bit change. Until the S-CPU's writes to $2200 etc. publish (LATER.md, SA-1 catch-up decision 2) they catch the SA-1 up
+ * before they take effect, so nothing is raised inside a run and this stays as it is. The published S-CPU log is read only
+ * through the grants (lim[]): a compare against grant_until, which is min(next entry on the memory, the log's end = frontier). */
 static void sa1c_set_limits(Sa1C *S, uint64_t target) {
   const Sa1 *sa1 = S->sa1;
   uint64_t lt = target ? target - 1 : 0;
@@ -496,6 +501,29 @@ void sa1c_set_enabled(Sa1 *sa1, bool on) {
 void sa1c_attach(Sa1 *sa1) {
   const Sa1cTable *t = sa1c_generated_table();
   if (t) sa1c_set_table(sa1, t);
+}
+
+/* Reset, state load and the S-CPU log's restart (cpu_log_restart -> sa1_cpu_log_reset; sa1_saveload; sa1_reset): everything the
+ * compiled tier keeps BETWEEN runs goes back to "nothing known". A save state holds none of it (rule 5): the interrupt-entry
+ * bookkeeping, the hand-off to the loop engine (its off-until count is in instructions of the old timeline), the Super MMC
+ * mapping the dispatch hash was built for (the loaded registers decide it again), the poll of an I-bit change point. Per-run state
+ * (clock, limits, grants copied into `lim`, the ROM controller's saved copy) is set at every sa1c_enter. */
+static void sa1c_restart(Sa1 *sa1) {
+  Sa1C *S = sa1 ? sa1->comp : NULL;
+  if (!S) return;
+  S->map_valid = false;
+  S->lh_on = S->lh_active = 0;
+  S->lh_head = S->lh_from = 0;
+  S->lh_ins0 = S->lh_off_until = 0;
+  S->ipend = S->ipend_valid = 0;
+  S->nest = 0;
+  S->rti_seen = 0;
+  S->irq_ret_pc24 = S->irq_depth = 0;
+  S->irq_ret_sp = 0;
+  S->irq_ret_mx = 0;
+  S->pfu_t0 = UINT64_MAX;
+  S->lim_time = S->due = S->ldue = 0;
+  S->lim[0] = S->lim[1] = S->lim[2] = S->lim[3] = 0;
 }
 
 static void sa1c_free(Sa1 *sa1) {
