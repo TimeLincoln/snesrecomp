@@ -691,47 +691,57 @@ static void bridge_replay_once(const CpuState *c, uint32_t pc24, uint16_t sp,
 
 
 /* The interpreted instruction about to run, published whole (see "The interpreter's instruction on the queue"). Called at its
- * start, after bridge_sa1_insn_begin; `in` holds the registers it starts with. Nothing is changed when it declines. */
+ * start, after bridge_sa1_insn_begin; `in` holds the registers it starts with. Nothing is changed when it declines.
+ * The cycles come from decode, not from running it: the instruction's shape (aot_cycle_shapes, the table compiled code uses:
+ * opcode, E/M/X, the extras) and the addresses of its data and stack accesses from the registers and operand bytes
+ * (interp816_decodeStart). */
+static bool bridge_decode_peek(void *ctx, uint32_t adr, uint8_t *out) { (void)ctx; return bridge_code_byte(adr, out); }
 static void bridge_ib_predict(const Interp816 *in) {
     s_ib.published = false;
     if (!s_ib.on || !s_sa1_log) return;
-    enum { F_PENDING, F_EARLY, F_REPLAY, F_SIZE, F_REFRESH, F_NONE };
+    enum { F_PENDING, F_EARLY, F_REPLAY, F_SIZE, F_REFRESH, F_NONE };   /* F_REPLAY: the decode declined (a byte it cannot peek, BRK/COP/WAI/STP) */
     if (in->irqWanted || in->nmiWanted || in->waiting || in->stopped) { s_ib_fallback[F_PENDING]++; return; }
     if (s_sa1_early_next) { s_ib_fallback[F_EARLY]++; return; }
-    BridgeReplay r;
-    Interp816 sc = *in;
-    memset(&r, 0, sizeof r);
-    sc.mem = &r; sc.read = bridge_replay_read; sc.write = bridge_replay_write; sc.idle = bridge_replay_idle;
-    sc.read_word = NULL; sc.write_word = NULL;   /* the live core's word handlers would skip the byte cycles */
-    s_replay_bad = s_replay_unk = false;
-    (void)interp816_replayOpcode(&sc);
-    if (s_replay_bad || !r.n) { s_ib_fallback[F_REPLAY]++; return; }
-    if (r.n > SA1_PATTERN_MAX || r.n > kBridgeCycleMax) { s_ib_fallback[F_SIZE]++; return; }
+    Interp816Decode d;
+    uint8_t op;
+    if (!interp816_decodeStart(in, bridge_decode_peek, NULL, &op, &d)) { s_ib_fallback[F_REPLAY]++; return; }
+    const AotShape *sh = aot_cycle_shape(op, in->e, in->mf, in->xf, d.extras);
+    if (!sh || sh->n_stack != d.n_stack || sh->n_data > INTERP816_DECODE_DATA || sh->n > SA1_PATTERN_MAX || sh->n > kBridgeCycleMax) {
+        s_ib_fallback[F_SIZE]++; return;
+    }
+    AotAccess data[INTERP816_DECODE_DATA], stack[8];
+    for (unsigned k = 0; k < INTERP816_DECODE_DATA; k++) { data[k].lo = d.data[k].lo; data[k].hi = d.data[k].hi; }
+    for (unsigned k = 0; k < 8; k++) { stack[k].lo = d.stack[k].lo; stack[k].hi = d.stack[k].hi; }
+    AotBusCycle bc[AOT_SHAPE_MAX_CYCLES];
+    const unsigned n = aot_shape_expand(sh, ((uint32_t)in->k << 16) | in->pc, data, stack, bc);
+    Sa1Pattern pat;
+    unsigned total = 0, mem = 0;
+    uint32_t last = bc[0].addr & 0xffffffu;
+    for (unsigned k = 0; k < n; k++) {
+        if (bc[k].kind == AOT_CY_INTERNAL) s_ib.len[k] = 6u;
+        else { s_ib.len[k] = (uint8_t)bridge_region_speed(bc[k].addr); last = bc[k].addr & 0xffffffu; mem = aot_lock_mem_class(last); }
+        s_ib.addr[k] = bc[k].kind == AOT_CY_INTERNAL ? last : (bc[k].addr & 0xffffffu);
+        pat.len[k] = s_ib.len[k];
+        pat.mem[k] = (uint8_t)mem;
+        total += pat.len[k];
+    }
     const uint64_t i0 = s_sa1_insn_i0;
     if (snes_refresh_at_beam()) {
         const uint64_t p = snes_next_refresh(g_snes, i0 - 1u), point = p >= i0 ? p - i0 : 0;
-        if (point <= r.clock) { s_ib_fallback[F_REFRESH]++; return; }   /* a refresh stall falls in it: the per-cycle path places it */
+        if (point <= total) { s_ib_fallback[F_REFRESH]++; return; }   /* a refresh stall falls in it: the per-cycle path places it */
     }
-    Sa1Pattern pat;
-    unsigned total = 0;
-    for (unsigned k = 0; k < r.n; k++) {
-        s_ib.len[k] = pat.len[k] = r.cycles[k].speed;
-        s_ib.addr[k] = r.addr[k] & 0xffffffu;
-        pat.mem[k] = (uint8_t)aot_lock_mem_class(s_ib.addr[k]);
-        total += pat.len[k];
-    }
-    pat.n = (uint8_t)r.n;
+    pat.n = (uint8_t)n;
     pat.own = (uint16_t)total;
     pat.first_addr = s_ib.addr[0];
-    pat.last_addr = s_ib.addr[r.n - 1];
+    pat.last_addr = last;
     pat.addr = s_ib.addr;
-    s_ib.n = r.n; s_ib.k = 0;
+    s_ib.n = n; s_ib.k = 0;
     s_ses_busy = true;
     cpu_log_append_pattern(g_snes->cart, i0, &pat);
     s_ses_busy = false;
     s_ses_end = i0 + total;
     s_ib.published = true;
-    s_ib_entries++; s_ib_cycles += r.n;
+    s_ib_entries++; s_ib_cycles += n;
 }
 
 /* The cycles of the compiled instruction s_aot_insn names, in bus order, and
