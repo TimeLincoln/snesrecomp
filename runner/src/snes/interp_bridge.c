@@ -696,7 +696,7 @@ static void bridge_replay_once(const CpuState *c, uint32_t pc24, uint16_t sp,
  * opcode, E/M/X, the extras) and the addresses of its data and stack accesses from the registers and operand bytes
  * (interp816_decodeStart). */
 static bool bridge_decode_peek(void *ctx, uint32_t adr, uint8_t *out) { (void)ctx; return bridge_code_byte(adr, out); }
-static void bridge_ib_predict(const Interp816 *in) {
+static void bridge_ib_predict(const Interp816 *in, AotBusCycle *keep) {
     s_ib.published = false;
     if (!s_ib.on || !s_sa1_log) return;
     enum { F_PENDING, F_EARLY, F_REPLAY, F_SIZE, F_REFRESH, F_NONE };   /* F_REPLAY: the decode declined (a byte it cannot peek, BRK/COP/WAI/STP) */
@@ -714,6 +714,7 @@ static void bridge_ib_predict(const Interp816 *in) {
     for (unsigned k = 0; k < 8; k++) { stack[k].lo = d.stack[k].lo; stack[k].hi = d.stack[k].hi; }
     AotBusCycle bc[AOT_SHAPE_MAX_CYCLES];
     const unsigned n = aot_shape_expand(sh, ((uint32_t)in->k << 16) | in->pc, data, stack, bc);
+    if (keep) memcpy(keep, bc, n * sizeof bc[0]);   /* a compiled instruction keeps the shape's cycles to check its record against */
     Sa1Pattern pat;
     unsigned total = 0, mem = 0;
     uint32_t last = bc[0].addr & 0xffffffu;
@@ -2732,6 +2733,7 @@ static struct {
     bool active;      /* a compiled instruction has begun and is not ended in the log yet */
     bool closed;      /* its end is known and all its cycles are logged; only bridge_sa1_insn_end is left (end_due) */
     bool busy;        /* inside our own logging (the cycle-log hook ignores it) */
+    bool pre;         /* its cycles were published whole at its start (bridge_alog_predict): the record only checks them */
     unsigned n, logged, acc_seen;   /* cycles of the latest expansion, cycles logged, accesses of the record at the last partial flush */
     uint32_t off;     /* the clocks of the cycles logged (a refresh stall not counted) */
     uint32_t next_pc24;
@@ -2847,9 +2849,22 @@ static void bridge_alog_emit(unsigned upto) {
     s_alog.busy = false;
 }
 
+/* The access in flight is cycle `cycle` of the published instruction: its time is where that cycle starts (cpu_log_access_time). */
+static inline void bridge_set_access_time(unsigned cycle) {
+    uint64_t t = s_sa1_insn_i0;
+    if (cycle >= s_ib.n) cycle = s_ib.n ? s_ib.n - 1u : 0u;
+    for (unsigned i = 0; i < cycle; i++) t += s_ib.len[i];
+    g_snes->cart->logAccessStart = t;
+}
+
 /* The cycles of the running instruction through its latest captured access (Cart::sa1PresyncHook). */
 static void bridge_alog_partial(void) {
-    if (!s_alog.active || s_alog.closed || s_alog.busy || !s_aot_insn.live) return;
+    if (!s_alog.active) {
+        /* an interpreted instruction published at its start: the access is the cycle it is making */
+        if (s_ib.published && s_ib.k) bridge_set_access_time(s_ib.k - 1u);
+        return;
+    }
+    if (s_alog.closed || s_alog.busy || !s_aot_insn.live) return;
     AotRecord *r = &s_aot_insn.rec;
     if (r->n == s_alog.acc_seen) return;
     s_alog.acc_seen = r->n;
@@ -2859,6 +2874,15 @@ static void bridge_alog_partial(void) {
     AotBusCycle ex[AOT_SHAPE_MAX_CYCLES];
     int why;
     const unsigned n = aot_record_expand_prefix(r, op, ex, &why);
+    if (s_alog.pre) {
+        /* published already: the access is the latest cycle its record has reached */
+        if (!n) return;
+        for (unsigned i = 0; i < n && i < s_alog.n; i++)
+            if (ex[i].kind != s_alog.cy[i].kind || ex[i].addr != s_alog.cy[i].addr) { s_alog.prefix_differs++; break; }
+        bridge_set_access_time(n - 1u);
+        g_snes->cart->cpuBusAddress = s_alog.cy[n - 1u < s_alog.n ? n - 1u : s_alog.n - 1u].addr & 0xffffffu;
+        return;
+    }
     if (n <= s_alog.logged) return;
     for (unsigned i = 0; i < s_alog.logged; i++)
         if (ex[i].kind != s_alog.cy[i].kind || ex[i].addr != s_alog.cy[i].addr) { s_alog.prefix_differs++; break; }
@@ -2885,6 +2909,13 @@ static void bridge_alog_close(const CpuState *cpu, uint32_t next_pc24, bool at_b
         int why;
         n = aot_record_expand(r, op, ex, &why);
         if (!n) s_alog.bad_record++;
+        else if (s_alog.pre) {
+            bool differs = n != s_alog.n;
+            for (unsigned i = 0; !differs && i < n; i++)
+                if (ex[i].kind != s_alog.cy[i].kind || ex[i].addr != s_alog.cy[i].addr) differs = true;
+            if (differs) { s_alog.prefix_differs++; if (s_ib.check_abort) bridge_ib_mismatch(n < s_ib.n ? n : s_ib.n, 0, false, 0); }
+            n = s_alog.n;
+        }
         else {
             for (unsigned i = 0; i < s_alog.logged; i++)
                 if (ex[i].kind != s_alog.cy[i].kind || ex[i].addr != s_alog.cy[i].addr) { s_alog.prefix_differs++; break; }
@@ -2897,6 +2928,10 @@ static void bridge_alog_close(const CpuState *cpu, uint32_t next_pc24, bool at_b
     s_alog.closed = true;
     s_alog_end_due = true;
     s_alog.next_pc24 = next_pc24;
+    if (s_alog.pre && s_alog.n) {   /* the bus holds the address of its last cycle */
+        s_sa1_bus_adr = s_alog.cy[s_alog.n - 1u].addr & 0xffffffu;
+        if (g_snes && g_snes->cart) g_snes->cart->cpuBusAddress = s_sa1_bus_adr;
+    }
     /* The clocks it charged are its cycles' (and a refresh stall the clock has since had). */
     if (at_boundary && n) {
         const uint64_t charged = cpu->master_cycles - s_aot_insn.start;
@@ -2933,7 +2968,7 @@ static void bridge_alog_settle(const CpuState *cpu, uint32_t next_pc24) {
 /* Cart::cycleLogHook: a log entry comes from somewhere else (a halt, a DMA slot, a wait) while an instruction's cycles are
  * not all logged. */
 static void bridge_alog_foreign(void) {
-    if (!s_alog.active || s_alog.closed || s_alog.busy) return;
+    if (!s_alog.active || s_alog.closed || s_alog.busy || s_alog.pre) return;   /* a published instruction has no cycle left to log first */
     s_alog.foreign++;
     bridge_alog_partial();
 }
@@ -2950,7 +2985,7 @@ static void bridge_ses_report_once(void) {
 static void bridge_alog_drop(void) {
     if (s_alog.active) s_alog.dropped++;
     s_aot_insn.live = false;
-    s_alog.active = s_alog.closed = s_alog_end_due = s_alog.busy = false;
+    s_alog.active = s_alog.closed = s_alog_end_due = s_alog.busy = s_alog.pre = false;
     s_alog.logged = s_alog.n = s_alog.acc_seen = 0;
     s_alog.off = 0;
 }
@@ -2962,9 +2997,32 @@ static void bridge_alog_begin(const CpuState *cpu, uint32_t pc24) {
     bridge_sa1_insn_begin(cpu->master_cycles);
     s_alog.active = true;
     s_alog.closed = s_alog_end_due = false;
+    s_alog.pre = false;
     s_alog.logged = s_alog.n = s_alog.acc_seen = 0;
     s_alog.off = 0;
 }
+
+/* A compiled instruction is published at its START, as the interpreter's is: its cycles from the shape table with the
+ * addresses of its data and stack accesses computed from the registers it starts with (bridge_ib_predict, the same decode).
+ * The owner of an instruction is whoever starts it: nothing is published for it again; its access record only checks the
+ * cycles (bridge_alog_close) and says which of them an access to the cartridge is (bridge_alog_partial). An instruction the
+ * decode declines (an unpeekable pointer, a refresh point inside it, ...) is logged per access from its record, as before. */
+static void bridge_alog_predict(const CpuState *cpu, uint32_t pc24) {
+    if (!s_ib.on) return;
+    Interp816 in;
+    memset(&in, 0, sizeof in);
+    sync_cpu_to_interp(cpu, &in);
+    in.pc = (uint16_t)pc24; in.k = (uint8_t)(pc24 >> 16);
+    s_alog.busy = true;
+    bridge_ib_predict(&in, s_alog.cy);
+    s_alog.busy = false;
+    if (!s_ib.published) return;
+    s_alog.pre = true;
+    s_alog.n = s_alog.logged = s_ib.n;
+    s_alog.off = (uint32_t)(s_ses_end - s_sa1_insn_i0);
+    s_ib.k = s_ib.n;   /* no cycle of it is made one by one */
+}
+
 
 /* SNESRECOMP_AOT_LOG_CHECK: the record's expansion against the interp816 replay of the instruction. */
 static void bridge_aot_check(AotRecord *r, uint32_t next_pc24) {
@@ -3110,7 +3168,7 @@ void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16) {
     s_aot_insn.start = cpu->master_cycles;
     s_aot_insn.cpu = cpu;
     if (g_cpu_aot_note_hook) bridge_aot_record_begin(cpu, pc24);
-    if (s_alog.on) bridge_alog_begin(cpu, pc24);
+    if (s_alog.on) { bridge_alog_begin(cpu, pc24); bridge_alog_predict(cpu, pc24); }
     s_halt_n = 0;   /* the halts noted from here on are this instruction's (interp_bridge_last_cycle_start) */
     if (g_interp_bridge_pc_hook)
         g_interp_bridge_pc_hook(pc24, cpu->m_flag ? 1 : 0, cpu->x_flag ? 1 : 0);
@@ -5073,7 +5131,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
         s_interp_bus_cpu=cpu;
         s_sa1_log = g_snes && g_snes->cart && g_snes->cart->logPublishes && g_snes->cart->noteCpuCycle;
         bridge_sa1_insn_begin(cpu->master_cycles);
-        if (s_ib.on) bridge_ib_predict(&in);   /* SA-1 boards only */
+        if (s_ib.on) bridge_ib_predict(&in, NULL);   /* SA-1 boards only */
         s_halt_n = 0;
         s_access_adr=0;
         /* Optional first-divergence observability: bus callbacks receive only
