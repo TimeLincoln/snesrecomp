@@ -3775,13 +3775,8 @@ uint64_t sa1_master_clock(const Sa1 *sa1) {
 void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
   sa1_catch_up(sa1);
   if (!sa1 || !sli) return;
-  /* A save must not touch execution: the engine's caches (grants, loop engine, recorded instruction) are dropped only when the
-   * call changed the state, i.e. a load (the stream has no direction; the state before and after the transfer tells). */
-  const uint64_t was_clock = sa1->master_clock, was_instr = sa1->instructions;
-  const uint32_t cpu_bus_was = sa1->cpu_bus_address;
-  Sa1Io was_io = sa1->io;
-  uint8_t was_iram[sizeof(sa1->iram)];
-  memcpy(was_iram, sa1->iram, sizeof was_iram);
+  /* A save must not touch execution: the engine's caches (grants, loop engine, recorded instruction) are dropped on a load only,
+   * which the caller says (SaveLoadInfo.loading). */
   interp816_saveload(sa1->cpu, sli);
   sli->func(sli, &sa1->io, sizeof(sa1->io));
   sli->func(sli, sa1->iram, sizeof(sa1->iram));
@@ -3830,10 +3825,7 @@ void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
     memset(&sa1->dma, 0, sizeof(sa1->dma));
     sa1->sync_clock = sa1->master_clock;
   }
-  const bool loaded = was_clock != sa1->master_clock || was_instr != sa1->instructions ||
-                      memcmp(&was_io, &sa1->io, sizeof was_io) || memcmp(was_iram, sa1->iram, sizeof was_iram) ||
-                      sa1->cpu_bus_address != cpu_bus_was;
-  if (loaded) {
+  if (sli->loading) {
     grant_reset(sa1);
     memset(&sa1->loop, 0, offsetof(Sa1Loop, visit));
     sa1->tpl_ok = false;   /* a loaded instruction in progress has no recorded cycles */

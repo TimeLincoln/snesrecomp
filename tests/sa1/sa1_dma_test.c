@@ -240,6 +240,7 @@ static void stepping(uint8_t dcnt, const uint8_t *body, size_t body_size, const 
       sa1_saveload(b, &s.io);
       s.position = 0;
       s.load = true;
+      s.io.loading = true;
       sa1_saveload(c, &s.io);
       memcpy(c->bwram, b->bwram, BWRAM_SIZE);
       logged_c = logged_b;   /* the S-CPU's log is the host's, not saved */

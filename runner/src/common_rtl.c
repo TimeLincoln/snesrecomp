@@ -632,7 +632,7 @@ static bool snapshot_check_guest(const void *data, size_t size, uint32 version) 
   Dma dma = *staged.dma;
   staged.cpu = &cpu;
   staged.dma = &dma;
-  MemorySli probe = {{&snapshot_check_func, &memory_sli_peek},
+  MemorySli probe = {{&snapshot_check_func, &memory_sli_peek, true},
                      (uint8 *)data, size, sizeof(uint32)*2, false, false};
   /* PPU headers are fixed and must not silently accept a foreign layout.
    * Match snes_saveload's early v6/v7 DMA-layout detection. */
@@ -1426,7 +1426,7 @@ static bool rtl_load_snapshot_memory(const void *data, size_t size, bool user_fi
   DspOutputRing live_audio;
   if (s_rollback_load) dsp_output_ring_save(g_snes->apu->dsp, &live_audio);
   MemorySli memory = {
-    { &memory_sli_func, &memory_sli_peek }, (uint8 *)data, size, sizeof hdr, false, false
+    { &memory_sli_func, &memory_sli_peek, true }, (uint8 *)data, size, sizeof hdr, false, false
   };
   snes_saveload_set_version(hdr[1]);
   snes_saveload(g_snes, &memory.base);
@@ -1724,7 +1724,7 @@ bool RtlGuestScopeRun(RtlGuestScopeCallback callback, void *context,
     g_last_recomp_func = last_function;
     cpu_tailcall_context_restore(&tailcall);
     g_rtl_speculative_frame = speculative;
-    memory.position = 0; memory.is_save = false; memory.error = false;
+    memory.position = 0; memory.is_save = false; memory.base.loading = true; memory.error = false;
     snes_saveload(g_snes, &memory.base);
     *g_snes = snes;
     *g_snes->dma = dma;

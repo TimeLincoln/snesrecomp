@@ -73,6 +73,7 @@ static void interrupt_boundary(void) {
   chip->io.timer_irq_flag = false;
   snapshot.position = 0;
   snapshot.load = true;
+  snapshot.io.loading = true;
   sa1_saveload(chip, &snapshot.io);
   if (chip->h_counter != 4 || !chip->io.timer_irq_flag ||
       chip->cpu->pc != 0x8001 || chip->master_clock != 4) exit(12);

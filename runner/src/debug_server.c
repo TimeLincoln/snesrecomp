@@ -4479,7 +4479,7 @@ static void cmd_load_state(const char *args) {
         send_fmt("{\"error\":\"bad version: got %u want %u\"}", version, L3_SNAP_VERSION);
         return;
     }
-    FileSli fs = {{_file_sli_func, NULL}, f, 0, 0, 0};
+    FileSli fs = {{_file_sli_func, NULL, true}, f, 0, 0, 0};
     snes_saveload(g_snes, &fs.sli);
     fclose(f);
     if (fs.error) {

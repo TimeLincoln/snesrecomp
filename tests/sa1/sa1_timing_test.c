@@ -117,7 +117,11 @@ static void stepping(uint32_t cpu_bus_address, const char *label) {
             "a save leaves the loop engine, the recorded instruction and the grants alone");
       s.position = 0;
       s.load = true;
+      s.io.loading = true;
+      /* a load drops the engine's caches: dirty ones in the target are gone after it */
+      c->loop.head_valid = true; c->loop.visits = 7; c->tpl_ok = true; c->grant_from[1] = 1; c->grant_until[1] = 99;
       sa1_saveload(c, &s.io);
+      check(!c->loop.head_valid && !c->loop.visits && !c->tpl_ok && !c->grant_until[1], "a load drops the loop engine, the recorded instruction and the grants");
       memcpy(c->bwram, b->bwram, BWRAM_SIZE);
       check(same(b, c), "state after load");
     }
