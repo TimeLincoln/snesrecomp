@@ -36,6 +36,7 @@ from v2.decoder import (  # noqa: E402
 from v2.cfg import V2Block, V2CFG, build_cfg  # noqa: E402
 from v2.lowering import lower  # noqa: E402
 from v2 import bus_pattern  # noqa: E402
+from v2 import poll_loops as _poll_loops  # noqa: E402
 from v2.codegen import emit_op, _transfer_target_expr  # noqa: E402
 from v2.naming import (  # noqa: E402
     default_func_name as _default_func_name,
@@ -1889,9 +1890,15 @@ def emit_function(rom: bytes, bank: int, start: int,
                         # block const charged the not-taken base). Native mode;
                         # the emulation-only page-cross +1 is omitted (SNES game
                         # code runs e=0).
+                        # A pure poll loop on an APU port waits on the SPC700's announced writes (v2/poll_loops.py).
+                        _pw = _poll_loops.hook_line(
+                            rom, bank, taken.pc & 0xFFFF, di_insn.addr & 0xFFFF,
+                            getattr(di_insn, 'm_flag', key.m) & 1,
+                            getattr(di_insn, 'x_flag', key.x) & 1) if (taken.pc & 0xFFFF) <= (di_insn.addr & 0xFFFF) else None
                         lines.append(
                             f"if ({pred}) {{ cpu->cycles += 1; "
-                            f"cpu_clock_charge(cpu, {_blk_spd_expr}); {target_stmt} }}")
+                            f"cpu_clock_charge(cpu, {_blk_spd_expr}); "
+                            f"{(_pw + ' ') if _pw else ''}{target_stmt} }}")
                     if fall is not None:
                         lines.append(_goto_or_return(fall, source_pc24=blk_pc24)
                                      + " /* fall-through */")

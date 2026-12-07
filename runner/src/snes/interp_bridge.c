@@ -1693,7 +1693,11 @@ typedef struct IdleLoopCost {
     uint8_t cyc[IDLE_FF_MAX_STEPS];
     uint32_t master[IDLE_FF_MAX_STEPS];
     uint64_t iter_cycles, iter_master;
+    /* APU-port reads of the iteration (port wait, port_wait_bridge.inc): only filled while s_idle_cost_ports is set. */
+    unsigned n_port;
+    struct { uint8_t step, port; uint32_t lead; uint32_t adr; } port[4];
 } IdleLoopCost;
+static int s_idle_cost_ports;   /* idle_loop_cost accepts APU-port reads and records them (the port wait) */
 static int idle_loop_cost(const IdleLoopEntry *e, const IdleLoopRegs *r,
                           IdleLoopCost *c) {
     const IdleLoopTable *t = s_idle_loops;
@@ -1732,7 +1736,14 @@ static int idle_loop_cost(const IdleLoopEntry *e, const IdleLoopRegs *r,
                 default:
                     return 0;
                 }
-                if (!bridge_read_is_stable(adr)) return 0;
+                if (!bridge_read_is_stable(adr)) {
+                    if (!s_idle_cost_ports || !bridge_is_apu_port(adr) || c->n_port >= 4) return 0;
+                    c->port[c->n_port].step = (uint8_t)i;
+                    c->port[c->n_port].port = (uint8_t)(adr & 3u);
+                    c->port[c->n_port].adr = adr;
+                    c->port[c->n_port].lead = master + 2u;   /* bus clocks before the access, as interp_bridge_access_lead */
+                    c->n_port++;
+                }
                 master += cpu_region_speed(adr);
             }
             if ((s->flags & IDLE_STEP_XCROSS) && r->xf &&
@@ -1872,6 +1883,8 @@ uint64_t interp_bridge_idle_loop_ff(CpuState *cpu, uint32_t head_pc24,
     }
     return 0;
 }
+
+#include "port_wait_bridge.inc"   /* the port wait: compiled poll loops wait on the SPC700's announced port writes */
 
 /* The interpreter's run-state ring (the quiescent detector's) and per-step
  * costs, kept for the last 64 steps of a whole-program run. */

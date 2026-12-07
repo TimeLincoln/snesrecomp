@@ -1007,6 +1007,9 @@ int interp_bridge_lle_master_deadline_reached(const CpuState *cpu);
  * already charged): CLI, SEI, REP, SEP and PLP poll before they write I. The
  * poll at the next boundary uses it instead of the live I (interp_bridge.h). */
 void interp_bridge_irq_poll_sampled(CpuState *cpu, uint8 i);
+/* A compiled pure poll loop on an APU port, at its back edge after an iteration that ran: charges the iterations that cannot see the SPC700's
+ * next announced port write (snes/port_wait_bridge.inc). Returns the iterations charged. */
+uint64_t interp_bridge_port_wait(CpuState *cpu, uint32_t head_pc24);
 int interp_bridge_lle_unwind_pending(void);
 RecompReturn interp_bridge_lle_yield_unwind(CpuState *cpu, uint32 resume_pc24);
 /* A compiled RTI. Under a host-delivered interrupt (interp_bridge_run_interrupt) the RTI is the host boundary:

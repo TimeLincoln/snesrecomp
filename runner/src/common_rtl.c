@@ -370,8 +370,9 @@ static uint64_t rtl_apu_access_master(void) {
   m += snes_refresh_stall(g_snes, start, lead);
   return m;
 }
-static uint64_t rtl_apu_half_ticks(void) {
-  const uint64_t m = rtl_apu_access_master();
+static uint64_t rtl_apu_half_ticks_at(uint64_t m);
+static uint64_t rtl_apu_half_ticks(void) { return rtl_apu_half_ticks_at(rtl_apu_access_master()); }
+static uint64_t rtl_apu_half_ticks_at(uint64_t m) {
   return (m / RTL_MASTER_PER_SEC) * RTL_SMP_HALF_PER_SEC +
          (m % RTL_MASTER_PER_SEC) * RTL_SMP_HALF_PER_SEC / RTL_MASTER_PER_SEC;
 }
@@ -417,21 +418,69 @@ static uint64_t rtl_apu_write_target(void) {
   int64_t c = rtl_apu_spc_cycle((int64_t)rtl_apu_half_ticks() + 3 + s_apu_kr);
   return c < 0 ? 0 : (uint64_t)c;
 }
-/* A read at half-cycle h sees SPC writes made by half-cycle h. */
-static uint64_t rtl_apu_read_last(void) {
+/* A read at half-cycle h sees SPC writes made by half-cycle h. `m` is the read's access clock (rtl_apu_access_master).
+ * *spc_anchor_ok is false when the SPC cycle mapping would re-anchor (a state load far from portClock): the pure
+ * query (rtl_apu_read_last_at) then refuses instead of moving the mapping. */
+static uint64_t rtl_apu_read_last_m(uint64_t mclk, bool pure, bool *ok) {
+  int64_t half;
   if (!rtl_apu_edges_mesen()) {
     /* Last c with (2c+2) half-cycles < the read's sample point:
      * c < (m*H - 2M) / 2M. */
-    const int64_t m = (int64_t)rtl_apu_access_master();
+    const int64_t m = (int64_t)mclk;
     const int64_t M = (int64_t)RTL_MASTER_PER_SEC, H = (int64_t)RTL_SMP_HALF_PER_SEC;
     const int64_t num = m * H - 2 * M - (int64_t)s_apu_kw * M;
     if (num <= 0) return 0;
-    const int64_t cyc = (num - 1) / (2 * M);
-    int64_t c = rtl_apu_spc_cycle(2 * cyc);
-    return c < 0 ? 0 : (uint64_t)c;
+    half = 2 * ((num - 1) / (2 * M));
+  } else {
+    half = (int64_t)rtl_apu_half_ticks_at(mclk) - s_apu_kw;
   }
-  int64_t c = rtl_apu_spc_cycle((int64_t)rtl_apu_half_ticks() - s_apu_kw);
+  if (pure) {
+    const int64_t d = (half / 2 - s_apu_spc_offset) - (int64_t)g_snes->apu->portClock;
+    if (d > (1 << 22) || d < -4096) { *ok = false; return 0; }
+  }
+  int64_t c = pure ? half / 2 - s_apu_spc_offset : rtl_apu_spc_cycle(half);
   return c < 0 ? 0 : (uint64_t)c;
+}
+static uint64_t rtl_apu_read_last(void) {
+  return rtl_apu_read_last_m(rtl_apu_access_master(), false, NULL);
+}
+
+/* The SPC cycle whose writes a read sampled at S-CPU master clock `m` sees, without moving any state (for the port wait,
+ * runner/src/snes/port_wait_bridge.inc). False when the mapping is not usable (no master-clock timeline, re-anchor due). */
+bool rtl_apu_read_last_at(uint64_t m, uint64_t *cycle) {
+  if (!rtl_apu_master_clock() || !g_snes || !g_snes->apu) return false;
+  bool ok = true;
+  const uint64_t c = rtl_apu_read_last_m(m, true, &ok);
+  if (!ok) return false;
+  *cycle = c;
+  return true;
+}
+/* The first S-CPU master clock a read sees an SPC write made at SPC cycle c: the smallest m with read_last(m) >= c (0 if unknown). */
+uint64_t rtl_apu_visible_master(uint64_t c) {
+  uint64_t lo = rtl_apu_master_of_spc_cycle(c), hi, got;
+  lo = lo > 64 ? lo - 64 : 0;
+  hi = lo + 512;
+  for (int k = 0; k < 8; k++) {   /* grow until read_last(hi) >= c */
+    if (!rtl_apu_read_last_at(hi, &got)) return 0;
+    if (got >= c) break;
+    hi += (hi - lo);
+  }
+  if (!rtl_apu_read_last_at(hi, &got) || got < c) return 0;
+  while (lo < hi) {   /* read_last(lo-1) < c <= read_last(hi) is kept; lo itself may already be visible */
+    const uint64_t mid = lo + (hi - lo) / 2;
+    if (!rtl_apu_read_last_at(mid, &got)) return 0;
+    if (got >= c) hi = mid; else lo = mid + 1;
+  }
+  return lo;
+}
+/* Whether a CPU read of $2140-$2143 is exactly "sync the SPC through rtl_apu_read_last(access clock)" with nothing else observable:
+ * the master-clock timeline, no host access-clock hook, no read observers, no port log, no guest scope, access-exact SPC. */
+bool rtl_port_wait_env_ok(void) {
+  extern int g_apu_port_log;
+  if (!rtl_apu_master_clock() || s_cpu_access_clock || s_apu_read_observer_count || s_guest_scope_active) return false;
+  if (g_apu_port_log < 0) g_apu_port_log = getenv("SNESRECOMP_PORT_LOG") != NULL;
+  if (g_apu_port_log) return false;
+  return apu_access_cycles_on() != 0;
 }
 
 static uint64_t rtl_apu_guest_cycle(void) {

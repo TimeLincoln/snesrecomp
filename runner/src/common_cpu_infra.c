@@ -124,6 +124,17 @@ static void rtl_report_execution_at_exit(void) {
       (unsigned long long)ff.steps, (unsigned long long)ff.cycles,
       (unsigned long long)ff.master_clocks,
       (unsigned long long)ff.model_mismatches);
+  /* The port wait (snes/port_wait_bridge.inc): its skips are inside the idle_ff counters above. */
+  extern void interp_bridge_port_wait_stats(void *out) __attribute__((weak));
+  if (interp_bridge_port_wait_stats) {
+    uint64_t pw[8] = {0};
+    interp_bridge_port_wait_stats(pw);
+    fprintf(stderr, "{\"snesrecomp_port_wait\":{\"calls\":%llu,\"waits\":%llu,\"iterations\":%llu,"
+        "\"change_stops\":%llu,\"refused_limit\":%llu,\"refused_base\":%llu,\"refused_room\":%llu,"
+        "\"refused_shape\":%llu}}\n", (unsigned long long)pw[0], (unsigned long long)pw[1], (unsigned long long)pw[2],
+        (unsigned long long)pw[3], (unsigned long long)pw[4], (unsigned long long)pw[5], (unsigned long long)pw[6],
+        (unsigned long long)pw[7]);
+  }
 }
 
 void RtlRegisterGame(const RtlGameInfo *info) {
