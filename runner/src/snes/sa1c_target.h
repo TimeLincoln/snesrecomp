@@ -64,6 +64,9 @@
  * the loop engine may take the loop over (the run ends at the edge `to`, sa1_compiled.inc), else the due time. */
 #define SA1C_LOOPBACK(from, to) do { if (S->clk >= S->ldue) { S->lh_from = (from); return (to) | SA1C_LOOP | SA1C_STOP; } } while (0)
 
+/* The start of an instruction: its clock and the open bus value (restored when it is aborted). */
+#define SA1C_BEGIN()      do { S->t0 = S->clk; S->ob0 = S->ob; } while (0)
+
 #ifdef SA1C_EDGE_HOOK
 #define SA1C_EDGE(pc24)   sa1c_edge(S, (pc24))
 #else

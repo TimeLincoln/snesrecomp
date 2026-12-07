@@ -14,6 +14,10 @@
  *  6. wait loops (designs/sa1-compile.md section 7): a read-only loop is handed to the loop engine at its backward flow; compiled ==
  *     interpreter (both skip) through the loop, its exit by a scripted S-CPU write, an IRQ and a timer match, and across the lock
  *     boundaries of logs with refresh, DMA and patterns;
+ *  7. in-place interrupts and I-bit change points (CLI, SEI, PLP, REP/SEP): edge by edge equal to the interpreter, with an IRQ or
+ *     NMI raised at every clock of a window (the last cycle of the instruction included), a normal nested RTI, a handler that
+ *     rewrites its return address, an interrupt arriving inside the handler;
+ *  8. the open bus value after an aborted instruction is the one before it.
  *  5. the switch off reproduces the interpreter and makes nothing; an SA-1 DMA, emulation mode and another Super MMC mapping make
  *     the run stop or leave the entry unused. */
 #define _POSIX_C_SOURCE 200112L
@@ -44,7 +48,7 @@ static uint32_t rnd(uint32_t n) {
 /* ---- generated-style functions (m=1, x=0) ------------------------------------------------------------------------------------ */
 #undef SA1C_AB
 #define SA1C_AB ab
-#define INS(pc, head) L_##pc: if (head) SA1C_HEAD(0x00##pc##u); { __label__ ab; S->t0 = S->clk;
+#define INS(pc, head) L_##pc: if (head) SA1C_HEAD(0x00##pc##u); { __label__ ab; SA1C_BEGIN();
 #define END(pc) ab: sa1c_undo(S); return 0x00##pc##u | SA1C_STOP; }
 #define KEY(pc, m, x) case SA1C_KEY(0x00##pc##u, m, x): goto L_##pc
 
@@ -98,21 +102,21 @@ static uint32_t handler(Sa1C *S, uint32_t key, uint8_t pc_low_patch, bool patch,
   (void)key;
   uint32_t pc = base;
   #define HF(n, b) do { if (!sa1c_fetch(S, 0x008000u + pc + (n), (b))) goto stop; } while (0)
-  S->t0 = S->clk;
+  SA1C_BEGIN();
   if (patch) {
     HF(0, 0xA9); HF(1, pc_low_patch); cpu->A = (uint16_t)((cpu->A & 0xFF00u) | pc_low_patch); nz8(cpu, pc_low_patch);
-    S->nins++; S->t0 = S->clk; pc += 2;
+    S->nins++; SA1C_BEGIN(); pc += 2;
     HF(0, 0x8D); HF(1, 0xFD); HF(2, 0x01);
     if (!sa1c_time_acc(S, 0x0001FDu)) goto stop;
     sa1c_wr(S, 0x0001FDu, (uint8_t)cpu->A);
-    S->nins++; S->t0 = S->clk; pc += 3;
+    S->nins++; SA1C_BEGIN(); pc += 3;
   }
   HF(0, 0xA9); HF(1, ack); cpu->A = (uint16_t)((cpu->A & 0xFF00u) | ack); nz8(cpu, ack);
-  S->nins++; S->t0 = S->clk; pc += 2;
+  S->nins++; SA1C_BEGIN(); pc += 2;
   HF(0, 0x8D); HF(1, 0x0B); HF(2, 0x22);
   if (!sa1c_time_acc(S, 0x00220Bu)) goto stop;
   sa1c_wr(S, 0x00220Bu, (uint8_t)cpu->A);
-  S->nins++; S->t0 = S->clk; pc += 3;
+  S->nins++; SA1C_BEGIN(); pc += 3;
   {   /* RTI: all its cycles first, then the effects */
     const uint16_t s = cpu->S;
     HF(0, 0x40); SA1C_I(); SA1C_I();
@@ -186,6 +190,103 @@ static uint32_t f_wait(Sa1C *S, uint32_t key) {
   END(840B)
 }
 
+/* I-bit change points: 8600 NOP ; 58 CLI ; E8 INX ; E8 INX ; 78 SEI ; E8 INX ; 28 PLP ; E8 INX ; E8 INX ; E2 04 SEP #$04 ; E8 INX ;
+ * C2 04 REP #$04 ; E8 INX ; E8 INX ; 8610 BRA $8610. The generator's shape: _ib saved first, the edge made, then sa1c_iedge. */
+#define IEDGE(next, ok) { const uint32_t _q = sa1c_iedge(S, _ib, 0x00##next##u, (ok)); if (_q != SA1C_CONT) return _q; }
+#define INX1(pc, nx) INS(pc, 0) SA1C_F(0x00##pc##u, 0xE8); SA1C_I(); cpu->X = (uint16_t)(cpu->X + 1); nz16(cpu, cpu->X); \
+    S->nins++; SA1C_EDGE(0x00##pc##u); goto L_##nx; END(pc)
+static uint32_t f_ibit(Sa1C *S, uint32_t key) {
+  CpuState *cpu = &S->w;
+  switch (key) { KEY(8600, 1, 0); KEY(8601, 1, 0); KEY(8602, 1, 0); KEY(8603, 1, 0); KEY(8604, 1, 0); KEY(8605, 1, 0); KEY(8606, 1, 0);
+                 KEY(8607, 1, 0); KEY(8608, 1, 0); KEY(8609, 1, 0); KEY(860B, 1, 0); KEY(860C, 1, 0); KEY(860E, 1, 0); KEY(860F, 1, 0); KEY(8610, 1, 0);
+                 default: return (key & 0xffffffu) | SA1C_STOP; }
+  INS(8600, 1) SA1C_F(0x008600u, 0xEA); SA1C_I(); S->nins++; SA1C_EDGE(0x008600u); goto L_8601; END(8600)
+  INS(8601, 0)
+    const uint8_t _ib = cpu->_flag_I;
+    SA1C_F(0x008601u, 0x58); SA1C_I(); cpu->_flag_I = 0;
+    S->nins++; SA1C_EDGE(0x008601u); IEDGE(8602, 1) goto L_8602;
+  END(8601)
+  INX1(8602, 8603)
+  INX1(8603, 8604)
+  INS(8604, 0)
+    const uint8_t _ib = cpu->_flag_I;
+    SA1C_F(0x008604u, 0x78); SA1C_I(); cpu->_flag_I = 1;
+    S->nins++; SA1C_EDGE(0x008604u); IEDGE(8605, 1) goto L_8605;
+  END(8604)
+  INX1(8605, 8606)
+  INS(8606, 0)
+    const uint8_t _ib = cpu->_flag_I;
+    const uint16_t _s = cpu->S;
+    SA1C_F(0x008606u, 0x28); SA1C_I(); SA1C_I();
+    if (!sa1c_time_acc(S, (uint32_t)(uint16_t)(_s + 1u))) goto ab;
+    cpu->S = (uint16_t)(_s + 1u);
+    cpu->P = sa1c_rd(S, (uint16_t)(_s + 1u)); cpu_p_to_mirrors(cpu);
+    S->nins++; SA1C_EDGE(0x008606u); IEDGE(8607, cpu->m_flag == 1 && cpu->x_flag == 0) goto L_8607;
+  END(8606)
+  INX1(8607, 8608)
+  INX1(8608, 8609)
+  INS(8609, 0)
+    const uint8_t _ib = cpu->_flag_I;
+    SA1C_F(0x008609u, 0xE2); SA1C_F(0x00860Au, 0x04); SA1C_I(); cpu_mirrors_to_p(cpu); cpu->P |= 4; cpu_p_to_mirrors(cpu);
+    S->nins++; SA1C_EDGE(0x008609u); IEDGE(860B, 1) goto L_860B;
+  END(8609)
+  INX1(860B, 860C)
+  INS(860C, 0)
+    const uint8_t _ib = cpu->_flag_I;
+    SA1C_F(0x00860Cu, 0xC2); SA1C_F(0x00860Du, 0x04); SA1C_I(); cpu_mirrors_to_p(cpu); cpu->P &= (uint8_t)~4u; cpu_p_to_mirrors(cpu);
+    S->nins++; SA1C_EDGE(0x00860Cu); IEDGE(860E, 1) goto L_860E;
+  END(860C)
+  INX1(860E, 860F)
+  INX1(860F, 8610)
+  INS(8610, 1)
+    SA1C_F(0x008610u, 0x80); SA1C_F(0x008611u, 0xFE); sa1c_taken(S, S->clk); SA1C_I();
+    S->nins++; SA1C_EDGE(0x008610u); goto L_8610;
+  END(8610)
+}
+
+/* 8700 SEI ; 8701 INX ; 8702 INX ; 8703 BRA $8703.  With an IRQ taken right after the SEI and a handler at $8140 (INX ; RTI, no
+ * acknowledge: the pushed I is set, so RTI leaves it masked): a normal nested return. */
+static uint32_t f_sei(Sa1C *S, uint32_t key) {
+  CpuState *cpu = &S->w;
+  switch (key) { KEY(8700, 1, 0); KEY(8701, 1, 0); KEY(8702, 1, 0); KEY(8703, 1, 0); default: return (key & 0xffffffu) | SA1C_STOP; }
+  INS(8700, 1)
+    const uint8_t _ib = cpu->_flag_I;
+    SA1C_F(0x008700u, 0x78); SA1C_I(); cpu->_flag_I = 1;
+    S->nins++; SA1C_EDGE(0x008700u); IEDGE(8701, 1) goto L_8701;
+  END(8700)
+  INX1(8701, 8702)
+  INX1(8702, 8703)
+  INS(8703, 1)
+    SA1C_F(0x008703u, 0x80); SA1C_F(0x008704u, 0xFE); sa1c_taken(S, S->clk); SA1C_I();
+    S->nins++; SA1C_EDGE(0x008703u); goto L_8703;
+  END(8703)
+}
+/* 8140: INX ; RTI */
+static uint32_t f_inxrti(Sa1C *S, uint32_t key) {
+  CpuState *cpu = &S->w;
+  (void)key;
+  SA1C_BEGIN();
+  if (!sa1c_fetch(S, 0x008140u, 0xE8)) goto stop;
+  SA1C_I(); cpu->X = (uint16_t)(cpu->X + 1); nz16(cpu, cpu->X);
+  S->nins++; SA1C_BEGIN(); SA1C_EDGE(0x008140u);
+  {
+    const uint16_t s = cpu->S;
+    if (!sa1c_fetch(S, 0x008141u, 0x40)) goto stop;
+    SA1C_I(); SA1C_I();
+    if (!sa1c_time_acc(S, (uint32_t)(uint16_t)(s + 1u)) || !sa1c_time_acc(S, (uint32_t)(uint16_t)(s + 2u)) ||
+        !sa1c_time_acc(S, (uint32_t)(uint16_t)(s + 3u)) || !sa1c_time_acc(S, (uint32_t)(uint16_t)(s + 4u))) goto stop;
+    const uint8_t p = sa1c_rd(S, (uint16_t)(s + 1u));
+    const uint16_t w = (uint16_t)(sa1c_rd(S, (uint16_t)(s + 2u)) | ((uint16_t)sa1c_rd(S, (uint16_t)(s + 3u)) << 8));
+    const uint8_t b = sa1c_rd(S, (uint16_t)(s + 4u));
+    cpu->P = p; cpu_p_to_mirrors(cpu); cpu->S = (uint16_t)(s + 4u); cpu->PB = b;
+    S->rti_seen = 1; sa1c_flow(S);
+    S->nins++; SA1C_EDGE(0x008141u);
+    return ((uint32_t)b << 16) | w;
+  }
+stop:
+  sa1c_undo(S);
+  return 0x008140u | SA1C_STOP;
+}
 
 #define OFF(pc) ((pc) - 0x8000u)
 #define E(pc, op, len, fn) {0x00##pc##u, OFF(0x##pc##u), 1, 0, op, len, fn}
@@ -194,7 +295,12 @@ static const Sa1cEntry s_entries[] = {
   E(8200, 0xA2, 3, f_prog), E(8203, 0xBD, 3, f_prog), E(8206, 0x9D, 3, f_prog), E(8209, 0xE8, 1, f_prog), E(820A, 0xE0, 3, f_prog),
   E(820D, 0xD0, 2, f_prog), E(820F, 0x80, 2, f_prog),
   E(8300, 0xAD, 3, f_latch), E(8303, 0x8D, 3, f_latch), E(8306, 0x80, 2, f_latch),
+  E(8140, 0xE8, 1, f_inxrti),
   E(8400, 0xA2, 3, f_wait), E(8403, 0xAD, 3, f_wait), E(8406, 0xF0, 2, f_wait), E(8408, 0x8D, 3, f_wait), E(840B, 0x80, 2, f_wait),
+  E(8600, 0xEA, 1, f_ibit), E(8601, 0x58, 1, f_ibit), E(8602, 0xE8, 1, f_ibit), E(8603, 0xE8, 1, f_ibit), E(8604, 0x78, 1, f_ibit),
+  E(8605, 0xE8, 1, f_ibit), E(8606, 0x28, 1, f_ibit), E(8607, 0xE8, 1, f_ibit), E(8608, 0xE8, 1, f_ibit), E(8609, 0xE2, 2, f_ibit),
+  E(860B, 0xE8, 1, f_ibit), E(860C, 0xC2, 2, f_ibit), E(860E, 0xE8, 1, f_ibit), E(860F, 0xE8, 1, f_ibit), E(8610, 0x80, 2, f_ibit),
+  E(8700, 0x78, 1, f_sei), E(8701, 0xE8, 1, f_sei), E(8702, 0xE8, 1, f_sei), E(8703, 0x80, 2, f_sei),
 };
 static const Sa1cTable s_table = {SA1C_ABI, (uint32_t)(sizeof s_entries / sizeof s_entries[0]), s_entries};
 
@@ -501,6 +607,122 @@ static void wait_loops(void) {
   /* a loop that never repeats (a counter, not a wait) is given up after a while and the compiled tier goes on */
 }
 
+/* ---- 7: I-bit change points and interrupts in place ----------------------------------------------------------------------------- */
+static void ibit_edges(void) {
+  static uint8_t bw_a[BWRAM_SIZE], bw_b[BWRAM_SIZE];
+  uint64_t iedges = 0, inplace = 0, normal = 0, entries = 0;
+  char what[200];
+  /* kind 0: IRQ pending with I set at the CLI (taken one instruction later); 1: IRQ raised with I clear (SEI, PLP edges);
+   * 2: IRQ taken right after SEI, handler INX;RTI (a normal nested return); 3: an NMI arriving inside the IRQ handler;
+   * 4: a handler that rewrites its return address, entered at SEI/PLP edges */
+  for (int kind = 0; kind <= 4; kind++)
+    for (uint64_t when = 6; when < 330; when += (kind == 3 ? 3 : 1)) {
+      const uint16_t entry = kind == 2 ? 0x8700 : 0x8600;
+      Sa1 *a = boot(bw_a, entry, true), *b = boot(bw_b, entry, false);
+      for (int k = 0; k < 2; k++) {
+        Sa1 *c = k ? b : a;
+        arm_irq(c);
+        c->cpu->i = kind == 0;
+        c->iram[0x200] = 0x20;                              /* the P image PLP pulls: I clear, M set, X clear */
+        build_log(c, 1, 6000, 1);
+        if (kind == 2) { io_write_cpu(c, 0x2207, 0x40); }   /* IRQ vector $8140 */
+        if (kind == 4) { io_write_cpu(c, 0x2207, 0x20); }   /* IRQ vector $8120 */
+      }
+      if (kind == 0) { io_write_cpu(a, 0x2200, 0x80); io_write_cpu(b, 0x2200, 0x80); }   /* pending from the start */
+      uint64_t t = 0;
+      bool ok = true, raised = kind == 0;
+      while (t < when + 700 && ok) {
+        t += raised ? 5 : 1 + t % 3;
+        if (!raised && t >= when) {
+          sa1_sync_now(a, when); sa1_sync_now(b, when);
+          io_write_cpu(a, 0x2200, 0x80); io_write_cpu(b, 0x2200, 0x80);
+          raised = true;
+          t = when;
+        }
+        if (kind == 3 && raised && t == when + 15) { io_write_cpu(a, 0x2200, 0x90); io_write_cpu(b, 0x2200, 0x90); }   /* NMI inside the handler */
+        sa1_sync_now(a, t); sa1_sync_now(b, t);
+        ok = same_deep(a, b);
+      }
+      snprintf(what, sizeof what, "I-bit/interrupt kind %d raised at %llu: compiled == interpreter (clock %llu/%llu, pc %06X/%06X, instructions %llu/%llu)", kind,
+               (unsigned long long)when, (unsigned long long)a->master_clock, (unsigned long long)b->master_clock,
+               ((uint32_t)a->cpu->k << 16) | a->cpu->pc, ((uint32_t)b->cpu->k << 16) | b->cpu->pc,
+               (unsigned long long)a->instructions, (unsigned long long)b->instructions);
+      check(ok, what);
+      iedges += a->comp->iedges; inplace += a->comp->inplace; normal += a->comp->inplace_normal; entries += a->comp->irq_entries;
+      sa1_destroy(a);
+      sa1_destroy(b);
+    }
+  snprintf(what, sizeof what, "I-bit change points were made (%llu), interrupts taken in place (%llu, %llu returned normally), entries %llu",
+           (unsigned long long)iedges, (unsigned long long)inplace, (unsigned long long)normal, (unsigned long long)entries);
+  check(iedges > 0 && inplace > 0 && normal > 0 && entries > 0, what);
+}
+
+/* A hand-checked pair: CLI with an IRQ pending is taken after the FOLLOWING instruction; SEI with one pending is taken at once. */
+static void cli_sei_poll_rule(void) {
+  static uint8_t bw_a[BWRAM_SIZE], bw_b[BWRAM_SIZE];
+  Sa1 *a = boot(bw_a, 0x8600, true), *b = boot(bw_b, 0x8600, false);
+  for (int k = 0; k < 2; k++) {
+    Sa1 *c = k ? b : a;
+    arm_irq(c);
+    c->cpu->i = true;
+    build_log(c, 1, 6000, 0);
+    io_write_cpu(c, 0x2200, 0x80);
+  }
+  /* edge by edge: the interpreter one instruction at a time, the compiled twin brought to its clock */
+  unsigned seen_irq_at = 0;
+  for (unsigned n = 0; n < 12; n++) {
+    const uint32_t pc = ((uint32_t)b->cpu->k << 16) | b->cpu->pc;
+    if (sa1_step(b, UINT64_MAX / 4)) break;
+    sa1_sync_now(a, b->master_clock);
+    char what[160];
+    snprintf(what, sizeof what, "edge %u (instruction at %06X): compiled == interpreter", n, pc);
+    check(same_deep(a, b), what);
+    if (!seen_irq_at && b->cpu->pc == 0x8100) seen_irq_at = n + 1;
+  }
+  check(seen_irq_at == 4, "NOP, CLI, INX (the instruction after CLI), then the IRQ entry: taken after the FOLLOWING instruction");
+  sa1_destroy(a);
+  sa1_destroy(b);
+  a = boot(bw_a, 0x8700, true); b = boot(bw_b, 0x8700, false);
+  for (int k = 0; k < 2; k++) {
+    Sa1 *c = k ? b : a;
+    arm_irq(c);
+    build_log(c, 1, 6000, 0);
+  }
+  io_write_cpu(a, 0x2207, 0x40); io_write_cpu(b, 0x2207, 0x40);
+  io_write_cpu(a, 0x2200, 0x80); io_write_cpu(b, 0x2200, 0x80);   /* pending before SEI's last cycle: not yet polled with I set */
+  unsigned at = 0;
+  for (unsigned n = 0; n < 8; n++) {
+    if (sa1_step(b, UINT64_MAX / 4)) break;
+    sa1_sync_now(a, b->master_clock);
+    check(same_deep(a, b), "SEI case: compiled == interpreter at every edge");
+    if (!at && b->cpu->pc == 0x8140) at = n + 1;
+  }
+  check(at == 0 || at <= 2, "the IRQ pending at SEI is taken right after it (or before: it was polled with I clear)");
+  sa1_destroy(a);
+  sa1_destroy(b);
+}
+
+/* ---- 8: the open bus value after an aborted instruction ------------------------------------------------------------------------- */
+static void open_bus_after_abort(void) {
+  static uint8_t bw_a[BWRAM_SIZE], bw_b[BWRAM_SIZE];
+  unsigned aborts = 0, differs = 0;
+  for (uint64_t t0 = 200; t0 < 330; t0++) {   /* a target inside every cycle of several instructions, the first fetch included */
+    Sa1 *a = boot(bw_a, 0x8200, true), *b = boot(bw_b, 0x8200, false);
+    build_log(a, 3, 6000, 1);
+    build_log(b, 3, 6000, 1);
+    const uint64_t s0 = a->comp->stops;
+    sa1_sync_now(a, t0);
+    sa1_sync_now(b, t0);
+    aborts += a->comp->stops > s0;
+    if (a->open_bus != b->open_bus || !same_deep(a, b)) differs++;
+    sa1_destroy(a);
+    sa1_destroy(b);
+  }
+  char what[160];
+  snprintf(what, sizeof what, "open bus after an aborted instruction equals the interpreter's (%u aborts, %u differences)", aborts, differs);
+  check(aborts > 20 && differs == 0, what);
+}
+
 /* ---- 4: a register read with effects, done inline in order ---------------------------------------------------------------------- */
 static void register_effects(void) {
   static uint8_t bw_a[BWRAM_SIZE], bw_b[BWRAM_SIZE];
@@ -554,8 +776,14 @@ int main(void) {
   static const uint8_t prog[] = {0xa2, 0x00, 0x00, 0xbd, 0x00, 0x30, 0x9d, 0x00, 0x31, 0xe8,        /* 8200 LDX #0 ; LDA $3000,X ; STA $3100,X ; INX */
                                  0xe0, 0x08, 0x00, 0xd0, 0xf4, 0x80, 0xfe};                          /* CPX #8 ; BNE $8203 ; BRA $820F */
   static const uint8_t latch[] = {0xad, 0x02, 0x23, 0x8d, 0x00, 0x32, 0x80, 0xfe};                  /* 8300 LDA $2302 ; STA $3200 ; BRA $8306 */
+  static const uint8_t inxrti[] = {0xe8, 0x40};                                                      /* 8140 INX ; RTI */
   static const uint8_t wait[] = {0xa2, 0x00, 0x00, 0xad, 0x10, 0x30, 0xf0, 0xfb, 0x8d, 0x11, 0x30, 0x80, 0xfe};   /* 8400 LDX #0 ; LDA $3010 ; BEQ $8403 ; STA $3011 ; BRA */
+  static const uint8_t ibit[] = {0xea, 0x58, 0xe8, 0xe8, 0x78, 0xe8, 0x28, 0xe8, 0xe8, 0xe2, 0x04, 0xe8, 0xc2, 0x04, 0xe8, 0xe8, 0x80, 0xfe};   /* 8600 */
+  static const uint8_t sei[] = {0x78, 0xe8, 0xe8, 0x80, 0xfe};                                       /* 8700 SEI ; INX ; INX ; BRA $8703 */
+  memcpy(rom + 0x140, inxrti, sizeof inxrti);
   memcpy(rom + 0x400, wait, sizeof wait);
+  memcpy(rom + 0x600, ibit, sizeof ibit);
+  memcpy(rom + 0x700, sei, sizeof sei);
   memcpy(rom + 0x100, irq_h, sizeof irq_h);
   memcpy(rom + 0x110, nmi_h, sizeof nmi_h);
   memcpy(rom + 0x120, div_h, sizeof div_h);
@@ -571,6 +799,9 @@ int main(void) {
   due_and_resume();
   interrupts();
   wait_loops();
+  ibit_edges();
+  cli_sei_poll_rule();
+  open_bus_after_abort();
   register_effects();
   switch_mapping_holds();
   if (fails) return 1;

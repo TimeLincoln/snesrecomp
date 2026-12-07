@@ -29,6 +29,7 @@ extern "C" {
 #define SA1C_ABI 3u
 #define SA1C_STOP 0x80000000u          /* a return value: hand the instruction at pc24 to the interpreter */
 #define SA1C_LOOP 0x40000000u          /* a return value flag: the edge at pc24 is a backward flow into a wait-loop candidate (hand-off to the loop engine) */
+#define SA1C_CONT 0x20000000u          /* sa1c_iedge: nothing to do (or the interrupt was taken and returned normally), continue in this function */
 #define SA1C_KEY(pc24, m, x) ((uint32_t)(pc24) | ((uint32_t)(m) << 24) | ((uint32_t)(x) << 25))
 #define SA1C_KEY_PC(key) ((key) & 0xffffffu)
 
@@ -68,13 +69,14 @@ struct Sa1C {
   uint64_t lim_time;             /* the same without the grant: events and target */
   uint64_t due;                  /* block head compare: events pull it to now */
   uint64_t ldue;                 /* the compare at a backward flow into a wait-loop candidate: 0 while the hand-off is on, else due */
+  uint64_t target;               /* the catch-up target of this run (an in-place interrupt entry runs the interpreter's step to it) */
   uint64_t dev_clk;              /* the clock the timer / devices have been brought to */
   uint64_t pfu_t0;               /* the instruction (t0) the saved ROM controller state belongs to */
   Sa1cPf pfu;                    /* ROM controller state at that instruction's start */
   Sa1cPf *pf;                    /* the live one (sa1->fetch) */
   const uint64_t *gfrom;         /* sa1->grant_from */
   uint32_t nins, nwr;            /* instructions made and memory writes done since the last leave */
-  uint8_t ob;                    /* open bus */
+  uint8_t ob, ob0;               /* open bus, and its value at the start of the instruction (restored when the instruction is aborted) */
   uint8_t on;
   uint8_t rti_seen;              /* set by a compiled RTI: the run loop checks the return against the interrupt entry it made */
   /* dispatch (hash of the table entries valid under the live Super MMC state) */
@@ -87,6 +89,9 @@ struct Sa1C {
   uint8_t lh_on, lh_active;
   uint32_t lh_head, lh_from;     /* the head the engine was handed, and the branch that flowed back into it */
   uint64_t lh_ins0, lh_off_until;
+  /* I-bit change points (sa1c_iedge): the interrupt poll result the interpreter would have stored at the instruction's end */
+  uint8_t ipend, ipend_valid;
+  uint32_t nest;                 /* in-place interrupt handlers running nested */
   /* the interrupt entry the run loop just made (RTI check) */
   uint32_t irq_ret_pc24, irq_depth;
   uint16_t irq_ret_sp;
@@ -94,7 +99,7 @@ struct Sa1C {
   /* counters */
   uint64_t stops, no_entry, irq_entries, rti_normal, rti_diverted, not_ready, slow_acc, slow_fetch, remaps;
   uint64_t insns;
-  uint64_t loop_handoffs, loop_giveups;
+  uint64_t loop_handoffs, loop_giveups, iedges, inplace, inplace_normal, inplace_diverted;
   /* test hooks */
   void (*edge_hook)(void *ctx, uint32_t pc24, uint64_t clk);   /* per instruction edge, only in a unit built with SA1C_EDGE_HOOK */
   void *edge_ctx;
@@ -117,6 +122,7 @@ bool sa1c_acc_slow(Sa1C *S, uint32_t a);
 bool sa1c_fetch_slow(Sa1C *S, uint32_t a);
 void sa1c_pf_save(Sa1C *S);
 void sa1c_undo(Sa1C *S);
+uint32_t sa1c_iedge(Sa1C *S, uint8_t i_before, uint32_t next24, int mx_ok);   /* after CLI/SEI/PLP/REP/SEP of I: SA1C_CONT or the value to return */
 uint16_t sa1c_peek16(Sa1C *S, uint8_t bank, uint16_t addr);   /* untimed, effect-free: what an extras computation needs */
 uint8_t sa1c_load8(Sa1C *S, uint32_t a);
 void sa1c_store8(Sa1C *S, uint32_t a, uint8_t v);

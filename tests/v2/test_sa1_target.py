@@ -102,6 +102,9 @@ def test_cfg_entries_and_vector_seeds():
 # MODES lists the M/X modes (1 M1X1, 2 M1X0, 3 M0X1, 4 M0X0) the line holds for.
 _SHAPE_LINES = """
 EA 1234 0 0 : F I
+58 1234 0 0 : F I
+78 1234 0 0 : F I
+28 1234 0 0 : F I I Sr0
 C2 1234 0 0 : F A1 I
 E2 1234 0 0 : F A1 I
 A9 12 0 0 : F A1
@@ -204,16 +207,34 @@ def test_branches():
 
 
 def test_interpreted_instructions():
-    for hexs in ("78", "58", "28", "C2 04", "E2 04", "FB", "00 00", "54 00 00"):
+    for hexs in ("FB", "00 00", "54 00 00", "42 00", "CB"):
         insn = _insn(hexs)
         assert not t.is_compiled(insn), hexs
-    assert t.is_compiled(_insn("C2 30"))
+    for hexs in ("78", "58", "28", "C2 04", "E2 04", "C2 30"):
+        assert t.is_compiled(_insn(hexs)), hexs
     try:
         t.emit_core(_insn("A5 10"), 1, 1, _shapes())    # no shape in the fixture: the interpreter makes it
     except t.Unsupported as e:
         assert "shape" in str(e)
     else:
         raise AssertionError("expected Unsupported")
+
+
+def test_i_bit_changes_are_edge_events():
+    # CLI, SEI, PLP and REP/SEP of I save I as it was, and call sa1c_iedge at their edge (after the instruction's effects)
+    for hexs in ("58", "78", "28", "C2 04", "E2 04"):
+        insn, c = _core(hexs)
+        assert t.changes_i(insn) and c.iedge is not None and c.lines[0] == "const uint8_t _ib = cpu->_flag_I;", hexs
+        text = "\n".join(t._transfer((0x008000, 1, 1), insn, c, {}, (0x008000, 1, 1)))
+        assert "sa1c_iedge(S, _ib, 0x%06Xu," % (0x008000 + insn.length) in text, hexs
+        assert text.index("SA1C_EDGE(") < text.index("sa1c_iedge(")          # the edge is made first
+        assert "if (_q != SA1C_CONT) return _q;" in text
+    # REP/SEP that leave I alone are plain instructions; PLP checks that M/X are still the variant's
+    for hexs in ("C2 30", "E2 20", "EA"):
+        insn, c = _core(hexs)
+        assert not t.changes_i(insn) and c.iedge is None, hexs
+    assert "cpu->m_flag == 1 && cpu->x_flag == 1" in _core("28")[1].iedge[1]
+    assert _core("58")[1].iedge[1] == "1"
 
 
 def test_wait_loop_heads_are_marked_when_the_loop_only_reads():

@@ -96,6 +96,7 @@ void sa1c_pf_save(Sa1C *S) {
 void sa1c_undo(Sa1C *S) {
   if (S->pfu_t0 == S->t0) memcpy(S->pf, &S->pfu, sizeof *S->pf);
   S->clk = S->t0;
+  S->ob = S->ob0;   /* the instruction is not made: the bus value it saw first is the one before it */
   S->stops++;
 }
 
@@ -137,9 +138,13 @@ void sa1c_reg_store8(Sa1C *S, uint32_t a, uint8_t v) {
   Sa1 *sa1 = S->sa1;
   sa1c_dev_sync(S);
   sa1->writes++;
+  /* The interpreter polls at the start of this instruction's last cycle, i.e. before the write has its effect: keep that result
+   * for the run loop (a write that clears a source must not hide an interrupt the poll already found, nor one that raises it
+   * make one the poll did not). Only the compiled run's instructions end here: the write is the instruction's last access. */
+  const uint8_t polled = poll_interrupt(sa1, S->w._flag_I);
   sa1_bus_write_raw(sa1, a, v);
   const uint16_t lo = (uint16_t)a;
-  if (!(lo >= 0x2250 && lo <= 0x2254) && !(lo >= 0x2258 && lo < 0x2300)) sa1c_pull(S);
+  if (!(lo >= 0x2250 && lo <= 0x2254) && !(lo >= 0x2258 && lo < 0x2300)) { S->ipend = polled; S->ipend_valid = 1; sa1c_pull(S); }
 }
 
 uint16_t sa1c_peek16(Sa1C *S, uint8_t bank, uint16_t addr) {
@@ -199,7 +204,8 @@ static void sa1c_enter(Sa1 *sa1, Sa1C *S, uint64_t target) {
   S->pf = (Sa1cPf *)(void *)&sa1->fetch;
   S->gfrom = sa1->grant_from;
   S->nins = 0;
-  S->ob = sa1->open_bus;
+  S->ob = S->ob0 = sa1->open_bus;
+  S->target = target;
   S->lh_on = !sa1->noskip && sa1->instructions >= S->lh_off_until;
   sa1->interrupt_vector_kind = 0;
   sa1c_set_limits(S, target);
@@ -220,8 +226,14 @@ static void sa1c_leave(Sa1 *sa1, Sa1C *S, uint32_t pc24) {
   sa1->instructions += S->nins;
   S->insns += S->nins;
   sa1->open_bus = S->ob;
-  sa1->step.pending = 0;
-  sa1->step.pending_polled = false;   /* the next interpreted instruction polls at its start, as after any instruction whose poll saw nothing */
+  if (S->ipend_valid) {   /* an I-bit change point (sa1c_iedge): the poll the interpreter made at its last cycle, with the old I */
+    sa1->step.pending = S->ipend;
+    sa1->step.pending_polled = true;
+    S->ipend_valid = 0;
+  } else {
+    sa1->step.pending = 0;
+    sa1->step.pending_polled = false;   /* the next interpreted instruction polls at its start, as after any instruction whose poll saw nothing */
+  }
   sa1->interrupt_vector_kind = 0;
   /* The loop engine saw none of these instructions: its history is void. */
   loop_restart(&sa1->loop);
@@ -337,6 +349,70 @@ static bool sa1c_loop_armed(Sa1 *sa1, Sa1C *S, uint32_t pc24) {
   return true;
 }
 
+/* ---- I-bit change points and in-place interrupts ----------------------------------------------------------------------------- */
+
+/* An interrupt is taken at the edge `next24` of a running function, in place: the interpreter's own step makes the entry (its
+ * bus cycles, the pushes, the vector) with the registers handed over and taken back, then the handler is called nested through
+ * the table and its RTI is checked (the stack pointer, the popped pc/bank, M/X) against what the entry stacked. A normal
+ * return gives SA1C_CONT: the caller's function goes on with its next instruction. Anything else (the handler rewrote its
+ * return, left by RTS, was stopped) is a value for the caller to return, so the stack of native calls unwinds and the run
+ * loop goes on at the emulated pc (rule 4). A handler that is not compiled stops at its first instruction: the interpreter. */
+static uint32_t sa1c_inplace(Sa1C *S, uint8_t pend, uint32_t next24) {
+  Sa1 *sa1 = S->sa1;
+  const uint64_t target = S->target;
+  const uint16_t sp = S->w.S;
+  const uint8_t mx = (uint8_t)((S->w.m_flag << 1) | S->w.x_flag);
+  sa1c_leave(sa1, S, next24);
+  sa1->step.pending = pend;            /* the poll stored at the I-changing instruction's last cycle */
+  sa1->step.pending_polled = true;
+  const bool stopped = sa1_step(sa1, target);
+  sa1c_enter(sa1, S, target);          /* the registers, clock and limits again (a partial entry leaves them as they were) */
+  if (stopped) return next24 | SA1C_STOP;
+  S->irq_entries++;
+  S->inplace++;
+  const Interp816 *c = sa1->cpu;
+  const uint32_t hpc = ((uint32_t)c->k << 16) | c->pc;
+  const Sa1cEntry *e = c->e || c->waiting || c->stopped ? NULL : sa1c_lookup(S, hpc, c->mf, c->xf);
+  if (!e || S->nest >= 8) return hpc | SA1C_STOP;
+  S->nest++;
+  const uint32_t r = e->fn(S, SA1C_KEY(hpc, e->m, e->x));
+  S->nest--;
+  const bool rti = S->rti_seen;
+  S->rti_seen = 0;
+  if (rti && r == next24 && S->w.S == sp && (uint8_t)((S->w.m_flag << 1) | S->w.x_flag) == mx) {
+    S->inplace_normal++;
+    return SA1C_CONT;
+  }
+  S->inplace_diverted++;
+  return r;
+}
+
+/* After CLI, SEI, PLP and REP/SEP of I (the generated code calls it at their edge, after S->nins++): the interpreter polled at
+ * the start of the instruction's last cycle with I as it was then (`i_before`), so:
+ *  - a poll that found an interrupt (an NMI, or an IRQ with I clear before): taken now, at this edge, whatever I is now (SEI);
+ *  - one that found nothing, while the new I would let a source in (CLI, PLP, REP): the next instruction's own poll takes it, one
+ *    instruction later: the run ends here with the poll result stored (none), and the interpreter makes that instruction;
+ *  - nothing pending either way: SA1C_CONT, the function goes on.
+ * `mx_ok` 0 (PLP changed M/X): the variant is wrong, the run ends here the same way (the poll result is kept for the interpreter).
+ * The sources cannot change inside a run (a timer match and a register write end it first), so the state read here is the state
+ * at the poll. */
+uint32_t sa1c_iedge(Sa1C *S, uint8_t i_before, uint32_t next24, int mx_ok) {
+  Sa1 *sa1 = S->sa1;
+  S->iedges++;
+  const uint8_t pend = poll_interrupt(sa1, i_before);
+  const uint8_t late = poll_interrupt(sa1, S->w._flag_I);
+  if (!mx_ok) {
+    S->ipend = pend; S->ipend_valid = 1;
+    return next24 | (late || pend ? SA1C_STOP : 0);
+  }
+  if (pend) {
+    if (S->nest >= 8) { S->ipend = pend; S->ipend_valid = 1; return next24 | SA1C_STOP; }
+    return sa1c_inplace(S, pend, next24);
+  }
+  if (late) { S->ipend = 0; S->ipend_valid = 1; return next24 | SA1C_STOP; }
+  return SA1C_CONT;
+}
+
 /* ---- The run loop ---------------------------------------------------------------------------------------------------------- */
 
 uint32_t sa1c_run_to(Sa1 *sa1, uint64_t target) {
@@ -427,11 +503,14 @@ static void sa1c_free(Sa1 *sa1) {
   if (!S) return;
   if (getenv("SNESRECOMP_SA1_COMPILED_STATS"))
     fprintf(stderr, "[sa1c] insns=%llu stops=%llu no_entry=%llu not_ready=%llu irq_entries=%llu rti_normal=%llu rti_diverted=%llu "
-            "slow_acc=%llu slow_fetch=%llu remaps=%llu loop_handoffs=%llu loop_giveups=%llu\n",
+            "slow_acc=%llu slow_fetch=%llu remaps=%llu loop_handoffs=%llu loop_giveups=%llu iedges=%llu inplace=%llu inplace_normal=%llu "
+            "inplace_diverted=%llu\n",
             (unsigned long long)S->insns, (unsigned long long)S->stops, (unsigned long long)S->no_entry,
             (unsigned long long)S->not_ready, (unsigned long long)S->irq_entries, (unsigned long long)S->rti_normal,
             (unsigned long long)S->rti_diverted, (unsigned long long)S->slow_acc, (unsigned long long)S->slow_fetch,
-            (unsigned long long)S->remaps, (unsigned long long)S->loop_handoffs, (unsigned long long)S->loop_giveups);
+            (unsigned long long)S->remaps, (unsigned long long)S->loop_handoffs, (unsigned long long)S->loop_giveups,
+            (unsigned long long)S->iedges, (unsigned long long)S->inplace, (unsigned long long)S->inplace_normal,
+            (unsigned long long)S->inplace_diverted);
   free((void *)S->hash);
   free(S);
   sa1->comp = NULL;

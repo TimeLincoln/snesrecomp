@@ -39,17 +39,20 @@ ABI_VERSION = 3
 
 # What the compiled tier never makes: software interrupts, halts, block moves (one byte per step, interrupt points inside) and
 # XCE (changes the variant's E assumption). They are interpreted, one instruction at a time.
-# CLI, SEI and PLP (and REP/SEP of the I bit) are interpreted too: the interrupt poll of the instruction after them uses the I flag
-# as it was BEFORE them (sa1_step_end), and a compiled run polls nothing between instructions.
-NOT_COMPILED = frozenset({"BRK", "COP", "STP", "WAI", "MVN", "MVP", "XCE", "CLI", "SEI", "PLP", "WDM"})
+# CLI, SEI, PLP and REP/SEP of the I bit are compiled and are the change points of the interrupt state: the interpreter polls at the
+# start of an instruction's last cycle with I as it was THEN (sa1_step_end: `i_before` for these), so what the instruction after
+# them does is decided by `sa1c_iedge` at their edge (an interrupt polled before the change is taken at once, in place; one that
+# only the new I allows is taken after the FOLLOWING instruction, which the interpreter makes).
+NOT_COMPILED = frozenset({"BRK", "COP", "STP", "WAI", "MVN", "MVP", "XCE", "WDM"})
+I_CHANGERS = frozenset({"CLI", "SEI", "PLP"})
+
+
+def changes_i(insn) -> bool:
+    return insn.mnem in I_CHANGERS or (insn.mnem in ("REP", "SEP") and bool(insn.operand & 0x04))
 
 
 def is_compiled(insn) -> bool:
-    if insn.mnem in NOT_COMPILED:
-        return False
-    if insn.mnem in ("REP", "SEP") and insn.operand & 0x04:
-        return False
-    return True
+    return insn.mnem not in NOT_COMPILED
 # Opcodes whose successor is not known statically.
 _STOP_AFTER = frozenset({0x60, 0x6B, 0x40, 0x6C, 0x7C, 0xDC})   # RTS RTL RTI JMP (a) JMP (a,X) JML [a]
 _COND_BRANCH = frozenset({0x10, 0x30, 0x50, 0x70, 0x90, 0xB0, 0xD0, 0xF0})
@@ -337,6 +340,7 @@ class Core:
     xfer: tuple                 # ('fall', key) ('jump', pc24, key) ('cond', cond, taken_pc24, taken_key, fall_key)
                                 # ('call', pc24, key, fall_key, want) ('dyn',)
     save: bool = False
+    iedge: Optional[tuple] = None   # (next pc24, mode-ok C expression): an I-bit change point, sa1c_iedge runs at its edge
 
 
 def _fetch_stmt(insn, raw: Optional[bytes], cyc) -> str:
@@ -569,6 +573,10 @@ def emit_core(insn, m: int, x: int, shapes, raw: Optional[bytes] = None) -> Core
         elif insn.mnem == "SEP":
             nm, nx = m | ((insn.operand >> 5) & 1), x | ((insn.operand >> 4) & 1)
         core.xfer = ("fall", ((bank << 16) | ((pc + insn.length) & 0xFFFF), nm & 1, nx & 1))
+    if changes_i(insn):
+        nxt = (((insn.addr >> 16) & 0xFF) << 16) | ((insn.addr + insn.length) & 0xFFFF)
+        core.lines = ["const uint8_t _ib = cpu->_flag_I;"] + core.lines
+        core.iedge = (nxt, "(cpu->m_flag == %d && cpu->x_flag == %d)" % (m & 1, x & 1) if insn.mnem == "PLP" else "1")
     return core
 
 
@@ -600,6 +608,8 @@ def _transfer(key: Key, insn, core: Core, owner: Dict[Key, Key], fn: Key, loopba
         return _bank_set(insn, tpc) + [f"return 0x{tpc & 0xFFFFFF:06X}u;"]
 
     done = ["S->nins++;", f"SA1C_EDGE(0x{pc24:06X}u);"]
+    if core.iedge:
+        done += [f"{{ const uint32_t _q = sa1c_iedge(S, _ib, 0x{core.iedge[0]:06X}u, {core.iedge[1]}); if (_q != SA1C_CONT) return _q; }}"]
     if t[0] == "fall":
         return done + go(t[1], t[1][0])
     if t[0] == "jump":
@@ -627,7 +637,7 @@ def _emit_instruction(key: Key, insn, core: Core, owner: Dict[Key, Key], fn: Key
     out = [f"{label(key)}:  /* {pc24:06X} {insn.mnem} {mn} m={key[1]} x={key[2]} */"]
     if head:
         out.append(f"  SA1C_HEAD(0x{pc24:06X}u);")
-    out += ["  {", "#undef SA1C_AB", f"#define SA1C_AB {ab}", "    S->t0 = S->clk;"]
+    out += ["  {", "#undef SA1C_AB", f"#define SA1C_AB {ab}", "    SA1C_BEGIN();"]
     if core.save:
         out.append("    const uint64_t _sv = SA1C_SAVE(cpu);")
     out += ["    " + ln for ln in core.lines]
