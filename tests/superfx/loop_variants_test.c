@@ -28,6 +28,7 @@ static void ref_loop(SuperFx *f) {
       finish_presentation_replay(f);
     if (f->ws_replay_pending)
       finish_widescreen_replay(f);
+    f->replay_due = 0; /* the old loop had no such flag: keep the reference's copy clear */
   }
 }
 static void ref_sync(SuperFx *f, uint64_t master) {
@@ -80,7 +81,7 @@ static const uint64_t kSteps[] = {1, 2, 5, 6, 7, 11, 29, 97, 1000, 20000};
 
 static void run_steps(Rig *a, Rig *b, uint64_t step, uint64_t total, const char *what) {
   start(a); start(b);
-  for (uint64_t t = step; t <= total; t += step) {
+  for (uint64_t t = step; t <= total || t == step; t += step) { /* at least one sync even when the step exceeds the total */
     ref_sync(a->f, a->f->master_clock + step);
     superfx_sync(b->f, b->f->master_clock + step);
   }
@@ -203,9 +204,9 @@ static void test_widescreen_flag(void) {
   static const uint8_t stop[] = {0x00, 0x01};
   Rig r = make(stop, sizeof stop, false);
   r.f->enhancement_mode = kSuperFxEnhancement_WidescreenLinearProjection;
+  start(&r);                       /* GO: the program is just STOP */
   r.f->ws_render_active = true;
-  r.f->sfr |= SFR_G;
-  run_one_plain_bsnes(r.f);
+  for (int i = 0; i < 4 && (r.f->sfr & SFR_G); i++) run_one_plain_bsnes(r.f);
   CHECK(r.f->ws_replay_pending && r.f->replay_due == 1, "STOP with a widescreen task must raise the replay and the due flag");
   CHECK(!(r.f->sfr & SFR_G) && !r.f->ws_render_active, "STOP ends the task");
   destroy(&r);
