@@ -759,6 +759,14 @@ echo "=== Timing reference switch (accessor default, Cx4 page-load cost per valu
     -lm -o "$OUT/cx4_timing_ref_test"
 "$OUT/cx4_timing_ref_test"
 
+echo "=== announce channel ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/announce_test.c" \
+    "$ROOT/runner/src/snes/announce.c" \
+    -o "$OUT/announce_test"
+"$OUT/announce_test"
+
 echo "=== runtime dispatch ==="
 "$CC" -std=c11 -Wall -Wextra -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \

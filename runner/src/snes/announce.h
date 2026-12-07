@@ -10,10 +10,12 @@
  *   - announce_next(ch, what, from)   : the first entry of `what` at or after `from`, or none;
  *   - announce_run_to(ch, limit)      : run the publisher forward to min(limit, its next change); the change, if any, is
  *                                       published as an entry before this returns. A catch-up never runs past an event.
+ *                                       With the ring full it does not run (returns the frontier): the consumer trims first.
+ *                                       An entry is never dropped: announce_publish on a full ring aborts.
  *
  * Time is in the consumer's master-clock units; the publisher converts. Entries are kept in a small ring; a consumer
  * that has read past an entry may drop it with announce_trim. The channel owns no device state: the publisher supplies
- * run (advance to limit or the next change) and horizon (exact quiet time, may be 0 = unknown) callbacks. */
+ * run (advance to limit or the next change, publishing at most one entry per call) and horizon (exact quiet time, may be 0 = unknown) callbacks. */
 #ifndef SNES_ANNOUNCE_H
 #define SNES_ANNOUNCE_H
 #include <stdbool.h>
@@ -52,6 +54,7 @@ void announce_advance(AnnounceChannel *ch, uint64_t time);
 /* Consumer side. */
 uint64_t announce_quiet_until(AnnounceChannel *ch, uint16_t what, uint64_t now);
 bool announce_next(const AnnounceChannel *ch, uint16_t what, uint64_t from, AnnounceEntry *out);
+uint32_t announce_space(const AnnounceChannel *ch);          /* free ring slots; run callbacks publish at most one entry per call */
 uint64_t announce_run_to(AnnounceChannel *ch, uint64_t limit);
 void announce_trim(AnnounceChannel *ch, uint64_t before);   /* drop entries older than `before` */
 #endif

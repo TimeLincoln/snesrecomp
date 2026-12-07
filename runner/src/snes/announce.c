@@ -1,4 +1,6 @@
 #include "announce.h"
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 void announce_init(AnnounceChannel *ch, void *dev,
@@ -8,7 +10,10 @@ void announce_init(AnnounceChannel *ch, void *dev,
 }
 
 void announce_publish(AnnounceChannel *ch, uint8_t device, uint16_t what, uint32_t value, uint64_t time) {
-  if (ch->count == ANNOUNCE_RING) { ch->head = (ch->head + 1) % ANNOUNCE_RING; ch->count--; }   /* oldest dropped: consumers trim first */
+  if (ch->count == ANNOUNCE_RING) {   /* a lost entry is a silent timing error: run_to never lets this happen, a direct publisher must check announce_space */
+    fprintf(stderr, "[announce] ring overflow: %u entries unconsumed (device %u what %u time %llu)\n", ANNOUNCE_RING, device, what, (unsigned long long)time);
+    abort();
+  }
   AnnounceEntry *e = &ch->e[(ch->head + ch->count++) % ANNOUNCE_RING];
   e->time = time; e->value = value; e->what = what; e->device = device; e->valid = 1;
   if (time > ch->frontier) ch->frontier = time;
@@ -31,8 +36,11 @@ uint64_t announce_quiet_until(AnnounceChannel *ch, uint16_t what, uint64_t now) 
   return h > ch->frontier ? h : ch->frontier;                   /* complete up to the frontier, plus the exact horizon */
 }
 
+uint32_t announce_space(const AnnounceChannel *ch) { return ANNOUNCE_RING - ch->count; }
+
 uint64_t announce_run_to(AnnounceChannel *ch, uint64_t limit) {
   if (limit <= ch->frontier || !ch->run) return ch->frontier;
+  if (!announce_space(ch)) return ch->frontier;   /* no room for the next change: the publisher does not run; the consumer must trim first */
   uint64_t t = ch->run(ch->dev, limit);
   announce_advance(ch, t);
   return t;
