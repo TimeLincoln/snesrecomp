@@ -91,6 +91,7 @@ static uint8_t s_qu_why, s_qu_kind, s_qu_mem;   /* the last loop_quiet_until's r
 static uint64_t g_why_pub[8][3];     /* published entries by kind: calls, cycles, instructions' worth (debug) */
 static uint64_t g_why_skip[2];       /* instructions the loop engine skipped (closed form) or replayed, counted as made (debug) */
 static uint8_t g_why_stop;           /* why the compiled run ended: what the interpreter's next steps are for (debug; sa1_compiled.inc) */
+static uint8_t g_gm_out, g_qz_why;   /* grant audit (debug): what grant_make did last (0 not called, 1 made, 2 until inside the window, 3 no bound known, 4 grants off, 5 made inside an open wait), and why loop_quiet_until gave 0 */
 static uint8_t s_cu_why;             /* who asked for a catch-up (debug) */
 typedef struct Sa1RomWord {
   uint32_t word;              /* address of the word's even byte */
@@ -1056,19 +1057,30 @@ static int s_grant_want;   /* a compiled slow path is asking: the query it makes
 static int s_grants_on = -1;   /* SNESRECOMP_SA1_GRANTS=1 turns grants on: measured, they cost more instructions than the lookups they save, so off by default */
 static void grant_make(Sa1 *sa1, int memory, uint64_t t0, uint64_t t1) {
   if (s_grants_on < 0) { const char *e = getenv("SNESRECOMP_SA1_GRANTS"); s_grants_on = e && e[0] == '1'; }
-  if (!s_grants_on) return;
+  if (!s_grants_on) { g_gm_out = 4; return; }
+  g_qz_why = 0;
   uint64_t until = loop_quiet_until(sa1, t0, 1u << memory, UINT64_MAX);
+  g_gm_out = 1;
   if (until <= t1) {
     /* In an open S-CPU wait on another memory the answer is "free" at every clock from the wait's start (cpu_holds_unlogged) past
      * the log's end, until the wait ends (idle_close lowers the grant) or an entry on this memory is appended (grant_clamp). */
+    g_gm_out = until ? 2 : 3;
     if (!sa1->idle_count || sa1->has_predicted) return;
     const Sa1IdleSpan *sp = &sa1->idle[(sa1->idle_count - 1) % SA1_IDLE_SPANS];
     if (!sp->open || sp->memory == memory || t0 < sp->start) return;
     if (sa1->cpu_ring_count > sa1->cpu_ring_first && RING(sa1->cpu_ring_count - 1)->end > t0) return;
     until = UINT64_MAX;
+    g_gm_out = 5;
     if (g_why_on) { s_qu_why = 1; s_qu_kind = 0; s_qu_mem = 0; }
   }
-  sa1->grant_from[memory] = t0;
+  /* A grant that overlaps or touches the one held is joined with it (both are free stretches, so is their union): a window that
+   * starts before this query's (the ROM controller's re-read after a branch) is still covered. */
+  uint64_t from = t0;
+  if (sa1->grant_until[memory] && sa1->grant_from[memory] <= until && sa1->grant_until[memory] >= t0) {
+    if (sa1->grant_from[memory] < from) from = sa1->grant_from[memory];
+    if (sa1->grant_until[memory] > until) until = sa1->grant_until[memory];
+  }
+  sa1->grant_from[memory] = from;
   sa1->grant_until[memory] = until;
   if (g_why_on) { sa1->grant_why[memory] = s_qu_why; sa1->grant_kind[memory] = s_qu_kind; sa1->grant_mem[memory] = s_qu_mem; }
 }
@@ -2849,7 +2861,7 @@ static uint64_t loop_env_until(const Sa1 *sa1, uint64_t w0, uint64_t p, uint64_t
  * S-CPU activity, and equal states one period apart stay equal. */
 static uint64_t loop_quiet_until(const Sa1 *sa1, uint64_t w0, unsigned mem, uint64_t cap) {
   const uint32_t n = sa1->cpu_ring_count, first = sa1->cpu_ring_first;
-  if (n <= first) return 0;
+  if (n <= first) { g_qz_why = 1; return 0; }
   uint32_t lo = first, hi = n;   /* the first entry that ends (less the skew) after w0 */
   while (lo < hi) {
     const uint32_t mid = lo + (hi - lo) / 2;
@@ -2859,7 +2871,7 @@ static uint64_t loop_quiet_until(const Sa1 *sa1, uint64_t w0, unsigned mem, uint
   while (a < n && RING(a)->end + SA1_CPU_RING_SKEW <= w0) a++;
   while (a > first && RING(a - 1)->end + SA1_CPU_RING_SKEW > w0) a--;
   while (a < n && RING(a)->end <= w0) a++;   /* the entries that matter end after w0 */
-  if (a >= n || RING(a)->start > w0 || RING(a)->end <= w0) return 0;
+  if (a >= n || RING(a)->start > w0 || RING(a)->end <= w0) { g_qz_why = a >= n ? 2 : RING(a)->start > w0 ? 3 : 5; return 0; }
 #define BEFORE(k, m) ((k) < n ? RING(k)->before[m] : sa1->cpu_ring_before_end[m])
   /* the first entry from a on that is on `mem` (the counts of those memories rise past it) or has a hole before it (from a+1) */
   uint32_t e = n, e0 = n;
@@ -2873,14 +2885,14 @@ static uint64_t loop_quiet_until(const Sa1 *sa1, uint64_t w0, unsigned mem, uint
       if (d) h = mid; else l = mid + 1;
     }
     e = l;
-    if (e <= a) return 0;
+    if (e <= a) { g_qz_why = 4; return 0; }
     if (pass == 0) e0 = e;
   }
 #undef BEFORE
   if (sa1->has_predicted)
     for (uint32_t i = n; i > e && i + 8 > n; --i)
       if (RING(i - 1)->predicted && i - 1 < e) e = i - 1;
-  if (e <= a) return 0;
+  if (e <= a) { g_qz_why = 4; return 0; }
   if (g_why_on) {
     s_qu_kind = 0; s_qu_mem = 0;
     if (e < n && RING(e)->predicted) s_qu_why = 4;             /* the predicted next fetch */

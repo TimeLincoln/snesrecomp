@@ -133,6 +133,46 @@ static unsigned sa1c_why_class(const Sa1C *S, unsigned m, uint64_t end, unsigned
   }
   return W_OTHER;
 }
+/* Missing-grant audit (SNESRECOMP_SA1_WHY): after a slow path on memory m found it free at clock t0, a grant for m should reach the next
+ * entry that holds m, or the end of the log or the wait, or an event limit. A second slow path on m before that bound, with nothing
+ * appended to the log (cpu_ring_count) and no wait opened or closed since, is a missing grant: counted by memory and by what the first
+ * slow path's grant_make did (g_gm_out) and why loop_quiet_until had no bound (g_qz_why). */
+static struct {
+  struct { bool valid; uint32_t ring, idle; uint64_t t0; uint8_t out, qz; } m[4];
+  uint64_t miss[4][16], expl[4], first[4][16], missw[4][16], nog[3];
+  uint64_t entry_n[512]; uint32_t entry_pc[512];
+} s_aud;
+static unsigned sa1c_aud_code(unsigned out, unsigned qz) { return out == 3 ? 8 + (qz & 7) : out; }
+static void sa1c_aud_before(const Sa1C *S, unsigned m, uint64_t t1, unsigned w) {
+  if (w != W_FRONTIER && w != W_OWN && w != W_HOLE && w != W_PRED && w != W_NOGRANT) return;
+  const Sa1 *sa1 = S->sa1;
+  if (m > 3) return;
+  if (s_aud.m[m].valid && s_aud.m[m].ring == sa1->cpu_ring_count && s_aud.m[m].idle == sa1->idle_count && t1 <= S->lim_time) {
+    const uint64_t b = loop_quiet_until(sa1, s_aud.m[m].t0, 1u << m, UINT64_MAX);
+    bool open_ok = false;
+    if (sa1->idle_count) { const Sa1IdleSpan *sp = &sa1->idle[(sa1->idle_count - 1) % SA1_IDLE_SPANS]; open_ok = sp->open && sp->memory != m && s_aud.m[m].t0 >= sp->start; }
+    if (b >= t1 || open_ok) {
+      s_aud.miss[m][sa1c_aud_code(s_aud.m[m].out, s_aud.m[m].qz)]++;
+      s_aud.missw[m][w]++;
+      if (w == W_NOGRANT) { const unsigned k = !sa1->grant_until[m] ? 0 : sa1->grant_from[m] > S->clk ? 1 : 2; s_aud.nog[k]++; }
+      uint32_t h = (S->why_entry * 2654435761u) >> 23;
+      for (unsigned i = 0; i < 512; i++, h = (h + 1) & 511) {
+        if (!s_aud.entry_pc[h]) s_aud.entry_pc[h] = S->why_entry | 0x1000000u;
+        if (s_aud.entry_pc[h] == (S->why_entry | 0x1000000u)) { s_aud.entry_n[h]++; break; }
+      }
+    } else s_aud.expl[m]++;
+  } else s_aud.expl[m]++;
+  s_aud.m[m].valid = false;
+}
+static void sa1c_aud_after(const Sa1C *S, unsigned m, uint64_t t0, unsigned w) {
+  if (w != W_FRONTIER && w != W_OWN && w != W_HOLE && w != W_PRED && w != W_NOGRANT) return;
+  if (m > 3) return;
+  const Sa1 *sa1 = S->sa1;
+  if (!g_gm_out) return;   /* the S-CPU holds the memory there: a real entry explains the slow path */
+  s_aud.m[m].valid = true; s_aud.m[m].ring = sa1->cpu_ring_count; s_aud.m[m].idle = sa1->idle_count; s_aud.m[m].t0 = t0;
+  s_aud.m[m].out = g_gm_out; s_aud.m[m].qz = g_qz_why;
+  s_aud.first[m][sa1c_aud_code(g_gm_out, g_qz_why)]++;
+}
 static uint64_t s_why_fe_run;   /* frontier failures in the catch-up run being made */
 /* A slow path that failed at the log's end: where the access, the S-CPU's clock and the run's target are against the published log,
  * and what the log's last entry (an instruction's, a wait's) is. */
@@ -154,6 +194,7 @@ static void sa1c_why_frontier(const Sa1C *S, unsigned m, uint64_t end) {
   s_why.fe_tg2[cls][d < 0][b > 15 ? 15 : b]++;
   (void)m;
 }
+static unsigned s_aud_w, s_aud_m; static uint64_t s_aud_t0;
 static void sa1c_why_acc(const Sa1C *S, uint32_t a) {
   const unsigned m = sa1c_mem(a);
   unsigned kind, kmem;
@@ -161,6 +202,8 @@ static void sa1c_why_acc(const Sa1C *S, uint32_t a) {
   s_why.acc[m][w]++;
   if (w == W_OWN) s_why.own_kind[0][kind & 7][kmem & 3]++;
   if (w == W_FRONTIER) sa1c_why_frontier(S, m, S->clk + sa1c_clocks(m));
+  sa1c_aud_before(S, m, S->clk + sa1c_clocks(m), w);
+  s_aud_w = w; s_aud_m = m; s_aud_t0 = S->clk; g_gm_out = 0;
 }
 static void sa1c_why_fetch(const Sa1C *S, uint32_t a) {
   const Sa1cPf *pf = S->pf;
@@ -181,6 +224,9 @@ static void sa1c_why_fetch(const Sa1C *S, uint32_t a) {
   s_why.fet[r]++;
   if (r == W_FRONTIER) sa1c_why_frontier(S, SA1C_M_OTHER, t + 2);
   if (r == W_OWN) s_why.own_kind[1][kind & 7][kmem & 3]++;
+  { const uint64_t t1 = (a & 1u) ? t + 2 : (pf->next.valid ? pf->next.start + 4 : t + 4);
+    sa1c_aud_before(S, SA1C_M_ROM, t1, r);
+    s_aud_w = r; s_aud_m = SA1C_M_ROM; s_aud_t0 = t; g_gm_out = 0; }
 }
 static uint64_t sa1c_why_cins(const Sa1 *sa1) { return sa1->comp ? sa1->comp->insns : 0; }
 static void sa1c_why_run(Sa1 *sa1, uint64_t clk0, uint64_t target, uint8_t why, uint64_t ins0, uint64_t cins0) {
@@ -279,6 +325,26 @@ static void sa1c_why_report(void) {
     for (unsigned i = 0; i < 8; i++) fprintf(stderr, "WHY  FE failures per catch-up run: %u%s runs %llu\n", i, i == 7 ? "+" : "", (unsigned long long)s_why.fe_perrun[i]); }
   { static const char *const kk[8] = {"BUS", "REFRESH", "DMA", "NEXT(predicted)", "HALT", "IDLE", "IDLE_END", "PATTERN calls"};
     for (unsigned k = 0; k < 8; k++) if (g_why_pub[k][0]) fprintf(stderr, "WHY  published into the SA-1 log: %-16s calls %llu cycles %llu\n", kk[k], (unsigned long long)g_why_pub[k][0], (unsigned long long)g_why_pub[k][1]); }
+  { static const char *const mnn[4] = {"I-O/other", "ROM", "BW-RAM", "I-RAM"};
+    static const char *const cn[16] = {"-", "grant made (not reaching)", "bound inside the window", "no bound: -", "grants off", "made inside an open wait", "-", "-",
+      "no bound: -", "no bound: log empty", "no bound: beyond the log's end (no entry covers t0)", "no bound: hole before t0", "no bound: entry on the memory / predicted fetch at once", "-", "no bound: no covering entry",""};
+    uint64_t tm = 0;
+    for (unsigned m = 0; m < 4; m++) for (unsigned c = 0; c < 16; c++) tm += s_aud.miss[m][c];
+    fprintf(stderr, "WHY missing-grant audit: %llu missing grants (second slow path on a memory, log and waits unchanged, bound not reached)\n", (unsigned long long)tm);
+    for (unsigned m = 0; m < 4; m++) {
+      uint64_t mt = 0; for (unsigned c = 0; c < 16; c++) mt += s_aud.miss[m][c];
+      fprintf(stderr, "WHY  audit %-9s: missing %llu, explained slow paths %llu\n", mnn[m], (unsigned long long)mt, (unsigned long long)s_aud.expl[m]);
+      for (unsigned c = 0; c < 16; c++) if (s_aud.miss[m][c] || s_aud.first[m][c]) fprintf(stderr, "WHY    first slow path ended: %-58s first %10llu  then missing %10llu\n", cn[c], (unsigned long long)s_aud.first[m][c], (unsigned long long)s_aud.miss[m][c]);
+    }
+    for (unsigned m = 1; m < 4; m++) for (unsigned w = 1; w < W_N; w++) if (s_aud.missw[m][w]) fprintf(stderr, "WHY    audit missing on %s failed as: %s: %llu\n", mnn[m], s_why_names[w], (unsigned long long)s_aud.missw[m][w]);
+    fprintf(stderr, "WHY    audit missing, no grant: grant cleared %llu, grant starts after the clock %llu, window starts before the grant %llu\n", (unsigned long long)s_aud.nog[0], (unsigned long long)s_aud.nog[1], (unsigned long long)s_aud.nog[2]);
+    for (unsigned r = 0; r < 12; r++) {
+      unsigned best = 512; uint64_t bn = 0;
+      for (unsigned i = 0; i < 512; i++) if (s_aud.entry_pc[i] && s_aud.entry_n[i] > bn) { bn = s_aud.entry_n[i]; best = i; }
+      if (best == 512) break;
+      fprintf(stderr, "WHY    audit top routine %06X: %llu missing grants\n", (unsigned)(s_aud.entry_pc[best] & 0xffffffu), (unsigned long long)bn);
+      s_aud.entry_n[best] = 0;
+    } }
   fprintf(stderr, "WHY catch-up runs: %llu, %llu clocks asked, %llu advanced, compiled instructions %llu, interpreted %llu; runs of <= 1 instruction: %llu (%.1f%% of runs, %.2f%% of the clocks)\n",
           (unsigned long long)s_why.tot_n, (unsigned long long)s_why.tot_clk, (unsigned long long)s_why.tot_adv, (unsigned long long)s_why.tot_c, (unsigned long long)s_why.tot_i,
           (unsigned long long)s_why.zero_n, s_why.tot_n ? 100.0 * s_why.zero_n / s_why.tot_n : 0.0, s_why.tot_clk ? 100.0 * s_why.zero_clk / s_why.tot_clk : 0.0);
@@ -299,6 +365,7 @@ bool sa1c_acc_slow(Sa1C *S, uint32_t a) {
   s_grant_want = 1;   /* the grant this query makes is for the accesses that follow (grants on demand) */
   const uint64_t end = S->clk + (uint64_t)access_cycles_at(sa1, a, S->clk, false) * SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
   s_grant_want = 0;
+  if (__builtin_expect(g_why_on, 0)) sa1c_aud_after(S, s_aud_m, s_aud_t0, s_aud_w);
   sa1c_refresh(S);
   if (end > S->lim_time) return false;
   S->clk = end;
@@ -313,6 +380,7 @@ bool sa1c_fetch_slow(Sa1C *S, uint32_t a) {
   s_grant_want = 1;
   const uint64_t end = S->clk + (uint64_t)fetch_cycles(sa1, false, a, S->clk) * SA1_MASTER_CLOCKS_PER_CPU_CYCLE;
   s_grant_want = 0;
+  if (__builtin_expect(g_why_on, 0)) sa1c_aud_after(S, s_aud_m, s_aud_t0, s_aud_w);
   sa1c_refresh(S);
   if (end > S->lim_time) return false;   /* the instruction is not made; sa1c_undo puts the controller back */
   S->clk = end;
@@ -672,6 +740,7 @@ uint32_t sa1c_run_to(Sa1 *sa1, uint64_t target) {
     const uint64_t clk0 = sa1->master_clock;
     sa1c_enter(sa1, S, target);
     g_why_stop = WS_LEFT_UNCOMPILED;
+    if (__builtin_expect(g_why_on, 0)) S->why_entry = pc24;
     const uint32_t r = e->fn(S, SA1C_KEY(pc24, e->m, e->x));
     const uint32_t next = r & 0xffffffu;
     const bool rti = S->rti_seen;
