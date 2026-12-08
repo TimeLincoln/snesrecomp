@@ -131,6 +131,12 @@ enum { BOARD_PLAIN, BOARD_SUPERFX, BOARD_CX4, BOARD_DSP1, BOARD_SDD1, BOARD_SA1,
 __attribute__((weak)) uint64_t g_halt_total[HALT_KINDS][BOARD_CLASSES], g_halt_moved[HALT_KINDS][BOARD_CLASSES], g_halt_reports[HALT_KINDS];
 static inline const char *desync_halt_name(int k) { static const char *const n[] = {"hdma_edge", "hdma_request", "dma", "refresh"}; return n[k]; }
 static inline const char *desync_board_name(int b) { static const char *const n[] = {"plain", "superfx", "cx4", "dsp1", "sdd1", "sa1"}; return n[b]; }
+/* A request raised by the beam walk inside a general DMA is at the beam's clock; the DMA's slots lie in the log later by the lead of
+ * the instruction that started it and the refreshes they crossed (snes_hdma_halt), so the cycle it is scheduled at, in the log's time, is
+ * that much later: a request published there is on its cycle. */
+static inline uint64_t desync_request_log_time(uint64_t beam, int in_dma, uint64_t lead, uint64_t refresh_shift) {
+  return in_dma ? beam + lead + refresh_shift : beam;
+}
 static inline void desync_halt_place_within(int kind, int board, uint64_t scheduled, uint64_t published, uint32_t slack);
 static inline void desync_halt_place(int kind, int board, uint64_t scheduled, uint64_t published) {
   desync_halt_place_within(kind, board, scheduled, published, 0u);

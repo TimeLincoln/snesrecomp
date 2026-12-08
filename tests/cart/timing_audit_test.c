@@ -42,6 +42,9 @@ int main(void) {
   desync_halt_place(HALT_REFRESH, BOARD_PLAIN, 7000, 7004);
   check(g_halt_total[HALT_HDMA_EDGE][BOARD_SA1] == 2 && g_halt_moved[HALT_HDMA_EDGE][BOARD_SA1] == 1, "a halt published away from its scheduled cycle is counted as moved");
   check(g_halt_moved[HALT_REFRESH][BOARD_PLAIN] == 1 && g_halt_moved[HALT_DMA][BOARD_PLAIN] == 0, "halt counts are per kind and board class");
+  /* a request inside a general DMA is scheduled in the log's time: the beam's clock plus the DMA's lead and the refreshes its slots crossed */
+  check(desync_request_log_time(1000, 1, 30, 80) == 1110 && desync_request_log_time(1000, 0, 30, 80) == 1000,
+        "a request inside a DMA is scheduled at the beam clock plus the lead and the refresh shift, one outside at the beam clock");
   /* a refresh published at the end of the cycle its point falls in is on its cycle: at the point or up to a cycle (12 clocks) after it;
    * before it, or more than a cycle after it, is moved */
   desync_halt_place_within(HALT_REFRESH, BOARD_SDD1, 9000, 9000, DESYNC_LONGEST_CYCLE);

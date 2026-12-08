@@ -842,8 +842,8 @@ static uint32_t snes_hdma_halt(const Snes *snes, uint64_t trigger, uint32_t work
     const uint64_t floor = interp_bridge_halt_floor ? interp_bridge_halt_floor() : 0u;
     /* inside a general DMA the request comes at the beam's clock; the DMA's slots lie in the log later by the lead of the
      * instruction that started it (with the CPU clock's charge) and the refreshes they crossed */
-    const uint64_t requested = trigger;
-    if (snes->dma->dmaBusy) trigger += (s_master_clock_charge_hook ? s_dma_note_lead : 0u) + s_dma_refresh_shift;
+    const uint64_t requested = desync_request_log_time(trigger, snes->dma->dmaBusy, s_master_clock_charge_hook ? s_dma_note_lead : 0u, s_dma_refresh_shift);
+    if (snes->dma->dmaBusy) trigger = requested;   /* the audit counts the floor and the log's end as moves, not the DMA's own lead */
     if (floor > trigger) trigger = floor;
     const uint64_t at = snes_halt_log_start(snes, trigger);
     desync_halt_place(HALT_HDMA_REQ, cpu_log_board_class(snes->cart), requested, at);
