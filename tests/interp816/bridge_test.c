@@ -449,14 +449,15 @@ void (*g_interp_recent_dump_hook)(int n, FILE *out) = 0;
 /* Compiled I/O (Cio) recorder: what a device behind the register window sees of an access: which, the value, the lead the
  * interpreter's timing window gives it (interp_bridge_access_lead) and the clock it is made at. */
 extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
-typedef struct { uint32_t adr, lead; uint64_t clock; uint8_t write, value; } CioEvent;
+extern uint64_t interp_bridge_access_cycle(uint16_t adr, uint64_t fallback);
+typedef struct { uint32_t adr, lead; uint64_t clock; uint8_t write, value; uint64_t cyc; } CioEvent;
 static CioEvent g_cio_ev[64];
 static unsigned g_cio_n;
 static int g_cio_rec;
 static void cio_note(CpuState *cpu, uint8 bank, uint16 addr, int write, uint8 v) {
     if (!g_cio_rec || (bank & 0x7F) >= 0x40 || addr < 0x2000 || addr >= 0x6000 || g_cio_n >= 64) return;
     g_cio_ev[g_cio_n++] = (CioEvent){ ((uint32_t)bank << 16) | addr, interp_bridge_access_lead(addr, 0xFFFFFFFFu),
-                                      cpu->master_cycles, (uint8_t)write, v };
+                                      cpu->master_cycles, (uint8_t)write, v, interp_bridge_access_cycle(addr, UINT64_MAX) };
 }
 uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
     const uint8 v = RAM[(((uint32)bank << 16) | addr) & 0xFFFFFF];
@@ -4495,7 +4496,7 @@ int main(int argc, char **argv) {
         {"LDA long", 0xAF, 4, 2, 0, 'A'}, {"STA long", 0x8F, 4, 2, 1, 'A'},
         {"LDA dp", 0xA5, 2, 3, 0, 'A'}, {"STA dp", 0x85, 2, 3, 1, 'A'}, {"INC dp", 0xE6, 2, 3, 2, 'I'},
       };
-      static const uint32_t regs[] = { 0x2140, 0x2141, 0x2142, 0x217E, 0x2118, 0x2137, 0x2100, 0x2180, 0x4016, 0x4212, 0x4200, 0x4310, 0x437E };
+      static const uint32_t regs[] = { 0x2140, 0x2141, 0x2142, 0x217E, 0x2118, 0x2137, 0x2100, 0x2180, 0x4016, 0x4212, 0x4200, 0x4310, 0x437E, 0x420B, 0x420C, 0x4801 };
       unsigned cases = 0;
       for (unsigned f = 0; f < sizeof forms / sizeof *forms; f++)
       for (int wide = 0; wide < 2; wide++)
@@ -4520,6 +4521,7 @@ int main(int argc, char **argv) {
         if (F->kind != 0 && target == 0x4212) { CHECK(interp_bridge_io_ok(&g_c, target, 0, 1, (unsigned)F->kind) == 0, "S-CIO write of $4212 must be refused"); continue; }
         CioEvent ref[64], got[64]; unsigned nref = 0, ngot = 0;
         uint64_t clk_ref = 0, clk_got = 0, clk_nop = 0;
+        SnesDmaEdge edge_ref = {0}, edge_got = {0}; int edge_ok_ref = -1, edge_ok_got = -1;
         CpuState cr, cg; memset(&cr, 0, sizeof cr); memset(&cg, 0, sizeof cg);
         for (int pass = 0; pass < 3; pass++) {
           memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
@@ -4534,11 +4536,11 @@ int main(int argc, char **argv) {
           uint8_t nop[] = { 0xEA, 0x60 };
           if (pass == 2) load(0x8000, nop, 2);
           cpu_push_jsr_return_frame(&g_c);
-          g_cio_n = 0; g_cio_rec = 1;
+          g_cio_n = 0; g_cio_rec = 1; g_dma_edge_ok = -1; memset(&g_dma_edge, 0, sizeof g_dma_edge);
           if (pass != 1 || 1) {
             if (pass == 0 || pass == 2) {
               CHECK(interp_bridge_run(&g_c, 0x008000) == 1, "S-CIO %s: interpreted run rc", F->name);
-              if (pass == 0) { memcpy(&cr, &g_c, sizeof cr); memcpy(ref, g_cio_ev, sizeof ref); nref = g_cio_n; clk_ref = g_c.master_cycles; }
+              if (pass == 0) { memcpy(&cr, &g_c, sizeof cr); memcpy(ref, g_cio_ev, sizeof ref); nref = g_cio_n; clk_ref = g_c.master_cycles; edge_ref = g_dma_edge; edge_ok_ref = g_dma_edge_ok; }
               else clk_nop = g_c.master_cycles;
             } else {
               /* the compiled instruction: the sequence the emitter writes, then the RTS the interpreter also runs */
@@ -4587,7 +4589,7 @@ int main(int argc, char **argv) {
                   interp_bridge_io_write8(c, bank, a16, v); }
               }
               interp_bridge_io_end(c);
-              memcpy(&cg, c, sizeof cg); memcpy(got, g_cio_ev, sizeof got); ngot = g_cio_n; clk_got = c->master_cycles - 100000;
+              memcpy(&cg, c, sizeof cg); memcpy(got, g_cio_ev, sizeof got); ngot = g_cio_n; clk_got = c->master_cycles - 100000; edge_got = g_dma_edge; edge_ok_got = g_dma_edge_ok;
             }
           }
           g_cio_rec = 0;
@@ -4597,6 +4599,11 @@ int main(int argc, char **argv) {
         { const uint64_t want = clk_ref - clk_nop + cpu_region_speed(0x008000) + 6u;
           CHECK(clk_got == want, "S-CIO %s %s $%04X dl=%d: charge %llu exp %llu", F->name, wide ? "m16" : "m8", (unsigned)target, dl,
                 (unsigned long long)clk_got, (unsigned long long)want); }
+        /* the DMA edge a $420B write is placed from: where the write ends in the instruction's cycles and the next two fetches */
+        CHECK(edge_ok_ref == edge_ok_got && (edge_ok_ref != 1 || (edge_ref.write_end == edge_got.write_end && edge_ref.next == edge_got.next && edge_ref.preempted == edge_got.preempted)),
+              "S-CIO %s %s $%04X dl=%d: dma edge ok %d/%d write_end %u/%u next %u/%u preempted %u/%u", F->name, wide ? "m16" : "m8", (unsigned)target, dl,
+              edge_ok_ref, edge_ok_got, (unsigned)edge_ref.write_end, (unsigned)edge_got.write_end, (unsigned)edge_ref.next, (unsigned)edge_got.next,
+              (unsigned)edge_ref.preempted, (unsigned)edge_got.preempted);
         /* events: same accesses, values, leads and clocks */
         int same = nref == ngot;
         for (unsigned i = 0; same && i < nref; i++)
@@ -4610,10 +4617,64 @@ int main(int argc, char **argv) {
               "S-CIO %s %s $%04X: registers differ A %04X/%04X X %04X/%04X Z %d/%d N %d/%d C %d/%d", F->name, wide ? "m16" : "m8", (unsigned)target,
               cg.A, cr.A, cg.X, cr.X, cg._flag_Z, cr._flag_Z, cg._flag_N, cr._flag_N, cg._flag_C, cr._flag_C);
       }
+      /* The multiply/divide unit's numbering: the cycle distance between a start write and a result read is the same for the
+       * interpreter and for compiled-I/O instructions with compiled instructions between them, at every distance. The unit
+       * (snes.c) steps once per cycle number the access reports. A DMA or refresh between adds no cycle number on either side. */
+      { static const struct { const char *name; uint8_t code[4]; int len, cycles; } fill[] = {
+          {"NOP", {0xEA}, 1, 2}, {"LDA #", {0xA9, 0x00}, 2, 2}, {"LDA dp", {0xA5, 0x10}, 2, 3}, {"LDA abs", {0xAD, 0x00, 0x01}, 3, 4}, {"INC dp", {0xE6, 0x10}, 2, 5} };
+        unsigned alu_cases = 0;
+        for (int w16 = 0; w16 < 2; w16++)
+        for (unsigned f = 0; f < sizeof fill / sizeof *fill; f++)
+        for (int n = 0; n <= 8; n++) {
+          uint8_t code[64]; unsigned len = 0;
+          code[len++] = 0x8D; code[len++] = 0x03; code[len++] = 0x42;           /* STA $4203 */
+          const unsigned a_at = 0x8000, b_at_off = 3;
+          unsigned filler_pc = a_at + b_at_off;
+          for (int k = 0; k < n; k++) { memcpy(code + len, fill[f].code, (size_t)fill[f].len); len += (unsigned)fill[f].len; }
+          const unsigned b_pc = a_at + len;
+          code[len++] = 0xAD; code[len++] = (uint8_t)(w16 ? 0x16 : 0x14); code[len++] = 0x42;   /* LDA $4214 / $4216 */
+          code[len++] = 0x60;
+          CioEvent ref[8]; unsigned nref = 0; CioEvent got[8]; unsigned ngot = 0;
+          for (int pass = 0; pass < 2; pass++) {
+            memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+            g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; g_c._flag_I = 1; cpu_mirrors_to_p(&g_c);
+            g_c.A = 0x1234; g_c.D = 0; g_c.DB = 0; g_c.master_cycles = 100000; g_c.cycles = 777;
+            g_snes->cart = NULL;
+            load(0x8000, code, (int)len);
+            cpu_push_jsr_return_frame(&g_c);
+            g_cio_n = 0; g_cio_rec = 1;
+            if (pass == 0) {
+              CHECK(interp_bridge_run(&g_c, 0x008000) == 1, "S-CIO-ALU run rc");
+              memcpy(ref, g_cio_ev, sizeof ref); nref = g_cio_n;
+            } else {
+              CpuState *c = &g_c;
+              /* A: the write, compiled I/O */
+              CHECK(interp_bridge_io_ok(c, 0x4203, 0, 1, 1) == 1, "S-CIO-ALU: write of $4203 refused");
+              interp_bridge_io_begin(c); interp_bridge_io_precharge(c, 0x008000, 3, 0); c->cycles += 4;
+              interp_bridge_io_write8(c, 0, 0x4203, (uint8_t)c->A); interp_bridge_io_end(c);
+              /* the compiled instructions between: only their cycle count and clock, as compiled code leaves them */
+              for (int k = 0; k < n; k++) { c->cycles += (uint64_t)fill[f].cycles; cpu_clock_charge(c, (uint64_t)fill[f].cycles * cpu_region_speed(0x008000)); }
+              (void)filler_pc;
+              CHECK(interp_bridge_io_ok(c, 0x4214 + (w16 ? 2 : 0), 0, 1, 0) == 1, "S-CIO-ALU: read of the result refused");
+              interp_bridge_io_begin(c); interp_bridge_io_precharge(c, (uint32_t)b_pc, 3, 0); c->cycles += 4;
+              (void)interp_bridge_io_read8(c, 0, (uint16_t)(0x4214 + (w16 ? 2 : 0))); interp_bridge_io_end(c);
+              memcpy(got, g_cio_ev, sizeof got); ngot = g_cio_n;
+            }
+            g_cio_rec = 0;
+          }
+          alu_cases++;
+          CHECK(nref == 2 && ngot == 2, "S-CIO-ALU %s x%d: events %u/%u", fill[f].name, n, nref, ngot);
+          if (nref == 2 && ngot == 2)
+            CHECK(ref[1].cyc - ref[0].cyc == got[1].cyc - got[0].cyc,
+                  "S-CIO-ALU %s x%d: cycle distance interpreted %llu compiled %llu", fill[f].name, n,
+                  (unsigned long long)(ref[1].cyc - ref[0].cyc), (unsigned long long)(got[1].cyc - got[0].cyc));
+        }
+        printf("S-CIO-ALU cycle numbering: %u cases\n", alu_cases);
+      }
       /* what stays with the interpreter */
       { memset(RAM, 0, MEMSZ); init_cpu(); g_c.emulation = 0;
-        static const uint16_t refused[] = { 0x4202, 0x4203, 0x4204, 0x4205, 0x4206, 0x420B, 0x420C, 0x420D, 0x4214, 0x4215, 0x4216, 0x4217,
-                                            0x2200, 0x2209, 0x3000, 0x37FF, 0x4380, 0x5000 };
+        static const uint16_t refused[] = { 0x420E, 0x4220,
+                                            0x4380, 0x5000, 0x3000, 0x37FF, 0x2400 };
         for (unsigned i = 0; i < sizeof refused / sizeof *refused; i++)
           CHECK(interp_bridge_io_ok(&g_c, refused[i], 0, 1, 1) == 0 && interp_bridge_io_ok(&g_c, refused[i], 0, 1, 0) == 0,
                 "S-CIO $%04X must stay with the interpreter", refused[i]);
@@ -4624,10 +4685,14 @@ int main(int argc, char **argv) {
         CHECK(interp_bridge_io_ok(&g_c, 0x1FFF, 0, 2, 0) == 0, "S-CIO word from WRAM into $2000 (not a register we run) refused");
         CHECK(interp_bridge_io_ok(&g_c, 0x2140, 0, 2, 0) == 1 && interp_bridge_io_ok(&g_c, 0x20FF, 0, 2, 0) == 0 && interp_bridge_io_ok(&g_c, 0x217F, 0, 2, 0) == 1, "S-CIO APU word allowed, $20FF/$2100 word not (the first byte is not ours)");
                 g_c.emulation = 1;
+        g_c.emulation = 0;
+        CHECK(interp_bridge_io_ok(&g_c, 0x4202, 0, 1, 1) == 1 && interp_bridge_io_ok(&g_c, 0x4206, 0, 1, 1) == 1 && interp_bridge_io_ok(&g_c, 0x4202, 0, 1, 0) == 0 &&
+              interp_bridge_io_ok(&g_c, 0x4203, 0, 1, 2) == 0, "S-CIO ALU operands: writes only");
+        CHECK(interp_bridge_io_ok(&g_c, 0x4214, 0, 1, 0) == 1 && interp_bridge_io_ok(&g_c, 0x4217, 0, 1, 0) == 1 && interp_bridge_io_ok(&g_c, 0x4216, 0, 1, 1) == 0,
+              "S-CIO ALU results: reads only");
+        g_c.emulation = 1;
         CHECK(interp_bridge_io_ok(&g_c, 0x2140, 0, 1, 0) == 0, "S-CIO emulation mode refused");
-        g_c.emulation = 0; g_test_snes.aluCtr = 3;
-        CHECK(interp_bridge_io_ok(&g_c, 0x2140, 0, 1, 0) == 0, "S-CIO multiply/divide in flight refused");
-        g_test_snes.aluCtr = 0; }
+        g_c.emulation = 0; }
       printf("S-CIO compiled I/O vs interpreted instruction: %u cases\n", cases);
     }
 

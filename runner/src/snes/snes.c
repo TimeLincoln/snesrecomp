@@ -1392,6 +1392,25 @@ static void snes_alu_start(Snes *snes, uint16_t adr, uint8_t kind, uint8_t steps
   snes->aluStartClock = clk;
 }
 
+/* Result reads of the multiply/divide unit and how many came before it finished (a partial result), with the PC of the first few. */
+static uint64_t s_alu_reads, s_alu_early[3];   /* [1] multiply, [2] divide */
+static uint32_t s_alu_early_pc[4];
+static void snes_alu_note_read(Snes *snes) {
+  extern uint32_t interp_bridge_current_pc24(void) __attribute__((weak));
+  s_alu_reads++;
+  if (!snes->aluCtr) return;
+  const unsigned k = snes->aluKind == 2 ? 2u : 1u;
+  if ((s_alu_early[1] + s_alu_early[2]) < 4u) s_alu_early_pc[s_alu_early[1] + s_alu_early[2]] = interp_bridge_current_pc24 ? interp_bridge_current_pc24() : 0u;
+  s_alu_early[k]++;
+}
+void snes_alu_report(FILE *out) {
+  fprintf(out, "{\"snesrecomp_alu\":{\"result_reads\":%llu,\"early_multiply\":%llu,\"early_divide\":%llu,\"first_early_pcs\":[",
+          (unsigned long long)s_alu_reads, (unsigned long long)s_alu_early[1], (unsigned long long)s_alu_early[2]);
+  const unsigned n = (unsigned)((s_alu_early[1] + s_alu_early[2]) < 4u ? (s_alu_early[1] + s_alu_early[2]) : 4u);
+  for (unsigned i = 0; i < n; i++) fprintf(out, "%s\"%06X\"", i ? "," : "", (unsigned)s_alu_early_pc[i]);
+  fprintf(out, "]}}\n");
+}
+
 uint8_t snes_readReg(Snes* snes, uint16_t adr) {
   switch(adr) {
     case 0x4210: {
@@ -1497,15 +1516,19 @@ uint8_t snes_readReg(Snes* snes, uint16_t adr) {
       return joypad_read_iobit();
     case 0x4214:
       snes_alu_sync(snes, adr, false);
+      snes_alu_note_read(snes);
       return snes->divideResult & 0xff;
     case 0x4215:
       snes_alu_sync(snes, adr, false);
+      snes_alu_note_read(snes);
       return snes->divideResult >> 8;
     case 0x4216:
       snes_alu_sync(snes, adr, false);
+      snes_alu_note_read(snes);
       return snes->multiplyResult & 0xff;
     case 0x4217:
       snes_alu_sync(snes, adr, false);
+      snes_alu_note_read(snes);
       return snes->multiplyResult >> 8;
     case 0x4016:  /* JOYSER0 — manual joypad read, port 1. */
     case 0x4017:  /* JOYSER1 — manual joypad read, port 2. */

@@ -113,6 +113,7 @@ static void rtl_report_execution_at_exit(void) {
       (unsigned long long)share.sa1_interp_cycles,
       (unsigned long long)share.sa1_interp_insns,
       (unsigned long long)share.native_resumes);
+  { extern void snes_alu_report(FILE *out) __attribute__((weak)); if (snes_alu_report) snes_alu_report(stderr); }
   /* Idle-loop fast-forward (docs/IDLE_POLL.md, "Table loops"): the detail
    * behind scpu_idle_replayed_cycles above. */
   InterpIdleFfStats ff;

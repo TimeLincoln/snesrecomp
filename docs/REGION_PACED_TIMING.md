@@ -96,8 +96,14 @@ accesses through `interp_bridge_io_read8/16`, `write8/16` (the interpreter's own
 16-bit accesses, epochs and `cpu_read8`/`cpu_write8`), and `interp_bridge_io_end`, which pays the instruction's whole charge
 once. The clock stays at the instruction's start while it runs, and the bus-cycle counters give the devices the same lead
 (`interp_bridge_access_lead`) as for an interpreted instruction. `SNESRECOMP_COMPILED_IO=0` restores the handback for every
-class. Kept with the interpreter (`io_ok` false): $4202-$4206, $4214-$4217 (the multiply/divide unit numbers the interpreter's
-cycles), $420B-$420D (DMA/HDMA start and memory speed need the interpreter's edge info), coprocessor windows, pointer modes.
+class. $420B-$420D: the DMA edge (`bridge_dma_edge`) takes the next fetch from the compiled instruction's fall-through address and the
+internal cycles before the write from the instruction's published clocks. The multiply/divide unit ($4202-$4206 writes, $4214-$4217
+reads): the unit steps once per cycle number the access reports; with compiled I/O on, the cycles compiled instructions ran
+(`cpu->cycles`, the figure the interpreter's own count is checked against) are added to that numbering before an interpreted step or
+a compiled-I/O access, and a load/store's data access is numbered as the instruction's cycles so far less its own bytes. Kept with
+the interpreter (`io_ok` false): $3000-$37FF (SA-1 I-RAM, Super FX registers and RAM: allowing them moves a general-DMA/HDMA halt in
+the SA-1's log, because more code then stays compiled and a compiled instruction's HDMA placement reads `snes_next_refresh` from a beam
+that compiled code has not synced since 792 clocks earlier), read-modify-write of the ALU registers, emulation mode, word accesses at $xxFFFF.
 Unit test: `S-CIO` in tests/interp816/bridge_test.c compares each form against the interpreted instruction.
 
 MMIO guards do not access a device register to decide whether to fall back.

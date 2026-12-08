@@ -175,6 +175,8 @@ static unsigned s_interp_bus_cycles;
 static int s_interp_bus_timing_active;
 static const CpuState *s_interp_bus_cpu;   /* the CPU whose instruction is timed */
 static int s_sa1_log;   /* the cart takes the S-CPU's cycles (SA-1); set at run start, so other games skip the logging */
+static uint32_t s_cio_next_pc;   /* the compiled-I/O instruction's fall-through address (the DMA edge's next fetch) */
+static int s_cio_quiet;  /* a compiled-I/O body runs: its cycles are the compiled instruction's own publish, not noted one by one */
 typedef struct BridgeDynamicValue { uint32_t address; uint8_t value, valid; } BridgeDynamicValue;
 static BridgeDynamicValue s_bridge_dynamic_values[64];
 
@@ -222,6 +224,18 @@ static uint32_t s_interp_idle_master;
 /* Every S-CPU bus cycle and internal cycle the interpreter has run, in order: the multiply/divide unit steps
  * once per cycle (snes.c snes_alu_sync). */
 static uint64_t s_cpu_cycle_index;
+/* Compiled code numbers its cycles in cpu->cycles (each block's static count plus its dynamic extras, the figure the interpreter's
+ * own cycle count is checked against). The unit's numbering is s_cpu_cycle_index; with compiled I/O on, the cycles compiled
+ * instructions ran since the last time the two were joined are added to it before an interpreted step or a compiled-I/O
+ * access, so the distance between a start write and a result read is the same however each instruction ran. */
+static uint64_t s_cyc_ref;
+static int s_cyc_ref_set;
+static int cio_on(void);
+static void cio_number_access(const CpuState *cpu, unsigned nbytes);
+static void bridge_cycle_resync(const CpuState *cpu) {
+    if (s_cyc_ref_set && cpu->cycles >= s_cyc_ref) s_cpu_cycle_index += cpu->cycles - s_cyc_ref;
+    s_cyc_ref = cpu->cycles; s_cyc_ref_set = 1;
+}
 static void bridge_note_cycle(unsigned speed, bool read) {
     s_cpu_cycle_index++;
     if (s_ncycles < kBridgeCycleMax)
@@ -417,6 +431,7 @@ static void bridge_ib_mismatch(unsigned k, unsigned length, bool has_adr, uint32
 /* The interpreter's cycle: `off` is the bus and internal cycles so far, `i0` the CPU clock at the start. */
 static inline void bridge_note_sa1_cycle(unsigned length, bool read, bool has_adr, uint32_t adr) {
     (void)read;
+    if (__builtin_expect(s_cio_quiet, 0)) return;
     if (__builtin_expect(s_ib.published, 1)) {   /* in the log already: the cycle is checked against the entry */
         const unsigned k = s_ib.k++;
         if (has_adr) s_sa1_bus_adr = adr;
@@ -552,7 +567,7 @@ static unsigned bridge_second_cycle_speed(uint32_t pc) {
  * then comes the next instruction: its opcode fetch, and its operand fetch or,
  * for a one-byte instruction, an internal cycle (6 clocks). */
 static bool bridge_dma_edge(uint16_t adr, SnesDmaEdge *edge) {
-    if (!s_interp_bus_timing_active || !s_access_adr || !s_interp_running) return false;
+    if (!s_interp_bus_timing_active || !s_access_adr || (!s_interp_running && !s_cio_quiet)) return false;
     uint32_t after[3];
     unsigned n = 0;
     if (adr == s_access_adr) {
@@ -563,7 +578,8 @@ static bool bridge_dma_edge(uint16_t adr, SnesDmaEdge *edge) {
     } else {
         return false;
     }
-    const uint32_t pc = ((uint32_t)s_interp_running->k << 16) | s_interp_running->pc;
+    /* where the next instruction starts: the interpreter's pc after the write; a compiled-I/O instruction falls through */
+    const uint32_t pc = s_interp_running ? ((uint32_t)s_interp_running->k << 16) | s_interp_running->pc : s_cio_next_pc;
     if (s_sa1_log) { s_ses_next_pc = pc; s_ses_next_known = true; s_ses_more = s_access_speed_hi && adr == s_access_adr; }
     after[n++] = bridge_region_speed(pc);
     if (n < 2) after[n++] = bridge_second_cycle_speed(pc);
@@ -878,6 +894,10 @@ uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) {
     if (adr == (uint16_t)(s_access_adr + 1)) return s_access_lead_hi;
     return fallback;
 }
+
+/* The PC of the instruction making the access now: the compiled one that began last, or the interpreter's step. */
+extern uint32_t g_interp_wlog_pc24;
+uint32_t interp_bridge_current_pc24(void) { return s_aot_insn.cpu ? s_aot_insn.pc24 : g_interp_wlog_pc24; }
 
 /* The index (bridge_note_cycle's count) of the bus cycle of the register access at `adr` the interpreter is making,
  * or `fallback` when its cycle is not known (compiled code, a DMA). */
@@ -5392,6 +5412,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
             g_interp_bridge_pc_hook(pc_before & 0xFFFFFFu,
                                     in.mf ? 1 : 0, in.xf ? 1 : 0);
         if (s_idle_poll_count) s_idle_poll_now = bridge_is_idle_poll(pc_before);
+        if (cio_on()) bridge_cycle_resync(cpu);
         const uint8_t i_before = in.i;
         const Interp816 *running_before = s_interp_running;
         s_interp_running = &in;
@@ -5442,6 +5463,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
             }
             g_interp_bridge_steps++;
             cpu->cycles        += (uint64_t)_cyc;
+            s_cyc_ref = cpu->cycles; s_cyc_ref_set = 1;   /* this step's cycles are in the index already */
             if (diag && g_interp_hb_stats_on) interp_hb_stats_step(pc_before, (unsigned)_cyc, in.sp, steps == 0);
             interp816_account(INTERP816_DOMAIN_SCPU, (uint64_t)_cyc);
             cpu_clock_charge(cpu, _master);
@@ -6724,6 +6746,7 @@ int interp_bridge_step_in_place(CpuState *cpu, uint32_t pc24, unsigned len) {
      * the per-touch APU catch-up on; the interpreter batches). */
     const int apu_drv = g_interp_apu_driving;
     g_interp_apu_driving = 1;
+    if (cio_on()) bridge_cycle_resync(cpu);
     s_interp_running = &in;
     int cyc = interp816_runOpcode(&in);
     s_interp_running = NULL;
@@ -6743,6 +6766,7 @@ int interp_bridge_step_in_place(CpuState *cpu, uint32_t pc24, unsigned len) {
         }
         g_interp_bridge_steps++;
         cpu->cycles += (uint64_t)cyc;
+        s_cyc_ref = cpu->cycles; s_cyc_ref_set = 1;
         interp816_account(INTERP816_DOMAIN_SCPU, (uint64_t)cyc);
         cpu_clock_charge(cpu, master);
         snes_refresh_charge();
@@ -6785,7 +6809,8 @@ int interp_bridge_step_in_place(CpuState *cpu, uint32_t pc24, unsigned len) {
 static int s_cio_mode = -1;
 static struct {
     uint64_t extra, internal;
-    int sa1_log, apu_driving;
+    uint64_t idx0, cyc0;   /* the unit's cycle index and cpu->cycles where the instruction began */
+    int apu_driving;
 } s_cio;
 
 static int cio_on(void) {
@@ -6807,6 +6832,12 @@ static int cio_reg_ok(uint16_t a, int kind) {
     if (a >= 0x4210 && a <= 0x4213) return kind == 0;           /* RDNMI, TIMEUP, HVBJOY, RDIO */
     if (a >= 0x4218 && a <= 0x421F) return kind == 0;           /* auto-joypad results */
     if (a >= 0x4300 && a < 0x4380) return 1;                    /* DMA channel registers */
+    if (a >= 0x4202 && a <= 0x4206) return kind == 1;           /* multiplicand/multiplier/dividend/divisor: the unit starts in the write (numbered from cpu->cycles) */
+    if (a >= 0x4214 && a <= 0x4217) return kind == 0;           /* quotient/product: read at its cycle number */
+    if (a >= 0x420B && a <= 0x420D) return 1;                   /* DMA and HDMA enable, memory speed (the DMA edge comes from the access's position) */
+    if (a >= 0x4800 && a <= 0x4807) return 1;                   /* S-DD1 registers (the cart's own register file; its DMA hook runs inside the $420B write) */
+    if (a >= 0x2200 && a < 0x2400) return 1;                    /* SA-1 registers, S-CPU side */
+    /* $3000-$37FF (SA-1 I-RAM, Super FX registers and RAM) stay with the interpreter: allowing them changes the SA-1 log (see below) */
     return 0;
 }
 
@@ -6814,7 +6845,6 @@ int interp_bridge_io_ok(CpuState *cpu, uint32_t ea, uint8_t bank, unsigned width
     if (!cio_on() || !g_snes || cpu->emulation || s_interp_running || s_interp_bus_timing_active) return 0;
     if ((uint8_t)(ea >> 16) != bank || (bank & 0x7Fu) >= 0x40u) return 0;
     if (width > 1 && (ea & 0xFFFFu) == 0xFFFFu) return 0;
-    if (g_snes->aluCtr) return 0;                              /* the unit's steps are numbered in the interpreter's cycles */
     for (unsigned i = 0; i < width; i++) {
         const uint16_t a = (uint16_t)(ea + i);
         if (a >= 0x2000 && a < 0x6000 && !cio_reg_ok(a, (int)kind)) return 0;
@@ -6824,14 +6854,16 @@ int interp_bridge_io_ok(CpuState *cpu, uint32_t ea, uint8_t bank, unsigned width
 
 /* At the instruction's start, before its begin hook: what the interpreter's step does first (the refresh stall owed). */
 void interp_bridge_io_begin(CpuState *cpu) {
-    (void)cpu;
+    bridge_cycle_resync(cpu);
+    s_cio.idx0 = s_cpu_cycle_index; s_cio.cyc0 = cpu->cycles;
     snes_refresh_charge();
 }
 /* After the begin hook (and the instruction's publish, which needs the cart's log hooks as the compiled path has them): the
  * interpreter's own bus-timing window with the fetch cycles in it (the leads count bus cycles only), and the static charge noted
  * as the paced code notes it (fetches plus internal cycles) but paid at the end. */
 void interp_bridge_io_precharge(CpuState *cpu, uint32_t pc24, unsigned len, uint64_t internal_clocks) {
-    s_cio.sa1_log = s_sa1_log; s_sa1_log = 0;   /* the instruction's own entry is the compiled publish, not the interpreter's per-cycle log */
+    s_cio_next_pc = (pc24 & 0xFF0000u) | ((pc24 + len) & 0xFFFFu);
+    s_cio_quiet = 1;   /* the instruction's own entry is the compiled publish, not the interpreter's per-cycle log; the log stays on for the halts, the refresh and the cart's sync floor */
     s_cio.apu_driving = g_interp_apu_driving; g_interp_apu_driving = 1;
     s_cio.extra = 0; s_cio.internal = internal_clocks;
     s_interp_bus_master = 0; s_interp_bus_cycles = 0; s_interp_idle_master = 0; s_ncycles = 0;
@@ -6849,10 +6881,14 @@ void interp_bridge_io_extra(CpuState *cpu, uint64_t clocks) {
     s_cio.extra += clocks;
 }
 uint8_t interp_bridge_io_read8(CpuState *cpu, uint8_t bank, uint16_t addr) {
+    s_interp_idle_master = (uint32_t)(s_cio.internal + s_cio.extra);   /* the internal cycles all precede the write the DMA edge is placed from */
+    cio_number_access(cpu, 1u);
     if (__builtin_expect(g_cpu_aot_note_hook != NULL, 0)) g_cpu_aot_note_hook(cpu, CPU_AOT_NOTE_R8, bank, addr);
     return bridge_bus_read(cpu, ((uint32_t)bank << 16) | addr);
 }
 uint16_t interp_bridge_io_read16(CpuState *cpu, uint8_t bank, uint16_t addr) {
+    s_interp_idle_master = (uint32_t)(s_cio.internal + s_cio.extra);   /* the internal cycles all precede the write the DMA edge is placed from */
+    cio_number_access(cpu, 2u);
     if (__builtin_expect(g_cpu_aot_note_hook != NULL, 0)) g_cpu_aot_note_hook(cpu, CPU_AOT_NOTE_R16, bank, addr);
     const uint32_t lo = ((uint32_t)bank << 16) | addr, hi = lo + 1u;
     uint16_t v;
@@ -6861,23 +6897,36 @@ uint16_t interp_bridge_io_read16(CpuState *cpu, uint8_t bank, uint16_t addr) {
     return (uint16_t)(l | ((uint16_t)bridge_bus_read(cpu, hi) << 8));
 }
 void interp_bridge_io_write8(CpuState *cpu, uint8_t bank, uint16_t addr, uint8_t v) {
+    s_interp_idle_master = (uint32_t)(s_cio.internal + s_cio.extra);   /* the internal cycles all precede the write the DMA edge is placed from */
+    cio_number_access(cpu, 1u);
     if (__builtin_expect(g_cpu_aot_note_hook != NULL, 0)) g_cpu_aot_note_hook(cpu, CPU_AOT_NOTE_W8, bank, addr);
     bridge_bus_write(cpu, ((uint32_t)bank << 16) | addr, v);
 }
 /* `reversed`: a read-modify-write's write-back (high byte first when the pair is not claimed as one word). */
 void interp_bridge_io_write16(CpuState *cpu, uint8_t bank, uint16_t addr, uint16_t v, unsigned reversed) {
+    s_interp_idle_master = (uint32_t)(s_cio.internal + s_cio.extra);   /* the internal cycles all precede the write the DMA edge is placed from */
+    cio_number_access(cpu, 2u);
     if (__builtin_expect(g_cpu_aot_note_hook != NULL, 0)) g_cpu_aot_note_hook(cpu, CPU_AOT_NOTE_W16, bank, addr);
     const uint32_t lo = ((uint32_t)bank << 16) | addr, hi = lo + 1u;
     if (bridge_bus_write_word(cpu, lo, hi, v, reversed != 0)) return;
     if (reversed) { bridge_bus_write(cpu, hi, (uint8_t)(v >> 8)); bridge_bus_write(cpu, lo, (uint8_t)v); }
     else { bridge_bus_write(cpu, lo, (uint8_t)v); bridge_bus_write(cpu, hi, (uint8_t)(v >> 8)); }
 }
+/* The access's cycle number from the compiled instruction's own count: the data access is the instruction's last bus cycle(s)
+ * (a load, store or compare; a read-modify-write is kept from the unit), so the cycles before it are the instruction's cpu->cycles
+ * so far less its own bytes. */
+static void cio_number_access(const CpuState *cpu, unsigned nbytes) {
+    const uint64_t so_far = cpu->cycles - s_cio.cyc0;
+    s_cpu_cycle_index = s_cio.idx0 + (so_far > nbytes ? so_far - nbytes : 0);
+}
 /* The instruction ends: pay its whole charge at once, as the paced path's pieces add up to. */
 void interp_bridge_io_end(CpuState *cpu) {
     s_interp_bus_timing_active = 0;
     s_access_adr = 0;
-    s_sa1_log = s_cio.sa1_log;
+    s_cio_quiet = 0;
     g_interp_apu_driving = s_cio.apu_driving;
+    s_cpu_cycle_index = s_cio.idx0 + (cpu->cycles - s_cio.cyc0);   /* the instruction's cycles are in the index now */
+    s_cyc_ref = cpu->cycles; s_cyc_ref_set = 1;
     const uint64_t total = s_interp_bus_master + s_cio.internal + s_cio.extra;
     cpu_clock_charge(cpu, total);
     if (g_cpu_aot_master_credit_hook) g_cpu_aot_master_credit_hook(cpu, total);
