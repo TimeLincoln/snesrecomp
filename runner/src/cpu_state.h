@@ -1025,6 +1025,8 @@ uint64_t interp_bridge_port_wait(CpuState *cpu, uint32_t head_pc24);
 /* A compiled table wait loop (v2/idle_skip.py proves an iteration idempotent), at its back edge: charges the iterations that cannot see the
  * next event (snes/interp_bridge.h). Returns the iterations charged. */
 uint64_t interp_bridge_idle_loop_ff(CpuState *cpu, uint32_t head_pc24, uint64_t max_iterations);
+/* Interrupts taken at edges of compiled code so far (the idle skip's lap check). */
+uint64_t interp_bridge_edge_irq_count(void);
 int interp_bridge_lle_unwind_pending(void);
 RecompReturn interp_bridge_lle_yield_unwind(CpuState *cpu, uint32 resume_pc24);
 /* A compiled RTI. Under a host-delivered interrupt (interp_bridge_run_interrupt) the RTI is the host boundary:

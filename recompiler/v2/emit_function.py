@@ -860,6 +860,7 @@ def emit_function(rom: bytes, bank: int, start: int,
             "    cpu->host_return_valid = _hrv;",
             "  }",
             "  uint32 _host_return_pc24 = 0xFFFFFFFFu;",
+            "  uint32_t _idle_last = 0; uint64_t _idle_irq = 0; (void)_idle_last; (void)_idle_irq;",
             "  if (_hrv == 2) {",
             "    uint16 _host_rpcl = cpu_read8(cpu, 0x00, (uint16)(_entry_s + 1u));",
             "    uint16 _host_rpch = cpu_read8(cpu, 0x00, (uint16)(_entry_s + 2u));",
@@ -2547,6 +2548,7 @@ def emit_function(rom: bytes, bank: int, start: int,
             f'RecompStackPop(); return interp_tier_dispatch_balanced('
             f'cpu, {_transfer_target_expr(fn_entry_pc, False)}, 0x{fn_entry_pc:06X}u, _entry_s, _hrv, false); }}')
     src.append(f'  uint32 _host_return_pc24 = 0xFFFFFFFFu;')
+    src.append('  uint32_t _idle_last = 0; uint64_t _idle_irq = 0; (void)_idle_last; (void)_idle_irq;')
     if region_paced:
         src.append('  if (cpu->emulation || (cpu->S >= 0x1FFBu && cpu->S < 0x6005u)) { RecompStackPop();')
         if resume:

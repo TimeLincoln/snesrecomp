@@ -93,4 +93,10 @@ def hook_line(rom: bytes, bank: int, head: int, close: int, m: int, x: int) -> O
     insns = pl.decode_loop(rom, bank, head, close, m, x)
     if insns is None or not idempotent(insns):
         return None
-    return f"interp_bridge_idle_loop_ff(cpu, 0x{(bank << 16) | head:06X}u, UINT64_MAX);"
+    # The lap that just ended must have run whole, in this frame, with nothing taken in it: the previous back edge of this
+    # same loop was passed in this frame (a frame entered mid-lap, or by an unwind-resume after an interrupt, has none) and no
+    # interrupt was taken at an edge since. Memory the lap read is then what the next lap reads.
+    h = f"0x{(bank << 16) | head:06X}u"
+    return (f"if (_idle_last == {h} && _idle_irq == interp_bridge_edge_irq_count()) "
+            f"interp_bridge_idle_loop_ff(cpu, {h}, UINT64_MAX); "
+            f"_idle_last = {h}; _idle_irq = interp_bridge_edge_irq_count();")

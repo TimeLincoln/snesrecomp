@@ -6,7 +6,7 @@ from v2.emit_function import emit_function
 from v2 import idle_skip
 from v2 import poll_loops as pl
 
-HOOK = 'interp_bridge_idle_loop_ff(cpu, 0x008000u, UINT64_MAX);'
+HOOK = 'if (_idle_last == 0x008000u && _idle_irq == interp_bridge_edge_irq_count()) interp_bridge_idle_loop_ff(cpu, 0x008000u, UINT64_MAX);'
 WAIT = bytes([0xA5, 0x10, 0xF0, 0xFC, 0x60])            # LDA $10 / BEQ head / RTS: A is overwritten each lap
 CARRY = bytes([0x8A, 0xA6, 0x10, 0xF0, 0xFB, 0x60])      # TXA / LDX $10 / BEQ head: X is read, then rewritten, per lap
 
