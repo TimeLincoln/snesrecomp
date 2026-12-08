@@ -1406,20 +1406,20 @@ static void snes_dma_slot_resume(uint64_t halt_end) {
 
 /* A general DMA byte slot: charged, and noted at the A-bus address it uses. */
 static void snes_dma_note_slot(Snes *snes, uint32_t clocks, uint32_t address) {
-  const bool logs = snes->cart && snes->cart->noteCpuCycle;
-  /* only a board that keeps the log's order (the central queue's consumers) can be cut by an HDMA halt inside the slot */
-  const bool watch = logs && clocks && snes->cart->logPublishes;
-  if (watch) { s_dma_slot.on = true; s_dma_slot.cut = false; s_dma_slot.left = clocks; s_dma_slot.address = address; }
-  snes_charge_dma_slot(snes, clocks);
-  if (watch) {
+  extern uint64_t rtl_cpu_master_now(void);
+  if (__builtin_expect(snes->cart && snes->cart->logPublishes && clocks, 0)) {
+    /* a board that keeps the log's order: an HDMA halt inside the slot cuts it (snes_dma_slot_cut) */
+    s_dma_slot.on = true; s_dma_slot.cut = false; s_dma_slot.left = clocks; s_dma_slot.address = address;
+    snes_charge_dma_slot(snes, clocks);
     s_dma_slot.on = false;
-    if (s_dma_slot.cut) {   /* an HDMA halt came inside it: the rest follows the halt */
+    if (s_dma_slot.cut) {   /* the rest of the slot follows the halt */
       if (s_dma_slot.left) snes_dma_log_span(snes, s_dma_slot.cursor, s_dma_slot.left, address);
       return;
     }
+  } else {
+    snes_charge_dma_slot(snes, clocks);
   }
-  if (!logs) return;
-  extern uint64_t rtl_cpu_master_now(void);
+  if (!snes->cart || !snes->cart->noteCpuCycle) return;
   const uint64_t end = s_master_clock_charge_hook ? rtl_cpu_master_now() + s_dma_note_lead
                                                   : snes->beamMasterLast;
   snes_dma_log_span(snes, end - clocks, clocks, address);
