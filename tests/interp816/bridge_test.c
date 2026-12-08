@@ -566,7 +566,11 @@ static int s8c_hook(uint32_t pc24, uint64_t *next, uint32_t *redirect) {
     if (g_s8c_result == EDGE_IRQ_DIVERTED) *redirect = 0x00A000u;
     return g_s8c_result;
 }
+/* S8u: a root frame reaches a continuation it cannot run (a truncated tail: interp_tier_dispatch_balanced with the
+ * owner-root contract 4). It has no host caller, so it must leave through the unwind to the owner at the target. */
+static int g_s8u_on;
 static RecompReturn s8o_variant(CpuState *cpu) {
+    if (g_s8u_on) return interp_tier_dispatch_balanced(cpu, 0x009000, S8O_PC, cpu->S, 4, false);
     if (g_s8c_on) {
         cpu->master_cycles += 100;
         /* a multiply started by a register write inside this frame: entry is refused while one runs (the owner-root
@@ -2630,6 +2634,28 @@ int main(int argc, char **argv) {
       g_test_irq_latch = 0; g_s8c_on = 0; g_test_owner_root = 0; g_test_resume_count = 0; g_test_snes.aluCtr = 0;
     }
     printf("S8c an IRQ at a compiled edge: taken in place, waited for, diverted to the owner, or unwound\n");
+
+    /* S8u: a root frame's truncated tail goes on in the owner, never in a nested interpreter (whose RTS would come
+     * back to the owner as the root's own NORMAL return). The code at the target must not run inside the root. */
+    { memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);
+      g_test_owner_root = 1; g_test_resume_count = 1; g_test_snes.aluCtr = 0;
+      g_s8o_calls = 0; g_s8u_on = 1;
+      uint8_t prog[] = {0xEA, 0xEA, 0x4C,0x02,0x80};
+      load(0x8000, prog, sizeof prog);
+      uint8_t tail[] = {0x1A, 0x60};                    /* INC A / RTS at the target */
+      load(0x9000, tail, sizeof tail);
+      uint8_t idle[] = {0x4C,0x00,0xA0};                /* JMP $A000: where the RTS lands */
+      load(0xA000, idle, sizeof idle);
+      RAM[0x0200] = 0xFF; RAM[0x0201] = 0x9F;
+      g_c.S = 0x01FF; g_c.A = 0;
+      (void)interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      CHECK(g_s8o_calls == 1 && g_c.A == 1 && interp_bridge_lle_resume_pc() == 0x00A000,
+            "S8u root truncated tail: calls=%d A=%04X resume=$%06X exp 1/0001/$00A000",
+            g_s8o_calls, g_c.A, (unsigned)interp_bridge_lle_resume_pc());
+      g_s8u_on = 0; g_test_owner_root = 0; g_test_resume_count = 0;
+    }
+    printf("S8u a root frame's truncated tail unwinds to the owner\n");
 
     /* S8d (task D): a deadline unwind of a compiled frame is resumed by the owner-root probe alone. The root polls a
      * deadline at its first edge and unwinds (run 1); the next run starts at that PC with the deadline gone and must

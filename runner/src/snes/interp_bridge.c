@@ -6950,6 +6950,14 @@ void interp_bridge_io_end(CpuState *cpu) {
  * back to the stack-safe abandon so we are never worse than the drop path. */
 RecompReturn interp_tier_dispatch_balanced(CpuState *cpu, uint32_t target_pc24,
     uint32_t site_pc24, uint16_t entry_s, uint8_t hrv, bool from_indirect) {
+    if (hrv == HRV_OWNER_ROOT && s_interp_bounce_owner_depth > 0) {
+        /* A root frame (compiled-top-level.md, D1) was entered mid-function by its owning interpreter and has no host
+         * caller: a continuation it cannot run (a truncated tail) goes on in the owner at the target, never in a nested
+         * interpreter whose RTS would return NORMAL to the owner as the frame's own return. */
+        if (g_interp_hb_stats_on) interp_hb_stats_tail(site_pc24, target_pc24);
+        aot_resume_capture_tail(cpu, target_pc24, entry_s, hrv);
+        return interp_bridge_lle_yield_unwind(cpu, target_pc24);
+    }
     if (g_interp_hb_stats_on) interp_hb_stats_balanced(target_pc24);
     interp_tier_note(target_pc24);
     const uint8_t mx = tier2_entry_mx(cpu);
