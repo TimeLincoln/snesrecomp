@@ -272,6 +272,8 @@ static bool s_sa1_refresh_pending;
  * the DRAM refreshes charged in them) is how far back the next instruction's first cycle moves
  * (`early_next`, valid only where the instruction ended, `early_at`). */
 static uint64_t s_sa1_insn_i0, s_sa1_early_next, s_sa1_early_at;
+/* An HDMA halt that cut the published instruction's tail (bridge_hdma_cut_tail): its last cycle, republished after the halt. */
+static struct { bool on; uint64_t last; uint32_t len; } s_hdma_tail;
 /* Clocks the running instruction's refresh stall logged so far has moved its later cycles by. */
 uint32_t interp_bridge_sa1_log_shift(void) {
     return s_sa1_log && s_interp_bus_cpu && s_sa1_refresh_logged ? s_sa1_refresh_len : 0u;
@@ -353,6 +355,7 @@ void interp_bridge_note_halt(uint64_t start, uint64_t length) {
 static inline void bridge_sa1_insn_begin(uint64_t i0) {
     s_ib.published = false;
     s_ses_active = true;
+    s_hdma_tail.on = false;
     s_ses_next_known = s_ses_next_done = s_ses_more = false;
     s_ses_end = 0;
     s_sa1_refresh_pending = false;
@@ -835,12 +838,42 @@ static uint64_t bridge_aot_now(void) { return s_aot_insn.cpu->master_cycles; }
  * instruction that just ran, interpreted (its recorded cycles) or compiled
  * (its replayed cycles). */
 static bool bridge_hdma_place_published(uint64_t trigger, uint64_t *start, uint32_t *preempted);
+/* A board whose chip syncs to an access's time and runs on none of the S-CPU's published cycles (Super FX, Cx4, DSP-1, S-DD1: no
+ * SA-1) takes an HDMA request that falls inside the published instruction where hardware does, at the next bus cycle: the log is
+ * cut back to that point (cpu_log_cut_to) and the instruction's last cycle is published again after the halt's own entries
+ * (bridge_hdma_halt_done), later by the halt's length, so the frontier and the access time are where the clock puts them. The
+ * cycles between are not kept by such a log (a frontier and an access time only), so nothing else is republished. */
+extern void cpu_log_mark(const Cart *, CpuLogMark *) __attribute__((weak));
+extern void cpu_log_cut_to(Cart *, const CpuLogMark *) __attribute__((weak));
+static bool bridge_hdma_cut_tail(uint64_t at) {
+    Cart *const cart = g_snes->cart;
+    if (!cart || cart->sa1 || !cpu_log_mark || !cpu_log_cut_to || s_hdma_tail.on) return false;
+    if (!cart->logCount || cart->logPred || cart->logEnd != s_ses_end || at < s_sa1_insn_i0 || at > cart->logLastStart) return false;
+    CpuLogMark m;
+    cpu_log_mark(cart, &m);
+    s_hdma_tail.last = m.logLastStart;
+    s_hdma_tail.len = (uint32_t)(m.logEnd - m.logLastStart);
+    m.logLastStart = m.logEnd = m.frontier = at;
+    if (m.logAccessStart > at) m.logAccessStart = at;
+    cpu_log_cut_to(cart, &m);
+    s_hdma_tail.on = true;
+    return true;
+}
+/* The halt's entries are published: the instruction's last cycle follows them, `length` clocks later than it was published. */
+void interp_bridge_halt_done(uint64_t length) {
+    if (!s_hdma_tail.on) return;
+    s_hdma_tail.on = false;
+    s_ses_busy = true;
+    cpu_log_append(g_snes->cart, s_hdma_tail.last + length, s_hdma_tail.len, s_sa1_bus_adr, SA1_CPU_CYCLE_BUS);
+    s_ses_busy = false;
+    s_ses_end += length;
+}
 static bool bridge_hdma_edge(uint64_t trigger, uint64_t *start, uint32_t *preempted) {
     if (!bridge_hdma_place_published(trigger, start, preempted)) return false;
     /* The SA-1 log has the instruction's cycles up to a cart access that synced the SA-1 in it (the presync hook): the SA-1 was
      * run on them, so the halt takes the bus where they end, not before them (nothing published is moved: the log is appended
      * in start order). Without such an access, the halt is where the cycles put it. */
-    if (s_sa1_log && s_ses_active && s_ses_end && *start < s_ses_end) { *start = s_ses_end; s_ses_clamped++; }
+    if (s_sa1_log && s_ses_active && s_ses_end && *start < s_ses_end && !bridge_hdma_cut_tail(*start)) { *start = s_ses_end; s_ses_clamped++; }
     return true;
 }
 static bool bridge_hdma_place_published(uint64_t trigger, uint64_t *start, uint32_t *preempted) {

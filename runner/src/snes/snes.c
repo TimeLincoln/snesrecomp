@@ -823,6 +823,8 @@ static uint64_t snes_halt_log_start(const Snes *snes, uint64_t start) {
   return c && c->noteCpuCycle && c->logCount && start < c->logLastStart ? c->logEnd : start;
 }
 
+static void snes_dma_slot_cut(const Snes *snes, uint64_t at);
+static void snes_dma_slot_resume(uint64_t halt_end);
 static uint32_t snes_hdma_halt(const Snes *snes, uint64_t trigger, uint32_t work) {
   uint64_t start, startup;
   uint32_t preempted;
@@ -832,6 +834,8 @@ static uint32_t snes_hdma_halt(const Snes *snes, uint64_t trigger, uint32_t work
     const uint64_t at = snes_halt_log_start(snes, start);
     snes_note_halt(snes, at, halt);
     snes_note_hdma_cycles(snes, at, at + startup, work, at + halt);
+    extern void interp_bridge_halt_done(uint64_t length) __attribute__((weak));
+    if (interp_bridge_halt_done) interp_bridge_halt_done(halt);   /* what the halt cut off the instruction follows its entries */
     return halt;
   }
   if (work) {
@@ -843,9 +847,11 @@ static uint32_t snes_hdma_halt(const Snes *snes, uint64_t trigger, uint32_t work
      * instruction that started it (with the CPU clock's charge) and the refreshes they crossed */
     if (snes->dma->dmaBusy) trigger += (s_master_clock_charge_hook ? s_dma_note_lead : 0u) + s_dma_refresh_shift;
     if (floor > trigger) trigger = floor;
+    if (snes->dma->dmaBusy) snes_dma_slot_cut(snes, trigger);   /* the part of the slot in flight that lies before the halt comes first */
     const uint64_t at = snes_halt_log_start(snes, trigger);
     snes_note_halt(snes, at, work + 18u);
     snes_note_hdma_cycles(snes, at, at + 18u, work, at + work + 18u);
+    if (snes->dma->dmaBusy) snes_dma_slot_resume(at + work + 18u);
   }
   return work ? work + 18u : 0u;
 }
@@ -1330,18 +1336,20 @@ static void snes_charge_dma_slot(Snes *snes, uint32_t clocks) {
 static bool s_dma_refresh_armed;
 static void snes_dma_refresh_begin(void) { s_dma_refresh_shift = 0; s_dma_refresh_armed = false; }
 
-/* A general DMA byte slot: charged, and noted at the A-bus address it uses. */
-static void snes_dma_note_slot(Snes *snes, uint32_t clocks, uint32_t address) {
-  snes_charge_dma_slot(snes, clocks);
-  if (!snes->cart || !snes->cart->noteCpuCycle) return;
-  extern uint64_t rtl_cpu_master_now(void);
-  const uint64_t end = s_master_clock_charge_hook ? rtl_cpu_master_now() + s_dma_note_lead
-                                                  : snes->beamMasterLast;
+/* The general DMA slot being charged (snes_dma_note_slot), for an HDMA request that comes during it (snes_hdma_halt). The slot's
+ * stretch is logged after its charge, so an HDMA halt inside it would be logged before the part of the slot that lies before it.
+ * The halt is a first-class entry at its cycle and cuts the slot: the part before it is logged first (snes_dma_slot_cut), the rest
+ * after the halt's entries (snes_dma_slot_resume). `cursor` is the log's time without the refreshes the slots crossed. */
+static struct { bool on, cut; uint64_t cursor; uint32_t left, address; } s_dma_slot;
+
+/* The log of `clocks` of a general DMA slot from `from` (the log's time before the refreshes crossed so far): in parts around the
+ * refresh points they cross, which take 40 clocks each. */
+static void snes_dma_log_span(const Snes *snes, uint64_t from, uint32_t clocks, uint32_t address) {
   if (!snes_refresh_at_beam()) {
-    cpu_log_append(snes->cart, end - clocks, clocks, address, SA1_CPU_CYCLE_DMA);
+    cpu_log_append(snes->cart, from, clocks, address, SA1_CPU_CYCLE_DMA);
     return;
   }
-  uint64_t from = end - clocks + s_dma_refresh_shift;
+  from += s_dma_refresh_shift;
   uint64_t to = from + clocks;
   if (!s_dma_refresh_armed) {
     s_dma_refresh_next = snes_next_refresh(snes, from - 1u);
@@ -1351,6 +1359,7 @@ static void snes_dma_note_slot(Snes *snes, uint32_t clocks, uint32_t address) {
      * the slots cross: its 40 clocks come first in the log, before the set-up, so that the log ends where the clock does.
      * One the instruction logged itself (interp_bridge_sa1_log_shift) is in `from` already. */
     extern uint32_t interp_bridge_sa1_log_shift(void) __attribute__((weak));
+    extern uint64_t rtl_cpu_master_now(void);
     const uint32_t logged = interp_bridge_sa1_log_shift ? interp_bridge_sa1_log_shift() : 0u;
     if (s_master_clock_charge_hook && !logged && snes_next_refresh(snes, rtl_cpu_master_now() - 1u) < from) {
       cpu_log_append(snes->cart, from, 40u, address, SA1_CPU_CYCLE_REFRESH);
@@ -1369,6 +1378,47 @@ static void snes_dma_note_slot(Snes *snes, uint32_t clocks, uint32_t address) {
     s_dma_refresh_next = snes_next_refresh(snes, point);
   }
   if (to > from) cpu_log_append(snes->cart, from, (uint32_t)(to - from), address, SA1_CPU_CYCLE_DMA);
+}
+
+/* An HDMA halt at `at` (the log's time, refreshes included) inside the slot being charged: log the part of the slot before it. */
+static void snes_dma_slot_cut(const Snes *snes, uint64_t at) {
+  if (!s_dma_slot.on) return;
+  s_dma_slot.cut = true;
+  const uint64_t raw = at > s_dma_refresh_shift ? at - s_dma_refresh_shift : 0u;
+  if (raw > s_dma_slot.cursor && s_dma_slot.left) {
+    uint64_t part = raw - s_dma_slot.cursor;
+    if (part > s_dma_slot.left) part = s_dma_slot.left;
+    snes_dma_log_span(snes, s_dma_slot.cursor, (uint32_t)part, s_dma_slot.address);
+    s_dma_slot.left -= (uint32_t)part;
+  }
+}
+/* The halt's entries are logged and end at `halt_end`: the rest of the slot follows them. */
+static void snes_dma_slot_resume(uint64_t halt_end) {
+  if (!s_dma_slot.on) return;
+  s_dma_slot.cursor = halt_end > s_dma_refresh_shift ? halt_end - s_dma_refresh_shift : 0u;
+}
+
+/* A general DMA byte slot: charged, and noted at the A-bus address it uses. */
+static void snes_dma_note_slot(Snes *snes, uint32_t clocks, uint32_t address) {
+  extern uint64_t rtl_cpu_master_now(void);
+  const bool logs = snes->cart && snes->cart->noteCpuCycle;
+  if (logs && clocks) {
+    s_dma_slot.on = true; s_dma_slot.cut = false; s_dma_slot.left = clocks; s_dma_slot.address = address;
+    s_dma_slot.cursor = s_master_clock_charge_hook ? rtl_cpu_master_now() + s_dma_note_lead : snes->beamMasterLast;
+  }
+  snes_charge_dma_slot(snes, clocks);
+  const bool cut = s_dma_slot.on && s_dma_slot.cut;
+  const uint32_t left = s_dma_slot.left;
+  const uint64_t cursor = s_dma_slot.cursor;
+  s_dma_slot.on = false;
+  if (!logs) return;
+  if (cut) {   /* an HDMA halt came inside it: the rest follows the halt */
+    if (left) snes_dma_log_span(snes, cursor, left, address);
+    return;
+  }
+  const uint64_t end = s_master_clock_charge_hook ? rtl_cpu_master_now() + s_dma_note_lead
+                                                  : snes->beamMasterLast;
+  snes_dma_log_span(snes, end - clocks, clocks, address);
 }
 static void snes_dma_byte_slot(Snes *snes, uint32_t clocks) { snes_dma_note_slot(snes, clocks, dma_slot_address(snes->dma)); }
 /* The set-up and tail of a general DMA: the bus is held, nothing on a shared memory (snes_note_dma_hold). */
