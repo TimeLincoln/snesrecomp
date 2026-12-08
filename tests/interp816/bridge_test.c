@@ -4705,6 +4705,43 @@ int main(int argc, char **argv) {
               "a mirror's instruction is published at the running bank: %u entries, first %llu+%u %06X (exp 7000+6 808000)", g_sync_n,
               (unsigned long long)g_sync_log[0].start, g_sync_log[0].length, g_sync_log[0].address);
         g_memsel = memsel; g_c.PB = 0; }
+      /* S36b: a DRAM refresh point inside an instruction is published at its true cycle in both tiers: between the bus cycle the point
+       * falls in (the cycle that starts before it and ends at or after it) and the next one, the FPGA core's convention, whatever
+       * the point's place in the instruction. STA abs,X: cycles end at +8 +16 +24 +30 +38; the refresh entry (40 clocks) starts at
+       * the end of the cycle that holds the point, and every cycle after it is 40 later. */
+      { static const unsigned ends[] = {8, 16, 24, 30, 38};
+        printf("S36b a refresh point is published at the end of its cycle, interpreted and compiled\n");
+        for (unsigned point = 0; point <= 37; point++)
+        for (int compiled = 0; compiled < 2; compiled++) {
+            const uint64_t base = 1000;
+            static const uint8_t code[] = {0x9D,0xF0,0x7F, 0x60};
+            memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+            g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; g_c.X = 0x20; g_c.PB = 0; g_c._flag_Z = 1; cpu_mirrors_to_p(&g_c);
+            load(0x8000, code, sizeof code);
+            cpu_push_jsr_return_frame(&g_c);
+            g_c.master_cycles = base;
+            g_test_refresh_point = base + point;
+            g_test_halt_note = false;
+            g_sync_n = 0;
+            if (!compiled) {
+                (void)interp_bridge_run(&g_c, 0x008000);
+            } else {
+                cpu_aot_insn_begin(&g_c, 0x8000);
+                g_cpu_aot_note_hook(&g_c, CPU_AOT_NOTE_CHARGE, 0, 30);
+                g_cpu_aot_note_hook(&g_c, CPU_AOT_NOTE_W8, 0, 0x008010);
+                g_c.master_cycles = base + 38 + 40;
+                cpu_aot_instruction_boundary_at(&g_c, 0x8003);
+            }
+            g_test_refresh_point = UINT64_MAX;
+            unsigned want = 0;
+            while (ends[want] < point) want++;
+            bool found = false; uint64_t at = 0;
+            for (unsigned i = 0; i < g_sync_n && i < sizeof g_sync_log / sizeof *g_sync_log; i++)
+                if (g_sync_log[i].kind == SA1_CPU_CYCLE_REFRESH) { found = true; at = g_sync_log[i].start; break; }
+            CHECK(found && at == base + ends[want], "%s, refresh point +%u: logged at +%lld, exp the end of its cycle +%u",
+                  compiled ? "compiled" : "interpreted", point, found ? (long long)(at - base) : -1ll, ends[want]);
+        }
+        g_test_halt_note = true; }
       /* A state holds no leftover of the last interpreted instruction: the bus-timing counters are zeroed (unless an instruction is
        * being run), whichever tier ran the instructions before (rule 5). Fields at 40 (u64 bus_master), 48 (u32 bus_cycles), 52
        * (int bus_timing_active) of the bridge blob. */
