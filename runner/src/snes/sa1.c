@@ -300,6 +300,7 @@ struct Sa1 {
   bool run_stopped;                   /* a stop condition fired: the run ends at the instruction boundary */
   Sa1Watch watch[SA1_WATCH_MAX];      /* SA1_UNTIL_WRITE: the memory ranges whose SA-1 writes stop the run and are announced (ANN_SA1W) */
   uint8_t watch_n;
+  uint32_t watch_hits;       /* writes into the watched ranges since sa1_watch_set (counted whether or not a run stops at them) */
   Sa1IdleSpan idle[SA1_IDLE_SPANS];   /* the latest waits, in time order */
   uint32_t idle_count;
   uint8_t idle_memories;              /* bit per memory (SA1_MEM_*) of the spans kept */
@@ -2564,6 +2565,22 @@ static ReadProf *rp_at(uint32_t pc, uint32_t adr) {
   return &s_rp[0];
 }
 
+/* The value the S-CPU's last read of each watched-kind byte returned (small direct-mapped table): the poll skip must find the byte unchanged
+ * since: a write the SA-1 made after that read, before the skip began (a sync ran it), is one the skipped laps would have seen. */
+static struct { uint8_t space, valid; uint32_t lo; uint8_t value; } s_last_read[16];
+static inline void last_read_note(const Sa1Watch *w, uint8_t value) {
+  const unsigned k = (w->lo ^ (w->lo >> 4) ^ w->space) & 15u;
+  s_last_read[k].space = w->space; s_last_read[k].lo = w->lo; s_last_read[k].value = value; s_last_read[k].valid = 1;
+}
+bool sa1_watch_unchanged(const Sa1 *sa1, const Sa1Watch *w) {
+  if (!sa1 || w->hi != w->lo + 1u) return false;
+  const unsigned k = (w->lo ^ (w->lo >> 4) ^ w->space) & 15u;
+  if (!s_last_read[k].valid || s_last_read[k].space != w->space || s_last_read[k].lo != w->lo) return false;
+  const uint8_t now = w->space == SA1_WATCH_IRAM ? sa1->iram[w->lo & 0x7ffu]
+                    : (sa1->bwram && w->lo < sa1->bwram_size ? sa1->bwram[w->lo] : 0);
+  return w->space != SA1_WATCH_REG && now == s_last_read[k].value;
+}
+
 uint8_t sa1_cpu_read(Sa1 *sa1, uint8_t bank, uint16_t address,
                      uint8_t open_bus) {
   ReadProf *rp = NULL;
@@ -2578,6 +2595,7 @@ uint8_t sa1_cpu_read(Sa1 *sa1, uint8_t bank, uint16_t address,
     }
   }
   const uint8_t rv = sa1_cpu_read_impl(sa1, bank, address, open_bus);
+  { Sa1Watch lw; if (sa1 && sa1_watch_for_cpu_read(sa1, bank, address, 1, &lw)) last_read_note(&lw, rv); }
   if (rp) { uint64_t cu1 = 0; for (int i = 0; i < 16; i++) cu1 += s_cu_count[i]; if (cu1 > cu0) rp->forced++; }
   return rv;
 }
@@ -2663,10 +2681,12 @@ static uint8_t sa1_bus_read_raw(Sa1 *sa1, uint32_t address) {
  * visible register calls this, one compare on `watch_n` when no watch is set. A run that has stopped announces nothing more. */
 static void watch_note(Sa1 *sa1, unsigned space, uint32_t lo, uint32_t n, uint8_t data, bool cpu_store) {
   (void)cpu_store;   /* the time of a write is the end of the storing instruction (what a read synced there sees) */
-  if (!sa1->watch_n || !(sa1->run_until & SA1_UNTIL_WRITE) || sa1->run_stopped || !sa1->link) return;
+  if (!sa1->watch_n) return;
   for (unsigned i = 0; i < sa1->watch_n; i++) {
     const Sa1Watch *w = &sa1->watch[i];
     if (w->space != space || lo >= w->hi || lo + n <= w->lo) continue;
+    sa1->watch_hits++;
+    if (!(sa1->run_until & SA1_UNTIL_WRITE) || sa1->run_stopped || !sa1->link) return;
     if (sa1->link->count + 2u > ANNOUNCE_RING) return;   /* the consumer has not taken the last ones: never overflow the ring */
     /* time: the start of the instruction that writes (or the clock of a DMA byte): an S-CPU read synced to a clock after it sees the write */
     ann_push(sa1->link, ANN_DEV_SA1, ANN_SA1W, data, sa1_now(sa1));
@@ -2701,7 +2721,9 @@ void sa1_watch_set(Sa1 *sa1, const Sa1Watch *w, unsigned n) {
   if (n > SA1_WATCH_MAX) n = SA1_WATCH_MAX;
   for (unsigned i = 0; i < n; i++) sa1->watch[i] = w[i];
   sa1->watch_n = (uint8_t)n;
+  sa1->watch_hits = 0;
 }
+uint32_t sa1_watch_hits(const Sa1 *sa1) { return sa1 ? sa1->watch_hits : 0; }
 
 static void sa1_bus_write_raw(Sa1 *sa1, uint32_t address, uint8_t data) {
   uint8_t bank = (uint8_t)(address >> 16);

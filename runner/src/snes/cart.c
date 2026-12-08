@@ -451,6 +451,16 @@ bool cart_sa1_probe_ok(Cart *cart) {
   if (!sa1_cpu_irq_enabled(cart->sa1) || cart_link_irq_due(cart) != UINT64_MAX) return false;
   return true;
 }
+/* cart_sa1_probe_prepare with `w` watched: false too when the catch-up wrote into the range (a write before the laps' first read: the laps would
+ * read the new value, and no run after this sees it) */
+bool cart_sa1_prepare_watched(Cart *cart, const Sa1Watch *w, unsigned n) {
+  sa1_watch_set(cart->sa1, w, n);
+  bool ok = cart_sa1_probe_prepare(cart);
+  const uint32_t hits = sa1_watch_hits(cart->sa1);
+  sa1_watch_set(cart->sa1, NULL, 0);
+  for (unsigned i = 0; ok && i < n; i++) if (!sa1_watch_unchanged(cart->sa1, &w[i])) ok = false;
+  return ok && !hits;
+}
 bool cart_sa1_probe_prepare(Cart *cart) {
   sa1_catch_up(cart->sa1);   /* S-CPU value entries applied, the deferred calls run: what the SA-1 is before the block */
   return !sa1_queue_pending_writes(cart->sa1);

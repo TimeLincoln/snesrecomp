@@ -14,6 +14,7 @@
 #pragma weak sa1_sync_clock
 #pragma weak sa1_set_sync_clock
 #pragma weak cart_sa1_probe_prepare
+#pragma weak cart_sa1_prepare_watched
 #pragma weak cart_link_irq_due
 
 typedef struct InterpSa1PollStats { uint64_t calls, waits, laps, cuts, nowrite, refused_board, refused_shape, refused_limit, refused_prepare, refused_zero, interp_seen, interp_board, interp_costed; } InterpSa1PollStats;
@@ -66,7 +67,7 @@ static bool sa1_poll_board_ok(const CpuState *cpu) {
     Cart *const cart = g_snes ? g_snes->cart : NULL;
     return sa1_poll_enabled() && s_idle_loops && !cpu->emulation && cart && cart->sa1 &&
         cart_sa1_run_to_write && sa1_watch_for_cpu_read && cpu_log_mark && cpu_log_cut_to && sa1_log_cut_after && sa1_log_cut_from && sa1_sync_clock &&
-        sa1_set_sync_clock && cart_sa1_probe_prepare && cart_link_irq_due && cart->logPublishes && cart->noteCpuPattern &&
+        sa1_set_sync_clock && cart_sa1_probe_prepare && cart_sa1_prepare_watched && cart_link_irq_due && cart->logPublishes && cart->noteCpuPattern &&
         cart->twoWay >= 2 && !cart->superfx && !cart->cx4 && !cart->dsp1 && !cart->sdd1 && snes_refresh_at_beam();
 }
 
@@ -92,7 +93,11 @@ static uint64_t sa1_poll_core(CpuState *cpu, const IdleLoopCost *c, uint64_t max
     const uint64_t limit = idle_loop_limit_ex(cpu, s_lle_master_deadline, 2);
     if (!limit) { s_sp_stats.refused_limit++; return 0; }
     /* what the SA-1 is before the laps: caught up, the S-CPU's own writes to it applied, no IRQ entry waiting */
-    if (cart_link_irq_due(cart) != UINT64_MAX || !cart_sa1_probe_prepare(cart) || cart_link_irq_due(cart) != UINT64_MAX) { s_sp_stats.refused_prepare++; return 0; }
+    if (cart_link_irq_due(cart) != UINT64_MAX || !cart_sa1_prepare_watched(cart, s_sp_watch, s_sp_watch_n) || cart_link_irq_due(cart) != UINT64_MAX) { s_sp_stats.refused_prepare++; return 0; }
+    /* the log is where the laps start: the head's fetch anticipated at this clock, or the last entry ending here (not mid-instruction, e.g. a DMA
+     * that stalled the head's own fetch: the stepped log then has the instruction's cycles after the stall, which the pattern cannot give) */
+    { CpuLogMark lm; cpu_log_mark(cart, &lm);
+      if (!(lm.logPred && lm.logPredStart == cpu->master_cycles) && lm.logEnd != cpu->master_cycles) { s_sp_stats.refused_prepare++; return 0; } }
     s_sa1_poll_active = 1;
     const uint64_t done = idle_loop_charge(cpu, c, limit, max_iterations);
     s_sa1_poll_active = 0;

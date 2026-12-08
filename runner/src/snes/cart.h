@@ -314,6 +314,7 @@ bool cart_sa1_probe_ok(Cart *cart);
 bool cart_sa1_probe_prepare(Cart *cart);
 bool cart_sa1_run_to_raise(Cart *cart, uint64_t target, uint64_t *at);
 struct Sa1Watch;
+bool cart_sa1_prepare_watched(Cart *cart, const struct Sa1Watch *w, unsigned n);
 bool cart_sa1_run_to_write(Cart *cart, uint64_t target, const struct Sa1Watch *w, unsigned n, uint64_t *at, bool *is_write);
 bool cart_link_ack(Cart *cart, AnnounceEntry *out);
 /* The S-CPU's IRQ-line answer at a sync point: consumes the entries due at `now`, takes the ack of the catch-up just made, and

@@ -111,6 +111,8 @@ void sa1_sync(Sa1 *sa1, uint64_t master_clock);
 enum { SA1_WATCH_IRAM = 1, SA1_WATCH_BWRAM, SA1_WATCH_REG };   /* the spaces: I-RAM offset, BW-RAM offset (mirrored), register address */
 typedef struct Sa1Watch { uint8_t space; uint32_t lo, hi; } Sa1Watch;   /* [lo, hi) */
 void sa1_watch_set(Sa1 *sa1, const Sa1Watch *w, unsigned n);
+uint32_t sa1_watch_hits(const Sa1 *sa1);
+bool sa1_watch_unchanged(const Sa1 *sa1, const Sa1Watch *w);   /* the byte is what the S-CPU's last read of it returned */   /* writes into the watched ranges since sa1_watch_set */
 bool sa1_watch_for_cpu_read(const Sa1 *sa1, uint8_t bank, uint16_t address, unsigned width, Sa1Watch *out);
 uint64_t sa1_sync_clock(const Sa1 *sa1);   /* the latest clock the S-CPU asked the SA-1 to be brought to */
 void sa1_set_sync_clock(Sa1 *sa1, uint64_t clock);
