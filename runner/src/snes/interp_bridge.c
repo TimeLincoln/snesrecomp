@@ -299,7 +299,7 @@ static void ses_publish_refresh(uint64_t at, uint32_t adr) {
     const Cart *c = g_snes->cart;
     if (c->logRefreshEnd > at && c->logRefreshStart < at + 40u) { s_ses_refresh_shared++; return; }
 #if DESYNC_CHECK_BUILD   /* the refresh's scheduled clock: the refresh point at or before the cycle end it is published at */
-    desync_halt_place(HALT_REFRESH, cpu_log_board_class(c), snes_next_refresh(g_snes, at - 1363u), at);
+    desync_halt_place_within(HALT_REFRESH, cpu_log_board_class(c), snes_next_refresh(g_snes, at - 1363u), at, DESYNC_LONGEST_CYCLE);
 #endif
     cpu_log_append(g_snes->cart, at, 40u, adr, SA1_CPU_CYCLE_REFRESH);
 }

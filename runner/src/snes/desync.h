@@ -126,14 +126,21 @@ static inline void desync_poll_catchup(int chip, uint32_t adr24, int write) {
  * with the cycle it was scheduled at; a different start means the halt was moved (to the log's end, an instruction edge, the end of
  * a cycle, a log-time shift). Counted per halt kind and board class; audit mode prints the first reports with the usual context. */
 enum { HALT_HDMA_EDGE, HALT_HDMA_REQ, HALT_DMA, HALT_REFRESH, HALT_KINDS };
+enum { DESYNC_LONGEST_CYCLE = 12 };   /* clocks of the slowest bus cycle (the refresh slack of desync_halt_place_within) */
 enum { BOARD_PLAIN, BOARD_SUPERFX, BOARD_CX4, BOARD_DSP1, BOARD_SDD1, BOARD_SA1, BOARD_CLASSES };
 __attribute__((weak)) uint64_t g_halt_total[HALT_KINDS][BOARD_CLASSES], g_halt_moved[HALT_KINDS][BOARD_CLASSES], g_halt_reports[HALT_KINDS];
 static inline const char *desync_halt_name(int k) { static const char *const n[] = {"hdma_edge", "hdma_request", "dma", "refresh"}; return n[k]; }
 static inline const char *desync_board_name(int b) { static const char *const n[] = {"plain", "superfx", "cx4", "dsp1", "sdd1", "sa1"}; return n[b]; }
+static inline void desync_halt_place_within(int kind, int board, uint64_t scheduled, uint64_t published, uint32_t slack);
 static inline void desync_halt_place(int kind, int board, uint64_t scheduled, uint64_t published) {
+  desync_halt_place_within(kind, board, scheduled, published, 0u);
+}
+/* A halt that hardware starts at the end of the bus cycle its point falls in (the FPGA core's DRAM refresh): published at or after the
+ * point, by at most that cycle's length (`slack`; the longest cycle is 12 clocks) is on its cycle; earlier, or later, is moved. */
+static inline void desync_halt_place_within(int kind, int board, uint64_t scheduled, uint64_t published, uint32_t slack) {
 #if DESYNC_CHECK_BUILD
   g_halt_total[kind][board]++;
-  if (scheduled == published) return;
+  if (published >= scheduled && published - scheduled <= slack) return;
   g_halt_moved[kind][board]++;
   if (!desync_audit()) return;
   static unsigned limit;
@@ -144,7 +151,7 @@ static inline void desync_halt_place(int kind, int board, uint64_t scheduled, ui
           (unsigned long long)scheduled, (unsigned long long)published, (long long)(published - scheduled));
   if (rtl_timing_audit_context) rtl_timing_audit_context(out, "halt_place");
 #else
-  (void)kind; (void)board; (void)scheduled; (void)published;
+  (void)kind; (void)board; (void)scheduled; (void)published; (void)slack;
 #endif
 }
 
