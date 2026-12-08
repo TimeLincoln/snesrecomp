@@ -157,6 +157,7 @@ static void test_hdma_in_dma(void) {
     const uint64_t line = 9000000u;
     const uint64_t begin = line + 1040u - 8u * (n % 3u);
     machine(line, 10, 1000);
+    cart.logPublishes = true;   /* a board that keeps the log in order */
     s.hPos = (uint16_t)(begin - line); s.beamMasterLast = g_cpu.master_cycles = begin;
     ram[0x100] = 0x05; ram[0x101] = 0x44; ram[0x102] = 0x00;
     dma_write(s.dma, 0x4310, 0x00);
