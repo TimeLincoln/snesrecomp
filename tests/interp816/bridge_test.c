@@ -4539,6 +4539,20 @@ int main(int argc, char **argv) {
                          (unsigned long long)ref[bad].start - base, ref[bad].length, ref[bad].address, ref[bad].kind);
           else CHECK(1, "%s, %s: %u entries equal", cases[k].what, env[v].what, g_sync_n);
       }
+      /* A routine compiled from bank $00 that runs through its FastROM mirror (bank $80): the instruction's published cycles are the
+       * ones the clock charges, at the running bank's speed and addresses (the generator emits the routine's own bank). */
+      { const int memsel = g_memsel;
+        g_memsel = 1;
+        memset(RAM, 0, MEMSZ); init_cpu(); g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; cpu_mirrors_to_p(&g_c);
+        g_c.PB = 0x80; g_c.master_cycles = 7000; g_sync_n = 0;
+        cpu_aot_insn_begin(&g_c, 0x8000);
+        { const uint32_t none[8] = {0}; cpu_aot_pub(&g_c, 0x008000u, 0xEAu, 3u, 0u, none, none, 0); }
+        g_c.master_cycles = 7012;
+        cpu_aot_instruction_boundary_at(&g_c, 0x8001);
+        CHECK(g_sync_n >= 2 && g_sync_log[0].start == 7000 && g_sync_log[0].length == 6 && g_sync_log[0].address == 0x808000u,
+              "a mirror's instruction is published at the running bank: %u entries, first %llu+%u %06X (exp 7000+6 808000)", g_sync_n,
+              (unsigned long long)g_sync_log[0].start, g_sync_log[0].length, g_sync_log[0].address);
+        g_memsel = memsel; g_c.PB = 0; }
       /* A state holds no leftover of the last interpreted instruction: the bus-timing counters are zeroed (unless an instruction is
        * being run), whichever tier ran the instructions before (rule 5). Fields at 40 (u64 bus_master), 48 (u32 bus_cycles), 52
        * (int bus_timing_active) of the bridge blob. */

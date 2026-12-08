@@ -3209,6 +3209,9 @@ bool bridge_publish_per_insn(void) {
 }
 
 void cpu_aot_pub(const CpuState *cpu, uint32_t pc24, unsigned op, unsigned mx, unsigned extras, const uint32_t *data, const uint32_t *stack, unsigned n_stack) {
+    /* The generator emits the routine's own bank; the code may be running through a mirror (a FastROM bank $80 view of bank $00), whose
+     * fetches the clock prices at the running bank's speed. The published cycles are the ones the clock charges. */
+    pc24 = ((uint32_t)cpu->PB << 16) | (pc24 & 0xFFFFu);
     if (!s_alog.on || !s_ib.on || !s_alog.active || s_alog.pre || !s_sa1_log) return;
     if (s_sa1_early_next) { s_ib_fallback[F_EARLY]++; return; }
     const AotShape *sh = aot_cycle_shape((uint8_t)op, cpu->emulation, mx & 2u, mx & 1u, extras);
@@ -3232,6 +3235,7 @@ void cpu_aot_pub(const CpuState *cpu, uint32_t pc24, unsigned op, unsigned mx, u
 /* An instruction whose addresses the generator cannot give (a pointer it must read first, e.g. (dp),Y): decoded at its start as the
  * interpreter's is. */
 void cpu_aot_pub_decode(const CpuState *cpu, uint32_t pc24) {
+    pc24 = ((uint32_t)cpu->PB << 16) | (pc24 & 0xFFFFu);
     if (s_alog.on && s_alog.active && !s_alog.pre) bridge_alog_predict(cpu, pc24);
 }
 
