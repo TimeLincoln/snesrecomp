@@ -1407,26 +1407,37 @@ static void snes_dma_slot_resume(uint64_t halt_end) {
 
 /* A general DMA byte slot: charged, and noted at the A-bus address it uses. */
 static void snes_dma_note_slot(Snes *snes, uint32_t clocks, uint32_t address) {
+  snes_charge_dma_slot(snes, clocks);
+  if (!snes->cart || !snes->cart->noteCpuCycle) return;
   extern uint64_t rtl_cpu_master_now(void);
-  if (__builtin_expect(s_dma_watch && clocks, 0)) {   /* an HDMA halt inside the slot cuts it (snes_dma_slot_cut) */
-    s_dma_slot.on = true; s_dma_slot.cut = false; s_dma_slot.left = clocks; s_dma_slot.address = address;
-    snes_charge_dma_slot(snes, clocks);
-    s_dma_slot.on = false;
-    if (s_dma_slot.cut) {   /* the rest of the slot follows the halt */
-      if (s_dma_slot.left) snes_dma_log_span(snes, s_dma_slot.cursor, s_dma_slot.left, address);
-      return;
-    }
-  } else {
-    snes_charge_dma_slot(snes, clocks);
+  const uint64_t end = s_master_clock_charge_hook ? rtl_cpu_master_now() + s_dma_note_lead
+                                                  : snes->beamMasterLast;
+  snes_dma_log_span(snes, end - clocks, clocks, address);
+}
+/* The same on a board that keeps the log's order: an HDMA halt inside the slot cuts it (snes_dma_slot_cut). A DMA on such a board
+ * takes this one (s_dma_watch, chosen once per DMA), so the other boards' slots carry no check. */
+static void snes_dma_note_slot_watched(Snes *snes, uint32_t clocks, uint32_t address) {
+  if (!clocks) { snes_dma_note_slot(snes, clocks, address); return; }
+  s_dma_slot.on = true; s_dma_slot.cut = false; s_dma_slot.left = clocks; s_dma_slot.address = address;
+  snes_charge_dma_slot(snes, clocks);
+  s_dma_slot.on = false;
+  if (s_dma_slot.cut) {   /* the rest of the slot follows the halt */
+    if (s_dma_slot.left && snes->cart && snes->cart->noteCpuCycle) snes_dma_log_span(snes, s_dma_slot.cursor, s_dma_slot.left, address);
+    return;
   }
   if (!snes->cart || !snes->cart->noteCpuCycle) return;
+  extern uint64_t rtl_cpu_master_now(void);
   const uint64_t end = s_master_clock_charge_hook ? rtl_cpu_master_now() + s_dma_note_lead
                                                   : snes->beamMasterLast;
   snes_dma_log_span(snes, end - clocks, clocks, address);
 }
 static void snes_dma_byte_slot(Snes *snes, uint32_t clocks) { snes_dma_note_slot(snes, clocks, dma_slot_address(snes->dma)); }
+static void snes_dma_byte_slot_watched(Snes *snes, uint32_t clocks) { snes_dma_note_slot_watched(snes, clocks, dma_slot_address(snes->dma)); }
 /* The set-up and tail of a general DMA: the bus is held, nothing on a shared memory (snes_note_dma_hold). */
-static void snes_dma_hold_slot(Snes *snes, uint32_t clocks) { snes_dma_note_slot(snes, clocks, SNES_DMA_HOLD_ADDRESS); }
+static void snes_dma_hold_slot(Snes *snes, uint32_t clocks) {
+  if (s_dma_watch) snes_dma_note_slot_watched(snes, clocks, SNES_DMA_HOLD_ADDRESS);
+  else snes_dma_note_slot(snes, clocks, SNES_DMA_HOLD_ADDRESS);
+}
 
 /* The bits a CPU read of an internal register drives. The others are not
  * connected and read as the CPU's data bus (open bus): $4200-$420F are
@@ -2041,7 +2052,7 @@ static void snes_write_reg_apply(Snes *snes, uint16_t adr, uint8_t val) {
           snes_dma_refresh_begin();
           s_dma_watch = snes->cart && snes->cart->logPublishes;
           snes_dma_hold_slot(snes, (uint32_t)dma_startup);
-          dma_runDmaTimed(snes->dma, snes_dma_byte_slot);
+          dma_runDmaTimed(snes->dma, s_dma_watch ? snes_dma_byte_slot_watched : snes_dma_byte_slot);
           snes_dma_hold_slot(snes, (uint32_t)dma_tail);
           break;
         }
