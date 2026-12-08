@@ -82,6 +82,8 @@ typedef struct Sa1Pattern {
   const uint32_t *addr;       /* the bus address of every cycle (valid during the call), or NULL: then only first_addr and last_addr are known */
 } Sa1Pattern;
 void sa1_note_cpu_pattern(Sa1 *sa1, uint64_t start, const Sa1Pattern *pattern);
+/* `reps` iterations back to back as one entry (the repeat entry of skipped wait-loop laps; cart_note_cpu_pattern_rep). */
+void sa1_note_cpu_pattern_rep(Sa1 *sa1, uint64_t start, const Sa1Pattern *pattern, uint32_t reps);
 uint64_t sa1_cpu_irq_quiet_until(const Sa1 *sa1, uint64_t now);   /* line cannot rise before this (0: unknown, the SA-1 must run) */
 bool sa1_cpu_irq_enabled(const Sa1 *sa1);   /* an enable of the SA-1's IRQ to the S-CPU is set */
 /* SA-1 accesses on shared memory, grant hits (answered with one compare), queries made (ownership lookups). */

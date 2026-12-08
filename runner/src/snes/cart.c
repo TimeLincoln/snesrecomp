@@ -474,6 +474,52 @@ void cart_note_cpu_pattern(Cart *cart, uint64_t start, const Sa1Pattern *p) {
   if (cart->sa1) sa1_note_cpu_pattern(cart->sa1, start, p);
 }
 
+/* One lap of a wait loop as the log one instruction at a time has it: the cycles of the pattern back to back from `t` (the
+ * pattern's `starts` bits mark the instructions after the first), then the fetch of the loop head the next lap opens with,
+ * anticipated at this lap's end and confirmed by the next lap's first cycle. Returns the clock after the lap. */
+static uint64_t cpu_log_admit_lap(Cart *cart, uint64_t t, const Sa1Pattern *p) {
+  for (unsigned i = 0; i < p->n; i++) {
+    const uint32_t adr = p->addr ? p->addr[i] : i ? p->last_addr : p->first_addr;
+    if ((p->starts >> i) & 1u) cpu_log_admit(cart, t, p->len[i], adr, SA1_CPU_CYCLE_NEXT);
+    cpu_log_admit(cart, t, p->len[i], adr, SA1_CPU_CYCLE_BUS);
+    t += p->len[i];
+  }
+  cpu_log_admit(cart, t, p->len[0], p->addr ? p->addr[0] : p->first_addr, SA1_CPU_CYCLE_NEXT);
+  return t;
+}
+
+/* `reps` identical laps of a wait loop as ONE entry (the S-CPU skipped them; nothing in them but its own bus cycles: no refresh,
+ * no DMA). The log it leaves is the log of the stepped laps: every cycle admitted as the one-by-one log would (so the entry count
+ * and, when SNESRECOMP_SA1_LOG_HASH is on, the hash are those of the stepped laps), the SA-1's ring stores the iterations once with
+ * a repeat count. Without the hash the laps after the second are one multiplication: the second lap leaves the steady state, a lap
+ * later is the same shifted by the lap's length. The pattern is one lap (its cycles, `starts` at the instructions after the
+ * first) and the log ends with the loop head's fetch anticipated, as after a stepped lap. */
+void cart_note_cpu_pattern_rep(Cart *cart, uint64_t start, const Sa1Pattern *p, uint32_t reps) {
+  if (!cart || !reps) return;
+  cart->logIncoming = start;
+  if (__builtin_expect(cart->cycleLogHook != NULL, 0)) cart->cycleLogHook();
+  uint64_t t = start;
+  uint32_t done = 0;
+  const uint32_t direct = s_log_hash_on ? reps : (reps < 2u ? reps : 2u);
+  uint32_t count1 = 0;
+  for (; done < direct; done++) {
+    t = cpu_log_admit_lap(cart, t, p);
+    if (done == 0) count1 = cart->logCount;
+  }
+  if (done < reps) {
+    const uint32_t delta = cart->logCount - count1;   /* entries one steady lap adds */
+    const uint64_t more = reps - done, shift = more * p->own;
+    cart->logCount += (uint32_t)more * delta;
+    cart->logLastStart += shift; cart->logEnd += shift; g_frontier += shift; cart->logAccessStart += shift;
+    if (cart->logPred) cart->logPredStart += shift;
+    t += shift;
+  }
+  if (cart->sa1) {
+    sa1_note_cpu_pattern_rep(cart->sa1, start, p, reps);
+    sa1_note_cpu_cycle(cart->sa1, t, p->len[0], p->addr ? p->addr[0] : p->first_addr, SA1_CPU_CYCLE_NEXT);
+  }
+}
+
 /* SNESRECOMP_SA1_LOG_HASH (default off): FNV-1a over every S-CPU cycle-log entry the SA-1
  * model receives (start, end, length, address, kind, in call order), with the entry count,
  * printed to stderr at exit as "SA1LOGHASH hash=... count=...". Compare two runs of the

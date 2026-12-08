@@ -586,6 +586,16 @@ echo "=== coprocessor quiet-until, per chip ==="
     -lm -o "$OUT/coproc_quiet_test"
 "$OUT/coproc_quiet_test"
 
+echo "=== repeat entry of skipped wait-loop laps == stepped laps (log, hash, SA-1 view) ==="
+"$CC" -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-type-limits -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/cart/pattern_rep_test.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" "$ROOT/runner/src/snes/snes_other.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    -lm -o "$OUT/pattern_rep_test"
+"$OUT/pattern_rep_test" hash
+"$OUT/pattern_rep_test" nohash
+
 echo "=== lazy coprocessor sync, per chip ==="
 "$CC" -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-type-limits -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
