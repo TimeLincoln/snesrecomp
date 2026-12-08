@@ -99,9 +99,13 @@ uint32_t snes_refresh_stall(const Snes *snes, uint64_t start, uint32_t lead) {
 
 /* The beam (H in master clocks, V, whether its line is the short one) at
  * master clock `at`, either side of its last sync. */
+/* While the walk (snes_advance_beam) stops at an HDMA edge, hPos is the edge's and beamMasterLast is still where the walk started: the
+ * request an edge's halt places (bridge_hdma_place's refresh point) must read the beam from the edge's clock, not the start's. */
+static uint64_t s_walk_edge_master;
+static bool s_walk_edge_on;
 static void snes_beam_at_clock(const Snes *snes, uint64_t at, int64_t *h_out, int *v_out,
                                bool *short_out) {
-  int64_t h = (int64_t)snes->hPos + (int64_t)(at - snes->beamMasterLast);
+  int64_t h = (int64_t)snes->hPos + (int64_t)(at - (s_walk_edge_on ? s_walk_edge_master : snes->beamMasterLast));
   int v = snes->vPos;
   bool parity = snes->fieldParity;
   for (int64_t len; h >= (len = snes_line_clocks(snes, (uint32_t)v, parity));) {
@@ -905,13 +909,19 @@ static uint32_t snes_advance_beam(Snes *snes, uint32_t clocks, bool check_irq,
       snes->vPos = (uint16_t)v;
       /* The CPU's synchronization around the transfer, as for a general DMA
        * (snes_dma_halt_clocks), where the host knows the CPU's bus cycles. */
+      s_walk_edge_master = snes->beamMasterLast + consumed;
+      s_walk_edge_on = true;
       const uint32_t work = snes_hdma_halt(snes, snes->beamMasterLast + consumed,
                                            dma_doHdmaWork(snes->dma));
+      s_walk_edge_on = false;
       SNES_EVLOG(snes->beamMasterLast + consumed, EVK_HDMA_LINE, v, work);
       if (hdma_clocks) *hdma_clocks += work;
     }
     if (check_irq && s_hdma_setup_work && v == 0u && h == s_hdma_setup_h) {
+      s_walk_edge_master = snes->beamMasterLast + consumed;
+      s_walk_edge_on = true;
       const uint32_t work = snes_hdma_halt(snes, snes->beamMasterLast + consumed, s_hdma_setup_work);
+      s_walk_edge_on = false;
       SNES_EVLOG(snes->beamMasterLast + consumed, EVK_HDMA_SETUP, work, 0);
       s_hdma_setup_work = 0;
       if (hdma_clocks) *hdma_clocks += work;
