@@ -3609,7 +3609,34 @@ uint64_t interp_bridge_blk_due(const CpuState *cpu) {   /* for a block entered w
     s_blk_due_n++; if (!d) s_blk_due0++;
     return d;
 }
-uint64_t interp_bridge_blk_irq_due(const CpuState *cpu) { return bridge_edge_due_impl(cpu, 2); }   /* with I clear */
+uint64_t interp_bridge_blk_irq_due(const CpuState *cpu) { return bridge_edge_due_impl(cpu, 2); }
+
+/* The block due times at the end of a slow edge. A due time computed earlier and still ahead of the clock stays valid: it is the earliest
+ * of the refresh, beam, APU-flush, IRQ-latch and chip-horizon times as they were, and everything that moves one of them (a register
+ * access, an interpreter run, an event the edge handled) resets it to 0 (CPU_AOT_EDGE_RESET) or has passed it, which is what makes the
+ * time stale and recomputed here. Only a due time that is 0 or behind the clock is recomputed; a log-publishing board's edge due is 0 at
+ * every head, so this is what keeps its heads from recomputing both block times at every instruction.
+ * SNESRECOMP_DUE_CHECK=1 recomputes anyway and counts the kept times that were later than the recomputed one (a kept time may only be
+ * earlier: an earlier due time costs a slow edge, a later one would run a block over an event). */
+static int s_due_check = -1;
+static unsigned long long s_due_kept, s_due_late;
+static void bridge_due_check_report(void) {
+    fprintf(stderr, "[due_check] kept=%llu later_than_recomputed=%llu\n", s_due_kept, s_due_late);
+}
+void interp_bridge_blk_dues_refresh(const CpuState *cpu) {
+    if (s_due_check < 0) {
+        const char *e = getenv("SNESRECOMP_DUE_CHECK");
+        s_due_check = e && e[0] && e[0] != '0';
+        if (s_due_check) atexit(bridge_due_check_report);
+    }
+    const uint64_t now = cpu->master_cycles;
+    if (s_due_check) {
+        if (g_cpu_aot_blk_due > now) { s_due_kept++; if (g_cpu_aot_blk_due > interp_bridge_blk_due(cpu)) s_due_late++; }
+        if (g_cpu_aot_blk_irq_due > now) { s_due_kept++; if (g_cpu_aot_blk_irq_due > interp_bridge_blk_irq_due(cpu)) s_due_late++; }
+    }
+    if (g_cpu_aot_blk_due <= now) g_cpu_aot_blk_due = interp_bridge_blk_due(cpu);
+    if (g_cpu_aot_blk_irq_due <= now) g_cpu_aot_blk_irq_due = interp_bridge_blk_irq_due(cpu);
+}   /* with I clear */
 
 /* Install (or remove) the capture hooks for this run. */
 static void bridge_aot_capture_install(void) {

@@ -4733,6 +4733,22 @@ int main(int argc, char **argv) {
             "S8e (%s): interpreter order %llu, compiled edge %llu, exp +78 both", ref ? "fpga" : "bsnes",
             (unsigned long long)(got[0] - base), (unsigned long long)(got[1] - base));
       g_cpu_aot_instruction_pc_hook = saved_pc_hook;
+      /* The block due times at the end of a slow edge: one still ahead of the clock is kept (nothing that moves it has happened: a
+       * register access or interpreter run resets it to 0), one at or behind the clock is recomputed. */
+      {
+        extern void interp_bridge_blk_dues_refresh(const CpuState *cpu);
+        extern uint64_t interp_bridge_blk_due(const CpuState *), interp_bridge_blk_irq_due(const CpuState *);
+        g_c.master_cycles = base;
+        g_cpu_aot_blk_due = base + 5000; g_cpu_aot_blk_irq_due = base + 7000;
+        interp_bridge_blk_dues_refresh(&g_c);
+        CHECK(g_cpu_aot_blk_due == base + 5000 && g_cpu_aot_blk_irq_due == base + 7000,
+              "S8e (%s): a block due time ahead of the clock was recomputed (%llu, %llu)", ref ? "fpga" : "bsnes",
+              (unsigned long long)(g_cpu_aot_blk_due - base), (unsigned long long)(g_cpu_aot_blk_irq_due - base));
+        g_cpu_aot_blk_due = base; g_cpu_aot_blk_irq_due = base - 1;   /* at and behind the clock: stale */
+        interp_bridge_blk_dues_refresh(&g_c);
+        CHECK(g_cpu_aot_blk_due == interp_bridge_blk_due(&g_c) && g_cpu_aot_blk_irq_due == interp_bridge_blk_irq_due(&g_c),
+              "S8e (%s): a stale block due time was kept", ref ? "fpga" : "bsnes");
+      }
     }
     g_test_refresh_point = UINT64_MAX;
     unsetenv("SNESRECOMP_TIMING_REF");

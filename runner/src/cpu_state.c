@@ -855,6 +855,7 @@ extern void WatchdogCheckEdge(void) __attribute__((weak));
 uint64_t g_cpu_aot_edge_slow_count;   /* how often a block head took the slow path (HANDBACK_STATS "edge_slow") */
 extern int interp_bridge_edge_quiet_reset(CpuState *cpu, uint16_t pc16) __attribute__((weak));
 extern int interp_bridge_edge_quiet_post(CpuState *cpu) __attribute__((weak));
+extern void interp_bridge_blk_dues_refresh(const CpuState *cpu) __attribute__((weak));
 /* The watchdog's host-time check is due once per clock tick (interp_bridge_edge_due's 65536); a quiet edge runs it only then. */
 static uint64_t s_edge_watchdog_clock;
 static inline void cpu_aot_edge_watchdog(const CpuState *cpu) {
@@ -875,8 +876,11 @@ int cpu_aot_edge_slow(CpuState *cpu, uint16_t pc16) {
     if (interp_bridge_lle_master_deadline_reached && interp_bridge_lle_master_deadline_reached(cpu)) return 1;
     /* the poll may have taken a stop in place (a later deadline, an IRQ handled): the time moves with it */
     g_cpu_aot_edge_due = interp_bridge_edge_due ? interp_bridge_edge_due(cpu) : 0;
-    g_cpu_aot_blk_due = interp_bridge_blk_due ? interp_bridge_blk_due(cpu) : 0;
-    g_cpu_aot_blk_irq_due = interp_bridge_blk_irq_due ? interp_bridge_blk_irq_due(cpu) : 0;
+    if (interp_bridge_blk_dues_refresh) interp_bridge_blk_dues_refresh(cpu);
+    else {
+        g_cpu_aot_blk_due = interp_bridge_blk_due ? interp_bridge_blk_due(cpu) : 0;
+        g_cpu_aot_blk_irq_due = interp_bridge_blk_irq_due ? interp_bridge_blk_irq_due(cpu) : 0;
+    }
     cpu_aot_edge_watchdog(cpu);
     return 0;
 }
