@@ -2459,7 +2459,8 @@ static int irq_deadline_hit(const CpuState *cpu) {
     if (__builtin_expect(s_irq_cart_line, 0)) {
         Cart *cart = g_snes->cart;
         cart_sync_coprocessors(cart, cpu->master_cycles);
-        if (cart_coproc_irq_pending(cart) || (cart->sa1 && sa1_cpu_irq_pending(cart->sa1)))
+        const int polled = cart_coproc_irq_pending(cart) || (cart->sa1 && sa1_cpu_irq_pending(cart->sa1));
+        if (cart_link_decide(cart, cpu->master_cycles, polled))   /* the chip's announced line, consumed at this boundary (the polled one decides unless SNESRECOMP_TWO_WAY=2) */
             return 1;
     }
     return 0;
@@ -3236,6 +3237,10 @@ static uint64_t bridge_edge_due_impl(const CpuState *cpu, int mode) {
                                          : cart_coproc_quiet_until(g_snes->cart, cpu->master_cycles);
             if (q <= cpu->master_cycles) { if (mode == 2) s_blk_why[7]++; return 0; }
             if (q < due) { due = q; who = 4; }
+            if (g_snes->cart->twoWay >= 2) {   /* the chip's next announced line change is this source's due time, like the H/V latch */
+                const uint64_t t = cart_link_irq_due(g_snes->cart);
+                if (t < due) { due = t; who = 4; }
+            }
         }
         const uint64_t latch = s_irq_next_latch();
         if (latch && latch < due) { due = latch; who = 5; }

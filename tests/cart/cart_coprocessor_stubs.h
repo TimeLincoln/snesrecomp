@@ -97,4 +97,16 @@ bool superfx_lazy_ok(const SuperFx *f) { STUB_UNUSED(f); return true; }
 bool superfx_irq_possible(const SuperFx *f) { STUB_UNUSED(f); return false; }
 void superfx_sync(SuperFx *f, uint64_t t) { STUB_UNUSED(f); STUB_UNUSED(t); }
 
+/* the two-way queue's link and the quiet horizons of an ack (cart.c) */
+void superfx_set_link(SuperFx *f, struct AnnounceChannel *l) { STUB_UNUSED(f); STUB_UNUSED(l); }
+uint64_t superfx_quiet_until(const SuperFx *f, uint64_t n) { STUB_UNUSED(f); return n; }
+void cx4_set_link(Cx4 *c, struct AnnounceChannel *l) { STUB_UNUSED(c); STUB_UNUSED(l); }
+uint64_t cx4_quiet_until(const Cx4 *c, uint64_t n) { STUB_UNUSED(c); return n; }
+uint64_t dsp1_quiet_until(const Dsp1 *d, uint64_t n) { STUB_UNUSED(d); return n; }
+void sa1_set_link(Sa1 *s, struct AnnounceChannel *l) { STUB_UNUSED(s); STUB_UNUSED(l); }
+uint64_t sa1_frontier(const Sa1 *s) { STUB_UNUSED(s); return 0; }
+bool sa1_deferred(const Sa1 *s) { STUB_UNUSED(s); return false; }
+bool sa1_irq_line_now(const Sa1 *s) { STUB_UNUSED(s); return false; }
+uint64_t sa1_ack_horizon(const Sa1 *s) { STUB_UNUSED(s); return 0; }
+
 #endif

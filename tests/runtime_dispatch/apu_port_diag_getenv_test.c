@@ -44,6 +44,10 @@ const char *rtl_game_title(void) { return "apu_port_diag_getenv_test"; }
 bool rtl_apu_frame_timeline_active(void) { return false; }
 bool rtl_apu_extended_frame_timing(void) { return false; }
 bool sa1_cpu_irq_pending(const Sa1 *sa1) { (void)sa1; return false; }
+int cart_link_decide(Cart *cart, uint64_t now, int polled) __attribute__((weak));   /* the two-way queue's consumption (cart.c): the polled line decides here */
+int cart_link_decide(Cart *cart, uint64_t now, int polled) { (void)cart; (void)now; return polled; }
+uint64_t cart_link_irq_due(const Cart *cart) __attribute__((weak));
+uint64_t cart_link_irq_due(const Cart *cart) { (void)cart; return UINT64_MAX; }
 void RtlApuLock(void) {}
 void RtlApuUnlock(void) {}
 void rtl_sync_apu_to_cpu_locked(void) {}

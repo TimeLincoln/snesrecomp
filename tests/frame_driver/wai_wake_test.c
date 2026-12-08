@@ -34,6 +34,10 @@ void cart_catch_up_coprocessors(Cart *cart) { (void)cart; }
 int cart_coproc_irq_slow(Cart *cart) { (void)cart; return 0; }
 int cx4_irq_pending(const Cx4 *cx4) { (void)cx4; return 0; }
 bool sa1_cpu_irq_pending(const Sa1 *sa1) { (void)sa1; return false; }
+int cart_link_decide(Cart *cart, uint64_t now, int polled) __attribute__((weak));   /* the two-way queue's consumption (cart.c): the polled line decides here */
+int cart_link_decide(Cart *cart, uint64_t now, int polled) { (void)cart; (void)now; return polled; }
+uint64_t cart_link_irq_due(const Cart *cart) __attribute__((weak));
+uint64_t cart_link_irq_due(const Cart *cart) { (void)cart; return UINT64_MAX; }
 void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) { (void)cpu; (void)bank; (void)addr; (void)v; }
 void ppu_runLine(Ppu *ppu, int line) { (void)ppu; (void)line; }
 void ppu_rasterBegin(Ppu *ppu) { (void)ppu; }

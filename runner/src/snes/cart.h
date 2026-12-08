@@ -15,6 +15,7 @@ typedef struct Sa1 Sa1;
 typedef struct Sdd1 Sdd1;
 
 #include "snes.h"
+#include "announce.h"
 struct Sa1Pattern;
 
 struct Cart {
@@ -76,6 +77,12 @@ struct Cart {
   Dsp1* dsp1;
   Sa1* sa1;
   Sdd1* sdd1;
+  /* The two-way queue's chip -> S-CPU input queue of this cartridge's coprocessor link (designs/architecture.md): the chip appends its IRQ
+   * line changes at its own clock and an ack at the end of each catch-up; the S-CPU consumes them at its sync points (cart_link_*).
+   * Derived timeline state, never saved: a load or reset restarts it from the chips' state (cart_link_restart). twoWay: 0 off
+   * (SNESRECOMP_TWO_WAY=0, today's polling), 1 publish and consume, polling decides, 2 the consumed line decides (default). */
+  AnnounceChannel link;
+  uint8_t twoWay;
   /* ROM page table (cart.c, cart_rom_pages_*): derived from the mapping, never saved (rule 5), rebuilt at the points that
    * change the mapping (load, reset, state load, SA-1 $2220-$2223, S-DD1 $4804-$4807). One entry per 8 KiB page of the
    * 24-bit space, index (bank << 3) | (address >> 13). romPageBias is host pointer minus page-relative-to-bank address
@@ -297,6 +304,19 @@ void cart_saveload_clocks(Cart *cart, SaveLoadInfo *sli);
 uint64_t cart_coproc_quiet_until(const Cart *cart, uint64_t now);
 uint64_t cart_coproc_irq_quiet_until(const Cart *cart, uint64_t now);   /* the same for the S-CPU's IRQ line only (a block's due time) */
 void cart_note_cpu_bus(Cart *cart, uint8_t bank, uint16_t address);
+/* The two-way queue, S-CPU side (announce.h): the chip -> S-CPU link of this cartridge. cart_link_irq consumes every IRQ-line entry
+ * due at `now` and returns the line level the S-CPU sees; cart_link_irq_due is the time of the next unconsumed entry (UINT64_MAX
+ * none): the S-CPU's next due time for the line. cart_link_ack takes the ack of the catch-up the S-CPU just called (false: none).
+ * cart_link_restart starts the timeline over from the chips' state (reset, state load). All are no-ops with twoWay == 0. */
+uint32_t cart_link_irq(Cart *cart, uint64_t now);
+uint64_t cart_link_irq_due(const Cart *cart);
+bool cart_link_ack(Cart *cart, AnnounceEntry *out);
+/* The S-CPU's IRQ-line answer at a sync point: consumes the entries due at `now`, takes the ack of the catch-up just made, and
+ * returns the line. `polled` is what the existing polling saw: twoWay 1 returns it and counts a disagreement with the consumed line,
+ * twoWay 2 returns the consumed line. */
+int cart_link_decide(Cart *cart, uint64_t now, int polled);
+void cart_link_restart(Cart *cart);
+void cart_link_stats(uint64_t out[4]);   /* line entries consumed, acks taken, polled/consumed disagreements, ... */
 /* An S-CPU bus cycle for the SA-1's memory conflicts (sa1_note_cpu_cycle; kind: Sa1CpuCycleKind). */
 void cart_note_cpu_cycle(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind);
 void cart_note_cpu_pattern(Cart *cart, uint64_t start, const struct Sa1Pattern *pattern);

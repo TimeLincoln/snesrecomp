@@ -9,6 +9,9 @@
  */
 #include "superfx.h"
 #include "saveload.h"
+#include "announce.h"
+static uint64_t superfx_now(const SuperFx *f);
+void superfx_set_link(SuperFx *f, struct AnnounceChannel *link) { if (f) f->link = link; }
 #include "timing_ref.h"
 #include <stddef.h>
 
@@ -595,8 +598,8 @@ void superfx_reset(SuperFx *f) {
   SuperFxEnhancementMode enhancement_mode=f->enhancement_mode;
   SuperFxPresentationReplay *presentation=f->presentation;
   uint16_t ws_extra=f->ws_extra;
-  const bool fpga=f->fpga; const uint16_t oc_pct=f->oc_pct;
-  memset(f,0,sizeof(*f)); f->fpga=fpga; f->oc_pct=oc_pct; f->rom=rom;f->rom_size=rs;f->rom_mask=rs-1;f->ram=ram;f->ram_size=rm;f->ram_mask=rm-1;
+  const bool fpga=f->fpga; const uint16_t oc_pct=f->oc_pct; struct AnnounceChannel *link=f->link;   /* host wiring survives a reset */
+  memset(f,0,sizeof(*f)); f->link=link; f->fpga=fpga; f->oc_pct=oc_pct; f->rom=rom;f->rom_size=rs;f->rom_mask=rs-1;f->ram=ram;f->ram_size=rm;f->ram_mask=rm-1;
   f->ws_pixels=ws_pixels;f->ws_valid=ws_valid;f->ws_task_state=ws_task_state;
   f->ws_present_pixels=ws_present_pixels;
   f->ws_present_valid=ws_present_valid;
@@ -647,6 +650,11 @@ static void job_start(SuperFx *f) {
   j->start_master = f->master_clock;
   j->stop_master = 0;
   j->pc24 = ((uint32_t)f->pbr << 16) | rv(f, 15);
+}
+/* The master clock the GSU is at inside a sync span: the span's end less the credit it has not spent (what job_stop records). */
+static uint64_t superfx_now(const SuperFx *f) {
+  const int64_t c = f->clock_credit > 0 ? (f->oc_pct > 100 ? f->clock_credit * 100 / f->oc_pct : f->clock_credit) : 0;
+  return f->master_clock - (uint64_t)c;
 }
 static void job_stop(SuperFx *f) {
   /* Private presentation clones execute STOP too. Only the core that began
@@ -763,7 +771,7 @@ uint8_t superfx_cpu_read_io(SuperFx *f, uint16_t a) {
   if(a<=0x301f) return (uint8_t)(rv(f,(a>>1)&15)>>((a&1)*8));
   switch(a){
     case 0x3030:return (uint8_t)f->sfr;
-    case 0x3031:{uint8_t v=(uint8_t)(f->sfr>>8);f->sfr&=~SFR_IRQ;f->irq_pending=false;return v;}
+    case 0x3031:{uint8_t v=(uint8_t)(f->sfr>>8);f->sfr&=~SFR_IRQ;f->irq_pending=false;if(f->link)announce_publish_level(f->link,ANN_DEV_SFX,ANN_IRQ,0u,f->master_clock);return v;}
     case 0x3034:return f->pbr; case 0x3036:return f->rombr; case 0x303b:return f->vcr;
     case 0x303c:return f->rambr; case 0x303e:return (uint8_t)f->cbr; case 0x303f:return (uint8_t)(f->cbr>>8);
     default:return 0;
@@ -788,7 +796,7 @@ void superfx_cpu_write_io(SuperFx *f, uint16_t a, uint8_t v) {
     SuperFxPresentationReplay *p = f->presentation;
     if (f->enhancement_mode == kSuperFxEnhancement_PresentationReplay && p &&
         p->prepare && p->bank == f->pbr && p->address == rv(f,15)) {
-      p->clone = *f;
+      p->clone = *f; p->clone.link = NULL;   /* a private clone never announces on the cartridge's link */
       memcpy(p->ram, f->ram, f->ram_size);
       p->clone.ram = p->ram;
       p->clone.presentation = NULL;

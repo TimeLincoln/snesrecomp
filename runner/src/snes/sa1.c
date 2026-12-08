@@ -13,6 +13,7 @@
 #include "sa1.h"
 
 #include "sa1_compiled.h"
+#include "announce.h"
 #include "interp816.h"
 #include "tier2_capture.h"
 
@@ -244,6 +245,7 @@ typedef struct Sa1Loop {
 } Sa1Loop;
 
 struct Sa1 {
+  struct AnnounceChannel *link;   /* the cartridge's chip -> S-CPU queue (cart_load), NULL with SNESRECOMP_TWO_WAY=0 */
   uint8_t *rom;
   uint32_t rom_size;
   uint8_t *bwram;
@@ -1585,10 +1587,14 @@ static uint8_t variable_port(Sa1 *sa1, bool high) {
   return result;
 }
 
+static uint64_t sa1_now(const Sa1 *sa1);
+/* The S-CPU's IRQ line from the SA-1 changed (a flag raised by the SA-1, a flag cleared or an enable written by the S-CPU): the SA-1
+ * announces the new level at its own clock on its link (announce.h ANN_IRQ). The line itself stays derived (sa1_cpu_irq_pending), which
+ * avoids stealing the SNES timer IRQ latch from the base console model. */
 static void update_snes_irq(Sa1 *sa1) {
-  (void)sa1;
-  /* The line is queried through sa1_cpu_irq_pending(). Keeping it derived
-   * avoids stealing the SNES timer IRQ latch from the base console model. */
+  if (!sa1->link) return;
+  const uint32_t line = (sa1->io.cpu_irq_enable && sa1->io.cpu_irq_flag) || (sa1->io.chdma_irq_enable && sa1->io.chdma_irq_flag);
+  announce_publish_level(sa1->link, ANN_DEV_SA1, ANN_IRQ, line, sa1_now(sa1));
 }
 
 static uint8_t io_read_cpu(Sa1 *sa1, uint16_t address, uint8_t open_bus) {
@@ -2709,6 +2715,13 @@ void sa1_reset(Sa1 *sa1) {
   sa1c_restart(sa1);
 }
 
+void sa1_set_link(Sa1 *sa1, struct AnnounceChannel *link) { if (sa1) sa1->link = link; }
+uint64_t sa1_frontier(const Sa1 *sa1) { return sa1->step.partial ? sa1->step.start : sa1->master_clock; }
+bool sa1_deferred(const Sa1 *sa1) { return sa1->deferred; }
+bool sa1_irq_line_now(const Sa1 *sa1) {
+  return (sa1->io.cpu_irq_enable && sa1->io.cpu_irq_flag) || (sa1->io.chdma_irq_enable && sa1->io.chdma_irq_flag);
+}
+uint64_t sa1_ack_horizon(const Sa1 *sa1) { return (sa1->io.cpu_irq_enable || sa1->io.chdma_irq_enable) ? 0 : UINT64_MAX; }
 void sa1_set_cpu_bus_address(Sa1 *sa1, uint32_t address) {
   if (!sa1) return;
   sa1->cpu_bus_address = address & 0xffffffu;

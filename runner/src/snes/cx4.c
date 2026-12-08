@@ -36,6 +36,7 @@
 #include <string.h>
 
 #include "saveload.h"
+#include "announce.h"
 #include "timing_ref.h"
 
 /* Explicit width masks — see the porting note above. */
@@ -106,6 +107,7 @@ struct Cx4 {
   uint32_t ram_size;
   uint8_t mapping;        /* 0 for MMX2/X3 */
   uint8_t irq_line;       /* asserted CPU IRQ */
+  struct AnnounceChannel *link;   /* the cartridge's chip -> S-CPU queue (cart_load), NULL when off */
   int firmware_ok;
 
   uint64_t last_master;   /* master clock at the previous sync */
@@ -156,6 +158,7 @@ static int cx4_is_ram(const Cx4 *c, uint32_t addr24);
 static int addr_dram(const Cx4 *c, uint32_t address, uint32_t *out);
 static void cx4_step(Cx4 *c, uint32_t clocks);
 static void cx4_halt(Cx4 *c);
+static uint64_t cx4_ev_now(const Cx4 *c);
 
 /* ── small helpers ────────────────────────────────────────────────────── */
 
@@ -382,6 +385,7 @@ static void cx4_halt(Cx4 *c) {
   if (c->io.irq == 0) {
     c->r.i = 1;
     c->irq_line = 1;
+    if (c->link) announce_publish_level(c->link, ANN_DEV_CX4, ANN_IRQ, 1u, cx4_ev_now(c));
   }
   if (c->buslog) {
     uint32_t h = 0x811C9DC5u;   /* FNV-1a over the 3 KB data RAM */
@@ -1039,7 +1043,7 @@ static void cx4_io_write(Cx4 *c, uint32_t address, uint8_t data) {
 
     case 0x7f51:
       c->io.irq = data & M1;
-      if (c->io.irq == 1) { c->r.i = 0; c->irq_line = 0; }
+      if (c->io.irq == 1) { c->r.i = 0; c->irq_line = 0; if (c->link) announce_publish_level(c->link, ANN_DEV_CX4, ANN_IRQ, 0u, c->last_master); }
       return;
 
     case 0x7f52: c->io.rom = data & M1; return;
@@ -1102,8 +1106,8 @@ void cx4_destroy(Cx4 *c) {
 
 /* ── optional bus/event log ───────────────────────────────────────────── */
 
-static void cx4_evlog(Cx4 *c, const char *fmt, ...) {
-  if (!c->buslog) return;
+/* The master clock the core is at inside a sync span (the span's start plus the cycles it has run). */
+static uint64_t cx4_ev_now(const Cx4 *c) {
   const int64_t n = (int64_t)(c->consumed - c->ev_cons0) - c->ev_budget_in;
   uint64_t t = c->ev_prev;
   if (n > 0) {
@@ -1111,6 +1115,11 @@ static void cx4_evlog(Cx4 *c, const char *fmt, ...) {
     const uint64_t sub = num > c->ev_frac_in ? num - c->ev_frac_in : 0;
     t += (sub + kCx4Hz - 1) / kCx4Hz;
   }
+  return t;
+}
+static void cx4_evlog(Cx4 *c, const char *fmt, ...) {
+  if (!c->buslog) return;
+  const uint64_t t = cx4_ev_now(c);
   fprintf(c->buslog, "E %llu cyc=%llu ", (unsigned long long)t,
           (unsigned long long)c->consumed);
   va_list ap;
@@ -1261,7 +1270,8 @@ uint64_t cx4_quiet_until(const Cx4 *c, uint64_t now) {
     return now;
   return UINT64_MAX;
 }
-void cx4_irq_acknowledge(Cx4 *c) { if (c) c->irq_line = 0; }
+void cx4_irq_acknowledge(Cx4 *c) { if (c) { c->irq_line = 0; if (c->link) announce_publish_level(c->link, ANN_DEV_CX4, ANN_IRQ, 0u, c->last_master); } }
+void cx4_set_link(Cx4 *c, struct AnnounceChannel *link) { if (c) c->link = link; }
 uint64_t cx4_clock(const Cx4 *c) { return c ? c->last_master : 0; }
 int cx4_lazy_ok(const Cx4 *c) { return c && !c->ram_observer; }
 /* cx4_halt raises the line only when io.irq == 0 (IRQs enabled); it runs only

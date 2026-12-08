@@ -40,6 +40,7 @@ static uint32_t rng(void) {
 static int same_superfx(const SuperFx *a, const SuperFx *b) {
   SuperFx copy = *b;
   copy.ram = a->ram;
+  copy.link = a->link;   /* the cartridge's own queue: a pointer into each twin */
   return !memcmp(a, &copy, sizeof(*a)) && !memcmp(a->ram, b->ram, a->ram_size);
 }
 static int same_cx4(const Cx4 *a, const Cx4 *b) {
@@ -52,6 +53,7 @@ static int same_cx4(const Cx4 *a, const Cx4 *b) {
    *    timestamp log lines and by construction describe the last call.
    * consumed and fill_end are compared: a halted chip skips the rest of a span
    * uncounted on every path. */
+  copy.link = ca.link;
   ca.ev_prev = copy.ev_prev = 0;
   ca.ev_cons0 = copy.ev_cons0 = 0;
   ca.ev_budget_in = copy.ev_budget_in = 0;
@@ -143,6 +145,9 @@ static void twin_init(Twin *t, Kind k) {
 static void twin_irq_wire(Twin *t) {   /* what cart_load does */
   t->cart.coprocIrq = t->cart.superfx ? (const volatile uint8_t *)&t->cart.superfx->irq_pending
                     : t->cart.cx4 ? cx4_irq_line_ptr(t->cart.cx4) : NULL;
+  t->cart.twoWay = 1;   /* the chip -> S-CPU link (cart_load wires it the same way) */
+  superfx_set_link(t->cart.superfx, &t->cart.link);
+  cx4_set_link(t->cart.cx4, &t->cart.link);
 }
 
 static void twin_free(Twin *t) {
@@ -256,6 +261,16 @@ static void run_twin(Kind k, const char *name, unsigned ticks, uint64_t max_step
       if (il && !irq_l_first) irq_l_first = i;
       snprintf(what, sizeof what, "%s: IRQ line at tick %u equal (%d vs %d)", name, i, ie, il);
       check(ie == il, what);
+      /* the S-CPU consumes the chip's announced line at the same boundary: what it sees is what polling saw */
+      {
+        uint64_t st0[4], st1[4];
+        cart_link_stats(st0);
+        check(cart_link_decide(&l.cart, l.clock, il) == il, "the polled line decides at twoWay 1");
+        cart_link_stats(st1);
+        snprintf(what, sizeof what, "%s: the consumed line equals the polled line at tick %u (clock %llu, wire %u, entries %u, due %llu)", name, i,
+                 (unsigned long long)l.clock, l.cart.link.wire, l.cart.link.count, (unsigned long long)cart_link_irq_due(&l.cart));
+        check(st1[2] == st0[2], what);
+      }
       if (ie && (op & 0x10)) {   /* acknowledge, as the guest's handler does */
         if (k == K_GSU) {
           (void)cart_read(&e.cart, 0, 0x3031); (void)cart_read(&l.cart, 0, 0x3031);
