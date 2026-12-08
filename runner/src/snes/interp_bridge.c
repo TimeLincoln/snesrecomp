@@ -1629,6 +1629,7 @@ static int      s_interp_bounce_recomp_base = -1;
  * to the step ring's -- so attribution never depends on what was armed. */
 uint32_t g_interp_wlog_pc24 = 0;
 /* The PC of the instruction making the access now: the compiled one that began last, or the interpreter's step. */
+uint8_t interp_bridge_debug_peek(uint32_t adr) { return g_snes ? snes_read(g_snes, adr) : 0; }   /* SNESRECOMP_SA1_READ_PROF: the bytes of a reading instruction */
 uint32_t interp_bridge_current_pc24(void) { return s_aot_insn.cpu ? s_aot_insn.pc24 : g_interp_wlog_pc24; }
 static uint32_t s_lle_bounce_exclusions[16];
 static size_t   s_lle_bounce_exclusion_count;

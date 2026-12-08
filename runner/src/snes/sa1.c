@@ -2505,8 +2505,7 @@ static void bwram_write_sa1_window(Sa1 *sa1, uint16_t address, uint8_t data) {
   else if (bwram_write_allowed(sa1, offset)) bwram_write_raw(sa1, offset, data);
 }
 
-uint8_t sa1_cpu_read(Sa1 *sa1, uint8_t bank, uint16_t address,
-                     uint8_t open_bus) {
+static uint8_t sa1_cpu_read_impl(Sa1 *sa1, uint8_t bank, uint16_t address, uint8_t open_bus) {
   if (sa1) sa1_q_drain(sa1);
   if (!sa1) return open_bus;
   sa1->open_bus = open_bus;
@@ -2529,6 +2528,58 @@ uint8_t sa1_cpu_read(Sa1 *sa1, uint8_t bank, uint16_t address,
     result = rom_cpu_read(sa1, bank, address, open_bus);
   sa1->open_bus = result;
   return result;
+}
+
+/* SNESRECOMP_SA1_READ_PROF=1 (debug, off by default): the S-CPU's reads of the SA-1's space by the PC of the reading instruction and the
+ * address, with how many forced a catch-up of the SA-1; the top entries are printed at exit. */
+#pragma weak interp_bridge_current_pc24
+extern uint32_t interp_bridge_current_pc24(void);
+#pragma weak interp_bridge_debug_peek
+extern uint8_t interp_bridge_debug_peek(uint32_t adr);
+typedef struct { uint32_t pc, adr; uint64_t n, forced; uint8_t code[12]; } ReadProf;
+static ReadProf s_rp[8192];
+static int s_rp_on = -1;
+static void rp_report(void) {
+  for (int k = 0; k < 40; k++) {
+    int best = -1;
+    for (int i = 0; i < 8192; i++) if (s_rp[i].n && (best < 0 || s_rp[i].n > s_rp[best].n)) best = i;
+    if (best < 0) break;
+    fprintf(stderr, "SA1READPROF pc=%06x adr=%06x n=%llu forced=%llu code=", s_rp[best].pc, s_rp[best].adr, (unsigned long long)s_rp[best].n, (unsigned long long)s_rp[best].forced);
+    for (int j = 0; j < 12; j++) fprintf(stderr, "%02x", s_rp[best].code[j]);
+    fputc(10, stderr);
+    s_rp[best].n = 0;
+  }
+}
+static ReadProf *rp_at(uint32_t pc, uint32_t adr) {
+  uint32_t h = (pc * 2654435761u ^ adr * 40503u) & 8191u;
+  for (int i = 0; i < 8192; i++, h = (h + 1) & 8191u) {
+    ReadProf *e = &s_rp[h];
+    if (!e->n && !e->pc && !e->adr) {
+      e->pc = pc; e->adr = adr;
+      if (interp_bridge_debug_peek) for (int j = 0; j < 12; j++) e->code[j] = interp_bridge_debug_peek((pc & 0xff0000u) | (uint16_t)(pc + j));
+      return e;
+    }
+    if (e->pc == pc && e->adr == adr) return e;
+  }
+  return &s_rp[0];
+}
+
+uint8_t sa1_cpu_read(Sa1 *sa1, uint8_t bank, uint16_t address,
+                     uint8_t open_bus) {
+  ReadProf *rp = NULL;
+  uint64_t cu0 = 0;
+  if (s_rp_on < 0) { s_rp_on = getenv("SNESRECOMP_SA1_READ_PROF") != NULL; if (s_rp_on) atexit(rp_report); }
+  if (__builtin_expect(s_rp_on, 0) && sa1 && interp_bridge_current_pc24) {
+    const uint8_t cn = bank & 0x7f;
+    if ((cn < 0x40 && ((address >= 0x2200 && address < 0x2400) || (address >= 0x3000 && address < 0x3800) || (address >= 0x6000 && address < 0x8000))) || (bank >= 0x40 && bank < 0x50)) {
+      rp = rp_at(interp_bridge_current_pc24(), ((uint32_t)bank << 16) | address);
+      rp->n++;
+      for (int i = 0; i < 16; i++) cu0 += s_cu_count[i];
+    }
+  }
+  const uint8_t rv = sa1_cpu_read_impl(sa1, bank, address, open_bus);
+  if (rp) { uint64_t cu1 = 0; for (int i = 0; i < 16; i++) cu1 += s_cu_count[i]; if (cu1 > cu0) rp->forced++; }
+  return rv;
 }
 
 void sa1_cpu_write(Sa1 *sa1, uint8_t bank, uint16_t address, uint8_t data) {
