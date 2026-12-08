@@ -151,12 +151,12 @@ static void rtl_report_execution_at_exit(void) {
   /* The SA-1 poll wait (snes/sa1_poll_bridge.inc): calls, waits, laps skipped, log cuts (a write inside the run), runs that reached their end with no write, refusals. */
   extern void interp_bridge_sa1_poll_stats(void *out) __attribute__((weak));
   if (interp_bridge_sa1_poll_stats) {
-    uint64_t sp[10] = {0};
+    uint64_t sp[13] = {0};
     interp_bridge_sa1_poll_stats(sp);
-    if (sp[0] || sp[5] || sp[6] || sp[7]) fprintf(stderr, "{\"snesrecomp_sa1_poll_wait\":{\"calls\":%llu,\"waits\":%llu,\"laps\":%llu,\"cuts\":%llu,\"nowrite\":%llu,"
-        "\"refused_board\":%llu,\"refused_shape\":%llu,\"refused_limit\":%llu,\"refused_prepare\":%llu,\"refused_zero\":%llu}}\n",
+    if (sp[0] || sp[5] || sp[6] || sp[7] || sp[10]) fprintf(stderr, "{\"snesrecomp_sa1_poll_wait\":{\"calls\":%llu,\"waits\":%llu,\"laps\":%llu,\"cuts\":%llu,\"nowrite\":%llu,"
+        "\"refused_board\":%llu,\"refused_shape\":%llu,\"refused_limit\":%llu,\"refused_prepare\":%llu,\"refused_zero\":%llu,\"interp_seen\":%llu,\"interp_board\":%llu,\"interp_costed\":%llu}}\n",
         (unsigned long long)sp[0], (unsigned long long)sp[1], (unsigned long long)sp[2], (unsigned long long)sp[3], (unsigned long long)sp[4],
-        (unsigned long long)sp[5], (unsigned long long)sp[6], (unsigned long long)sp[7], (unsigned long long)sp[8], (unsigned long long)sp[9]);
+        (unsigned long long)sp[5], (unsigned long long)sp[6], (unsigned long long)sp[7], (unsigned long long)sp[8], (unsigned long long)sp[9], (unsigned long long)sp[10], (unsigned long long)sp[11], (unsigned long long)sp[12]);
   }
 }
 

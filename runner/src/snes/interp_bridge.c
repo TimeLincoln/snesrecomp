@@ -2119,11 +2119,14 @@ static long bridge_idle_ff_interp(CpuState *cpu, const Interp816 *in,
         s_idle_cost_beam = 0;
         /* A loop on SA-1 memory (one volatile read per lap, the SA-1 poll wait, sa1_poll_bridge.inc). */
         int sa1poll = 0;
+        if (!costed) s_sp_stats.interp_seen++;
         if (!costed && sa1_poll_board_ok(cpu)) {
+            s_sp_stats.interp_board++;
             s_idle_cost_sa1 = 1;
             costed = idle_loop_cost(e, &r, &c);
             s_idle_cost_sa1 = 0;
             sa1poll = costed && c.n_sa1 > 0;
+            if (sa1poll) s_sp_stats.interp_costed++;
             if (costed && !sa1poll) costed = 0;
         }
         if (!costed) continue;

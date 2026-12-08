@@ -16,7 +16,7 @@
 #pragma weak cart_sa1_probe_prepare
 #pragma weak cart_link_irq_due
 
-typedef struct InterpSa1PollStats { uint64_t calls, waits, laps, cuts, nowrite, refused_board, refused_shape, refused_limit, refused_prepare, refused_zero; } InterpSa1PollStats;
+typedef struct InterpSa1PollStats { uint64_t calls, waits, laps, cuts, nowrite, refused_board, refused_shape, refused_limit, refused_prepare, refused_zero, interp_seen, interp_board, interp_costed; } InterpSa1PollStats;
 static InterpSa1PollStats s_sp_stats;
 void interp_bridge_sa1_poll_stats(InterpSa1PollStats *out) { if (out) *out = s_sp_stats; }
 
