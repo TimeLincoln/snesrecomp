@@ -224,6 +224,8 @@ def _emit_block_head(src, key, run, bank, rom, block_lines, block_per_insn_ir):
         n = r[7] or 0
         bound += 8 * r[1].length + 12 * n + 6 * max(0, r[4] - r[1].length - n) + (12 if n else 0)
     src.append(f"    if (!CPU_AOT_BLK_FITS(cpu, {bound}u)) goto {lab}_i;")
+    if acc:   # an HDMA transfer that reads or writes work RAM inside the block would see its stores / be seen by its loads: per instruction
+        src.append(f"    if (CPU_AOT_BLK_RAM_HALT(cpu, {bound}u)) goto {lab}_i;")
     if get_rom_mapping() == ROM_MAP_SA1:
         src.append(f"    if (!cpu_aot_rom_mapping_matches(0x{pc24:06X}u, 0x{rom_offset(bank, key.pc & 0xFFFF):X}u, {total_len}u)) goto {lab}_i;")
     for r in run:   # the chip's view: one test per access member, on the registers as they are at the head (no earlier member changes them)
@@ -263,6 +265,14 @@ def _emit_block_head_plain(src, key, run, bank, rom):
         n = r[7] or 0
         bound += 8 * r[1].length + 12 * n + 6 * max(0, r[4] - r[1].length - n) + (12 if n else 0)
     src.append(f"    if (!CPU_AOT_BLK_FITS(cpu, {bound}u)) goto {lab}_i;")
+    if any(r[7] for r in run):
+        src.append(f"    if (CPU_AOT_BLK_RAM_HALT(cpu, {bound}u)) goto {lab}_i;")
+    if any(r[6] for r in run):
+        # a member's I/O guard can end the run early, and then the halt could not be placed against the whole run: an HDMA point inside goes per instruction
+        src.append(f"    if (CPU_AOT_BLK_BEAM(cpu, {bound}u)) goto {lab}_i;")
+    else:
+        ents = ", ".join(f"{{0x{(bank << 16) | (r[0].pc & 0xFFFF):06X}u, 0x{r[1].opcode:02X}u, {(1 if r[1].m_flag else 0) << 1 | (1 if r[1].x_flag else 0)}u, {r[1].length}u}}" for r in run)
+        src.append(f"    if (CPU_AOT_BLK_BEAM(cpu, {bound}u)) {{ static const CpuAotBlkInsn _bk[] = {{ {ents} }}; cpu_aot_blk_halt_prep(cpu, _bk, {len(run)}u); }}")
     src.append(f"    cpu_trace_block(cpu, 0x{pc24:06X});")
     src.append("    {   /* the members' bodies, in a scope of their own: the per-instruction path declares the same temporaries */")
     for i, r in enumerate(run):

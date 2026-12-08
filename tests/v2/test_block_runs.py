@@ -92,3 +92,19 @@ def test_chip_board_splits_a_run_where_a_guard_reads_a_changed_register(monkeypa
     # the guards are evaluated at the head, before any member ran: the second STA ,X reads an X that INX changed
     runs = [int(x.split("u)")[0]) for x in c.split("cpu_aot_blk_enter(cpu, _bk, ")[1:]]
     assert runs == [4, 2]
+
+
+def test_heads_carry_the_halt_rules(monkeypatch):
+    """Halts and the APU flush do not end a merged block: the log head tests only work-RAM HDMA for a run with accesses; a plain run without
+    I/O guards tells the bridge where an HDMA point is (halt prep); one with a guard sends an HDMA point inside to the per-instruction path."""
+    monkeypatch.setattr(bus_pattern, "PUBLISH_GRANULARITY", "block")
+    c = _emit(CODE)
+    head = c[c.index("L_8000_M1X1:"):c.index("L_8000_M1X1_i:")]
+    assert "CPU_AOT_BLK_RAM_HALT" not in head                         # no access member: nothing for an HDMA to touch
+    monkeypatch.setattr(bus_pattern, "board_has_consumer", lambda rom, mapping: False)
+    c = _emit("A9128D00108D0110AA8D021060")
+    head = c[c.index("L_8000_M1X1:"):c.index("L_8000_M1X1_i:")]
+    assert "CPU_AOT_BLK_RAM_HALT" in head and "CPU_AOT_BLK_BEAM(cpu" in head and "cpu_aot_blk_halt_prep" not in head   # guards: an HDMA point goes per instruction
+    c = _emit("A9123AAAE860")
+    head = c[c.index("L_8000_M1X1:"):c.index("L_8000_M1X1_i:")]
+    assert "cpu_aot_blk_halt_prep" in head and "CPU_AOT_BLK_RAM_HALT" not in head

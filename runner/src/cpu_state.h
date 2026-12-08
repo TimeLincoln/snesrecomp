@@ -504,15 +504,23 @@ extern uint64_t g_cpu_aot_edge_due;
 /* Block mode (designs/central-queue.md, C; Rule 7): the next clock a MERGED block of no-access instructions has to stop at, the same
  * events as g_cpu_aot_edge_due but without the per-instruction consumers (the SA-1's log closes a block as it closed an instruction).
  * 0 = every block takes the per-instruction path (SNESRECOMP_PUBLISH=insn, the check builds, a debug consumer). Reset with it. */
-__attribute__((weak)) uint64_t g_cpu_aot_blk_due, g_cpu_aot_blk_irq_due;   /* with I set / with I clear (the IRQ line and a chip's quiet horizon bound it) */
+__attribute__((weak)) uint64_t g_cpu_aot_blk_due, g_cpu_aot_blk_irq_due, g_cpu_aot_blk_beam_due;   /* with I set / with I clear (the IRQ line and a chip's quiet horizon bound it) */
 /* The interrupt poll the last instruction made (interp_bridge.c irq_poll_i): state 0 none, 1 it saw I clear, 2 it saw I set, at that cycle count. */
 __attribute__((weak)) uint64_t g_irq_poll_cycles;
 __attribute__((weak)) uint32_t g_irq_poll_state;
-#define CPU_AOT_EDGE_RESET() do { g_cpu_aot_edge_due = 0; g_cpu_aot_blk_due = 0; g_cpu_aot_blk_irq_due = 0; } while (0)
+#define CPU_AOT_EDGE_RESET() do { g_cpu_aot_edge_due = 0; g_cpu_aot_blk_due = 0; g_cpu_aot_blk_irq_due = 0; g_cpu_aot_blk_beam_due = 0; } while (0)
 /* The head of a merged block: no poll of the last instruction is still owed at this boundary (after a CLI/SEI/REP/SEP/PLP the poll saw the
  * old I), and the whole block ends before the next event; the IRQ line only bounds a block that starts with I clear. */
 #define CPU_AOT_BLK_FITS(cpu, clocks) __builtin_expect(!(g_irq_poll_state && g_irq_poll_cycles == (cpu)->cycles) && \
     (cpu)->master_cycles + (clocks) < ((cpu)->_flag_I ? g_cpu_aot_blk_due : g_cpu_aot_blk_irq_due), 1)
+/* The halts are no part of the block due time on a board whose log can be cut (interp_bridge.c bridge_blk_halts_in_block): a block runs through
+ * a DRAM refresh (published in its place), an HDMA point (the halt is placed at its own cycle in the block, s_blk_hdma) and an APU flush
+ * (no member reads a port). g_cpu_aot_blk_beam_due is the next beam point where an HDMA can run: a block with any memory access does not run
+ * past a transfer that reads or writes work RAM (CPU_AOT_BLK_RAM_HALT), and a plain board's head tells the bridge where the halt is
+ * (CPU_AOT_BLK_BEAM, cpu_aot_blk_halt_prep). */
+#define CPU_AOT_BLK_BEAM(cpu, clocks) __builtin_expect((cpu)->master_cycles + (clocks) >= g_cpu_aot_blk_beam_due, 0)
+bool interp_bridge_hdma_touches_ram(void);
+#define CPU_AOT_BLK_RAM_HALT(cpu, clocks) (CPU_AOT_BLK_BEAM(cpu, clocks) && interp_bridge_hdma_touches_ram())
 /* One merged instruction of a block: where it is, its opcode and widths (bit 1 = M, bit 0 = X). A block of them has no data or stack
  * access whose address depends on a register, so its pattern is the shape table's cycles from the fetch addresses alone. Entered at the
  * head of a run (generated code), true when the whole block is published and begun; false = nothing was changed beyond closing the
@@ -524,6 +532,10 @@ bool cpu_aot_blk_enter(CpuState *cpu, const CpuAotBlkInsn *insns, unsigned n);
  * (the instruction the next boundary's beam walk places events against). */
 __attribute__((weak)) uint8_t g_cpu_aot_blk_hooks;
 void cpu_aot_blk_member(const CpuState *cpu, uint32_t pc24, unsigned mx);
+/* A plain board's merged run with a beam point (an HDMA) possibly inside it, at its head (the registers are those the run starts with): the run's
+ * cycles are replayed from them so the halt is placed where the same instructions one by one place it. */
+struct CpuAotBlkInsn;
+void cpu_aot_blk_halt_prep(const CpuState *cpu, const struct CpuAotBlkInsn *insns, unsigned n);
 void cpu_aot_blk_mark(const CpuState *cpu, uint32_t pc16, unsigned n);   /* n: the run's instructions (statistics) */
 /* The edge cpu_aot_edge_events last reached: the PB:PC of the instruction that starts there and the clock at it. */
 extern uint32_t g_cpu_aot_edge_pc24;

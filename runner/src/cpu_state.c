@@ -833,6 +833,7 @@ extern void rtl_settle_refresh_for_access(void) __attribute__((weak));
 extern uint64_t interp_bridge_edge_due(const CpuState *cpu) __attribute__((weak));
 extern uint64_t interp_bridge_blk_due(const CpuState *cpu) __attribute__((weak));
 extern uint64_t interp_bridge_blk_irq_due(const CpuState *cpu) __attribute__((weak));
+extern uint64_t interp_bridge_blk_beam_due(const CpuState *cpu) __attribute__((weak));
 uint32_t g_cpu_aot_edge_pc24;
 uint64_t g_cpu_aot_edge_master;
 uint64_t g_cpu_aot_edge_due;
@@ -845,6 +846,7 @@ void cpu_aot_edge_events(CpuState *cpu, uint16_t pc16) {
     g_cpu_aot_edge_due = interp_bridge_edge_due ? interp_bridge_edge_due(cpu) : 0;
     g_cpu_aot_blk_due = interp_bridge_blk_due ? interp_bridge_blk_due(cpu) : 0;
     g_cpu_aot_blk_irq_due = interp_bridge_blk_irq_due ? interp_bridge_blk_irq_due(cpu) : 0;
+    g_cpu_aot_blk_beam_due = interp_bridge_blk_beam_due ? interp_bridge_blk_beam_due(cpu) : 0;
 }
 
 extern int interp_bridge_lle_master_deadline_reached(const CpuState *cpu) __attribute__((weak));
@@ -880,6 +882,7 @@ int cpu_aot_edge_slow(CpuState *cpu, uint16_t pc16) {
     else {
         g_cpu_aot_blk_due = interp_bridge_blk_due ? interp_bridge_blk_due(cpu) : 0;
         g_cpu_aot_blk_irq_due = interp_bridge_blk_irq_due ? interp_bridge_blk_irq_due(cpu) : 0;
+        g_cpu_aot_blk_beam_due = interp_bridge_blk_beam_due ? interp_bridge_blk_beam_due(cpu) : 0;
     }
     cpu_aot_edge_watchdog(cpu);
     return 0;
