@@ -924,6 +924,23 @@ echo "=== runtime dispatch ==="
     $GC_SECTIONS_LINKER -lm -o "$OUT/known_lle_entry_test"
 "$OUT/known_lle_entry_test"
 
+echo "=== RAM image dispatch ==="
+"$CC" -std=c11 -Wall -Wextra -ffunction-sections -fdata-sections \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/runtime_dispatch/ram_image_dispatch_test.c" \
+    "$ROOT/runner/src/cpu_state.c" \
+    "$ROOT/runner/src/snes/cart.c" \
+    "$ROOT/runner/src/snes/sdd1.c" \
+    "$ROOT/runner/src/snes/cx4.c" \
+    "$ROOT/runner/src/snes/dsp1.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" \
+    "$ROOT/runner/src/snes/sa1.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" "$ROOT/runner/src/ram_images.c" \
+    $GC_SECTIONS_LINKER -lm -o "$OUT/ram_image_dispatch_test"
+"$OUT/ram_image_dispatch_test"
+
 echo "=== production diagnostic gates ==="
 "$CC" -std=c11 -Wall -Wextra -Werror \
     -ffunction-sections -fdata-sections \
@@ -1341,6 +1358,7 @@ echo "=== program module registry ==="
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/program_module/program_module_test.c" \
     "$ROOT/runner/src/program_module.c" \
+    "$ROOT/runner/src/ram_images.c" "$ROOT/runner/src/ram_code_track.c" \
     "$ROOT/runner/src/sha256.c" \
     -o "$OUT/program_module_test"
 "$OUT/program_module_test"
@@ -1362,6 +1380,7 @@ echo "=== content variants + selector ==="
     "$ROOT/runner/src/content_variant.c" \
     "$ROOT/runner/src/variant_selector.c" \
     "$ROOT/runner/src/program_module.c" \
+    "$ROOT/runner/src/ram_images.c" "$ROOT/runner/src/ram_code_track.c" \
     "$ROOT/runner/src/rom_patch.c" \
     "$ROOT/runner/src/crc32.c" \
     "$ROOT/runner/src/sha256.c" \

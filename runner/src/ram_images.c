@@ -1,5 +1,6 @@
 /* RAM images and the wait-loop contract: see ram_images.h. */
 #include "ram_images.h"
+#include "cpu_state.h"
 #include <string.h>
 
 static RamImage s_img[RAM_IMAGE_MAX];
@@ -75,4 +76,54 @@ const RamImage *ram_image_at_pc24(uint32_t pc24) {
     if (bank == 0x7F) return ram_image_at(RCT_WRAM, 0x10000u + lo);
     if ((bank < 0x40 || (bank >= 0x80 && bank < 0xC0)) && lo < 0x2000) return ram_image_at(RCT_WRAM, lo);
     return NULL;
+}
+
+/* ---- The program's image table (generated g_ram_images[]): which compiled bodies the live RAM still matches ----
+ * An image with entries (entry_count > 0) has compiled bodies; an overlay that was not compiled has none and stays interpreted.
+ * ram_image_pc_state() is what the dispatch and the resume lookup ask for a $7E/$7F pc (or its $0000-$1FFF mirror): 1 when a compiled
+ * image covers it and its live bytes equal the image's (one generation compare), 0 otherwise (the interpreter runs the live bytes),
+ * -1 when no program table is loaded (older trees: the caller keeps its own guard). */
+static const RamImage *s_prog[RAM_IMAGE_MAX];   /* compiled images of the loaded program, by offset */
+static int s_prog_n;
+static int s_prog_loaded;
+
+void ram_images_use_program(const RamImageDesc *d, unsigned n) {
+    ram_images_reset();
+    s_prog_n = 0;
+    s_prog_loaded = 0;
+    for (unsigned i = 0; d && i < n; i++) {
+        if (d[i].space != RCT_WRAM || !d[i].bytes || !d[i].len) continue;     /* I-RAM/BW-RAM images: SA-1 step */
+        const RamImage *im = ram_image_register(d[i].space, d[i].off, d[i].bytes, d[i].len, d[i].hash);
+        if (!im) continue;
+        s_prog_loaded = 1;
+        if (d[i].entry_count && s_prog_n < RAM_IMAGE_MAX) {
+            int at = s_prog_n++;
+            while (at > 0 && s_prog[at - 1]->off > im->off) { s_prog[at] = s_prog[at - 1]; at--; }
+            s_prog[at] = im;
+        }
+    }
+}
+
+/* $7E:xxxx, $7F:xxxx and the $0000-$1FFF mirror of $7E in the other banks -> flat WRAM offset, or -1 */
+static int64_t wram_flat(uint32_t pc24) {
+    const uint8_t bank = (uint8_t)(pc24 >> 16);
+    const uint16_t lo = (uint16_t)pc24;
+    if (bank == 0x7E) return lo;
+    if (bank == 0x7F) return 0x10000 + (int64_t)lo;
+    if ((bank < 0x40 || (bank >= 0x80 && bank < 0xC0)) && lo < 0x2000) return lo;
+    return -1;
+}
+
+int ram_image_pc_state(uint32_t pc24) {
+    if (!s_prog_loaded) return -1;
+    const int64_t off = wram_flat(pc24 & 0xFFFFFFu);
+    if (off < 0) return -1;
+    int lo = 0, hi = s_prog_n;
+    while (lo < hi) {                               /* last image whose base <= off */
+        const int mid = lo + (hi - lo) / 2;
+        if (s_prog[mid]->off <= (uint32_t)off) lo = mid + 1; else hi = mid;
+    }
+    if (!lo) return 0;
+    const RamImage *im = s_prog[lo - 1];
+    return (uint32_t)off - im->off < im->len && ram_image_valid(im);
 }

@@ -42,6 +42,11 @@ extern uint8_t g_rct_bits_bwram[RCT_BWRAM_BYTES / 8 + 8];
 /* Bumped whenever any region's counter moved; a running image compares it with a value it saved at entry (self-modifying code leaves
  * at the next instruction edge, design section 5). */
 extern volatile uint32_t g_rct_hit_count;
+/* Set by every hit on a tracked byte; the compiled-code edge (cpu_aot_edge_slow) takes it and leaves RAM code for the interpreter,
+ * which re-decodes the live bytes (design section 5, "executing code that modifies itself"). g_rct_edge_due, when set by the CPU
+ * module, is the compiled edge timer: a hit zeroes it so the very next instruction edge runs the slow path. */
+extern volatile uint8_t g_rct_exit_pending;
+extern uint64_t *g_rct_edge_due;
 /* State load / reset: added to every region counter (no region table walk, nothing to link). */
 extern volatile uint32_t g_rct_epoch;
 /* Tier context for the write log (set only in check/debug builds by the interpreter's bus write). */

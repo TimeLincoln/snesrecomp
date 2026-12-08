@@ -1361,6 +1361,7 @@ Snes *SnesInit(const uint8 *data, int data_size) {
   cpu_state_init(&g_cpu, g_ram);
   rct_set_clock(&g_cpu.master_cycles);
   ram_images_set_memory(RCT_WRAM, g_ram, RCT_WRAM_BYTES);
+  g_cpu_ram_image_state = ram_image_pc_state;
   g_snes->cart->cpuOpenBus = &g_cpu.open_bus;
   g_snes_cpu = g_snes->cpu;
   g_dma = g_snes->dma;

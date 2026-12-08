@@ -192,6 +192,13 @@ unsigned rct_log_sites(void) { return 0; }
 #define log_hit(...) ((void)0)
 #endif
 
+volatile uint8_t g_rct_exit_pending;
+uint64_t *g_rct_edge_due;
+static inline void rct_hit_note(void) {
+    g_rct_exit_pending = 1;
+    if (g_rct_edge_due) *g_rct_edge_due = 0;
+}
+
 void rct_slow(int space, const uint8_t *mem, uint32_t off, unsigned len, uint32_t newval, int path) {
     (void)mem; (void)newval; (void)path;
     /* one bump per region per store, however many of its bytes the store covers; the log lists each covered byte */
@@ -200,6 +207,7 @@ void rct_slow(int space, const uint8_t *mem, uint32_t off, unsigned len, uint32_
         if (g->space != space || g->off >= off + len || g->off + g->len <= off) continue;
         g->gen++;
         g_rct_hit_count++;
+        rct_hit_note();
         for (unsigned i = 0; i < len; i++) {
             const uint32_t o = off + i;
             if (o >= g->off && o - g->off < g->len)
@@ -216,6 +224,7 @@ void rct_slow_range(int space, const uint8_t *mem, uint32_t off, uint32_t len, i
         if (g->space != space || g->off >= end || g->off + g->len <= off) continue;
         g->gen++;
         g_rct_hit_count++;
+        rct_hit_note();
         log_hit(space, off, 0, 0, 0, path, r, g->gen);
     }
 }

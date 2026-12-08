@@ -1,4 +1,5 @@
 #include "program_module.h"
+#include "ram_images.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -29,6 +30,8 @@ int snes_program_module_register(const SnesProgramModule *module) {
         return 0;
     }
     s_modules[s_module_count++] = module;
+    /* The generated default program is the module registered as "main" (until another is selected). */
+    if (!s_active && !strcmp(module->id, "main")) ram_images_use_program(module->ram_images, module->ram_image_count);
     return 1;
 }
 
@@ -60,12 +63,14 @@ void snes_program_module_select(const SnesProgramModule *module) {
         cpu_select_program(NULL, 0, NULL, 0);
         /* The generated default program is the module registered as "main". */
         const SnesProgramModule *main_module = snes_program_module_find("main");
+        ram_images_use_program(main_module ? main_module->ram_images : NULL, main_module ? main_module->ram_image_count : 0);
         interp_bridge_select_idle_loops(main_module ? main_module->idle_loops : NULL);
         return;
     }
     cpu_select_program(module->dispatch, module->dispatch_count,
                        module->guards, module->guard_count);
     cpu_select_program_resumes(module->resumes,module->resume_count);
+    ram_images_use_program(module->ram_images, module->ram_image_count);
     interp_bridge_select_idle_loops(module->idle_loops);
 }
 

@@ -69,9 +69,9 @@ def fixture(tmp_path, images):
     return cfg
 
 
-def emit(tmp_path, cfg, out="gen"):
+def emit(tmp_path, cfg, out="gen", flags=("--instruction-blocks", "--region-paced")):
     r = subprocess.run([sys.executable, str(ROOT / "tools" / "v2_emit.py"), "--rom", str(tmp_path / "game.sfc"), "--cfg-dir", str(cfg),
-                        "--out-dir", str(tmp_path / out), "--no-host-root-scan"], text=True, capture_output=True)
+                        "--out-dir", str(tmp_path / out), "--no-host-root-scan", *flags], text=True, capture_output=True)
     assert r.returncode == 0, r.stdout + r.stderr
     return (tmp_path / out / "dispatch_v2.c").read_text(), "".join(p.read_text() for p in (tmp_path / out).glob("*_v2.c"))
 
@@ -105,3 +105,12 @@ def test_no_images_file_emits_an_empty_table(tmp_path):
     (cfg / "ram_images.cfg").unlink()
     table, _ = emit(tmp_path, cfg)
     assert "const unsigned g_ram_image_count = 0u;" in table
+
+
+def test_images_need_region_paced_emission(tmp_path):
+    """Compiled RAM code leaves for the interpreter at the instruction edge after a store hit it; only region-paced code has one after
+    every instruction, so a build without it compiles no image (the table is empty, the bodies are absent)."""
+    cfg = fixture(tmp_path, [line(0x7E2000, A, "7E2000:M1X1")])
+    table, everything = emit(tmp_path, cfg, flags=())
+    assert "const unsigned g_ram_image_count = 0u;" in table
+    assert "bank_7E_2000" not in everything

@@ -52,6 +52,14 @@ const RamImage *ram_image_at_pc24(uint32_t pc24);
 const RamImage *ram_image_find_base(int space, uint32_t off);
 uint64_t ram_image_fnv64(const uint8_t *bytes, uint32_t len);
 
+/* The selected program's generated image table (RamImageDesc, cpu_state.h): replaces every registered image. Overlays that were
+ * not compiled stay registered (tracked, verifiable) but own no pc. */
+struct RamImageDesc;
+void ram_images_use_program(const struct RamImageDesc *images, unsigned count);
+/* 1: a compiled image covers this $7E/$7F pc (or its $0000-$1FFF mirror) and the live bytes equal it; 0: no valid compiled image;
+ * -1: no program table is loaded (the caller keeps its own guard). One generation compare when the image was verified. */
+int ram_image_pc_state(uint32_t pc24);
+
 #ifdef __cplusplus
 }
 #endif

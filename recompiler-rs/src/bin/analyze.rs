@@ -259,7 +259,7 @@ fn architectural_roots(rom: &[u8]) -> BTreeSet<VariantKey> {
     roots
 }
 
-fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result<Inputs, String> {
+fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool, ram_images: bool) -> Result<Inputs, String> {
     let rom_image_size = rom.len();
     let mapping = detect_rom_mapping(rom);
     let mut paths: Vec<PathBuf> = fs::read_dir(cfg_dir)
@@ -284,7 +284,7 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result
     }
     // recomp/ram_images.cfg (tools/compile_list/ram_seed.py): RAM code images, after the cfgs' own ram_routine lines
     let images_path = cfg_dir.join("ram_images.cfg");
-    if images_path.is_file() {
+    if ram_images && images_path.is_file() {
         let images = load_ram_images_cfg(&images_path)?;
         cfgs.first_mut().ok_or("no cfgs")?.ram_routines.extend(images);
     }
@@ -2094,6 +2094,7 @@ fn main() {
         Path::new(&cfg_dir),
         &mut rom,
         has_arg(&args, "--all-cfg-roots"),
+        !has_arg(&args, "--no-ram-images"),
     )
     .expect("load cfgs");
     inputs.unproven_calls = has_arg(&args, "--unproven-calls");

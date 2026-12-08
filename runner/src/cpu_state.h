@@ -724,6 +724,17 @@ typedef struct RamImageDesc {
     const RamImageEntry *entries;
     unsigned entry_count;
 } RamImageDesc;
+/* Set by common_cpu_infra.c to ram_image_pc_state (ram_images.c); NULL in links without it. 1: a compiled image covers this canonical
+ * $7E/$7F pc and its live bytes equal it; 0: not (the interpreter runs the live bytes); -1: the program has no image table. */
+extern int (*g_cpu_ram_image_state)(uint32_t pc24);
+
+/* $0000-$1FFF of any bank $00-$3F/$80-$BF is the same RAM as $7E:0000-$1FFF; compiled RAM images are keyed by the $7E form. */
+static inline int ram_pc_is_mirror(uint32_t pc24) {
+    const unsigned bank = (pc24 >> 16) & 0xFF;
+    return (bank < 0x40 || (bank >= 0x80 && bank < 0xC0)) && (pc24 & 0xFFFF) < 0x2000;
+}
+static inline uint32_t ram_pc_canonical(uint32_t pc24) { return ram_pc_is_mirror(pc24) ? (0x7E0000u | (pc24 & 0xFFFFu)) : pc24; }
+
 
 /* Defined by the generated dispatch_v2.c — ALWAYS, for every game.
  * program_emit.py emits this table unconditionally, using a single

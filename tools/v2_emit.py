@@ -355,7 +355,9 @@ def _generate(args, parser, cfg_dir, *, symbol_roots=()):
     # the analyzer sees.
     rom_sha256_hex = hashlib.sha256(rom).hexdigest()
     rom_image_size = len(rom)
-    parsed = _load_cfgs(cfg_dir)
+    # RAM code images (recomp/ram_images.cfg) are compiled only in region-paced builds: the generated code then has an instruction
+    # edge after every instruction, where it leaves for the interpreter when a store has changed RAM code (design section 5).
+    parsed = _load_cfgs(cfg_dir, ram_images=args.region_paced)
     # cfg entry_mx_at/manual func overrides remain authoritative when a
     # symbol requests an AOT root at an already configured entry.
     entry_modes = {
@@ -479,7 +481,8 @@ def _generate(args, parser, cfg_dir, *, symbol_roots=()):
             executable=native_path,
             max_insns=args.max_insns,
             max_nodes=args.max_nodes,
-            unproven_calls=unproven_calls_enabled())
+            unproven_calls=unproven_calls_enabled(),
+            ram_images=args.region_paced)
     except (OSError, RuntimeError, ValueError) as exc:
         parser.error(f"native analysis failed: {exc}")
     if native_output:

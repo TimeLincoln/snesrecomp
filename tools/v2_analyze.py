@@ -108,7 +108,8 @@ def unproven_calls_enabled() -> bool:
 def build_manifest_native(*, rom_path, cfg_dir, all_cfg_roots=False,
                           additional_roots=(), executable=None,
                           max_insns=4096, max_nodes=100_000,
-                          force_lle=(), rom_data=None, unproven_calls=False):
+                          force_lle=(), rom_data=None, unproven_calls=False,
+                          ram_images=True):
     """Run the compiled analyzer and load its stable manifest contract."""
     executable = ensure_native_analyzer(executable)
     fd, temporary = tempfile.mkstemp(
@@ -137,6 +138,8 @@ def build_manifest_native(*, rom_path, cfg_dir, all_cfg_roots=False,
         command.append("--all-cfg-roots")
     if unproven_calls:
         command.append("--unproven-calls")
+    if not ram_images:
+        command.append("--no-ram-images")
     if rom_data is not None:
         command.append("--rom-stdin")
     root_values = [
@@ -186,7 +189,7 @@ def build_manifest_native(*, rom_path, cfg_dir, all_cfg_roots=False,
     return manifest, helpers, inline_args, completed.stdout.strip()
 
 
-def _load_cfgs(cfg_dir: pathlib.Path):
+def _load_cfgs(cfg_dir: pathlib.Path, ram_images: bool = True):
     parsed = []
     for path in sorted(cfg_dir.glob("bank*.cfg")):
         match = _BANK_CFG_RE.fullmatch(path.name)
@@ -199,7 +202,7 @@ def _load_cfgs(cfg_dir: pathlib.Path):
     parsed = expand_hirom_cfgs(parsed)
     # recomp/ram_images.cfg (tools/compile_list/ram_seed.py): RAM code images, after the cfgs' own ram_routine lines
     images = cfg_dir / RAM_IMAGES_CFG
-    if images.is_file():
+    if ram_images and images.is_file():
         parsed[0][2].ram_routines.extend(load_ram_images_cfg(str(images)))
     from v2.decoder import set_instruction_authority
     set_instruction_authority(parsed)
