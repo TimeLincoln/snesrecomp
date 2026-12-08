@@ -3560,6 +3560,41 @@ static uint64_t bridge_edge_due_impl(const CpuState *cpu, int mode) {
     return due;
 }
 uint64_t interp_bridge_edge_due(const CpuState *cpu) { return bridge_edge_due_impl(cpu, 0); }
+/* Quiet edges (cpu_aot_edge_slow): an edge whose full run would change nothing but the bookkeeping replayed here.
+ * The slow path is entered at due 0 after a register access or an interpreter run (the due time is only stale), and at a
+ * beam point where the walk charges nothing. When the due time recomputed from the state is still ahead of the clock, no
+ * refresh, beam stall, APU flush, IRQ latch, deadline or watchdog tick is due, so the events and the deadline poll do what
+ * the missing run would have: set the IRQ boundary mark, take the poll's mark/hold bookkeeping, record the edge.
+ * Not taken on a board with a coprocessor IRQ line (the poll then catches the chip up at every edge). */
+static void bridge_edge_quiet_poll_effects(const CpuState *cpu) {
+    const int ctx = !cpu_aot_resume_armed() && s_lle_sched_depth > 0 && s_interp_bounce_owner_depth > 0;
+    if (ctx && s_irq_next_latch) {   /* irq_deadline_hit's state changes when it finds nothing */
+        s_aot_boundary_marked = 0;
+        if (s_irq_hold && cpu->master_cycles != s_irq_hold_master) s_irq_hold = 0;
+    }
+}
+/* Entered with the due time reset to 0. Returns 1 when the edge was a no-op: the three due times are then set. */
+int interp_bridge_edge_quiet_reset(CpuState *cpu, uint16_t pc16) {
+    if (!g_snes || !cpu || s_irq_cart_line || g_cpu_aot_instruction_boundary_hook != bridge_aot_boundary_hook) return 0;
+    const uint64_t due = bridge_edge_due_impl(cpu, 0);
+    if (due <= cpu->master_cycles) return 0;
+    if (s_irq_next_latch) { s_aot_boundary_master = cpu->master_cycles; s_aot_boundary_marked = 1; }   /* the boundary hook */
+    g_cpu_aot_edge_pc24 = ((uint32_t)cpu->PB << 16) | pc16;
+    g_cpu_aot_edge_master = cpu->master_cycles;
+    bridge_edge_quiet_poll_effects(cpu);
+    g_cpu_aot_edge_due = due;
+    extern uint64_t interp_bridge_blk_due(const CpuState *), interp_bridge_blk_irq_due(const CpuState *);
+    g_cpu_aot_blk_due = interp_bridge_blk_due(cpu);
+    g_cpu_aot_blk_irq_due = interp_bridge_blk_irq_due(cpu);
+    return 1;
+}
+/* After the edge events: the due times they computed are ahead of the clock, so the deadline poll and the second
+ * recompute would find and change nothing. Returns 1 when the rest of the slow path can be skipped. */
+int interp_bridge_edge_quiet_post(CpuState *cpu) {
+    if (!g_snes || !cpu || s_irq_cart_line || g_cpu_aot_edge_due <= cpu->master_cycles) return 0;
+    bridge_edge_quiet_poll_effects(cpu);
+    return 1;
+}
 uint64_t interp_bridge_blk_due(const CpuState *cpu) {   /* for a block entered with I set */
     const uint64_t d = bridge_edge_due_impl(cpu, 1);
     s_blk_due_n++; if (!d) s_blk_due0++;

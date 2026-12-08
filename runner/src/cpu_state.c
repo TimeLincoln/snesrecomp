@@ -853,15 +853,31 @@ extern void WatchdogCheckEdge(void) __attribute__((weak));
  * poll did at every block (nonzero: the slice deadline or an IRQ is due and the frame unwinds at this block), then the
  * watchdog. The watchdog's host-time check runs once per due time (the clock tick in interp_bridge_edge_due). */
 uint64_t g_cpu_aot_edge_slow_count;   /* how often a block head took the slow path (HANDBACK_STATS "edge_slow") */
+extern int interp_bridge_edge_quiet_reset(CpuState *cpu, uint16_t pc16) __attribute__((weak));
+extern int interp_bridge_edge_quiet_post(CpuState *cpu) __attribute__((weak));
+/* The watchdog's host-time check is due once per clock tick (interp_bridge_edge_due's 65536); a quiet edge runs it only then. */
+static uint64_t s_edge_watchdog_clock;
+static inline void cpu_aot_edge_watchdog(const CpuState *cpu) {
+    s_edge_watchdog_clock = cpu->master_cycles;
+    if (WatchdogCheckEdge) WatchdogCheckEdge();
+}
 int cpu_aot_edge_slow(CpuState *cpu, uint16_t pc16) {
     g_cpu_aot_edge_slow_count++;
+    if (g_cpu_aot_edge_due == 0 && interp_bridge_edge_quiet_reset && interp_bridge_edge_quiet_reset(cpu, pc16)) {
+        if (cpu->master_cycles - s_edge_watchdog_clock >= 32768u) cpu_aot_edge_watchdog(cpu);
+        return 0;
+    }
     cpu_aot_edge_events(cpu, pc16);
+    if (interp_bridge_edge_quiet_post && interp_bridge_edge_quiet_post(cpu)) {
+        if (cpu->master_cycles - s_edge_watchdog_clock >= 32768u) cpu_aot_edge_watchdog(cpu);
+        return 0;
+    }
     if (interp_bridge_lle_master_deadline_reached && interp_bridge_lle_master_deadline_reached(cpu)) return 1;
     /* the poll may have taken a stop in place (a later deadline, an IRQ handled): the time moves with it */
     g_cpu_aot_edge_due = interp_bridge_edge_due ? interp_bridge_edge_due(cpu) : 0;
     g_cpu_aot_blk_due = interp_bridge_blk_due ? interp_bridge_blk_due(cpu) : 0;
     g_cpu_aot_blk_irq_due = interp_bridge_blk_irq_due ? interp_bridge_blk_irq_due(cpu) : 0;
-    if (WatchdogCheckEdge) WatchdogCheckEdge();
+    cpu_aot_edge_watchdog(cpu);
     return 0;
 }
 
