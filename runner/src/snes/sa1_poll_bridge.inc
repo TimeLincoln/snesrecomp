@@ -39,11 +39,19 @@ static uint64_t sa1_poll_run(CpuState *cpu, const IdleLoopCost *c, const Sa1Patt
     const uint64_t end = master0 + laps * c->iter_master;
     const uint64_t sync0 = sa1_sync_clock(cart->sa1);
     uint64_t at;
-    const bool stopped = cart_sa1_run_to_write(cart, end, s_sp_watch, s_sp_watch_n, &at);
+    bool is_write;
+    const bool stopped = cart_sa1_run_to_write(cart, end, s_sp_watch, s_sp_watch_n, &at, &is_write);
     if (!stopped) { s_sp_stats.nowrite++; return laps; }
-    /* The laps whose every read of the loop is before the write: lap i reads at master0 + i * iter + lead. */
-    const uint64_t first_seen = master0 + s_sp_lead_max;
-    uint64_t keep = at > first_seen ? (at - first_seen + c->iter_master - 1u) / c->iter_master : 0;
+    /* The laps that cannot see the stop. A write: `at` is the start of the SA-1 instruction that makes it, and an S-CPU read synced to a clock
+     * after that start sees it (the SA-1 runs the instructions that start before the clock, whole): lap i reads at master0 + i * iter + lead,
+     * and sees the write when that clock is past `at`. A raise: the laps that end by `at`. */
+    uint64_t keep;
+    if (is_write) {
+        const uint64_t first_read = master0 + s_sp_lead_max;
+        keep = at >= first_read ? (at - first_read) / c->iter_master + 1u : 0;   /* the laps that read before `at`, the end of the writing instruction */
+    } else {
+        keep = at > master0 ? (at - master0) / c->iter_master : 0;
+    }
     if (keep >= laps) return laps;
     if (!(open ? sa1_log_cut_after(cart->sa1, master0) : sa1_log_cut_from(cart->sa1, master0))) { fprintf(stderr, "[sa1poll] no entry at %llu to cut after\n", (unsigned long long)master0); abort(); }
     cpu_log_cut_to(cart, mark);
