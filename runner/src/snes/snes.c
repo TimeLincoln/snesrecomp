@@ -130,6 +130,10 @@ have:;
   return line + 538u - (line & 7u);
 }
 
+uint64_t snes_refresh_point_of_cycle_end(const Snes *snes, uint64_t end) {
+  return snes_next_refresh(snes, end - DESYNC_LONGEST_CYCLE - 1u);
+}
+
 /* Master clocks a DRAM refresh stall adds to an access made `lead` clocks
  * after the instruction that started at `start`: the stall of a refresh point
  * from the start up to the access is not yet in the clock (it is charged when
