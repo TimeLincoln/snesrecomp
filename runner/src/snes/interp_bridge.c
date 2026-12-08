@@ -668,6 +668,11 @@ static struct {
 /* The latest instruction ended in compiled I/O (interp_bridge_io_end): its cycles are s_last_insn's record, as an interpreted step leaves
  * them, so the beam walk places an event in it as it does an interpreted instruction; the next instruction of either kind clears this. */
 static bool s_cio_last;
+/* The merged block that began last (cpu_aot_blk_enter): its cycles in bus order, as an instruction's replay has them, so a halt that
+ * falls inside it is placed where the same instructions published one by one place it. Valid while the block is the latest
+ * instruction (s_aot_insn.start is its start); the next instruction or block begin moves that. */
+enum { kBlkCyclesMax = 96 };
+static struct { bool on; uint64_t start; uint32_t pc24, next_pc; unsigned n; BridgeCycle cycles[kBlkCyclesMax]; } s_blk_hdma;
 
 static void sync_cpu_to_interp(const CpuState *c, Interp816 *in);
 
@@ -881,6 +886,8 @@ static bool bridge_hdma_place_published(uint64_t trigger, uint64_t *start, uint3
     if (s_aot_insn.cpu && !s_cio_last) {
         BridgeReplay r;
         uint32_t next_pc;
+        if (s_blk_hdma.on && s_blk_hdma.start == s_aot_insn.start && s_blk_hdma.pc24 == s_aot_insn.pc24)
+            return bridge_hdma_place(s_blk_hdma.start, s_blk_hdma.cycles, s_blk_hdma.n, s_blk_hdma.next_pc, trigger, start, preempted);
         if (!bridge_aot_cycles(bridge_aot_now(), &r, &next_pc)) return false;
         return bridge_hdma_place(s_aot_insn.start, r.cycles, r.n, next_pc, trigger, start, preempted);
     }
@@ -3715,6 +3722,7 @@ static void bridge_aot_capture_install(void) {
  * `start=`). */
 void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16) {
     s_insn_begun++;
+    s_blk_hdma.on = false;   /* a merged block is no longer the latest instruction */
     const uint32_t pc24 = ((uint32_t)cpu->PB << 16) | (pc16 & 0xFFFF);
     if (s_alog.active) bridge_alog_settle(cpu, pc24);   /* before the record below is replaced */
     if (g_interp_hb_stats_on) interp_hb_stats_insn();
@@ -3916,6 +3924,16 @@ bool cpu_aot_blk_enter(CpuState *cpu, const CpuAotBlkInsn *in, unsigned n) {
     s_alog.blk_last = last;
     s_alog.n = s_alog.logged = 0;
     s_alog.off = off;
+    {   /* the block's cycles, for a halt that falls inside it */
+        uint32_t clk = 0;
+        for (unsigned k = 0; k < cn; k++) {
+            clk += len[k];
+            s_blk_hdma.cycles[k] = (BridgeCycle){(uint16_t)clk, len[k], bc[k].kind != AOT_CY_INTERNAL && bc[k].read};
+        }
+        s_blk_hdma.n = cn; s_blk_hdma.start = i0; s_blk_hdma.pc24 = pc24;
+        s_blk_hdma.next_pc = (in[n - 1].pc24 & 0xFF0000u) | (uint16_t)(in[n - 1].pc24 + in[n - 1].len);
+        s_blk_hdma.on = true;
+    }
     return true;
 }
 

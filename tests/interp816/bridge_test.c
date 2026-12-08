@@ -4255,6 +4255,70 @@ int main(int argc, char **argv) {
       g_test_cart.logPublishes = false;
       g_test_snes.cart = saved_cart; }
 
+    /* S34e: an HDMA request that falls inside a merged block (cpu_aot_blk_enter: three NOPs published whole, 42 clocks) on a board
+     * whose chip syncs to an access's time halts at its own cycle, the next bus cycle after the request, as it does inside the same
+     * instructions published one by one (S34d's rule): the halt's entry is at that cycle and the frontier and the access time end
+     * where the clock puts them, the block's last cycle republished after the halt. The head (CPU_AOT_BLK_FITS) keeps a halt out
+     * of a block it knows about; this is the log's rule for one that is nevertheless inside. */
+    { static const struct { uint64_t at; uint32_t halt; uint64_t halt_at; } cases[] = {
+        { 3, 120, 14 }, { 20, 120, 28 }, { 33, 77, 42 }, { 9, 77, 22 } };   /* NOP: fetch 8, internal 6: cycle ends at +8 +14 +22 +28 +36 +42; the request is seen by one cycle and the halt takes the bus at the end of the next */
+      printf("S34e HDMA inside a merged block on a chip board halts at its cycle\n");
+      Cart *const saved_cart = g_test_snes.cart;
+      g_test_snes.cart = &g_test_cart;
+      g_test_cart_ptr = &g_test_cart;
+      g_test_cart.logPublishes = true;
+      g_test_cart.noteCpuCycle = note_cpu_cycle;
+      g_test_cart.noteCpuPattern = note_cpu_pattern;
+      g_test_track_log = true;
+      for (unsigned k = 0; k < sizeof cases / sizeof *cases; k++) {
+          const uint64_t base = 1000;
+          static const uint8_t code[] = {0xEA, 0xEA, 0xEA, 0x60};
+          memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+          g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; cpu_mirrors_to_p(&g_c);
+          load(0x8000, code, sizeof code);
+          cpu_push_jsr_return_frame(&g_c);
+          (void)interp_bridge_run(&g_c, 0x008000);   /* installs the compiled-instruction hooks of this cart */
+          memset(RAM, 0, MEMSZ); init_cpu(); load(0x8000, code, sizeof code);
+          g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; cpu_mirrors_to_p(&g_c); g_c.PB = 0;
+          g_test_refresh_point = UINT64_MAX;
+          g_test_cart.logCount = g_test_cart.logLastStart = g_test_cart.logEnd = g_test_cart.logAccessStart = 0;
+          g_test_cart.logPred = false;
+          g_sync_n = 0; g_snap_n = 0;
+          g_c.master_cycles = base;
+          g_hdma_probe_halt = cases[k].halt; g_hdma_probe_ok[0] = false;
+          static const CpuAotBlkInsn in[3] = { {0x008000, 0xEA, 3, 1}, {0x008001, 0xEA, 3, 1}, {0x008002, 0xEA, 3, 1} };
+          CHECK(cpu_aot_blk_enter(&g_c, in, 3), "request +%llu: the block was not published", (unsigned long long)cases[k].at);
+          g_c.master_cycles = base + 42;
+          g_hdma_probe_n = 1; g_hdma_probe_at[0] = base + cases[k].at;
+          g_test_stall_at = g_c.master_cycles;
+          cpu_aot_instruction_boundary(&g_c);
+          g_test_stall_at = UINT64_MAX;
+          const bool ok = g_hdma_probe_ok[0];
+          const uint64_t h = g_hdma_probe_start[0];
+          CHECK(ok && h == base + cases[k].halt_at, "request +%llu: placed %d at +%llu, exp +%llu", (unsigned long long)cases[k].at, ok,
+                (unsigned long long)(h - base), (unsigned long long)cases[k].halt_at);
+          bool halted = false, ordered = true; uint64_t last = 0;
+          for (unsigned i = 0; i < g_snap_n; i++) {
+              if (g_snap[i].kind == SA1_CPU_CYCLE_HALT) continue;
+              if (g_snap[i].start < last) ordered = false;
+              last = g_snap[i].start;
+              if (g_snap[i].kind == SA1_CPU_CYCLE_DMA && g_snap[i].start == h) halted = true;
+          }
+          CHECK(halted && ordered, "request +%llu: the halt's entry at its cycle %d, log in start order %d", (unsigned long long)cases[k].at, halted, ordered);
+          /* a halt inside the block moves its last cycle (republished after the halt); one at the block's end leaves it where it was */
+          const uint64_t exp_access = base + 36 + (h < base + 42 ? cases[k].halt : 0);
+          CHECK(g_snap_n && g_test_cart.logEnd == base + 42 + cases[k].halt && g_snap_access == exp_access,
+                "request +%llu: frontier +%llu access +%llu, exp +%llu +%llu", (unsigned long long)cases[k].at,
+                (unsigned long long)(g_test_cart.logEnd - base), (unsigned long long)(g_snap_access - base),
+                (unsigned long long)(42 + cases[k].halt), (unsigned long long)(exp_access - base));
+          g_hdma_probe_n = -1; g_hdma_probe_halt = 0;
+      }
+      g_test_track_log = false;
+      g_test_cart.noteCpuCycle = NULL;
+      g_test_cart.noteCpuPattern = NULL;
+      g_test_cart.logPublishes = false;
+      g_test_snes.cart = saved_cart; }
+
     /* S33: a line's HDMA inside a compiled (region-paced) instruction takes
      * the bus where it would inside the same instruction interpreted. The
      * fake body does what generated code does: cpu_aot_insn_begin, the
