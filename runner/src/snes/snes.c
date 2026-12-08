@@ -2031,11 +2031,14 @@ static bool snes_exact_status_model(void) {
   return (hb >= 0 ? hb : rtl_apu_master_clock()) && (vj >= 0 ? vj : rtl_apu_master_clock());
 }
 
+static uint8_t snes_hvbjoy_exact_bits(const Snes *snes, uint64_t at, int64_t h, int v, int vbl) {
+  return (uint8_t)(snes_hblank_at(h) << 6 | snes_autojoy_busy_at(snes, at, h, v, vbl) | (v >= vbl) << 7);
+}
 static uint8_t snes_hvbjoy_exact_at(const Snes *snes, uint64_t at, int vbl) {
   int64_t h;
   int v;
   snes_beam_at_clock(snes, at, &h, &v, NULL);
-  return (uint8_t)(snes_hblank_at(h) << 6 | snes_autojoy_busy_at(snes, at, h, v, vbl) | (v >= vbl) << 7);
+  return snes_hvbjoy_exact_bits(snes, at, h, v, vbl);
 }
 
 #define SNES_STATUS_LINES 530   /* lines searched: two fields */
@@ -2055,14 +2058,25 @@ uint64_t snes_beam_status_next_change(const Snes *snes, uint64_t t, uint16_t reg
       snes_beam_pos(snes, t, &h, &v, &parity);
       uint64_t best = UINT64_MAX, line = t - (uint64_t)h;   /* the start of the line of t */
       for (int k = 0; k < SNES_STATUS_LINES && line < best; k++) {
-        const uint64_t cand[5] = { line, line + 4u, line + 1096u,
-                                   snes_autojoy_start(snes, line, 0, v, vbl),
-                                   snes_autojoy_start(snes, line, 0, v, vbl) + 4352u };
-        for (int c = 0; c < 5; c++) {
-          if (cand[c] <= t || cand[c] >= best) continue;
-          if ((snes_hvbjoy_exact_at(snes, cand[c], vbl) & mask) != now) best = cand[c];
+        const uint32_t len = snes_line_clocks(snes, (uint32_t)v, parity);
+        /* The clocks inside this line at which a tested bit can change: the vblank line and line 0 begin (bit 7), the H-blank ends and
+         * begins (bit 6), the auto-read window's line, start and end (bit 0). A candidate past this line is placed by the walk. */
+        uint64_t cand[8]; int n = 0;
+        if ((mask & 0x80u) && (v == vbl || v == 0)) cand[n++] = line;
+        if (mask & 0x40u) { cand[n++] = line + 4u; cand[n++] = line + 1096u; }
+        if ((mask & 0x01u) && snes->autoJoyRead && v >= vbl - 1 && v <= vbl + 6) {
+          cand[n++] = line;
+          const uint64_t st = snes_autojoy_start(snes, line, 0, v, vbl);
+          cand[n++] = st; cand[n++] = st + 4352u;
         }
-        line += snes_line_clocks(snes, (uint32_t)v, parity);
+        for (int c = 0; c < n; c++) {
+          if (cand[c] <= t || cand[c] >= best) continue;
+          uint8_t val;
+          if (cand[c] >= line && cand[c] < line + len) val = snes_hvbjoy_exact_bits(snes, cand[c], (int64_t)(cand[c] - line), v, vbl);
+          else val = snes_hvbjoy_exact_at(snes, cand[c], vbl);
+          if ((val & mask) != now) best = cand[c];
+        }
+        line += len;
         if (++v >= 262) { v = 0; parity = !parity; }
       }
       return best;

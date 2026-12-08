@@ -94,7 +94,7 @@ int main(int argc, char **argv) {
       init(&s, c);
       for (unsigned i = 0; i < QSPAN; i++) {
         const bool near = nxt[i] - i < 40u || (i && nxt[i - 1] != nxt[i]);
-        if (!near && i % 61u) continue;
+        if (!near && i % 7u) continue;
         snes_sync_master_clock(&s, T0 + i);
         const uint64_t t = T0 + i + 20u;       /* the read's sample clock */
         const uint64_t got = snes_beam_status_next_change(&s, t, regs[r], mask);
