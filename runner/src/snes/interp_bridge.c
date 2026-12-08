@@ -657,6 +657,9 @@ static struct {
     bool live;
     AotRecord rec;
 } s_aot_insn;
+/* The latest instruction ended in compiled I/O (interp_bridge_io_end): its cycles are s_last_insn's record, as an interpreted step leaves
+ * them, so the beam walk places an event in it as it does an interpreted instruction; the next instruction of either kind clears this. */
+static bool s_cio_last;
 
 static void sync_cpu_to_interp(const CpuState *c, Interp816 *in);
 
@@ -837,7 +840,7 @@ static bool bridge_hdma_edge(uint64_t trigger, uint64_t *start, uint32_t *preemp
 }
 static bool bridge_hdma_place_published(uint64_t trigger, uint64_t *start, uint32_t *preempted) {
     if (!g_snes) return false;
-    if (s_aot_insn.cpu) {
+    if (s_aot_insn.cpu && !s_cio_last) {
         BridgeReplay r;
         uint32_t next_pc;
         if (!bridge_aot_cycles(bridge_aot_now(), &r, &next_pc)) return false;
@@ -866,7 +869,7 @@ bool interp_bridge_last_cycle_start(uint64_t *start) {
     const BridgeCycle *cycles;
     unsigned n;
     uint64_t i0;
-    if (s_aot_insn.cpu) {
+    if (s_aot_insn.cpu && !s_cio_last) {
         const uint64_t seen = g_snes->irqMatchMaster + SNES_IRQ_SEEN_DELAY;
         uint64_t halted = 0;
         for (unsigned h = 0; h < s_halt_n; h++) halted += s_halts[h].length;
@@ -3326,7 +3329,7 @@ void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16) {
     /* The latest instruction now, for an event the next beam walk places. */
     s_aot_insn.pc24 = pc24;
     s_aot_insn.start = cpu->master_cycles;
-    s_aot_insn.cpu = cpu;
+    s_aot_insn.cpu = cpu; s_cio_last = false;
     if (g_cpu_aot_note_hook) bridge_aot_record_begin(cpu, pc24);
     if (s_alog.on) bridge_alog_begin(cpu, pc24);
     s_halt_n = 0;   /* the halts noted from here on are this instruction's (interp_bridge_last_cycle_start) */
@@ -3357,7 +3360,7 @@ void cpu_aot_blk_mark(const CpuState *cpu, uint32_t pc16, unsigned n) {
     s_blk_entered++; s_blk_insns += n;
     s_aot_insn.pc24 = ((uint32_t)cpu->PB << 16) | (pc16 & 0xFFFF);
     s_aot_insn.start = cpu->master_cycles;
-    s_aot_insn.cpu = cpu;
+    s_aot_insn.cpu = cpu; s_cio_last = false;
     s_halt_n = 0;
 }
 
@@ -3380,7 +3383,7 @@ bool cpu_aot_blk_enter(CpuState *cpu, const CpuAotBlkInsn *in, unsigned n) {
     if (g_interp_hb_stats_on) for (unsigned i = 0; i < n; i++) interp_hb_stats_insn();
     if (!s_alog.on) {   /* no consumer of the cycles: what an instruction's begin leaves for the beam walk */
         blk_pc_hook(in, n);
-        s_aot_insn.pc24 = pc24; s_aot_insn.start = cpu->master_cycles; s_aot_insn.cpu = cpu;
+        s_aot_insn.pc24 = pc24; s_aot_insn.start = cpu->master_cycles; s_aot_insn.cpu = cpu; s_cio_last = false;
         s_halt_n = 0;
         return true;
     }
@@ -3406,7 +3409,7 @@ bool cpu_aot_blk_enter(CpuState *cpu, const CpuAotBlkInsn *in, unsigned n) {
     }
     s_blk_entered++; s_blk_insns += n;
     blk_pc_hook(in, n);
-    s_aot_insn.pc24 = pc24; s_aot_insn.start = i0; s_aot_insn.cpu = cpu;
+    s_aot_insn.pc24 = pc24; s_aot_insn.start = i0; s_aot_insn.cpu = cpu; s_cio_last = false;
     bridge_alog_begin(cpu, pc24);
     s_halt_n = 0;
     s_alog.busy = true; s_ses_busy = true;
@@ -5389,7 +5392,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
         s_interp_idle_master=0;
         s_ncycles=0;
         s_last_insn.valid=false;
-        s_aot_insn.cpu=NULL; s_aot_insn.live=false;
+        s_aot_insn.cpu=NULL; s_aot_insn.live=false; s_cio_last = false;
         s_interp_bus_timing_active=1;
         s_interp_bus_cpu=cpu;
         s_sa1_log = g_snes && g_snes->cart && g_snes->cart->logPublishes && g_snes->cart->noteCpuCycle;
@@ -6731,7 +6734,7 @@ int interp_bridge_step_in_place(CpuState *cpu, uint32_t pc24, unsigned len) {
     s_interp_idle_master = 0;
     s_ncycles = 0;
     s_last_insn.valid = false;
-    s_aot_insn.cpu = NULL; s_aot_insn.live = false;
+    s_aot_insn.cpu = NULL; s_aot_insn.live = false; s_cio_last = false;
     s_interp_bus_timing_active = 1;
     s_interp_bus_cpu = cpu;
     s_sa1_log = 0;
@@ -6928,6 +6931,14 @@ void interp_bridge_io_end(CpuState *cpu) {
     s_cpu_cycle_index = s_cio.idx0 + (cpu->cycles - s_cio.cyc0);   /* the instruction's cycles are in the index now */
     s_cyc_ref = cpu->cycles; s_cyc_ref_set = 1;
     const uint64_t total = s_interp_bus_master + s_cio.internal + s_cio.extra;
+    s_last_insn.valid = s_ncycles && s_ncycles <= kBridgeCycleMax && s_cycles[s_ncycles - 1].end == total;
+    if (s_last_insn.valid) {
+        s_last_insn.start = cpu->master_cycles;
+        s_last_insn.next_pc = s_cio_next_pc;
+        s_last_insn.n = s_ncycles;
+        memcpy(s_last_insn.cycles, s_cycles, s_ncycles * sizeof *s_cycles);
+    }
+    s_cio_last = true;
     cpu_clock_charge(cpu, total);
     if (g_cpu_aot_master_credit_hook) g_cpu_aot_master_credit_hook(cpu, total);
 }
