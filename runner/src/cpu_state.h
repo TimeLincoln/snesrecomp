@@ -707,6 +707,24 @@ typedef struct RamRoutineGuard {
     uint32 hash;
 } RamRoutineGuard;
 
+/* RAM code images (designs/ram-code-aot.md): the generated tables of RAM-resident code the build knew. One RamImageDesc per image
+ * (an overlay that was not compiled has entry_count 0); the entries are the pc24 rows of its compiled bodies (the same functions as
+ * the g_dispatch_table rows), canonical $7E/$7F addresses. space is RCT_WRAM/RCT_IRAM/RCT_BWRAM (ram_code_track.h), off the flat
+ * offset in that space, hash the FNV-1a 64 of the bytes. Reached through the program module (SnesProgramModule.ram_images). */
+typedef struct RamImageEntry {
+    uint32_t pc24;
+    RecompReturn (*variant[4])(CpuState *);
+} RamImageEntry;
+typedef struct RamImageDesc {
+    uint8_t space;
+    uint32_t off;
+    uint32_t len;
+    uint64_t hash;
+    const uint8_t *bytes;
+    const RamImageEntry *entries;
+    unsigned entry_count;
+} RamImageDesc;
+
 /* Defined by the generated dispatch_v2.c — ALWAYS, for every game.
  * program_emit.py emits this table unconditionally, using a single
  * { 0xFFFFFFFFu, 0u, 0u } sentinel row when the cfg declares no `ram_routine`,

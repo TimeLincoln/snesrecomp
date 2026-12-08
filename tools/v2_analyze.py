@@ -28,7 +28,7 @@ sys.path.insert(0, str(REPO / "recompiler"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from snes65816 import vector_table_offset  # noqa: E402
-from v2.cfg_loader import load_bank_cfg  # noqa: E402
+from v2.cfg_loader import RAM_IMAGES_CFG, load_bank_cfg, load_ram_images_cfg  # noqa: E402
 from v2.program_analysis import NodeDisposition, ProgramManifest  # noqa: E402
 from native_analyzer_identity import read_stamp, source_digest  # noqa: E402
 
@@ -197,6 +197,10 @@ def _load_cfgs(cfg_dir: pathlib.Path):
         raise ValueError(f"no bank*.cfg under {cfg_dir}")
     from v2.hirom_cfg import expand_hirom_cfgs
     parsed = expand_hirom_cfgs(parsed)
+    # recomp/ram_images.cfg (tools/compile_list/ram_seed.py): RAM code images, after the cfgs' own ram_routine lines
+    images = cfg_dir / RAM_IMAGES_CFG
+    if images.is_file():
+        parsed[0][2].ram_routines.extend(load_ram_images_cfg(str(images)))
     from v2.decoder import set_instruction_authority
     set_instruction_authority(parsed)
     return parsed

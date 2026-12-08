@@ -23,19 +23,19 @@ def test_v1_line_is_unchanged(tmp_path):
 
 
 def test_v2_line_carries_hash_and_entries(tmp_path):
-    cfg = load(tmp_path, "ram_routine wram:7E2000 M1X1 00112233445566ff a901851060eaea entries=7E2000:M1X1,7E2004:M1X0\n")
+    cfg = load(tmp_path, "ram_routine wram:7E2000 M1X1 bdab16dd8ea128b2 a901851060eaea entries=7E2000:M1X1,7E2004:M1X0\n")
     r = cfg.ram_routines[0]
-    assert (r.space, r.pc24, r.image_hash) == ("wram", 0x7E2000, 0x00112233445566FF)
+    assert (r.space, r.pc24, r.image_hash) == ("wram", 0x7E2000, 0xBDAB16DD8EA128B2)
     assert r.data == bytes.fromhex("a901851060eaea")
     assert r.entry_variants() == ((0x7E2000, 1, 1), (0x7E2004, 1, 0))
 
 
 @pytest.mark.parametrize("line", [
-    "ram_routine iram:000100 M1X1 00112233445566ff a901851060eaea\n",          # SA-1 spaces are not generated yet
+    "ram_routine iram:000100 M1X1 bdab16dd8ea128b2 a901851060eaea\n",          # SA-1 spaces are not generated yet
     "ram_routine wram:7E2000 M1X1 0011 a901851060eaea\n",                      # short hash
-    "ram_routine wram:7E2000 M1X1 00112233445566ff a901851060eaea entries=7E3000:M1X1\n",   # entry outside the image
-    "ram_routine wram:7E2000 M1X1 00112233445566ff a9018 entries=7E2000:M1X1\n",           # odd hex
-    "ram_routine wram:008000 M1X1 00112233445566ff a901851060eaea\n",          # not a WRAM base
+    "ram_routine wram:7E2000 M1X1 bdab16dd8ea128b2 a901851060eaea entries=7E3000:M1X1\n",   # entry outside the image
+    "ram_routine wram:7E2000 M1X1 bdab16dd8ea128b2 a9018 entries=7E2000:M1X1\n",           # odd hex
+    "ram_routine wram:008000 M1X1 bdab16dd8ea128b2 a901851060eaea\n",          # not a WRAM base
 ])
 def test_bad_v2_lines_are_refused(tmp_path, line):
     with pytest.raises(ValueError):

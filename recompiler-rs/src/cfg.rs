@@ -89,6 +89,62 @@ impl RamRoutine {
     }
 }
 
+/// FNV-1a 64 of a RAM image's bytes (the image identity; `ram_seed.py` and the runtime's `ram_image_fnv64` use the same function).
+pub fn fnv1a64(data: &[u8]) -> u64 {
+    let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+    for &b in data {
+        h = (h ^ b as u64).wrapping_mul(0x100_0000_01B3);
+    }
+    h
+}
+
+/// Which `ram_routine` images are compiled in one generation (the Python generator applies the same rule,
+/// `cfg_loader.select_ram_images`). Input order is the file order. An image with the same base and bytes as an accepted one is the
+/// same image (its entries merge into it); an image whose range overlaps an accepted image of other bytes is an overlay: not
+/// decoded, it stays interpreted. Returns (accepted, overlays) in input order.
+pub fn select_ram_images(routines: &[RamRoutine]) -> (Vec<RamRoutine>, Vec<RamRoutine>) {
+    let mut accepted: Vec<RamRoutine> = Vec::new();
+    let mut overlays: Vec<RamRoutine> = Vec::new();
+    for rr in routines {
+        let (lo, hi) = (rr.pc24 as u64, rr.pc24 as u64 + rr.bytes.len() as u64);
+        let hit = accepted
+            .iter()
+            .position(|a| (a.pc24 as u64) < hi && lo < a.pc24 as u64 + a.bytes.len() as u64);
+        match hit {
+            None => accepted.push(rr.clone()),
+            Some(i) if accepted[i].pc24 == rr.pc24 && accepted[i].bytes == rr.bytes => {
+                let mut merged = accepted[i].entry_variants();
+                for e in rr.entry_variants() {
+                    if !merged.contains(&e) {
+                        merged.push(e);
+                    }
+                }
+                let a = &mut accepted[i];
+                if a.image_hash == 0 {
+                    a.image_hash = rr.image_hash;
+                }
+                a.entries = merged;
+            }
+            Some(_) => overlays.push(rr.clone()),
+        }
+    }
+    (accepted, overlays)
+}
+
+/// Read the generated `recomp/ram_images.cfg` (`ram_routine` lines only, no `bank =` header).
+pub fn load_ram_images_cfg<P: AsRef<Path>>(path: P) -> Result<Vec<RamRoutine>, String> {
+    let path_disp = path.as_ref().display().to_string();
+    let bytes = std::fs::read(&path).map_err(|e| format!("{path_disp}: {e}"))?;
+    let text = String::from_utf8_lossy(&bytes);
+    for (n, raw) in text.lines().enumerate() {
+        let stripped = strip_comment(raw).trim();
+        if !stripped.is_empty() && stripped.split_whitespace().next() != Some("ram_routine") {
+            return Err(format!("{path_disp}:{}: only ram_routine lines are allowed, got {stripped:?}", n + 1));
+        }
+    }
+    Ok(parse_bank_cfg(&format!("bank = 00\n{text}"), &path_disp)?.ram_routines)
+}
+
 /// An `indirect_dispatch` directive (authorises static recovery of an indirect
 /// JMP/JML/JSR's target list).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1090,6 +1146,9 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
                 .map_err(|e| format!("{path}: ram_routine bad hash: {e}"))?;
             let bytes = parse_hex_bytes(tokens[4])
                 .map_err(|e| format!("{path}: ram_routine bad hexbytes: {e}"))?;
+            if image_hash != fnv1a64(&bytes) {
+                return Err(format!("{path}: ram_routine {pc24:06X} hash does not match its bytes"));
+            }
             let bank = (pc24 >> 16) & 0xFF;
             if bytes.is_empty() || (bank != 0x7E && bank != 0x7F) {
                 return Err(format!(
@@ -1365,15 +1424,39 @@ mod tests {
         assert_eq!(r.bytes, vec![0xA9, 0xF0, 0x8D, 0x01, 0x02, 0x6B]);
     }
 
+    fn img(base: u32, bytes: &[u8], entries: &[(u32, u8, u8)]) -> RamRoutine {
+        RamRoutine { pc24: base, entry_m: 1, entry_x: 1, bytes: bytes.to_vec(), image_hash: fnv1a64(bytes), entries: entries.to_vec() }
+    }
+
+    #[test]
+    fn select_ram_images_dedups_merges_and_flags_overlays() {
+        let a = img(0x7E2000, &[0xA9, 1, 0x60], &[(0x7E2000, 1, 1)]);
+        let a_again = img(0x7E2000, &[0xA9, 1, 0x60], &[(0x7E2002, 1, 0)]);
+        let overlay = img(0x7E2000, &[0xA9, 2, 0x60], &[]);
+        let partial = img(0x7E2002, &[0x60, 0xEA, 0xEA], &[]);
+        let other = img(0x7E3000, &[0xEA, 0x60], &[]);
+        let (acc, ov) = select_ram_images(&[a, a_again, overlay.clone(), partial.clone(), other.clone()]);
+        assert_eq!(acc.len(), 2);
+        assert_eq!(acc[0].entry_variants(), vec![(0x7E2000, 1, 1), (0x7E2002, 1, 0)]);
+        assert_eq!(acc[1].pc24, 0x7E3000);
+        assert_eq!(ov, vec![overlay, partial]);
+    }
+
+    #[test]
+    fn ram_image_hash_must_match_bytes() {
+        let bad = "bank = 00\nram_routine wram:7E2000 M1X1 00112233445566ff a901851060eaea\n";
+        assert!(parse_bank_cfg(bad, "t").is_err());
+    }
+
     #[test]
     fn ram_routine_v2_parse() {
         let cfg = parse_bank_cfg(
-            "bank = 00\nram_routine wram:7E2000 M1X1 00112233445566ff a901851060eaea entries=7E2000:M1X1,7E2004:M1X0\n",
+            "bank = 00\nram_routine wram:7E2000 M1X1 bdab16dd8ea128b2 a901851060eaea entries=7E2000:M1X1,7E2004:M1X0\n",
             "t",
         )
         .unwrap();
         let r = &cfg.ram_routines[0];
-        assert_eq!((r.pc24, r.image_hash), (0x7E2000, 0x00112233445566ff));
+        assert_eq!((r.pc24, r.image_hash), (0x7E2000, 0xbdab16dd8ea128b2));
         assert_eq!(r.bytes, vec![0xA9, 0x01, 0x85, 0x10, 0x60, 0xEA, 0xEA]);
         assert_eq!(r.entry_variants(), vec![(0x7E2000, 1, 1), (0x7E2004, 1, 0)]);
         // v1 keeps its single entry
@@ -1381,9 +1464,9 @@ mod tests {
         assert_eq!(v1.ram_routines[0].entry_variants(), vec![(0x7F8000, 1, 1)]);
         // refused: SA-1 space, short hash, entry outside the image
         for bad in [
-            "ram_routine iram:000100 M1X1 00112233445566ff a901851060eaea",
+            "ram_routine iram:000100 M1X1 bdab16dd8ea128b2 a901851060eaea",
             "ram_routine wram:7E2000 M1X1 0011 a901851060eaea",
-            "ram_routine wram:7E2000 M1X1 00112233445566ff a901851060eaea entries=7E3000:M1X1",
+            "ram_routine wram:7E2000 M1X1 bdab16dd8ea128b2 a901851060eaea entries=7E3000:M1X1",
         ] {
             assert!(parse_bank_cfg(&format!("bank = 00\n{bad}\n"), "t").is_err(), "{bad}");
         }

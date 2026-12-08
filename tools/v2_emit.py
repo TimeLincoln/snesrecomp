@@ -26,6 +26,7 @@ from snes65816 import (  # noqa: E402
     set_rom_image_size,
     set_rom_mapping,
 )
+from v2.cfg_loader import RAM_IMAGES_CFG, select_ram_images  # noqa: E402
 from v2.idle_skip import idle_skip_enabled  # noqa: E402
 from v2.link_closure import assert_closed  # noqa: E402
 from v2.poll_loops import beam_enabled as beam_wait_enabled  # noqa: E402
@@ -111,6 +112,10 @@ def _config_digest(parsed, host_alias_header=None) -> str:
         digest.update(b"\0")
         digest.update(path.read_bytes())
         digest.update(b"\0")
+    for cfg_dir in sorted(cfg_dirs):
+        images = cfg_dir / RAM_IMAGES_CFG
+        if images.is_file():
+            digest.update(RAM_IMAGES_CFG.encode() + b"\0" + images.read_bytes() + b"\0")
     headers = ([pathlib.Path(host_alias_header)] if host_alias_header
                else [cfg_dir / "funcs.h" for cfg_dir in sorted(cfg_dirs)])
     for header in headers:
@@ -201,15 +206,16 @@ def _install_ram_routines(rom: bytes, parsed):
     set_rom_image_size(len(rom))
     buf = bytearray(rom)
     roots = []
-    for _bank, _path, cfg in parsed:
-        for rr in getattr(cfg, "ram_routines", ()):  # noqa: B009
-            base = len(buf)
-            buf += rr.data
-            buf += b"\x00" * 8   # guard pad (outside the reloc region)
-            register_reloc_region((rr.pc24 >> 16) & 0xFF, rr.pc24 & 0xFFFF,
-                                  len(rr.data), base)
-            for e_pc24, e_m, e_x in rr.entry_variants():
-                roots.append(VariantKey(e_pc24, e_m, e_x))
+    accepted, _overlays = select_ram_images(
+        [rr for _bank, _path, cfg in parsed for rr in getattr(cfg, "ram_routines", ())])  # noqa: B009
+    for rr in accepted:
+        base = len(buf)
+        buf += rr.data
+        buf += b"\x00" * 8   # guard pad (outside the reloc region)
+        register_reloc_region((rr.pc24 >> 16) & 0xFF, rr.pc24 & 0xFFFF,
+                              len(rr.data), base)
+        for e_pc24, e_m, e_x in rr.entry_variants():
+            roots.append(VariantKey(e_pc24, e_m, e_x))
     return bytes(buf), tuple(roots)
 
 

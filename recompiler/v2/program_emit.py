@@ -36,6 +36,7 @@ from .decoder import (
     set_active_inline_arg_map,
     set_decode_cache_enabled,
 )
+from .cfg_loader import fnv1a64, select_ram_images
 from .emit_bank import BankEntry, emit_bank, _default_file_header
 from .idle_loops import emit_idle_loop_table
 from .link_closure import assert_closed
@@ -67,6 +68,8 @@ _MODULE_GLOBAL_SYMBOLS = (
     "g_dispatch_table_count",
     "g_ram_routine_guards",
     "g_ram_routine_guard_count",
+    "g_ram_images",
+    "g_ram_image_count",
     "g_aot_resume_table",
     "g_aot_resume_count",
     "g_aot_owner_root",
@@ -192,6 +195,8 @@ def emit_module_descriptor(module_id: str, module_prefix: str | None,
         "extern const unsigned g_dispatch_table_count;",
         "extern const RamRoutineGuard g_ram_routine_guards[];",
         "extern const unsigned g_ram_routine_guard_count;",
+        "extern const RamImageDesc g_ram_images[];",
+        "extern const unsigned g_ram_image_count;",
         "extern const AotResumeEntry g_aot_resume_table[];",
         "extern const unsigned g_aot_resume_count;",
         "extern const IdleLoopTable g_idle_loops;",
@@ -208,6 +213,8 @@ def emit_module_descriptor(module_id: str, module_prefix: str | None,
         "  g_program_module.dispatch_count = g_dispatch_table_count;",
         "  g_program_module.guards = g_ram_routine_guards;",
         "  g_program_module.guard_count = g_ram_routine_guard_count;",
+        "  g_program_module.ram_images = g_ram_images;",
+        "  g_program_module.ram_image_count = g_ram_image_count;",
         "  g_program_module.resumes = g_aot_resume_table;",
         "  g_program_module.resume_count = g_aot_resume_count;",
         "  g_program_module.idle_loops = &g_idle_loops;",
@@ -788,19 +795,60 @@ def _fnv1a_u32(data: bytes) -> int:
 
 
 def _collect_ram_routines(parsed):
-    """Deduplicate ram_routine declarations across banks by pc24 (first wins)."""
-    seen = {}
-    for _bank, _path, cfg in parsed:
-        for rr in getattr(cfg, "ram_routines", ()):  # noqa: B009
-            seen.setdefault(rr.pc24, rr)
-    return [seen[pc] for pc in sorted(seen)]
+    """The RAM images compiled in this generation (select_ram_images: first of any overlapping set wins), sorted by address."""
+    accepted, _overlays = select_ram_images(
+        [rr for _bank, _path, cfg in parsed for rr in getattr(cfg, "ram_routines", ())])  # noqa: B009
+    return sorted(accepted, key=lambda rr: rr.pc24)
+
+
+def _collect_ram_overlays(parsed):
+    """Images not compiled because another image holds their address range (they stay interpreted)."""
+    _accepted, overlays = select_ram_images(
+        [rr for _bank, _path, cfg in parsed for rr in getattr(cfg, "ram_routines", ())])  # noqa: B009
+    return sorted(overlays, key=lambda rr: rr.pc24)
+
+
+def _emit_ram_image_table(ram_routines, ram_overlays, emitted_variants, base_name) -> list:
+    """`g_ram_images[]`: every image (compiled ones with their pc24 rows, overlays without), bytes included so the runtime can
+    verify the live RAM against them. Rows name the same functions as g_dispatch_table."""
+    lines = []
+    images = [(rr, True) for rr in ram_routines] + [(rr, False) for rr in ram_overlays]
+    for idx, (rr, compiled) in enumerate(images):
+        lines.append(f"static const uint8_t s_ram_image_bytes_{idx}[] = {{")
+        for i in range(0, len(rr.data), 16):
+            lines.append("    " + ", ".join(f"0x{b:02X}" for b in rr.data[i:i + 16]) + ",")
+        lines.append("};")
+        pcs = sorted(pc for pc, modes in emitted_variants.items()
+                     if modes and rr.pc24 <= pc < rr.pc24 + len(rr.data)) if compiled else []
+        if pcs:
+            lines.append(f"static const RamImageEntry s_ram_image_entries_{idx}[] = {{")
+            for pc in pcs:
+                slots = ["NULL"] * 4
+                for m, x in emitted_variants[pc]:
+                    slots[(m << 1) | x] = f"{base_name(pc)}_M{m}X{x}"
+                lines.append(f"    {{ 0x{pc:06X}u, {{ {', '.join(slots)} }} }},")
+            lines.append("};")
+    lines.append("const RamImageDesc g_ram_images[] = {")
+    if not images:
+        lines.append("    { 0, 0u, 0u, 0ull, NULL, NULL, 0u },")
+    for idx, (rr, compiled) in enumerate(images):
+        pcs = [pc for pc, modes in emitted_variants.items()
+               if modes and rr.pc24 <= pc < rr.pc24 + len(rr.data)] if compiled else []
+        ents = f"s_ram_image_entries_{idx}" if pcs else "NULL"
+        off = (rr.pc24 & 0xFFFF) + (0x10000 if (rr.pc24 >> 16) == 0x7F else 0)
+        lines.append(f"    {{ 0, 0x{off:05X}u, {len(rr.data)}u, 0x{fnv1a64(rr.data):016X}ull, s_ram_image_bytes_{idx}, "
+                     f"{ents}, {len(pcs)}u }},  /* {'wram' if compiled else 'overlay, interpreted'} ${rr.pc24:06X} */")
+    lines.extend(["};", "",
+                  "const unsigned g_ram_image_count = " + (str(len(images)) if images else "0") + "u;", ""])
+    return lines
 
 
 def emit_dispatch_table(manifest: ProgramManifest, emitted_variants: Mapping,
                         name_for_pc: Mapping[int, str],
                         inline_arg_map: Mapping[int, int],
                         ram_routines=(),
-                        module_prefix: str | None = None) -> str:
+                        module_prefix: str | None = None,
+                        ram_overlays=()) -> str:
     known_pcs = sorted({key.pc24 for key in manifest.nodes} |
                        {pc24 for pc24, modes in emitted_variants.items()
                         if modes})
@@ -883,6 +931,7 @@ def emit_dispatch_table(manifest: ProgramManifest, emitted_variants: Mapping,
         " sizeof(g_ram_routine_guards[0]));",
         "",
     ])
+    lines.extend(_emit_ram_image_table(ram_routines, ram_overlays, emitted_variants, base_name))
     return "\n".join(lines)
 
 
@@ -1286,6 +1335,7 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
             staging / "dispatch_v2.c",
             emit_dispatch_table(manifest, emitted, name_for_pc, inline_arg_map,
                                 ram_routines=_collect_ram_routines(parsed),
+                                ram_overlays=_collect_ram_overlays(parsed),
                                 module_prefix=module_prefix) +
             emit_aot_resume_table(staging / name for name in planned_bank_outputs) +
             emit_idle_loop_table(rom[:rom_size]))
