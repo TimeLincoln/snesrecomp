@@ -408,6 +408,9 @@ static void cpu_log_admit(Cart *cart, uint64_t start, uint32_t length, uint32_t 
     cart->logAccessStart = start;
     return;
   }
+  /* A DRAM refresh inside a general DMA that an HDMA halt of the same stretch has been logged past (both fall at one point):
+   * it takes the bus where the log ends, nothing published is moved. */
+  if (kind == SA1_CPU_CYCLE_REFRESH && cart->logCount && start < cart->logLastStart) start = cart->logEnd;
 #if CPU_LOG_CHECK
   if (cart->logCount && start < cart->logLastStart) {
     static int count_only = -1;

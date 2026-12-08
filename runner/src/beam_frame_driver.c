@@ -460,8 +460,16 @@ static void interrupt_log_sequence(uint64_t start, uint64_t refresh_mark, unsign
   if (extra && snes_refresh_at_beam()) point = snes_next_refresh(g_snes, refresh_mark);
   uint64_t t = start;
   bool placed = !extra;
+  /* The first cycle repeats the fetch the interrupted instruction predicted. A halt (HDMA, a general DMA) between that fetch
+   * and the interrupt put it before the halt in the log and the clock charges it after: the cycle is that entry, confirmed
+   * where it is, and the sequence goes on from the clock. */
+  const Cart *const cart = g_snes->cart;
+  uint64_t first = start;
+  if (cart->logPred && cart->logPredStart < start && cart->logPredLength == len[0] && cart->logPredAddress == (adr[0] & 0xFFFFFFu) &&
+      cart->logEnd == start + len[0])
+    first = cart->logPredStart;
   for (unsigned i = 0; i < n; i++) {
-    cpu_log_append(g_snes->cart, t, len[i], adr[i], SA1_CPU_CYCLE_BUS);
+    cpu_log_append(g_snes->cart, i ? t : first, len[i], adr[i], SA1_CPU_CYCLE_BUS);
     t += len[i];
     if (!placed && (point <= t || i + 1 == n)) {
       cpu_log_append(g_snes->cart, t, extra > 0xffffffffu ? 0xffffffffu : (uint32_t)extra, adr[i], SA1_CPU_CYCLE_REFRESH);

@@ -94,6 +94,20 @@ int main(void) {
   cpu_log_append(c, 3008, 8, 0xc00000, SA1_CPU_CYCLE_DMA);
   check(c->logOrderViolations == 0 && c->logCount == 2, "a halt note is not an entry; an equal start is in order");
 
+  /* a DRAM refresh inside a general DMA that an HDMA halt of the same stretch was logged past takes the bus where the log ends (on any
+   * board: no chip is involved); a DMA slot or a bus cycle that goes back is still a violation */
+  c = fresh();
+  cpu_log_append(c, 4000, 8, 0xc00000, SA1_CPU_CYCLE_DMA);
+  cpu_log_append(c, 4014, 18, 0x002100, SA1_CPU_CYCLE_DMA);          /* the HDMA hold at the refresh's point */
+  cpu_log_append(c, 4010, 40, 0xc00001, SA1_CPU_CYCLE_REFRESH);      /* the refresh at 4010, logged after it */
+  check(c->logOrderViolations == 0 && c->logCount == 3 && c->logLastStart == 4032 && c->logEnd == 4072,
+        "a refresh behind the log's latest start goes to the log's end");
+  cpu_log_append(c, 4020, 8, 0xc00002, SA1_CPU_CYCLE_DMA);
+  check(c->logOrderViolations == 1, "a DMA slot behind the log's latest start is still a violation");
+  c = fresh();
+  cpu_log_append(c, 3000, 8, 0x008000, SA1_CPU_CYCLE_BUS);
+  cpu_log_append(c, 3008, 8, 0xc00000, SA1_CPU_CYCLE_DMA);
+
   /* nothing is inferred from a backward jump: without a restart, an append that goes back (far or near) is a violation */
   cpu_log_append(c, 5000000, 8, 0x008000, SA1_CPU_CYCLE_BUS);
   cpu_log_append(c, 10, 8, 0x008000, SA1_CPU_CYCLE_BUS);
