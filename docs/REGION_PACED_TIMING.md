@@ -101,9 +101,9 @@ internal cycles before the write from the instruction's published clocks. The mu
 reads): the unit steps once per cycle number the access reports; with compiled I/O on, the cycles compiled instructions ran
 (`cpu->cycles`, the figure the interpreter's own count is checked against) are added to that numbering before an interpreted step or
 a compiled-I/O access, and a load/store's data access is numbered as the instruction's cycles so far less its own bytes. Kept with
-the interpreter (`io_ok` false): $3000-$37FF (SA-1 I-RAM, Super FX registers and RAM: allowing them moves a general-DMA/HDMA halt in
-the SA-1's log, because more code then stays compiled and a compiled instruction's HDMA placement reads `snes_next_refresh` from a beam
-that compiled code has not synced since 792 clocks earlier), read-modify-write of the ALU registers, emulation mode, word accesses at $xxFFFF.
+the interpreter (`io_ok` false): read-modify-write of the ALU registers, emulation mode, word accesses at $xxFFFF.
+The SA-1 I-RAM / Super FX window ($3000-$37FF) runs compiled too: the interpreted step's cycle record is stored when an instruction ends
+in compiled I/O (an instruction with internal cycles keeps the compiled replay), and an HDMA edge's halt reads the beam from the edge's clock.
 Unit test: `S-CIO` in tests/interp816/bridge_test.c compares each form against the interpreted instruction.
 
 MMIO guards do not access a device register to decide whether to fall back.

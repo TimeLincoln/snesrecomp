@@ -4496,7 +4496,7 @@ int main(int argc, char **argv) {
         {"LDA long", 0xAF, 4, 2, 0, 'A'}, {"STA long", 0x8F, 4, 2, 1, 'A'},
         {"LDA dp", 0xA5, 2, 3, 0, 'A'}, {"STA dp", 0x85, 2, 3, 1, 'A'}, {"INC dp", 0xE6, 2, 3, 2, 'I'},
       };
-      static const uint32_t regs[] = { 0x2140, 0x2141, 0x2142, 0x217E, 0x2118, 0x2137, 0x2100, 0x2180, 0x4016, 0x4212, 0x4200, 0x4310, 0x437E, 0x420B, 0x420C, 0x4801 };
+      static const uint32_t regs[] = { 0x2140, 0x2141, 0x2142, 0x217E, 0x2118, 0x2137, 0x2100, 0x2180, 0x4016, 0x4212, 0x4200, 0x4310, 0x437E, 0x420B, 0x420C, 0x4801, 0x3000, 0x3123, 0x37F0 };
       unsigned cases = 0;
       for (unsigned f = 0; f < sizeof forms / sizeof *forms; f++)
       for (int wide = 0; wide < 2; wide++)
@@ -4674,11 +4674,12 @@ int main(int argc, char **argv) {
       /* what stays with the interpreter */
       { memset(RAM, 0, MEMSZ); init_cpu(); g_c.emulation = 0;
         static const uint16_t refused[] = { 0x420E, 0x4220,
-                                            0x4380, 0x5000, 0x3000, 0x37FF, 0x2400 };
+                                            0x4380, 0x5000, 0x3800, 0x2400 };
         for (unsigned i = 0; i < sizeof refused / sizeof *refused; i++)
           CHECK(interp_bridge_io_ok(&g_c, refused[i], 0, 1, 1) == 0 && interp_bridge_io_ok(&g_c, refused[i], 0, 1, 0) == 0,
                 "S-CIO $%04X must stay with the interpreter", refused[i]);
         CHECK(interp_bridge_io_ok(&g_c, 0x2140, 0, 1, 0) == 1 && interp_bridge_io_ok(&g_c, 0x1FFF, 0, 1, 0) == 1, "S-CIO plain accesses allowed");
+        CHECK(interp_bridge_io_ok(&g_c, 0x3000, 0, 1, 2) == 1 && interp_bridge_io_ok(&g_c, 0x37FF, 0, 1, 0) == 1 && interp_bridge_io_ok(&g_c, 0x37FF, 0, 2, 0) == 0, "S-CIO $3000-$37FF allowed, a word across the end refused");
         CHECK(interp_bridge_io_ok(&g_c, 0x2140, 0x01, 1, 0) == 0, "S-CIO bank mismatch refused");
         CHECK(interp_bridge_io_ok(&g_c, 0x00FFFF, 0, 2, 0) == 0, "S-CIO word across the page edge refused");
         CHECK(interp_bridge_io_ok(&g_c, 0x4210, 0, 1, 1) == 0 && interp_bridge_io_ok(&g_c, 0x4210, 0, 1, 0) == 1, "S-CIO $4210 read only");

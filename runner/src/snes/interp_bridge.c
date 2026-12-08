@@ -6840,7 +6840,7 @@ static int cio_reg_ok(uint16_t a, int kind) {
     if (a >= 0x420B && a <= 0x420D) return 1;                   /* DMA and HDMA enable, memory speed (the DMA edge comes from the access's position) */
     if (a >= 0x4800 && a <= 0x4807) return 1;                   /* S-DD1 registers (the cart's own register file; its DMA hook runs inside the $420B write) */
     if (a >= 0x2200 && a < 0x2400) return 1;                    /* SA-1 registers, S-CPU side */
-    /* $3000-$37FF (SA-1 I-RAM, Super FX registers and RAM) stay with the interpreter: allowing them changes the SA-1 log (see below) */
+    if (a >= 0x3000 && a < 0x3800) return 1;                    /* SA-1 I-RAM, Super FX registers and RAM: the cart's own register file and RAM (its sync points are the interpreter's) */
     return 0;
 }
 
@@ -6938,7 +6938,7 @@ void interp_bridge_io_end(CpuState *cpu) {
         s_last_insn.n = s_ncycles;
         memcpy(s_last_insn.cycles, s_cycles, s_ncycles * sizeof *s_cycles);
     }
-    s_cio_last = true;
+    s_cio_last = !s_cio.internal && !s_cio.extra;   /* an instruction with internal cycles keeps the compiled replay: the interpreter lists them as cycles of their own */
     cpu_clock_charge(cpu, total);
     if (g_cpu_aot_master_credit_hook) g_cpu_aot_master_credit_hook(cpu, total);
 }
