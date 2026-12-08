@@ -3755,6 +3755,33 @@ int main(int argc, char **argv) {
       g_test_cart.logPublishes = false;
       g_test_snes.cart = saved_cart; }
 
+    /* S34c: STP keeps the CPU on itself, so the fetch that follows it is the STP's own, not the byte after: the log's anticipated
+     * entry is that fetch (a prediction of the next byte was wrong at every repeat: a halt between them put it out of order). */
+    { Cart *const saved_cart = g_test_snes.cart;
+      g_test_snes.cart = &g_test_cart;
+      g_test_cart.sa1 = (Sa1 *)(void *)&g_test_cart_sa1_placeholder;
+      g_test_cart.logPublishes = true;
+      g_test_cart.noteCpuCycle = note_cpu_cycle;
+      memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      static const uint8_t stp[] = {0xDB};
+      load(0x8000, stp, sizeof stp);
+      cpu_push_jsr_return_frame(&g_c);
+      g_c.master_cycles = 1000;
+      g_test_refresh_point = UINT64_MAX;
+      g_sync_n = 0;
+      interp_bridge_set_master_deadline(1000 + 40);
+      (void)interp_bridge_run(&g_c, 0x008000);
+      interp_bridge_set_master_deadline(0);
+      printf("S34c STP's anticipated fetch is the STP\n");
+      bool seen = false;
+      for (unsigned i = 0; i < g_sync_n && i < sizeof g_sync_log / sizeof *g_sync_log; i++)
+          if (g_sync_log[i].kind == SA1_CPU_CYCLE_NEXT) { seen = true; CHECK(g_sync_log[i].address == 0x008000, "STP: NEXT is %06X exp 008000", g_sync_log[i].address); break; }
+      CHECK(seen, "STP: no anticipated fetch logged (%u entries)", g_sync_n);
+      g_test_cart.noteCpuCycle = NULL;
+      g_test_cart.sa1 = NULL;
+      g_test_cart.logPublishes = false;
+      g_test_snes.cart = saved_cart; }
+
     /* S33: a line's HDMA inside a compiled (region-paced) instruction takes
      * the bus where it would inside the same instruction interpreted. The
      * fake body does what generated code does: cpu_aot_insn_begin, the

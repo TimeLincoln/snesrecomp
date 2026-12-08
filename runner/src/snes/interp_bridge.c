@@ -5397,7 +5397,9 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
         s_interp_running = &in;
         int _cyc = interp816_runOpcode(&in);   /* executes the opcode; pushes/pops frames */
         s_interp_running = running_before;
-        if (s_sa1_log) { s_ses_next_pc = ((uint32_t)in.k << 16) | in.pc; s_ses_next_known = true; s_ses_more = false; }
+        /* STP keeps the CPU on itself (below): the instruction after it is the STP again */
+        const uint32_t next_pc24 = in.stopped ? (pc_before & 0xFFFFFFu) : (((uint32_t)in.k << 16) | in.pc);
+        if (s_sa1_log) { s_ses_next_pc = next_pc24; s_ses_next_known = true; s_ses_more = false; }
         s_idle_poll_now = 0;
         if (s_interp_pctrace && steps < 4)
             fprintf(stderr, "[pctrace] step=%ld post-runOpcode cyc=%d pc=%02X:%04X\n",
@@ -5452,7 +5454,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
             if (s_sa1_log) {
                 /* The SA-1 may be brought up to here before the next instruction runs: the
                  * next cycle is its opcode fetch. */
-                bridge_sa1_insn_end(_master, cpu->master_cycles, ((uint32_t)in.k << 16) | in.pc);
+                bridge_sa1_insn_end(_master, cpu->master_cycles, next_pc24);
             }
             if (g_snes && g_snes->cart)
                 cart_sync_coprocessors(g_snes->cart, cpu->master_cycles);
