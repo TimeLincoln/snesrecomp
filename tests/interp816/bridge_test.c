@@ -4495,7 +4495,7 @@ int main(int argc, char **argv) {
         {"LDA long", 0xAF, 4, 2, 0, 'A'}, {"STA long", 0x8F, 4, 2, 1, 'A'},
         {"LDA dp", 0xA5, 2, 3, 0, 'A'}, {"STA dp", 0x85, 2, 3, 1, 'A'}, {"INC dp", 0xE6, 2, 3, 2, 'I'},
       };
-      static const uint32_t regs[] = { 0x2140, 0x2141, 0x2142, 0x217E };
+      static const uint32_t regs[] = { 0x2140, 0x2141, 0x2142, 0x217E, 0x2118, 0x2137, 0x2100, 0x2180 };
       unsigned cases = 0;
       for (unsigned f = 0; f < sizeof forms / sizeof *forms; f++)
       for (int wide = 0; wide < 2; wide++)
@@ -4619,7 +4619,7 @@ int main(int argc, char **argv) {
         CHECK(interp_bridge_io_ok(&g_c, 0x2140, 0x01, 1, 0) == 0, "S-CIO bank mismatch refused");
         CHECK(interp_bridge_io_ok(&g_c, 0x00FFFF, 0, 2, 0) == 0, "S-CIO word across the page edge refused");
         CHECK(interp_bridge_io_ok(&g_c, 0x1FFF, 0, 2, 0) == 0, "S-CIO word from WRAM into $2000 (not a register we run) refused");
-        CHECK(interp_bridge_io_ok(&g_c, 0x2140, 0, 2, 0) == 1 && interp_bridge_io_ok(&g_c, 0x20FF, 0, 2, 0) == 0 && interp_bridge_io_ok(&g_c, 0x217F, 0, 2, 0) == 0, "S-CIO APU word allowed, $20FF/$2100 word not (the first byte is not ours)");
+        CHECK(interp_bridge_io_ok(&g_c, 0x2140, 0, 2, 0) == 1 && interp_bridge_io_ok(&g_c, 0x20FF, 0, 2, 0) == 0 && interp_bridge_io_ok(&g_c, 0x217F, 0, 2, 0) == 1, "S-CIO APU word allowed, $20FF/$2100 word not (the first byte is not ours)");
                 g_c.emulation = 1;
         CHECK(interp_bridge_io_ok(&g_c, 0x2140, 0, 1, 0) == 0, "S-CIO emulation mode refused");
         g_c.emulation = 0; g_test_snes.aluCtr = 3;

@@ -6799,7 +6799,9 @@ static int cio_on(void) {
 /* kind: 0 read, 1 write, 2 read-modify-write. The register classes compiled code runs itself, one class per step of the job. */
 static int cio_reg_ok(uint16_t a, int kind) {
     (void)kind;
+    if (a >= 0x2100 && a < 0x2140) return 1;                    /* the PPU registers */
     if (a >= 0x2140 && a < 0x2180) return 1;                    /* the APU ports (and their mirrors) */
+    if (a >= 0x2180 && a < 0x2200) return 1;                    /* the WRAM port and open bus */
     return 0;
 }
 
