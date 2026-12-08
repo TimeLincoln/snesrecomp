@@ -4254,7 +4254,9 @@ static unsigned interp_op_len(uint8_t op, int mf, int xf) {
     return len;
 }
 
+#ifdef SNESRECOMP_RAM_PROBE
 unsigned rp_op_len(uint8_t op, int mf, int xf) { return interp_op_len(op, mf, xf); }
+#endif
 
 /* Where an opcode that does not transfer control falls through to. Program
  * counter increments wrap within the bank on the 65816. */

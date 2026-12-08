@@ -1,9 +1,14 @@
-/* Throwaway measurement probe for RAM-resident code (SNESRECOMP_RAM_PROBE=FILE). Not committed. */
+/* Measurement probe for RAM-resident code. Build with -DSNESRECOMP_RAM_PROBE=1, then run with SNESRECOMP_RAM_PROBE=FILE.
+ * Without the build flag g_rp_on is the constant 0, every hook is dead code and nothing is linked. */
 #ifndef RAM_PROBE_H
 #define RAM_PROBE_H
 #include <stdint.h>
 #include <stdbool.h>
+#ifdef SNESRECOMP_RAM_PROBE
 extern bool g_rp_on;
+#else
+#define g_rp_on 0
+#endif
 enum { RP_WRAM, RP_IRAM, RP_BWRAM, RP_OTHER, RP_NSP };
 enum { RK_NONE, RK_DMA, RK_MOVE, RK_STORE_I, RK_STORE_C, RK_SA1_STORE, RK_SA1_DMA, RK_SCPU_STORE, RK_N };
 void rp_write(int space, uint32_t off, uint8_t val, int kind);

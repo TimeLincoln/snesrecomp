@@ -1550,7 +1550,7 @@ static uint8_t bwram_read_raw(Sa1 *sa1, uint32_t address) {
   return sa1->bwram[mirror_offset(address, sa1->bwram_size)];
 }
 
-static int s_rp_bwk = RK_SCPU_STORE;
+static int s_rp_bwk __attribute__((unused)) = RK_SCPU_STORE;
 static void bwram_write_raw(Sa1 *sa1, uint32_t address, uint8_t data) {
   if (!sa1->bwram || !sa1->bwram_size) return;
   sa1->bwram[mirror_offset(address, sa1->bwram_size)] = data;
@@ -3800,7 +3800,7 @@ static void loop_visit(Sa1 *sa1, uint64_t target) {
 }
 
 /* RAM probe: where an SA-1 pc lives, if in I-RAM or BW-RAM */
-static bool rp_sa1_loc(const Sa1 *sa1, uint32_t pc, int *space, uint32_t *off) {
+static bool __attribute__((unused)) rp_sa1_loc(const Sa1 *sa1, uint32_t pc, int *space, uint32_t *off) {
   const uint8_t bank = (uint8_t)(pc >> 16), canon = bank & 0x7f; const uint16_t lo = (uint16_t)pc;
   if (canon < 0x40 && (lo < 0x800 || (lo >= 0x3000 && lo < 0x3800))) { *space = RP_IRAM; *off = lo & 0x7ffu; return true; }
   if (!sa1->bwram || !sa1->bwram_size) return false;
@@ -3808,7 +3808,7 @@ static bool rp_sa1_loc(const Sa1 *sa1, uint32_t pc, int *space, uint32_t *off) {
   if (bank >= 0x40 && bank < 0x50) { *space = RP_BWRAM; *off = mirror_offset(((uint32_t)(bank - 0x40) << 16) | lo, sa1->bwram_size); return true; }
   return false;
 }
-static void rp_sa1_commit(const Sa1 *sa1, uint32_t pc, uint8_t mx, uint32_t clocks) {
+static void __attribute__((unused)) rp_sa1_commit(const Sa1 *sa1, uint32_t pc, uint8_t mx, uint32_t clocks) {
   int sp; uint32_t off;
   if (!rp_sa1_loc(sa1, pc, &sp, &off)) { rp_sa1_other(clocks, pc); return; }
   uint8_t b[4];

@@ -230,6 +230,7 @@ static void hb_ctor(void) { hb_init(); }
 #error "handback stats need a supported constructor mechanism"
 #endif
 
+#ifdef SNESRECOMP_RAM_PROBE   /* compile-time opt-in (-DSNESRECOMP_RAM_PROBE=1); the probe is off in every normal build */
 /* ======================= RAM probe (throwaway; SNESRECOMP_RAM_PROBE=FILE) ======================= */
 #include "ram_probe.h"
 #include <string.h>
@@ -516,3 +517,4 @@ static void rp_init(void) {
 }
 static void rp_ctor(void) __attribute__((constructor));
 static void rp_ctor(void) { rp_init(); }
+#endif /* SNESRECOMP_RAM_PROBE */
