@@ -139,6 +139,58 @@ int main(void) {
     check(sa1_run_until(s, target, SA1_UNTIL_WRITE) == 0 && link.count == 0, "the unwatched stores that follow do not stop it");
     sa1_destroy(s);
   }
+
+  /* a raise before, inside and after a published block of instructions: the SA-1 runs to the block end stopping at its raise; the take edge is
+   * the first instruction boundary at or after the raise (before the block: the line is up when it starts, no stop; after it: no stop); the
+   * entries after the take edge are cut and the log equals one that never had them */
+  for (unsigned where = 0; where < 3; where++) {
+    static AnnounceChannel link; static uint8_t rom5[0x100000], bw5[0x8000], rom6[0x100000], bw6[0x8000];
+    memset(rom5, 0xea, sizeof rom5); memset(rom6, 0xea, sizeof rom6);
+    const uint8_t code[] = {0xa9, 0x80, 0x8d, 0x09, 0x22, 0xea, 0xea, 0xea};   /* LDA #$80, STA $2209 after 200 NOPs */
+    memcpy(rom5 + 200, code, sizeof code);
+    Sa1 *s = sa1_create(rom5, sizeof rom5, bw5, sizeof bw5), *full = sa1_create(rom5, sizeof rom5, bw5, sizeof bw5), *ref = sa1_create(rom6, sizeof rom6, bw6, sizeof bw6);
+    memset(&link, 0, sizeof link);
+    sa1_set_link(s, &link);
+    s->io.sa1_reset = full->io.sa1_reset = ref->io.sa1_reset = false;
+    s->cpu->k = 0; s->cpu->pc = 0x8000; s->cpu->e = 0; s->cpu->mf = 1; s->cpu->xf = 1; s->cpu->i = 1;
+    io_write_cpu(s, 0x2201, 0x80);
+    /* where the raise falls: measure it with a free run */
+    const uint64_t raise_at = (sa1_run_until(s, 400000, SA1_UNTIL_RAISE), link.e[link.head].time);
+    sa1_destroy(s);
+    s = sa1_create(rom5, sizeof rom5, bw5, sizeof bw5);
+    memset(&link, 0, sizeof link); sa1_set_link(s, &link); s->io.sa1_reset = false;
+    s->cpu->k = 0; s->cpu->pc = 0x8000; s->cpu->e = 0; s->cpu->mf = 1; s->cpu->xf = 1; s->cpu->i = 1;
+    io_write_cpu(s, 0x2201, 0x80);
+    const unsigned n = 6;
+    Insn ins[6];
+    uint64_t starts[6], ends[6], t = where == 0 ? raise_at + 100 : where == 1 ? raise_at - 20 : raise_at - 600;
+    const uint64_t i0 = t;
+    for (unsigned i = 0; i < n; i++) { make_insn(&ins[i]); starts[i] = t; publish(full, t, &ins[i]); t += ins[i].p.own; ends[i] = t; }
+    const uint64_t block_end = t;
+    sa1_note_cpu_cycle(full, t, 8, 0x008100, SA1_CPU_CYCLE_NEXT);
+    sa1_q_drain(full);
+    if (where == 0) {   /* before the block: the SA-1 has raised by the block's start, the line is up and announced: the block is not probed */
+      check(sa1_run_until(s, i0, SA1_UNTIL_RAISE) == SA1_UNTIL_RAISE && link.e[link.head].time <= i0, "raise before the block: seen by a run to the block's start");
+      sa1_destroy(s); sa1_destroy(full); sa1_destroy(ref);
+      continue;
+    }
+    const uint8_t r = sa1_run_until(s, block_end, SA1_UNTIL_RAISE);
+    unsigned kk = n;
+    if (r == SA1_UNTIL_RAISE) { kk = 0; while (kk < n && ends[kk] < link.e[link.head].time) kk++; }
+    if (where == 2) check(r == 0 && link.count == 0 && s->master_clock + 8 >= block_end, "raise after the block: no stop inside it, the run reaches the block end");
+    if (where == 1) {
+      check(r == SA1_UNTIL_RAISE && link.e[link.head].time >= i0 && link.e[link.head].time <= block_end, "raise inside the block: the run stopped at it");
+      check(kk < n && (kk == 0 || ends[kk - 1] < link.e[link.head].time) && ends[kk] >= link.e[link.head].time, "the take edge is the first boundary at or after the raise");
+      if (kk + 1 < n) {
+        for (unsigned i = 0; i <= kk; i++) publish(ref, starts[i], &ins[i]);
+        sa1_note_cpu_cycle(ref, starts[kk + 1], ins[kk + 1].p.len[0], ins[kk + 1].addr[0], SA1_CPU_CYCLE_NEXT);
+        sa1_q_drain(ref);
+        check(sa1_log_cut_after(full, starts[kk + 1]), "the cut after the take edge finds its entry");
+        check(same_ring(full, ref), "the instructions after the take edge are gone: the log is the one that never had them");
+      }
+    }
+    sa1_destroy(s); sa1_destroy(full); sa1_destroy(ref);
+  }
   /* no raise: a run to the target ends at the target, whatever the conditions */
   {
     static AnnounceChannel link; static uint8_t rom4[0x100000], bw4[0x8000];

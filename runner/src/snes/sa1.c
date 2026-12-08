@@ -3729,17 +3729,6 @@ static void loop_visit(Sa1 *sa1, uint64_t target) {
 /* The end of a step that made its instruction (or interrupt entry): everything after the opcode ran. Shared by the
  * interpreter (sa1_step) and by compiled instructions (sa1_compiled.inc), so the two tiers leave the same state at every
  * instruction edge (rule 1; designs/sa1-compile.md). `i_before`: the I flag at the instruction's start. */
-/* SNESRECOMP_SA1_STRESS_RAISE=N (test only; use with SNESRECOMP_SA1_COMPILED=0): every Nth SA-1 instruction raises the S-CPU IRQ flag
- * (and the N/2th after it clears it), at the clock the instruction ends. The SA-1's run does not depend on how the S-CPU's cycles are published, so the
- * raises fall at the same SA-1 clocks in per-instruction and block mode: the results of the two must be equal with raises inside blocks. */
-static unsigned g_sa1_stress_n = (unsigned)-1, g_sa1_stress_count, g_sa1_stress_from;
-static void sa1_stress_raise(Sa1 *sa1) {
-  if (g_sa1_stress_n == (unsigned)-1) { const char *e = getenv("SNESRECOMP_SA1_STRESS_RAISE"); g_sa1_stress_n = e ? (unsigned)strtoul(e, NULL, 10) : 0; const char *f = getenv("SNESRECOMP_SA1_STRESS_FROM"); g_sa1_stress_from = f ? (unsigned)strtoul(f, NULL, 10) : 0; if (!g_sa1_stress_n) return; }
-  if (g_sa1_stress_count < g_sa1_stress_from) { g_sa1_stress_count++; return; }
-  const unsigned c = ++g_sa1_stress_count % g_sa1_stress_n;
-  if (c == 0 && !sa1->io.cpu_irq_flag) { sa1->io.cpu_irq_flag = true; update_snes_irq(sa1); }          /* the raise */
-  else if (c == g_sa1_stress_n / 2 && sa1->io.cpu_irq_flag) { sa1->io.cpu_irq_flag = false; update_snes_irq(sa1); }   /* and the fall, so the line pulses */
-}
 static SA1_INLINE void sa1_step_end(Sa1 *sa1, bool interrupt, int cycles, uint32_t capture_pc, uint8_t capture_mx,
                                     uint8_t capture_e, uint64_t master_clock, bool i_before) {
     if (cycles < 1) cycles = 1;
@@ -3784,7 +3773,6 @@ static SA1_INLINE void sa1_step_end(Sa1 *sa1, bool interrupt, int cycles, uint32
     sa1->master_clock = sa1->ev_clock;
     if (sa1->dma.kind && !sa1->dma.active && sa1->master_clock >= sa1->dma.end) dma_retire(sa1);
     timer_advance(sa1, clocks);
-    if (__builtin_expect(g_sa1_stress_n != 0, 0)) sa1_stress_raise(sa1);
     interp816_account(INTERP816_DOMAIN_SA1,
                       clocks / SA1_MASTER_CLOCKS_PER_CPU_CYCLE);
     sa1->instructions++;
