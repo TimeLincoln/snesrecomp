@@ -1595,6 +1595,48 @@ fn analyze(
                     summary
                 }
             };
+            // --unproven-calls: the continuation after an unproven call is compiled without the analysis having seen
+            // it (the strict decode stops at the call). Decode it as the emitter will (widths preserved), summarize
+            // that graph, and compile the node only if the continuation is clean: no reason beyond the unproven call
+            // itself and no dynamic or unresolved edge. Its demands and extent replace the truncated ones, so the
+            // callees of the continuation get nodes of their own.
+            let mut summary = summary;
+            if inputs.unproven_calls
+                && summary.disposition == "aot_eligible"
+                && summary.reasons.iter().any(|r| r == "unproven_callee_exit")
+            {
+                let probe_env = DecodeEnv {
+                    stop_on_unknown_callee_exit: false,
+                    ..env.clone()
+                };
+                let probe = catch_unwind(AssertUnwindSafe(|| {
+                    decode_function(rom, bank, pc, key.m, key.x, end, &probe_env)
+                }));
+                let mut clean = false;
+                if let Ok(probe) = probe {
+                    let ps = summarize(key, &probe, inputs, rom, mapping, &poisoned, unstable);
+                    let own = |r: &String| {
+                        r == "unproven_callee_exit"
+                            || r == "truncated_call_continuation"
+                            || r.starts_with("unproven_call_at_")
+                    };
+                    clean = !probe.authority_conflict
+                        && ps.reasons.iter().all(own)
+                        && ps.demands.iter().all(|d| d.resolution == "aot_exact" || (d.kind == "direct_call" && d.resolution == "lle_exact"))
+                        && probe.unresolved_indirects.is_empty()
+                        && probe.suppressed_indirect_calls.is_empty();
+                    if clean {
+                        summary.demands = ps.demands;
+                        summary.instruction_count = ps.instruction_count;
+                        summary.min_pc24 = ps.min_pc24;
+                        summary.max_pc24 = ps.max_pc24;
+                    }
+                }
+                if !clean {
+                    summary.disposition = "lle_only";
+                    summary.reasons.push("unvetted_continuation".to_string());
+                }
+            }
             if summary
                 .reasons
                 .iter()
