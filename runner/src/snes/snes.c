@@ -832,6 +832,7 @@ static uint32_t snes_hdma_halt(const Snes *snes, uint64_t trigger, uint32_t work
       g_snes_hdma_edge_hook(trigger, &start, &preempted)) {
     const uint32_t halt = (uint32_t)snes_dma_halt_clocks(start, work, preempted, &startup, NULL);
     const uint64_t at = snes_halt_log_start(snes, start);
+    desync_halt_place(HALT_HDMA_EDGE, cpu_log_board_class(snes->cart), start, at);
     snes_note_halt(snes, at, halt);
     snes_note_hdma_cycles(snes, at, at + startup, work, at + halt);
     extern void interp_bridge_halt_done(uint64_t length) __attribute__((weak));
@@ -845,10 +846,12 @@ static uint32_t snes_hdma_halt(const Snes *snes, uint64_t trigger, uint32_t work
     const uint64_t floor = interp_bridge_halt_floor ? interp_bridge_halt_floor() : 0u;
     /* inside a general DMA the request comes at the beam's clock; the DMA's slots lie in the log later by the lead of the
      * instruction that started it (with the CPU clock's charge) and the refreshes they crossed */
+    const uint64_t requested = trigger;
     if (snes->dma->dmaBusy) trigger += (s_master_clock_charge_hook ? s_dma_note_lead : 0u) + s_dma_refresh_shift;
     if (floor > trigger) trigger = floor;
     if (snes->dma->dmaBusy) snes_dma_slot_cut(snes, trigger);   /* the part of the slot in flight that lies before the halt comes first */
     const uint64_t at = snes_halt_log_start(snes, trigger);
+    desync_halt_place(HALT_HDMA_REQ, cpu_log_board_class(snes->cart), requested, at);
     snes_note_halt(snes, at, work + 18u);
     snes_note_hdma_cycles(snes, at, at + 18u, work, at + work + 18u);
     if (snes->dma->dmaBusy) snes_dma_slot_resume(at + work + 18u);
@@ -2021,6 +2024,7 @@ static void snes_write_reg_apply(Snes *snes, uint16_t adr, uint8_t val) {
           extern uint32_t interp_bridge_sa1_log_shift(void) __attribute__((weak));
           const uint32_t shift = interp_bridge_sa1_log_shift ? interp_bridge_sa1_log_shift() : 0u;
           s_dma_note_lead = start - now + shift;
+          desync_halt_place(HALT_DMA, cpu_log_board_class(snes->cart), start, start + shift);
           snes_note_halt(snes, start + shift, dma_master);
         }
         { static int dma_log = -1;

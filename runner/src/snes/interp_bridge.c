@@ -10,6 +10,7 @@
 #include <time.h>
 #include "interp_bridge.h"
 #include "cpu_log.h"
+#include "desync.h"
 extern bool cpu_log_check_clock(Cart *cart, uint64_t clock, uint64_t in_flight) __attribute__((weak));   /* tests link the bridge without the cart */
 #include "interp_handback_stats.h"  /* SNESRECOMP_HANDBACK_STATS hooks (off by default) */
 #include "cpu_plain_rom_read.h"
@@ -299,6 +300,9 @@ static uint64_t s_ses_halts, s_ses_cut, s_ses_refresh_shared, s_ses_clamped;
 static void ses_publish_refresh(uint64_t at, uint32_t adr) {
     const Cart *c = g_snes->cart;
     if (c->logRefreshEnd > at && c->logRefreshStart < at + 40u) { s_ses_refresh_shared++; return; }
+#if DESYNC_CHECK_BUILD   /* the refresh's scheduled clock: the refresh point at or before the cycle end it is published at */
+    desync_halt_place(HALT_REFRESH, cpu_log_board_class(c), snes_next_refresh(g_snes, at - 1363u), at);
+#endif
     cpu_log_append(g_snes->cart, at, 40u, adr, SA1_CPU_CYCLE_REFRESH);
 }
 static void ses_publish_next(uint64_t at, uint32_t pc) {
@@ -423,15 +427,18 @@ static bool bridge_code_byte(uint32_t adr, uint8_t *out);
 static unsigned long long s_ib_entries, s_ib_cycles, s_ib_fallback[8], s_ib_mismatch;
 static void bridge_ib_mismatch(unsigned k, unsigned length, bool has_adr, uint32_t adr) {
     s_ib_mismatch++;
-    if (s_ib.check_abort) {
-        fprintf(stderr, "INTERP_QUEUE mismatch: cycle %u of %u: made len %u adr %s%06X, entry len %u adr %06X\n", k, s_ib.n, length,
+    desync_note(DESYNC_QUEUE_MISMATCH);
+    if (s_ib.check_abort && (!desync_audit() || desync_audit_report(DESYNC_QUEUE_MISMATCH))) {
+        FILE *out = desync_audit() ? desync_audit_file() : stderr;
+        fprintf(out, "INTERP_QUEUE mismatch: cycle %u of %u: made len %u adr %s%06X, entry len %u adr %06X\n", k, s_ib.n, length,
                 has_adr ? "" : "(internal) ", (unsigned)adr, k < s_ib.n ? (unsigned)s_ib.len[k] : 0u, k < s_ib.n ? (unsigned)s_ib.addr[k] : 0u);
         extern uint32_t g_interp816_cur_pc;
-        fprintf(stderr, "  pc %06X entry:", (unsigned)g_interp816_cur_pc);
-        for (unsigned i = 0; i < s_ib.n; i++) fprintf(stderr, " %u@%06X", (unsigned)s_ib.len[i], (unsigned)s_ib.addr[i]);
-        fprintf(stderr, "\n  bytes:");
-        for (unsigned i = 0; i < 4; i++) { uint8_t b = 0; const bool ok = bridge_code_byte(g_interp816_cur_pc + i, &b); fprintf(stderr, " %s%02X", ok ? "" : "?", b); }
-        fprintf(stderr, "\n");
+        fprintf(out, "  pc %06X entry:", (unsigned)g_interp816_cur_pc);
+        for (unsigned i = 0; i < s_ib.n; i++) fprintf(out, " %u@%06X", (unsigned)s_ib.len[i], (unsigned)s_ib.addr[i]);
+        fprintf(out, "\n  bytes:");
+        for (unsigned i = 0; i < 4; i++) { uint8_t b = 0; const bool ok = bridge_code_byte(g_interp816_cur_pc + i, &b); fprintf(out, " %s%02X", ok ? "" : "?", b); }
+        fprintf(out, "\n");
+        if (desync_audit()) { if (rtl_timing_audit_context) rtl_timing_audit_context(out, "queue_mismatch"); return; }
         abort();
     }
 }
@@ -477,8 +484,14 @@ static void bridge_sa1_insn_end(uint64_t own_clocks, uint64_t end, uint32_t next
     s_ses_active = false;
     s_ses_next_done = false;
     if (s_confirm.left) s_confirm.left--;
-#if CPU_LOG_CHECK
-    if (cpu_log_check_clock && g_snes && g_snes->cart) cpu_log_check_clock(g_snes->cart, end, 0);
+#if CPU_LOG_CHECK   /* per interpreted instruction: counted in check builds only (a release build pays nothing) */
+    if (g_snes && g_snes->cart) {   /* the clock never runs ahead of the log at an instruction boundary (cpu_log_check_clock's rule) */
+        const uint64_t frontier = cpu_log_frontier(g_snes->cart);
+        if (__builtin_expect(frontier && end > frontier, 0)) {
+            desync_note(DESYNC_LOG_AHEAD);
+            if (cpu_log_check_clock) cpu_log_check_clock(g_snes->cart, end, 0);
+        }
+    }
 #endif
 }
 
@@ -1526,6 +1539,7 @@ static int      s_irq_hold = 0;
  * AOT bounce. A rewritten/non-local return from that AOT root must resume the
  * owning interpreter's guest call chain. */
 static int      s_interp_bridge_depth = 0;
+int interp_bridge_audit_depth(void) { return s_interp_bridge_depth; }   /* the audit report: 0 = compiled code (or idle), n = nested interpreter runs */
 static int      s_interp_bounce_owner_depth = 0;
 /* Region-paced AOT reports each actual instruction-clock increment once.
  * Queue it beside interpreted instruction credit; elapsed bounce spans also
@@ -3341,7 +3355,7 @@ static void bridge_alog_close(const CpuState *cpu, uint32_t next_pc24, bool at_b
             bool differs = n != s_alog.n;
             for (unsigned i = 0; !differs && i < n; i++)
                 if (ex[i].kind != s_alog.cy[i].kind || ex[i].addr != s_alog.cy[i].addr) differs = true;
-            if (differs) { s_alog.prefix_differs++; if (s_ib.check_abort) bridge_ib_mismatch(n < s_ib.n ? n : s_ib.n, 0, false, 0); }
+            if (differs) { s_alog.prefix_differs++; desync_note(DESYNC_QUEUE_PREFIX); if (s_ib.check_abort) bridge_ib_mismatch(n < s_ib.n ? n : s_ib.n, 0, false, 0); }
             n = s_alog.n;
         }
         else {
@@ -3634,7 +3648,7 @@ static void bridge_aot_capture_install(void) {
         s_ib.on = on && ib_env && cart->noteCpuPattern;
         if (!s_ib.on) s_ib.published = false;
         static int qc_env = -1;   /* cached: this runs at every interp_bridge_run_ex2, and an uncached getenv scans the environment */
-        if (qc_env < 0) qc_env = getenv("SNESRECOMP_INTERP_QUEUE_CHECK") != NULL;
+        if (qc_env < 0) qc_env = getenv("SNESRECOMP_INTERP_QUEUE_CHECK") != NULL || (DESYNC_CHECK_BUILD && desync_audit());
         s_ib.check_abort = qc_env;
     }
     if (on) bridge_ses_report_once();
