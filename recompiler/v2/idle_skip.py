@@ -9,11 +9,17 @@ no hook is emitted.
 """
 from __future__ import annotations
 
+import os
 from typing import Optional, Sequence
 
 import snes65816 as d
 from v2 import idle_loops as il
 from v2 import poll_loops as pl
+
+def idle_skip_enabled() -> bool:
+    """SNESRECOMP_EMIT_IDLE_SKIP: on by default; =0 turns the compiled idle skip off."""
+    return os.environ.get('SNESRECOMP_EMIT_IDLE_SKIP', '') != '0'
+
 
 _LOAD = {'LDA': 'A', 'LDX': 'X', 'LDY': 'Y'}
 _CMP = {'CMP': 'A', 'CPX': 'X', 'CPY': 'Y'}

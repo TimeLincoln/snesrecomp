@@ -1950,7 +1950,7 @@ def emit_function(rom: bytes, bank: int, start: int,
                             rom, bank, taken.pc & 0xFFFF, di_insn.addr & 0xFFFF,
                             getattr(di_insn, 'm_flag', key.m) & 1,
                             getattr(di_insn, 'x_flag', key.x) & 1) if (taken.pc & 0xFFFF) <= (di_insn.addr & 0xFFFF) else None
-                        if _pw is None and os.environ.get('SNESRECOMP_EMIT_IDLE_SKIP') not in (None, '', '0') \
+                        if _pw is None and _idle_skip.idle_skip_enabled() \
                                 and (taken.pc & 0xFFFF) <= (di_insn.addr & 0xFFFF):
                             # Idle skip (v2/idle_skip.py): a table wait loop whose iteration is provably idempotent.
                             _pw = _idle_skip.hook_line(

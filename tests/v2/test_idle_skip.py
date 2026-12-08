@@ -1,4 +1,4 @@
-"""Compiled idle skip (SNESRECOMP_EMIT_IDLE_SKIP): the back edge of a table wait loop calls interp_bridge_idle_loop_ff only
+"""Compiled idle skip (on by default; SNESRECOMP_EMIT_IDLE_SKIP=0 turns it off): the back edge of a table wait loop calls interp_bridge_idle_loop_ff only
 when an iteration is provably idempotent (guard 3). The runtime side (stops at the next event exactly as spinning does) is
 the bridge test's "compiled tier's entry" case (tests/interp816/bridge_test.c, S30)."""
 from _helpers import make_lorom_bank0
@@ -13,9 +13,9 @@ CARRY = bytes([0x8A, 0xA6, 0x10, 0xF0, 0xFB, 0x60])      # TXA / LDX $10 / BEQ h
 
 def _emit(code, on, monkeypatch):
     if on:
-        monkeypatch.setenv('SNESRECOMP_EMIT_IDLE_SKIP', '1')
-    else:
         monkeypatch.delenv('SNESRECOMP_EMIT_IDLE_SKIP', raising=False)
+    else:
+        monkeypatch.setenv('SNESRECOMP_EMIT_IDLE_SKIP', '0')
     return emit_function(make_lorom_bank0({0x8000: code}), bank=0, start=0x8000, entry_m=1, entry_x=1)
 
 
@@ -23,7 +23,7 @@ def test_idempotent_loop_skips(monkeypatch):
     assert HOOK in _emit(WAIT, True, monkeypatch)
 
 
-def test_off_by_default(monkeypatch):
+def test_switch_off(monkeypatch):
     assert 'interp_bridge_idle_loop_ff' not in _emit(WAIT, False, monkeypatch)
 
 

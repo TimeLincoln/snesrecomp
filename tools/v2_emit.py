@@ -26,6 +26,7 @@ from snes65816 import (  # noqa: E402
     set_rom_image_size,
     set_rom_mapping,
 )
+from v2.idle_skip import idle_skip_enabled  # noqa: E402
 from v2.link_closure import assert_closed  # noqa: E402
 from v2.program_analysis import VariantKey  # noqa: E402
 from v2.program_emit import (  # noqa: E402
@@ -64,7 +65,7 @@ def _emit_switch_digest() -> str:
     parts = [f"aot_deny_gate={int(bool(os.environ.get('SNESRECOMP_EMIT_AOT_DENY_GATE')))}"]
     if unproven_calls_enabled():
         parts.append("unproven_calls=1")
-    if os.environ.get("SNESRECOMP_EMIT_IDLE_SKIP") not in (None, "", "0"):
+    if idle_skip_enabled():
         parts.append("idle_skip=1")
     return "\0".join(parts)
 

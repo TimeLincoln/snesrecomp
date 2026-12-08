@@ -31,15 +31,21 @@ def test_every_emitter_switch_is_in_the_cache_key():
 
 def test_each_switch_changes_the_digest(monkeypatch):
     v2_emit = importlib.import_module("v2_emit")
+    # unproven calls and idle skip are on by default (=0 turns them off); the deny gate is opt-in
+    monkeypatch.delenv("SNESRECOMP_EMIT_AOT_DENY_GATE", raising=False)
     for name in v2_emit.EMIT_SWITCHES:
-        monkeypatch.delenv(name, raising=False)
+        if name != "SNESRECOMP_EMIT_AOT_DENY_GATE":
+            monkeypatch.setenv(name, "0")
     seen = {v2_emit._emit_switch_digest()}
     for name in v2_emit.EMIT_SWITCHES:
         monkeypatch.setenv(name, "1")
         digest = v2_emit._emit_switch_digest()
         assert digest not in seen, name
         seen.add(digest)
-        monkeypatch.delenv(name)
+        if name == "SNESRECOMP_EMIT_AOT_DENY_GATE":
+            monkeypatch.delenv(name)
+        else:
+            monkeypatch.setenv(name, "0")
 
 
 def test_legacy_key_text_is_unchanged(monkeypatch):
@@ -47,6 +53,8 @@ def test_legacy_key_text_is_unchanged(monkeypatch):
     switch list existed stay valid."""
     v2_emit = importlib.import_module("v2_emit")
     monkeypatch.delenv("SNESRECOMP_EMIT_AOT_DENY_GATE", raising=False)
+    monkeypatch.setenv("SNESRECOMP_EMIT_UNPROVEN_CALLS", "0")
+    monkeypatch.setenv("SNESRECOMP_EMIT_IDLE_SKIP", "0")
     assert v2_emit._emit_switch_digest() == "aot_deny_gate=0"
     monkeypatch.setenv("SNESRECOMP_EMIT_AOT_DENY_GATE", "yes")
     assert v2_emit._emit_switch_digest() == "aot_deny_gate=1"
