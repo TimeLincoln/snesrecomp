@@ -208,7 +208,8 @@ def _install_ram_routines(rom: bytes, parsed):
             buf += b"\x00" * 8   # guard pad (outside the reloc region)
             register_reloc_region((rr.pc24 >> 16) & 0xFF, rr.pc24 & 0xFFFF,
                                   len(rr.data), base)
-            roots.append(VariantKey(rr.pc24, rr.entry_m, rr.entry_x))
+            for e_pc24, e_m, e_x in rr.entry_variants():
+                roots.append(VariantKey(e_pc24, e_m, e_x))
     return bytes(buf), tuple(roots)
 
 

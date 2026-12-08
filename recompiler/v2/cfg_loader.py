@@ -71,10 +71,18 @@ class RamRoutine:
     path decodes it unchanged; runtime dispatch is guarded by a live byte-match
     (g_ram_routine_guards). Source of truth: tier2_coverage.json ram_routines[]
     (deterministic, terminated entries only)."""
-    pc24: int          # absolute 24-bit WRAM entry (bank $7E/$7F)
+    pc24: int          # absolute 24-bit WRAM entry (bank $7E/$7F); for a v2 line the image base
     entry_m: int       # entry M flag to emit + gate on
     entry_x: int       # entry X flag to emit + gate on
     data: bytes        # captured snapshot (length = routine length)
+    # v2 (`ram_routine <space>:<base> <MmXn> <hash16> <hexbytes> [entries=<pc24>:<MmXn>,...]`, written by tools/compile_list/ram_seed.py,
+    # designs/ram-code-aot.md section 3): the image's identity and every entry observed in it. A v1 line has no hash and one entry.
+    space: str = "wram"
+    image_hash: int = 0                      # FNV-1a 64 of the bytes (0: v1 line)
+    entries: tuple = ()                      # ((pc24, m, x), ...); empty: the single entry (pc24, entry_m, entry_x)
+
+    def entry_variants(self):
+        return self.entries or ((self.pc24, self.entry_m, self.entry_x),)
 
 
 @dataclass
@@ -1119,6 +1127,38 @@ def load_bank_cfg(path: str) -> BankCfg:
                 continue
 
             # ram_routine <pc24> <MmXn> <hexbytes>
+            if head == 'ram_routine' and len(tokens) >= 5:
+                # v2: ram_routine <space>:<base> <MmXn> <hash16> <hexbytes> [entries=<pc24>:<MmXn>,...]
+                space, _, base_tok = tokens[1].partition(':')
+                if space != 'wram' or not base_tok or len(tokens) > 6:
+                    raise ValueError(
+                        f"{path}: ram_routine v2 needs wram:<base> <MmXn> <hash16> "
+                        f"<hexbytes> [entries=...], got: {stripped!r}")
+                pc24 = _parse_hex(base_tok) & 0xFFFFFF
+                mx = _parse_mx(tokens[2])
+                if mx is None or not _HEX_RE.match(tokens[3]) or len(tokens[3]) != 16:
+                    raise ValueError(f"{path}: ram_routine v2 bad variant or hash in {stripped!r}")
+                hexbytes = tokens[4]
+                if len(hexbytes) % 2 != 0 or not _HEX_RE.match(hexbytes):
+                    raise ValueError(f"{path}: ram_routine bad hexbytes in {stripped!r}")
+                data = bytes.fromhex(hexbytes)
+                if not data or (pc24 >> 16) not in (0x7E, 0x7F):
+                    raise ValueError(f"{path}: ram_routine {pc24:06X} needs bytes and a $7E/$7F base")
+                entries = []
+                if len(tokens) == 6:
+                    if not tokens[5].startswith('entries='):
+                        raise ValueError(f"{path}: ram_routine v2 trailing token {tokens[5]!r}")
+                    for part in tokens[5][len('entries='):].split(','):
+                        epc, _, emx = part.partition(':')
+                        em = _parse_mx(emx)
+                        e24 = _parse_hex(epc) & 0xFFFFFF
+                        if em is None or not (pc24 <= e24 < pc24 + len(data)):
+                            raise ValueError(f"{path}: ram_routine entry {part!r} is outside its image")
+                        entries.append((e24, em[0], em[1]))
+                cfg.ram_routines.append(
+                    RamRoutine(pc24=pc24, entry_m=mx[0], entry_x=mx[1], data=data, space=space,
+                               image_hash=int(tokens[3], 16), entries=tuple(entries)))
+                continue
             if head == 'ram_routine':
                 if len(tokens) != 4:
                     raise ValueError(
