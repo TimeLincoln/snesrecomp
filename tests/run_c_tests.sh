@@ -801,6 +801,13 @@ echo "=== RAM-code write tracking: SA-1 I-RAM/BW-RAM (S-CPU port, SA-1 stores, S
     -o "$OUT/ram_code_sa1_write_test"
 "$OUT/ram_code_sa1_write_test"
 
+echo "=== RAM images and the wait-loop contract (ram_image_at, ram_region_gen) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" \
+    "$ROOT/tests/ram_code/ram_images_test.c" "$ROOT/runner/src/ram_images.c" "$ROOT/runner/src/ram_code_track.c" \
+    -o "$OUT/ram_images_test"
+"$OUT/ram_images_test"
+
 echo "=== RAM-code capture recorder: ranges, entries, versions, image bytes ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \

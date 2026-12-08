@@ -1,4 +1,5 @@
 #include "ram_code_track.h"
+#include "ram_images.h"
 #include "common_cpu_infra.h"
 #include "diagnostics/replay_session.h"
 #include "audio_trace.h"
@@ -1359,6 +1360,7 @@ Snes *SnesInit(const uint8 *data, int data_size) {
    * -- same call, same moment, before snes_reset(). */
   cpu_state_init(&g_cpu, g_ram);
   rct_set_clock(&g_cpu.master_cycles);
+  ram_images_set_memory(RCT_WRAM, g_ram, sizeof g_ram);
   g_snes->cart->cpuOpenBus = &g_cpu.open_bus;
   g_snes_cpu = g_snes->cpu;
   g_dma = g_snes->dma;

@@ -294,6 +294,7 @@ endfunction()
 set(SNESRECOMP_RUNNER_SOURCES
     ${SNESRECOMP_RUNNER_ROOT}/src/common_cpu_infra.c
     ${SNESRECOMP_RUNNER_ROOT}/src/ram_code_track.c
+    ${SNESRECOMP_RUNNER_ROOT}/src/ram_images.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/ram_code_capture.c
     ${SNESRECOMP_RUNNER_ROOT}/src/common_rtl.c
     ${SNESRECOMP_RUNNER_ROOT}/src/widescreen.c
