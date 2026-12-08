@@ -1629,7 +1629,8 @@ static int      s_interp_bounce_recomp_base = -1;
  * to the step ring's -- so attribution never depends on what was armed. */
 uint32_t g_interp_wlog_pc24 = 0;
 /* The PC of the instruction making the access now: the compiled one that began last, or the interpreter's step. */
-uint8_t interp_bridge_debug_peek(uint32_t adr) { return g_snes ? snes_read(g_snes, adr) : 0; }   /* SNESRECOMP_SA1_READ_PROF: the bytes of a reading instruction */
+#pragma weak snes_read
+uint8_t interp_bridge_debug_peek(uint32_t adr) { return g_snes && snes_read ? snes_read(g_snes, adr) : 0; }   /* SNESRECOMP_SA1_READ_PROF: the bytes of a reading instruction */
 uint32_t interp_bridge_current_pc24(void) { return s_aot_insn.cpu ? s_aot_insn.pc24 : g_interp_wlog_pc24; }
 static uint32_t s_lle_bounce_exclusions[16];
 static size_t   s_lle_bounce_exclusion_count;
@@ -1701,12 +1702,88 @@ static uint32_t idle_loop_hash(const uint8_t *p, unsigned len) {
 
 /* The table entries for the loop at pc24 decoded with (m, x), as [*first,
  * *first + count); 0 when there are none or the bytes differ. */
+/* Loops in WRAM matched to their ROM source (designs/architecture.md: RAM code matched to ROM images by hash). A game copies a wait loop
+ * into RAM and runs it there; its bytes are those of a loop the ROM scan proved (the table has every such loop of the image, keyed by
+ * ROM offset with a hash of its bytes). The loop at a WRAM head is found by hashing the bytes there at every length and looking the
+ * hash up in an index of the table; a match is used only when the bytes are equal to the ROM's (idle_loop_cost compares them again on
+ * every call, the guard). No match: no entry, as for any loop not in the table. SNESRECOMP_IDLE_RAM_MATCH=0 turns it off. */
+static const uint8_t *s_idle_ram_bytes;   /* set by idle_loop_find when the entries returned are a WRAM loop's: its bytes in WRAM */
+static uint32_t *s_idle_hidx;             /* table entry indexes sorted by hash */
+static unsigned s_idle_hidx_n;
+static const IdleLoopTable *s_idle_hidx_for;
+typedef struct IdleRamMemo { uint32_t pc24; uint8_t mx, valid, n, snap[32]; IdleLoopEntry e[4]; } IdleRamMemo;
+static IdleRamMemo s_idle_ram_memo[256];
+static unsigned long long s_idle_ram_stats[4];   /* lookups, memo hits, matches, refused (no ROM source) */
+void interp_bridge_idle_ram_stats(unsigned long long out[4]) { memcpy(out, s_idle_ram_stats, sizeof s_idle_ram_stats); }
+static int idle_ram_match_enabled(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SNESRECOMP_IDLE_RAM_MATCH"); on = !(e && e[0] == '0'); }
+    return on;
+}
+static inline int idle_loop_ram_head(uint32_t pc24) {
+    const uint8_t bank = (uint8_t)(pc24 >> 16);
+    const uint16_t a = (uint16_t)pc24;
+    return s_idle_loops && ((bank == 0x7E || bank == 0x7F) || ((bank < 0x40 || (bank >= 0x80 && bank < 0xC0)) && a < 0x2000)) && idle_ram_match_enabled();
+}
+static const uint8_t *idle_wram_ptr(uint32_t pc24, unsigned len) {
+    if (!g_snes || !g_snes->ram) return NULL;
+    const uint8_t bank = (uint8_t)(pc24 >> 16);
+    const uint32_t a = (uint16_t)pc24;
+    uint32_t off;
+    if (bank == 0x7E) off = a; else if (bank == 0x7F) off = 0x10000u + a;
+    else if (a < 0x2000) off = a; else return NULL;
+    if ((a + len > 0x10000u && (bank == 0x7E || bank == 0x7F)) || (bank != 0x7E && bank != 0x7F && a + len > 0x2000u)) return NULL;
+    return g_snes->ram + off;
+}
+static int idle_hidx_cmp(const void *x, const void *y) {
+    const IdleLoopEntry *a = &s_idle_hidx_for->entries[*(const uint32_t *)x], *b = &s_idle_hidx_for->entries[*(const uint32_t *)y];
+    return a->hash < b->hash ? -1 : a->hash > b->hash;
+}
+static unsigned idle_loop_find_ram(uint32_t pc24, uint8_t mx, const IdleLoopEntry **first) {
+    const IdleLoopTable *t = s_idle_loops;
+    if (!t || !g_snes || !g_snes->cart || !g_snes->cart->rom) return 0;
+    const uint8_t *p = idle_wram_ptr(pc24, 32);
+    if (!p) return 0;
+    if (s_idle_hidx_for != t) {
+        free(s_idle_hidx);
+        s_idle_hidx = (uint32_t *)malloc((size_t)t->count * sizeof *s_idle_hidx);
+        s_idle_hidx_for = t;
+        s_idle_hidx_n = s_idle_hidx ? t->count : 0;
+        for (unsigned i = 0; i < s_idle_hidx_n; i++) s_idle_hidx[i] = i;
+        if (s_idle_hidx_n) qsort(s_idle_hidx, s_idle_hidx_n, sizeof *s_idle_hidx, idle_hidx_cmp);
+    }
+    s_idle_ram_stats[0]++;
+    IdleRamMemo *m = &s_idle_ram_memo[(pc24 ^ (pc24 >> 9)) & 255u];
+    if (!(m->valid && m->pc24 == pc24 && m->mx == mx && !memcmp(m->snap, p, 32))) {
+        m->valid = 1; m->pc24 = pc24; m->mx = mx; m->n = 0; memcpy(m->snap, p, 32);
+        uint32_t h = 0x811C9DC5u;
+        for (unsigned len = 1; len <= 32; len++) {
+            h = (h ^ p[len - 1]) * 0x01000193u;
+            if (len < 3) continue;
+            unsigned lo = 0, hi = s_idle_hidx_n;
+            while (lo < hi) { const unsigned mid = (lo + hi) / 2; if (t->entries[s_idle_hidx[mid]].hash < h) lo = mid + 1; else hi = mid; }
+            for (; lo < s_idle_hidx_n && t->entries[s_idle_hidx[lo]].hash == h && m->n < 4; lo++) {
+                const IdleLoopEntry *e = &t->entries[s_idle_hidx[lo]];
+                if (e->len != len || e->mx != mx || (uint64_t)e->rom_offset + len > g_snes->cart->romSize || memcmp(p, g_snes->cart->rom + e->rom_offset, len)) continue;
+                m->e[m->n++] = *e;
+                break;   /* one entry per length: the same bytes elsewhere in the ROM are the same loop */
+            }
+        }
+    } else s_idle_ram_stats[1]++;
+    if (!m->n) { s_idle_ram_stats[3]++; return 0; }
+    s_idle_ram_stats[2]++;
+    s_idle_ram_bytes = p;
+    *first = m->e;
+    return m->n;
+}
+
 static unsigned idle_loop_find(uint32_t pc24, uint8_t mx,
                                const IdleLoopEntry **first) {
     const IdleLoopTable *t = s_idle_loops;
+    s_idle_ram_bytes = NULL;
     if (!t) return 0;
     const int64_t off = idle_loop_rom_offset(pc24, 1);
-    if (off < 0) return 0;
+    if (off < 0) return idle_loop_ram_head(pc24) ? idle_loop_find_ram(pc24, mx, first) : 0;
     unsigned lo = 0, hi = t->count;
     while (lo < hi) {
         const unsigned mid = (lo + hi) / 2;
@@ -1774,10 +1851,17 @@ static int idle_loop_cost(const IdleLoopEntry *e, const IdleLoopRegs *r,
                           IdleLoopCost *c) {
     const IdleLoopTable *t = s_idle_loops;
     if (e->n_steps == 0 || e->n_steps > IDLE_FF_MAX_STEPS) return 0;
+    if (s_idle_ram_bytes) {
+        /* a WRAM loop matched to its ROM source (idle_loop_find_ram): the guard is the bytes in WRAM equal to the ROM's, now */
+        if (!g_snes->cart->rom || (uint64_t)e->rom_offset + e->len > g_snes->cart->romSize ||
+            memcmp(s_idle_ram_bytes, g_snes->cart->rom + e->rom_offset, e->len) != 0)
+            return 0;
+    } else {
     const int64_t off = idle_loop_rom_offset(((uint32_t)r->pb << 16) | r->pc, e->len);
     if (off < 0 || (uint32_t)off != e->rom_offset ||
         idle_loop_hash(g_snes->cart->rom + off, e->len) != e->hash)
         return 0;
+    }
     memset(c, 0, sizeof *c);
     c->n = e->n_steps;
     c->lap_ok = 1;
@@ -5111,7 +5195,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
             ((pc_before ^ edge_from) & 0xFF0000u) == 0 &&
             (uint16_t)pc_before < (uint16_t)edge_from &&
             (uint16_t)((uint16_t)edge_from - (uint16_t)pc_before) < 64u &&
-            idle_loop_head_bit(pc_before) && cpu->master_cycles >= idle_ff_retry) {
+            (idle_loop_head_bit(pc_before) || idle_loop_ram_head(pc_before)) && cpu->master_cycles >= idle_ff_retry) {
             const long skipped = bridge_idle_ff_interp(cpu, &in, pc_before, steps,
                                                        step_cap, qring, idle_cost, run,
                                                        &idle_ff_retry);

@@ -1139,6 +1139,7 @@ typedef struct {
     unsigned flushes, interpreted; uint64_t stalls; double apu;
     uint32_t ram_sum; uint64_t skipped, mismatches;
 } FfRun;
+static int g_ff_ram;   /* 1: the loop runs from a copy in WRAM ($7E:2000), its ROM source at $00:8900; 2: the copy has one byte changed */
 static struct { int i, m, x; uint16_t d, xr, sp; uint64_t span, irq_at, hdma_at, hdma_stall;
                 uint16_t start; uint32_t hdma_store; uint64_t hdma_then; } g_ff;
 static FfRun ff_run(const uint8_t *code, int len, int table) {
@@ -1152,6 +1153,14 @@ static FfRun ff_run(const uint8_t *code, int len, int table) {
     load(0x8900, code, len);
     RAM[0x2140] = 0xAA;                       /* an APU port that reads non-zero */
     RAM[0x7E2000] = 0;
+    uint8_t *const saved_ram = g_test_snes.ram;
+    const uint32_t saved_rom_size = g_test_cart.romSize;
+    if (g_ff_ram) {
+        memcpy(RAM + 0x7E2000, code, (size_t)len);
+        if (g_ff_ram == 2) RAM[0x7E2001] ^= 1u;
+        g_test_snes.ram = RAM + 0x7E0000;
+        g_test_cart.romSize = 0x10000;
+    }
     interp_bridge_reset_dynamic_cache();
     interp_bridge_select_idle_loops(table ? &g_ff_table : NULL);
     g_c.master_cycles = 1000;
@@ -1171,10 +1180,11 @@ static FfRun ff_run(const uint8_t *code, int len, int table) {
     g_test_stall_then = g_ff.hdma_then ? g_ff.hdma_then : UINT64_MAX;
     g_s18_steps = 0;
     g_interp_bridge_pc_hook = s18_count;
-    r.rc = interp_bridge_run_until_quiescent(&g_c, 0x008900u + g_ff.start);
+    r.rc = interp_bridge_run_until_quiescent(&g_c, g_ff_ram ? 0x7E2000u : 0x008900u + g_ff.start);
     g_interp_bridge_pc_hook = NULL;
     interp_bridge_set_master_deadline(0);
     interp_bridge_select_idle_loops(NULL);
+    g_test_snes.ram = saved_ram; g_test_cart.romSize = saved_rom_size;
     interp_bridge_idle_ff_stats(&st1);
     cpu_mirrors_to_p(&g_c);
     r.master = g_c.master_cycles; r.cycles = g_c.cycles;
@@ -1437,6 +1447,12 @@ static void idle_loop_ff_cases(void) {
           g_ff.span = spans[k];
           ff_case(what, wait_dp, sizeof wait_dp, spans[k] < 1000 ? 2 : 1);
       } }
+
+    printf("[S30] a RAM copy of a table loop is taken (its bytes match the ROM source), a modified copy is not\n");
+    g_ff.span = 50000;
+    g_ff_ram = 1; ff_case("RAM copy", wait_dp, sizeof wait_dp, 1);
+    g_ff_ram = 2; ff_case("modified RAM copy", wait_dp, sizeof wait_dp, 0);
+    g_ff_ram = 0;
 
     printf("[S30] the H-IRQ is taken at the same boundary and clock\n");
     g_test_snes.hIrqEnabled = true;

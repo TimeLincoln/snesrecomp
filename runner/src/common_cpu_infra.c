@@ -148,6 +148,10 @@ static void rtl_report_execution_at_exit(void) {
         (unsigned long long)bw[7], (unsigned long long)bw[8], (unsigned long long)bw[9],
         (unsigned long long)bw[10], (unsigned long long)bw[13], (unsigned long long)bw[11], (unsigned long long)bw[14], (unsigned long long)bw[12], (unsigned long long)bw[15]);
   }
+  { extern void interp_bridge_idle_ram_stats(unsigned long long out[4]) __attribute__((weak));
+    unsigned long long rs[4] = {0};
+    if (interp_bridge_idle_ram_stats) interp_bridge_idle_ram_stats(rs);
+    if (rs[0]) fprintf(stderr, "{\"snesrecomp_idle_ram\":{\"lookups\":%llu,\"memo_hits\":%llu,\"matched\":%llu,\"no_rom_source\":%llu}}\n", rs[0], rs[1], rs[2], rs[3]); }
   /* The SA-1 poll wait (snes/sa1_poll_bridge.inc): calls, waits, laps skipped, log cuts (a write inside the run), runs that reached their end with no write, refusals. */
   extern void interp_bridge_sa1_poll_stats(void *out) __attribute__((weak));
   if (interp_bridge_sa1_poll_stats) {
