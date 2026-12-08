@@ -311,6 +311,25 @@ void snes_beam_frame_driver_deadlines(uint64_t *deadline, uint64_t *hard) {
   if (hard) *hard = s_hard_deadline;
 }
 
+/* Late NMI watch (rule 4/6). While NMI is off and RDNMI is set, an NMI enable ($4200 bit 7) is taken after the next instruction.
+ * The slice used to be one instruction long for this, a hard stop at every edge. It is now an ordinary refresh slice, armed:
+ * the $4200 write is the event (g_snes_nmi_enable_hook) and pulls the stop to now, so the running tier ends the slice at the
+ * instruction edge after the writing instruction, exactly where the one-instruction slice ended. Armed only for a slice the
+ * field loop runs itself (not inside an interrupt handler: the hook is disarmed while one runs). */
+static bool s_nmi_armed, s_nmi_hit;
+static void nmi_enable_event(void) {
+  if (!s_nmi_armed || s_nmi_hit) return;
+  s_nmi_hit = true;
+  const uint64_t now = g_cpu.master_cycles ? g_cpu.master_cycles : 1u;
+  s_deadline = s_hard_deadline = now;
+  interp_bridge_set_master_deadline(now);
+}
+static void nmi_watch_arm(bool on) {
+  s_nmi_armed = on;
+  s_nmi_hit = false;
+  g_snes_nmi_enable_hook = on ? nmi_enable_event : NULL;
+}
+
 /* The instructions a slice starts: the last one decides the field's NMI. */
 static void (*s_prev_pc_hook)(uint32_t pc24, int m_flag, int x_flag);
 static uint64_t s_last_dma; /* g_snes_dma_charged as the last instruction started */
@@ -559,8 +578,11 @@ static int edge_irq_inplace(uint32_t edge_pc24, uint64_t *next_deadline, uint32_
   const uint8_t m0 = g_cpu.m_flag, x0 = g_cpu.x_flag, e0 = g_cpu.emulation;
   const uint64_t hard = s_hard_deadline;
   const uint32_t vector = interrupt_enter(false);
+  const bool was_armed = s_nmi_armed;   /* a handler run is not watched (take_interrupt's runs are not either) */
+  if (was_armed) nmi_watch_arm(false);
   set_slice_deadline(s_slice_frame_end, s_slice_frame_end);
   (void)interp_bridge_run_interrupt_nested(&g_cpu, vector);
+  if (was_armed) nmi_watch_arm(true);
   snes_refresh_charge();
   /* The handler ran inside a running frame: the owner's stop PC (update_resume_pc) is that frame's entry, not the
    * handler's return address. The RTI says where the handler returned to. */
@@ -710,14 +732,20 @@ static void run_frame_exact(void) {
     if (!s_wai_halted && !irq_wanted()) {
       /* While a late NMI is possible, one instruction per slice. */
       const bool watch = !booting && late_nmi_possible() && late_steps < BFD_MAX_LATE_NMI_STEPS;
+      /* A host that reads the clock after every slice (slice_end) still gets one-instruction slices; otherwise the watch is an
+       * event on a refresh slice (s_nmi_armed). */
+      const bool step = watch && s_hooks && s_hooks->slice_end;
       const uint64_t before = g_cpu.master_cycles;
-      uint64_t deadline = watch ? before + 1u : next_refresh_stop(before);
+      uint64_t deadline = step ? before + 1u : next_refresh_stop(before);
       if (deadline > cpu_end) deadline = cpu_end;
       /* A refresh stop before the field end: only the field end is hard. */
-      if (run_slice(deadline, watch || deadline >= frame_end ? deadline : frame_end))
+      nmi_watch_arm(watch && !step);
+      if (run_slice(deadline, step || deadline >= frame_end ? deadline : frame_end))
         slices--;
+      const bool hit = s_nmi_hit;
+      nmi_watch_arm(false);
       if (!s_wai_halted) finish_nmi_approach(frame_end);
-      if (watch && g_cpu.master_cycles > before && g_cpu.master_cycles < frame_end) {
+      if ((step || hit) && g_cpu.master_cycles > before && g_cpu.master_cycles < frame_end) {
         late_steps++;
         slices--;
         if (g_snes->nmiEnabled && g_snes->rdnmiPending) {
@@ -728,7 +756,7 @@ static void run_frame_exact(void) {
         }
         continue;
       }
-      if (!watch && deadline < cpu_end && g_cpu.master_cycles > before && g_cpu.master_cycles < cpu_end) {
+      if (!step && deadline < cpu_end && g_cpu.master_cycles > before && g_cpu.master_cycles < cpu_end) {
         slices--; /* a refresh stop, not a park */
         continue;
       }

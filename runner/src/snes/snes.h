@@ -241,6 +241,9 @@ void snes_set_ppu_beam_enabled(Snes *snes, bool enabled);
  * frame, freezing the guest. Default: enabled (the beam latches). Host policy,
  * not guest state: kept out of the Snes struct and so out of savestates. */
 void snes_set_raster_irq_beam_enabled(bool enabled);
+/* Called by a $4200 write that sets NMITIMEN.7 while RDNMI is still set (a late NMI enable). The beam frame driver sets it
+ * for the slice it watches for one; NULL otherwise. */
+extern void (*g_snes_nmi_enable_hook)(void);
 /* RDNMI ownership is independent of IRQ/HDMA and field observers. Frame
  * hosts supplying inNmi pulses select false at setup to avoid a second beam
  * edge. Default true; host policy, outside serialized guest state. */

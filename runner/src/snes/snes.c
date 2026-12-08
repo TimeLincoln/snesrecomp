@@ -688,6 +688,8 @@ extern int snes_event_timeline_on(void) __attribute__((weak));
 #define SNES_EVLOG(m, k, a, b) do { if (snes_event_log && snes_event_timeline_on()) snes_event_log((m), (k), (a), (b)); } while (0)
 enum { EVK_AUTOJOY_START = 9, EVK_HDMA_SETUP = 7, EVK_HDMA_LINE = 8 }; /* = SnesEventKind in event_timeline.h */
 
+void (*g_snes_nmi_enable_hook)(void);
+
 static void snes_line_start_events(Snes *snes, uint32_t v) {
   if (v == 225u && snes->ppu) ppu_checkOverscan(snes->ppu);
   if (v == snes_vblank_line(snes)) {
@@ -1668,6 +1670,9 @@ static void snes_write_reg_apply(Snes *snes, uint16_t adr, uint8_t val) {
         }
       }
       snes->nmiEnabled = val & 0x80;
+      /* NMI enabled while RDNMI is set: the host's one event for a late NMI (rule 6: the change pulls the next stop to
+       * now; nothing is tested per instruction). */
+      if ((val & 0x80) && snes->rdnmiPending && g_snes_nmi_enable_hook) g_snes_nmi_enable_hook();
       if(!snes->hIrqEnabled && !snes->vIrqEnabled) {
         snes->inIrq = false;
       }
