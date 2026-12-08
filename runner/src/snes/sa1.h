@@ -44,7 +44,7 @@ struct AnnounceChannel;
  * checks the fill at its sync points (sa1_queue_high); a full queue on append is an assertion. */
 void sa1_queue_enable(Sa1 *sa1);
 bool sa1_queue_high(const Sa1 *sa1);
-void sa1_queue_stats(const Sa1 *sa1, uint64_t out[4]);   /* entry high-water mark, entries replayed, full-queue assertions, pattern high-water mark */
+void sa1_queue_stats(const Sa1 *sa1, uint64_t out[6]);   /* entry high-water mark, entries replayed, full-queue assertions, pattern high-water mark, value entries appended, value high-water mark */
 void sa1_catch_up_stats(uint64_t out[16]);   /* catch-ups made, by who asked: 4 and 5 are the S-CPU's register and memory writes */
 void sa1_set_link(Sa1 *sa1, struct AnnounceChannel *link);   /* the two-way queue link (cart_load) */
 uint64_t sa1_frontier(const Sa1 *sa1);   /* the clock the SA-1 has run to (no catch-up) */

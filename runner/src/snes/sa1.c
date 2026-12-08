@@ -94,7 +94,7 @@ static uint64_t g_why_skip[2];       /* instructions the loop engine skipped (cl
 static uint8_t g_why_stop;           /* why the compiled run ended: what the interpreter's next steps are for (debug; sa1_compiled.inc) */
 static uint8_t g_gm_out, g_qz_why;   /* grant audit (debug): what grant_make did last (0 not called, 1 made, 2 until inside the window, 3 no bound known, 4 grants off, 5 made inside an open wait), and why loop_quiet_until gave 0 */
 static uint8_t s_cu_why;
-static uint64_t s_cu_count[16];   /* catch-ups made, by who asked (s_cu_why): the S-CPU's register and memory writes are 4 and 5 */             /* who asked for a catch-up (debug) */
+static uint64_t s_cu_count[16];   /* catch-ups made, by who asked (s_cu_why): the S-CPU's register and memory reads are 4 and 5, its writes 12 and 13 */             /* who asked for a catch-up (debug) */
 typedef struct Sa1RomWord {
   uint32_t word;              /* address of the word's even byte */
   uint64_t start;             /* master clock its read may start */
@@ -253,6 +253,11 @@ struct Sa1 {
   struct Sa1QPat *qp;
   uint32_t q_head, q_count, q_max, q_cap, qp_head, qp_count, qp_max, qp_cap;
   bool q_draining;
+  /* The S-CPU's value entries: its writes to I-RAM and BW-RAM while the SA-1 is behind, with the value, applied by the SA-1 when its clock reaches
+   * the write's clock (sa1_sync_now). The SA-1 sees the old value until then; every S-CPU look at the SA-1's memory or registers catches it up first. */
+  struct Sa1QWrite *wq;
+  uint32_t wq_head, wq_count, wq_max;
+  uint64_t wq_appended;
   struct AnnounceChannel *link;   /* the cartridge's chip -> S-CPU queue (cart_load), NULL with SNESRECOMP_TWO_WAY=0 */
   uint8_t *rom;
   uint32_t rom_size;
@@ -726,6 +731,17 @@ typedef struct Sa1QPat { Sa1Pattern pat; uint32_t addr[SA1_PATTERN_MAX]; bool ha
 #define SA1_Q_HIGH (SA1_Q_CAP / 4 * 3)
 #define SA1_QP_CAP 8192u
 #define SA1_QP_HIGH (SA1_QP_CAP / 4 * 3)
+typedef struct Sa1QWrite { uint64_t time; uint16_t address; uint8_t bank, data; } Sa1QWrite;
+static void sa1_wq_apply(Sa1 *sa1, const Sa1QWrite *w);
+/* A restart of the timeline drops what the SA-1 had not reached: the writes it holds are made now, in order (they are the S-CPU's). */
+static void sa1_wq_flush_direct(Sa1 *sa1) {
+  while (sa1->wq_count) {
+    const Sa1QWrite w = sa1->wq[sa1->wq_head];
+    sa1->wq_head = (sa1->wq_head + 1) % SA1_Q_CAP; sa1->wq_count--;
+    sa1_wq_apply(sa1, &w);
+  }
+  sa1->wq_head = 0;
+}
 static uint64_t s_q_full_asserts, s_q_replayed;
 static void sa1_note_cpu_pattern_now(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat);
 static void sa1_note_cpu_cycle_now(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t address, Sa1CpuCycleKind kind);
@@ -735,10 +751,11 @@ void sa1_queue_enable(Sa1 *sa1) {
   sa1->qp = (Sa1QPat *)calloc(SA1_QP_CAP, sizeof(Sa1QPat));
   if (!sa1->q || !sa1->qp) { free(sa1->q); free(sa1->qp); sa1->q = NULL; sa1->qp = NULL; return; }
   sa1->q_cap = SA1_Q_CAP; sa1->qp_cap = SA1_QP_CAP;
+  if (!getenv("SNESRECOMP_SA1_WRITEQ_OFF")) sa1->wq = (Sa1QWrite *)calloc(SA1_Q_CAP, sizeof(Sa1QWrite));
 }
-bool sa1_queue_high(const Sa1 *sa1) { return sa1 && (sa1->q_count >= SA1_Q_HIGH || sa1->qp_count >= SA1_QP_HIGH); }
+bool sa1_queue_high(const Sa1 *sa1) { return sa1 && (sa1->q_count >= SA1_Q_HIGH || sa1->qp_count >= SA1_QP_HIGH || sa1->wq_count >= SA1_Q_HIGH); }
 void sa1_catch_up_stats(uint64_t out[16]) { memcpy(out, s_cu_count, sizeof s_cu_count); }
-void sa1_queue_stats(const Sa1 *sa1, uint64_t out[4]) { out[0] = sa1 ? sa1->q_max : 0; out[1] = s_q_replayed; out[2] = s_q_full_asserts; out[3] = sa1 ? sa1->qp_max : 0; }
+void sa1_queue_stats(const Sa1 *sa1, uint64_t out[6]) { out[4] = sa1 ? sa1->wq_appended : 0; out[5] = sa1 ? sa1->wq_max : 0; out[0] = sa1 ? sa1->q_max : 0; out[1] = s_q_replayed; out[2] = s_q_full_asserts; out[3] = sa1 ? sa1->qp_max : 0; }
 static void sa1_q_full(const Sa1 *sa1, const char *which) {
   s_q_full_asserts++;
   fprintf(stderr, "[sa1q] %s queue full on append: entries %u (high mark %u, high-water %u), patterns %u (high mark %u, high-water %u)\n", which,
@@ -2469,7 +2486,7 @@ uint8_t sa1_cpu_read(Sa1 *sa1, uint8_t bank, uint16_t address,
     const bool reg = canonical < 0x40 && address >= 0x2200 && address < 0x2400;
     const bool mem = (canonical < 0x40 && ((address >= 0x3000 && address < 0x3800) || (address >= 0x6000 && address < 0x8000))) || (bank >= 0x40 && bank < 0x50);
     /* a verified loop writes no memory: what the S-CPU reads there is the same whatever the SA-1 has run */
-    if (reg || (mem && !loop_cert(sa1, sa1->sync_clock))) { s_cu_why = reg ? 4 : 5; sa1_catch_up(sa1); }
+    if (reg || (mem && (sa1->wq_count || !loop_cert(sa1, sa1->sync_clock)))) { s_cu_why = reg ? 4 : 5; sa1_catch_up(sa1); }
   }
   if (canonical < 0x40 && address >= 0x2200 && address < 0x2400)
     result = io_read_cpu(sa1, address, open_bus);
@@ -2487,13 +2504,25 @@ uint8_t sa1_cpu_read(Sa1 *sa1, uint8_t bank, uint16_t address,
 void sa1_cpu_write(Sa1 *sa1, uint8_t bank, uint16_t address, uint8_t data) {
   if (!sa1) return;
   sa1_q_drain(sa1);
+  const uint8_t old_open_bus = sa1->open_bus;
   sa1->open_bus = data;
   if (sa1->deferred) {
     const uint8_t canonical = bank & 0x7f;
     const bool reg = canonical < 0x40 && address >= 0x2200 && address < 0x2400;
     const bool mem = (canonical < 0x40 && ((address >= 0x3000 && address < 0x3800) || (address >= 0x6000 && address < 0x8000))) || (bank >= 0x40 && bank < 0x50);
     /* a write the loop's reads do not see, with the loop certain to go on to this clock: the SA-1 need not be there yet */
-    if (reg || (mem && (loop_scpu_hits(sa1, bank, address, false) || !loop_cert(sa1, sa1->sync_clock)))) { s_cu_why = reg ? 4 : 5; sa1_catch_up(sa1); }
+    if (mem && sa1->wq && !reg && !loop_scpu_hits(sa1, bank, address, false) && !sa1->deferred_bus_valid &&
+        (sa1->wq_count || !loop_cert(sa1, sa1->sync_clock))) {
+      /* a value entry: the SA-1 applies it when its clock reaches this one; until then it sees the old value */
+      if (sa1->wq_count >= SA1_Q_CAP) { s_q_full_asserts++; fprintf(stderr, "[sa1q] value queue full on append: %u entries\n", SA1_Q_CAP); abort(); }
+      Sa1QWrite *w = &sa1->wq[(sa1->wq_head + sa1->wq_count++) % SA1_Q_CAP];
+      w->time = sa1->sync_clock; w->bank = bank; w->address = address; w->data = data;
+      sa1->open_bus = old_open_bus;   /* the SA-1 gets it when it reaches the entry */
+      sa1->wq_appended++;
+      if (sa1->wq_count > sa1->wq_max) sa1->wq_max = sa1->wq_count;
+      return;
+    }
+    if (reg || (mem && (loop_scpu_hits(sa1, bank, address, false) || !loop_cert(sa1, sa1->sync_clock)))) { s_cu_why = reg ? 12 : 13; sa1_catch_up(sa1); }
   }
   if (loop_scpu_hits(sa1, bank, address, false)) { sa1->loop.cert = false; sa1->ext_writes++; }   /* after the catch-up: the SA-1 instructions before the write ran before it */
   uint8_t canonical = bank & 0x7f;
@@ -2730,6 +2759,7 @@ void sa1_destroy(Sa1 *sa1) {
   interp816_free(sa1->cpu);
   free(sa1->q);
   free(sa1->qp);
+  free(sa1->wq);
   free(sa1);
 }
 
@@ -2737,7 +2767,7 @@ void sa1_destroy(Sa1 *sa1) {
  * looked at. The SA-1's own machine state is the loaded state's. */
 void sa1_cpu_log_reset(Sa1 *sa1) {
   if (!sa1) return;
-  sa1->q_head = sa1->q_count = sa1->qp_head = sa1->qp_count = 0;   /* what the old timeline appended and nobody consumed is gone */
+  sa1->q_head = sa1->q_count = sa1->qp_head = sa1->qp_count = sa1->wq_head = sa1->wq_count = 0;   /* what the old timeline appended and nobody consumed is gone */
   memset(sa1->cpu_ring_on, 0, sizeof sa1->cpu_ring_on);
   memset(sa1->cpu_ring_before_end, 0, sizeof sa1->cpu_ring_before_end);
   sa1->cpu_ring_count = 0;
@@ -2748,6 +2778,7 @@ void sa1_cpu_log_reset(Sa1 *sa1) {
   sa1->has_predicted = false;
   sa1->idle_count = 0;
   sa1->idle_memories = 0;
+  sa1_wq_flush_direct(sa1);
   sa1->deferred = false;
   sa1->deferred_bus_valid = false;
   sa1c_restart(sa1);
@@ -2795,6 +2826,7 @@ void sa1_reset(Sa1 *sa1) {
   memset(&sa1->fetch, 0, sizeof(sa1->fetch));
   memset(&sa1->dma, 0, sizeof(sa1->dma));
   sa1->sync_clock = 0;
+  sa1_wq_flush_direct(sa1);
   sa1->deferred = false;
   sa1->deferred_bus_valid = false;
   sa1->gap_pending = false;
@@ -3809,7 +3841,7 @@ static void sa1_sync_timed(Sa1 *sa1, uint64_t master_clock) {
   sa1_sync_timed_impl(sa1, master_clock);
 }
 
-static void sa1_sync_now(Sa1 *sa1, uint64_t master_clock) {
+static void sa1_sync_now_raw(Sa1 *sa1, uint64_t master_clock) {
   if (!sa1) return;
   if (master_clock > sa1->sync_clock) sa1->sync_clock = master_clock;
   if (master_clock <= sa1->master_clock) {
@@ -3847,6 +3879,27 @@ static void sa1_sync_now(Sa1 *sa1, uint64_t master_clock) {
     sa1->instructions++;
     sa1->interrupt_vector_kind = 0;
   }
+}
+
+/* The SA-1 at `master_clock`: the S-CPU's value entries are applied in order, each when the SA-1 has run to the clock it was written at
+ * (what a catch-up before the write did). */
+static void sa1_sync_now(Sa1 *sa1, uint64_t master_clock) {
+  if (!sa1) return;
+  while (sa1->wq_count) {
+    const Sa1QWrite w = sa1->wq[sa1->wq_head];
+    sa1->wq_head = (sa1->wq_head + 1) % SA1_Q_CAP; sa1->wq_count--;
+    sa1->open_bus = w.data;   /* the catch-up before the write ran with the value on the bus */
+    sa1_sync_now_raw(sa1, w.time);
+    sa1_wq_apply(sa1, &w);
+  }
+  sa1->wq_head = 0;
+  sa1_sync_now_raw(sa1, master_clock);
+}
+static void sa1_wq_apply(Sa1 *sa1, const Sa1QWrite *w) {
+  const uint8_t canonical = w->bank & 0x7f;
+  sa1->open_bus = w->data;
+  if (canonical < 0x40 && w->address >= 0x3000 && w->address < 0x3800) iram_write(sa1, w->address, w->data, false);
+  else bwram_write_cpu(sa1, w->bank, w->address, w->data);
 }
 
 /* Bring the SA-1 to the latest clock the S-CPU asked for (what a sync at every instruction boundary would have done). */
@@ -3891,7 +3944,7 @@ void sa1_catch_up(Sa1 *sa1) {
  * The bus address is set at the catch-up (the latest one), as a sync at every call would have left it. */
 static bool loop_defer_ok(Sa1 *sa1, uint64_t T, uint32_t bus_address) {
   const Sa1Loop *L = &sa1->loop;
-  if (!L->cert || !L->visits || !L->cert_m || sa1->eager || sa1->noskip || sa1->nodeferloop) return false;
+  if (!L->cert || !L->visits || !L->cert_m || sa1->eager || sa1->noskip || sa1->nodeferloop || sa1->wq_count) return false;
   if (loop_scpu_hits(sa1, (uint8_t)(bus_address >> 16), (uint16_t)bus_address, true)) return false;
   uint8_t M = sa1->loop_mem;
   for (uint32_t i = 0; i < L->cert_m && i < L->visits && i < SA1_LOOP_VISITS; i++) M |= L->visit[(L->visits - 1 - i) % SA1_LOOP_VISITS].mem;
@@ -4002,7 +4055,7 @@ uint64_t sa1_cpu_irq_quiet_until(const Sa1 *sa1_in, uint64_t now) {
   if (!sa1 || !sa1_cpu_irq_enabled(sa1)) { s_iq[0]++; return UINT64_MAX; }
   if ((sa1->io.cpu_irq_enable && sa1->io.cpu_irq_flag) || (sa1->io.chdma_irq_enable && sa1->io.chdma_irq_flag)) { s_iq[1]++; return now; }
   if (sa1->io.sa1_reset || sa1->io.sa1_ready) { s_iq[2]++; return UINT64_MAX; }
-  if (!loop_cert(sa1, sa1->master_clock + 1)) { s_iq[3]++; return 0; }
+  if (sa1->wq_count || !loop_cert(sa1, sa1->master_clock + 1)) { s_iq[3]++; return 0; }
   const uint64_t tm = timer_clocks_to_match(sa1);
   if (tm == UINT64_MAX) { s_iq[5]++; return UINT64_MAX; }
   s_iq[4]++;
