@@ -3093,6 +3093,30 @@ int main(int argc, char **argv) {
       interp_bridge_set_master_deadline(0);
       g_test_resume_count = 0; g_s8r_frame = 0; }
 
+    /* S8h: an H/V IRQ falling inside a balanced run nested in a compiled frame is taken at the instruction boundary where
+     * it falls, as the compiled edges take it (irq_deadline_hit), not at the end of the run. The master deadline is far:
+     * only the IRQ line stops the run. The nested continuation must not run, and the unwind lands inside the run. */
+    { memset(RAM, 0, MEMSZ); init_cpu();
+      g_aot_nested_deadline = 1; g_after_nested_deadline = 0;
+      g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);
+      uint8_t scheduler[] = {0x22,0x00,0x81,0x00,0xa9,0x5a,0xad,0x20,0x00,0xd0,0xfb};
+      uint8_t nested[] = {0xEA,0xEA,0xEA,0xEA,0xEA,0xEA,0xEA,0xEA,0x6b};   /* 8 NOPs ; RTL */
+      load(0x8000,scheduler,sizeof scheduler); load(0x8300,nested,sizeof nested);
+      g_test_irq_latch = 40; g_test_snes.hIrqEnabled = true;
+      interp_bridge_set_master_deadline(1000000);
+      interp_bridge_set_irq_deadline(test_next_irq_latch);
+      int rc = interp_bridge_run_loop(&g_c,0x8000,0x8006,0x20,0);
+      uint32_t resume = interp_bridge_lle_resume_pc();
+      printf("S8h IRQ inside a nested balanced run is taken at its boundary\n");
+      CHECK(rc == 1 && g_after_nested_deadline == 0 && g_c.A != 0xdead,
+            "rc=%d after=%d A=%04X: the run went on past the IRQ", rc, g_after_nested_deadline, g_c.A);
+      CHECK(resume > 0x8300 && resume < 0x8308, "resume=$%06X exp inside the 8 NOPs", (unsigned)resume);
+      CHECK(g_c.master_cycles >= 40 && g_c.master_cycles < 120, "master=%llu exp stopped at the first boundary past 40, not at the run's end",
+            (unsigned long long)g_c.master_cycles);
+      interp_bridge_set_irq_deadline(NULL); interp_bridge_set_master_deadline(0);
+      g_test_irq_latch = 0; g_test_snes.hIrqEnabled = false; g_aot_nested_deadline = 0;
+    }
+
     /* A deadline inside scheduler -> AOT -> gap -> AOT belongs to the host,
      * not the nested gap's immediate bounce owner. Retain PHP/JSL and resume
      * the exact inner PC before any outer compiled continuation executes. */
@@ -3290,6 +3314,21 @@ int main(int argc, char **argv) {
       printf("S14 hook redirects %s to terminal RTS\n", i ? "JSR" : "LDA");
       CHECK(rc == 1 && g_c.S == 0x01FF, "rc=%d S=%04X", rc, g_c.S);
       CHECK(g_aot_called == 0, "abandoned call dispatched %d times", g_aot_called);
+    }
+    /* S14b: a run that switches stacks (TXS to another task's stack) and RTSes there has not returned to its caller:
+     * the other task's RTS leaves S above the entry watermark, but only the pop of the run's own frame (after the
+     * switch back) ends it. Without the stack-switch rule the first RTS exits with the other task's S. */
+    { memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0; g_c.m_flag = 0; g_c.x_flag = 0; cpu_mirrors_to_p(&g_c);
+      uint8_t sw[]   = {0xA2,0xFF,0x04, 0x9A, 0x60};              /* LDX #$04FF ; TXS ; RTS (into the other task) */
+      uint8_t task[] = {0xA9,0x42,0x00, 0xA2,0xFD,0x01, 0x9A, 0x60}; /* LDA #$0042 ; LDX #$01FD ; TXS ; RTS (back) */
+      load(0x8400, sw, sizeof sw); load(0x8500, task, sizeof task);
+      RAM[0x0500] = 0xFF; RAM[0x0501] = 0x84;                     /* the other task resumes at $8500 */
+      cpu_push_jsr_return_frame(&g_c);
+      int rc = interp_bridge_run(&g_c, 0x008400);
+      printf("S14b a stack switch inside the run does not end it at the other task's RTS\n");
+      CHECK(rc == 1 && g_c.S == 0x01FF, "rc=%d S=%04X exp 01FF", rc, g_c.S);
+      CHECK(g_c.A == 0x0042, "A=%04X: the other task's code did not run in the run", g_c.A);
     }
     /* Explicit capture semantics survive a generated low-bank mirror and
      * distinguish an ordinary continuation whose entry equals its site. */
