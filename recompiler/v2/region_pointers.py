@@ -81,7 +81,10 @@ def plan(insn, lines, cpu_cycles):
         refused.append(f"((({adr} >> 16) & 0x7Fu) < 0x40u && ({adr} & 0xFFFFu) >= 0x2000u && ({adr} & 0xFFFFu) < 0x6000u)")
     if width == 2:
         refused.append(f"({name}_target & 0xFFFFu) == 0xFFFFu")
-    prefix.append(f"if ({' || '.join(refused)}) {{ @FALLBACK@ }}")
+    # The target is in the register window: the emitter may put the compiled-I/O body (Rule 3) here, ahead of the handback; it
+    # gets the run-time target, its width and kind (STA writes) through this marker and drops it where the body cannot be made.
+    kind = 1 if insn.mnem == "STA" else 0
+    prefix.append(f"if ({' || '.join(refused)}) {{ @IO[{name}_target|{width}|{kind}]@ @FALLBACK@ }}")
 
     body = [f"uint32 {name}_pointer = cpu_read16_paced(cpu, 0x00, {name}_at);"]
     if long_pointer:

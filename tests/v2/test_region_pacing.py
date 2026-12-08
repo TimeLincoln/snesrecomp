@@ -365,3 +365,17 @@ def test_io_path_is_a_second_body_inside_the_guard():
         # the ordinary charge is not paid before the io accesses, and the handback is still there
         assert "cpu_add_aot_master_cycles" not in block[begin:end]
         assert "interp_tier_dispatch_tail" in block[goto:]
+
+
+def test_pointer_access_into_the_window_has_the_io_body_ahead_of_the_handback():
+    """A pointer access whose run-time target is in the register window (known from the pure preview) takes the compiled-I/O
+    body: io_ok on the target, the pointer reads and the access through interp_bridge_io_*, one charge at the end; the
+    handback follows it for what the runtime keeps."""
+    for code, access in (("B1 10 60", "interp_bridge_io_read8"), ("91 10 60", "interp_bridge_io_write8")):
+        block = _emit(code).split("L_8000_M1X1:", 1)[1].split("L_8002_M1X1:", 1)[0]
+        ok = block.index("interp_bridge_io_ok(")
+        pre = block.index("interp_bridge_io_precharge(", ok)
+        ptr = block.index("interp_bridge_io_read16(", pre)
+        acc = block.index(access + "(", ptr)
+        end = block.index("interp_bridge_io_end(cpu);", acc)
+        assert ok < pre < ptr < acc < end < block.index("interp_tier_dispatch_tail", end)

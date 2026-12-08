@@ -2740,8 +2740,6 @@ def emit_function(rom: bytes, bank: int, start: int,
                 f'RecompStackPop(); return interp_tier_dispatch_tail(cpu, '
                 f'{_transfer_target_expr(block_pc24, False)}, '
                 f'0x{block_pc24:06X}u, _entry_s, _hrv);')
-            for _prefix_line in _paced_plan[2]:
-                src.append('    ' + _prefix_line.replace('@FALLBACK@', _pointer_fallback))
             _fetch_last = rom_offset(bank, (_insn.addr + _insn.length - 1) & 0xFFFF)
             # The instruction's begin (shared by the ordinary path and the compiled-I/O path): the open-bus latch of the last fetch;
             # compiled from here on, reported as the interpreter reports each instruction (the bridge's PC hook); published at its
@@ -2754,6 +2752,28 @@ def emit_function(rom: bytes, bank: int, start: int,
                 if _board_consumes else None
             if _pub:
                 _begin_lines.append(_pub)
+            _tail_chk = [l.strip() for l in _paced_plan[1] if l.strip()]
+            _single_goto = bool(_tail_chk) and re.fullmatch(r'goto L_\w+;.*', _tail_chk[-1]) is not None \
+                and not any(l.startswith('return') or 'goto' in l for l in _tail_chk[:-1])
+            _internal_io = (_cyc_const - _insn.length - data_bytes(_insn)) * 6 if data_bytes(_insn) is not None else 0
+            for _prefix_line in _paced_plan[2]:
+                _m = re.search(r'@IO\[(\w+)\|(\d)\|(\d)\]@', _prefix_line)
+                if _m:
+                    # Rule 3 for a pointer access whose run-time target is in the register window: the body below, its pointer
+                    # reads and its access made through the interpreter's bus, unless the runtime keeps this access (io_ok).
+                    _tgt, _w, _kind = _m.group(1), int(_m.group(2)), int(_m.group(3))
+                    _io_lines = []
+                    if _single_goto:
+                        _io_lines.append(f'if (interp_bridge_io_ok(cpu, {_tgt}, (uint8)({_tgt} >> 16), {_w}, {_kind})) {{')
+                        _io_lines.append('  interp_bridge_io_begin(cpu);')
+                        _io_lines.extend('  ' + l for l in _begin_lines)
+                        _io_lines.append(f'  interp_bridge_io_precharge(cpu, {_transfer_target_expr(block_pc24, False)}, {_insn.length}, {_internal_io});')
+                        if _cyc_const:
+                            _io_lines.append(f'  cpu->cycles += {_cyc_const};')
+                        _io_lines.extend('  ' + l.strip() for l in io_body(_paced_plan[1], False) if l.strip())
+                        _io_lines.append('}')
+                    _prefix_line = _prefix_line.replace(_m.group(0), ' '.join(_io_lines))
+                src.append('    ' + _prefix_line.replace('@FALLBACK@', _pointer_fallback))
             _guard = mmio_guard(_insn)
             if _guard:
                 _next_goto = None
