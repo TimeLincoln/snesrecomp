@@ -6806,6 +6806,7 @@ static int cio_reg_ok(uint16_t a, int kind) {
     if (a >= 0x4207 && a <= 0x420A) return 1;                   /* H/V timers */
     if (a >= 0x4210 && a <= 0x4213) return kind == 0;           /* RDNMI, TIMEUP, HVBJOY, RDIO */
     if (a >= 0x4218 && a <= 0x421F) return kind == 0;           /* auto-joypad results */
+    if (a >= 0x4300 && a < 0x4380) return 1;                    /* DMA channel registers */
     return 0;
 }
 

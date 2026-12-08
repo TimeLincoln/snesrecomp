@@ -4495,7 +4495,7 @@ int main(int argc, char **argv) {
         {"LDA long", 0xAF, 4, 2, 0, 'A'}, {"STA long", 0x8F, 4, 2, 1, 'A'},
         {"LDA dp", 0xA5, 2, 3, 0, 'A'}, {"STA dp", 0x85, 2, 3, 1, 'A'}, {"INC dp", 0xE6, 2, 3, 2, 'I'},
       };
-      static const uint32_t regs[] = { 0x2140, 0x2141, 0x2142, 0x217E, 0x2118, 0x2137, 0x2100, 0x2180, 0x4016, 0x4212, 0x4200 };
+      static const uint32_t regs[] = { 0x2140, 0x2141, 0x2142, 0x217E, 0x2118, 0x2137, 0x2100, 0x2180, 0x4016, 0x4212, 0x4200, 0x4310, 0x437E };
       unsigned cases = 0;
       for (unsigned f = 0; f < sizeof forms / sizeof *forms; f++)
       for (int wide = 0; wide < 2; wide++)
