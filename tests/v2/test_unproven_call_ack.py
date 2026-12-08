@@ -40,6 +40,22 @@ def test_unproven_sites_get_an_ack_others_do_not():
     assert only_jsr.count('uint32 _ack_pc = 0xFFFFFFFFu;') == 1
 
 
+def test_call_into_work_ram_is_an_acked_call_into_the_interpreter():
+    """JSR/JSL into work RAM (code the game builds at run time) is neither skipped as a non-code target nor handed off:
+    the interpreter runs it as a balanced call and the ack guards the continuation, with no site in the unproven set."""
+    rom = make_lorom_bank0({0x8000: bytes([0x22, 0xE9, 0x4E, 0x7E,    # JSL $7E4EE9
+                                           0x20, 0x00, 0x03,          # JSR $0300 (low-RAM mirror)
+                                           0x60])})
+    text = _emit(rom, set())
+    assert 'skipped' not in text
+    assert text.count('uint32 _ack_pc = 0xFFFFFFFFu;') == 2
+    assert '3, &_ack_pc)' in text and '2, &_ack_pc)' in text
+    assert 'interp_tier_run_call_frame(cpu, 0x7e4ee9u, 0x008000u, 3, &_ack_pc)' in text
+    assert '| 0x0300u), 0x008004u, 2, &_ack_pc)' in text
+    # a ROM target in the same shape stays the ordinary, un-acked call
+    assert '_ack_pc' not in _emit(_rom(), set())
+
+
 def test_ack_contract_executes(tmp_path):
     """Compile the ack text with stand-ins for the two runtime calls: a normal ack falls through, a different return PC or
     other widths leave through the unwind, and in a chain of two acked calls the first unwind ends the function."""

@@ -14,7 +14,9 @@ tier cannot run faithfully:
      and the routine then jumps indirectly or pushes and returns (ExecutePtr-style). A pull alone is not
      enough: generated entries in the middle of a routine pull what the routine pushed earlier.
   D  jump into RAM: a direct JMP/JML/JSR/JSL whose target is work RAM (code the game builds at run time, which
-     typically jumps back into the middle of the routine).
+     typically jumps back into the middle of the routine). Reported, not demoted: the generator compiles such a call
+     as an unproven call (the interpreter runs the RAM code; the return is only the ack: the PC and the M/X widths),
+     and a JMP/JML there as a tail transfer to the interpreter.
   E  stack switch: TCS/TXS followed in the same block by a pull or a return. The frame then pulled (flags, index
      registers, return address) belongs to another routine: M/X after a PLP and the return are decided by data.
 
@@ -27,7 +29,7 @@ handles it. For rule E the gap is in the decoder's width tracking (recompiler/v2
 no matching PHP in the routine keeps the current M/X, so after a stack switch the generated PLY/PLX/PLA pull the
 wrong width. When a rule's gap is fixed in the recompiler, drop the rule.
 
-With --apply, every flagged routine is set to emit = false in recomp/symbols.toml (an entry is added for
+With --apply, every routine flagged by B, C or E is set to emit = false in recomp/symbols.toml (an entry is added for
 routines the generator created on its own). Regenerate afterwards; repeat until nothing new is found.
 Every mapping tools/compile_list/rommap.py handles (LoROM, HiROM, ExHiROM, S-DD1, SA-1). On SA-1 only main-CPU code is compiled; the SA-1 CPU's program always runs in the
 interpreter.
@@ -154,7 +156,13 @@ def scan(funcs, rom):
     return found
 
 
+def demoted(found):
+    """The routines that stay interpreted: every flag but rule D (a call into RAM compiles as an unproven call)."""
+    return {k: v for k, v in found.items() if any(not w.startswith('D ') for w in v[2])}
+
+
 def apply(symbols_path, found):
+    found = demoted(found)
     s = open(symbols_path).read()
     changed = []
     for (name, entry), (m, x, why) in sorted(found.items(), key=lambda k: k[0][1]):
@@ -194,8 +202,9 @@ def main():
         return
     found = scan(compiled_functions(os.path.join(project, 'src', 'gen')), rommap)
     for (name, entry), (_, _, why) in sorted(found.items(), key=lambda k: k[0][1]):
-        print(f'{name} (${entry:06X})'); [print('   ' + w) for w in why]
-    print(f'{len(found)} compiled routine(s) have data-dependent control flow')
+        print(f'{name} (${entry:06X})'); [print('   ' + w + (' (compiled as an unproven call)' if w.startswith('D ') else '')) for w in why]
+    print(f'{len(demoted(found))} compiled routine(s) have data-dependent control flow'
+          f' ({len(found) - len(demoted(found))} more only call or jump into RAM and stay compiled)')
     if '--apply' in sys.argv:
         changed = apply(os.path.join(project, 'recomp', 'symbols.toml'), found)
         print(f'{len(changed)} routine(s) set to interpreted in recomp/symbols.toml')

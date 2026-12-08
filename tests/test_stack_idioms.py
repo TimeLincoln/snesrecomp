@@ -5,6 +5,7 @@ generator writes (function header, entry trace, block labels and block trace cal
 import importlib.util
 import pathlib
 import struct
+import re
 import subprocess
 import sys
 
@@ -79,9 +80,12 @@ def test_cli_apply_sets_emit_false_and_is_idempotent(tmp_path):
     run = lambda: subprocess.run([sys.executable, "-I", str(CL / "stack_idioms.py"), str(p), str(p / "game.sfc"), "--apply"],
                                  capture_output=True, text=True, check=True).stdout
     out = run()
-    assert "4 routine(s) set to interpreted" in out
+    assert "3 routine(s) set to interpreted" in out
     text = (p / "recomp" / "symbols.toml").read_text()
-    assert text.count("emit = false") == 4 and text.count("emit = true") == 1
+    # B, C and E are demoted; the routine whose only flag is D (a jump into RAM) stays compiled
+    assert text.count("emit = false") == 3 and text.count("emit = true") == 2
+    assert re.search(r'addr = "8200"\nbank = 0\nemit = true', text)
+    assert "(compiled as an unproven call)" in subprocess.run([sys.executable, "-I", str(CL / "stack_idioms.py"), str(p), str(p / "game.sfc")], capture_output=True, text=True, check=True).stdout
     assert "0 routine(s) set to interpreted" in run()          # nothing left to demote on the next pass
 
 
