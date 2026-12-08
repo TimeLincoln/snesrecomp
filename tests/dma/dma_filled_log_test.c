@@ -207,7 +207,7 @@ static void test_refresh(void) {
     expect(refreshes == 1, "one refresh inside the long DMA");
     expect(refresh_at == point, "the refresh is logged at the model's point (538 - line start & 7 into the line)");
     expect(sum_dma == hl, "the DMA stretches around it add up to the halt: the refresh takes nothing from them, adds 40");
-    expect(s_charged == hl, "the refresh is not in the DMA's own clock charge (it is charged by the watermark afterwards)");
+    expect(s_charged == hl + 40, "the refresh is charged to the clock at its point, inside the DMA (a halt like any other)");
     expect(cut <= 2, "the refresh splits at most the one slot it falls in, into two parts");
     expect(rec[nrec - 1].start + rec[nrec - 1].length == hs + hl + 40, "the log ends 40 clocks after the halt: where the clock will be once the refresh is charged");
     expect(contiguous(1, nrec), "no hole around the refresh");
@@ -224,12 +224,59 @@ static void test_refresh(void) {
   g_snes_dma_edge_hook = NULL;
 }
 
+/* A DMA long enough to span several refresh points, with an HDMA line inside it. Every refresh is a halt at its true cycle (the
+ * point of its line): the DMA stretch before it ends at the point, the next begins 40 clocks later. The clock is charged for each
+ * of them as they come, so it stays where the hardware's is: it ends at the DMA's own halt plus the refreshes plus the HDMA's. The
+ * HDMA line cuts the byte slot its request falls in (DMA part, HDMA, the rest), and the request is found at its true cycle: the
+ * line's H=1104, not later by the refreshes taken before it. */
+static void test_refresh_hdma(void) {
+  g_snes_hdma_edge_hook = hdma_hook;
+  g_snes_dma_edge_hook = edge_hook;
+  for (unsigned phase = 0; phase < 8; phase += 4) {
+    const uint64_t line0 = 9000000u + phase, begin = line0 + 100;
+    machine(line0, 10, 100);
+    s.hPos = 100; s.beamMasterLast = g_cpu.master_cycles = begin;
+    cart.logPublishes = true;
+    ram[0x100] = 0x85; ram[0x101] = 1; ram[0x102] = 2; ram[0x103] = 3; ram[0x104] = 4; ram[0x105] = 5; ram[0x106] = 0x00;  /* five lines, repeated */
+    dma_write(s.dma, 0x4310, 0x00); dma_write(s.dma, 0x4311, 0x26); dma_write(s.dma, 0x4312, 0x00);
+    dma_write(s.dma, 0x4313, 0x01); dma_write(s.dma, 0x4314, 0x7e);
+    dma_startDma(s.dma, 0x02, true);
+    dma_initHdma(s.dma);
+    channel_setup(0, 0x0200, 900);
+    nrec = 0;
+    const uint64_t start = begin + 24 + 6;
+    uint64_t setup, tail;
+    const uint64_t hl = snes_dma_halt_clocks(start, 8 + 8ull * 900, 6, &setup, &tail);
+    snes_writeReg(&s, 0x420b, 0x01);
+    dma_free(s.dma);
+    unsigned refreshes = 0, halts = 0, held = 0, k = 0;
+    bool ordered = true, abut = true, at_points = true;
+    uint64_t hdma_len = 0;
+    bool hdma_true = true;
+    for (unsigned i = 0; i < nrec; i++) {
+      if (rec[i].kind == SA1_CPU_CYCLE_HALT) { if (halts++) { hdma_len += rec[i].length; if (rec[i].start != line0 + 1364u * (halts - 2u) + 1104u + 30u) hdma_true = false; } continue; }
+      if (held && rec[i].start != rec[held - 1].start + rec[held - 1].length) abut = false;
+      if (held && rec[i].start < rec[held - 1].start) ordered = false;
+      held = i + 1;
+      if (rec[i].kind == SA1_CPU_CYCLE_REFRESH) { if (rec[i].start != refresh_point(line0 + 1364u * k++)) at_points = false; refreshes++; }
+    }
+    expect(refreshes >= 5, "the DMA spans five or more refresh points");
+    expect(at_points, "each refresh entry starts at its line's refresh point");
+    expect(ordered && abut, "refreshes and the HDMA cut the DMA with no overlap and no hole");
+    expect(halts >= 5, "an HDMA line came each line of the DMA (the first halt is the DMA's)");
+    expect(hdma_true, "every HDMA line is found at its true cycle (H=1104 and the DMA's lead), not later by the refreshes before it");
+    expect(s_charged == hl + 40ull * refreshes + hdma_len, "the clock is charged the DMA, each refresh and the HDMA as they come");
+    expect(rec[nrec - 1].start + rec[nrec - 1].length == begin + 30 + s_charged, "the log ends where the clock does");
+  }
+  g_snes_hdma_edge_hook = NULL;
+}
+
 int main(int argc, char **argv) {
   const bool refresh = argc > 1 && !strcmp(argv[1], "refresh");
   setenv("SNESRECOMP_REFRESH_AT_BEAM", refresh ? "1" : "0", 1);
   snes_set_master_clock_charge_hook(charge);
   g_snes_dma_edge_hook = edge_hook;
-  if (refresh) test_refresh();
+  if (refresh) { test_refresh(); test_refresh_hdma(); }
   else { test_general(); test_hdma(); test_hdma_in_dma(); }
   if (fails) return 1;
   printf("DMA filled log (%s): PASS\n", refresh ? "refresh" : "plain");
