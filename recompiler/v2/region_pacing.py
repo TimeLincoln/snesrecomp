@@ -150,6 +150,62 @@ def mmio_guard(insn):
     return " || ".join(terms)
 
 
+# Chip-visible accesses (consumer boards): an S-CPU access the coprocessor can observe is any access outside work RAM. Invisible:
+# banks $00-$3F/$80-$BF below $2000 (low RAM, direct page, stack) and banks $7E/$7F. Everything else (PPU/APU/CPU registers,
+# DMA starts, the chip window and registers, cart ROM and SRAM) is judged visible, so it keeps its own log entry at its own cycle.
+CHIP_STACK_LO, CHIP_STACK_HI = 0x0080, 0x1F80   # a run of up to 24 members pushes or pulls at most 72 bytes from the head's S
+
+
+def _chip_invisible_term(adr):
+    return f"((((({adr}) >> 16) & 0x7Fu) < 0x40u && (({adr}) & 0xFFFFu) < 0x2000u) || ((({adr}) >> 16) & 0xFEu) == 0x7Eu)"
+
+
+def chip_extras(insn):
+    """True when the instruction's body may charge a dynamic extra clock the published pattern does not hold (page cross of an indexed read);
+    a direct-page extra is guarded out at run time (chip_guard)."""
+    if insn.mode in {d.ABS_X, d.ABS_Y}:
+        return insn.mnem not in _WRITES and insn.mnem not in _RMW
+    return False
+
+
+def chip_static_visible(insn):
+    """True when the instruction's operand address is visible to the chip whatever the registers hold (a long address outside work RAM)."""
+    if not data_bytes(insn) or insn.mnem in _STACK:
+        return False
+    if insn.mode in {d.LONG, d.LONG_X}:
+        a = insn.operand & 0xFFFFFF
+        return not (((a >> 16) & 0x7F) < 0x40 and (a & 0xFFFF) < 0x2000 or (a >> 16) in (0x7E, 0x7F)) and insn.mode == d.LONG
+    return False
+
+
+def chip_guard(insn):
+    """The run-time guard for a member of a chip board's merged block: nonzero when an access may be seen by the chip, or when the
+    instruction would charge a dynamic extra (a nonzero direct-page low byte). Pure register arithmetic; None when the instruction
+    is not a plain load/store/ALU/RMW or stack operation whose address is known from the registers."""
+    count = data_bytes(insn)
+    if not count:
+        return None
+    if insn.mnem in _STACK:
+        if insn.mnem in {"JSR", "JSL", "RTS", "RTL", "PEA", "PER", "PEI"}:
+            return None
+        return f"cpu->S < 0x{CHIP_STACK_LO:04X}u || cpu->S >= 0x{CHIP_STACK_HI:04X}u"
+    if insn.mnem not in (_M | _X | _RMW):
+        return None
+    got = _effective_address(insn)
+    if got is None:
+        return None
+    ea = got[0]
+    width = count // 2 if insn.mnem in _RMW else count
+    terms = []
+    if insn.mode in {d.DP, d.DP_X, d.DP_Y}:
+        terms.append("(cpu->D & 0xFFu) != 0u")
+    if width > 1:
+        terms.append(f"(({ea}) & 0xFFFFu) == 0xFFFFu")
+    for n in range(width):
+        terms.append("!" + _chip_invisible_term(f"(({ea}) + {n}u)"))
+    return " || ".join(terms)
+
+
 def inplace_ok(insn):
     """A plain load/store/ALU/RMW on a data address: no flow change, no M/X/E
     change, no stack traffic, so the interpreter can run just this instruction

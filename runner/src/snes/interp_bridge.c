@@ -3724,12 +3724,21 @@ bool cpu_aot_blk_enter(CpuState *cpu, const CpuAotBlkInsn *in, unsigned n) {
     unsigned ci[kBlkMaxInsns + 1], cn = 0;   /* the first cycle of each instruction */
     static const AotAccess none[INTERP816_DECODE_DATA];
     static const AotAccess nostack[8];
+    /* An access member (mx bit 2: the head tested that every access it makes is work RAM, direct page or stack, which no coprocessor
+     * reads or writes and which all run at the slow bus speed): its data and stack cycles are published at a work-RAM address; on a board
+     * whose log keeps no history (cpu_log_append moves only the frontier) the address is not read by anyone. */
+    static const AotAccess wram_data[INTERP816_DECODE_DATA] = { {0x7E0100u, 0x7E0101u}, {0x7E0100u, 0x7E0101u}, {0x7E0100u, 0x7E0101u}, {0x7E0100u, 0x7E0101u} };
+    static const AotAccess wram_stack[8] = { {0x000100u, 0x000100u}, {0x000100u, 0x000100u}, {0x000100u, 0x000100u}, {0x000100u, 0x000100u},
+                                             {0x000100u, 0x000100u}, {0x000100u, 0x000100u}, {0x000100u, 0x000100u}, {0x000100u, 0x000100u} };
+    const bool acc_ok = g_snes->cart->logLean && !g_snes->cart->sa1;
     uint32_t total = 0;
     for (unsigned i = 0; i < n; i++) {
         const AotShape *sh = aot_cycle_shape(in[i].op, cpu->emulation, in[i].mx & 2u, in[i].mx & 1u, 0u);
-        if (!sh || sh->n_stack || sh->n_data || sh->n > SA1_PATTERN_MAX || cn + sh->n > kBlkMaxCycles) return false;
+        const bool acc = (in[i].mx & 4u) != 0;
+        if (!sh || ((sh->n_stack || sh->n_data) && !(acc && acc_ok)) || sh->n_data > INTERP816_DECODE_DATA || sh->n_stack > 8 ||
+            sh->n > SA1_PATTERN_MAX || cn + sh->n > kBlkMaxCycles) return false;
         ci[i] = cn;
-        cn += aot_shape_expand(sh, in[i].pc24, none, nostack, bc + cn);
+        cn += aot_shape_expand(sh, in[i].pc24, acc ? wram_data : none, acc ? wram_stack : nostack, bc + cn);
     }
     ci[n] = cn;
     uint8_t len[kBlkMaxCycles];
