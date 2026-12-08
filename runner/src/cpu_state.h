@@ -1022,6 +1022,9 @@ void interp_bridge_irq_poll_sampled(CpuState *cpu, uint8 i);
 /* A compiled pure poll loop on an APU port, at its back edge after an iteration that ran: charges the iterations that cannot see the SPC700's
  * next announced port write (snes/port_wait_bridge.inc). Returns the iterations charged. */
 uint64_t interp_bridge_port_wait(CpuState *cpu, uint32_t head_pc24);
+/* A compiled table wait loop (v2/idle_skip.py proves an iteration idempotent), at its back edge: charges the iterations that cannot see the
+ * next event (snes/interp_bridge.h). Returns the iterations charged. */
+uint64_t interp_bridge_idle_loop_ff(CpuState *cpu, uint32_t head_pc24, uint64_t max_iterations);
 int interp_bridge_lle_unwind_pending(void);
 RecompReturn interp_bridge_lle_yield_unwind(CpuState *cpu, uint32 resume_pc24);
 /* A compiled RTI. Under a host-delivered interrupt (interp_bridge_run_interrupt) the RTI is the host boundary:
