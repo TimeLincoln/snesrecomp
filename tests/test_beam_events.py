@@ -107,6 +107,20 @@ def test_exact_rules(tmp_path, test, extra):
     subprocess.run([str(exe)], check=True)
 
 
+@pytest.mark.parametrize('ref', ['bsnes', 'fpga'])
+def test_beam_status_next_change(tmp_path, ref):
+    cc = shutil.which('gcc') or shutil.which('cc')
+    if cc is None:
+        pytest.skip('C compiler unavailable')
+    exe = tmp_path / 'beam_status.exe'
+    subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
+        '-ffunction-sections', '-fdata-sections', '-Irunner/src',
+        '-Irunner/src/snes', '-Itests/dma', 'tests/dma/beam_status_test.c',
+        'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
+        'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
+    subprocess.run([str(exe), ref], check=True)
+
+
 @pytest.mark.parametrize('mode', ['plain', 'exact', 'exact-wai'])
 def test_field_end_short_line(tmp_path, mode):
     cc = shutil.which('gcc') or shutil.which('cc')

@@ -258,6 +258,12 @@ void snes_set_rdnmi_beam_enabled(bool enabled);
 #define SNES_IRQ_SEEN_DELAY 14u
 /* The comparator's H match point in master clocks: (HTIME + 1) * 4, 0 with V only. */
 #define SNES_IRQ_TARGET_H(s) ((s)->hIrqEnabled ? ((uint32_t)(s)->hTimer + 1u) * 4u : 0u)
+/* Beam-status registers $4210 (RDNMI), $4211 (TIMEUP), $4212 (HVBJOY): the first master clock after `t` (the sample clock of a
+ * read; the beam is synced at snes->beamMasterLast <= t) at which (the value read & mask) can differ from its value at `t`.
+ * UINT64_MAX: not before the next event that changes state (a write, a read that clears the flag). `t + 1`: not modeled (the
+ * register model is not clock-exact; another register): the caller must not skip. May be earlier than the real change, never
+ * later (designs/beam-wait.md). */
+uint64_t snes_beam_status_next_change(const Snes *snes, uint64_t t, uint16_t reg, uint8_t mask);
 /* True when the H/V IRQ line (not a coprocessor's) is up at master clock `now`. */
 bool snes_irq_line_up(const Snes *snes, uint64_t now);
 bool snes_next_irq_master(const Snes *snes, uint64_t now, uint64_t *out);

@@ -1022,6 +1022,12 @@ void interp_bridge_irq_poll_sampled(CpuState *cpu, uint8 i);
 /* A compiled pure poll loop on an APU port, at its back edge after an iteration that ran: charges the iterations that cannot see the SPC700's
  * next announced port write (snes/port_wait_bridge.inc). Returns the iterations charged. */
 uint64_t interp_bridge_port_wait(CpuState *cpu, uint32_t head_pc24);
+/* Measurement build (generator SNESRECOMP_EMIT_BEAM_LAPS=1): counts a lap of a recognized beam-status poll loop at its back edge;
+ * the totals are printed at exit (snes/beam_wait_bridge.inc). */
+void interp_bridge_beam_lap(CpuState *cpu, uint32_t head_pc24);
+/* A compiled pure poll loop on $4210-$4212 (v2/poll_loops.py, kind 'beam'), at its back edge after a lap that ran: charges the laps that
+ * cannot see the beam's next change of the tested bits (snes/beam_wait_bridge.inc). Returns the laps charged. */
+uint64_t interp_bridge_beam_wait(CpuState *cpu, uint32_t head_pc24);
 /* A compiled table wait loop (v2/idle_skip.py proves an iteration idempotent), at its back edge: charges the iterations that cannot see the
  * next event (snes/interp_bridge.h). Returns the iterations charged. */
 uint64_t interp_bridge_idle_loop_ff(CpuState *cpu, uint32_t head_pc24, uint64_t max_iterations);

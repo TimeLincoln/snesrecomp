@@ -18,6 +18,7 @@ branch that closes such a loop.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import List, Optional, Sequence
 
@@ -37,12 +38,18 @@ _BRANCH_FLAG = {0x10: 'N', 0x30: 'N', 0x50: 'V', 0x70: 'V', 0x90: 'C', 0xB0: 'C'
 _BRA = 0x80
 
 
+BEAM_REGS = (0x4210, 0x4211, 0x4212)    # RDNMI, TIMEUP, HVBJOY: the beam-status registers (designs/beam-wait.md)
+_CLEARS = (0x4210, 0x4211)              # a read that finds bit 7 set clears it
+
+
 @dataclass(frozen=True)
 class PollLoop:
     head: int            # 16-bit address of the first instruction
     close: int           # 16-bit address of the closing branch
-    ports: tuple         # APU port numbers (0-3) the body reads, sorted
-    port_reads: int      # port read bytes per iteration
+    ports: tuple         # APU port numbers (0-3) the body reads, sorted (empty for a beam loop)
+    port_reads: int      # port read bytes per iteration (beam loops: beam register reads)
+    kind: str = 'apu'    # 'apu': waits on announced SPC700 port writes; 'beam': waits on the beam-status registers
+    beam_regs: tuple = ()  # the beam registers ($4210-$4212) a 'beam' loop reads, sorted
 
 
 def _port_of(insn, width: int):
@@ -59,6 +66,85 @@ def _port_of(insn, width: int):
     if not (0x2140 <= adr <= 0x217F):
         return None
     return tuple((adr + j) & 3 for j in range(width))
+
+
+def _beam_reg_of(insn, width: int):
+    """The beam-status register read by `insn` (width 1 only), else None."""
+    if width != 1:
+        return None
+    if insn.mode == d.ABS:
+        adr = insn.operand & 0xFFFF
+    elif insn.mode == d.LONG:
+        bank = (insn.operand >> 16) & 0xFF
+        if not (bank <= 0x3F or 0x80 <= bank <= 0xBF):
+            return None
+        adr = insn.operand & 0xFFFF
+    else:
+        return None
+    return adr if adr in BEAM_REGS else None
+
+
+def _touches_beam(insn, width: int) -> bool:
+    """A memory read whose bytes overlap $4210-$4212 (a 16-bit read of those is refused: its flags mix registers)."""
+    if insn.mode not in (d.ABS, d.LONG) or not width:
+        return False
+    if insn.mode == d.LONG and not (((insn.operand >> 16) & 0xFF) <= 0x3F or 0x80 <= ((insn.operand >> 16) & 0xFF) <= 0xBF):
+        return False
+    adr = insn.operand & 0xFFFF
+    return any(0x4210 <= ((adr + j) & 0xFFFF) <= 0x4212 for j in range(width))
+
+
+def _flag_exits(insns, head: int, end: int) -> bool:
+    """A loop that reads a register which clears its flag on read: whenever the lap's read finds bit 7 set, the lap leaves the
+    loop. The value is followed abstractly: LDA/LDX/LDY/BIT of the register leave N = bit 7, AND #$80 of it leaves Z = not bit 7;
+    every branch must test one of those flags (a flag from anywhere else is refused: the lap could stay on it)."""
+    tag = {'A': None, 'X': None, 'Y': None}      # 'v': the raw value, 'v80': value & $80
+    fl = {'N': None, 'V': None, 'Z': None, 'C': None}   # flag -> function of bit 7, or None (unknown)
+    last = insns[-1]
+    for insn in insns[:-1]:
+        op = insn.opcode
+        if op in _BRANCH_FLAG:
+            f = fl[_BRANCH_FLAG[op]]
+            if f is None:
+                return False
+            take_if = 1 if op in (0x30, 0x70, 0xB0, 0xF0) else 0
+            if f(1) == take_if:
+                return True                      # taken, and a non-closing branch leaves (checked by the caller)
+            continue
+        mn = insn.mnem
+        reg = None
+        if insn.mode in (d.ABS, d.LONG):
+            a = insn.operand & 0xFFFF
+            if a in _CLEARS:
+                reg = a
+        if mn in _LOADS:
+            r = _LOADS[mn]
+            tag[r] = 'v' if reg is not None else None
+            fl['N'] = (lambda b: b) if reg is not None else None
+            fl['Z'] = None
+        elif mn == 'BIT':
+            fl['N'] = (lambda b: b) if reg is not None else None
+            fl['V'] = None
+            fl['Z'] = None
+        elif mn in _COMPARES:
+            fl['N'] = fl['Z'] = fl['C'] = None
+        elif mn == 'AND':
+            if reg is None and insn.mode == d.IMM and (insn.operand & 0xFFFF) == 0x80 and tag['A'] in ('v', 'v80'):
+                tag['A'] = 'v80'
+                fl['N'] = lambda b: b
+                fl['Z'] = lambda b: 1 - b
+            else:
+                tag['A'] = None
+                fl['N'] = fl['Z'] = None
+        else:                                    # ORA, EOR
+            tag['A'] = None
+            fl['N'] = fl['Z'] = None
+    # The closing branch: taken stays in the loop.
+    f = fl[_BRANCH_FLAG[last.opcode]] if last.opcode in _BRANCH_FLAG else None
+    if last.opcode == _BRA or f is None:
+        return False
+    take_if = 1 if last.opcode in (0x30, 0x70, 0xB0, 0xF0) else 0
+    return f(1) != take_if
 
 
 def _width(insn, m: int, x: int) -> int:
@@ -90,6 +176,7 @@ def recognize(insns: Sequence, m: int, x: int) -> Optional[PollLoop]:
         return None
     ports = set()
     port_reads = 0
+    beam = []
     written = set()
     first_read = set()
     touched = set()
@@ -122,6 +209,11 @@ def recognize(insns: Sequence, m: int, x: int) -> Optional[PollLoop]:
             if p is not None:
                 ports.update(p)
                 port_reads += width
+            if _touches_beam(insn, width):
+                b = _beam_reg_of(insn, width)
+                if b is None:
+                    return None            # a 16-bit read across the beam registers
+                beam.append(b)
         for r in reads:
             if r not in touched:
                 first_read.add(r)
@@ -130,10 +222,25 @@ def recognize(insns: Sequence, m: int, x: int) -> Optional[PollLoop]:
         # BIT #imm sets only Z.
         sets = 'Z' if (mn == 'BIT' and insn.mode == d.IMM) else _SETS[mn]
         flags.update(sets)
-    if not port_reads or port_reads > 4:
-        return None
     if written & first_read:
         return None                    # a register the body rewrites is read before it is overwritten: not idempotent
+    if beam:
+        if port_reads or len(beam) > 4:
+            return None                # one class per loop
+        # The lap that sees the change leaves the loop and must leave what stepping leaves: it has to run every instruction of the
+        # body (no exit branch before a register or flag write), or a register an earlier lap wrote would show a value of that lap.
+        seen_branch = False
+        for insn in insns[:-1]:
+            if insn.opcode in _BRANCH_FLAG:
+                seen_branch = True
+            elif seen_branch:
+                return None
+        clears = [b for b in beam if b in _CLEARS]
+        if clears and (len(clears) != 1 or len(beam) != 1 or not _flag_exits(insns, head, end)):
+            return None                # a read that clears the flag: the lap that sees it set must leave the loop
+        return PollLoop(head, close, (), len(beam), 'beam', tuple(sorted(set(beam))))
+    if not port_reads or port_reads > 4:
+        return None
     return PollLoop(head, close, tuple(sorted(ports)), port_reads)
 
 
@@ -160,11 +267,44 @@ def decode_loop(rom: bytes, bank: int, head: int, close: int, m: int, x: int) ->
     return insns
 
 
+def hook_kind(rom: bytes, bank: int, head: int, close: int, m: int, x: int) -> Optional[str]:
+    """'apu', 'beam' or None for the loop head..close."""
+    if head > close or close - head > 32:
+        return None
+    insns = decode_loop(rom, bank, head, close, m, x)
+    r = recognize(insns, m, x) if insns is not None else None
+    return r.kind if r else None
+
+
 def hook_line(rom: bytes, bank: int, head: int, close: int, m: int, x: int) -> Optional[str]:
     """The C statement the emitter puts on the taken edge of the branch at `close` back to `head`, or None."""
     if head > close or close - head > 32:
         return None
     insns = decode_loop(rom, bank, head, close, m, x)
-    if insns is None or recognize(insns, m, x) is None:
+    r = recognize(insns, m, x) if insns is not None else None
+    if r is None:
         return None
+    if r.kind == 'beam':
+        return beam_hook_line(bank, head)
     return f"interp_bridge_port_wait(cpu, 0x{(bank << 16) | head:06X}u);"
+
+
+def beam_enabled() -> bool:
+    """SNESRECOMP_BEAM_WAIT: on by default; =0 emits no beam-wait hook (the runtime switch of the same name also turns the wait off)."""
+    return os.environ.get('SNESRECOMP_BEAM_WAIT', '') != '0'
+
+
+def beam_hook_line(bank: int, head: int) -> Optional[str]:
+    """The statement the emitter puts on the taken edge of a beam-status loop, or None.
+
+    The lap that just ended must have run whole, in this frame, with no interrupt taken since (the same guard as the idle skip,
+    v2/idle_skip.py): a frame entered mid-lap has not left the registers a whole lap leaves."""
+    h = f"0x{(bank << 16) | head:06X}u"
+    count = ''
+    if os.environ.get('SNESRECOMP_EMIT_BEAM_LAPS', '') == '1':
+        count = f"interp_bridge_beam_lap(cpu, {h}); "      # measurement build: laps per loop, printed at exit
+    if not beam_enabled():
+        return count.strip() or None
+    return (f"{count}if (_idle_last == {h} && _idle_irq == interp_bridge_edge_irq_count()) "
+            f"interp_bridge_beam_wait(cpu, {h}); "
+            f"_idle_last = {h}; _idle_irq = interp_bridge_edge_irq_count();")

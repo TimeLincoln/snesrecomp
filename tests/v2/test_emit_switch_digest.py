@@ -12,6 +12,8 @@ _REPO = pathlib.Path(__file__).resolve().parents[2]
 if str(_REPO / "tools") not in sys.path:
     sys.path.insert(0, str(_REPO / "tools"))
 
+# switches that are off unless set (the others are on unless set to 0)
+_OPT_IN = {"SNESRECOMP_EMIT_AOT_DENY_GATE", "SNESRECOMP_EMIT_BEAM_LAPS"}
 _SWITCH = re.compile(r"SNESRECOMP_EMIT_[A-Z0-9_]+")
 
 
@@ -33,8 +35,9 @@ def test_each_switch_changes_the_digest(monkeypatch):
     v2_emit = importlib.import_module("v2_emit")
     # unproven calls and idle skip are on by default (=0 turns them off); the deny gate is opt-in
     monkeypatch.delenv("SNESRECOMP_EMIT_AOT_DENY_GATE", raising=False)
+    monkeypatch.delenv("SNESRECOMP_EMIT_BEAM_LAPS", raising=False)
     for name in v2_emit.EMIT_SWITCHES:
-        if name != "SNESRECOMP_EMIT_AOT_DENY_GATE":
+        if name not in _OPT_IN:
             monkeypatch.setenv(name, "0")
     seen = {v2_emit._emit_switch_digest()}
     for name in v2_emit.EMIT_SWITCHES:
@@ -42,7 +45,7 @@ def test_each_switch_changes_the_digest(monkeypatch):
         digest = v2_emit._emit_switch_digest()
         assert digest not in seen, name
         seen.add(digest)
-        if name == "SNESRECOMP_EMIT_AOT_DENY_GATE":
+        if name in _OPT_IN:
             monkeypatch.delenv(name)
         else:
             monkeypatch.setenv(name, "0")
@@ -55,6 +58,8 @@ def test_legacy_key_text_is_unchanged(monkeypatch):
     monkeypatch.delenv("SNESRECOMP_EMIT_AOT_DENY_GATE", raising=False)
     monkeypatch.setenv("SNESRECOMP_EMIT_UNPROVEN_CALLS", "0")
     monkeypatch.setenv("SNESRECOMP_EMIT_IDLE_SKIP", "0")
+    monkeypatch.setenv("SNESRECOMP_BEAM_WAIT", "0")
+    monkeypatch.delenv("SNESRECOMP_EMIT_BEAM_LAPS", raising=False)
     assert v2_emit._emit_switch_digest() == "aot_deny_gate=0"
     monkeypatch.setenv("SNESRECOMP_EMIT_AOT_DENY_GATE", "yes")
     assert v2_emit._emit_switch_digest() == "aot_deny_gate=1"
