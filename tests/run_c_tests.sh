@@ -801,6 +801,13 @@ echo "=== RAM-code write tracking: SA-1 I-RAM/BW-RAM (S-CPU port, SA-1 stores, S
     -o "$OUT/ram_code_sa1_write_test"
 "$OUT/ram_code_sa1_write_test"
 
+echo "=== RAM-code capture recorder: ranges, entries, versions, image bytes ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/ram_code/ram_code_capture_test.c" "$ROOT/runner/src/snes/ram_code_capture.c" \
+    -o "$OUT/ram_code_capture_test"
+"$OUT/ram_code_capture_test"
+
 echo "=== ROM page table equals the per-access derivation (all cart types, register writes, state load) ==="
 "$CC" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
