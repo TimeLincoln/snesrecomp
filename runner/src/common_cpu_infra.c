@@ -12,6 +12,7 @@
 #include "snes/msu1.h"
 #include "snes/interp_bridge.h"
 #include "snes/cpu_log.h"
+#include "snes/desync.h"
 #include "snes/tier2_capture.h"
 #include "sha256.h"
 #include "program_module.h"
@@ -77,6 +78,32 @@ static void rtl_snes_charge_master_cycles(Snes *snes, uint64_t clocks) {
   snes_sync_master_clock(snes, g_cpu.master_cycles);
 }
 
+/* The exit line's desync keys (snes/desync.h): ,"desync":{"kind":n,...} with the nonzero disagreements (empty when the clock, the log and
+ * the queue agreed), the SA-1's catch-ups that found nothing deferred or moved nothing, and the lazy chips' catch-ups by reason
+ * ("reason":[ran,found-at-clock]). */
+static void rtl_desync_exit_keys(char *buf, size_t size) {
+  size_t n = 0;
+  n += (size_t)snprintf(buf + n, size - n, ",\"desync\":{");
+  bool first = true;
+  for (int k = 0; k < DESYNC_KINDS && n < size; k++) {
+    if (!g_desync[k]) continue;
+    n += (size_t)snprintf(buf + n, size - n, "%s\"%s\":%llu", first ? "" : ",", desync_name(k), (unsigned long long)g_desync[k]);
+    first = false;
+  }
+  if (n < size) n += (size_t)snprintf(buf + n, size - n, "},\"catchup_empty\":%llu,\"catchup_noop\":%llu,\"coproc_catchups\":{",
+                                     (unsigned long long)g_desync[DESYNC_CATCHUP_EMPTY], (unsigned long long)g_desync[DESYNC_CATCHUP_NOOP]);
+  uint64_t cu[CART_CHIP_CU_REASONS][2];
+  cart_chip_catchup_stats(cu);
+  first = true;
+  for (int r = 0; r < CART_CHIP_CU_REASONS && n < size; r++) {
+    if (!cu[r][0] && !cu[r][1]) continue;
+    n += (size_t)snprintf(buf + n, size - n, "%s\"%d\":[%llu,%llu]", first ? "" : ",", r, (unsigned long long)cu[r][0], (unsigned long long)cu[r][1]);
+    first = false;
+  }
+  if (n < size) snprintf(buf + n, size - n, "}");
+  buf[size - 1] = 0;
+}
+
 /* Every host registers its game here, including custom presentation loops.
  * Use the existing functional counters; no trace history or listener is needed. */
 static void rtl_report_execution_at_exit(void) {
@@ -85,6 +112,8 @@ static void rtl_report_execution_at_exit(void) {
   InterpExecutionShare share;
   uint64_t native_dispatches, misses;
   InterpExecutionShareGet(&share);
+  char desync_exit_keys[1024];
+  rtl_desync_exit_keys(desync_exit_keys, sizeof desync_exit_keys);
   cpu_dispatch_found_totals(&native_dispatches, &misses);
   /* interpreted_*, native_bus_cycles: S-CPU only (g_cpu.cycles units). The
    * SA-1 core's interpreter work is reported under sa1_*; it used to be summed
@@ -100,7 +129,7 @@ static void rtl_report_execution_at_exit(void) {
       "\"scpu_idle_replayed_cycles\":%llu,"
       "\"sa1_interpreted_cycles\":%llu,"
       "\"sa1_interpreted_instructions\":%llu,"
-      "\"native_resumes\":%llu}}\n",
+      "\"native_resumes\":%llu%s}}\n",
       share.frame, (unsigned long long)native_dispatches,
       (unsigned long long)misses, (unsigned long long)share.native_cycles,
       (unsigned long long)share.interp_cycles,
@@ -112,7 +141,7 @@ static void rtl_report_execution_at_exit(void) {
       (unsigned long long)share.scpu_replayed_cycles,
       (unsigned long long)share.sa1_interp_cycles,
       (unsigned long long)share.sa1_interp_insns,
-      (unsigned long long)share.native_resumes);
+      (unsigned long long)share.native_resumes, desync_exit_keys);
   { extern void snes_alu_report(FILE *out) __attribute__((weak)); if (snes_alu_report) snes_alu_report(stderr); }
   /* Idle-loop fast-forward (docs/IDLE_POLL.md, "Table loops"): the detail
    * behind scpu_idle_replayed_cycles above. */

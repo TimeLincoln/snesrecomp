@@ -14,6 +14,7 @@
 
 #include "sa1_compiled.h"
 #include "announce.h"
+#include "desync.h"
 #include "interp816.h"
 #include "tier2_capture.h"
 
@@ -722,6 +723,11 @@ static void ring_put(Sa1 *sa1, uint32_t j, uint64_t start, uint32_t length, uint
   if (g_sa1_p0 && ring_buslike(c)) { g_p0_cpu_cycles[c->memory]++; g_p0_cpu_clocks[c->memory] += length; }
   ring_fix(sa1, j);
   if (ring_buslike(c) && sa1->cpu_ring_last_bus < (int64_t)j) sa1->cpu_ring_last_bus = j;
+  if (j > sa1->cpu_ring_first) {   /* the log_check rules, counted in release builds as well */
+    const Sa1CpuCycle *p = RING(j - 1);
+    if (__builtin_expect(p->start > c->start, 0)) desync_note(DESYNC_SA1_UNORDERED);
+    else if (__builtin_expect(p->end > c->start, 0)) desync_note(DESYNC_SA1_OVERLAP);
+  }
   if (log_check_on()) { log_check(sa1, j); if (j + 1 < n + 1) log_check(sa1, j + 1); }
 }
 
@@ -4062,8 +4068,9 @@ static void sa1_wq_apply(Sa1 *sa1, const Sa1QWrite *w) {
 /* Bring the SA-1 to the latest clock the S-CPU asked for (what a sync at every instruction boundary would have done). */
 void sa1_catch_up(Sa1 *sa1) {
   if (sa1) sa1_q_drain(sa1);
-  if (!sa1 || !sa1->deferred) { s_cu_why = 0; return; }
+  if (!sa1 || !sa1->deferred) { s_cu_why = 0; desync_note(DESYNC_CATCHUP_EMPTY); return; }
   s_cu_count[s_cu_why & 15]++;
+  desync_note_if(DESYNC_CATCHUP_NOOP, !sa1->wq_count && sa1->sync_clock <= sa1->master_clock);
   sa1->deferred = false;
   if (sa1->deferred_bus_valid) { sa1->deferred_bus_valid = false; sa1_set_cpu_bus_address(sa1, sa1->deferred_bus); }
   sa1_sync_now(sa1, sa1->sync_clock);

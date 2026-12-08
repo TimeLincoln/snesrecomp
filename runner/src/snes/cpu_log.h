@@ -16,6 +16,7 @@
 #include "cart.h"
 #include "../cpu_state.h"
 #include "sa1.h"
+#include "desync.h"
 #include <stdio.h>
 
 #if defined(SNESRECOMP_LOG_CHECK) || !defined(NDEBUG)
@@ -31,6 +32,7 @@ static inline void cpu_log_append(Cart *cart, uint64_t start, uint32_t length, u
    * start and end). Check builds take the one full path so the order assertion covers every producer. */
   if (cart->logLean && !cart->cycleLogHook) {
     if (kind == SA1_CPU_CYCLE_HALT || (!length && kind != SA1_CPU_CYCLE_IDLE_END)) return;
+    if (__builtin_expect(start < cart->logLastStart, 0) && kind != SA1_CPU_CYCLE_REFRESH) desync_note(DESYNC_LOG_ORDER);   /* as cpu_log_admit's check */
     if (kind == SA1_CPU_CYCLE_BUS) cart->logAccessStart = start;
     if (kind != SA1_CPU_CYCLE_IDLE_END) { cart->logLastStart = start; cart->logEnd = g_frontier = start + length; }
     return;

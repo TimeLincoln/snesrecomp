@@ -10,6 +10,7 @@
 #include <time.h>
 #include "interp_bridge.h"
 #include "cpu_log.h"
+#include "desync.h"
 extern bool cpu_log_check_clock(Cart *cart, uint64_t clock, uint64_t in_flight) __attribute__((weak));   /* tests link the bridge without the cart */
 #include "interp_handback_stats.h"  /* SNESRECOMP_HANDBACK_STATS hooks (off by default) */
 #include "cpu_plain_rom_read.h"
@@ -420,6 +421,7 @@ static bool bridge_code_byte(uint32_t adr, uint8_t *out);
 static unsigned long long s_ib_entries, s_ib_cycles, s_ib_fallback[8], s_ib_mismatch;
 static void bridge_ib_mismatch(unsigned k, unsigned length, bool has_adr, uint32_t adr) {
     s_ib_mismatch++;
+    desync_note(DESYNC_QUEUE_MISMATCH);
     if (s_ib.check_abort) {
         fprintf(stderr, "INTERP_QUEUE mismatch: cycle %u of %u: made len %u adr %s%06X, entry len %u adr %06X\n", k, s_ib.n, length,
                 has_adr ? "" : "(internal) ", (unsigned)adr, k < s_ib.n ? (unsigned)s_ib.len[k] : 0u, k < s_ib.n ? (unsigned)s_ib.addr[k] : 0u);
@@ -474,9 +476,15 @@ static void bridge_sa1_insn_end(uint64_t own_clocks, uint64_t end, uint32_t next
     s_ses_active = false;
     s_ses_next_done = false;
     if (s_confirm.left) s_confirm.left--;
+    if (g_snes && g_snes->cart) {   /* the clock never runs ahead of the log at an instruction boundary (cpu_log_check_clock's rule) */
+        const uint64_t frontier = cpu_log_frontier(g_snes->cart);
+        if (__builtin_expect(frontier && end > frontier, 0)) {
+            desync_note(DESYNC_LOG_AHEAD);
 #if CPU_LOG_CHECK
-    if (cpu_log_check_clock && g_snes && g_snes->cart) cpu_log_check_clock(g_snes->cart, end, 0);
+            if (cpu_log_check_clock) cpu_log_check_clock(g_snes->cart, end, 0);
 #endif
+        }
+    }
 }
 
 static void bridge_timing_bus(uint32_t adr, bool read) {
@@ -3299,7 +3307,7 @@ static void bridge_alog_close(const CpuState *cpu, uint32_t next_pc24, bool at_b
             bool differs = n != s_alog.n;
             for (unsigned i = 0; !differs && i < n; i++)
                 if (ex[i].kind != s_alog.cy[i].kind || ex[i].addr != s_alog.cy[i].addr) differs = true;
-            if (differs) { s_alog.prefix_differs++; if (s_ib.check_abort) bridge_ib_mismatch(n < s_ib.n ? n : s_ib.n, 0, false, 0); }
+            if (differs) { s_alog.prefix_differs++; desync_note(DESYNC_QUEUE_PREFIX); if (s_ib.check_abort) bridge_ib_mismatch(n < s_ib.n ? n : s_ib.n, 0, false, 0); }
             n = s_alog.n;
         }
         else {

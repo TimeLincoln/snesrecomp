@@ -280,6 +280,9 @@ void cart_sync_coprocessors(Cart *cart, uint64_t master_clock);
 /* Run the lazily-synced coprocessor up to the clock the last
  * cart_sync_coprocessors recorded. Idempotent; no-op when nothing lags. */
 void cart_catch_up_coprocessors(Cart *cart);
+#define CART_CHIP_CU_REASONS 11
+/* Catch-ups of the lazy chips (Super FX, Cx4, DSP-1) by reason, [reason][0] that ran the chip and [reason][1] that found it at the clock. */
+void cart_chip_catchup_stats(uint64_t out[CART_CHIP_CU_REASONS][2]);
 /* The SuperFX/Cx4 IRQ lines (not the SA-1's), as the chips hold them at the
  * recorded clock. Catches up only when the chip could have raised the line.
  * Inline fast path: an asserted line stays asserted until an S-CPU access;

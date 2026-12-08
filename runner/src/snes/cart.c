@@ -6,6 +6,7 @@
 #include "../types.h"
 #include "cart.h"
 #include "cpu_log.h"
+#include "desync.h"
 #include "../cpu_state.h"
 #include "snes.h"
 #include "superfx.h"
@@ -19,6 +20,12 @@ extern uint32_t g_interp816_cur_pc;
 
 static int cart_log_hash_enabled(void);
 static void cart_link_report(void);
+/* The lazy chips' catch-ups by who asked (the SA-1's [sa1cu] has its own): 0 outside the cart (frame driver, state dump, debug), 1 reset,
+ * 2 save/load, 3 sync that sets the chip back, 4 sync of a chip that cannot be lazy, 5 access earlier than the chip's clock, 6 S-CPU
+ * access, 7 IRQ poll, 8 save/load clocks, 9 quiet horizon, 10 IRQ quiet horizon. [reason][0] ran the chip, [reason][1] found it there. */
+static uint64_t s_chip_cu[CART_CHIP_CU_REASONS][2];
+void cart_chip_catchup_stats(uint64_t out[CART_CHIP_CU_REASONS][2]) { memcpy(out, s_chip_cu, sizeof s_chip_cu); }
+static void cart_catch_up_why(Cart *cart, unsigned why);
 static Cart *s_report_cart;
 static uint64_t cart_chip_clock(const Cart *cart);
 static int s_log_hash_on;
@@ -53,7 +60,7 @@ void cart_free(Cart* cart) {
 }
 
 void cart_reset(Cart* cart) {
-  cart_catch_up_coprocessors(cart);   /* what a chip wrote before the reset stays in cart RAM */
+  cart_catch_up_why(cart, 1);   /* what a chip wrote before the reset stays in cart RAM */
   //if(cart->ramSize > 0 && cart->ram != NULL) memset(cart->ram, 0, cart->ramSize); // for now
   if (cart->superfx) superfx_reset(cart->superfx);
   if (cart->cx4) cx4_reset(cart->cx4);
@@ -70,7 +77,7 @@ void cart_saveload(Cart *cart, SaveLoadInfo *sli) {
   /* A save must hold the state eager syncing would have reached; a load keeps
    * the clock it reached (the Cx4/DSP-1 clock is not in this block) and then
    * drops the pending target, which was relative to the replaced state. */
-  cart_catch_up_coprocessors(cart);
+  cart_catch_up_why(cart, 2);
   sli->func(sli, cart->ram, cart->ramSize);
   if (cart->superfx && snes_saveload_get_version() >= 9)
     superfx_saveload(cart->superfx, sli);
@@ -211,11 +218,13 @@ static void cart_chip_sync(Cart *cart, uint64_t t) {
 
 static void cart_link_ack_chip(Cart *cart);
 static inline void cart_link_publish_ack(Cart *cart, uint64_t frontier, uint64_t horizon);
-void cart_catch_up_coprocessors(Cart *cart) {
+void cart_catch_up_coprocessors(Cart *cart) { cart_catch_up_why(cart, 0); }
+static void cart_catch_up_why(Cart *cart, unsigned why) {
   if (!cart || !cart->lazyTarget) return;
   const uint64_t target = cart->lazyTarget;
   cart->lazyTarget = 0;
   uint64_t clk = cart_chip_clock(cart);
+  s_chip_cu[why][target <= clk]++;
   if (target > clk && target - clk <= CART_LAZY_CHUNK) {   /* the usual span: one call */
     cart_chip_sync(cart, target);
     cart_link_ack_chip(cart);
@@ -259,13 +268,13 @@ static void cart_sync_to(Cart *cart, uint64_t master_clock) {
       } else if (master_clock < cart->lazyClock) {
         /* The chips' reset path (clock set back, credit dropped): it must see
          * the chip at the recorded clock first, then applies at once. */
-        cart_catch_up_coprocessors(cart);
+        cart_catch_up_why(cart, 3);
         cart_chip_sync(cart, master_clock);
         cart->lazyClock = master_clock;
         cart_link_restart(cart);   /* a different timeline from here: the announced future is dropped, the line level is the chip's now */
       }
     } else {
-      cart_catch_up_coprocessors(cart);
+      cart_catch_up_why(cart, 4);
       cart_chip_sync(cart, master_clock);
       cart->lazyClock = master_clock;
     }
@@ -293,11 +302,11 @@ static inline void cart_sync_access(Cart *cart) {
   if (__builtin_expect(cart->sa1PresyncHook != NULL, 0)) cart->sa1PresyncHook();
   const uint64_t t = cpu_log_access_time(cart);
   if (!cart->sa1 && t < cart->lazyClock) {
-    cart_catch_up_coprocessors(cart);
+    cart_catch_up_why(cart, 5);
     return;
   }
   cart_sync_to(cart, t);
-  cart_catch_up_coprocessors(cart);
+  cart_catch_up_why(cart, 6);
 }
 
 int cart_coproc_irq_slow(Cart *cart) {
@@ -308,7 +317,7 @@ int cart_coproc_irq_slow(Cart *cart) {
     /* superfx_irq_possible, inline: STOP raises the line only while the GSU
      * runs and CFGR.IRQ is clear. */
     if (cart->lazyTarget && !(f->cfgr & 0x80) && ((f->sfr & SFX_SFR_G) || f->romcl || f->ramcl)) {
-      cart_catch_up_coprocessors(cart);
+      cart_catch_up_why(cart, 7);
       return f->irq_pending;
     }
     return 0;
@@ -316,7 +325,7 @@ int cart_coproc_irq_slow(Cart *cart) {
   if (cart->cx4) {
     if (cx4_irq_pending(cart->cx4)) return 1;
     if (cart->lazyTarget && cx4_irq_possible(cart->cx4)) {
-      cart_catch_up_coprocessors(cart);
+      cart_catch_up_why(cart, 7);
       return cx4_irq_pending(cart->cx4);
     }
   }
@@ -325,7 +334,7 @@ int cart_coproc_irq_slow(Cart *cart) {
 
 void cart_saveload_clocks(Cart *cart, SaveLoadInfo *sli) {
   if (!cart) return;
-  cart_catch_up_coprocessors(cart);
+  cart_catch_up_why(cart, 8);
   cx4_saveload_clock(cart->cx4, sli);
   dsp1_saveload_clock(cart->dsp1, sli);
   cart->lazyTarget = 0;
@@ -353,7 +362,7 @@ uint64_t cart_coproc_quiet_until(const Cart *cart_in, uint64_t now) {
   /* Logically const: the chips are caught up to the clock they are deemed to
    * be at (what eager syncing would have left), then asked. */
   Cart *cart = (Cart *)cart_in;
-  cart_catch_up_coprocessors(cart);
+  cart_catch_up_why(cart, 9);
   if (cart->superfx && (t = superfx_quiet_until(cart->superfx, now)) < q) q = t;
   if (cart->cx4 && (t = cx4_quiet_until(cart->cx4, now)) < q) q = t;
   if (cart->dsp1 && (t = dsp1_quiet_until(cart->dsp1, now)) < q) q = t;
@@ -375,7 +384,7 @@ uint64_t cart_coproc_irq_quiet_until(const Cart *cart_in, uint64_t now) {
   if (cart->sdd1 && (t = sdd1_quiet_until(cart->sdd1, now)) < q) q = t;
   if (sa1_cpu_irq_enabled(cart->sa1)) {
     t = sa1_cpu_irq_quiet_until(cart->sa1, now);   /* exact horizon (a verified loop, no SA-1 running) */
-    if (!t) { cart_catch_up_coprocessors(cart); if (!sa1_quiescent(cart->sa1)) t = now; else t = UINT64_MAX; }
+    if (!t) { cart_catch_up_why(cart, 10); if (!sa1_quiescent(cart->sa1)) t = now; else t = UINT64_MAX; }
     if (t < q) q = t;
   }
   return q;
@@ -555,8 +564,9 @@ static void cpu_log_admit(Cart *cart, uint64_t start, uint32_t length, uint32_t 
   /* A DRAM refresh inside a general DMA that an HDMA halt of the same stretch has been logged past (both fall at one point):
    * it takes the bus where the log ends, nothing published is moved. */
   if (kind == SA1_CPU_CYCLE_REFRESH && cart->logCount && start < cart->logLastStart) start = cart->logEnd;
-#if CPU_LOG_CHECK
   if (cart->logCount && start < cart->logLastStart) {
+    desync_note(DESYNC_LOG_ORDER);
+#if CPU_LOG_CHECK
     static int count_only = -1;
     if (count_only < 0) count_only = getenv("SNESRECOMP_LOG_CHECK_COUNT") != NULL;
     cart->logOrderViolations++;
@@ -568,7 +578,9 @@ static void cpu_log_admit(Cart *cart, uint64_t start, uint32_t length, uint32_t 
       cpu_log_dump(cart, stderr);
     }
     if (!count_only) abort();
+#endif
   }
+#if CPU_LOG_CHECK
   {
     const uint32_t k = cart->logCount & 63;
     cart->logRecent[k].start = start; cart->logRecent[k].length = length;
