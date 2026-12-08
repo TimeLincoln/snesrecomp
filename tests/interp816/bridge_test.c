@@ -570,6 +570,7 @@ static int s8c_hook(uint32_t pc24, uint64_t *next, uint32_t *redirect) {
  * owner-root contract 4). It has no host caller, so it must leave through the unwind to the owner at the target. */
 static int g_s8u_on;
 static RecompReturn s8o_variant(CpuState *cpu) {
+    if (g_s8u_on == 2) return interp_tier_dispatch_balanced(cpu, 0x009000, S8O_PC, cpu->S, 2, false);
     if (g_s8u_on) return interp_tier_dispatch_balanced(cpu, 0x009000, S8O_PC, cpu->S, 4, false);
     if (g_s8c_on) {
         cpu->master_cycles += 100;
@@ -2656,6 +2657,30 @@ int main(int argc, char **argv) {
       g_s8u_on = 0; g_test_owner_root = 0; g_test_resume_count = 0;
     }
     printf("S8u a root frame's truncated tail unwinds to the owner\n");
+
+    /* S8w: a balanced run inside a compiled frame (an unproven call) stops at the slice deadline, as compiled code does at its
+     * edges, and leaves through the unwind; it is not run on past the deadline to the callee's end. */
+    { memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);
+      g_test_owner_root = 1; g_test_resume_count = 1; g_test_snes.aluCtr = 0;
+      g_s8o_calls = 0; g_s8u_on = 2;
+      g_c.master_cycles = 900;
+      interp_bridge_set_master_deadline(1000);
+      uint8_t prog[] = {0xEA, 0xEA, 0x4C,0x02,0x80};
+      load(0x8000, prog, sizeof prog);
+      uint8_t spin[] = {0x1A, 0x4C,0x00,0x90};          /* INC A / JMP $9000: never returns */
+      load(0x9000, spin, sizeof spin);
+      RAM[0x0200] = 0xFF; RAM[0x0201] = 0x8F;
+      g_c.S = 0x01FF; g_c.A = 0;
+      (void)interp_bridge_run_until_quiescent(&g_c, 0x008000);
+      const uint32_t rpc = interp_bridge_lle_resume_pc();
+      CHECK(g_s8o_calls == 1 && g_c.master_cycles >= 1000 && g_c.master_cycles < 1100 && (rpc == 0x009000 || rpc == 0x009001 || rpc == 0x009002),
+            "S8w balanced run at the deadline: calls=%d master=%llu resume=$%06X exp 1/[1000,1100)/$00900x",
+            g_s8o_calls, (unsigned long long)g_c.master_cycles, (unsigned)rpc);
+      interp_bridge_set_master_deadline(0);
+      g_s8u_on = 0; g_test_owner_root = 0; g_test_resume_count = 0;
+    }
+    printf("S8w a balanced run inside a compiled frame stops at the deadline\n");
 
     /* S8d (task D): a deadline unwind of a compiled frame is resumed by the owner-root probe alone. The root polls a
      * deadline at its first edge and unwinds (run 1); the next run starts at that PC with the deadline gone and must

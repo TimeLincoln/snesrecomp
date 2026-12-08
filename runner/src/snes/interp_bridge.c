@@ -4385,6 +4385,18 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
             bridge_apu_flush(cpu);
             return 1;
         }
+        /* A balanced run inside a compiled frame (an unproven call, a tail the compiled caller cannot run) stops at the slice
+         * deadline as compiled code does at its edges, and leaves through the same unwind: its caller takes the unwind as the
+         * ack that the call did not return to its continuation, and the owner goes on at this instruction. */
+        if (!auto_quiescent && s_lle_master_deadline && cpu->master_cycles >= s_lle_master_deadline &&
+            s_lle_sched_depth > 0 && s_interp_bounce_owner_depth > 0 && !yield_pc && !stop_on_rti) {
+            sync_interp_to_cpu(&in,cpu);
+            if (interp_bridge_lle_master_deadline_reached(cpu)) {
+                bridge_apu_flush(cpu);
+                (void)interp_bridge_lle_yield_unwind(cpu, pc_before);
+                return 1;
+            }
+        }
 #if SNESRECOMP_TRACE
         /* The beam trace (cpu_trace.c) for interpreted instructions, marked " I". After the slice-end checks above: an instruction the slice
          * stops before is not logged here, as compiled code logs only the blocks it starts. */
