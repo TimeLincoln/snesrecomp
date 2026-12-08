@@ -1117,9 +1117,9 @@ static void ans_note(int memory, uint64_t t0, uint64_t t1, uint64_t r) {
 #endif
 /* The published log's entries as single cycles, newest first: what a pattern entry stands for, expanded in the reader's own scratch
  * (the log is never expanded in place). */
-static unsigned ent_expand(const Sa1CpuCycle *e, Sa1CpuCycle out[SA1_PATTERN_MAX]) {
+static unsigned ent_expand(const Sa1CpuCycle *e, uint32_t iteration, Sa1CpuCycle out[SA1_PATTERN_MAX]) {
   if (e->kind != SA1_CPU_CYCLE_PATTERN) { out[0] = *e; return 1; }
-  uint64_t t = e->start;
+  uint64_t t = e->start + (uint64_t)iteration * e->pL;   /* an entry with a repeat count stands for pk iterations back to back */
   for (unsigned i = 0; i < e->pn; i++) {
     memset(&out[i], 0, sizeof out[i]);
     out[i].start = t; out[i].length = e->pl[i]; out[i].end = t + e->pl[i]; out[i].memory = e->pm[i]; out[i].kind = SA1_CPU_CYCLE_BUS;
@@ -1137,14 +1137,17 @@ static bool cpu_holds_expanded(const Sa1 *sa1, int memory, uint64_t t0, uint64_t
   const Sa1CpuCycle *latest = NULL;
   Sa1CpuCycle lat;
   for (uint32_t i = sa1->cpu_ring_count; i > sa1->cpu_ring_first; --i) {
-    Sa1CpuCycle cy[SA1_PATTERN_MAX];
-    for (unsigned q = ent_expand(RING(i - 1), cy); q > 0; --q) {
-      const Sa1CpuCycle *c = &cy[q - 1];
-      if (c->kind == SA1_CPU_CYCLE_BUS && (!latest || c->end > latest->end)) { lat = *c; latest = &lat; }
-      if (c->end + SA1_CPU_RING_REACH < t0) goto done;
-      if (c->start >= t1 || c->end <= t0) continue;
-      logged = true;
-      if (cycle_holds(c, memory, t0, t1)) return true;
+    const Sa1CpuCycle *ent = RING(i - 1);
+    for (uint32_t it = ent->kind == SA1_CPU_CYCLE_PATTERN ? ent->pk : 1u; it > 0; --it) {
+      Sa1CpuCycle cy[SA1_PATTERN_MAX];
+      for (unsigned q = ent_expand(ent, it - 1u, cy); q > 0; --q) {
+        const Sa1CpuCycle *c = &cy[q - 1];
+        if (c->kind == SA1_CPU_CYCLE_BUS && (!latest || c->end > latest->end)) { lat = *c; latest = &lat; }
+        if (c->end + SA1_CPU_RING_REACH < t0) goto done;
+        if (c->start >= t1 || c->end <= t0) continue;
+        logged = true;
+        if (cycle_holds(c, memory, t0, t1)) return true;
+      }
     }
   }
 done:

@@ -92,7 +92,8 @@ int main(int argc, char **argv) {
       for (uint64_t q = reps > 20 ? end - 20u * p.own : t0 - 16; q < end + 40; q += step)
         for (int m = 1; m <= 3; m++)
           for (uint64_t wd = 1; wd <= 9; wd += 4)
-            if (cpu_holds_scan(a.cart.sa1, m, q, q + wd) != cpu_holds_scan(b.cart.sa1, m, q, q + wd)) diffs++;
+            if (cpu_holds_scan(a.cart.sa1, m, q, q + wd) != cpu_holds_scan(b.cart.sa1, m, q, q + wd) ||
+                cpu_holds_expanded(b.cart.sa1, m, q, q + wd) != cpu_holds_scan(b.cart.sa1, m, q, q + wd)) diffs++;   /* the debug reference expands every iteration */
       CHECK(!diffs, "%s: %u windows differ in what the SA-1 sees", w, diffs);
       sa1_destroy(a.cart.sa1); sa1_destroy(b.cart.sa1);
     }
