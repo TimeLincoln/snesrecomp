@@ -249,6 +249,9 @@ static void bridge_note_cycle(unsigned speed, bool read) {
  * internal cycle's end); a DRAM refresh that falls before that runs before the cycle (logged
  * once). An internal cycle keeps the address of the access before it on the bus. */
 static uint32_t s_sa1_bus_adr;
+/* Part 2 of the S-CPU block merge on SA-1 boards: after a raise inside a published block the per-instruction pass runs the instructions up to
+ * the take edge, whose entries are in the log already (and their anticipated fetches): `left` of them are confirmed, not published again. */
+static struct { unsigned left; } s_confirm;
 /* the interpreter's collected cycles (see "The interpreter's instruction as one entry") */
 static struct {
     bool on;             /* publish an interpreted instruction at its start (SA-1 board, accurate timing, pattern entries) */
@@ -297,6 +300,7 @@ static void ses_publish_refresh(uint64_t at, uint32_t adr) {
     cpu_log_append(g_snes->cart, at, 40u, adr, SA1_CPU_CYCLE_REFRESH);
 }
 static void ses_publish_next(uint64_t at, uint32_t pc) {
+    if (s_confirm.left) return;   /* its anticipated fetch is in the log (the published block) */
     s_ses_busy = true;
     cpu_log_append(g_snes->cart, at, bridge_region_speed(pc), pc, SA1_CPU_CYCLE_NEXT);
     s_ses_busy = false;
@@ -469,6 +473,7 @@ static void bridge_sa1_insn_end(uint64_t own_clocks, uint64_t end, uint32_t next
     }
     s_ses_active = false;
     s_ses_next_done = false;
+    if (s_confirm.left) s_confirm.left--;
 #if CPU_LOG_CHECK
     if (cpu_log_check_clock && g_snes && g_snes->cart) cpu_log_check_clock(g_snes->cart, end, 0);
 #endif
@@ -758,7 +763,7 @@ static void bridge_ib_publish(uint32_t pc24, const AotShape *sh, const AotAccess
     pat.addr = s_ib.addr;
     s_ib.n = n; s_ib.k = 0;
     s_ses_busy = true;
-    cpu_log_append_pattern(g_snes->cart, i0, &pat);
+    if (!s_confirm.left) cpu_log_append_pattern(g_snes->cart, i0, &pat);   /* a confirmed instruction is in the log already (block publish, cut after a raise) */
     s_ses_busy = false;
     s_ses_end = i0 + total;
     s_ib.published = true;
@@ -2830,7 +2835,24 @@ static struct {
 } s_alog;
 
 static unsigned long long s_pat_entries, s_pat_cycles, s_pat_plain_cycles;
+/* The SA-1 side of the block merge's part 2 (sa1.c, cart.c): test fixtures that link the bridge without them keep the per-instruction path. */
+extern bool sa1_cpu_irq_enabled(const Sa1 *) __attribute__((weak));
+extern uint64_t sa1_cpu_irq_quiet_until(const Sa1 *, uint64_t) __attribute__((weak));
+extern bool sa1_irq_line_now(const Sa1 *) __attribute__((weak));
+extern uint64_t sa1_sync_clock(const Sa1 *) __attribute__((weak));
+extern void sa1_set_sync_clock(Sa1 *, uint64_t) __attribute__((weak));
+extern bool sa1_log_cut_after(Sa1 *, uint64_t) __attribute__((weak));
+extern bool cart_sa1_probe_ok(Cart *) __attribute__((weak));
+extern bool cart_sa1_probe_prepare(Cart *) __attribute__((weak));
+extern bool cart_sa1_run_to_raise(Cart *, uint64_t, uint64_t *) __attribute__((weak));
+extern void cpu_log_mark(const Cart *, CpuLogMark *) __attribute__((weak));
+extern void cpu_log_cut_to(Cart *, const CpuLogMark *) __attribute__((weak));
+static inline bool bridge_probe_linked(void) {
+    return sa1_cpu_irq_enabled && sa1_cpu_irq_quiet_until && sa1_irq_line_now && sa1_sync_clock && sa1_set_sync_clock && sa1_log_cut_after &&
+           cart_sa1_probe_ok && cart_sa1_probe_prepare && cart_sa1_run_to_raise && cpu_log_mark && cpu_log_cut_to;
+}
 static unsigned long long s_blk_who[7], s_blk_gap[5];
+static unsigned long long s_blk_enter_i[2], s_blk_probe_due, s_probe_runs, s_probe_raises, s_probe_cuts, s_probe_late, s_probe_declined;
 static unsigned long long s_insn_begun;   /* compiled instructions that began on their own (cpu_aot_insn_begin) */
 static unsigned long long s_blk_why[8], s_blk_entered, s_blk_insns, s_blk_declined, s_blk_due0, s_blk_due_n;   /* merged blocks: published, their instructions, refused, due-time recomputes that gave 0 / all */
 extern void sa1_grant_stats(uint64_t out[3]) __attribute__((weak));   /* test fixtures link without sa1.c */
@@ -2847,6 +2869,7 @@ static void bridge_alog_report(void) {
     if (sa1_irq_quiet_stats) { uint64_t q[6]; sa1_irq_quiet_stats(q); fprintf(stderr, "[aot_irq_quiet] disabled=%llu line_high=%llu held=%llu not_in_loop=%llu timer_bound=%llu unbounded=%llu\n", (unsigned long long)q[0], (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4], (unsigned long long)q[5]); }
     fprintf(stderr, "[aot_blk_due] who: lle=%llu refresh=%llu beam=%llu irqq=%llu latch=%llu apu=%llu wd=%llu gap<16=%llu <64=%llu <256=%llu <1024=%llu more=%llu\n", s_blk_who[1], s_blk_who[2], s_blk_who[3], s_blk_who[4], s_blk_who[5], s_blk_who[6], s_blk_who[0], s_blk_gap[0], s_blk_gap[1], s_blk_gap[2], s_blk_gap[3], s_blk_gap[4]);
     fprintf(stderr, "[aot_blk_why] per_insn=%llu chk=%llu pchook=%llu cycwatch=%llu guest/trace=%llu no_beam_refresh=%llu inirq=%llu quiet=%llu\n", s_blk_why[0], s_blk_why[1], s_blk_why[2], s_blk_why[3], s_blk_why[4], s_blk_why[5], s_blk_why[6], s_blk_why[7]);
+    fprintf(stderr, "[aot_blk_probe] enter_I_clear=%llu enter_I_set=%llu due_allowed=%llu runs=%llu raises=%llu cuts=%llu raise_at_end=%llu declined=%llu\n", s_blk_enter_i[0], s_blk_enter_i[1], s_blk_probe_due, s_probe_runs, s_probe_raises, s_probe_cuts, s_probe_late, s_probe_declined);
     fprintf(stderr, "[aot_blk_cov] merged=%llu own=%llu coverage=%.2f%%\n", s_blk_insns, s_insn_begun, 100.0 * (double)s_blk_insns / (double)(s_blk_insns + s_insn_begun + 1));
     fprintf(stderr, "[aot_blk] entered=%llu insns=%llu declined=%llu due_recomputes=%llu due_zero=%llu\n", s_blk_entered, s_blk_insns, s_blk_declined, s_blk_due_n, s_blk_due0);
     fprintf(stderr, "[interp_sa1_queue] entries=%llu cycles=%llu mismatch=%llu per-cycle: pending %llu early %llu replay %llu size %llu refresh %llu\n", s_ib_entries, s_ib_cycles, s_ib_mismatch, s_ib_fallback[0], s_ib_fallback[1], s_ib_fallback[2], s_ib_fallback[3], s_ib_fallback[4]);
@@ -2981,6 +3004,7 @@ void cpu_aot_pub(const CpuState *cpu, uint32_t pc24, unsigned op, unsigned mx, u
     s_alog.busy = true;
     bridge_ib_publish(pc24, sh, d, st, s_alog.cy);
     s_alog.busy = false;
+    if (s_confirm.left && !s_ib.published) { fprintf(stderr, "[block] confirm: the instruction at %06X cannot be confirmed\n", (unsigned)pc24); abort(); }
     if (!s_ib.published) return;
     s_alog.pre = true;
     s_alog.n = s_alog.logged = s_ib.n;
@@ -3150,6 +3174,7 @@ static void bridge_alog_drop(void) {
     s_alog.active = s_alog.closed = s_alog_end_due = s_alog.busy = s_alog.pre = s_alog.blk = false;
     s_alog.logged = s_alog.n = s_alog.acc_seen = 0;
     s_alog.off = 0;
+    s_confirm.left = 0;
 }
 
 /* A compiled instruction begins (cpu_aot_insn_begin). */
@@ -3251,6 +3276,17 @@ void interp_bridge_aot_check_stats(unsigned long long *checked, unsigned long lo
  *   - refresh not at the beam (the legacy per-line settle). */
 /* blk: the due time of a merged block (g_cpu_aot_blk_due): the SA-1's log and the record hooks that make every edge due for an
  * instruction do not for a block, which they close as they close an instruction; the per-instruction debug consumers still do. */
+/* SNESRECOMP_BLOCK_PROBE=0: a block entered with I clear never runs the SA-1 to its end (the per-instruction path does, as before part 2) */
+/* SNESRECOMP_BLOCK_PROBE=3 (test): every block of two or more instructions with an SA-1 on the link is published per instruction and cut after a
+ * pseudo-random interior boundary, as if the SA-1 raised there (the SA-1 is run to that boundary only): the per-instruction pass confirms and goes on,
+ * which the results must not show. SNESRECOMP_BLOCK_PROBE=2 (test): every block entered with I clear while the SA-1 IRQ is enabled takes the probe, whatever the horizon says:
+ * a raise inside a block then cuts it and the per-instruction pass confirms it, which the results must not show. */
+static int bridge_blk_probe_mode(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("SNESRECOMP_BLOCK_PROBE"); v = !e || !e[0] ? 1 : e[0] == '0' ? 0 : e[0] == '2' ? 2 : e[0] == '3' ? 3 : 1; }
+    return !bridge_publish_per_insn() && bridge_probe_linked() ? v : 0;
+}
+static bool bridge_blk_probe_on(void) { return bridge_blk_probe_mode() != 0; }
 static uint64_t bridge_edge_due_impl(const CpuState *cpu, int mode) {
     const bool blk = mode != 0;
     extern bool RtlGuestScopeActive(void) __attribute__((weak));
@@ -3284,8 +3320,12 @@ static uint64_t bridge_edge_due_impl(const CpuState *cpu, int mode) {
         if (mode != 1 && s_irq_cart_line) {
             const uint64_t q = mode == 2 ? cart_coproc_irq_quiet_until(g_snes->cart, cpu->master_cycles)
                                          : cart_coproc_quiet_until(g_snes->cart, cpu->master_cycles);
-            if (q <= cpu->master_cycles) { if (mode == 2) s_blk_why[7]++; return 0; }
-            if (q < due) { due = q; who = 4; }
+            if (q <= cpu->master_cycles) {
+                /* the SA-1 can raise the line and nothing says when: a block runs it to the block end, stopping at its raise
+                 * (cpu_aot_blk_enter); a line already up, or any other chip, keeps the per-instruction path */
+                if (mode == 2 && bridge_blk_probe_on() && cart_sa1_probe_ok(g_snes->cart) && !sa1_irq_line_now(g_snes->cart->sa1)) { s_blk_probe_due++; }
+                else { if (mode == 2) s_blk_why[7]++; return 0; }
+            } else if (q < due) { due = q; who = 4; }
             if (g_snes->cart->twoWay >= 2) {   /* the chip's next announced line change is this source's due time, like the H/V latch */
                 const uint64_t t = cart_link_irq_due(g_snes->cart);
                 if (t < due) { due = t; who = 4; }
@@ -3438,6 +3478,21 @@ bool cpu_aot_blk_enter(CpuState *cpu, const CpuAotBlkInsn *in, unsigned n) {
         const uint64_t p = snes_next_refresh(g_snes, i0 - 1u), point = p >= i0 ? p - i0 : 0;
         if (point <= total) { s_ib_fallback[F_REFRESH]++; s_blk_declined++; return false; }
     }
+    /* The SA-1 can raise its IRQ line inside this block (I clear, the line low, nothing says when): it is run to the block end, stopping at
+     * its raise (part 2). Caught up to where the S-CPU is first, as the boundary before the block does in per-instruction mode. */
+    Cart *const cart = g_snes->cart;
+    bool probe = false;
+    s_blk_enter_i[cpu->_flag_I ? 1 : 0]++;
+    const bool force_cut = cart->sa1 && n >= 2 && bridge_blk_probe_mode() == 3 && cart->twoWay >= 2 && !cart->superfx && !cart->cx4 && !cart->dsp1 && !cart->sdd1;
+    if (force_cut) {
+        if (cart_link_irq_due(cart) != UINT64_MAX || !cart_sa1_probe_prepare(cart) || cart_link_irq_due(cart) != UINT64_MAX || s_confirm.left) { s_probe_declined++; s_blk_declined++; return false; }
+        probe = true;
+    } else if (s_irq_cart_line && cart->sa1 && bridge_blk_probe_on() && sa1_cpu_irq_enabled(cart->sa1) &&
+        !cpu->_flag_I && (bridge_blk_probe_mode() == 2 || !sa1_cpu_irq_quiet_until(cart->sa1, i0))) {
+        if (!cart_sa1_probe_ok(cart) || sa1_irq_line_now(cart->sa1) || !cart_sa1_probe_prepare(cart) ||
+            !cart_sa1_probe_ok(cart) || sa1_irq_line_now(cart->sa1) || s_confirm.left) { s_probe_declined++; s_blk_declined++; return false; }
+        probe = true;
+    }
     s_blk_entered++; s_blk_insns += n;
     blk_pc_hook(in, n);
     s_aot_insn.pc24 = pc24; s_aot_insn.start = i0; s_aot_insn.cpu = cpu; s_cio_last = false;
@@ -3445,6 +3500,59 @@ bool cpu_aot_blk_enter(CpuState *cpu, const CpuAotBlkInsn *in, unsigned n) {
     s_halt_n = 0;
     s_alog.busy = true; s_ses_busy = true;
     uint32_t last = bc[0].addr & 0xffffffu, off = 0;
+    if (probe) {
+        /* Each instruction is published as its own entry with its anticipated fetch, exactly as the per-instruction path publishes it
+         * (so the SA-1 log is the same), and a mark of the log's bookkeeping is kept after each: the entries after a boundary can then be
+         * popped. The last instruction is ended by whatever follows the block. */
+        CpuLogMark marks[kBlkMaxInsns];
+        uint64_t ends[kBlkMaxInsns];
+        for (unsigned k = 0; k < cn; k++) if (bc[k].kind != AOT_CY_INTERNAL) last = bc[k].addr & 0xffffffu;
+        uint64_t t = i0;
+        for (unsigned i = 0; i < n; i++) {
+            const AotShape *sh = aot_cycle_shape(in[i].op, cpu->emulation, in[i].mx & 2u, in[i].mx & 1u, 0u);
+            uint32_t own = 0;
+            for (unsigned k = ci[i]; k < ci[i + 1]; k++) own += len[k];
+            bridge_sa1_insn_begin(t);
+            bridge_ib_publish(in[i].pc24, sh, none, nostack, NULL);
+            if (!s_ib.published) { fprintf(stderr, "[block] probe: instruction %u at %06X not published\n", i, (unsigned)in[i].pc24); abort(); }
+            s_ib.k = s_ib.n;
+            t += own; ends[i] = t; off += own;
+            if (i + 1 < n) { bridge_sa1_insn_end(own, t, in[i + 1].pc24); cpu_log_mark(cart, &marks[i]); }
+        }
+        s_alog.busy = false; s_ses_busy = false;
+        s_alog.pre = true; s_alog.blk = true; s_alog.blk_n = n; s_alog.blk_last = last;
+        s_alog.n = s_alog.logged = 0; s_alog.off = off;
+        s_probe_runs++;
+        const uint64_t sync0 = sa1_sync_clock(cart->sa1);
+        uint64_t raise;
+        uint64_t run_to = t;
+        if (force_cut) run_to = ends[(unsigned)((i0 * 0x9E3779B97F4A7C15ull) >> 40) % (n - 1)];
+        const bool rz = cart_sa1_run_to_raise(cart, run_to, &raise);
+        const bool forced = force_cut && !rz;
+        if (forced) raise = run_to;
+        if (rz || forced) {
+            if (rz) s_probe_raises++;
+            if (raise <= i0) { fprintf(stderr, "[block] probe: the raise at %llu is not after the block start %llu\n", (unsigned long long)raise, (unsigned long long)i0); abort(); }
+            unsigned kk = 0;
+            while (kk < n && ends[kk] < raise) kk++;
+            if (kk + 1 < n) {   /* the take edge is inside the block: instructions 0..kk run, confirmed; the entries after it go */
+                if (!sa1_log_cut_after(cart->sa1, ends[kk])) { fprintf(stderr, "[block] probe: no entry at %llu to cut after\n", (unsigned long long)ends[kk]); abort(); }
+                cpu_log_cut_to(cart, &marks[kk]);
+                sa1_set_sync_clock(cart->sa1, sync0);   /* the S-CPU has asked for no more than it had */
+                s_probe_cuts++;
+                s_confirm.left = kk + 1;
+                s_alog.active = s_alog.closed = s_alog_end_due = s_alog.busy = s_alog.pre = s_alog.blk = false;
+                s_alog.logged = s_alog.n = s_alog.acc_seen = 0; s_alog.off = 0;
+                s_aot_insn.live = false;
+                s_ses_active = false; s_ib.published = false;
+                s_blk_entered--; s_blk_insns -= n;
+                return false;
+            }
+            s_probe_late++;
+            CPU_AOT_EDGE_RESET();   /* the raise is at the block's end: the next head takes the slow path and polls there */
+        }
+        return true;
+    }
     for (unsigned a = 0; a < n;) {
         unsigned b = a;   /* instructions a..b-1 make one entry: as many whole instructions as the pattern holds */
         while (b < n && ci[b + 1] - ci[a] <= SA1_PATTERN_MAX) b++;

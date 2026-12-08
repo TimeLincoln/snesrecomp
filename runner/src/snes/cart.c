@@ -443,6 +443,26 @@ static inline void cart_link_publish_ack(Cart *cart, uint64_t frontier, uint64_t
   announce_publish_ack(&cart->link, 0, frontier, false, horizon);
 }
 
+/* Part 2 of the S-CPU block merge on an SA-1 board (designs/central-queue.md): a block entered with I clear while the SA-1 can raise its
+ * IRQ line and nothing says when (no exact horizon). The SA-1 is caught up to where the S-CPU is (what the boundary before the block does
+ * in per-instruction mode), then, once the block's cycles are published, run to the block end stopping at its raise. */
+bool cart_sa1_probe_ok(Cart *cart) {
+  if (!cart || !cart->sa1 || cart->twoWay < 2 || cart->superfx || cart->cx4 || cart->dsp1 || cart->sdd1) return false;
+  if (!sa1_cpu_irq_enabled(cart->sa1) || cart_link_irq_due(cart) != UINT64_MAX) return false;
+  return true;
+}
+bool cart_sa1_probe_prepare(Cart *cart) {
+  sa1_catch_up(cart->sa1);   /* S-CPU value entries applied, the deferred calls run: what the SA-1 is before the block */
+  return !sa1_queue_pending_writes(cart->sa1);
+}
+/* Run the SA-1 to `target`, stopping at its raise. True: it raised, `*at` is the raise's time (the first unconsumed IRQ entry). */
+bool cart_sa1_run_to_raise(Cart *cart, uint64_t target, uint64_t *at) {
+  const uint8_t r = sa1_run_until(cart->sa1, target, SA1_UNTIL_RAISE);
+  if (cart->twoWay && !sa1_deferred(cart->sa1)) cart_link_publish_ack(cart, sa1_frontier(cart->sa1), sa1_ack_horizon(cart->sa1));
+  *at = cart_link_irq_due(cart);
+  return r != 0 && *at != UINT64_MAX;
+}
+
 void cpu_log_reset(Cart *cart) {
   cart->logLastStart = cart->logEnd = cart->logAccessStart = 0;
   g_frontier = 0;
@@ -619,6 +639,24 @@ static void cart_log_hash_entry(uint64_t start, uint32_t length, uint32_t addres
   if (every && s_log_count % every == 0) fprintf(stderr, "SA1LOGCK %llu %016llx\n", (unsigned long long)s_log_count, (unsigned long long)s_log_hash);
   if (wb && s_log_count >= wa && s_log_count <= wb)
     fprintf(stderr, "SA1LOGENT %llu %llu %u %06x %d\n", (unsigned long long)s_log_count, (unsigned long long)start, length, address, kind);
+}
+
+/* The SA1LOGHASH state (the hash and the entry count), and the switch the environment sets at cart_load (for tests). */
+void cart_log_hash_state(uint64_t *hash, uint64_t *count) { *hash = s_log_hash; *count = s_log_count; }
+void cart_log_hash_set(int on) { s_log_hash_on = on; }
+void cpu_log_mark(const Cart *cart, CpuLogMark *m) {
+  m->logAccessStart = cart->logAccessStart; m->logLastStart = cart->logLastStart; m->logEnd = cart->logEnd;
+  m->logIncoming = cart->logIncoming; m->logRefreshStart = cart->logRefreshStart; m->logRefreshEnd = cart->logRefreshEnd;
+  m->logPredStart = cart->logPredStart; m->frontier = g_frontier;
+  m->logPredLength = cart->logPredLength; m->logPredAddress = cart->logPredAddress; m->logCount = cart->logCount;
+  m->logPred = cart->logPred; m->hash = s_log_hash; m->hashCount = s_log_count;
+}
+void cpu_log_cut_to(Cart *cart, const CpuLogMark *m) {
+  cart->logAccessStart = m->logAccessStart; cart->logLastStart = m->logLastStart; cart->logEnd = m->logEnd;
+  cart->logIncoming = m->logIncoming; cart->logRefreshStart = m->logRefreshStart; cart->logRefreshEnd = m->logRefreshEnd;
+  cart->logPredStart = m->logPredStart; g_frontier = m->frontier;
+  cart->logPredLength = m->logPredLength; cart->logPredAddress = m->logPredAddress; cart->logCount = m->logCount;
+  cart->logPred = m->logPred; s_log_hash = m->hash; s_log_count = m->hashCount;
 }
 
 /* Mirror a linear offset into the image. Every interpreted ROM byte passes

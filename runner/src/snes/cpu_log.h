@@ -61,6 +61,21 @@ static inline uint64_t cpu_log_frontier(const Cart *cart) { return cart->logLean
  * fetch after it are published). Nothing in release builds. Returns false (after printing, or aborting) on a violation. */
 bool cpu_log_check_clock(Cart *cart, uint64_t clock, uint64_t in_flight);
 
+/* A snapshot of the log's bookkeeping (frontier, latest entries, the anticipated fetch, the entry count and the SA1LOGHASH/count) taken
+ * where a merged block's entries are published, restored when the entries after a boundary are popped (Rule 8: the producer appends,
+ * an unconsumed entry is cut by a pop; designs/central-queue.md, part 2). The consumers' copies (the SA-1's ring) are cut by their own
+ * pop. Nothing here is saved in a state. */
+typedef struct CpuLogMark {
+  uint64_t logAccessStart, logLastStart, logEnd, logIncoming, logRefreshStart, logRefreshEnd, logPredStart, frontier;
+  uint32_t logPredLength, logPredAddress, logCount;
+  bool logPred;
+  uint64_t hash, hashCount;
+} CpuLogMark;
+void cart_log_hash_state(uint64_t *hash, uint64_t *count);
+void cart_log_hash_set(int on);
+void cpu_log_mark(const Cart *cart, CpuLogMark *m);
+void cpu_log_cut_to(Cart *cart, const CpuLogMark *m);
+
 /* Forget the log. */
 void cpu_log_reset(Cart *cart);
 /* The clock is a different timeline's (cpu_clock_restart: reset, state load, rewind/rollback load): reset the S-CPU log, every

@@ -296,6 +296,8 @@ struct Sa1 {
   uint8_t grant_why[4], grant_kind[4], grant_mem[4];   /* SNESRECOMP_SA1_WHY (debug): what ended the grant: 1 log end, 2 own entry (kind, memory), 3 hole, 4 predicted */
   uint32_t cpu_ring_hint_q[4];   /* per memory: the SA-1 asks for clocks that move on, per memory they only move forward */
   bool has_predicted;                 /* a predicted NEXT cycle is in the log (a few entries from its end) */
+  uint8_t run_until;                  /* sa1_run_until: the stop conditions of the run in progress (SA1_UNTIL_*), 0 = a plain run */
+  bool run_stopped;                   /* a stop condition fired: the run ends at the instruction boundary */
   Sa1IdleSpan idle[SA1_IDLE_SPANS];   /* the latest waits, in time order */
   uint32_t idle_count;
   uint8_t idle_memories;              /* bit per memory (SA1_MEM_*) of the spans kept */
@@ -1693,7 +1695,9 @@ static uint64_t sa1_now(const Sa1 *sa1);
 static void update_snes_irq(Sa1 *sa1) {
   if (!sa1->link) return;
   const uint32_t line = (sa1->io.cpu_irq_enable && sa1->io.cpu_irq_flag) || (sa1->io.chdma_irq_enable && sa1->io.chdma_irq_flag);
+  const uint32_t c0 = sa1->link->count;
   announce_publish_level(sa1->link, ANN_DEV_SA1, ANN_IRQ, line, sa1_now(sa1));
+  if (__builtin_expect(sa1->run_until, 0) && line && sa1->link->count > c0 && (sa1->run_until & SA1_UNTIL_RAISE)) sa1->run_stopped = true;
 }
 
 static uint8_t io_read_cpu(Sa1 *sa1, uint16_t address, uint8_t open_bus) {
@@ -3650,6 +3654,17 @@ static void loop_visit(Sa1 *sa1, uint64_t target) {
 /* The end of a step that made its instruction (or interrupt entry): everything after the opcode ran. Shared by the
  * interpreter (sa1_step) and by compiled instructions (sa1_compiled.inc), so the two tiers leave the same state at every
  * instruction edge (rule 1; designs/sa1-compile.md). `i_before`: the I flag at the instruction's start. */
+/* SNESRECOMP_SA1_STRESS_RAISE=N (test only; use with SNESRECOMP_SA1_COMPILED=0): every Nth SA-1 instruction raises the S-CPU IRQ flag
+ * (and the N/2th after it clears it), at the clock the instruction ends. The SA-1's run does not depend on how the S-CPU's cycles are published, so the
+ * raises fall at the same SA-1 clocks in per-instruction and block mode: the results of the two must be equal with raises inside blocks. */
+static unsigned g_sa1_stress_n = (unsigned)-1, g_sa1_stress_count, g_sa1_stress_from;
+static void sa1_stress_raise(Sa1 *sa1) {
+  if (g_sa1_stress_n == (unsigned)-1) { const char *e = getenv("SNESRECOMP_SA1_STRESS_RAISE"); g_sa1_stress_n = e ? (unsigned)strtoul(e, NULL, 10) : 0; const char *f = getenv("SNESRECOMP_SA1_STRESS_FROM"); g_sa1_stress_from = f ? (unsigned)strtoul(f, NULL, 10) : 0; if (!g_sa1_stress_n) return; }
+  if (g_sa1_stress_count < g_sa1_stress_from) { g_sa1_stress_count++; return; }
+  const unsigned c = ++g_sa1_stress_count % g_sa1_stress_n;
+  if (c == 0 && !sa1->io.cpu_irq_flag) { sa1->io.cpu_irq_flag = true; update_snes_irq(sa1); }          /* the raise */
+  else if (c == g_sa1_stress_n / 2 && sa1->io.cpu_irq_flag) { sa1->io.cpu_irq_flag = false; update_snes_irq(sa1); }   /* and the fall, so the line pulses */
+}
 static SA1_INLINE void sa1_step_end(Sa1 *sa1, bool interrupt, int cycles, uint32_t capture_pc, uint8_t capture_mx,
                                     uint8_t capture_e, uint64_t master_clock, bool i_before) {
     if (cycles < 1) cycles = 1;
@@ -3694,6 +3709,7 @@ static SA1_INLINE void sa1_step_end(Sa1 *sa1, bool interrupt, int cycles, uint32
     sa1->master_clock = sa1->ev_clock;
     if (sa1->dma.kind && !sa1->dma.active && sa1->master_clock >= sa1->dma.end) dma_retire(sa1);
     timer_advance(sa1, clocks);
+    if (__builtin_expect(g_sa1_stress_n != 0, 0)) sa1_stress_raise(sa1);
     interp816_account(INTERP816_DOMAIN_SA1,
                       clocks / SA1_MASTER_CLOCKS_PER_CPU_CYCLE);
     sa1->instructions++;
@@ -3812,7 +3828,7 @@ static void sa1_sync_timed_impl(Sa1 *sa1, uint64_t master_clock) {
     if (g_why_on) g_why_stop = 0;
     if (sa1->comp) {   /* compiled instructions up to the target; the interpreter makes the one that cannot be (rule 2: any edge switches) */
       sa1c_run_to(sa1, master_clock);
-      if (sa1->master_clock >= master_clock) break;
+      if (sa1->master_clock >= master_clock || sa1->run_stopped) break;
     }
     if (__builtin_expect(g_sa1_p0 & 4u, 0)) {
       const int cls = (sa1->step.partial || sa1->step.asleep || sa1->io.sa1_reset || sa1->io.sa1_ready) ? 0 : p0_split_class(sa1);
@@ -3822,6 +3838,7 @@ static void sa1_sync_timed_impl(Sa1 *sa1, uint64_t master_clock) {
       stop = sa1_step(sa1, master_clock);
     }
     if (stop) { if (g_sa1_p0) p0_sync_end(p0_begin); return; }
+    if (__builtin_expect(sa1->run_stopped, 0)) { if (g_sa1_p0) p0_sync_end(p0_begin); return; }   /* sa1_run_until: the instruction boundary at/after the stop condition */
   }
   if (sa1->dma.active) dma_advance(sa1, master_clock);
   if (g_sa1_p0) p0_sync_end(p0_begin);
@@ -3989,6 +4006,43 @@ void sa1_sync(Sa1 *sa1, uint64_t master_clock) {
   sa1_catch_up(sa1);
   s_cu_why = 11;
   sa1_sync_now(sa1, master_clock);
+}
+
+/* The SA-1 run mode "run until X" (designs/central-queue.md, 2026-12-08): the SA-1 runs to `target` as sa1_sync does, but stops at the
+ * instruction boundary at or after the first of the conditions in `until` (SA1_UNTIL_*). Each condition is one test at the single place
+ * the SA-1 makes that change (SA1_UNTIL_RAISE: update_snes_irq, the S-CPU IRQ line rising); a watched-write condition adds a bit and a
+ * test in the write path in the same way. The caller has caught the SA-1 up first (sa1_catch_up, S-CPU value entries applied), so the run
+ * starts from the state an eager sync would have. Returns the stop condition that fired (0: the run reached the target). */
+uint64_t sa1_sync_clock(const Sa1 *sa1) { return sa1->sync_clock; }
+void sa1_set_sync_clock(Sa1 *sa1, uint64_t clock) { sa1->sync_clock = clock; }
+bool sa1_queue_pending_writes(const Sa1 *sa1) { return sa1 && sa1->wq_count; }
+uint8_t sa1_run_until(Sa1 *sa1, uint64_t target, uint8_t until) {
+  if (!sa1) return 0;
+  sa1->run_until = until;
+  sa1->run_stopped = false;
+  sa1_sync(sa1, target);
+  const bool stopped = sa1->run_stopped;
+  sa1->run_until = 0;
+  sa1->run_stopped = false;
+  return stopped ? until : 0;
+}
+
+/* Cut the S-CPU log copy back to the entry that starts at `start` (the predicted fetch of the instruction that does not run): the
+ * entries after it are popped, which no consumer has read past, and the entry is the anticipated fetch again. False when no entry
+ * starts there (nothing is changed). */
+bool sa1_log_cut_after(Sa1 *sa1, uint64_t start) {
+  if (!sa1) return false;
+  sa1_q_drain(sa1);
+  const uint32_t first = sa1->cpu_ring_first;
+  uint32_t i = sa1->cpu_ring_count;
+  while (i > first && RING(i - 1)->start > start) i--;
+  if (i == first || RING(i - 1)->start != start) return false;
+  while (sa1->cpu_ring_count > i) ring_remove_impl(sa1, sa1->cpu_ring_count - 1, false);
+  Sa1CpuCycle *c = RING(i - 1);
+  c->predicted = 1;
+  sa1->has_predicted = true;
+  grant_clamp(sa1, 0x0eu, start);   /* a grant the SA-1 was given over the popped entries ends at the anticipated fetch */
+  return true;
 }
 
 uint8_t *sa1_cpu_memory_ptr(Sa1 *sa1, uint8_t bank, uint16_t address) {

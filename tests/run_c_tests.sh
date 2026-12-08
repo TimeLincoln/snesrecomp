@@ -585,6 +585,14 @@ echo "=== SA-1 input queue (two-way queue: appends store, the SA-1 replays) ==="
     -o "$OUT/sa1_queue_test"
 "$OUT/sa1_queue_test"
 
+echo "=== SA-1 run until the raise, log cut after a boundary (S-CPU block merge, part 2) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/sa1/sa1_cut_test.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    -o "$OUT/sa1_cut_test"
+"$OUT/sa1_cut_test"
+
 echo "=== SA-1 measurement tooling (P0 counters, trace hash) ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \

@@ -181,6 +181,39 @@ int main(void) {
   check(cpu_log_check_clock(c, 120, 12), "the clock may lead by the instruction in flight");
   check(!cpu_log_check_clock(c, 121, 12) && c->logOrderViolations == 1, "a clock further ahead is a violation");
 
+  /* a mark after an instruction's anticipated fetch, the entries of the next ones, then a cut back to the mark: the log, the frontier,
+   * the anticipated fetch, the count and the SA1LOGHASH hash and count are what they were at the mark; the same appends after it then
+   * give the same hash as a run that never published the cut entries (part 2 of the S-CPU block merge) */
+  {
+    cart_log_hash_set(1);
+    Cart *a = fresh();
+    static Cart ref;
+    memset(&ref, 0, sizeof ref); ref.noteCpuCycle = cart_note_cpu_cycle; ref.noteCpuPattern = cart_note_cpu_pattern;
+    Sa1Pattern p; memset(&p, 0, sizeof p);
+    p.n = 2; p.len[0] = 8; p.len[1] = 6; p.own = 14; p.first_addr = 0x008000; p.last_addr = 0x008001;
+    uint64_t h0, n0, h1, n1, h2, n2;
+    cpu_log_append(a, 100, 8, 0x008000, SA1_CPU_CYCLE_NEXT);
+    cpu_log_append_pattern(a, 100, &p);                         /* instruction 0 */
+    cpu_log_append(a, 114, 8, 0x008002, SA1_CPU_CYCLE_NEXT);    /* its anticipated successor */
+    CpuLogMark m; cpu_log_mark(a, &m);
+    cart_log_hash_state(&h0, &n0);
+    cpu_log_append_pattern(a, 114, &p);                         /* instructions 1 and 2, to be cut */
+    cpu_log_append(a, 128, 8, 0x008004, SA1_CPU_CYCLE_NEXT);
+    cpu_log_append_pattern(a, 128, &p);
+    cart_log_hash_state(&h1, &n1);
+    check(n1 > n0 && h1 != h0 && a->logEnd == 142, "the cut entries moved the hash, the count and the frontier");
+    cpu_log_cut_to(a, &m);
+    cart_log_hash_state(&h1, &n1);
+    check(h1 == h0 && n1 == n0 && a->logEnd == 122 && a->logPred && a->logPredStart == 114 && a->logCount == m.logCount && cpu_log_frontier(a) == 122,
+          "a cut restores the hash, the count, the frontier and the anticipated fetch");
+    /* an interrupt entry now cuts the anticipated fetch and goes on from there, as in a run that never published the rest */
+    cpu_log_append(a, 114, 6, 0x000100, SA1_CPU_CYCLE_BUS);
+    cart_log_hash_state(&h2, &n2);
+    check(a->logOrderViolations == 0 && n2 == n0 + 1, "an append after the cut is in order and counted once");
+    (void)ref;
+    cart_log_hash_set(0);
+  }
+
   if (g_failures) { fprintf(stderr, "%d failures\n", g_failures); return 1; }
   printf("cpu_log_test: PASS\n");
   return 0;

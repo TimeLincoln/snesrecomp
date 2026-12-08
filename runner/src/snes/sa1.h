@@ -103,6 +103,12 @@ void sa1_grant_stats(uint64_t out[3]);
 void sa1_loop_sleep_stats(uint64_t out[4]);
 void sa1_irq_quiet_stats(uint64_t out[6]);
 void sa1_sync(Sa1 *sa1, uint64_t master_clock);
+#define SA1_UNTIL_RAISE 1u   /* the S-CPU IRQ line rises (sa1_run_until) */
+uint64_t sa1_sync_clock(const Sa1 *sa1);   /* the latest clock the S-CPU asked the SA-1 to be brought to */
+void sa1_set_sync_clock(Sa1 *sa1, uint64_t clock);
+bool sa1_queue_pending_writes(const Sa1 *sa1);
+uint8_t sa1_run_until(Sa1 *sa1, uint64_t target, uint8_t until);
+bool sa1_log_cut_after(Sa1 *sa1, uint64_t start);   /* pop the log copy after the anticipated fetch that starts at `start` */
 /* sa1_sync with the S-CPU's bus address (set when the SA-1 is run); the run may be left until sa1_catch_up. */
 void sa1_sync_at(Sa1 *sa1, uint64_t master_clock, uint32_t bus_address);
 /* Run the SA-1 up to the latest clock it was asked to be synced to (the S-CPU's accesses to what it can change, its IRQ

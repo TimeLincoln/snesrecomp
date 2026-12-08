@@ -310,6 +310,9 @@ void cart_note_cpu_bus(Cart *cart, uint8_t bank, uint16_t address);
  * cart_link_restart starts the timeline over from the chips' state (reset, state load). All are no-ops with twoWay == 0. */
 uint32_t cart_link_irq(Cart *cart, uint64_t now);
 uint64_t cart_link_irq_due(const Cart *cart);
+bool cart_sa1_probe_ok(Cart *cart);
+bool cart_sa1_probe_prepare(Cart *cart);
+bool cart_sa1_run_to_raise(Cart *cart, uint64_t target, uint64_t *at);
 bool cart_link_ack(Cart *cart, AnnounceEntry *out);
 /* The S-CPU's IRQ-line answer at a sync point: consumes the entries due at `now`, takes the ack of the catch-up just made, and
  * returns the line. `polled` is what the existing polling saw: twoWay 1 returns it and counts a disagreement with the consumed line,
