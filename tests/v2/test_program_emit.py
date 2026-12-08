@@ -515,3 +515,19 @@ def test_cross_bank_name_collision_falls_back_to_synthetic_name(tmp_path):
         f"duplicate symbol definition(s): {counts}"
     assert counts["Foo_M1X1"] == 1
     assert counts["bank_00_8100_M1X1"] == 1
+
+
+def test_staging_tree_of_a_killed_generation_does_not_seed_host_roots(tmp_path):
+    cfg = tmp_path / "bank00.cfg"
+    cfg.write_text("bank = 00\nfunc Guest 8123 entry_mx:1,1\n", encoding="utf-8")
+    parsed = [(0, cfg, load_bank_cfg(str(cfg)))]
+    source = tmp_path / "src"
+    source.mkdir()
+    (source / "host.c").write_text("void f(void) { Guest_M1X1(&g_cpu); }\n")
+    # what a killed regen leaves: half-written output with no program_manifest.json, nested in another staging name
+    for name in (".gen.snesrecomp-staging-abc123", "..gen.snesrecomp-staging-abc123.snesrecomp-staging-def456"):
+        stale = source / name
+        stale.mkdir()
+        (stale / "bank00_part00_v2.c").write_text(
+            "void g(void) { Guest_M0X0(&g_cpu); cpu_dispatch_pc(cpu, 0x009000); }\n")
+    assert set(discover_host_roots(parsed, (source,))) == {VariantKey(0x008123, 1, 1)}

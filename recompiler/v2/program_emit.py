@@ -566,6 +566,14 @@ def discover_host_roots(parsed, source_roots: Iterable[pathlib.Path],
             if any(part.lower() in {"build", ".git", "generated", "gen"}
                    for part in resolved.parts):
                 continue
+            # A generator's staging tree (".gen.snesrecomp-staging-*", also nested in another's name) is output, killed
+            # half-written or not: it holds no manifest yet, but it is never host source.
+            try:
+                below = resolved.relative_to(scan_base).parts
+            except ValueError:
+                below = ()
+            if any("staging" in part.lower() for part in below):
+                continue
             # Renaming an output tree does not make its calls host inputs.
             generated = False
             for parent in resolved.parents:
