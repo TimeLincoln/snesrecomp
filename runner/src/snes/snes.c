@@ -9,6 +9,7 @@
 #include <time.h>
 #include "snes.h"
 #include "ram_probe.h"
+#include "../ram_code_track.h"
 #include "cpu_log.h"
 #include "cpu.h"
 #include "apu.h"
@@ -512,6 +513,8 @@ void snes_saveload(Snes *snes, SaveLoadInfo *sli) {
     sli->func(sli, &snes->hPos, sizeof(*snes) - offsetof(Snes, hPos));
   }
   sli->func(sli, snes->ram, 0x20000);
+  /* A load rewrote WRAM, I-RAM and BW-RAM wholesale (cart_saveload ran above): every tracked region re-verifies. */
+  if (sli->loading) rct_bump_all();
   sli->func(sli, &snes->ramAdr, 4);
   if (s_saveload_version >= 7) {
     sli->func(sli, &snes->joypadStrobe, sizeof(snes->joypadStrobe));
@@ -573,8 +576,10 @@ void snes_reset(Snes* snes, bool hard) {
   dma_reset(snes->dma);
   ppu_reset(snes->ppu);
   ppu_rasterReset();   /* the previous machine's fields are not this one's */
-  if (hard)
+  if (hard) {
     memset(snes->ram, 0, 0x20000);
+    rct_bump_all();
+  }
   snes->ramAdr = 0;
   snes->hPos = 0;
   snes->vPos = 0;
@@ -710,6 +715,7 @@ void snes_writeBBus(Snes* snes, uint8_t adr, uint8_t val) {
     case 0x80: {
       uint32_t wa = snes->ramAdr & 0x1ffffu;
       uint8_t old = snes->ram[wa];
+      rct_write(RCT_WRAM, snes->ram, wa, 1, val, RCT_P_DMA);
       snes->ram[wa] = val;
       snes_note_direct_wram_write(wa, val, "wmdata");
 #if SNESRECOMP_TRACE
@@ -2113,6 +2119,7 @@ void snes_write(Snes* snes, uint32_t adr, uint8_t val) {
   if(bank == 0x7e || bank == 0x7f) {
     uint32_t addr = ((bank & 1) << 16) | adr;
     uint8_t old = snes->ram[addr];
+    rct_write(RCT_WRAM, snes->ram, addr, 1, val, RCT_P_DMA);
     snes->ram[addr] = val; // ram
     snes_note_direct_wram_write(addr, val, "snes_write");
 #if SNESRECOMP_TRACE
@@ -2126,6 +2133,7 @@ void snes_write(Snes* snes, uint32_t adr, uint8_t val) {
   if(bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) {
     if(adr < 0x2000) {
       uint8_t old = snes->ram[adr];
+      rct_write(RCT_WRAM, snes->ram, adr, 1, val, RCT_P_DMA);
       snes->ram[adr] = val; // ram mirror
       snes_note_direct_wram_write((uint32_t)adr, val, "snes_write_mirror");
 #if SNESRECOMP_TRACE

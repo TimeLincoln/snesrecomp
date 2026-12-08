@@ -8,6 +8,7 @@
 #include "types.h"
 #include "snes/snes_regs.h"
 #include "debug_server.h"
+#include "ram_code_track.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -204,8 +205,14 @@ static inline uint8_t *IndirPtr(LongPtr ptr, uint16 offs) {
     return &g_ram[a & 0x1ffff];
   return RomPtr(a);
 }
+/* Write-tracking hook for a store through a computed pointer: only stores that land in g_ram count (ROM pointers are no-ops). */
+static inline void rct_indir_hook(const uint8_t *dst, unsigned len, uint32_t value) {
+  const uint32_t o = (uint32_t)(dst - g_ram);
+  if (dst >= g_ram && o + len <= 0x20000u) rct_write(RCT_WRAM, g_ram, o, len, value, RCT_P_DIRECT);
+}
 static inline void IndirWriteByte(LongPtr ptr, uint16 offs, uint8 value) {
   uint8_t *dst = IndirPtr(ptr, offs);
+  rct_indir_hook(dst, 1, value);
 #if SNESRECOMP_REVERSE_DEBUG
   // Only fire the WRAM hook if the write actually landed in WRAM.
   // dst may point into ROM for in-ROM data-table writes (a NOP in practice
@@ -229,6 +236,7 @@ static inline void IndirWriteByte(LongPtr ptr, uint16 offs, uint8 value) {
 // always contiguous in the target region (WRAM or ROM-mirror).
 static inline void IndirWriteWord(LongPtr ptr, uint16 offs, uint16 value) {
   uint8_t *dst = IndirPtr(ptr, offs);
+  rct_indir_hook(dst, 2, value);
 #if SNESRECOMP_REVERSE_DEBUG
   if (dst >= g_ram && dst < g_ram + 0x20000) {
     uint16_t old_val = (uint16_t)dst[0] | ((uint16_t)dst[1] << 8);
@@ -251,6 +259,7 @@ static inline void IndirWriteWord(LongPtr ptr, uint16 offs, uint16 value) {
 #if SNESRECOMP_REVERSE_DEBUG
 static inline void rdb_indir_dbx_store8(uint8 dp_addr, uint16 offs, uint8 value) {
   uint8_t *dst = IndirPtrDB(dp_addr, offs);
+  rct_indir_hook(dst, 1, value);
   if (dst >= g_ram && dst < g_ram + 0x20000) {
     uint8_t old_val = dst[0];
     dst[0] = value;
@@ -261,6 +270,7 @@ static inline void rdb_indir_dbx_store8(uint8 dp_addr, uint16 offs, uint8 value)
 }
 static inline void rdb_indir_dbx_store16(uint8 dp_addr, uint16 offs, uint16 value) {
   uint8_t *dst = IndirPtrDB(dp_addr, offs);
+  rct_indir_hook(dst, 2, value);
   if (dst >= g_ram && dst < g_ram + 0x20000) {
     uint16_t old_val = *(uint16_t *)dst;
     *(uint16_t *)dst = value;

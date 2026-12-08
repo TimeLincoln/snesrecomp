@@ -13,6 +13,7 @@
 extern bool cpu_log_check_clock(Cart *cart, uint64_t clock, uint64_t in_flight) __attribute__((weak));   /* tests link the bridge without the cart */
 #include "interp_handback_stats.h"  /* SNESRECOMP_HANDBACK_STATS hooks (off by default) */
 #include "ram_probe.h"
+#include "../ram_code_track.h"
 #include "cpu_plain_rom_read.h"
 #include "interp816.h"
 #include "aot_cycle_shapes.h"
@@ -1187,7 +1188,13 @@ static void bridge_bus_write(void *mem, uint32_t adr, uint8_t val) {
           (unsigned)(uint16_t)adr,val,(unsigned long long)cpu->master_cycles);
     }
     if (is_apu_port) bridge_apu_flush(cpu);
+#if SNESRECOMP_LOG_CHECK || SNESRECOMP_TRACE
+    g_rct_ctx_interp = 1;   /* the RAM write log tells interpreted stores from compiled ones */
+#endif
     cpu_write8(cpu, (uint8)((adr >> 16) & 0xFF), (uint16)(adr & 0xFFFF), val);
+#if SNESRECOMP_LOG_CHECK || SNESRECOMP_TRACE
+    g_rct_ctx_interp = 0;
+#endif
     /* Re-sync the SPC after the port write so it can see the new data.
      * bridge_apu_flush above consumed s_apu_pending_master, so calling it
      * again would be a no-op.  Instead advance the SPC directly so the

@@ -10,6 +10,7 @@
  * beside the executable). Behaviour a port relied on is preserved exactly;
  * where this file differs from that main.c the comment says why.
  */
+#include "ram_code_track.h"
 #include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
@@ -1119,7 +1120,7 @@ static void ApplyScriptForcePokes(void) {
     ScriptForcePoke *p = &g_script_force_pokes[i];
     if (p->bytes && p->count > 0 &&
         p->addr + (uint32)p->count <= 0x20000u)
-      memcpy(g_ram + p->addr, p->bytes, (size_t)p->count);
+      { rct_note_range(RCT_WRAM, g_ram, p->addr, (uint32_t)p->count, RCT_P_LOAD); memcpy(g_ram + p->addr, p->bytes, (size_t)p->count); }
   }
 }
 
@@ -1402,7 +1403,7 @@ static uint32 TickScript(void) {
       if (e->mask & kScriptPoke) {
         if (e->poke_bytes && e->poke_count > 0 &&
             e->poke_addr + (uint32)e->poke_count <= 0x20000u)
-          memcpy(g_ram + e->poke_addr, e->poke_bytes, (size_t)e->poke_count);
+          { rct_note_range(RCT_WRAM, g_ram, e->poke_addr, (uint32_t)e->poke_count, RCT_P_LOAD); memcpy(g_ram + e->poke_addr, e->poke_bytes, (size_t)e->poke_count); }
         return 0;
       }
       if (e->mask & kScriptForcePoke) {

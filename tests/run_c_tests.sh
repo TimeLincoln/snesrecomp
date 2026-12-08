@@ -762,6 +762,45 @@ echo "=== unmapped cartridge reads return open bus ==="
     $GC_SECTIONS_LINKER -o "$OUT/cart_unmapped_read_test"
 "$OUT/cart_unmapped_read_test"
 
+echo "=== RAM-code write tracking: regions, generations, the bounded write log (check build and release) ==="
+for RCT_DEF in -DSNESRECOMP_LOG_CHECK=1 -DSNESRECOMP_LOG_CHECK=0; do
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 $RCT_DEF \
+    -I "$ROOT/runner/src" \
+    "$ROOT/tests/ram_code/ram_code_track_test.c" "$ROOT/runner/src/ram_code_track.c" \
+    -o "$OUT/ram_code_track_test"
+"$OUT/ram_code_track_test" "$OUT/ram_code_track_test.log"
+done
+
+echo "=== RAM-code write tracking: S-CPU stores (cpu_write8/16, block-move byte runs, direct helpers) ==="
+"$CC" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 \
+    -ffunction-sections -fdata-sections \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" -I "$ROOT/tests/ram_code" \
+    "$ROOT/tests/ram_code/ram_code_cpu_write_test.c" \
+    "$ROOT/runner/src/cpu_state.c" \
+    "$ROOT/runner/src/snes/cart.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
+    $GC_SECTIONS_LINKER -o "$OUT/ram_code_cpu_write_test"
+"$OUT/ram_code_cpu_write_test"
+
+echo "=== RAM-code write tracking: DMA, HDMA, WMDATA, reset fill, state load (real dma.c + snes.c) ==="
+"$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
+    -ffunction-sections -fdata-sections \
+    -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/ram_code" \
+    "$ROOT/tests/ram_code/ram_code_snes_write_test.c" \
+    "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" \
+    "$ROOT/runner/src/snes/sdd1.c" "$ROOT/runner/src/ram_code_track.c" \
+    $GC_SECTIONS_LINKER -o "$OUT/ram_code_snes_write_test"
+"$OUT/ram_code_snes_write_test"
+
+echo "=== RAM-code write tracking: SA-1 I-RAM/BW-RAM (S-CPU port, SA-1 stores, SA-1 DMA, reset) ==="
+"$CC" -std=c11 -Wall -Wextra -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/ram_code/ram_code_sa1_write_test.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/ram_code_track.c" \
+    -o "$OUT/ram_code_sa1_write_test"
+"$OUT/ram_code_sa1_write_test"
+
 echo "=== ROM page table equals the per-access derivation (all cart types, register writes, state load) ==="
 "$CC" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \

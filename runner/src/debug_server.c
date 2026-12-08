@@ -4350,6 +4350,7 @@ static void cmd_write_ram(const char *args) {
         int hi = _hex_nibble(p[0]);
         int lo = _hex_nibble(p[1]);
         if (hi < 0 || lo < 0) break;
+        rct_write(RCT_WRAM, g_ram, (uint32_t)(addr + count), 1, (uint32_t)((hi << 4) | lo), RCT_P_LOAD);
         g_ram[addr + count] = (uint8_t)((hi << 4) | lo);
         count++;
         p += 2;
@@ -4403,6 +4404,7 @@ static void cmd_write_sram(const char *args) {
 static void cmd_zero_ram(const char *args) {
     (void)args;
     memset(g_ram, 0, 0x20000);
+    rct_bump_all();
     send_fmt("{\"ok\":true,\"size\":%u}", 0x20000);
 }
 

@@ -11,6 +11,7 @@
  * addresses or command shortcuts live here.
  */
 #include "ram_probe.h"
+#include "../ram_code_track.h"
 #include "sa1.h"
 
 #include "sa1_compiled.h"
@@ -1551,8 +1552,9 @@ static uint8_t bwram_read_raw(Sa1 *sa1, uint32_t address) {
 }
 
 static int s_rp_bwk __attribute__((unused)) = RK_SCPU_STORE;
-static void bwram_write_raw(Sa1 *sa1, uint32_t address, uint8_t data) {
+static void bwram_write_raw(Sa1 *sa1, uint32_t address, uint8_t data, int rct_path) {
   if (!sa1->bwram || !sa1->bwram_size) return;
+  rct_write(RCT_BWRAM, sa1->bwram, mirror_offset(address, sa1->bwram_size), 1, data, rct_path);
   sa1->bwram[mirror_offset(address, sa1->bwram_size)] = data;
   if (g_rp_on) { rp_sa1_mem(sa1->iram, SA1_IRAM_SIZE, sa1->bwram, sa1->bwram_size); rp_write(RP_BWRAM, mirror_offset(address, sa1->bwram_size), data, s_rp_bwk); }
 }
@@ -1589,7 +1591,7 @@ static void bwram_write_bitmap(Sa1 *sa1, uint32_t address, uint8_t data) {
   if (!bwram_write_allowed(sa1, physical)) return;
   uint8_t value = bwram_read_raw(sa1, physical);
   value = (uint8_t)((value & ~(mask << shift)) | ((data & mask) << shift));
-  bwram_write_raw(sa1, physical, value);
+  bwram_write_raw(sa1, physical, value, RCT_P_SA1_STORE);
 }
 
 /* Convert a CPU-visible ROM address into the logical 0-4 MiB Super MMC
@@ -1673,7 +1675,8 @@ static void iram_write(Sa1 *sa1, uint32_t address, uint8_t data,
   uint8_t mask = from_sa1 ? sa1->io.sa1_iram_write_mask
                           : sa1->io.snes_iram_write_mask;
   if (mask & (1u << page))
-    { sa1->iram[address & (SA1_IRAM_SIZE - 1)] = data; if (g_rp_on) rp_write(RP_IRAM, address & (SA1_IRAM_SIZE - 1), data, from_sa1 ? RK_SA1_STORE : RK_SCPU_STORE); }
+    { rct_write(RCT_IRAM, sa1->iram, address & (SA1_IRAM_SIZE - 1), 1, data, from_sa1 ? RCT_P_SA1_STORE : RCT_P_SCPU_SA1MEM);
+      sa1->iram[address & (SA1_IRAM_SIZE - 1)] = data; if (g_rp_on) rp_write(RP_IRAM, address & (SA1_IRAM_SIZE - 1), data, from_sa1 ? RK_SA1_STORE : RK_SCPU_STORE); }
 }
 
 static uint8_t variable_read(Sa1 *sa1, uint32_t address) {
@@ -2020,10 +2023,10 @@ static void dma_byte(Sa1 *sa1, const Sa1DmaSlot *s) {
   else if (d->kind == SA1_DMA_BWRAM_IRAM) data = bwram_read_raw(sa1, source);
   else data = iram_read(sa1, source);
   if (dma_uses(d->kind, SA1_MEM_BWRAM)) {
-    if (bwram_write_allowed(sa1, sa1->io.dma_dest_address)) { s_rp_bwk = RK_SA1_DMA; bwram_write_raw(sa1, sa1->io.dma_dest_address, data); s_rp_bwk = RK_SCPU_STORE; }
+    if (bwram_write_allowed(sa1, sa1->io.dma_dest_address)) { s_rp_bwk = RK_SA1_DMA; bwram_write_raw(sa1, sa1->io.dma_dest_address, data, RCT_P_SA1_DMA); s_rp_bwk = RK_SCPU_STORE; }
     if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_BWRAM, mirror_offset(sa1->io.dma_dest_address, sa1->bwram_size), 1, data, false);
   } else {
-    { sa1->iram[sa1->io.dma_dest_address & 0x07ff] = data; if (g_rp_on) rp_write(RP_IRAM, sa1->io.dma_dest_address & 0x07ff, data, RK_SA1_DMA); }   /* DMA is not subject to CIWP. */
+    { rct_write(RCT_IRAM, sa1->iram, sa1->io.dma_dest_address & 0x07ff, 1, data, RCT_P_SA1_DMA); sa1->iram[sa1->io.dma_dest_address & 0x07ff] = data; if (g_rp_on) rp_write(RP_IRAM, sa1->io.dma_dest_address & 0x07ff, data, RK_SA1_DMA); }   /* DMA is not subject to CIWP. */
     if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_IRAM, sa1->io.dma_dest_address & 0x07ffu, 1, data, false);
   }
   if (s->new_word) {
@@ -2110,11 +2113,11 @@ static void dma_normal(Sa1 *sa1) {
   while (count--) {
     uint8_t data = dma_source_read(sa1, sa1->io.dma_source_address++);
     if (sa1->io.dma_dest_bwram) {
-      if (bwram_write_allowed(sa1, sa1->io.dma_dest_address)) { s_rp_bwk = RK_SA1_DMA; bwram_write_raw(sa1, sa1->io.dma_dest_address, data); s_rp_bwk = RK_SCPU_STORE; }
+      if (bwram_write_allowed(sa1, sa1->io.dma_dest_address)) { s_rp_bwk = RK_SA1_DMA; bwram_write_raw(sa1, sa1->io.dma_dest_address, data, RCT_P_SA1_DMA); s_rp_bwk = RK_SCPU_STORE; }
       if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_BWRAM, mirror_offset(sa1->io.dma_dest_address, sa1->bwram_size), 1, data, false);
     } else {
       /* DMA is not subject to CIWP. */
-      { sa1->iram[sa1->io.dma_dest_address & 0x07ff] = data; if (g_rp_on) rp_write(RP_IRAM, sa1->io.dma_dest_address & 0x07ff, data, RK_SA1_DMA); }
+      { rct_write(RCT_IRAM, sa1->iram, sa1->io.dma_dest_address & 0x07ff, 1, data, RCT_P_SA1_DMA); sa1->iram[sa1->io.dma_dest_address & 0x07ff] = data; if (g_rp_on) rp_write(RP_IRAM, sa1->io.dma_dest_address & 0x07ff, data, RK_SA1_DMA); }
       if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_IRAM, sa1->io.dma_dest_address & 0x07ffu, 1, data, false);
     }
     sa1->io.dma_source_address &= 0xffffffu;
@@ -2167,7 +2170,7 @@ static uint8_t dma_cc1_read(Sa1 *sa1, uint32_t address) {
       for (unsigned byte = 0; byte < bpp; byte++) {
         uint32_t target = sa1->io.dma_dest_address + y * 2u
                         + ((byte & 6u) << 3) + (byte & 1u);
-        { sa1->iram[target & 0x07ff] = planar[byte]; if (g_rp_on) rp_write(RP_IRAM, target & 0x07ff, planar[byte], RK_SA1_DMA); }
+        { rct_write(RCT_IRAM, sa1->iram, target & 0x07ff, 1, planar[byte], RCT_P_SA1_DMA); sa1->iram[target & 0x07ff] = planar[byte]; if (g_rp_on) rp_write(RP_IRAM, target & 0x07ff, planar[byte], RK_SA1_DMA); }
         if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_IRAM, target & 0x07ffu, 1, planar[byte], false);
       }
     }
@@ -2187,7 +2190,7 @@ static void dma_cc2_line(Sa1 *sa1) {
     uint8_t output = 0;
     for (unsigned bit = 0; bit < 8; bit++)
       output |= (uint8_t)(((source[bit] >> plane) & 1u) << (7u - bit));
-    { sa1->iram[(address + ((plane & 6u) << 3) + (plane & 1u)) & 0x07ff] = output; if (g_rp_on) rp_write(RP_IRAM, (address + ((plane & 6u) << 3) + (plane & 1u)) & 0x07ff, output, RK_SA1_DMA); }
+    { rct_write(RCT_IRAM, sa1->iram, (address + ((plane & 6u) << 3) + (plane & 1u)) & 0x07ff, 1, output, RCT_P_SA1_DMA); sa1->iram[(address + ((plane & 6u) << 3) + (plane & 1u)) & 0x07ff] = output; if (g_rp_on) rp_write(RP_IRAM, (address + ((plane & 6u) << 3) + (plane & 1u)) & 0x07ff, output, RK_SA1_DMA); }
     if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_IRAM, (address + ((plane & 6u) << 3) + (plane & 1u)) & 0x07ffu, 1, output, false);
   }
   sa1->char_dma_line = (uint8_t)((sa1->char_dma_line + 1) & 15);
@@ -2491,7 +2494,7 @@ static void bwram_write_cpu(Sa1 *sa1, uint8_t bank, uint16_t address,
            + (address & 0x1fffu);
   else
     offset = ((uint32_t)(bank & 0x0f) << 16) | address;
-  if (bwram_write_allowed(sa1, offset)) bwram_write_raw(sa1, offset, data);
+  if (bwram_write_allowed(sa1, offset)) bwram_write_raw(sa1, offset, data, RCT_P_SCPU_SA1MEM);
 }
 
 static uint8_t bwram_read_sa1_window(Sa1 *sa1, uint16_t address) {
@@ -2505,7 +2508,7 @@ static void bwram_write_sa1_window(Sa1 *sa1, uint16_t address, uint8_t data) {
   uint32_t offset = (uint32_t)sa1->io.sa1_bwram_page * 0x2000u
                   + (address & 0x1fffu);
   if (sa1->io.bwram_bitmap_window) bwram_write_bitmap(sa1, offset, data);
-  else if (bwram_write_allowed(sa1, offset)) { s_rp_bwk = RK_SA1_STORE; bwram_write_raw(sa1, offset, data); s_rp_bwk = RK_SCPU_STORE; }
+  else if (bwram_write_allowed(sa1, offset)) { s_rp_bwk = RK_SA1_STORE; bwram_write_raw(sa1, offset, data, RCT_P_SA1_STORE); s_rp_bwk = RK_SCPU_STORE; }
 }
 
 static uint8_t sa1_cpu_read_impl(Sa1 *sa1, uint8_t bank, uint16_t address, uint8_t open_bus) {
@@ -2746,7 +2749,7 @@ static void sa1_bus_write_raw(Sa1 *sa1, uint32_t address, uint8_t data) {
   } else if (bank >= 0x40 && bank < 0x60) {
     sa1->extra_cycles++;
     uint32_t offset = ((uint32_t)(bank - 0x40) << 16) | lo;
-    if (bwram_write_allowed(sa1, offset)) { s_rp_bwk = RK_SA1_STORE; bwram_write_raw(sa1, offset, data); s_rp_bwk = RK_SCPU_STORE; }
+    if (bwram_write_allowed(sa1, offset)) { s_rp_bwk = RK_SA1_STORE; bwram_write_raw(sa1, offset, data, RCT_P_SA1_STORE); s_rp_bwk = RK_SCPU_STORE; }
     if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_BWRAM, mirror_offset(offset, sa1->bwram_size), 1, data, true);
   } else if (bank >= 0x60 && bank < 0x70) {
     sa1->extra_cycles++;
@@ -2944,6 +2947,7 @@ void sa1_reset(Sa1 *sa1) {
   if (!sa1) return;
   memset(&sa1->io, 0, sizeof(sa1->io));
   memset(sa1->iram, 0, sizeof(sa1->iram));
+  rct_bump_all();
   interp816_reset(sa1->cpu);
   interp816_set_brk_hook_enabled(sa1->cpu, false);
   sa1->step.partial = false;
@@ -3935,6 +3939,9 @@ static SA1_INLINE bool sa1_step_raw(Sa1 *sa1, uint64_t master_clock) {
     uint8_t capture_mx = ((uint8_t)sa1->cpu->mf << 1) | (uint8_t)sa1->cpu->xf;
     uint8_t capture_e = sa1->cpu->e;
     if (__builtin_expect(g_rp_on, 0)) rp_sa1_begin();
+#if SNESRECOMP_LOG_CHECK || SNESRECOMP_TRACE
+    g_rct_sa1_pc = capture_pc;   /* RAM write log: the SA-1 writer pc */
+#endif
     sa1->ev_resumed = false;
     sa1->ev_running = true;
     if (interrupt) {

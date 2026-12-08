@@ -5,6 +5,7 @@
  * DEV/DIAGNOSTICS ONLY (see cosim_state.h).
  */
 #ifdef SNES_COSIM
+#include "ram_code_track.h"
 #include "cosim_state.h"
 #include <string.h>
 #include <stdio.h>
@@ -207,6 +208,7 @@ int cosim_state_dump_fb(const char *path) {
 /* ── gate-3 fault injection ─────────────────────────────────────────────── */
 int cosim_state_inject_ram(uint32_t addr, uint8_t val) {
     if (addr >= 0x20000) return 1;
+    rct_note_range(RCT_WRAM, g_ram, addr, 1, RCT_P_LOAD);
     g_ram[addr] = val;
     return 0;
 }
