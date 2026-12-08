@@ -569,6 +569,22 @@ echo "=== SA-1 quiescence (cart_coproc_quiet_until) ==="
     -o "$OUT/sa1_quiet_test"
 "$OUT/sa1_quiet_test"
 
+echo "=== SA-1 link (two-way queue: the S-CPU's IRQ line announced at the SA-1's clock) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/sa1/sa1_link_test.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    -o "$OUT/sa1_link_test"
+"$OUT/sa1_link_test"
+
+echo "=== SA-1 input queue (two-way queue: appends store, the SA-1 replays) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/sa1/sa1_queue_test.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    -o "$OUT/sa1_queue_test"
+"$OUT/sa1_queue_test"
+
 echo "=== SA-1 measurement tooling (P0 counters, trace hash) ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \

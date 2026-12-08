@@ -208,7 +208,7 @@ static void instruction(SuperFx *f, uint8_t op) {
         f->replay_due = 1;
       }
     }
-    if (!(f->cfgr & 0x80)) { f->sfr |= SFR_IRQ; f->irq_pending = true; }
+    if (!(f->cfgr & 0x80)) { f->sfr |= SFR_IRQ; f->irq_pending = true; if (f->link) announce_publish_level(f->link, ANN_DEV_SFX, ANN_IRQ, 1u, superfx_now(f)); }
     job_stop(f);
     f->sfr &= (uint16_t)~SFR_G; f->pipeline = 1; f->pipeline_pc = UINT32_MAX;
     reset_prefix(f); return;

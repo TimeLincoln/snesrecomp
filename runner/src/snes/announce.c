@@ -9,15 +9,7 @@ void announce_init(AnnounceChannel *ch, void *dev,
   ch->dev = dev; ch->run = run; ch->horizon = horizon;
 }
 
-void announce_publish(AnnounceChannel *ch, uint8_t device, uint16_t what, uint32_t value, uint64_t time) {
-  if (ch->count == ANNOUNCE_RING) {   /* a lost entry is a silent timing error: run_to never lets this happen, a direct publisher must check announce_space */
-    fprintf(stderr, "[announce] ring overflow: %u entries unconsumed (device %u what %u time %llu)\n", ANNOUNCE_RING, device, what, (unsigned long long)time);
-    abort();
-  }
-  AnnounceEntry *e = &ch->e[(ch->head + ch->count++) % ANNOUNCE_RING];
-  e->time = time; e->value = value; e->what = what; e->device = device; e->valid = 1;
-  if (time > ch->frontier) ch->frontier = time;
-}
+void announce_publish(AnnounceChannel *ch, uint8_t device, uint16_t what, uint32_t value, uint64_t time) { ann_push(ch, device, what, value, time); }
 
 void announce_advance(AnnounceChannel *ch, uint64_t time) { if (time > ch->frontier) ch->frontier = time; }
 
@@ -49,3 +41,4 @@ uint64_t announce_run_to(AnnounceChannel *ch, uint64_t limit) {
 void announce_trim(AnnounceChannel *ch, uint64_t before) {
   while (ch->count && ch->e[ch->head].time < before) { ch->head = (ch->head + 1) % ANNOUNCE_RING; ch->count--; }
 }
+

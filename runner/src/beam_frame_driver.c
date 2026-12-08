@@ -93,11 +93,10 @@ static bool cart_irq_pending(void) {
   const Cart *cart = g_snes->cart;
   if (!cart)
     return false;
-  if (cart_coproc_irq_pending((Cart *)cart))   /* SuperFX / Cx4: run to the recorded clock if they could assert */
-    return true;
-  if (cart->sa1 && sa1_cpu_irq_pending(cart->sa1))
-    return true;
-  return false;
+  /* SuperFX / Cx4: run to the recorded clock if they could assert; the SA-1's line. The chip's announced line entries due at this
+   * boundary are consumed here (the two-way queue); the polled answer decides unless SNESRECOMP_TWO_WAY=2. */
+  const int polled = cart_coproc_irq_pending((Cart *)cart) || (cart->sa1 && sa1_cpu_irq_pending(cart->sa1));
+  return cart_link_decide((Cart *)cart, g_cpu.master_cycles, polled) != 0;
 }
 
 static bool irq_line_asserted(void) {

@@ -18,6 +18,8 @@ extern uint32_t g_interp816_cur_pc;
 #include "sdd1.h"
 
 static int cart_log_hash_enabled(void);
+static void cart_link_report(void);
+static Cart *s_report_cart;
 static uint64_t cart_chip_clock(const Cart *cart);
 static int s_log_hash_on;
 static void cart_log_hash_entry(uint64_t start, uint32_t length, uint32_t address, int kind);
@@ -83,6 +85,7 @@ void cart_saveload(Cart *cart, SaveLoadInfo *sli) {
     sli->func(sli, &cart->cpuBusAddress, sizeof(cart->cpuBusAddress));
     sa1_saveload(cart->sa1, sli);
   }
+  if (sli->loading) cart_link_restart(cart);   /* the chips' state is the loaded one: the line level is derived from it */
   cart_rom_pages_refresh(cart);   /* a load may have restored other mapping registers (a save leaves them as they are) */
   cart->lazyTarget = 0;
   cart->lazyClock = cart_chip_clock(cart);
@@ -152,6 +155,18 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
   cart->logLean = !cart->sa1 && !s_log_hash_on;
   cart->lazyTarget = 0;
   cart->lazyClock = 0;   /* fresh chips are at clock 0 */
+  {   /* the chip -> S-CPU link (SNESRECOMP_TWO_WAY: 0 off, 1 publish and consume with polling deciding, 2 the consumed line decides (default)) */
+    const char *e = getenv("SNESRECOMP_TWO_WAY");
+    cart->twoWay = e && *e ? (uint8_t)(e[0] == '0' ? 0 : e[0] == '1' ? 1 : 2) : 2;
+    memset(&cart->link, 0, sizeof cart->link);   /* a passive queue: no run or horizon callbacks (the chips are caught up by the S-CPU's calls) */
+    AnnounceChannel *l = cart->twoWay ? &cart->link : NULL;
+    superfx_set_link(cart->superfx, l);
+    cx4_set_link(cart->cx4, l);
+    sa1_set_link(cart->sa1, l);
+    if (cart->twoWay >= 2 && !getenv("SNESRECOMP_SA1_QUEUE_OFF")) sa1_queue_enable(cart->sa1);   /* the SA-1's input queue: appends are stores, the SA-1 replays them */
+    static int reported;
+    if (cart->twoWay && !reported && getenv("SNESRECOMP_LINK_STATS")) { reported = 1; s_report_cart = cart; atexit(cart_link_report); }
+  }
   cart->coprocIrq = cart->superfx ? (const volatile uint8_t *)&cart->superfx->irq_pending
                   : cart->cx4 ? cx4_irq_line_ptr(cart->cx4) : NULL;
   (void)cart_rom_pages_rebuild(cart);
@@ -194,6 +209,8 @@ static void cart_chip_sync(Cart *cart, uint64_t t) {
   else if (cart->dsp1) dsp1_sync(cart->dsp1, t);
 }
 
+static void cart_link_ack_chip(Cart *cart);
+static inline void cart_link_publish_ack(Cart *cart, uint64_t frontier, uint64_t horizon);
 void cart_catch_up_coprocessors(Cart *cart) {
   if (!cart || !cart->lazyTarget) return;
   const uint64_t target = cart->lazyTarget;
@@ -201,6 +218,7 @@ void cart_catch_up_coprocessors(Cart *cart) {
   uint64_t clk = cart_chip_clock(cart);
   if (target > clk && target - clk <= CART_LAZY_CHUNK) {   /* the usual span: one call */
     cart_chip_sync(cart, target);
+    cart_link_ack_chip(cart);
     return;
   }
   while (clk < target) {
@@ -210,6 +228,18 @@ void cart_catch_up_coprocessors(Cart *cart) {
     if (now == clk) break;   /* the chip declined (re-entered from its own bus access) */
     clk = now;
   }
+  cart_link_ack_chip(cart);
+}
+
+/* The ack of a lazy chip's catch-up (Super FX, Cx4, DSP-1): its clock and quiet horizon. */
+static void cart_link_ack_chip(Cart *cart) {
+  if (!cart->twoWay) return;
+  const uint64_t clk = cart_chip_clock(cart);
+  uint64_t h = 0;
+  if (cart->superfx) h = superfx_quiet_until(cart->superfx, clk);
+  else if (cart->cx4) h = cx4_quiet_until(cart->cx4, clk);
+  else if (cart->dsp1) h = dsp1_quiet_until(cart->dsp1, clk);
+  cart_link_publish_ack(cart, clk, h);
 }
 
 static inline int cart_lazy_chip_ok(const Cart *cart) {
@@ -232,6 +262,7 @@ static void cart_sync_to(Cart *cart, uint64_t master_clock) {
         cart_catch_up_coprocessors(cart);
         cart_chip_sync(cart, master_clock);
         cart->lazyClock = master_clock;
+        cart_link_restart(cart);   /* a different timeline from here: the announced future is dropped, the line level is the chip's now */
       }
     } else {
       cart_catch_up_coprocessors(cart);
@@ -240,7 +271,12 @@ static void cart_sync_to(Cart *cart, uint64_t master_clock) {
     }
   }
   /* S-DD1: sdd1_sync is empty; nothing to run or defer. */
-  if (cart->sa1) sa1_sync_at(cart->sa1, master_clock, cart->cpuBusAddress);
+  if (cart->sa1) {
+    if (__builtin_expect(sa1_queue_high(cart->sa1), 0)) sa1_catch_up(cart->sa1);   /* the S-CPU's own check of the queue's fill */
+    sa1_sync_at(cart->sa1, master_clock, cart->cpuBusAddress);
+    /* the SA-1's ack: where it got to (a deferred call has run nowhere yet and acks nothing) and its quiet horizon */
+    if (cart->twoWay && !sa1_deferred(cart->sa1)) cart_link_publish_ack(cart, sa1_frontier(cart->sa1), sa1_ack_horizon(cart->sa1));
+  }
 }
 
 void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) {
@@ -350,12 +386,70 @@ void cart_note_cpu_bus(Cart *cart, uint8_t bank, uint16_t address) {
     cart->cpuBusAddress = ((uint32_t)bank << 16) | address;
 }
 
+/* ---- the two-way queue: chip -> S-CPU link (announce.h) ---- */
+static uint64_t s_link_stat[4];
+void cart_link_stats(uint64_t out[4]) { for (int i = 0; i < 4; i++) out[i] = s_link_stat[i]; }
+static void cart_link_report(void) {
+  if (s_report_cart && s_report_cart->sa1) {
+    uint64_t q[6], cu[16];
+    sa1_queue_stats(s_report_cart->sa1, q); sa1_catch_up_stats(cu);
+    fprintf(stderr, "[sa1q] entries 131072 (high mark 98304) high-water %llu, patterns 8192 (high mark 6144) high-water %llu, replayed %llu, full-assertions %llu; catch-ups by read: register %llu memory %llu; by write: register %llu memory %llu (of %llu); value entries %llu, high-water %llu\n",
+            (unsigned long long)q[0], (unsigned long long)q[3], (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)cu[4], (unsigned long long)cu[5], (unsigned long long)cu[12], (unsigned long long)cu[13],
+            (unsigned long long)(cu[1] + cu[2] + cu[3] + cu[4] + cu[5] + cu[6] + cu[7] + cu[8] + cu[9] + cu[10] + cu[11] + cu[12] + cu[13]), (unsigned long long)q[4], (unsigned long long)q[5]);
+  }
+  fprintf(stderr, "[link] irq entries consumed=%llu acks taken=%llu polled/consumed disagreements=%llu\n",
+          (unsigned long long)s_link_stat[0], (unsigned long long)s_link_stat[1], (unsigned long long)s_link_stat[2]);
+}
+
+static uint32_t cart_link_line_now(const Cart *cart) {
+  if (cart->sa1) return sa1_irq_line_now(cart->sa1);
+  if (cart->coprocIrq) return *cart->coprocIrq ? 1u : 0u;
+  return 0;
+}
+void cart_link_restart(Cart *cart) {
+  if (!cart || !cart->twoWay) return;
+  announce_restart(&cart->link, cart_link_line_now(cart), 0);   /* the chips' own clocks: a chip behind the S-CPU raises at a time before the S-CPU's frontier */
+}
+uint32_t cart_link_irq(Cart *cart, uint64_t now) {
+  if (!cart->twoWay) return 0;
+  const uint32_t before = cart->link.count;
+  const uint32_t w = announce_consume_level(&cart->link, now);
+  s_link_stat[0] += before - cart->link.count;
+  return w;
+}
+int cart_link_decide(Cart *cart, uint64_t now, int polled) {
+  if (!cart->twoWay) return polled;
+  const uint32_t w = cart_link_irq(cart, now);
+  cart_link_ack(cart, NULL);
+  if ((w != 0) != (polled != 0)) {
+    s_link_stat[2]++;
+    static int dbg = -1, shown;
+    if (dbg < 0) dbg = getenv("SNESRECOMP_LINK_DEBUG") != NULL;
+    if (dbg && shown++ < 12)
+      fprintf(stderr, "[link] disagree now=%llu polled=%d wire=%u entries=%u due=%llu chip=%llu lazyClock=%llu lazyTarget=%llu frontier=%llu\n", (unsigned long long)now, polled,
+              cart->link.wire, cart->link.count, (unsigned long long)announce_irq_due(&cart->link), (unsigned long long)cart_chip_clock(cart),
+              (unsigned long long)cart->lazyClock, (unsigned long long)cart->lazyTarget, (unsigned long long)cart->link.frontier);
+  }
+  return cart->twoWay >= 2 ? w != 0 : polled;
+}
+uint64_t cart_link_irq_due(const Cart *cart) { return cart->twoWay ? announce_irq_due(&cart->link) : UINT64_MAX; }
+bool cart_link_ack(Cart *cart, AnnounceEntry *out) {
+  if (!cart->twoWay || !announce_take_ack(&cart->link, out)) return false;
+  s_link_stat[1]++;
+  return true;
+}
+/* The chip's side of a catch-up call: where it got to and its new quiet horizon. */
+static inline void cart_link_publish_ack(Cart *cart, uint64_t frontier, uint64_t horizon) {
+  announce_publish_ack(&cart->link, 0, frontier, false, horizon);
+}
+
 void cpu_log_reset(Cart *cart) {
   cart->logLastStart = cart->logEnd = cart->logAccessStart = 0;
   g_frontier = 0;
   cart->logRefreshStart = cart->logRefreshEnd = 0;
   cart->logPred = false;
   cart->logCount = 0;
+  cart_link_restart(cart);
 }
 
 void cpu_log_restart(Cart *cart, uint64_t clock) {
@@ -363,6 +457,7 @@ void cpu_log_restart(Cart *cart, uint64_t clock) {
   cpu_log_reset(cart);
   cart->logAccessStart = clock;
   g_frontier = cart->logEnd = clock;   /* the frontier: nothing is published yet, the loaded clock is where the log will start */
+  cart_link_restart(cart);
   if (cart->sa1) sa1_cpu_log_reset(cart->sa1);
 }
 

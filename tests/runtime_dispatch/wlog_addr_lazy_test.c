@@ -75,6 +75,8 @@ SuperFx *superfx_create(uint8_t *rom, uint32_t rom_size, uint8_t *ram,
 }
 void superfx_destroy(SuperFx *fx) { (void)fx; }
 void superfx_reset(SuperFx *fx) { (void)fx; }
+void superfx_set_link(SuperFx *fx, struct AnnounceChannel *link) { (void)fx; (void)link; }
+uint64_t superfx_quiet_until(const SuperFx *fx, uint64_t now) { (void)fx; return now; }
 void superfx_sync(SuperFx *fx, uint64_t master_clock) {
     (void)fx; (void)master_clock;
 }

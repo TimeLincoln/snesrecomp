@@ -77,6 +77,7 @@ typedef struct SuperFx {
    * oc_frac carries the remainder of the percentage scaling between syncs. */
   uint16_t oc_pct;
   uint16_t oc_frac;
+  struct AnnounceChannel *link;   /* host-only: the cartridge's chip -> S-CPU queue (cart_load), NULL when off; not saved state */
   unsigned fill_owed;     /* fpga: cache-line fill overhead of this instruction's fetch a multiply's extra cycles overlap */
 
   /* Address of the opcode in `pipeline` (PBR<<16 | R15 at fetch), so a PC
@@ -160,6 +161,8 @@ void superfx_saveload(SuperFx *fx, struct SaveLoadInfo *sli);
 
 /* Synchronize to the S-CPU's monotonically increasing SNES master clock. */
 void superfx_sync(SuperFx *fx, uint64_t master_clock);
+struct AnnounceChannel;
+void superfx_set_link(SuperFx *fx, struct AnnounceChannel *link);   /* the two-way queue link (cart_load) */
 /* True while the GSU is executing (SFR.G). A frame-model host whose CPU has
  * parked polling SFR uses this to decide whether advancing time can change
  * what that poll reads. */

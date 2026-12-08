@@ -136,6 +136,10 @@ void rtl_sync_apu_to_cpu_locked(void) { ++g_absolute_syncs; }
 static uint64_t g_test_line_at, g_test_chip_clock;
 static volatile uint8_t g_test_line_byte;
 bool sa1_cpu_irq_pending(const Sa1 *sa1) { (void)sa1; return g_test_line_at && g_test_chip_clock >= g_test_line_at; }
+int cart_link_decide(Cart *cart, uint64_t now, int polled) __attribute__((weak));   /* the two-way queue's consumption (cart.c): the polled line decides here */
+int cart_link_decide(Cart *cart, uint64_t now, int polled) { (void)cart; (void)now; return polled; }
+uint64_t cart_link_irq_due(const Cart *cart) __attribute__((weak));
+uint64_t cart_link_irq_due(const Cart *cart) { (void)cart; return UINT64_MAX; }
 void sa1_catch_up(Sa1 *sa1) { (void)sa1; }
 int g_recomp_stack_top;
 uint16_t g_cpu_entry_s[64];

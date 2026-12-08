@@ -147,6 +147,8 @@ int cx4_locked(const Cx4 *cx4);
 uint64_t cx4_quiet_until(const Cx4 *cx4, uint64_t now);
 /* Lazy catch-up (cart.c): the master clock the core has been run to. */
 uint64_t cx4_clock(const Cx4 *cx4);
+struct AnnounceChannel;
+void cx4_set_link(Cx4 *cx4, struct AnnounceChannel *link);   /* the two-way queue link (cart_load) */
 /* True when no host observer sees its RAM writes as they happen. */
 int cx4_lazy_ok(const Cx4 *cx4);
 /* Could the core assert its IRQ line from its current state with no S-CPU
