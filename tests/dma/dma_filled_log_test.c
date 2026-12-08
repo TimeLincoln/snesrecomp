@@ -147,6 +147,44 @@ static void test_hdma(void) {
   g_snes_hdma_edge_hook = NULL;
 }
 
+/* An HDMA line that arrives while a general DMA runs (the request at H=1104 inside the transfer): the halts are entries on the
+ * timeline at their cycle, the HDMA cuts the DMA stretch it lands in. The log is DMA part, HDMA, the rest of the DMA, in cycle
+ * order with no overlap and no hole, and ends where the clock will (the DMA's halt and the HDMA's, together). */
+static void test_hdma_in_dma(void) {
+  g_snes_hdma_edge_hook = hdma_hook;
+  g_snes_dma_edge_hook = edge_hook;
+  for (unsigned n = 6; n <= 26; n += 5) {   /* the transfer's start-up or one of its bytes holds the bus at the request */
+    const uint64_t line = 9000000u;
+    const uint64_t begin = line + 1040u - 8u * (n % 3u);
+    machine(line, 10, 1000);
+    s.hPos = (uint16_t)(begin - line); s.beamMasterLast = g_cpu.master_cycles = begin;
+    ram[0x100] = 0x05; ram[0x101] = 0x44; ram[0x102] = 0x00;
+    dma_write(s.dma, 0x4310, 0x00);
+    dma_write(s.dma, 0x4311, 0x26);
+    dma_write(s.dma, 0x4312, 0x00);
+    dma_write(s.dma, 0x4313, 0x01);
+    dma_write(s.dma, 0x4314, 0x7e);
+    dma_startDma(s.dma, 0x02, true);
+    dma_initHdma(s.dma);
+    channel_setup(0, 0x0200, n);
+    nrec = 0;
+    snes_writeReg(&s, 0x420b, 0x01);
+    dma_free(s.dma);
+    unsigned halts = 0, held = 0;
+    bool ordered = true, abut = true;
+    for (unsigned i = 0; i < nrec; i++) {
+      if (rec[i].kind == SA1_CPU_CYCLE_HALT) { halts++; continue; }
+      if (held && rec[i].start != rec[held - 1].start + rec[held - 1].length) abut = false;
+      if (held && rec[i].start < rec[held - 1].start) ordered = false;
+      held = i + 1;
+    }
+    expect(halts == 2, "an HDMA halt comes during the general DMA's");
+    expect(ordered, "HDMA in a DMA: the log is in start order");
+    expect(abut, "HDMA in a DMA: no overlap and no hole between the stretches");
+  }
+  g_snes_hdma_edge_hook = NULL;
+}
+
 /* The refresh point of the line starting at `line`. */
 static uint64_t refresh_point(uint64_t line) { return line + 538u - (line & 7u); }
 
@@ -191,7 +229,7 @@ int main(int argc, char **argv) {
   snes_set_master_clock_charge_hook(charge);
   g_snes_dma_edge_hook = edge_hook;
   if (refresh) test_refresh();
-  else { test_general(); test_hdma(); }
+  else { test_general(); test_hdma(); test_hdma_in_dma(); }
   if (fails) return 1;
   printf("DMA filled log (%s): PASS\n", refresh ? "refresh" : "plain");
   return 0;
