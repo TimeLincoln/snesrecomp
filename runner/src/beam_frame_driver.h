@@ -66,6 +66,9 @@ void snes_beam_frame_driver_set_hooks(const SnesBeamFrameHooks *hooks);
 /* The slice's deadline and its first stop that is not a DRAM refresh (0: no
  * slice runs), for host code that must not run past either. */
 void snes_beam_frame_driver_deadlines(uint64_t *deadline, uint64_t *hard);
+/* Would the next refresh stop be taken in place (no unwind, no host hook)? Then *soft is its deadline and *limit the first
+ * clock that is not a refresh stop. No side effects. */
+bool snes_beam_frame_driver_refresh_crossable(uint64_t *soft, uint64_t *limit);
 /* The last instruction the current slice started (0: none yet). */
 uint32_t snes_beam_frame_driver_last_pc(void);
 

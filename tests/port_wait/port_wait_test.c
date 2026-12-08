@@ -245,6 +245,50 @@ static void test_plan_observed(void) {
           "real read before the change: skipped %llu want 0", (unsigned long long)p.iterations);
 }
 
+/* A wait that crosses several refresh points (limit far ahead) ends exactly where the spin does, for every refresh phase (so a
+ * refresh lands on a read cycle, between reads, on a step boundary) and for changes before, on and after the crossing. */
+static void test_plan_refresh_cross(void) {
+    unsigned crossed = 0, runs = 0;
+    for (unsigned two = 0; two < 2; two++) {
+        PwLoop L; memset(&L, 0, sizeof L);
+        L.n_steps = 2; L.master[0] = 36; L.master[1] = 14;
+        L.n_reads = 1; L.reads[0].step = 0; L.reads[0].port = 0; L.reads[0].lead = 26;
+        if (two) { L.n_reads = 2; L.reads[1].step = 1; L.reads[1].port = 1; L.reads[1].lead = 8; }
+        for (unsigned ph = 0; ph < 1364; ph += 1) {
+            for (unsigned kind = 0; kind < 3; kind++) {
+                Sched s; memset(&s, 0, sizeof s);
+                s.phase = ph; s.init[0] = 0x11; s.init[1] = 0x33;
+                const uint64_t t0 = 5000, limit = t0 + 6000;
+                uint8_t cv[4] = { 0x11, 0x33, 0, 0 };
+                s.n = kind ? 1 : 0;
+                s.ch[0].port = 0; s.ch[0].value = 0x22;
+                s.ch[0].t = kind == 1 ? t0 + 3000 + ph % 97 : t0 + 5500 - ph % 51;
+                Sched sa = s, sb = s;
+                const Outcome spin = drive(&sa, &L, cv, t0, 0, limit, 120, false, false);
+                const Outcome wait = drive(&sb, &L, cv, t0, 0, limit, 120, true, true);
+                CHECK(spin.exited == wait.exited && spin.t_end == wait.t_end && (!spin.exited || spin.t_exit == wait.t_exit),
+                      "phase %u kind %u two %u: spin exit=%d t=%llu, wait exit=%d t=%llu", ph, kind, two, spin.exited,
+                      (unsigned long long)spin.t_end, wait.exited, (unsigned long long)wait.t_end);
+                crossed += wait.skipped > 100; runs++;
+            }
+        }
+    }
+    CHECK(crossed > runs / 2, "the waits must skip across refresh points (%u of %u)", crossed, runs);
+}
+
+/* However far the limit, the publisher is asked to run no further than PW_MAX_AHEAD past the clock the wait starts at. */
+static void test_plan_horizon(void) {
+    PwLoop L; memset(&L, 0, sizeof L);
+    L.n_steps = 2; L.master[0] = 36; L.master[1] = 14;
+    L.n_reads = 1; L.reads[0].step = 0; L.reads[0].port = 0; L.reads[0].lead = 26;
+    Sched s; memset(&s, 0, sizeof s); s.phase = 1000; s.init[0] = 0x11;
+    const PwEnv env = { &s, f_next, f_stall, f_value, f_change };
+    PwPlan p;
+    const uint64_t t0 = 100000;
+    CHECK(pw_plan(&env, &L, t0, 1, t0 + 10000000, 0, UINT64_MAX, NULL, &p) && p.iterations > 1000, "far limit: skipped %llu", (unsigned long long)p.iterations);
+    CHECK(s.max_upto <= t0 + PW_MAX_AHEAD + 100, "the publisher was asked to run to %llu, %llu past the start", (unsigned long long)s.max_upto, (unsigned long long)(s.max_upto - t0));
+}
+
 /* Every offset of the change within the loop's period (and past it): the first iteration whose read is at or after it runs for real. */
 static void test_plan_every_offset(void) {
     for (unsigned two = 0; two < 2; two++) {
@@ -477,6 +521,8 @@ static void test_ring_fold(void) {
 int main(void) {
     test_plan_pinned();
     test_plan_every_offset();
+    test_plan_horizon();
+    test_plan_refresh_cross();
     test_plan_observed();
     test_plan_random();
     test_apu_publisher();

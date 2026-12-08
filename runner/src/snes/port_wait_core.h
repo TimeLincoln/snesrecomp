@@ -28,6 +28,10 @@
 #define PW_MAX_READS 4
 #define PW_REFRESH_CLOCKS 40u
 #define PW_DEV_APU 1u
+/* How far past the S-CPU's clock the SPC700 may be run for one plan. The runtime keeps its master-clock <-> SPC cycle mapping only while
+ * the SPC700 is within 4096 cycles ahead of a read's cycle (rtl_apu_spc_cycle re-anchors beyond that, and an APU flush inside the
+ * skipped span would): 60000 master clocks are about 2860 SPC cycles. A longer wait is planned again from where this one ends. */
+#define PW_MAX_AHEAD 60000u
 
 /* ---- the APU publisher ---------------------------------------------------------------------------------------------- */
 typedef struct PwClock {
@@ -297,6 +301,7 @@ static inline int pw_plan(const PwEnv *e, const PwLoop *L, uint64_t t0, uint64_t
     base[p] = v; mask |= 1u << p;
   }
   for (unsigned k = 0; k < L->n_reads; k++) if (rl[k] < first_read) first_read = rl[k];
+  if (limit > t0 && limit - t0 > PW_MAX_AHEAD) limit = t0 + PW_MAX_AHEAD;
   /* Pass 1: the iterations that fit, and the last read's clock. */
   uint64_t t = t0, up = upto0, rm[PW_MAX_READS], last_read = 0, n = 0;
   while (n < max_iter && t + room < limit) {

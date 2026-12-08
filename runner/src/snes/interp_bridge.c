@@ -1794,7 +1794,7 @@ static uint64_t idle_beam_event(const Snes *snes, int hdma) {
  * outright: DMA in progress, HDMA into the WRAM port, an IRQ already latched,
  * a beam the CPU clock is not synced to, a coprocessor that may change at
  * once. */
-static uint64_t idle_loop_limit(const CpuState *cpu) {
+static uint64_t idle_loop_limit_to(const CpuState *cpu, uint64_t deadline) {
     Snes *snes = g_snes;
     if (!snes || !snes->cart || !s_lle_master_deadline) return 0;
     const Cart *cart = snes->cart;
@@ -1812,12 +1812,14 @@ static uint64_t idle_loop_limit(const CpuState *cpu) {
     }
     if (snes->beamMasterLast != cpu->master_cycles) return 0;
     if ((snes->hIrqEnabled || snes->vIrqEnabled) && snes->inIrq) return 0;
-    uint64_t limit = s_lle_master_deadline;
+    uint64_t limit = deadline;
     if (quiet < limit) limit = quiet;
     const uint64_t event = idle_beam_event(snes, hdma);
     if (event < limit) limit = event;
     return limit;
 }
+
+static uint64_t idle_loop_limit(const CpuState *cpu) { return idle_loop_limit_to(cpu, s_lle_master_deadline); }
 
 /* Charge whole iterations of `c` while every instruction boundary of the
  * iteration, and of `s_idle_ff_margin` more, stays before `limit`: per step
@@ -1884,6 +1886,7 @@ uint64_t interp_bridge_idle_loop_ff(CpuState *cpu, uint32_t head_pc24,
     return 0;
 }
 
+static bool (*s_refresh_inplace)(uint64_t *next_deadline);   /* defined with its setter below */
 #include "port_wait_bridge.inc"   /* the port wait: compiled poll loops wait on the SPC700's announced port writes */
 
 /* The interpreter's run-state ring (the quiescent detector's) and per-step

@@ -131,9 +131,9 @@ static void rtl_report_execution_at_exit(void) {
     interp_bridge_port_wait_stats(pw);
     fprintf(stderr, "{\"snesrecomp_port_wait\":{\"calls\":%llu,\"waits\":%llu,\"iterations\":%llu,"
         "\"change_stops\":%llu,\"refused_limit\":%llu,\"refused_base\":%llu,\"refused_room\":%llu,"
-        "\"refused_shape\":%llu,\"room_deadline\":%llu,\"room_event\":%llu,\"zero_change\":%llu,\"refused_history\":%llu}}\n", (unsigned long long)pw[0], (unsigned long long)pw[1], (unsigned long long)pw[2],
+        "\"refused_shape\":%llu,\"room_deadline\":%llu,\"room_event\":%llu,\"zero_change\":%llu,\"refused_history\":%llu,\"crossed\":%llu,\"nocross_query\":%llu,\"nocross_deadline\":%llu}}\n", (unsigned long long)pw[0], (unsigned long long)pw[1], (unsigned long long)pw[2],
         (unsigned long long)pw[3], (unsigned long long)pw[4], (unsigned long long)pw[5], (unsigned long long)pw[6],
-        (unsigned long long)pw[7], (unsigned long long)pw[8], (unsigned long long)pw[9], (unsigned long long)pw[10], (unsigned long long)pw[11]);
+        (unsigned long long)pw[7], (unsigned long long)pw[8], (unsigned long long)pw[9], (unsigned long long)pw[10], (unsigned long long)pw[11], (unsigned long long)pw[12], (unsigned long long)pw[13], (unsigned long long)pw[14]);
   }
 }
 

@@ -355,6 +355,22 @@ static bool refresh_stop_inplace(uint64_t *next_deadline) {
   return true;
 }
 
+/* Side-effect-free: would the next soft-deadline stop be handled in place by refresh_stop_inplace? Then a skipped run of
+ * instructions may cross it (the stalls inside it are charged as the spinning path charges them, and the stale deadline is
+ * handled by the next watchdog call): *soft is the deadline the bridge holds, *limit the first clock that is not a refresh
+ * stop (the hard deadline or the field's CPU end). False when the stop would unwind or is not a refresh stop. */
+bool snes_beam_frame_driver_refresh_crossable(uint64_t *soft, uint64_t *limit) {
+  if (!refresh_inplace_enabled() || s_wai_halted || !s_deadline || s_deadline >= s_hard_deadline ||
+      (s_hooks && s_hooks->slice_end))
+    return false;
+  if (g_cpu.master_cycles >= s_hard_deadline || irq_wanted() || beam_debt()) return false;
+  uint64_t l = s_hard_deadline;
+  if (s_slice_cpu_end && s_slice_cpu_end > g_cpu.master_cycles && s_slice_cpu_end < l) l = s_slice_cpu_end;
+  *soft = s_deadline;
+  *limit = l;
+  return true;
+}
+
 /* One CPU slice to `deadline`; `hard` is the first stop that is not a DRAM
  * refresh. True when the host's slice_end hook took its time back. */
 static bool run_slice_at(uint32_t entry, uint64_t deadline, uint64_t hard) {

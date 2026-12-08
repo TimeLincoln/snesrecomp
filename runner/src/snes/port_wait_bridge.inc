@@ -22,7 +22,7 @@ extern bool rtl_port_wait_env_ok(void) __attribute__((weak));
 extern bool rtl_apu_recent_port_read(unsigned back, uint16_t *adr, uint64_t *m) __attribute__((weak));
 extern void RtlApuUnlock(void) __attribute__((weak));
 
-typedef struct InterpPortWaitStats { uint64_t calls, waits, iterations, hits, refused_limit, refused_base, refused_room, refused_shape, room_deadline, room_event, zero_change, refused_history; } InterpPortWaitStats;
+typedef struct InterpPortWaitStats { uint64_t calls, waits, iterations, hits, refused_limit, refused_base, refused_room, refused_shape, room_deadline, room_event, zero_change, refused_history, crossed, nocross_query, nocross_deadline; } InterpPortWaitStats;
 static InterpPortWaitStats s_pw_stats;
 static PwApuDev s_pw_dev;
 
@@ -35,6 +35,13 @@ static int pw_enabled(void) {
     return on;
 }
 
+extern bool snes_beam_frame_driver_refresh_crossable(uint64_t *soft, uint64_t *limit) __attribute__((weak));
+/* SNESRECOMP_PORT_WAIT_CROSS=0: stop at refresh deadlines (default on). */
+static int pw_cross_enabled(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SNESRECOMP_PORT_WAIT_CROSS"); on = !(e && e[0] == '0'); }
+    return on;
+}
 static bool pw_clk_read_last(void *ctx, uint64_t m, uint64_t *c) { (void)ctx; return rtl_apu_read_last_at(m, c); }
 static uint64_t pw_clk_visible(void *ctx, uint64_t c) { (void)ctx; return rtl_apu_visible_master(c); }
 static const PwClock s_pw_clock = { NULL, pw_clk_read_last, pw_clk_visible };
@@ -66,7 +73,16 @@ uint64_t interp_bridge_port_wait(CpuState *cpu, uint32_t head_pc24) {
         if (!c.n_port) return 0;
         /* Compiled code leaves the beam behind its clock; a back edge is an instruction boundary, where the walk is due to be synced. */
         if (g_snes->beamMasterLast < cpu->master_cycles) snes_sync_master_clock(g_snes, cpu->master_cycles);
-        const uint64_t limit = idle_loop_limit(cpu);
+        /* A refresh stop that the frame driver takes in place is no event for the wait: the stalls are charged as the spinning
+         * path charges them and the stale deadline is handled by the next watchdog call. The limit is the first real stop. */
+        uint64_t deadline = s_lle_master_deadline, soft = 0, hard = 0;
+        int nocross = 0;
+        if (s_refresh_inplace && snes_beam_frame_driver_refresh_crossable && pw_cross_enabled()) {
+            if (!snes_beam_frame_driver_refresh_crossable(&soft, &hard)) nocross = 1;
+            else if (soft != deadline || hard <= deadline) nocross = 2;
+            else { deadline = hard; s_pw_stats.crossed++; }
+        }
+        const uint64_t limit = idle_loop_limit_to(cpu, deadline);
         if (!limit) { s_pw_stats.refused_limit++; return 0; }
         PwLoop L; memset(&L, 0, sizeof L);
         L.n_steps = (unsigned)c.n; L.n_reads = c.n_port;
@@ -91,7 +107,7 @@ uint64_t interp_bridge_port_wait(CpuState *cpu, uint32_t head_pc24) {
         RtlApuUnlock();
         if (!planned || !plan.iterations) {
             if (planned && plan.change) s_pw_stats.zero_change++;
-            else if (plan.why == 1) { s_pw_stats.refused_room++; if (limit == s_lle_master_deadline) s_pw_stats.room_deadline++; else s_pw_stats.room_event++; }
+            else if (plan.why == 1) { s_pw_stats.refused_room++; if (nocross == 1) s_pw_stats.nocross_query++; else if (nocross == 2) s_pw_stats.nocross_deadline++; if (limit == s_lle_master_deadline) s_pw_stats.room_deadline++; else s_pw_stats.room_event++; }
             else if (plan.why == 2) s_pw_stats.refused_base++;
             else if (plan.why == 3 || plan.why == 4) s_pw_stats.refused_history++;
             else s_pw_stats.refused_shape++;
