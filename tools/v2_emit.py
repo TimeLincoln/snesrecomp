@@ -55,6 +55,7 @@ from sync_symbols import sync_symbols  # noqa: E402
 EMIT_SWITCHES = {
     "SNESRECOMP_EMIT_AOT_DENY_GATE": "aot_deny_gate",
     "SNESRECOMP_EMIT_UNPROVEN_CALLS": "unproven_calls",
+    "SNESRECOMP_EMIT_IDLE_SKIP": "idle_skip",
 }
 
 
@@ -63,6 +64,8 @@ def _emit_switch_digest() -> str:
     parts = [f"aot_deny_gate={int(bool(os.environ.get('SNESRECOMP_EMIT_AOT_DENY_GATE')))}"]
     if unproven_calls_enabled():
         parts.append("unproven_calls=1")
+    if os.environ.get("SNESRECOMP_EMIT_IDLE_SKIP") not in (None, "", "0"):
+        parts.append("idle_skip=1")
     return "\0".join(parts)
 
 
