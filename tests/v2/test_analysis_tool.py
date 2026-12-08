@@ -242,7 +242,7 @@ def test_unproven_calls_switch_compiles_nodes_whose_only_reason_is_the_call():
             0xA5, 0x10,             # LDA $10
             0xF0, 0xFC,             # BEQ $8000
             0x20, 0x00, 0x90,       # JSR $9000 (exit unproven: the callee only calls back)
-            0x4C, 0x00, 0xA0,       # JMP $A000
+            0x60,                   # RTS
         ]),
         0x9000: bytes([
             0x20, 0x00, 0x80,       # JSR $8000
@@ -394,3 +394,19 @@ def test_hle_overlay_contract_applies_to_lorom_execution_mirror():
         for entry in entries_by_bank[0x80]
         if entry.start == 0x9000
     } == {(0, 0), (0, 1), (1, 0), (1, 1)}
+
+
+def test_unproven_calls_switch_refuses_an_unvetted_continuation():
+    # the code after the call goes to a target no node covers: the node stays LLE-only under the switch too
+    rom = make_lorom_bank0({
+        0x8000: bytes([0x20, 0x00, 0x90, 0x4C, 0x00, 0xA0]),    # JSR $9000 / JMP $A000
+        0x9000: bytes([0x20, 0x00, 0x80, 0xC2, 0x20, 0x60]),    # JSR $8000 / REP #$20 / RTS
+    })
+    with tempfile.TemporaryDirectory() as directory:
+        cfg_dir = pathlib.Path(directory)
+        (cfg_dir / "bank00.cfg").write_text(
+            "bank = 00\nfunc Wait 8000 end:8006 entry_mx:1,1\nfunc Callee 9000 end:9006 entry_mx:1,1\n",
+            encoding="utf-8")
+        manifest, _h, _i = analyze(rom, _load_cfgs(cfg_dir), max_insns=128, max_nodes=128,
+                                   all_cfg_roots=True, unproven_calls=True)
+    assert manifest.nodes[VariantKey(0x008000, 1, 1)].disposition == NodeDisposition.LLE_ONLY
