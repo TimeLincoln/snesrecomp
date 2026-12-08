@@ -413,7 +413,7 @@ static int g_test_gsu_trace;
 void superfx_set_trace(int on) { g_test_gsu_trace = on != 0; }
 int superfx_trace_enabled(void) { return g_test_gsu_trace; }
 /* The S-CPU cycles the SA-1 is given (S34): logged when a test puts this on the cart. */
-static struct { uint64_t start; uint32_t length, address; int kind; } g_sync_log[64];
+static struct { uint64_t start; uint32_t length, address; int kind; } g_sync_log[16384];
 static unsigned g_sync_n;
 static void note_cpu_cycle(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind) {
     if (cart->cycleLogHook) cart->cycleLogHook();   /* cart.c: before every entry */
@@ -431,6 +431,21 @@ static void note_cpu_pattern(Cart *cart, uint64_t start, const Sa1Pattern *p) {
     for (unsigned i = 0; i < p->n; i++) {
         note_cpu_cycle(cart, t, p->len[i], p->addr[i], SA1_CPU_CYCLE_BUS);
         t += p->len[i];
+    }
+}
+/* Skipped laps of a wait loop as ONE entry (cart.c): noted as the cycles of the stepped laps, the order cart_note_cpu_pattern_rep admits them
+ * in: each instruction after the first anticipated, the cycles, the loop head's fetch at each lap's end. */
+static unsigned g_rep_calls; static uint64_t g_rep_laps;
+void cart_note_cpu_pattern_rep(Cart *cart, uint64_t start, const Sa1Pattern *p, uint32_t reps) {
+    uint64_t t = start;
+    g_rep_calls++; g_rep_laps += reps;
+    for (uint32_t k = 0; k < reps; k++) {
+        for (unsigned i = 0; i < p->n; i++) {
+            if ((p->starts >> i) & 1u) note_cpu_cycle(cart, t, p->len[i], p->addr[i], SA1_CPU_CYCLE_NEXT);
+            note_cpu_cycle(cart, t, p->len[i], p->addr[i], SA1_CPU_CYCLE_BUS);
+            t += p->len[i];
+        }
+        note_cpu_cycle(cart, t, p->len[0], p->addr[0], SA1_CPU_CYCLE_NEXT);
     }
 }
 uint32_t snes_refresh_stall(const Snes *snes, uint64_t start, uint32_t lead) {
@@ -1349,6 +1364,59 @@ static void beam_wait_cases(void) {
     g_test_cart.rom = g_cart_rom_saved;
     g_ff.span = 50000;
 }
+/* The skipped laps on a board whose SA-1 reads the S-CPU's log: the repeat entry is the log of the stepped laps, with the same end state. */
+static void sa1_repeat_cases(void) {
+    static const uint8_t wait_dp[] = {0xA5,0x10, 0xF0,0xFC};          /* LDA $10 / BEQ */
+    static const IdleLoopStep steps[] = {
+        { 0, 0xA5, 2, 3, IDLE_STEP_DP, 1, SNES_MODE_DP, 0x10 },
+        { 2, 0xF0, 2, 3, IDLE_STEP_CLOSING, 0, 255, 0 },
+    };
+    static const uint64_t spans[] = { 1500, 4000, 9001, 20011 };
+    static const uint64_t refresh_at[] = { 1000 + 100000000ull, 1000 + 2500, 1000 + 3333 };
+    printf("[S30] skipped laps on an SA-1 board: the repeat entry is the stepped laps' log\n");
+    g_cart_rom_saved = g_test_cart.rom;
+    g_test_cart.rom = RAM;
+    g_test_refresh_lines = 0;
+    memset(&g_ff, 0, sizeof g_ff);
+    g_ff.i = 1; g_ff.m = 1; g_ff.x = 1;
+    ff_entry(wait_dp, sizeof wait_dp, 3, steps, 2);
+    const Cart saved = g_test_cart;
+    g_test_cart_ptr = &g_test_cart;
+    g_test_cart.sa1 = (Sa1 *)(void *)&g_test_cart_sa1_placeholder;
+    g_test_cart.logPublishes = true;
+    g_test_cart.noteCpuCycle = note_cpu_cycle;
+    g_test_cart.noteCpuPattern = note_cpu_pattern;
+    g_test_halt_note = true;
+    memset(RAM, 0, MEMSZ); init_cpu();
+    { static const uint8_t code[] = {0xEA, 0x60};
+      load(0x8000, code, sizeof code); g_c.PB = 0; (void)interp_bridge_run(&g_c, 0x008000); }
+    static struct { uint64_t start; uint32_t length, address; int kind; } ref[16384];
+    for (unsigned r = 0; r < sizeof refresh_at / sizeof *refresh_at; r++)
+        for (unsigned k = 0; k < sizeof spans / sizeof *spans; k++) {
+            g_test_refresh_point = refresh_at[r];
+            g_ff.span = spans[k];
+            g_sync_n = 0;
+            const FfRun spin = ff_run(wait_dp, sizeof wait_dp, 0);
+            const unsigned n_ref = g_sync_n;
+            memcpy(ref, g_sync_log, (n_ref < 16384 ? n_ref : 16384) * sizeof ref[0]);
+            g_sync_n = 0; g_rep_calls = 0; g_rep_laps = 0;
+            const FfRun ff = ff_run(wait_dp, sizeof wait_dp, 1);
+            const int same = ff_same(&spin, &ff);
+            CHECK(same && ff.skipped > 0 && g_rep_calls > 0 && g_rep_laps == ff.skipped,
+                  "SA-1 repeat, refresh +%llu, span %llu: same end state %d, skipped %llu, repeat entries %u with %llu laps",
+                  (unsigned long long)(refresh_at[r] - 1000), (unsigned long long)spans[k], same,
+                  (unsigned long long)ff.skipped, g_rep_calls, (unsigned long long)g_rep_laps);
+            CHECK(g_sync_n == n_ref && n_ref < 16384 && !memcmp(ref, g_sync_log, n_ref * sizeof ref[0]),
+                  "SA-1 repeat, refresh +%llu, span %llu: the log has %u entries, stepped %u, same %d",
+                  (unsigned long long)(refresh_at[r] - 1000), (unsigned long long)spans[k], g_sync_n, n_ref,
+                  g_sync_n == n_ref && !memcmp(ref, g_sync_log, n_ref * sizeof ref[0]));
+        }
+    g_test_cart = saved;
+    g_test_refresh_point = UINT64_MAX;
+    g_test_halt_note = false;
+    g_test_cart.rom = g_cart_rom_saved;
+    g_ff.span = 50000;
+}
 static void idle_loop_ff_cases(void) {
     static const uint8_t wait_dp[] = {0xA5,0x10, 0xF0,0xFC};          /* LDA $10 / BEQ */
     static const IdleLoopStep wait_dp_steps[] = {
@@ -1878,6 +1946,7 @@ int main(int argc, char **argv) {
     paired_continuation_bank_cases();
     irq_poll_timing_cases();
     idle_loop_ff_cases();
+    sa1_repeat_cases();
     beam_wait_cases();
 
     printf("S0 APU timeline policy remains cartridge-scoped\n");

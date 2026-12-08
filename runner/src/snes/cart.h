@@ -323,6 +323,7 @@ void cart_link_stats(uint64_t out[4]);   /* line entries consumed, acks taken, p
 /* An S-CPU bus cycle for the SA-1's memory conflicts (sa1_note_cpu_cycle; kind: Sa1CpuCycleKind). */
 void cart_note_cpu_cycle(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind);
 void cart_note_cpu_pattern(Cart *cart, uint64_t start, const struct Sa1Pattern *pattern);
+void cart_note_cpu_pattern_rep(Cart *cart, uint64_t start, const struct Sa1Pattern *pattern, uint32_t reps);   /* `reps` identical wait-loop laps as one entry */
 
 // TODO: how to handle reset & load? (especially where to init ram)
 

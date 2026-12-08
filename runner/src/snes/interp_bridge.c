@@ -1736,7 +1736,19 @@ typedef struct IdleLoopCost {
     /* APU-port reads of the iteration (port wait, port_wait_bridge.inc): only filled while s_idle_cost_ports is set. */
     unsigned n_port;
     struct { uint8_t step, port; uint32_t lead; uint32_t adr; } port[4];
+    /* One lap's bus cycles in order (the log's view of it, for the repeat entry of skipped laps), the first of each instruction after
+     * the first marked in lap_starts; lap_ok is 0 when they do not fit one pattern. */
+    unsigned lap_n, lap_ok;
+    uint8_t lap_len[SA1_PATTERN_MAX], lap_mem[SA1_PATTERN_MAX];
+    uint32_t lap_addr[SA1_PATTERN_MAX];
+    uint16_t lap_starts;
 } IdleLoopCost;
+static void idle_lap_push(IdleLoopCost *c, uint32_t adr, unsigned len, int internal) {
+    if (c->lap_n >= SA1_PATTERN_MAX) { c->lap_ok = 0; return; }
+    const unsigned k = c->lap_n++;
+    if (internal && k) adr = c->lap_addr[k - 1];   /* an internal cycle takes the previous cycle's address */
+    c->lap_len[k] = (uint8_t)len; c->lap_addr[k] = adr & 0xFFFFFFu; c->lap_mem[k] = (uint8_t)aot_lock_mem_class(adr & 0xFFFFFFu);
+}
 static int s_idle_cost_ports;   /* idle_loop_cost accepts APU-port reads and records them (the port wait) */
 static int s_idle_cost_beam;    /* idle_loop_cost accepts $4210-$4212 reads and records them, adr in port[].adr (the beam wait) */
 static int idle_is_beam_reg(uint32_t adr) {
@@ -1753,14 +1765,20 @@ static int idle_loop_cost(const IdleLoopEntry *e, const IdleLoopRegs *r,
         return 0;
     memset(c, 0, sizeof *c);
     c->n = e->n_steps;
+    c->lap_ok = 1;
     for (int i = 0; i < c->n; i++) {
         const IdleLoopStep *s = &t->steps[e->first_step + (unsigned)i];
         unsigned cyc = s->cyc;
         uint32_t master = 0;
         const uint16_t pc = (uint16_t)(r->pc + s->off);
-        for (unsigned b = 0; b < s->len; b++)
-            master += cpu_region_speed(((uint32_t)r->pb << 16) | (uint16_t)(pc + b));
-        if ((s->flags & IDLE_STEP_DP) && (r->d & 0xFFu)) cyc++;
+        if (i && c->lap_n < 16) c->lap_starts |= (uint16_t)(1u << c->lap_n);
+        for (unsigned b = 0; b < s->len; b++) {
+            const uint32_t fa = ((uint32_t)r->pb << 16) | (uint16_t)(pc + b);
+            master += cpu_region_speed(fa);
+            idle_lap_push(c, fa, cpu_region_speed(fa), 0);
+        }
+        unsigned pre_internal = 0;
+        if ((s->flags & IDLE_STEP_DP) && (r->d & 0xFFu)) { cyc++; pre_internal++; }
         if (s->width) {
             uint32_t index = (s->flags & IDLE_STEP_INDEX_X) ? r->x
                            : (s->flags & IDLE_STEP_INDEX_Y) ? r->y : 0;
@@ -1790,6 +1808,11 @@ static int idle_loop_cost(const IdleLoopEntry *e, const IdleLoopRegs *r,
                     c->n_port++;
                 }
                 master += cpu_region_speed(adr);
+                if (j == 0) {   /* the internal cycles before the data: the direct-page penalty, an indexed page crossing */
+                    if ((s->flags & IDLE_STEP_XCROSS) && r->xf && (((uint16_t)s->operand & 0xFFu) + index) > 0xFFu) pre_internal++;
+                    for (unsigned q = 0; q < pre_internal; q++) idle_lap_push(c, 0, 6u, 1);
+                }
+                idle_lap_push(c, adr, cpu_region_speed(adr), 0);
             }
             if ((s->flags & IDLE_STEP_XCROSS) && r->xf &&
                 (((uint16_t)s->operand & 0xFFu) + index) > 0xFFu)
@@ -1798,6 +1821,8 @@ static int idle_loop_cost(const IdleLoopEntry *e, const IdleLoopRegs *r,
         const unsigned bus = (unsigned)s->len + s->width;
         if (cyc < bus) return 0;
         master += (uint32_t)(cyc - bus) * 6u;
+        if (cyc - bus < pre_internal && s->width) return 0;
+        for (unsigned q = s->width ? pre_internal : 0; q < cyc - bus; q++) idle_lap_push(c, 0, 6u, 1);
         c->cyc[i] = (uint8_t)cyc;
         c->master[i] = master;
         c->iter_cycles += cyc;
@@ -1839,11 +1864,15 @@ static uint64_t idle_beam_event(const Snes *snes, int hdma) {
  * outright: DMA in progress, HDMA into the WRAM port, an IRQ already latched,
  * a beam the CPU clock is not synced to, a coprocessor that may change at
  * once. */
-static uint64_t idle_loop_limit_to(const CpuState *cpu, uint64_t deadline) {
+static uint64_t idle_loop_limit_ex(const CpuState *cpu, uint64_t deadline, int irq_only) {
     Snes *snes = g_snes;
     if (!snes || !snes->cart || !s_lle_master_deadline) return 0;
     const Cart *cart = snes->cart;
-    const uint64_t quiet = cart_coproc_quiet_until(cart, cpu->master_cycles);
+    /* irq_only: the loop reads nothing a coprocessor writes (the APU ports, the beam registers), so all a chip can do to it is
+     * interrupt it: the chips' IRQ-line horizon (an SA-1 running with its S-CPU IRQ enables clear does not bound it), as the
+     * block heads use it. */
+    const uint64_t quiet = irq_only ? cart_coproc_irq_quiet_until(cart, cpu->master_cycles)
+                                    : cart_coproc_quiet_until(cart, cpu->master_cycles);
     if (quiet <= cpu->master_cycles) return 0;
     int hdma = !snes->dma;           /* unknown: assume it may run */
     if (snes->dma) {
@@ -1864,6 +1893,8 @@ static uint64_t idle_loop_limit_to(const CpuState *cpu, uint64_t deadline) {
     return limit;
 }
 
+static uint64_t idle_loop_limit_to(const CpuState *cpu, uint64_t deadline) { return idle_loop_limit_ex(cpu, deadline, 0); }
+
 static uint64_t idle_loop_limit(const CpuState *cpu) { return idle_loop_limit_to(cpu, s_lle_master_deadline); }
 
 /* Charge whole iterations of `c` while every instruction boundary of the
@@ -1881,6 +1912,29 @@ static uint64_t idle_loop_charge(CpuState *cpu, const IdleLoopCost *c,
             rtl_apu_frame_timeline_active(), cart_has_sa1(g_snes->cart), false);
     const uint64_t master0 = cpu->master_cycles;
     uint64_t n = 0;
+    /* A board whose coprocessor reads the S-CPU's log: the skipped laps are published as ONE repeat entry (cart_note_cpu_pattern_rep), so
+     * they must be plain laps, with no refresh point in them (a refresh inside a lap is a stretch the stepped log places by its
+     * cycles): the run stops before the next point, and the laps are charged exactly as many as were published. */
+    Cart *const cart = g_snes->cart;
+    if (cart && cart->logPublishes && cart->noteCpuPattern) {
+        extern uint64_t g_refresh_charged_upto;
+        if (!c->lap_ok || !c->lap_n || !snes_refresh_at_beam() || max_iterations == 0) return 0;
+        const uint64_t from = g_refresh_charged_upto < master0 ? g_refresh_charged_upto : master0 - 1u;
+        const uint64_t point = snes_next_refresh(g_snes, from);
+        if (point <= master0) return 0;
+        if (point < limit) limit = point;
+        if (master0 + room >= limit) return 0;
+        uint64_t laps = (limit - room - master0 - 1u) / c->iter_master + 1u;
+        if (laps > max_iterations) laps = max_iterations;
+        Sa1Pattern pat;
+        memset(&pat, 0, sizeof pat);
+        pat.n = (uint8_t)c->lap_n;
+        for (unsigned k = 0; k < c->lap_n; k++) { pat.len[k] = c->lap_len[k]; pat.mem[k] = c->lap_mem[k]; pat.own = (uint16_t)(pat.own + c->lap_len[k]); }
+        pat.starts = c->lap_starts;
+        pat.first_addr = c->lap_addr[0]; pat.last_addr = c->lap_addr[c->lap_n - 1u]; pat.addr = c->lap_addr;
+        cart_note_cpu_pattern_rep(cart, master0, &pat, (uint32_t)laps);
+        max_iterations = laps;
+    }
     while (n < max_iterations && cpu->master_cycles + room < limit) {
         for (int i = 0; i < c->n; i++) {
             BRIDGE_CHARGE_REPLAYED(cpu, c->cyc[i]);

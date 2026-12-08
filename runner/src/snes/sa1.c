@@ -728,7 +728,7 @@ static void ring_put(Sa1 *sa1, uint32_t j, uint64_t start, uint32_t length, uint
  * check the fill against the high mark (3/4) and consume past it. An append never finds either full (an assertion that reports
  * the sizes and the high-water marks). */
 typedef struct Sa1QItem { uint64_t start; uint32_t length, address; uint8_t kind; } Sa1QItem;
-typedef struct Sa1QPat { Sa1Pattern pat; uint32_t addr[SA1_PATTERN_MAX]; bool has_addr; uint64_t start; } Sa1QPat;
+typedef struct Sa1QPat { Sa1Pattern pat; uint32_t addr[SA1_PATTERN_MAX]; bool has_addr; uint32_t reps; uint64_t start; } Sa1QPat;
 #define SA1_Q_CAP 131072u
 #define SA1_Q_HIGH (SA1_Q_CAP / 4 * 3)
 #define SA1_QP_CAP 8192u
@@ -745,7 +745,7 @@ static void sa1_wq_flush_direct(Sa1 *sa1) {
   sa1->wq_head = 0;
 }
 static uint64_t s_q_full_asserts, s_q_replayed;
-static void sa1_note_cpu_pattern_now(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat);
+static void sa1_note_cpu_pattern_rep_now(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat, uint32_t reps);
 static void sa1_note_cpu_cycle_now(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t address, Sa1CpuCycleKind kind);
 void sa1_queue_enable(Sa1 *sa1) {
   if (!sa1 || sa1->q) return;
@@ -778,7 +778,7 @@ static void sa1_q_drain(Sa1 *sa1) {
       p.addr = qp->has_addr ? qp->addr : NULL;
       const uint64_t start = qp->start;
       sa1->qp_head = (sa1->qp_head + 1) % sa1->qp_cap; sa1->qp_count--;
-      sa1_note_cpu_pattern_now(sa1, start, &p);
+      sa1_note_cpu_pattern_rep_now(sa1, start, &p, qp->reps);
     } else {
       sa1_note_cpu_cycle_now(sa1, it.start, it.length, it.address, (Sa1CpuCycleKind)it.kind);
     }
@@ -787,14 +787,16 @@ static void sa1_q_drain(Sa1 *sa1) {
   sa1->q_head = 0; sa1->qp_head = 0; sa1->qp_count = 0;
   sa1->q_draining = false;
 }
-void sa1_note_cpu_pattern(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat) {
-  if (!sa1 || !sa1->q || sa1->q_draining) { sa1_note_cpu_pattern_now(sa1, start, pat); return; }
+void sa1_note_cpu_pattern(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat) { sa1_note_cpu_pattern_rep(sa1, start, pat, 1); }
+/* `reps` back-to-back iterations of the pattern as one entry (cart_note_cpu_pattern_rep): queued like a pattern, replayed with its count. */
+void sa1_note_cpu_pattern_rep(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat, uint32_t reps) {
+  if (!sa1 || !sa1->q || sa1->q_draining) { sa1_note_cpu_pattern_rep_now(sa1, start, pat, reps); return; }
   if (sa1->q_count >= sa1->q_cap) sa1_q_full(sa1, "entry");
   if (sa1->qp_count >= sa1->qp_cap) sa1_q_full(sa1, "pattern");
   Sa1QItem *it = &sa1->q[(sa1->q_head + sa1->q_count++) % sa1->q_cap];
   it->start = start; it->kind = SA1_CPU_CYCLE_PATTERN;
   Sa1QPat *qp = &sa1->qp[(sa1->qp_head + sa1->qp_count++) % sa1->qp_cap];
-  qp->start = start; qp->pat = *pat; qp->has_addr = pat->addr != NULL;
+  qp->start = start; qp->reps = reps; qp->pat = *pat; qp->has_addr = pat->addr != NULL;
   if (pat->addr) memcpy(qp->addr, pat->addr, (size_t)(pat->n > SA1_PATTERN_MAX ? SA1_PATTERN_MAX : pat->n) * sizeof(uint32_t));
   if (sa1->q_count > sa1->q_max) sa1->q_max = sa1->q_count;
   if (sa1->qp_count > sa1->qp_max) sa1->qp_max = sa1->qp_count;
@@ -811,52 +813,12 @@ void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t addr
  * entry is appended where the log ends (start order, cpu_log.h). Where the log ends in a predicted fetch that is the instruction's
  * own first cycle, that cycle is the predicted entry confirmed and the entry holds the cycles after it; a different prediction is
  * cut as for a plain cycle. */
-static void sa1_note_cpu_pattern_now(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat) {
-  if (g_why_on) { g_why_pub[7][0]++; g_why_pub[7][1] += pat->n; }
-  if (!sa1 || !pat || !pat->n || pat->n > SA1_PATTERN_MAX || !pat->own) return;
-  if (sa1->deferred && sa1->cpu_ring_count - sa1->cpu_ring_first >= SA1_CPU_RING - 4 &&
-      RING(sa1->cpu_ring_first)->end + 2 * SA1_CPU_RING_REACH >= (sa1->step.partial ? sa1->step.start : sa1->master_clock)) {
-    s_cu_why = 3; sa1_catch_up(sa1);
-  }
-  idle_close(sa1, start);   /* the S-CPU runs again */
-  Sa1Pattern rest;
-  unsigned skip = 0;
-  if (sa1->has_predicted) {
-    sa1->has_predicted = false;
-    const uint32_t count = sa1->cpu_ring_count, first = sa1->cpu_ring_first;
-    for (uint32_t i = count; i > first; --i) {
-      Sa1CpuCycle *p = RING(i - 1);
-      if (p->predicted) {
-        if (start < p->end) {
-          if (start == p->start && pat->len[0] == p->length && (pat->first_addr & 0xffffffu) == p->address) {
-            p->predicted = false;   /* the prediction was right: its cycle is the entry's first */
-            skip = 1;
-          } else {
-            s_pred_cut++;
-            ring_remove(sa1, i - 1);
-          }
-        }
-        break;
-      }
-    }
-  }
-  if (skip) {
-    start += pat->len[0];
-    if (pat->n == 1) return;
-    rest.n = (uint8_t)(pat->n - 1);
-    rest.own = (uint16_t)(pat->own - pat->len[0]);
-    memcpy(rest.len, pat->len + 1, rest.n);
-    memcpy(rest.mem, pat->mem + 1, rest.n);
-    rest.first_addr = 0;
-    rest.last_addr = pat->last_addr;
-    rest.addr = NULL;
-    pat = &rest;
-  }
+/* The tail of a pattern note: the entry (`reps` back-to-back iterations of `pat`, or one plain BUS cycle for one iteration of one
+ * cycle) appended where the log ends. */
+static void pattern_put(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat, uint32_t reps) {
   uint32_t n = sa1->cpu_ring_count;   /* the log goes back only through cpu_log_restart */
-  const uint32_t oldest = n - sa1->cpu_ring_first >= SA1_CPU_RING ? sa1->cpu_ring_first + 1 : sa1->cpu_ring_first;
   const uint32_t j = n;   /* appended in start order: the entry goes at the end */
   if (sa1->deferred && n > sa1->cpu_ring_first && start < RING(n - 1)->end) { s_cu_why = 2; sa1_catch_up(sa1); }
-  (void)oldest;
   if (n - sa1->cpu_ring_first >= SA1_CPU_RING) {
     if (gapstat_on()) gapstat_final(sa1);
     ring_on_add(sa1, RING(sa1->cpu_ring_first), -1);
@@ -868,8 +830,60 @@ static void sa1_note_cpu_pattern_now(Sa1 *sa1, uint64_t start, const Sa1Pattern 
     if (first || (sa1->idle_count && sa1->idle[(sa1->idle_count - 1) % SA1_IDLE_SPANS].end == start))
       note_gap(sa1, start);
   }
-  if (pat->n == 1) ring_put(sa1, j, start, pat->len[0], pat->last_addr, SA1_CPU_CYCLE_BUS, 0, NULL, 0);
-  else ring_put(sa1, j, start, pat->len[pat->n - 1], pat->last_addr, SA1_CPU_CYCLE_PATTERN, 0, pat, 1);
+  if (pat->n == 1 && reps == 1) ring_put(sa1, j, start, pat->len[0], pat->last_addr, SA1_CPU_CYCLE_BUS, 0, NULL, 0);
+  else ring_put(sa1, j, start, pat->len[pat->n - 1], pat->last_addr, SA1_CPU_CYCLE_PATTERN, 0, pat, reps);
+}
+
+/* `reps` back-to-back iterations of the pattern as ONE entry (the repeat entry of skipped laps of a wait loop: cart_note_cpu_pattern_rep).
+ * The same log as `reps` calls of sa1_note_cpu_pattern one iteration after the other. A predicted fetch that is the first cycle of the
+ * first iteration is confirmed, so the first iteration is the pattern's cycles after it, and the rest is one entry of the whole
+ * pattern. */
+static void sa1_note_cpu_pattern_rep_now(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat, uint32_t reps) {
+  if (g_why_on) { g_why_pub[7][0]++; g_why_pub[7][1] += pat ? (uint64_t)pat->n * reps : 0; }
+  if (!sa1 || !pat || !pat->n || pat->n > SA1_PATTERN_MAX || !pat->own || !reps) return;
+  if (sa1->deferred && sa1->cpu_ring_count - sa1->cpu_ring_first >= SA1_CPU_RING - 4 &&
+      RING(sa1->cpu_ring_first)->end + 2 * SA1_CPU_RING_REACH >= (sa1->step.partial ? sa1->step.start : sa1->master_clock)) {
+    s_cu_why = 3; sa1_catch_up(sa1);
+  }
+  idle_close(sa1, start);   /* the S-CPU runs again */
+  const Sa1Pattern *full = pat;
+  Sa1Pattern rest;
+  bool skip = false;
+  if (sa1->has_predicted) {
+    sa1->has_predicted = false;
+    const uint32_t count = sa1->cpu_ring_count, first = sa1->cpu_ring_first;
+    for (uint32_t i = count; i > first; --i) {
+      Sa1CpuCycle *p = RING(i - 1);
+      if (p->predicted) {
+        if (start < p->end) {
+          if (start == p->start && pat->len[0] == p->length && (pat->first_addr & 0xffffffu) == p->address) {
+            p->predicted = false;   /* the prediction was right: its cycle is the entry's first */
+            skip = true;
+          } else {
+            s_pred_cut++;
+            ring_remove(sa1, i - 1);
+          }
+        }
+        break;
+      }
+    }
+  }
+  if (skip) {
+    const uint64_t first_end = start + pat->len[0];
+    if (pat->n > 1) {
+      rest.n = (uint8_t)(pat->n - 1);
+      rest.own = (uint16_t)(pat->own - pat->len[0]);
+      memcpy(rest.len, pat->len + 1, rest.n);
+      memcpy(rest.mem, pat->mem + 1, rest.n);
+      rest.first_addr = 0;
+      rest.last_addr = pat->last_addr;
+      rest.addr = NULL;
+      pattern_put(sa1, first_end, &rest, 1);
+    }
+    if (reps > 1) pattern_put(sa1, start + pat->own, full, reps - 1);
+    return;
+  }
+  pattern_put(sa1, start, full, reps);
 }
 
 static void sa1_note_cpu_cycle_now(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t address,
@@ -1206,9 +1220,9 @@ static void ans_note(int memory, uint64_t t0, uint64_t t1, uint64_t r) {
 #endif
 /* The published log's entries as single cycles, newest first: what a pattern entry stands for, expanded in the reader's own scratch
  * (the log is never expanded in place). */
-static unsigned ent_expand(const Sa1CpuCycle *e, Sa1CpuCycle out[SA1_PATTERN_MAX]) {
+static unsigned ent_expand(const Sa1CpuCycle *e, uint32_t iteration, Sa1CpuCycle out[SA1_PATTERN_MAX]) {
   if (e->kind != SA1_CPU_CYCLE_PATTERN) { out[0] = *e; return 1; }
-  uint64_t t = e->start;
+  uint64_t t = e->start + (uint64_t)iteration * e->pL;   /* an entry with a repeat count stands for pk iterations back to back */
   for (unsigned i = 0; i < e->pn; i++) {
     memset(&out[i], 0, sizeof out[i]);
     out[i].start = t; out[i].length = e->pl[i]; out[i].end = t + e->pl[i]; out[i].memory = e->pm[i]; out[i].kind = SA1_CPU_CYCLE_BUS;
@@ -1226,14 +1240,17 @@ static bool cpu_holds_expanded(const Sa1 *sa1, int memory, uint64_t t0, uint64_t
   const Sa1CpuCycle *latest = NULL;
   Sa1CpuCycle lat;
   for (uint32_t i = sa1->cpu_ring_count; i > sa1->cpu_ring_first; --i) {
-    Sa1CpuCycle cy[SA1_PATTERN_MAX];
-    for (unsigned q = ent_expand(RING(i - 1), cy); q > 0; --q) {
-      const Sa1CpuCycle *c = &cy[q - 1];
-      if (c->kind == SA1_CPU_CYCLE_BUS && (!latest || c->end > latest->end)) { lat = *c; latest = &lat; }
-      if (c->end + SA1_CPU_RING_REACH < t0) goto done;
-      if (c->start >= t1 || c->end <= t0) continue;
-      logged = true;
-      if (cycle_holds(c, memory, t0, t1)) return true;
+    const Sa1CpuCycle *ent = RING(i - 1);
+    for (uint32_t it = ent->kind == SA1_CPU_CYCLE_PATTERN ? ent->pk : 1u; it > 0; --it) {
+      Sa1CpuCycle cy[SA1_PATTERN_MAX];
+      for (unsigned q = ent_expand(ent, it - 1u, cy); q > 0; --q) {
+        const Sa1CpuCycle *c = &cy[q - 1];
+        if (c->kind == SA1_CPU_CYCLE_BUS && (!latest || c->end > latest->end)) { lat = *c; latest = &lat; }
+        if (c->end + SA1_CPU_RING_REACH < t0) goto done;
+        if (c->start >= t1 || c->end <= t0) continue;
+        logged = true;
+        if (cycle_holds(c, memory, t0, t1)) return true;
+      }
     }
   }
 done:

@@ -239,27 +239,46 @@ typedef struct PwPlan {
   int why;                  /* 0 ok, 1 no room, 2 baseline unknown, 3 history unknown */
 } PwPlan;
 
+/* The refresh points a plan meets, asked of the environment once per point: the first point after `lo` is `nr`, so for any x in
+ * [lo, nr) it is nr as well (nothing lies between). A plan asks for it at every step of every lap. */
+typedef struct PwRef { uint64_t lo, nr; bool ok; } PwRef;
+static inline uint64_t pw_rnext(const PwEnv *e, PwRef *r, uint64_t x) {
+  if (r->ok && x >= r->lo && x < r->nr) return r->nr;
+  r->nr = e->refresh_next(e->ctx, x); r->lo = x; r->ok = true;
+  return r->nr;
+}
+
 /* snes_refresh_charge, at-beam form: one 40-clock stall per refresh point crossed since the watermark. */
-static inline uint64_t pw_charge(const PwEnv *e, uint64_t t, uint64_t *upto) {
+static inline uint64_t pw_charge(const PwEnv *e, PwRef *r, uint64_t t, uint64_t *upto) {
   if (*upto == 0 || t < *upto || t - *upto > 4096ull * 1364ull) { *upto = t; return t; }
-  uint64_t next = e->refresh_next(e->ctx, *upto);
-  while (next <= t) { t += PW_REFRESH_CLOCKS; next = e->refresh_next(e->ctx, next); }
+  uint64_t next = pw_rnext(e, r, *upto);
+  while (next <= t) { t += PW_REFRESH_CLOCKS; next = pw_rnext(e, r, next); }
   *upto = t;
   return t;
 }
 
-/* One iteration from clock t (watermark *upto): the read sample clocks go to rm[], the clock after it is returned. */
-static inline uint64_t pw_iter(const PwEnv *e, const PwLoop *L, uint64_t t, uint64_t *upto, uint64_t *rm) {
-  unsigned r = 0;
+/* One iteration from clock t (watermark *upto): the read sample clocks go to rm[], the clock after it is returned. The stall of a
+ * read is the environment's refresh_stall: PW_REFRESH_CLOCKS when the first refresh point after the step's start - 1 is at or
+ * before the sample's unstalled clock (the contract of PwEnv.refresh_stall), asked here through the same points. */
+static inline uint64_t pw_iter(const PwEnv *e, PwRef *r, const PwLoop *L, uint64_t t, uint64_t *upto, uint64_t *rm) {
   for (unsigned i = 0; i < L->n_steps; i++) {
     for (unsigned k = 0; k < L->n_reads; k++)
-      if (L->reads[k].step == i) rm[k] = t + L->reads[k].lead + e->refresh_stall(e->ctx, t, L->reads[k].lead);
-    r++;
+      if (L->reads[k].step == i) rm[k] = t + L->reads[k].lead + (pw_rnext(e, r, t - 1u) <= t + L->reads[k].lead ? PW_REFRESH_CLOCKS : 0u);
     t += L->master[i];
-    t = pw_charge(e, t, upto);
+    t = pw_charge(e, r, t, upto);
   }
-  (void)r;
   return t;
+}
+
+/* Whole iterations from clock t (watermark up) that meet no refresh point: the first point after the earlier of t and the watermark
+ * is beyond the end of the last one and its reads. Such an iteration is plain arithmetic (every step's read is at its fixed offset,
+ * no stall, no charge, the watermark follows the clock), so a run of them is skipped by one division instead of lap by lap.
+ * `maxlead`: the largest read lead (the sample is at most that far past its step's start). */
+static inline uint64_t pw_plain_laps(const PwEnv *e, PwRef *r, uint64_t t, uint64_t up, uint64_t iter_master, uint64_t maxlead) {
+  const uint64_t m = (up && up < t ? up : t) - 1u;
+  const uint64_t p = pw_rnext(e, r, m);
+  if (p <= t + maxlead + 1u) return 0;
+  return (p - 1u - t - maxlead) / iter_master;
 }
 
 /* `t0`: the clock at the loop head after an iteration that ran for real; `upto0`: the refresh watermark; the loop is charged
@@ -267,6 +286,7 @@ static inline uint64_t pw_iter(const PwEnv *e, const PwLoop *L, uint64_t t, uint
 static inline int pw_plan(const PwEnv *e, const PwLoop *L, uint64_t t0, uint64_t upto0, uint64_t limit, uint64_t room,
                           uint64_t max_iter, const uint64_t *observed, PwPlan *out) {
   memset(out, 0, sizeof *out);
+  PwRef ref = { 0, 0, false };
   if (!L->n_reads || !L->n_steps) { out->why = 3; return 0; }
   uint64_t iter_master = 0;
   for (unsigned i = 0; i < L->n_steps; i++) iter_master += L->master[i];
@@ -283,7 +303,7 @@ static inline int pw_plan(const PwEnv *e, const PwLoop *L, uint64_t t0, uint64_t
       const uint64_t s = t0 - iter_master - pen;
       uint64_t up = s;
       memset(rtmp, 0, sizeof rtmp);
-      if (pw_iter(e, L, s, &up, rtmp) == t0) {
+      if (pw_iter(e, &ref, L, s, &up, rtmp) == t0) {
         if (!matches++) memcpy(rl, rtmp, sizeof rl);
         else if (memcmp(rl, rtmp, sizeof rl)) ambiguous = true;
       }
@@ -304,8 +324,23 @@ static inline int pw_plan(const PwEnv *e, const PwLoop *L, uint64_t t0, uint64_t
   if (limit > t0 && limit - t0 > PW_MAX_AHEAD) limit = t0 + PW_MAX_AHEAD;
   /* Pass 1: the iterations that fit, and the last read's clock. */
   uint64_t t = t0, up = upto0, rm[PW_MAX_READS], last_read = 0, n = 0;
+  uint64_t maxlead = 0, maxoff = 0, off[PW_MAX_READS], pre = 0;   /* off[k]: the read's clock past the iteration's start when nothing stalls */
+  for (unsigned k = 0; k < L->n_reads; k++) if (L->reads[k].lead > maxlead) maxlead = L->reads[k].lead;
+  for (unsigned i = 0; i < L->n_steps; pre += L->master[i++])
+    for (unsigned k = 0; k < L->n_reads; k++) if (L->reads[k].step == i) { off[k] = pre + L->reads[k].lead; if (off[k] > maxoff) maxoff = off[k]; }
   while (n < max_iter && t + room < limit) {
-    t = pw_iter(e, L, t, &up, rm);
+    {   /* a run of plain iterations in one step (the first read of the next lap is bounded by the refresh point, not by this run) */
+      uint64_t k = pw_plain_laps(e, &ref, t, up, iter_master, maxlead);
+      if (t + room < limit) { const uint64_t fit = (limit - t - room - 1u) / iter_master + 1u; if (k > fit) k = fit; }
+      if (k > max_iter - n) k = max_iter - n;
+      if (k >= 1) {
+        const uint64_t last = t + (k - 1u) * iter_master + maxoff;   /* the latest read of the run, nothing stalls */
+        if (last > last_read) last_read = last;
+        t += k * iter_master; up = t; n += k;
+        continue;
+      }
+    }
+    t = pw_iter(e, &ref, L, t, &up, rm);
     for (unsigned k = 0; k < L->n_reads; k++) if (rm[k] > last_read) last_read = rm[k];
     n++;
   }
@@ -321,7 +356,24 @@ static inline int pw_plan(const PwEnv *e, const PwLoop *L, uint64_t t0, uint64_t
   t = t0; up = upto0;
   uint64_t i = 0;
   for (; i < n; i++) {
-    const uint64_t t_next = pw_iter(e, L, t, &up, rm);
+    {   /* plain iterations: the first whose read reaches a changed value is found by division */
+      uint64_t k = pw_plain_laps(e, &ref, t, up, iter_master, maxlead);
+      if (k > n - i) k = n - i;
+      if (k >= 2) {
+        uint64_t j = k;   /* first plain iteration with a hit, k if none */
+        for (unsigned q = 0; q < L->n_reads; q++) {
+          const unsigned p = L->reads[q].port & 3u;
+          const uint64_t thr = when[p] ? when[p] : known + 1u;   /* a read at or past thr sees a change */
+          const uint64_t first = t + off[q];
+          const uint64_t jq = first >= thr ? 0 : (thr - first + iter_master - 1u) / iter_master;
+          if (jq < j) j = jq;
+        }
+        if (j < k) { i += j; break; }
+        t += k * iter_master; up = t; i += k;
+        if (i >= n) break;
+      }
+    }
+    const uint64_t t_next = pw_iter(e, &ref, L, t, &up, rm);
     bool hit = false;
     for (unsigned k = 0; k < L->n_reads; k++) {
       const unsigned p = L->reads[k].port & 3u;

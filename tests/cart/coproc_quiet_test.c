@@ -165,6 +165,12 @@ static void test_cart(void) {
   check(cart_coproc_quiet_until(&cart, 7) == dq, "a held SA-1 adds no bound");
   sa1_cpu_write(cart.sa1, 0, 0x2200, 0x20);            /* reset */
   check(cart_coproc_quiet_until(&cart, 7) == dq, "an SA-1 in reset adds no bound");
+  /* A loop that only reads the APU ports or the beam registers (the port wait, the beam wait) is bounded by the chips' IRQ lines,
+   * not by an SA-1 that runs: with both of its S-CPU IRQ enables clear the line stays low however the SA-1 runs. */
+  sa1_cpu_write(cart.sa1, 0, 0x2200, 0x00);            /* run */
+  check(cart_coproc_quiet_until(&cart, 7) == 7, "running SA-1 bounds a loop that reads shared memory");
+  check(cart_coproc_irq_quiet_until(&cart, 7) == dq, "running SA-1, IRQ enables clear: the IRQ horizon is the other chips'");
+  sa1_cpu_write(cart.sa1, 0, 0x2200, 0x20);
   sa1_destroy(cart.sa1);
 }
 

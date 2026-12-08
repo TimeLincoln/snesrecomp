@@ -156,10 +156,11 @@ static uint64_t bw_core(CpuState *cpu, const IdleLoopEntry *e, const IdleLoopCos
     for (unsigned i = 0; i < c->n_port; i++) { L.reads[i].step = c->port[i].step; L.reads[i].port = 0; L.reads[i].lead = c->port[i].lead; }
     const PwEnv env = { NULL, pw_env_refresh_next, pw_env_refresh_stall, NULL, NULL };
     const uint64_t room = s_idle_ff_margin < 0 ? 0 : (uint64_t)(s_idle_ff_margin + 1) * (c->iter_master + IDLE_FF_REFRESH_CLOCKS);
+    PwRef ref = { 0, 0, false };
     extern uint64_t g_refresh_charged_upto;
     uint64_t t = cpu->master_cycles, up = g_refresh_charged_upto, rm[PW_MAX_READS], n = 0;
     while (n < max_iter && t + room < limit) {
-        const uint64_t t_next = pw_iter(&env, &L, t, &up, rm);
+        const uint64_t t_next = pw_iter(&env, &ref, &L, t, &up, rm);
         int past = 0;
         for (unsigned k = 0; k < L.n_reads; k++) if (rm[k] >= nc) past = 1;
         if (past) break;

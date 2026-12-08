@@ -10,7 +10,8 @@ static uint16_t beam_h = 0;
 static bool beam_exact = true;
 static unsigned beam_calls;
 static bool beam(uint16_t adr, uint16_t *h, uint16_t *v) {
-  CHECK((adr >= 0x2116 && adr <= 0x2119) || adr == 0x2139 || adr == 0x213a);
+  /* the registers whose access depends on the beam: INIDISP (its own dot), the VRAM ports and their reads, the OAM and CGRAM reads */
+  CHECK(adr == 0x2100 || (adr >= 0x2116 && adr <= 0x2119) || adr == 0x2138 || adr == 0x2139 || adr == 0x213a || adr == 0x213b);
   ++beam_calls;
   *h = beam_h; *v = s_snes.vPos; return beam_exact;
 }
