@@ -1412,7 +1412,38 @@ static void snes_dma_note_slot(Snes *snes, uint32_t clocks, uint32_t address) {
   extern uint64_t rtl_cpu_master_now(void);
   const uint64_t end = s_master_clock_charge_hook ? rtl_cpu_master_now() + s_dma_note_lead
                                                   : snes->beamMasterLast;
-  snes_dma_log_span(snes, end - clocks, clocks, address);
+  if (!snes_refresh_at_beam()) {
+    cpu_log_append(snes->cart, end - clocks, clocks, address, SA1_CPU_CYCLE_DMA);
+    return;
+  }
+  uint64_t from = end - clocks + s_dma_refresh_shift;
+  uint64_t to = from + clocks;
+  if (!s_dma_refresh_armed) {
+    s_dma_refresh_next = snes_next_refresh(snes, from - 1u);
+    s_dma_refresh_armed = true;
+    /* A refresh point that the write's instruction passed after its own cycles (in the opcode fetch that precedes the DMA)
+     * is charged to the CPU clock at the end of the DMA with the others (snes_refresh_charge), but is none of the points
+     * the slots cross: its 40 clocks come first in the log, before the set-up, so that the log ends where the clock does.
+     * One the instruction logged itself (interp_bridge_sa1_log_shift) is in `from` already. */
+    extern uint32_t interp_bridge_sa1_log_shift(void) __attribute__((weak));
+    const uint32_t logged = interp_bridge_sa1_log_shift ? interp_bridge_sa1_log_shift() : 0u;
+    if (s_master_clock_charge_hook && !logged && snes_next_refresh(snes, rtl_cpu_master_now() - 1u) < from) {
+      cpu_log_append(snes->cart, from, 40u, address, SA1_CPU_CYCLE_REFRESH);
+      s_dma_refresh_shift += 40u;
+      from += 40u;
+      to += 40u;
+    }
+  }
+  while (s_dma_refresh_next <= to) {
+    const uint64_t point = s_dma_refresh_next;
+    if (point > from) cpu_log_append(snes->cart, from, (uint32_t)(point - from), address, SA1_CPU_CYCLE_DMA);
+    cpu_log_append(snes->cart, point, 40u, address, SA1_CPU_CYCLE_REFRESH);
+    s_dma_refresh_shift += 40u;
+    from = point + 40u;
+    to += 40u;
+    s_dma_refresh_next = snes_next_refresh(snes, point);
+  }
+  if (to > from) cpu_log_append(snes->cart, from, (uint32_t)(to - from), address, SA1_CPU_CYCLE_DMA);
 }
 /* The same on a board that keeps the log's order: an HDMA halt inside the slot cuts it (snes_dma_slot_cut). A DMA on such a board
  * takes this one (s_dma_watch, chosen once per DMA), so the other boards' slots carry no check. */
