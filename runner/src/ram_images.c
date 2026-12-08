@@ -5,14 +5,7 @@
 
 static RamImage s_img[RAM_IMAGE_MAX];
 static int s_n;
-static const uint8_t *s_mem[RCT_NSPACE];
-static uint32_t s_mem_size[RCT_NSPACE];
-
-void ram_images_set_memory(int space, const uint8_t *mem, uint32_t size) {
-    if (space < 0 || space >= RCT_NSPACE) return;
-    s_mem[space] = mem;
-    s_mem_size[space] = size;
-}
+void ram_images_set_memory(int space, const uint8_t *mem, uint32_t size) { rct_set_memory(space, mem, size); }
 
 uint64_t ram_image_fnv64(const uint8_t *b, uint32_t n) {
     uint64_t h = 1469598103934665603ull;
@@ -46,8 +39,9 @@ int ram_image_valid(const RamImage *image) {
     const uint32_t gen = rct_region_gen(im->region);
     if (__builtin_expect(gen == im->gen_ok && im->gen_ok != 0, 1)) return 1;
     if (im->checked_bad && gen == im->gen_bad) return 0;       /* already compared at this generation */
-    const uint8_t *live = s_mem[im->space];
-    if (!live || im->off + im->len > s_mem_size[im->space]) return 0;
+    uint32_t live_size;
+    const uint8_t *live = rct_memory(im->space, &live_size);
+    if (!live || im->off + im->len > live_size) return 0;
     if (!memcmp(live + im->off, im->bytes, im->len)) { im->gen_ok = gen; im->checked_bad = 0; return 1; }
     im->checked_bad = 1; im->gen_bad = gen; im->gen_ok = 0;
     return 0;
@@ -92,11 +86,11 @@ void ram_images_use_program(const RamImageDesc *d, unsigned n) {
     s_prog_n = 0;
     s_prog_loaded = 0;
     for (unsigned i = 0; d && i < n; i++) {
-        if (d[i].space != RCT_WRAM || !d[i].bytes || !d[i].len) continue;     /* I-RAM/BW-RAM images: SA-1 step */
+        if (!d[i].bytes || !d[i].len) continue;
         const RamImage *im = ram_image_register(d[i].space, d[i].off, d[i].bytes, d[i].len, d[i].hash);
         if (!im) continue;
         s_prog_loaded = 1;
-        if (d[i].entry_count && s_prog_n < RAM_IMAGE_MAX) {
+        if (d[i].entry_count && d[i].space == RCT_WRAM && s_prog_n < RAM_IMAGE_MAX) {
             int at = s_prog_n++;
             while (at > 0 && s_prog[at - 1]->off > im->off) { s_prog[at] = s_prog[at - 1]; at--; }
             s_prog[at] = im;

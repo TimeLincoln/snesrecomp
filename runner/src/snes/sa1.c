@@ -2893,6 +2893,8 @@ Sa1 *sa1_create(uint8_t *rom, uint32_t rom_size,
   sa1->rom_size = rom_size;
   sa1->bwram = bwram;
   sa1->bwram_size = bwram_size;
+  rct_set_memory(RCT_IRAM, sa1->iram, SA1_IRAM_SIZE);       /* image bytes are verified against the live memory (ram_images.c) */
+  rct_set_memory(RCT_BWRAM, sa1->bwram, sa1->bwram_size);
   sa1->cpu = interp816_init(sa1, sa1_bus_read, sa1_bus_write);
   if (!sa1->cpu) {
     free(sa1);

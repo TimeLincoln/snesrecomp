@@ -17,10 +17,10 @@ B = bytes.fromhex("a902851060")            # same shape, other byte
 C = bytes.fromhex("ea60")
 
 
-def line(base, data, entries=None, hash_=None):
+def line(base, data, entries=None, hash_=None, space="wram"):
     h = f"{fnv1a64(data) if hash_ is None else hash_:016x}"
     tail = f" entries={entries}" if entries else ""
-    return f"ram_routine wram:{base:06X} M1X1 {h} {data.hex()}{tail}\n"
+    return f"ram_routine {space}:{base:06X} M1X1 {h} {data.hex()}{tail}\n"
 
 
 def rr(base, data, entries=()):
@@ -126,3 +126,14 @@ def test_environment_names_the_images_file(tmp_path):
     other.write_text(line(0x7E2000, A, "7E2000:M1X1"))
     table, everything = emit(tmp_path, cfg, env={"SNESRECOMP_RAM_IMAGES_CFG": str(other)})
     assert "const unsigned g_ram_image_count = 1u;" in table and "bank_7E_2000_M1X1(CpuState *cpu) {" in everything
+
+
+def test_sa1_images_are_tracked_never_decoded(tmp_path):
+    """I-RAM / BW-RAM images (the SA-1's own RAM) get table rows so their bytes are tracked and verified, but no body: the SA-1 chip compiles
+    ROM code only. The same offsets in other spaces are other images, not overlays of the WRAM one."""
+    cfg = fixture(tmp_path, [line(0x7E2000, A, "7E2000:M1X1"), line(0x0100, A, "000100:M1X1", space="iram"),
+                             line(0x2000, B, None, space="bwram")])
+    table, everything = emit(tmp_path, cfg)
+    rows = re.findall(r"^    \{ (\d), 0x([0-9A-F]{5})u, (\d+)u, 0x[0-9A-F]{16}ull, \w+, (\w+), (\d+)u \},", table, re.M)
+    assert [(r[0], r[1], r[4]) for r in rows] == [("0", "02000", "1"), ("1", "00100", "0"), ("2", "02000", "0")]
+    assert everything.count("RecompReturn bank_7E_2000_M1X1(CpuState *cpu) {") == 1

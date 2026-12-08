@@ -536,7 +536,7 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool, ram_image
     }
     let all_images: Vec<_> = cfgs.iter().flat_map(|cfg| cfg.ram_routines.iter().cloned()).collect();
     let (accepted_images, _overlay_images) = select_ram_images(&all_images);
-    for rr in &accepted_images {
+    for rr in accepted_images.iter().filter(|rr| rr.space == 0) {   // SA-1 I-RAM/BW-RAM images are tracked, not decoded
         let ram_bank = (rr.pc24 >> 16) & 0xFF;
         let ram_addr = rr.pc24 & 0xFFFF;
         // Images are packed (16-byte aligned) into synthetic banks; one never crosses a bank end, so the decoder's linear read of

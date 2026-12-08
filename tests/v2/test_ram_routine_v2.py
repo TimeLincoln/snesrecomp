@@ -31,7 +31,8 @@ def test_v2_line_carries_hash_and_entries(tmp_path):
 
 
 @pytest.mark.parametrize("line", [
-    "ram_routine iram:000100 M1X1 bdab16dd8ea128b2 a901851060eaea\n",          # SA-1 spaces are not generated yet
+    "ram_routine iram:0007FC M1X1 bdab16dd8ea128b2 a901851060eaea\n",          # runs past the end of I-RAM
+    "ram_routine sram:000100 M1X1 bdab16dd8ea128b2 a901851060eaea\n",          # not a RAM space of the generator
     "ram_routine wram:7E2000 M1X1 0011 a901851060eaea\n",                      # short hash
     "ram_routine wram:7E2000 M1X1 bdab16dd8ea128b2 a901851060eaea entries=7E3000:M1X1\n",   # entry outside the image
     "ram_routine wram:7E2000 M1X1 bdab16dd8ea128b2 a9018 entries=7E2000:M1X1\n",           # odd hex
@@ -40,3 +41,11 @@ def test_v2_line_carries_hash_and_entries(tmp_path):
 def test_bad_v2_lines_are_refused(tmp_path, line):
     with pytest.raises(ValueError):
         load(tmp_path, line)
+
+
+def test_sa1_spaces_take_offsets_not_banks(tmp_path):
+    cfg = load(tmp_path, "ram_routine iram:0000A4 M1X1 bdab16dd8ea128b2 a901851060eaea entries=0000A4:M1X1\n"
+                         "ram_routine bwram:012000 M1X1 bdab16dd8ea128b2 a901851060eaea\n")
+    a, b = cfg.ram_routines
+    assert (a.space, a.pc24, a.entry_variants()) == ("iram", 0xA4, ((0xA4, 1, 1),))
+    assert (b.space, b.pc24) == ("bwram", 0x12000)

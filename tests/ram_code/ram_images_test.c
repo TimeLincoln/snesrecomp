@@ -70,6 +70,22 @@ int main(void) {
     rct_bump_all();
     CHECK(ram_image_at_pc24(0x7E1E80) == m, "after a load that restored the bytes the image is valid again");
 
+    /* SA-1 spaces: an I-RAM image is verified against the SA-1's own array, and an SA-1 store onto it moves its generation */
+    static uint8_t iram[RCT_IRAM_BYTES];
+    ram_images_set_memory(RCT_IRAM, iram, sizeof iram);
+    static const uint8_t code_c[] = {0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0x60};
+    const RamImage *ic = ram_image_register(RCT_IRAM, 0x100, code_c, sizeof code_c, ram_image_fnv64(code_c, sizeof code_c));
+    CHECK(ic != NULL && ic->space == RCT_IRAM, "an I-RAM image registers");
+    CHECK(ram_image_at(RCT_IRAM, 0x100) == NULL, "not valid while I-RAM holds other bytes");
+    memcpy(iram + 0x100, code_c, sizeof code_c);
+    rct_bump_all();
+    CHECK(ram_image_at(RCT_IRAM, 0x103) == ic, "valid once I-RAM holds the bytes");
+    CHECK(ram_image_at(RCT_WRAM, 0x103) == NULL, "the same offset in WRAM is another space");
+    const uint32_t ig = ram_region_gen(ic);
+    rct_write(RCT_IRAM, iram, 0x102, 1, 0x00, RCT_P_SA1_STORE);
+    iram[0x102] = 0x00;
+    CHECK(ram_region_gen(ic) == ig + 1 && ram_image_at(RCT_IRAM, 0x103) == NULL, "an SA-1 store onto the image invalidates it");
+
     if (failures) { fprintf(stderr, "ram_images_test: %u failures\n", failures); return 1; }
     printf("ram_images_test: PASS\n");
     return 0;

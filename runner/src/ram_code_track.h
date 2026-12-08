@@ -79,6 +79,10 @@ static inline void rct_note_range(int space, const uint8_t *mem, uint32_t off, u
     }
 }
 
+/* The live memory of each space (WRAM: g_ram; I-RAM, BW-RAM: the SA-1's arrays), for whoever verifies image bytes against it. */
+void rct_set_memory(int space, const uint8_t *mem, uint32_t size);
+const uint8_t *rct_memory(int space, uint32_t *size);
+
 /* State load / reset: every region must re-verify (its counter moves by one). */
 static inline void rct_bump_all(void) { g_rct_epoch++; g_rct_hit_count++; }
 

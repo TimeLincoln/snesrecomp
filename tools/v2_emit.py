@@ -210,6 +210,8 @@ def _install_ram_routines(rom: bytes, parsed):
     accepted, _overlays = select_ram_images(
         [rr for _bank, _path, cfg in parsed for rr in getattr(cfg, "ram_routines", ())])  # noqa: B009
     for rr in accepted:
+        if rr.space != "wram":     # SA-1 I-RAM/BW-RAM images are tracked and verified, not decoded (the SA-1 chip compiles ROM code)
+            continue
         base = len(buf)
         buf += rr.data
         buf += b"\x00" * 8   # guard pad (outside the reloc region)

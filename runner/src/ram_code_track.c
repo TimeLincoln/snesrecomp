@@ -192,6 +192,19 @@ unsigned rct_log_sites(void) { return 0; }
 #define log_hit(...) ((void)0)
 #endif
 
+static const uint8_t *s_memory[RCT_NSPACE];
+static uint32_t s_memory_size[RCT_NSPACE];
+void rct_set_memory(int space, const uint8_t *mem, uint32_t size) {
+    if (space < 0 || space >= RCT_NSPACE) return;
+    s_memory[space] = mem;
+    s_memory_size[space] = size;
+}
+const uint8_t *rct_memory(int space, uint32_t *size) {
+    if (space < 0 || space >= RCT_NSPACE) { if (size) *size = 0; return NULL; }
+    if (size) *size = s_memory_size[space];
+    return s_memory[space];
+}
+
 volatile uint8_t g_rct_exit_pending;
 uint64_t *g_rct_edge_due;
 static inline void rct_hit_note(void) {

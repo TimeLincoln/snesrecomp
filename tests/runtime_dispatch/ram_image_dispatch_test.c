@@ -250,6 +250,17 @@ int main(void) {
     fails += check(g_rct_exit_pending == 0 && due == 77, "a store elsewhere does not");
     g_rct_edge_due = NULL;
 
+    /* a program table with SA-1 images registers them (tracked) without giving WRAM pcs a compiled body */
+    static uint8 iram[RCT_IRAM_BYTES];
+    ram_images_set_memory(RCT_IRAM, iram, sizeof iram);
+    static const uint8 k_sa1[] = {0xEA, 0xEA, 0xEA, 0xEA, 0xEA, 0x60};
+    const RamImageDesc sa1_images[] = {{RCT_IRAM, 0x0100u, sizeof k_sa1, ram_image_fnv64(k_sa1, sizeof k_sa1), k_sa1, NULL, 0}};
+    ram_images_use_program(sa1_images, 1);
+    memcpy(iram + 0x100, k_sa1, sizeof k_sa1);
+    rct_bump_all();
+    fails += check(ram_image_at(RCT_IRAM, 0x102) != NULL && ram_image_pc_state(0x7E0100u) == 0,
+                   "an I-RAM image is registered and verified; no WRAM pc has a compiled image");
+
     if (!fails) puts("ram_image_dispatch_test: ok");
     return fails ? 1 : 0;
 }

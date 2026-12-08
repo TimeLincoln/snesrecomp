@@ -375,6 +375,8 @@ def _validate_mod_hooks(cfg: 'BankCfg', path) -> None:
 
 
 RAM_IMAGES_CFG = "ram_images.cfg"
+# size of each RAM space an image can live in (SA-1 I-RAM, BW-RAM at most 2 MiB); the S-CPU's WRAM is addressed by its $7E/$7F pc24
+RAM_SPACE_BYTES = {"wram": 0x20000, "iram": 0x800, "bwram": 0x200000}
 
 
 def load_ram_images_cfg(path: str) -> list:
@@ -1181,9 +1183,9 @@ def load_bank_cfg(path: str, text: str | None = None) -> BankCfg:
             if head == 'ram_routine' and len(tokens) >= 5:
                 # v2: ram_routine <space>:<base> <MmXn> <hash16> <hexbytes> [entries=<pc24>:<MmXn>,...]
                 space, _, base_tok = tokens[1].partition(':')
-                if space != 'wram' or not base_tok or len(tokens) > 6:
+                if space not in RAM_SPACE_BYTES or not base_tok or len(tokens) > 6:
                     raise ValueError(
-                        f"{path}: ram_routine v2 needs wram:<base> <MmXn> <hash16> "
+                        f"{path}: ram_routine v2 needs wram|iram|bwram:<base> <MmXn> <hash16> "
                         f"<hexbytes> [entries=...], got: {stripped!r}")
                 pc24 = _parse_hex(base_tok) & 0xFFFFFF
                 mx = _parse_mx(tokens[2])
@@ -1193,8 +1195,12 @@ def load_bank_cfg(path: str, text: str | None = None) -> BankCfg:
                 if len(hexbytes) % 2 != 0 or not _HEX_RE.match(hexbytes):
                     raise ValueError(f"{path}: ram_routine bad hexbytes in {stripped!r}")
                 data = bytes.fromhex(hexbytes)
-                if not data or (pc24 >> 16) not in (0x7E, 0x7F):
-                    raise ValueError(f"{path}: ram_routine {pc24:06X} needs bytes and a $7E/$7F base")
+                if not data:
+                    raise ValueError(f"{path}: ram_routine {pc24:06X} needs bytes")
+                if space == 'wram' and (pc24 >> 16) not in (0x7E, 0x7F):
+                    raise ValueError(f"{path}: ram_routine {pc24:06X} needs a $7E/$7F base")
+                if space != 'wram' and pc24 + len(data) > RAM_SPACE_BYTES[space]:
+                    raise ValueError(f"{path}: ram_routine {space}:{pc24:06X} runs past the end of {space}")
                 entries = []
                 if len(tokens) == 6:
                     if not tokens[5].startswith('entries='):

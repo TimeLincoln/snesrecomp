@@ -794,18 +794,23 @@ def _fnv1a_u32(data: bytes) -> int:
     return h
 
 
+def _image_order(rr):
+    """WRAM images first, then I-RAM, then BW-RAM; by address within a space."""
+    return ({"wram": 0, "iram": 1, "bwram": 2}[rr.space], rr.pc24)
+
+
 def _collect_ram_routines(parsed):
     """The RAM images compiled in this generation (select_ram_images: first of any overlapping set wins), sorted by address."""
     accepted, _overlays = select_ram_images(
         [rr for _bank, _path, cfg in parsed for rr in getattr(cfg, "ram_routines", ())])  # noqa: B009
-    return sorted(accepted, key=lambda rr: rr.pc24)
+    return sorted(accepted, key=_image_order)
 
 
 def _collect_ram_overlays(parsed):
     """Images not compiled because another image holds their address range (they stay interpreted)."""
     _accepted, overlays = select_ram_images(
         [rr for _bank, _path, cfg in parsed for rr in getattr(cfg, "ram_routines", ())])  # noqa: B009
-    return sorted(overlays, key=lambda rr: rr.pc24)
+    return sorted(overlays, key=_image_order)
 
 
 def _emit_ram_image_table(ram_routines, ram_overlays, emitted_variants, base_name) -> list:
@@ -818,6 +823,7 @@ def _emit_ram_image_table(ram_routines, ram_overlays, emitted_variants, base_nam
         for i in range(0, len(rr.data), 16):
             lines.append("    " + ", ".join(f"0x{b:02X}" for b in rr.data[i:i + 16]) + ",")
         lines.append("};")
+        compiled = compiled and rr.space == "wram"
         pcs = sorted(pc for pc, modes in emitted_variants.items()
                      if modes and rr.pc24 <= pc < rr.pc24 + len(rr.data)) if compiled else []
         if pcs:
@@ -832,12 +838,18 @@ def _emit_ram_image_table(ram_routines, ram_overlays, emitted_variants, base_nam
     if not images:
         lines.append("    { 0, 0u, 0u, 0ull, NULL, NULL, 0u },")
     for idx, (rr, compiled) in enumerate(images):
+        compiled = compiled and rr.space == "wram"
         pcs = [pc for pc, modes in emitted_variants.items()
                if modes and rr.pc24 <= pc < rr.pc24 + len(rr.data)] if compiled else []
         ents = f"s_ram_image_entries_{idx}" if pcs else "NULL"
-        off = (rr.pc24 & 0xFFFF) + (0x10000 if (rr.pc24 >> 16) == 0x7F else 0)
-        lines.append(f"    {{ 0, 0x{off:05X}u, {len(rr.data)}u, 0x{fnv1a64(rr.data):016X}ull, s_ram_image_bytes_{idx}, "
-                     f"{ents}, {len(pcs)}u }},  /* {'wram' if compiled else 'overlay, interpreted'} ${rr.pc24:06X} */")
+        if rr.space == "wram":
+            off = (rr.pc24 & 0xFFFF) + (0x10000 if (rr.pc24 >> 16) == 0x7F else 0)
+        else:
+            off = rr.pc24      # I-RAM / BW-RAM: the offset in its space
+        sp = {"wram": 0, "iram": 1, "bwram": 2}[rr.space]
+        why = "wram" if compiled else ("overlay, interpreted" if rr.space == "wram" else f"{rr.space}, tracked, interpreted")
+        lines.append(f"    {{ {sp}, 0x{off:05X}u, {len(rr.data)}u, 0x{fnv1a64(rr.data):016X}ull, s_ram_image_bytes_{idx}, "
+                     f"{ents}, {len(pcs)}u }},  /* {why} ${rr.pc24:06X} */")
     lines.extend(["};", "",
                   "const unsigned g_ram_image_count = " + (str(len(images)) if images else "0") + "u;", ""])
     return lines
@@ -904,7 +916,7 @@ def emit_dispatch_table(manifest: ProgramManifest, emitted_variants: Mapping,
     # the end of the covering region (a suffix of the snapshot) so no populated
     # WRAM dispatch row can ever be reached unguarded.
     regions = sorted((rr.pc24, rr.pc24 + len(rr.data), rr.data)
-                     for rr in ram_routines)
+                     for rr in ram_routines if rr.space == "wram")
     guards = []
     for pc24 in sorted(k for k in emitted_variants
                        if ((k >> 16) & 0xFF) in (0x7E, 0x7F)):

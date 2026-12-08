@@ -76,6 +76,8 @@ pub struct RamRoutine {
     /// tools/compile_list/ram_seed.py): FNV-1a 64 of the bytes (0 for a v1 line) and every entry in the image.
     pub image_hash: u64,
     pub entries: Vec<(u32, u8, u8)>,
+    /// 0 = S-CPU WRAM (base is a $7E/$7F pc24), 1 = SA-1 I-RAM, 2 = BW-RAM (base is the offset in that space): tracked, never decoded.
+    pub space: u8,
 }
 
 impl RamRoutine {
@@ -109,7 +111,7 @@ pub fn select_ram_images(routines: &[RamRoutine]) -> (Vec<RamRoutine>, Vec<RamRo
         let (lo, hi) = (rr.pc24 as u64, rr.pc24 as u64 + rr.bytes.len() as u64);
         let hit = accepted
             .iter()
-            .position(|a| (a.pc24 as u64) < hi && lo < a.pc24 as u64 + a.bytes.len() as u64);
+            .position(|a| a.space == rr.space && (a.pc24 as u64) < hi && lo < a.pc24 as u64 + a.bytes.len() as u64);
         match hit {
             None => accepted.push(rr.clone()),
             Some(i) if accepted[i].pc24 == rr.pc24 && accepted[i].bytes == rr.bytes => {
@@ -1128,9 +1130,15 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
         // ram_routine wram:<base> <MmXn> <hash16> <hexbytes> [entries=<pc24>:<MmXn>,...]   (v2)
         if head == "ram_routine" && tokens.len() >= 5 {
             let (space, base_tok) = tokens[1].split_once(':').unwrap_or(("", ""));
-            if space != "wram" || base_tok.is_empty() || tokens.len() > 6 {
+            let space_id: u8 = match space {
+                "wram" => 0,
+                "iram" => 1,
+                "bwram" => 2,
+                _ => 255,
+            };
+            if space_id == 255 || base_tok.is_empty() || tokens.len() > 6 {
                 return Err(format!(
-                    "{path}: ram_routine v2 needs wram:<base> <MmXn> <hash16> <hexbytes> [entries=...], got: {stripped:?}"
+                    "{path}: ram_routine v2 needs wram|iram|bwram:<base> <MmXn> <hash16> <hexbytes> [entries=...], got: {stripped:?}"
                 ));
             }
             let pc24 = parse_hex(base_tok)
@@ -1150,10 +1158,18 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
                 return Err(format!("{path}: ram_routine {pc24:06X} hash does not match its bytes"));
             }
             let bank = (pc24 >> 16) & 0xFF;
-            if bytes.is_empty() || (bank != 0x7E && bank != 0x7F) {
+            if bytes.is_empty() || (space_id == 0 && bank != 0x7E && bank != 0x7F) {
                 return Err(format!(
                     "{path}: ram_routine {pc24:06X} needs bytes and a $7E/$7F base"
                 ));
+            }
+            let space_bytes: usize = match space_id {
+                1 => 0x800,
+                2 => 0x20_0000,
+                _ => 0x2_0000,
+            };
+            if space_id != 0 && pc24 as usize + bytes.len() > space_bytes {
+                return Err(format!("{path}: ram_routine {space}:{pc24:06X} runs past the end of {space}"));
             }
             let mut entries = Vec::new();
             if tokens.len() == 6 {
@@ -1183,6 +1199,7 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
                 bytes,
                 image_hash,
                 entries,
+                space: space_id,
             });
             continue;
         }
@@ -1222,6 +1239,7 @@ pub fn parse_bank_cfg(text: &str, path: &str) -> Result<BankCfg, String> {
                 bytes,
                 image_hash: 0,
                 entries: Vec::new(),
+                space: 0,
             });
             continue;
         }
@@ -1425,7 +1443,7 @@ mod tests {
     }
 
     fn img(base: u32, bytes: &[u8], entries: &[(u32, u8, u8)]) -> RamRoutine {
-        RamRoutine { pc24: base, entry_m: 1, entry_x: 1, bytes: bytes.to_vec(), image_hash: fnv1a64(bytes), entries: entries.to_vec() }
+        RamRoutine { pc24: base, entry_m: 1, entry_x: 1, bytes: bytes.to_vec(), image_hash: fnv1a64(bytes), entries: entries.to_vec(), space: 0 }
     }
 
     #[test]
@@ -1440,6 +1458,22 @@ mod tests {
         assert_eq!(acc[0].entry_variants(), vec![(0x7E2000, 1, 1), (0x7E2002, 1, 0)]);
         assert_eq!(acc[1].pc24, 0x7E3000);
         assert_eq!(ov, vec![overlay, partial]);
+    }
+
+    #[test]
+    fn sa1_spaces_take_offsets_and_never_overlay_wram() {
+        let cfg = parse_bank_cfg(
+            &format!("bank = 00\nram_routine iram:0000A4 M1X1 bdab16dd8ea128b2 a901851060eaea entries=0000A4:M1X1\nram_routine bwram:012000 M1X1 bdab16dd8ea128b2 a901851060eaea\n"),
+            "t",
+        )
+        .unwrap();
+        assert_eq!((cfg.ram_routines[0].space, cfg.ram_routines[0].pc24), (1, 0xA4));
+        assert_eq!((cfg.ram_routines[1].space, cfg.ram_routines[1].pc24), (2, 0x12000));
+        let mut wram = cfg.ram_routines[0].clone();
+        wram.space = 0;
+        wram.pc24 = 0x7E00A4;
+        let (acc, ov) = select_ram_images(&[cfg.ram_routines[0].clone(), wram, cfg.ram_routines[1].clone()]);
+        assert_eq!((acc.len(), ov.len()), (3, 0));
     }
 
     #[test]
@@ -1464,7 +1498,8 @@ mod tests {
         assert_eq!(v1.ram_routines[0].entry_variants(), vec![(0x7F8000, 1, 1)]);
         // refused: SA-1 space, short hash, entry outside the image
         for bad in [
-            "ram_routine iram:000100 M1X1 bdab16dd8ea128b2 a901851060eaea",
+            "ram_routine iram:0007FC M1X1 bdab16dd8ea128b2 a901851060eaea",
+            "ram_routine sram:000100 M1X1 bdab16dd8ea128b2 a901851060eaea",
             "ram_routine wram:7E2000 M1X1 0011 a901851060eaea",
             "ram_routine wram:7E2000 M1X1 bdab16dd8ea128b2 a901851060eaea entries=7E3000:M1X1",
         ] {
