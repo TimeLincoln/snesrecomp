@@ -82,7 +82,7 @@ uint64_t interp_bridge_port_wait(CpuState *cpu, uint32_t head_pc24) {
             else if (soft != deadline || hard <= deadline) nocross = 2;
             else { deadline = hard; s_pw_stats.crossed++; }
         }
-        const uint64_t limit = idle_loop_limit_to(cpu, deadline);
+        const uint64_t limit = idle_loop_limit_ex(cpu, deadline, 1);
         if (!limit) { s_pw_stats.refused_limit++; return 0; }
         PwLoop L; memset(&L, 0, sizeof L);
         L.n_steps = (unsigned)c.n; L.n_reads = c.n_port;
