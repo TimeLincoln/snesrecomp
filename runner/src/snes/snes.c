@@ -1334,6 +1334,7 @@ static void snes_charge_dma_slot(Snes *snes, uint32_t clocks) {
  * a slot that the point cuts is logged in two parts around it. s_dma_refresh_shift is what the refreshes so far added;
  * s_dma_refresh_next the next point, found at the first slot. */
 static bool s_dma_refresh_armed;
+static bool s_dma_watch;   /* this DMA runs on a board that keeps the log's order: an HDMA halt inside a slot cuts it */
 static void snes_dma_refresh_begin(void) { s_dma_refresh_shift = 0; s_dma_refresh_armed = false; }
 
 /* The general DMA slot being charged (snes_dma_note_slot), for an HDMA request that comes during it (snes_hdma_halt). The slot's
@@ -1407,8 +1408,7 @@ static void snes_dma_slot_resume(uint64_t halt_end) {
 /* A general DMA byte slot: charged, and noted at the A-bus address it uses. */
 static void snes_dma_note_slot(Snes *snes, uint32_t clocks, uint32_t address) {
   extern uint64_t rtl_cpu_master_now(void);
-  if (__builtin_expect(snes->cart && snes->cart->logPublishes && clocks, 0)) {
-    /* a board that keeps the log's order: an HDMA halt inside the slot cuts it (snes_dma_slot_cut) */
+  if (__builtin_expect(s_dma_watch && clocks, 0)) {   /* an HDMA halt inside the slot cuts it (snes_dma_slot_cut) */
     s_dma_slot.on = true; s_dma_slot.cut = false; s_dma_slot.left = clocks; s_dma_slot.address = address;
     snes_charge_dma_slot(snes, clocks);
     s_dma_slot.on = false;
@@ -2039,6 +2039,7 @@ static void snes_write_reg_apply(Snes *snes, uint16_t adr, uint8_t val) {
            * edges. Retain the established startup/alignment/tail convention. */
           dma_startDma(snes->dma, val, false);
           snes_dma_refresh_begin();
+          s_dma_watch = snes->cart && snes->cart->logPublishes;
           snes_dma_hold_slot(snes, (uint32_t)dma_startup);
           dma_runDmaTimed(snes->dma, snes_dma_byte_slot);
           snes_dma_hold_slot(snes, (uint32_t)dma_tail);
