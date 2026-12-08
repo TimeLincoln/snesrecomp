@@ -832,6 +832,8 @@ static uint32_t snes_hdma_halt(const Snes *snes, uint64_t trigger, uint32_t work
     const uint64_t at = snes_halt_log_start(snes, start);
     snes_note_halt(snes, at, halt);
     snes_note_hdma_cycles(snes, at, at + startup, work, at + halt);
+    extern void interp_bridge_halt_done(uint64_t length) __attribute__((weak));
+    if (interp_bridge_halt_done) interp_bridge_halt_done(halt);   /* what the halt cut off the instruction follows its entries */
     return halt;
   }
   if (work) {

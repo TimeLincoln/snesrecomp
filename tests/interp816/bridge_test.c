@@ -40,6 +40,7 @@
 #include "tier2_capture.h"
 #include "snes.h"            /* Snes storage for the bridge's APU clock hook */
 #include "sa1.h"             /* S-CPU cycle kinds (S34) */
+#include "cpu_log.h"        /* CpuLogMark (S34d) */
 #include "cx4.h"            /* S8p on a Cx4 cart */
 #include "apu.h"
 #include "sa1.h"
@@ -342,6 +343,11 @@ uint64_t snes_next_refresh(const Snes *snes, uint64_t after) {
  * HDMA requested at each of these clocks would take the bus. */
 bool (*g_snes_hdma_edge_hook)(uint64_t trigger, uint64_t *start, uint32_t *preempted);
 static int g_hdma_probe_n = -1;
+static uint32_t g_hdma_probe_halt;
+static struct { uint64_t start; uint32_t length, address; int kind; } g_snap[64];   /* the log when the halt's entries and the cut-off cycle are in */
+static unsigned g_snap_n;
+static uint64_t g_snap_access;
+static void test_snap_log(void);   /* a halt of this many clocks follows a placed request */
 static uint64_t g_hdma_probe_at[8], g_hdma_probe_start[8];
 static uint32_t g_hdma_probe_cc[8];
 static bool g_hdma_probe_ok[8];
@@ -355,6 +361,17 @@ void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
         for (int k = 0; k < g_hdma_probe_n; k++)
             g_hdma_probe_ok[k] = g_snes_hdma_edge_hook(g_hdma_probe_at[k], &g_hdma_probe_start[k],
                                                        &g_hdma_probe_cc[k]);
+        if (g_hdma_probe_halt && g_hdma_probe_ok[0]) {   /* snes_hdma_halt: the halt's entries, then the instruction's rest */
+            extern void interp_bridge_note_halt(uint64_t start, uint64_t length);
+            extern void interp_bridge_halt_done(uint64_t length);
+            const uint64_t at = g_hdma_probe_start[0];
+            interp_bridge_note_halt(at, g_hdma_probe_halt);
+            g_test_cart_ptr->noteCpuCycle(g_test_cart_ptr, at, g_hdma_probe_halt, 0, SA1_CPU_CYCLE_HALT);
+            g_test_cart_ptr->noteCpuCycle(g_test_cart_ptr, at, g_hdma_probe_halt, 0x2100, SA1_CPU_CYCLE_DMA);
+            interp_bridge_halt_done(g_hdma_probe_halt);
+            g_hdma_probe_halt = 0;
+            test_snap_log();
+        }
         g_hdma_probe_n = 0;
     }
     if (master_clock >= g_test_stall_at) {
@@ -416,13 +433,36 @@ int superfx_trace_enabled(void) { return g_test_gsu_trace; }
 /* The S-CPU cycles the SA-1 is given (S34): logged when a test puts this on the cart. */
 static struct { uint64_t start; uint32_t length, address; int kind; } g_sync_log[16384];
 static unsigned g_sync_n;
+static bool g_test_track_log;
 static void note_cpu_cycle(Cart *cart, uint64_t start, uint32_t length, uint32_t address, int kind) {
     if (cart->cycleLogHook) cart->cycleLogHook();   /* cart.c: before every entry */
+    if (g_test_track_log && kind != SA1_CPU_CYCLE_HALT) {   /* the fields cart.c keeps, as a lean log reads them */
+        cart->logLastStart = start; cart->logEnd = start + length; cart->logCount++;
+        if (kind == SA1_CPU_CYCLE_BUS) cart->logAccessStart = start;
+    }
     if (g_sync_n < sizeof g_sync_log / sizeof *g_sync_log) {
         g_sync_log[g_sync_n].start = start; g_sync_log[g_sync_n].length = length;
         g_sync_log[g_sync_n].address = address; g_sync_log[g_sync_n].kind = kind;
     }
     g_sync_n++;
+}
+/* cart.c's cpu_log_mark / cpu_log_cut_to on the fields the mock keeps; the mock's history loses the entries that start at or after the mark's end. */
+static void test_snap_log(void) {
+    g_snap_n = g_sync_n < 64 ? g_sync_n : 64;
+    memcpy(g_snap, g_sync_log, g_snap_n * sizeof g_snap[0]);
+    g_snap_access = g_test_cart_ptr->logAccessStart;
+}
+void cpu_log_mark(const Cart *cart, CpuLogMark *m) {
+    memset(m, 0, sizeof *m);
+    m->logAccessStart = cart->logAccessStart; m->logLastStart = cart->logLastStart; m->logEnd = cart->logEnd;
+    m->logPred = cart->logPred; m->logCount = cart->logCount;
+}
+void cpu_log_cut_to(Cart *cart, const CpuLogMark *m) {
+    cart->logAccessStart = m->logAccessStart; cart->logLastStart = m->logLastStart; cart->logEnd = m->logEnd;
+    cart->logPred = m->logPred; cart->logCount = m->logCount;
+    unsigned k = g_sync_n < sizeof g_sync_log / sizeof *g_sync_log ? g_sync_n : (unsigned)(sizeof g_sync_log / sizeof *g_sync_log);
+    while (k && g_sync_log[k - 1].start >= m->logEnd) k--;
+    g_sync_n = k;
 }
 /* A pattern entry noted as the single cycles it stands for (what the log's order check and hash admit); S36/S37 run with it. */
 static unsigned g_pat_calls;
@@ -4162,6 +4202,56 @@ int main(int argc, char **argv) {
       CHECK(seen, "STP: no anticipated fetch logged (%u entries)", g_sync_n);
       g_test_cart.noteCpuCycle = NULL;
       g_test_cart.sa1 = NULL;
+      g_test_cart.logPublishes = false;
+      g_test_snes.cart = saved_cart; }
+
+    /* S34d: an HDMA request that falls inside an instruction published to a board whose chip syncs to an access's time (no SA-1:
+     * Super FX, Cx4, DSP-1, S-DD1) halts at its own cycle, not at the end of the published cycles: the log is cut back to the halt,
+     * the halt's entries follow, and the instruction's last cycle comes after them, the halt's length later. Start order throughout. */
+    { static const struct { uint64_t at; uint32_t halt; } cases[] = { { 3, 120 }, { 10, 77 }, { 20, 120 } };
+      printf("S34d HDMA inside an instruction on a chip board halts at its cycle\n");
+      Cart *const saved_cart = g_test_snes.cart;
+      g_test_snes.cart = &g_test_cart;
+      g_test_cart_ptr = &g_test_cart;
+      g_test_cart.logPublishes = true;
+      g_test_cart.noteCpuCycle = note_cpu_cycle;
+      g_test_track_log = true;
+      for (unsigned k = 0; k < sizeof cases / sizeof *cases; k++) {
+          memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+          g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; g_c.X = 1; cpu_mirrors_to_p(&g_c);
+          static const uint8_t code[] = {0x9E,0x48,0x7F, 0xCA, 0x60};   /* STZ abs,X: cycles at +0 +8 +16 +24 +30, 8 clocks the last */
+          load(0x8000, code, sizeof code);
+          cpu_push_jsr_return_frame(&g_c);
+          const uint64_t base = 1000;
+          g_c.master_cycles = base;
+          g_test_refresh_point = UINT64_MAX;
+          g_test_cart.logCount = g_test_cart.logLastStart = g_test_cart.logEnd = g_test_cart.logAccessStart = 0;
+          g_test_cart.logPred = false;
+          g_sync_n = 0;
+          g_hdma_probe_n = 1; g_hdma_probe_at[0] = base + cases[k].at; g_hdma_probe_halt = cases[k].halt;
+          (void)interp_bridge_run(&g_c, 0x008000);
+          const uint64_t h = g_hdma_probe_start[0];
+          CHECK(g_hdma_probe_n == 0 && g_hdma_probe_ok[0], "request %llu: not placed", (unsigned long long)cases[k].at);
+          CHECK(h > base + cases[k].at && h < base + 38, "request +%llu: halts at +%llu, inside the instruction (before +38)",
+                (unsigned long long)cases[k].at, (unsigned long long)(h - base));
+          bool halted = false, bus_after = false, ordered = true;
+          uint64_t last = 0, last_bus = 0;
+          for (unsigned i = 0; i < g_snap_n; i++) {
+              if (g_snap[i].kind == SA1_CPU_CYCLE_HALT) continue;
+              if (g_snap[i].start < last) ordered = false;
+              last = g_snap[i].start;
+              if (g_snap[i].kind == SA1_CPU_CYCLE_DMA && g_snap[i].start == h) halted = true;
+              if (g_snap[i].kind == SA1_CPU_CYCLE_BUS && g_snap[i].start >= h + cases[k].halt) { bus_after = true; last_bus = g_snap[i].start; }
+          }
+          CHECK(halted, "request +%llu: the halt's entry is not at its start +%llu", (unsigned long long)cases[k].at, (unsigned long long)(h - base));
+          CHECK(ordered, "request +%llu: the log is out of start order", (unsigned long long)cases[k].at);
+          CHECK(bus_after && last_bus == base + 30 + cases[k].halt && g_snap_access == last_bus,
+                "request +%llu: the last cycle is at +%llu (access time +%llu), exp +%llu", (unsigned long long)cases[k].at,
+                (unsigned long long)(last_bus - base), (unsigned long long)(g_snap_access - base), (unsigned long long)(30 + cases[k].halt));
+          g_hdma_probe_n = -1;
+      }
+      g_test_track_log = false;
+      g_test_cart.noteCpuCycle = NULL;
       g_test_cart.logPublishes = false;
       g_test_snes.cart = saved_cart; }
 
