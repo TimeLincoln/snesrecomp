@@ -49,6 +49,7 @@ static const int transferLength[8] = {
   1, 2, 2, 4, 4, 4, 2, 4
 };
 
+int g_sa1_dma_read __attribute__((weak));   /* set while the S-CPU's DMA reads its A-bus byte on an SA-1 board (sa1.c counts the catch-ups it forces) */
 static void dma_transferByte(Dma* dma, uint16_t aAdr, uint8_t aBank, uint8_t bAdr, bool fromB, int channel);
 
 Dma* dma_init(Snes* snes) {
@@ -362,7 +363,9 @@ static void dma_transferByte(Dma* dma, uint16_t aAdr, uint8_t aBank, uint8_t bAd
         return;
       }
     }
+    g_sa1_dma_read = cart && cart->type == CART_SA1;
     val = snes_read(dma->snes, (aBank << 16) | aAdr);
+    g_sa1_dma_read = 0;
     if (dma_debug_enabled() && (bAdr == 0x21 || bAdr == 0x22)) {
       static int cgram_dma_log = 0;
       if (cgram_dma_log < 30) {

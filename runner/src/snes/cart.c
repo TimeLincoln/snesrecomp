@@ -395,7 +395,8 @@ static void cart_link_report(void) {
     sa1_queue_stats(s_report_cart->sa1, q); sa1_catch_up_stats(cu);
     fprintf(stderr, "[sa1q] entries 131072 (high mark 98304) high-water %llu, patterns 8192 (high mark 6144) high-water %llu, replayed %llu, full-assertions %llu; catch-ups by read: register %llu memory %llu; by write: register %llu memory %llu (of %llu); value entries %llu, high-water %llu\n",
             (unsigned long long)q[0], (unsigned long long)q[3], (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)cu[4], (unsigned long long)cu[5], (unsigned long long)cu[12], (unsigned long long)cu[13],
-            (unsigned long long)(cu[1] + cu[2] + cu[3] + cu[4] + cu[5] + cu[6] + cu[7] + cu[8] + cu[9] + cu[10] + cu[11] + cu[12] + cu[13]), (unsigned long long)q[4], (unsigned long long)q[5]);
+            (unsigned long long)(cu[1] + cu[2] + cu[3] + cu[4] + cu[5] + cu[6] + cu[7] + cu[8] + cu[9] + cu[10] + cu[11] + cu[12] + cu[13] + cu[14]), (unsigned long long)q[4], (unsigned long long)q[5]);
+    fprintf(stderr, "[sa1cu] by reason: 1=%llu 2=%llu 3=%llu 4(reg read)=%llu 5(mem read)=%llu 6=%llu 7=%llu 8=%llu 9=%llu 10=%llu 11=%llu 12(reg write)=%llu 13(mem write)=%llu 14(DMA mem read)=%llu\n", (unsigned long long)cu[1], (unsigned long long)cu[2], (unsigned long long)cu[3], (unsigned long long)cu[4], (unsigned long long)cu[5], (unsigned long long)cu[6], (unsigned long long)cu[7], (unsigned long long)cu[8], (unsigned long long)cu[9], (unsigned long long)cu[10], (unsigned long long)cu[11], (unsigned long long)cu[12], (unsigned long long)cu[13], (unsigned long long)cu[14]);
   }
   fprintf(stderr, "[link] irq entries consumed=%llu acks taken=%llu polled/consumed disagreements=%llu\n",
           (unsigned long long)s_link_stat[0], (unsigned long long)s_link_stat[1], (unsigned long long)s_link_stat[2]);

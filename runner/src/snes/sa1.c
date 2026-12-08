@@ -94,6 +94,8 @@ static uint64_t g_why_skip[2];       /* instructions the loop engine skipped (cl
 static uint8_t g_why_stop;           /* why the compiled run ended: what the interpreter's next steps are for (debug; sa1_compiled.inc) */
 static uint8_t g_gm_out, g_qz_why;   /* grant audit (debug): what grant_make did last (0 not called, 1 made, 2 until inside the window, 3 no bound known, 4 grants off, 5 made inside an open wait), and why loop_quiet_until gave 0 */
 static uint8_t s_cu_why;
+int g_sa1_dma_read __attribute__((weak));   /* the S-CPU's DMA is making this read (dma.c) */
+#define s_dma_read g_sa1_dma_read
 static uint64_t s_cu_count[16];   /* catch-ups made, by who asked (s_cu_why): the S-CPU's register and memory reads are 4 and 5, its writes 12 and 13 */             /* who asked for a catch-up (debug) */
 typedef struct Sa1RomWord {
   uint32_t word;              /* address of the word's even byte */
@@ -2516,7 +2518,7 @@ static uint8_t sa1_cpu_read_impl(Sa1 *sa1, uint8_t bank, uint16_t address, uint8
     const bool reg = canonical < 0x40 && address >= 0x2200 && address < 0x2400;
     const bool mem = (canonical < 0x40 && ((address >= 0x3000 && address < 0x3800) || (address >= 0x6000 && address < 0x8000))) || (bank >= 0x40 && bank < 0x50);
     /* a verified loop writes no memory: what the S-CPU reads there is the same whatever the SA-1 has run */
-    if (reg || (mem && (sa1->wq_count || !loop_cert(sa1, sa1->sync_clock)))) { s_cu_why = reg ? 4 : 5; sa1_catch_up(sa1); }
+    if (reg || (mem && (sa1->wq_count || !loop_cert(sa1, sa1->sync_clock)))) { s_cu_why = reg ? 4 : (s_dma_read ? 14 : 5); sa1_catch_up(sa1); }
   }
   if (canonical < 0x40 && address >= 0x2200 && address < 0x2400)
     result = io_read_cpu(sa1, address, open_bus);
