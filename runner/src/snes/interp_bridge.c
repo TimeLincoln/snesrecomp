@@ -1650,7 +1650,9 @@ static InterpIdleFfStats s_idle_ff_stats;
 #define IDLE_FF_REFRESH_CLOCKS 40u
 #define IDLE_FF_MAX_STEPS 8
 
+static int s_bl_interp_on;   /* SNESRECOMP_BEAM_LAPS=1: the lap counter also counts the interpreter's laps (beam_wait_bridge.inc) */
 void interp_bridge_select_idle_loops(const IdleLoopTable *table) {
+    { const char *e = getenv("SNESRECOMP_BEAM_LAPS"); s_bl_interp_on = e && e[0] == '1'; }
     s_idle_loops = table && table->count ? table : NULL;
     memset(s_idle_loop_heads, 0, sizeof s_idle_loop_heads);
     if (!s_idle_loops) return;
@@ -1731,6 +1733,11 @@ typedef struct IdleLoopCost {
     struct { uint8_t step, port; uint32_t lead; uint32_t adr; } port[4];
 } IdleLoopCost;
 static int s_idle_cost_ports;   /* idle_loop_cost accepts APU-port reads and records them (the port wait) */
+static int s_idle_cost_beam;    /* idle_loop_cost accepts $4210-$4212 reads and records them, adr in port[].adr (the beam wait) */
+static int idle_is_beam_reg(uint32_t adr) {
+    const uint8_t bank = (uint8_t)(adr >> 16);
+    return (bank <= 0x3Fu || (bank >= 0x80u && bank <= 0xBFu)) && (uint16_t)adr >= 0x4210u && (uint16_t)adr <= 0x4212u;
+}
 static int idle_loop_cost(const IdleLoopEntry *e, const IdleLoopRegs *r,
                           IdleLoopCost *c) {
     const IdleLoopTable *t = s_idle_loops;
@@ -1770,7 +1777,7 @@ static int idle_loop_cost(const IdleLoopEntry *e, const IdleLoopRegs *r,
                     return 0;
                 }
                 if (!bridge_read_is_stable(adr)) {
-                    if (!s_idle_cost_ports || !bridge_is_apu_port(adr) || c->n_port >= 4) return 0;
+                    if (!((s_idle_cost_ports && bridge_is_apu_port(adr)) || (s_idle_cost_beam && idle_is_beam_reg(adr))) || c->n_port >= 4) return 0;
                     c->port[c->n_port].step = (uint8_t)i;
                     c->port[c->n_port].port = (uint8_t)(adr & 3u);
                     c->port[c->n_port].adr = adr;
@@ -1924,6 +1931,7 @@ uint64_t interp_bridge_idle_loop_ff(CpuState *cpu, uint32_t head_pc24,
 
 static bool (*s_refresh_inplace)(uint64_t *next_deadline);   /* defined with its setter below */
 #include "port_wait_bridge.inc"   /* the port wait: compiled poll loops wait on the SPC700's announced port writes */
+#include "beam_wait_bridge.inc"   /* the beam wait: compiled poll loops on $4210-$4212 wait for the beam's next change */
 
 /* The interpreter's run-state ring (the quiescent detector's) and per-step
  * costs, kept for the last 64 steps of a whole-program run. */
@@ -4830,6 +4838,10 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
          * iteration from the same state, charge the iterations that end
          * before the next event and come back here, at the head, to run the
          * rest normally. */
+        if (s_bl_interp_on && auto_quiescent && s_idle_loops && steps > 0 &&
+            ((pc_before ^ edge_from) & 0xFF0000u) == 0 && (uint16_t)pc_before < (uint16_t)edge_from &&
+            (uint16_t)((uint16_t)edge_from - (uint16_t)pc_before) < 64u && idle_loop_head_bit(pc_before))
+            bl_interp_lap(&in, pc_before);
         if (auto_quiescent && s_idle_loops && steps > 0 &&
             ((pc_before ^ edge_from) & 0xFF0000u) == 0 &&
             (uint16_t)pc_before < (uint16_t)edge_from &&

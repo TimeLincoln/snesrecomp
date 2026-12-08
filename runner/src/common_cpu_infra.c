@@ -125,6 +125,8 @@ static void rtl_report_execution_at_exit(void) {
       (unsigned long long)ff.steps, (unsigned long long)ff.cycles,
       (unsigned long long)ff.master_clocks,
       (unsigned long long)ff.model_mismatches);
+  { extern void interp_bridge_beam_lap_report(FILE *out, uint64_t total_master) __attribute__((weak));
+    if (interp_bridge_beam_lap_report) interp_bridge_beam_lap_report(stderr, g_cpu.master_cycles); }
   /* The port wait (snes/port_wait_bridge.inc): its skips are inside the idle_ff counters above. */
   extern void interp_bridge_port_wait_stats(void *out) __attribute__((weak));
   if (interp_bridge_port_wait_stats) {

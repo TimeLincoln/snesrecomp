@@ -69,7 +69,6 @@ def test_exit_branch_inside_the_loop():
     ("BD4021 D0FB", "indexed port read"),
     ("C510 D0FC", "no port read"),
     ("AD0042 D0FB", "not an APU port"),
-    ("AD1242 D0FB", "$4212 is not an APU port"),
     ("D0FE", "branch only"),
     ("1A D0FD", "no read at all"),
     ("CD4021 F0FB 8000", "no flag set before a later branch"),
@@ -106,3 +105,69 @@ def test_hook_line_text():
     assert P.hook_line(rom, 0, AT, close, 1, 1) == "interp_bridge_port_wait(cpu, 0x008100u);"
     insns, rom, close = _insns("CD4021 8510 D0F9")
     assert P.hook_line(rom, 0, AT, close, 1, 1) is None
+
+
+# ---- beam-status loops ($4210 RDNMI, $4211 TIMEUP, $4212 HVBJOY; designs/beam-wait.md) ----
+
+def _beam(code, m=1, x=1):
+    r = _rec(code, m, x)
+    return r if r is not None and r.kind == 'beam' else None
+
+
+@pytest.mark.parametrize("code,regs", [
+    ("AD1242 10FB", (0x4212,)),                  # LDA $4212 / BPL: vblank wait
+    ("AD1242 30FB", (0x4212,)),                  # LDA $4212 / BMI: wait for the end of vblank
+    ("AD1242 2940 F0F9", (0x4212,)),             # LDA $4212 / AND #$40 / BEQ: hblank wait
+    ("AD1242 2901 D0F9", (0x4212,)),             # joypad busy wait
+    ("2C1242 70FB", (0x4212,)),                  # BIT $4212 / BVS
+    ("AF124200 10FA", (0x4212,)),                # long read
+    ("AD1042 10FB", (0x4210,)),                  # LDA $4210 / BPL: wait for the NMI flag
+    ("2C1042 10FB", (0x4210,)),                  # BIT $4210 / BPL
+    ("AD1042 2980 F0F9", (0x4210,)),             # LDA $4210 / AND #$80 / BEQ
+    ("AD1142 10FB", (0x4211,)),                  # TIMEUP wait
+    ("AD1142 2980 F0F9", (0x4211,)),
+])
+def test_beam_forms(code, regs):
+    r = _beam(code)
+    assert r and r.beam_regs == regs and r.ports == (), code
+
+
+def test_beam_two_unclearing_reads():
+    r = _beam("AD1242 2940 F0F9")
+    assert r and r.port_reads == 1
+
+
+@pytest.mark.parametrize("code,why", [
+    ("AD1042 30FB", "$4210: BMI loops while the flag is SET: a lap that reads it set stays in the loop"),
+    ("AD1142 30FB", "same on $4211"),
+    ("AD1042 2980 D0F9", "AND #$80 / BNE loops while set"),
+    ("AD1042 2901 F0F9", "the tested bit is not the flag"),
+    ("AD1042 29FF F0F9", "a mask with the other bits: exit does not follow the flag alone"),
+    ("AD1042 C910 D0F9", "a compare of the raw value"),
+    ("AD1042 AD1242 10F8", "the branch tests another register's flags"),
+    ("AD1042 AD1142 10F8", "two read-to-clear reads"),
+    ("2C1042 70FB", "BVS tests bit 6, not the flag"),
+    ("AD1042 8000", "no exit branch"),
+    ("AD1242 AD4021 10F8", "a beam read and an APU port read in one loop"),
+    ("AD1242 3004 C510 10F7", "an exit branch before a later write of flags: the exit lap would leave an earlier lap's"),
+    ("AD1242 8510 10F9", "a store in the body"),
+])
+def test_beam_rejected(code, why):
+    assert _beam(code) is None, why
+
+
+def test_beam_exit_branch_after_the_body():
+    # the exit branch is the last thing before the closing branch: the exit lap runs the whole body
+    r = _beam("AD1242 C510 3002 10F7")
+    assert r and r.beam_regs == (0x4212,)
+
+
+def test_beam_16_bit_reads_refused():
+    assert _beam("AD1242 10FB", m=0) is None       # a 16-bit load reads $4212 and $4213
+    assert _beam("AD1042 10FB", m=0) is None
+
+
+def test_apu_class_unchanged():
+    r = _rec("AD4021 D0FB")
+    assert r and r.kind == 'apu' and r.beam_regs == ()
+
