@@ -77,7 +77,9 @@ uint64_t interp_bridge_port_wait(CpuState *cpu, uint32_t head_pc24) {
          * path charges them and the stale deadline is handled by the next watchdog call. The limit is the first real stop. */
         uint64_t deadline = s_lle_master_deadline, soft = 0, hard = 0;
         int nocross = 0;
-        if (s_refresh_inplace && snes_beam_frame_driver_refresh_crossable && pw_cross_enabled()) {
+        /* On a board whose coprocessor reads the S-CPU's log the wait stops at the frame driver's refresh deadline instead of crossing it (the crossed run
+         * leaves the log and the APU timeline differently from the stepped one there: measured on both SA-1 games). */
+        if (s_refresh_inplace && snes_beam_frame_driver_refresh_crossable && pw_cross_enabled() && !(g_snes->cart && g_snes->cart->logPublishes)) {
             if (!snes_beam_frame_driver_refresh_crossable(&soft, &hard)) nocross = 1;
             else if (soft != deadline || hard <= deadline) nocross = 2;
             else { deadline = hard; s_pw_stats.crossed++; }

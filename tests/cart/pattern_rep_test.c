@@ -38,15 +38,16 @@ static Sa1Pattern lap(uint32_t *addr) {
 }
 
 /* one lap, cycle by cycle, as a stepped run publishes it */
-static uint64_t step_lap(Cart *c, uint64_t t, const Sa1Pattern *p) {
+static uint64_t step_lap_ex(Cart *c, uint64_t t, const Sa1Pattern *p, int trail) {
   for (unsigned i = 0; i < p->n; i++) {
     if ((p->starts >> i) & 1u) cart_note_cpu_cycle(c, t, p->len[i], p->addr[i], SA1_CPU_CYCLE_NEXT);
     cart_note_cpu_cycle(c, t, p->len[i], p->addr[i], SA1_CPU_CYCLE_BUS);
     t += p->len[i];
   }
-  cart_note_cpu_cycle(c, t, p->len[0], p->addr[0], SA1_CPU_CYCLE_NEXT);
+  if (trail) cart_note_cpu_cycle(c, t, p->len[0], p->addr[0], SA1_CPU_CYCLE_NEXT);
   return t;
 }
+static uint64_t step_lap(Cart *c, uint64_t t, const Sa1Pattern *p) { return step_lap_ex(c, t, p, 1); }
 
 static void open_log(Log *l, int preseed, uint64_t t0, const Sa1Pattern *p) {
   memset(l, 0, sizeof *l);
@@ -54,7 +55,9 @@ static void open_log(Log *l, int preseed, uint64_t t0, const Sa1Pattern *p) {
   sa1_cpu_write(l->cart.sa1, 0, 0x2200, 0x00);   /* the SA-1 runs: its ring is read */
   s_log_hash = 1469598103934665603ULL; s_log_count = 0;
   g_frontier = 0;
-  if (preseed) step_lap(&l->cart, t0, p);   /* a lap that ran for real: the head's fetch is anticipated at its end */
+  /* a lap that ran for real: 1: the head's fetch is anticipated at its end (the interpreter's boundary); 2: its cycles are published and
+   * its instruction's end, which anticipates the next fetch, comes after (a compiled back edge) */
+  step_lap_ex(&l->cart, t0, p, preseed == 1);
 }
 
 int main(int argc, char **argv) {
@@ -63,17 +66,21 @@ int main(int argc, char **argv) {
   uint32_t addr[16];
   const Sa1Pattern p = lap(addr);
   static const uint32_t counts[] = { 1, 2, 3, 4, 17, 300 };
-  for (int preseed = 0; preseed < 2; preseed++)
+  for (int preseed = 1; preseed <= 2; preseed++)
     for (unsigned ci = 0; ci < sizeof counts / sizeof *counts; ci++) {
       const uint32_t reps = counts[ci];
       const uint64_t t0 = 100000, start = t0 + p.own;
       Log a, b;
       open_log(&a, preseed, t0, &p);
       uint64_t t = start;
+      /* stepped: the instruction end the closed lap lacked (the anticipated fetch), then the laps; skipped: the repeat entry, then the end of
+       * the instruction that called it, at the new clock */
+      if (preseed == 2) cart_note_cpu_cycle(&a.cart, start, p.len[0], addr[0], SA1_CPU_CYCLE_NEXT);
       for (uint32_t k = 0; k < reps; k++) t = step_lap(&a.cart, t, &p);
       const uint64_t ha = s_log_hash, ca = s_log_count, fa = g_frontier;
       open_log(&b, preseed, t0, &p);
       cart_note_cpu_pattern_rep(&b.cart, start, &p, reps);
+      if (preseed == 2) cart_note_cpu_cycle(&b.cart, start + (uint64_t)reps * p.own, p.len[0], addr[0], SA1_CPU_CYCLE_NEXT);
       const uint64_t hb = s_log_hash, cb = s_log_count, fb = g_frontier;
       char w[64]; snprintf(w, sizeof w, "preseed %d reps %u", preseed, reps);
       CHECK(a.cart.logCount == b.cart.logCount, "%s: count %u vs %u", w, a.cart.logCount, b.cart.logCount);

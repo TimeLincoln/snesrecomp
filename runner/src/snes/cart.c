@@ -475,16 +475,16 @@ void cart_note_cpu_pattern(Cart *cart, uint64_t start, const Sa1Pattern *p) {
 }
 
 /* One lap of a wait loop as the log one instruction at a time has it: the cycles of the pattern back to back from `t` (the
- * pattern's `starts` bits mark the instructions after the first), then the fetch of the loop head the next lap opens with,
- * anticipated at this lap's end and confirmed by the next lap's first cycle. Returns the clock after the lap. */
-static uint64_t cpu_log_admit_lap(Cart *cart, uint64_t t, const Sa1Pattern *p) {
+ * pattern's `starts` bits mark the instructions after the first), then, with `trail`, the fetch of the loop head the next lap opens
+ * with, anticipated at this lap's end and confirmed by the next lap's first cycle. Returns the clock after the lap. */
+static uint64_t cpu_log_admit_lap(Cart *cart, uint64_t t, const Sa1Pattern *p, bool trail) {
   for (unsigned i = 0; i < p->n; i++) {
     const uint32_t adr = p->addr ? p->addr[i] : i ? p->last_addr : p->first_addr;
     if ((p->starts >> i) & 1u) cpu_log_admit(cart, t, p->len[i], adr, SA1_CPU_CYCLE_NEXT);
     cpu_log_admit(cart, t, p->len[i], adr, SA1_CPU_CYCLE_BUS);
     t += p->len[i];
   }
-  cpu_log_admit(cart, t, p->len[0], p->addr ? p->addr[0] : p->first_addr, SA1_CPU_CYCLE_NEXT);
+  if (trail) cpu_log_admit(cart, t, p->len[0], p->addr ? p->addr[0] : p->first_addr, SA1_CPU_CYCLE_NEXT);
   return t;
 }
 
@@ -493,30 +493,43 @@ static uint64_t cpu_log_admit_lap(Cart *cart, uint64_t t, const Sa1Pattern *p) {
  * and, when SNESRECOMP_SA1_LOG_HASH is on, the hash are those of the stepped laps), the SA-1's ring stores the iterations once with
  * a repeat count. Without the hash the laps after the second are one multiplication: the second lap leaves the steady state, a lap
  * later is the same shifted by the lap's length. The pattern is one lap (its cycles, `starts` at the instructions after the
- * first) and the log ends with the loop head's fetch anticipated, as after a stepped lap. */
+ * first).
+ * Where the log stands when it is called decides the ends. With the loop head's fetch anticipated at `start` (the interpreter's idle
+ * skip, at an instruction boundary) the first lap's first cycle confirms it and the log ends with the head's fetch anticipated for the
+ * lap that runs next. Without (a compiled back edge: the closing branch's cycles are published, its end, which anticipates the next
+ * fetch, comes after) the anticipation the stepped log has before the first lap is made here and the one after the last lap is left
+ * to the instruction's end, which comes next at the new clock. */
 void cart_note_cpu_pattern_rep(Cart *cart, uint64_t start, const Sa1Pattern *p, uint32_t reps) {
   if (!cart || !reps) return;
   cart->logIncoming = start;
   if (__builtin_expect(cart->cycleLogHook != NULL, 0)) cart->cycleLogHook();
+  const uint32_t adr0 = p->addr ? p->addr[0] : p->first_addr;
+  const bool open = cart->logPred && cart->logPredStart == start && cart->logPredLength == p->len[0] && cart->logPredAddress == (adr0 & 0xffffffu);
   uint64_t t = start;
+  if (!open) {
+    cpu_log_admit(cart, start, p->len[0], adr0, SA1_CPU_CYCLE_NEXT);
+    if (cart->sa1) sa1_note_cpu_cycle(cart->sa1, start, p->len[0], adr0, SA1_CPU_CYCLE_NEXT);
+  }
+  const uint32_t trailing = open ? reps : reps - 1u;   /* laps that end with the anticipated head fetch */
   uint32_t done = 0;
-  const uint32_t direct = s_log_hash_on ? reps : (reps < 2u ? reps : 2u);
+  const uint32_t direct = s_log_hash_on ? trailing : (trailing < 2u ? trailing : 2u);
   uint32_t count1 = 0;
   for (; done < direct; done++) {
-    t = cpu_log_admit_lap(cart, t, p);
+    t = cpu_log_admit_lap(cart, t, p, true);
     if (done == 0) count1 = cart->logCount;
   }
-  if (done < reps) {
+  if (done < trailing) {
     const uint32_t delta = cart->logCount - count1;   /* entries one steady lap adds */
-    const uint64_t more = reps - done, shift = more * p->own;
+    const uint64_t more = trailing - done, shift = more * p->own;
     cart->logCount += (uint32_t)more * delta;
     cart->logLastStart += shift; cart->logEnd += shift; g_frontier += shift; cart->logAccessStart += shift;
     if (cart->logPred) cart->logPredStart += shift;
     t += shift;
   }
+  if (!open) t = cpu_log_admit_lap(cart, t, p, false);
   if (cart->sa1) {
     sa1_note_cpu_pattern_rep(cart->sa1, start, p, reps);
-    sa1_note_cpu_cycle(cart->sa1, t, p->len[0], p->addr ? p->addr[0] : p->first_addr, SA1_CPU_CYCLE_NEXT);
+    if (open) sa1_note_cpu_cycle(cart->sa1, t, p->len[0], adr0, SA1_CPU_CYCLE_NEXT);
   }
 }
 
