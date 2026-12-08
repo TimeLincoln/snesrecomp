@@ -41,6 +41,7 @@ from v2_analyze import (  # noqa: E402
     _seed_auto_vectors,
     build_manifest_native,
     ensure_native_analyzer,
+    unproven_calls_enabled,
 )
 from disassembly_layout import configured_authority  # noqa: E402
 from sync_symbols import sync_symbols  # noqa: E402
@@ -53,13 +54,16 @@ from sync_symbols import sync_symbols  # noqa: E402
 # Any non-empty value counts as enabled, matching the codegen guards.
 EMIT_SWITCHES = {
     "SNESRECOMP_EMIT_AOT_DENY_GATE": "aot_deny_gate",
+    "SNESRECOMP_EMIT_UNPROVEN_CALLS": "unproven_calls",
 }
 
 
 def _emit_switch_digest() -> str:
-    return "\0".join(
-        f"{label}={int(bool(os.environ.get(name)))}"
-        for name, label in EMIT_SWITCHES.items())
+    # The key text of a build with every later switch off stays what it was before that switch existed (caches stay valid).
+    parts = [f"aot_deny_gate={int(bool(os.environ.get('SNESRECOMP_EMIT_AOT_DENY_GATE')))}"]
+    if unproven_calls_enabled():
+        parts.append("unproven_calls=1")
+    return "\0".join(parts)
 
 
 def _tree_digest(paths) -> str:
@@ -452,7 +456,8 @@ def _generate(args, parser, cfg_dir, *, symbol_roots=()):
             force_lle=profile_force_lle,
             executable=native_path,
             max_insns=args.max_insns,
-            max_nodes=args.max_nodes)
+            max_nodes=args.max_nodes,
+            unproven_calls=unproven_calls_enabled())
     except (OSError, RuntimeError, ValueError) as exc:
         parser.error(f"native analysis failed: {exc}")
     if native_output:

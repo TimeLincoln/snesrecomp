@@ -20,14 +20,14 @@ from v2.program_emit import build_emission_entries  # noqa: E402
 
 
 def analyze(rom, parsed, *, max_insns=4096, max_nodes=100_000,
-            all_cfg_roots=False):
+            all_cfg_roots=False, unproven_calls=False):
     """Run the native analyzer on `rom` against the cfg dir `parsed` came from."""
     cfg_dir = parsed[0][1].parent
     rom_path = cfg_dir / "fixture.sfc"
     rom_path.write_bytes(rom)
     manifest, helpers, inline, _output = build_manifest_native(
         rom_path=rom_path, cfg_dir=cfg_dir, all_cfg_roots=all_cfg_roots,
-        max_insns=max_insns, max_nodes=max_nodes)
+        max_insns=max_insns, max_nodes=max_nodes, unproven_calls=unproven_calls)
     return manifest, helpers, inline
 
 
@@ -234,6 +234,35 @@ def test_recursive_unknown_exit_component_converges_to_lle():
                for node in manifest.nodes.values())
     assert all("unproven_callee_exit" in node.reasons
                for node in manifest.nodes.values())
+
+
+def test_unproven_calls_switch_compiles_nodes_whose_only_reason_is_the_call():
+    rom = make_lorom_bank0({
+        0x8000: bytes([
+            0xA5, 0x10,             # LDA $10
+            0xF0, 0xFC,             # BEQ $8000
+            0x20, 0x00, 0x90,       # JSR $9000 (exit unproven: the callee only calls back)
+            0x4C, 0x00, 0xA0,       # JMP $A000
+        ]),
+        0x9000: bytes([
+            0x20, 0x00, 0x80,       # JSR $8000
+            0xC2, 0x20,             # REP #$20
+            0x60,                   # RTS
+        ]),
+    })
+    results = {}
+    for flag in (False, True):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg_dir = pathlib.Path(directory)
+            (cfg_dir / "bank00.cfg").write_text(
+                "bank = 00\nfunc Wait 8000 end:800A entry_mx:1,1\nfunc Callee 9000 end:9006 entry_mx:1,1\n",
+                encoding="utf-8")
+            manifest, _h, _i = analyze(rom, _load_cfgs(cfg_dir), max_insns=128, max_nodes=128,
+                                       all_cfg_roots=True, unproven_calls=flag)
+        results[flag] = manifest.nodes[VariantKey(0x008000, 1, 1)]
+    assert results[False].disposition == NodeDisposition.LLE_ONLY
+    assert results[True].disposition == NodeDisposition.AOT_ELIGIBLE
+    assert any(r.startswith("unproven_call_at_008004_to_009000") for r in results[True].reasons)
 
 
 def test_recursive_preservation_proof_survives_truncated_round():

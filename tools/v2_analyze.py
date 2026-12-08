@@ -99,10 +99,17 @@ def ensure_native_analyzer(executable=None) -> pathlib.Path:
     return path
 
 
+def unproven_calls_enabled() -> bool:
+    """SNESRECOMP_EMIT_UNPROVEN_CALLS: compile nodes whose only reason for LLE is a call with an unproven callee exit
+    (the emitter closes each such call with an ack). Off when unset, empty or 0."""
+    value = os.environ.get("SNESRECOMP_EMIT_UNPROVEN_CALLS", "")
+    return bool(value) and value != "0"
+
+
 def build_manifest_native(*, rom_path, cfg_dir, all_cfg_roots=False,
                           additional_roots=(), executable=None,
                           max_insns=4096, max_nodes=100_000,
-                          force_lle=(), rom_data=None):
+                          force_lle=(), rom_data=None, unproven_calls=False):
     """Run the compiled analyzer and load its stable manifest contract."""
     executable = ensure_native_analyzer(executable)
     fd, temporary = tempfile.mkstemp(
@@ -129,6 +136,8 @@ def build_manifest_native(*, rom_path, cfg_dir, all_cfg_roots=False,
     ]
     if all_cfg_roots:
         command.append("--all-cfg-roots")
+    if unproven_calls:
+        command.append("--unproven-calls")
     if rom_data is not None:
         command.append("--rom-stdin")
     root_values = [

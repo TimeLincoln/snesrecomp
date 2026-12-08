@@ -21,6 +21,7 @@ from snes65816 import vector_table_offset, rom_offset
 from .atomic_output import AtomicOutputDir, write_if_changed
 from .codegen import (
     set_force_variant_at,
+    set_unproven_call_sites,
     set_emitted_names,
     set_name_resolver,
     set_rom_size,
@@ -886,6 +887,7 @@ def emit_dispatch_table(manifest: ProgramManifest, emitted_variants: Mapping,
 
 
 _RESUME_FN = re.compile(r'^RecompReturn (\w+)\(CpuState \*cpu\) \{$')
+_UNPROVEN_SITE = re.compile(r"unproven_call_at_([0-9A-Fa-f]{6})_to_")
 _RESUME_CASE = re.compile(r'/\* aot-resume \$([0-9A-F]{6}) m([01])x([01])(?: run=(\d+))? \*/$')
 
 
@@ -955,6 +957,8 @@ def _bank_cache_key(bank: int, manifest: ProgramManifest, rom_digest: str,
                     aot_resume: bool = False) -> str:
     nodes = [
         (key.manifest_key, node.digest, node.disposition.value)
+        + ((tuple(r for r in node.reasons if r.startswith("unproven_call_at_")),)
+           if any(r.startswith("unproven_call_at_") for r in node.reasons) else ())
         for key, node in sorted(manifest.nodes.items())
         if ((key.pc24 >> 16) & 0xFF) == bank
     ]
@@ -1085,6 +1089,14 @@ def emit_program(*, rom: bytes, parsed, manifest: ProgramManifest,
         # The same map, unaliased: what each body is really called.
         set_emitted_names(dict(name_for_pc))
         set_force_variant_at({})
+        # Calls closed with an ack (--unproven-calls): the analysis names them in the reasons of the compiled nodes that hold
+        # them; a node that stayed LLE-only is not emitted, so its sites never reach the emitter.
+        set_unproven_call_sites({
+            int(m.group(1), 16)
+            for node in manifest.nodes.values()
+            if node.disposition == NodeDisposition.AOT_ELIGIBLE
+            for reason in node.reasons
+            for m in [_UNPROVEN_SITE.match(reason)] if m})
         set_valid_variants(emitted, authoritative=True)
         set_trampoline_returns(set())
         set_active_inline_arg_map(dict(inline_arg_map) or None)

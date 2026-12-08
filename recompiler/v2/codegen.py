@@ -84,6 +84,9 @@ def set_rom_size(size: int) -> None:
 # and hardcodes the single variant for the bound (m, x). Diagnostic
 # only; see cfg_loader.BankCfg.force_variant_at for use rationale.
 _FORCE_VARIANT_AT: Dict[int, Tuple[int, int]] = {}
+# Call sites (24-bit, bank included) whose callee exit the analysis could not prove, in nodes compiled anyway
+# (--unproven-calls): each is closed with an ack, see _emit_ack.
+_UNPROVEN_CALL_SITES: set = set()
 
 # Source PC for the IR op currently being emitted. IR ops intentionally
 # stay small and do not carry instruction addresses; emit_function passes
@@ -163,6 +166,12 @@ def set_force_variant_at(d: Dict[int, Tuple[int, int]]) -> None:
     """
     global _FORCE_VARIANT_AT
     _FORCE_VARIANT_AT = dict(d) if d else {}
+
+
+def set_unproven_call_sites(sites) -> None:
+    """The call sites emitted with an ack (program_emit, from the manifest's unproven_call_at_* reasons)."""
+    global _UNPROVEN_CALL_SITES
+    _UNPROVEN_CALL_SITES = set(sites) if sites else set()
 
 
 def take_rejected_call_targets() -> set:
@@ -2243,6 +2252,30 @@ def _emit_return_frame_push(op: 'Call') -> List[str]:
     ]
 
 
+def _is_unproven_call(op: Call) -> bool:
+    return (op.source_pc24 is not None and not op.indirect and not op.terminal and not op.noreturn
+            and (op.source_pc24 & 0xFFFFFF) in _UNPROVEN_CALL_SITES)
+
+
+def _emit_ack(op: Call) -> List[str]:
+    """The ack that closes a call whose callee exit is unproven. The continuation after it was compiled for the caller's
+    M/X (the callee's exit widths are not known), so the call into the callee, which already ran as a balanced call on the
+    C stack, ends with a check of what came back: the PC the callee returned to (when the interpreter ran it) and the
+    widths. A normal ack continues compiled in this C frame; anything else (a different return PC, other widths) leaves
+    through the ordinary unwind to the interpreter, which goes on at the return PC with the live state, and the next
+    compiled resume point picks it up from there."""
+    site = op.source_pc24 & 0xFFFFFF
+    cont = (site + (4 if op.long else 3)) & 0xFFFF
+    cont_expr = _transfer_target_expr(cont, False)
+    return [
+        "  /* ack: the callee's exit was not proven; the continuation holds only for the call's own widths and return PC */",
+        f"  if ((_ack_pc != 0xFFFFFFFFu && !cpu_dispatch_pc_matches(_ack_pc, {cont_expr})) ||",
+        f"      (cpu->m_flag & 1) != {op.entry_m & 1} || (cpu->x_flag & 1) != {op.entry_x & 1}) {{",
+        f"    return interp_bridge_lle_yield_unwind(cpu, {cont_expr});",
+        "  }",
+    ]
+
+
 def _emit_call(op: Call) -> List[str]:
     if op.indirect:
         # cfg-required-dispatch-or-kill (2026-05-03): JSR (abs,X) is
@@ -2389,11 +2422,15 @@ def _emit_call(op: Call) -> List[str]:
             "  }",
             "}",
         ]
+    ack = _is_unproven_call(op)
+    ack_arg = "&_ack_pc" if ack else "NULL"
     if op.long:
         # JSL: PB save/restore wraps the switch. The propagation
         # block sits AFTER the PB restore so the caller's PB is
         # correct on the SKIP_N return path.
         lines = ["{"]
+        if ack:
+            lines.append("  uint32 _ack_pc = 0xFFFFFFFFu;")
         lines += _emit_return_frame_push(op)
         body = [
             "RecompReturn _r;",
@@ -2403,11 +2440,13 @@ def _emit_call(op: Call) -> List[str]:
             addr, base_name, indent="  ",
             lle_fallback=(
                 f"interp_tier_run_call_frame(cpu, {_transfer_target_expr(addr, op.long)}, "
-                f"{call_trace_pc}, 3, NULL)"))
+                f"{call_trace_pc}, 3, {ack_arg})"))
         body.append("}")
         env = emitter_helpers.pb_save_restore_envelope(
             target_bank, body, trace_pc24=op.source_pc24 or 0)
         lines += [f"  {stmt}" for stmt in env]
+        if ack:
+            lines += _emit_ack(op)
         lines.append("}")
         return lines
     # JSR: same-bank short call. PB doesn't change.
@@ -2415,6 +2454,8 @@ def _emit_call(op: Call) -> List[str]:
     # RecompStackPop() before any line whose stripped text starts with
     # "return" — that includes the SKIP propagation `return` below.
     lines = ["{"]
+    if ack:
+        lines.append("  uint32 _ack_pc = 0xFFFFFFFFu;")
     lines += _emit_return_frame_push(op)
     lines += [
         "  RecompReturn _r;",
@@ -2424,7 +2465,7 @@ def _emit_call(op: Call) -> List[str]:
         addr, base_name,
         lle_fallback=(
             f"interp_tier_run_call_frame(cpu, {_transfer_target_expr(addr, op.long)}, "
-            f"{call_trace_pc}, 2, NULL)"))
+            f"{call_trace_pc}, 2, {ack_arg})"))
     lines.extend([
         "  }",
         "  if (_r != RECOMP_RETURN_NORMAL) {",
@@ -2436,8 +2477,10 @@ def _emit_call(op: Call) -> List[str]:
         "    cpu_trace_mark_nlr_exit(BD_EXIT_KIND_SKIP_PROPAGATION);",
         "    return (RecompReturn)((int)_r - 1);",
         "  }",
-        "}",
     ])
+    if ack:
+        lines += _emit_ack(op)
+    lines.append("}")
     return lines
 
 

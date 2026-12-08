@@ -105,6 +105,9 @@ impl NodeSummary {
 
 #[derive(Default)]
 struct Inputs {
+    /// `--unproven-calls`: a node whose only reasons for LLE are calls with an unproven callee exit (and the truncated
+    /// continuation they leave) is compiled; the emitter closes each such call with an ack (width and PC check).
+    unproven_calls: bool,
     rom_image_size: usize,
     cfgs: Vec<BankCfg>,
     roots: BTreeSet<VariantKey>,
@@ -557,6 +560,7 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result
         entries,
         sibling_entries,
         hle_entries,
+        unproven_calls: false,
         cfg_index,
         authority_bytes,
         authority_data,
@@ -631,6 +635,29 @@ fn dispatch_target_key(
         (insn.m_flag, insn.x_flag)
     };
     target_key(insn.addr, raw, insn.dispatch_kind.as_deref(), m, x)
+}
+
+/// JSR/JSL sites that leave a truncated continuation (the same test as `has_truncated_call_continuation`, per site).
+fn truncated_call_sites(graph: &FunctionDecodeGraph) -> Vec<u32> {
+    graph
+        .insns()
+        .iter()
+        .filter(|decoded| {
+            let tail_dispatch = decoded
+                .insn
+                .dispatch_entries
+                .as_ref()
+                .is_some_and(|entries| entries.iter().any(|&target| target != 0))
+                && matches!(decoded.insn.dispatch_kind.as_deref(), Some("short" | "long"))
+                && !decoded.insn.dispatch_call
+                && !decoded.insn.dispatch_local_goto;
+            matches!(decoded.insn.mnem, "JSR" | "JSL")
+                && !decoded.insn.terminal_jsr
+                && !tail_dispatch
+                && decoded.successors.is_empty()
+        })
+        .map(|decoded| decoded.insn.addr & 0xFFFFFF)
+        .collect()
 }
 
 fn has_truncated_call_continuation(graph: &FunctionDecodeGraph) -> bool {
@@ -871,10 +898,26 @@ fn summarize(
         reasons.insert("truncated_call_continuation".to_string());
     }
 
+    // --unproven-calls: calls whose callee exit is unproven, and the continuation truncated after them, do not keep the
+    // node out of the compiled tier when every truncated call is one of them: the emitter compiles each as a call into the
+    // interpreter that ends in an ack (M/X and PC at the return), and the continuation is reached only when the ack holds.
+    let unproven_only = inputs.unproven_calls
+        && !reasons.contains("structural_poison")
+        && !reasons.contains("unstable_exit_fact")
+        && {
+            let unknown_sites: BTreeSet<u32> = graph
+                .unknown_callee_exit_sites
+                .iter()
+                .map(|&(site, _, _, _)| site & 0xFFFFFF)
+                .collect();
+            truncated_call_sites(graph)
+                .iter()
+                .all(|site| unknown_sites.contains(site))
+        };
     let disposition = if reasons.contains("structural_poison")
-        || reasons.contains("unproven_callee_exit")
+        || (reasons.contains("unproven_callee_exit") && !unproven_only)
         || reasons.contains("unstable_exit_fact")
-        || reasons.contains("truncated_call_continuation")
+        || (reasons.contains("truncated_call_continuation") && !unproven_only)
     {
         "lle_only"
     } else {
@@ -1997,6 +2040,7 @@ fn main() {
         has_arg(&args, "--all-cfg-roots"),
     )
     .expect("load cfgs");
+    inputs.unproven_calls = has_arg(&args, "--unproven-calls");
     for value in arg_values(&args, "--root")
         .into_iter()
         .chain(arg_file_values(&args, "--roots-file"))
