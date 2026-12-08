@@ -9,9 +9,8 @@
  * BW-RAM the offset into the cartridge array (after its size mirror). Hooks run BEFORE the store, so the slow path reads the old
  * byte from `mem` itself.
  *
- * The state is defined weak in every translation unit that includes this header, so a test that links only a few runtime files
- * needs no extra source: only rct_slow()/rct_slow_range() (ram_code_track.c) are needed once a region exists, and a build with no
- * region never reaches them. */
+ * The state is defined once, in ram_code_track.c: any link that includes a file using the hooks (cpu_state.c, snes.c, sa1.c, interp_bridge.c,
+ * common_rtl.c) lists ram_code_track.c. */
 #ifndef RAM_CODE_TRACK_H
 #define RAM_CODE_TRACK_H
 #include <stdint.h>
@@ -36,32 +35,21 @@ enum {
     RCT_P_N
 };
 
-/* Weak on ELF/Mach-O so a test that links only part of the runtime still links (see the note at the top). PE/COFF has no usable weak
- * undefined function (cpu_state.h, g_ram_routine_guards): data is selectany there, and a Windows link line that includes snes.c,
- * cpu_state.c or sa1.c must also list ram_code_track.c (runner.cmake does). */
-#if defined(_WIN32)
-#define RCT_WEAK_DATA __declspec(selectany)
-#define RCT_WEAK_FN
-#else
-#define RCT_WEAK_DATA __attribute__((weak))
-#define RCT_WEAK_FN __attribute__((weak))
-#endif
-
 /* +8: the unaligned 32-bit window of the last byte may read past the bitmap */
-RCT_WEAK_DATA uint8_t g_rct_bits_wram[RCT_WRAM_BYTES / 8 + 8];
-RCT_WEAK_DATA uint8_t g_rct_bits_iram[RCT_IRAM_BYTES / 8 + 8];
-RCT_WEAK_DATA uint8_t g_rct_bits_bwram[RCT_BWRAM_BYTES / 8 + 8];
+extern uint8_t g_rct_bits_wram[RCT_WRAM_BYTES / 8 + 8];
+extern uint8_t g_rct_bits_iram[RCT_IRAM_BYTES / 8 + 8];
+extern uint8_t g_rct_bits_bwram[RCT_BWRAM_BYTES / 8 + 8];
 /* Bumped whenever any region's counter moved; a running image compares it with a value it saved at entry (self-modifying code leaves
  * at the next instruction edge, design section 5). */
-RCT_WEAK_DATA volatile uint32_t g_rct_hit_count;
+extern volatile uint32_t g_rct_hit_count;
 /* State load / reset: added to every region counter (no region table walk, nothing to link). */
-RCT_WEAK_DATA volatile uint32_t g_rct_epoch;
+extern volatile uint32_t g_rct_epoch;
 /* Tier context for the write log (set only in check/debug builds by the interpreter's bus write). */
-RCT_WEAK_DATA uint8_t g_rct_ctx_interp;
-RCT_WEAK_DATA uint32_t g_rct_sa1_pc;
+extern uint8_t g_rct_ctx_interp;
+extern uint32_t g_rct_sa1_pc;
 
-void rct_slow(int space, const uint8_t *mem, uint32_t off, unsigned len, uint32_t newval, int path) RCT_WEAK_FN;
-void rct_slow_range(int space, const uint8_t *mem, uint32_t off, uint32_t len, int path) RCT_WEAK_FN;
+void rct_slow(int space, const uint8_t *mem, uint32_t off, unsigned len, uint32_t newval, int path);
+void rct_slow_range(int space, const uint8_t *mem, uint32_t off, uint32_t len, int path);
 
 static inline const uint8_t *rct_bits(int space) {
     return space == RCT_WRAM ? g_rct_bits_wram : space == RCT_IRAM ? g_rct_bits_iram : g_rct_bits_bwram;

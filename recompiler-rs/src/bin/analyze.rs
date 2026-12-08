@@ -549,7 +549,9 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result
                 0x8000,
                 rr.bytes.len() as u32,
             ));
-            roots.insert(VariantKey::new(rr.pc24, rr.entry_m, rr.entry_x));
+            for (e_pc24, e_m, e_x) in rr.entry_variants() {
+                roots.insert(VariantKey::new(e_pc24, e_m, e_x));
+            }
         }
     }
 

@@ -19,6 +19,14 @@ typedef struct { uint8_t space; uint32_t off, len, gen; } RctRegion;
 static RctRegion s_reg[RCT_MAX_REGIONS];
 static int s_nreg;
 
+uint8_t g_rct_bits_wram[RCT_WRAM_BYTES / 8 + 8];
+uint8_t g_rct_bits_iram[RCT_IRAM_BYTES / 8 + 8];
+uint8_t g_rct_bits_bwram[RCT_BWRAM_BYTES / 8 + 8];
+volatile uint32_t g_rct_hit_count;
+volatile uint32_t g_rct_epoch;
+uint8_t g_rct_ctx_interp;
+uint32_t g_rct_sa1_pc;
+
 static uint8_t *bits_rw(int space) {
     return space == RCT_WRAM ? g_rct_bits_wram : space == RCT_IRAM ? g_rct_bits_iram : g_rct_bits_bwram;
 }

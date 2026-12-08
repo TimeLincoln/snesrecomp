@@ -37,7 +37,7 @@ def test_rejected_snapshot_preserves_machine_and_host(tmp_path):
     exe = tmp_path / 'transaction.exe'
     result = subprocess.run([cc, '-std=c11', '-O1', '-I'+str(RUNTIME), '-I'+str(RUNTIME/'snes'),
                             '-include', str(RUNTIME/'snapshot_guard.h'), str(source),
-                            str(RUNTIME/'snes/joypad.c'), str(RUNTIME/'snapshot_guard.c'), str(RUNTIME/'crc32.c'), '-o', str(exe)], capture_output=True, text=True)
+                            str(RUNTIME/'snes/joypad.c'), str(RUNTIME/'snapshot_guard.c'), str(RUNTIME/'crc32.c'), str(RUNTIME/'ram_code_track.c'), '-o', str(exe)], capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     result = subprocess.run([str(exe)], cwd=tmp_path, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
