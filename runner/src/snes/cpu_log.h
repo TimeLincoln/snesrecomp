@@ -33,6 +33,7 @@ static inline void cpu_log_append(Cart *cart, uint64_t start, uint32_t length, u
   if (cart->logLean && !cart->cycleLogHook) {
     if (kind == SA1_CPU_CYCLE_HALT || (!length && kind != SA1_CPU_CYCLE_IDLE_END)) return;
     if (kind == SA1_CPU_CYCLE_BUS) cart->logAccessStart = start;
+    else if (__builtin_expect(start < cart->logLastStart, 0) && kind == SA1_CPU_CYCLE_NEXT) desync_note(DESYNC_LOG_ORDER);
     if (kind != SA1_CPU_CYCLE_IDLE_END) { cart->logLastStart = start; cart->logEnd = g_frontier = start + length; }
     return;
   }

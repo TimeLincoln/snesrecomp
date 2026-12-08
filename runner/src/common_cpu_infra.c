@@ -90,8 +90,8 @@ static void rtl_desync_exit_keys(char *buf, size_t size) {
     n += (size_t)snprintf(buf + n, size - n, "%s\"%s\":%llu", first ? "" : ",", desync_name(k), (unsigned long long)g_desync[k]);
     first = false;
   }
-  if (n < size) n += (size_t)snprintf(buf + n, size - n, "},\"catchup_empty\":%llu,\"catchup_noop\":%llu,\"coproc_catchups\":{",
-                                     (unsigned long long)g_desync[DESYNC_CATCHUP_EMPTY], (unsigned long long)g_desync[DESYNC_CATCHUP_NOOP]);
+  if (n < size) n += (size_t)snprintf(buf + n, size - n, "},\"master_clock\":%llu,\"catchup_empty\":%llu,\"catchup_noop\":%llu,\"coproc_catchups\":{",
+                                     (unsigned long long)g_cpu.master_cycles, (unsigned long long)g_desync[DESYNC_CATCHUP_EMPTY], (unsigned long long)g_desync[DESYNC_CATCHUP_NOOP]);
   uint64_t cu[CART_CHIP_CU_REASONS][2];
   memset(cu, 0, sizeof cu);
 #if DESYNC_POLL   /* the per-reason catch-up counts are kept in check and probe builds only (a release build's cost) */

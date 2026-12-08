@@ -603,6 +603,10 @@ static void cpu_log_admit(Cart *cart, uint64_t start, uint32_t length, uint32_t 
     cart->logRecent[k].address = address; cart->logRecent[k].kind = (uint8_t)kind;
   }
 #endif
+#if !CPU_LOG_CHECK   /* release: only the anticipated fetch (one per instruction) is compared (the per-cycle compare cost 0.4%) */
+  if (__builtin_expect(start < cart->logLastStart, 0) && kind == SA1_CPU_CYCLE_NEXT && cart->logCount)
+    desync_note(DESYNC_LOG_ORDER);
+#endif
   cart->logCount++;
   if (s_log_hash_on) cart_log_hash_entry(start, length, address, kind);
   if (kind == SA1_CPU_CYCLE_NEXT) {

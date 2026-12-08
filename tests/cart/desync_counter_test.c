@@ -1,5 +1,6 @@
-/* The release-build desync counters (snes/desync.h): the per-cycle append (full path and lean path) carries no order compare in a
- * release build (it cost 0.4-0.8% of the instructions on the coprocessor boards; check builds count it, see timing_audit_test), an
+/* The release-build desync counters (snes/desync.h): the per-cycle bus append carries no order compare in a release
+ * build (0.4-0.8% of the instructions on the coprocessor boards; check builds count it, see timing_audit_test); the anticipated fetch
+ * (one per instruction) does, on the full and the lean path, and counts a start before the latest entry; an
  * in-order log counts nothing, and a refresh inside a stretch logged past it counts nothing. Built WITHOUT the check (-DNDEBUG): that is the point. */
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
@@ -39,10 +40,13 @@ int main(void) {
     check(g_desync[DESYNC_LOG_ORDER] == 0, "an in-order log counts nothing");
     cpu_log_append(&cart, 1020, 40, 0x008001, SA1_CPU_CYCLE_REFRESH);   /* clamped by the full path, ignored by the lean one */
     check(g_desync[DESYNC_LOG_ORDER] == 0, "a refresh inside a logged stretch is not a disagreement");
-    cpu_log_append(&cart, 1012, 8, 0x008002, SA1_CPU_CYCLE_BUS);   /* starts before the latest entry */
-    check(g_desync[DESYNC_LOG_ORDER] == 0, "a release build does not compare on the per-cycle append (check builds count it: timing_audit_test)");
+    cpu_log_append(&cart, 1012, 8, 0x008002, SA1_CPU_CYCLE_BUS);   /* starts before the latest entry: not compared in a release build */
+    check(g_desync[DESYNC_LOG_ORDER] == 0, "a release build does not compare the per-cycle bus append (check builds count it: timing_audit_test)");
+    cpu_log_append(&cart, 1030, 8, 0x008003, SA1_CPU_CYCLE_NEXT);   /* the anticipated fetch, started before the latest entry */
+    cpu_log_append(&cart, 1010, 8, 0x008003, SA1_CPU_CYCLE_NEXT);
+    check(g_desync[DESYNC_LOG_ORDER] == 1, lean ? "lean: an anticipated fetch before the latest entry is counted" : "full: an anticipated fetch before the latest entry is counted");
     cpu_log_append(&cart, 2000, 8, 0x008003, SA1_CPU_CYCLE_BUS);
-    check(g_desync[DESYNC_LOG_ORDER] == 0, "the log goes on after it");
+    check(g_desync[DESYNC_LOG_ORDER] == 1, "the log goes on in order after it");
   }
   /* the poll probe: repeated reads of one address are poll-like (all but the first), a write or another address breaks the run */
   memset(g_desync_poll, 0, sizeof g_desync_poll);
