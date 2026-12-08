@@ -31,6 +31,8 @@
  * was diverted (did not reach its target), `aux` the new quiet horizon. */
 #define ANN_IRQ 0x100u
 #define ANN_ACK 0x101u
+/* ANN_SA1W: the SA-1 wrote a byte the consumer watches (sa1_watch_set, SA1_UNTIL_WRITE): `value` the byte, `aux` the space (bits 24+) and offset, `time` the SA-1's clock at the write. */
+#define ANN_SA1W 0x102u
 /* device ids of AnnounceEntry.device (the APU keeps its own, port_wait_core.h) */
 enum { ANN_DEV_SA1 = 0x10, ANN_DEV_SFX, ANN_DEV_CX4, ANN_DEV_DSP1, ANN_DEV_SDD1 };
 

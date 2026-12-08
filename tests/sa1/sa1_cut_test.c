@@ -102,6 +102,43 @@ int main(void) {
     check(at < s->master_clock, "and goes on");
     sa1_destroy(s);
   }
+  /* run until a watched write: the run ends at the instruction boundary after the first SA-1 write into a watched range, and announces it */
+  {
+    static AnnounceChannel link; static uint8_t rom5[0x100000], bw5[0x8000];
+    memset(rom5, 0xea, sizeof rom5);
+    /* NOP; LDA #$11; STA $3100 (outside); LDA #$5a; STA $3010 (watched); NOP; STA $6004 (after) */
+    const uint8_t code[] = {0xea, 0xa9, 0x11, 0x8d, 0x00, 0x31, 0xa9, 0x5a, 0x8d, 0x10, 0x30, 0xea, 0x8d, 0x04, 0x60, 0xea};
+    memcpy(rom5, code, sizeof code);
+    Sa1 *s = sa1_create(rom5, sizeof rom5, bw5, sizeof bw5);
+    memset(&link, 0, sizeof link);
+    sa1_set_link(s, &link);
+    s->io.sa1_reset = false;
+    s->io.sa1_iram_write_mask = 0xff;
+    s->cpu->k = 0; s->cpu->pc = 0x8000; s->cpu->e = 0; s->cpu->mf = 1; s->cpu->xf = 1; s->cpu->i = 1;
+    const Sa1Watch w[2] = {{SA1_WATCH_IRAM, 0x10, 0x14}, {SA1_WATCH_BWRAM, 0x100, 0x110}};
+    sa1_watch_set(s, w, 2);
+    const uint64_t target = 200000;
+    check(sa1_run_until(s, target, SA1_UNTIL_RAISE) == 0, "a watch without the write condition does not stop the run");
+    check(link.count == 0, "and announces nothing");
+    sa1_destroy(s);
+    s = sa1_create(rom5, sizeof rom5, bw5, sizeof bw5);
+    memset(&link, 0, sizeof link);
+    sa1_set_link(s, &link);
+    s->io.sa1_reset = false;
+    s->io.sa1_iram_write_mask = 0xff;
+    s->cpu->k = 0; s->cpu->pc = 0x8000; s->cpu->e = 0; s->cpu->mf = 1; s->cpu->xf = 1; s->cpu->i = 1;
+    sa1_watch_set(s, w, 2);
+    const uint8_t r = sa1_run_until(s, target, SA1_UNTIL_WRITE);
+    check(r == SA1_UNTIL_WRITE, "the run stopped at the watched write");
+    check(s->cpu->pc == 0x800b && s->master_clock < target, "at the instruction boundary after the STA, not at the target");
+    check(link.count == 1 && link.e[link.head].what == ANN_SA1W && link.e[link.head].value == 0x5a &&
+          link.e[link.head].aux == (((uint64_t)SA1_WATCH_IRAM << 24) | 0x10) && link.e[link.head].time > 0 && link.e[link.head].time <= s->master_clock,
+          "announced: the byte, the space and offset, the SA-1's clock at the write");
+    check(s->iram[0x100] == 0x11 && s->iram[0x10] == 0x5a, "the write itself was made");
+    link.count = 0;
+    check(sa1_run_until(s, target, SA1_UNTIL_WRITE) == 0 && link.count == 0, "the unwatched stores that follow do not stop it");
+    sa1_destroy(s);
+  }
   /* no raise: a run to the target ends at the target, whatever the conditions */
   {
     static AnnounceChannel link; static uint8_t rom4[0x100000], bw4[0x8000];

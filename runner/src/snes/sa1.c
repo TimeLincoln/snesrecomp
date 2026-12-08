@@ -298,6 +298,8 @@ struct Sa1 {
   bool has_predicted;                 /* a predicted NEXT cycle is in the log (a few entries from its end) */
   uint8_t run_until;                  /* sa1_run_until: the stop conditions of the run in progress (SA1_UNTIL_*), 0 = a plain run */
   bool run_stopped;                   /* a stop condition fired: the run ends at the instruction boundary */
+  Sa1Watch watch[SA1_WATCH_MAX];      /* SA1_UNTIL_WRITE: the memory ranges whose SA-1 writes stop the run and are announced (ANN_SA1W) */
+  uint8_t watch_n;
   Sa1IdleSpan idle[SA1_IDLE_SPANS];   /* the latest waits, in time order */
   uint32_t idle_count;
   uint8_t idle_memories;              /* bit per memory (SA1_MEM_*) of the spans kept */
@@ -1706,6 +1708,7 @@ static uint8_t variable_port(Sa1 *sa1, bool high) {
 }
 
 static uint64_t sa1_now(const Sa1 *sa1);
+static void watch_note(Sa1 *sa1, unsigned space, uint32_t lo, uint32_t n, uint8_t data);
 /* The S-CPU's IRQ line from the SA-1 changed (a flag raised by the SA-1, a flag cleared or an enable written by the S-CPU): the SA-1
  * announces the new level at its own clock on its link (announce.h ANN_IRQ). The line itself stays derived (sa1_cpu_irq_pending), which
  * avoids stealing the SNES timer IRQ latch from the base console model. */
@@ -2013,8 +2016,10 @@ static void dma_byte(Sa1 *sa1, const Sa1DmaSlot *s) {
   if (dma_uses(d->kind, SA1_MEM_BWRAM)) {
     if (bwram_write_allowed(sa1, sa1->io.dma_dest_address))
       bwram_write_raw(sa1, sa1->io.dma_dest_address, data);
+    if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_BWRAM, mirror_offset(sa1->io.dma_dest_address, sa1->bwram_size), 1, data);
   } else {
     sa1->iram[sa1->io.dma_dest_address & 0x07ff] = data;   /* DMA is not subject to CIWP. */
+    if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_IRAM, sa1->io.dma_dest_address & 0x07ffu, 1, data);
   }
   if (s->new_word) {
     d->rom_word = s->word;
@@ -2102,9 +2107,11 @@ static void dma_normal(Sa1 *sa1) {
     if (sa1->io.dma_dest_bwram) {
       if (bwram_write_allowed(sa1, sa1->io.dma_dest_address))
         bwram_write_raw(sa1, sa1->io.dma_dest_address, data);
+      if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_BWRAM, mirror_offset(sa1->io.dma_dest_address, sa1->bwram_size), 1, data);
     } else {
       /* DMA is not subject to CIWP. */
       sa1->iram[sa1->io.dma_dest_address & 0x07ff] = data;
+      if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_IRAM, sa1->io.dma_dest_address & 0x07ffu, 1, data);
     }
     sa1->io.dma_source_address &= 0xffffffu;
     sa1->io.dma_dest_address =
@@ -2157,6 +2164,7 @@ static uint8_t dma_cc1_read(Sa1 *sa1, uint32_t address) {
         uint32_t target = sa1->io.dma_dest_address + y * 2u
                         + ((byte & 6u) << 3) + (byte & 1u);
         sa1->iram[target & 0x07ff] = planar[byte];
+        if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_IRAM, target & 0x07ffu, 1, planar[byte]);
       }
     }
   }
@@ -2177,6 +2185,7 @@ static void dma_cc2_line(Sa1 *sa1) {
       output |= (uint8_t)(((source[bit] >> plane) & 1u) << (7u - bit));
     sa1->iram[(address + ((plane & 6u) << 3) + (plane & 1u)) & 0x07ff] =
         output;
+    if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_IRAM, (address + ((plane & 6u) << 3) + (plane & 1u)) & 0x07ffu, 1, output);
   }
   sa1->char_dma_line = (uint8_t)((sa1->char_dma_line + 1) & 15);
 }
@@ -2597,26 +2606,54 @@ static uint8_t sa1_bus_read_raw(Sa1 *sa1, uint32_t address) {
   return result;
 }
 
+/* SA1_UNTIL_WRITE (designs/central-queue.md, "SA-1 write announcements"): a run with the watch on stops at the instruction boundary
+ * after the first SA-1 write that touches a watched range, and announces it on the link: ANN_SA1W, value = the byte, aux = the
+ * address (the range's space in bits 24+), time = the SA-1's clock at the write. Every place the SA-1 writes memory or an S-CPU
+ * visible register calls this, one compare on `watch_n` when no watch is set. A run that has stopped announces nothing more. */
+static void watch_note(Sa1 *sa1, unsigned space, uint32_t lo, uint32_t n, uint8_t data) {
+  if (!sa1->watch_n || !(sa1->run_until & SA1_UNTIL_WRITE) || sa1->run_stopped || !sa1->link) return;
+  for (unsigned i = 0; i < sa1->watch_n; i++) {
+    const Sa1Watch *w = &sa1->watch[i];
+    if (w->space != space || lo >= w->hi || lo + n <= w->lo) continue;
+    if (sa1->link->count + 2u > ANNOUNCE_RING) return;   /* the consumer has not taken the last ones: never overflow the ring */
+    ann_push(sa1->link, ANN_DEV_SA1, ANN_SA1W, data, sa1_now(sa1));
+    ann_at(sa1->link, sa1->link->count - 1)->aux = ((uint64_t)space << 24) | lo;
+    sa1->run_stopped = true;
+    return;
+  }
+}
+void sa1_watch_set(Sa1 *sa1, const Sa1Watch *w, unsigned n) {
+  if (!sa1) return;
+  if (n > SA1_WATCH_MAX) n = SA1_WATCH_MAX;
+  for (unsigned i = 0; i < n; i++) sa1->watch[i] = w[i];
+  sa1->watch_n = (uint8_t)n;
+}
+
 static void sa1_bus_write_raw(Sa1 *sa1, uint32_t address, uint8_t data) {
   uint8_t bank = (uint8_t)(address >> 16);
   uint16_t lo = (uint16_t)address;
   uint8_t canonical = bank & 0x7f;
   sa1->open_bus = data;
-  if (canonical < 0x40 && lo >= 0x2200 && lo < 0x2400)
+  if (canonical < 0x40 && lo >= 0x2200 && lo < 0x2400) {
     io_write_sa1(sa1, lo, data);
-  else if ((canonical < 0x40) &&
-           (lo < 0x0800 || (lo >= 0x3000 && lo < 0x3800)))
+    if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_REG, lo, 1, data);
+  } else if ((canonical < 0x40) &&
+           (lo < 0x0800 || (lo >= 0x3000 && lo < 0x3800))) {
     iram_write(sa1, lo, data, true);
-  else if (canonical < 0x40 && lo >= 0x6000 && lo < 0x8000) {
+    if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_IRAM, lo & 0x7ffu, 1, data);
+  } else if (canonical < 0x40 && lo >= 0x6000 && lo < 0x8000) {
     sa1->extra_cycles++;
     bwram_write_sa1_window(sa1, lo, data);
+    if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_BWRAM, mirror_offset((uint32_t)sa1->io.sa1_bwram_page * 0x2000u + (lo & 0x1fffu), sa1->bwram_size), 1, data);
   } else if (bank >= 0x40 && bank < 0x60) {
     sa1->extra_cycles++;
     uint32_t offset = ((uint32_t)(bank - 0x40) << 16) | lo;
     if (bwram_write_allowed(sa1, offset)) bwram_write_raw(sa1, offset, data);
+    if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_BWRAM, mirror_offset(offset, sa1->bwram_size), 1, data);
   } else if (bank >= 0x60 && bank < 0x70) {
     sa1->extra_cycles++;
     bwram_write_bitmap(sa1, ((uint32_t)(bank - 0x60) << 16) | lo, data);
+    if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_BWRAM, 0, sa1->bwram_size, data);   /* a bitmap store: any byte may change */
   } else if ((address & 0x408000u) == 0x008000u ||
              (address & 0xc00000u) == 0xc00000u) {
     if (cpu_bus_owns_rom(sa1)) sa1->extra_cycles++;

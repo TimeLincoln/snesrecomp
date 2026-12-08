@@ -106,6 +106,11 @@ void sa1_loop_sleep_stats(uint64_t out[4]);
 void sa1_irq_quiet_stats(uint64_t out[6]);
 void sa1_sync(Sa1 *sa1, uint64_t master_clock);
 #define SA1_UNTIL_RAISE 1u   /* the S-CPU IRQ line rises (sa1_run_until) */
+#define SA1_UNTIL_WRITE 2u   /* the SA-1 writes a watched range (sa1_watch_set); announced as ANN_SA1W, aux = space << 24 | offset */
+#define SA1_WATCH_MAX 4
+enum { SA1_WATCH_IRAM = 1, SA1_WATCH_BWRAM, SA1_WATCH_REG };   /* the spaces: I-RAM offset, BW-RAM offset (mirrored), register address */
+typedef struct Sa1Watch { uint8_t space; uint32_t lo, hi; } Sa1Watch;   /* [lo, hi) */
+void sa1_watch_set(Sa1 *sa1, const Sa1Watch *w, unsigned n);
 uint64_t sa1_sync_clock(const Sa1 *sa1);   /* the latest clock the S-CPU asked the SA-1 to be brought to */
 void sa1_set_sync_clock(Sa1 *sa1, uint64_t clock);
 bool sa1_queue_pending_writes(const Sa1 *sa1);
