@@ -129,14 +129,24 @@ static void rtl_report_execution_at_exit(void) {
     if (interp_bridge_beam_lap_report) interp_bridge_beam_lap_report(stderr, g_cpu.master_cycles); }
   /* The port wait (snes/port_wait_bridge.inc): its skips are inside the idle_ff counters above. */
   extern void interp_bridge_port_wait_stats(void *out) __attribute__((weak));
+  extern void interp_bridge_beam_wait_stats(void *out) __attribute__((weak));
   if (interp_bridge_port_wait_stats) {
     uint64_t pw[16] = {0};
+    uint64_t bw[16] = {0};   /* InterpBeamWaitStats: calls, waits, laps, refused_{shape,limit,change,room}, interp_{calls,waits,laps}, reg_waits[3], reg_laps[3] */
     interp_bridge_port_wait_stats(pw);
+    if (interp_bridge_beam_wait_stats) interp_bridge_beam_wait_stats(bw);
     fprintf(stderr, "{\"snesrecomp_port_wait\":{\"calls\":%llu,\"waits\":%llu,\"iterations\":%llu,"
         "\"change_stops\":%llu,\"refused_limit\":%llu,\"refused_base\":%llu,\"refused_room\":%llu,"
-        "\"refused_shape\":%llu,\"room_deadline\":%llu,\"room_event\":%llu,\"zero_change\":%llu,\"refused_history\":%llu,\"crossed\":%llu,\"nocross_query\":%llu,\"nocross_deadline\":%llu}}\n", (unsigned long long)pw[0], (unsigned long long)pw[1], (unsigned long long)pw[2],
+        "\"refused_shape\":%llu,\"room_deadline\":%llu,\"room_event\":%llu,\"zero_change\":%llu,\"refused_history\":%llu,\"crossed\":%llu,\"nocross_query\":%llu,\"nocross_deadline\":%llu,"
+        "\"beam\":{\"calls\":%llu,\"waits\":%llu,\"laps\":%llu,\"refused_shape\":%llu,\"refused_limit\":%llu,\"refused_change\":%llu,\"refused_room\":%llu,"
+        "\"interp_calls\":%llu,\"interp_waits\":%llu,\"interp_laps\":%llu,"
+        "\"rdnmi\":{\"waits\":%llu,\"laps\":%llu},\"timeup\":{\"waits\":%llu,\"laps\":%llu},\"hvbjoy\":{\"waits\":%llu,\"laps\":%llu}}}}\n",
+        (unsigned long long)pw[0], (unsigned long long)pw[1], (unsigned long long)pw[2],
         (unsigned long long)pw[3], (unsigned long long)pw[4], (unsigned long long)pw[5], (unsigned long long)pw[6],
-        (unsigned long long)pw[7], (unsigned long long)pw[8], (unsigned long long)pw[9], (unsigned long long)pw[10], (unsigned long long)pw[11], (unsigned long long)pw[12], (unsigned long long)pw[13], (unsigned long long)pw[14]);
+        (unsigned long long)pw[7], (unsigned long long)pw[8], (unsigned long long)pw[9], (unsigned long long)pw[10], (unsigned long long)pw[11], (unsigned long long)pw[12], (unsigned long long)pw[13], (unsigned long long)pw[14],
+        (unsigned long long)bw[0], (unsigned long long)bw[1], (unsigned long long)bw[2], (unsigned long long)bw[3], (unsigned long long)bw[4], (unsigned long long)bw[5], (unsigned long long)bw[6],
+        (unsigned long long)bw[7], (unsigned long long)bw[8], (unsigned long long)bw[9],
+        (unsigned long long)bw[10], (unsigned long long)bw[13], (unsigned long long)bw[11], (unsigned long long)bw[14], (unsigned long long)bw[12], (unsigned long long)bw[15]);
   }
 }
 

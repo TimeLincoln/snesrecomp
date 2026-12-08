@@ -2017,16 +2017,25 @@ static long bridge_idle_ff_interp(CpuState *cpu, const Interp816 *in,
         if (steps < period || period > 63) continue;
         const QuiescentState *old = qring_at(ring, (unsigned)(steps - period), run);
         if (old->step != steps - period || !quiescent_same_regs(old, now) ||
-            old->write_epoch != now->write_epoch ||
-            old->volatile_read_epoch != now->volatile_read_epoch)
+            old->write_epoch != now->write_epoch)
             continue;
-        const uint64_t live = now->continuous_read_epoch - old->continuous_read_epoch;
-        const uint64_t idle_live = now->idle_live_epoch - old->idle_live_epoch;
-        if (!live) continue;
         const IdleLoopRegs r = { in->k, in->db, in->mf, in->xf, (uint16_t)pc,
                                  in->dp, in->x, in->y };
         IdleLoopCost c;
-        if (!idle_loop_cost(e, &r, &c)) continue;
+        /* A beam-status loop ($4210-$4212, the beam wait) reads one volatile register per read of the lap; any other volatile
+         * read keeps the loop stepping. */
+        s_idle_cost_beam = 1;
+        const int costed = idle_loop_cost(e, &r, &c);
+        s_idle_cost_beam = 0;
+        if (!costed) continue;
+        const int beam = c.n_port > 0 && bw_enabled();
+        if (c.n_port && !beam) continue;
+        if (beam ? now->volatile_read_epoch - old->volatile_read_epoch != c.n_port
+                 : old->volatile_read_epoch != now->volatile_read_epoch)
+            continue;
+        const uint64_t live = now->continuous_read_epoch - old->continuous_read_epoch;
+        const uint64_t idle_live = now->idle_live_epoch - old->idle_live_epoch;
+        if (!live) continue;       /* a poll the quiescent detector owns ($4210, $4211) stays its: the compiled tier's beam wait covers it */
         int same = 1;
         for (long j = 0; j < period && same; j++) {
             const IdleLoopStep *st = &s_idle_loops->steps[e->first_step + (unsigned)j];
@@ -2046,9 +2055,17 @@ static long bridge_idle_ff_interp(CpuState *cpu, const Interp816 *in,
                 same = 0;
         }
         if (!same) continue;
+        const long left = step_cap - steps - period - 1;
+        if (beam) {
+            /* The beam wait (beam_wait_bridge.inc): the epochs of the skipped laps' reads are advanced inside. */
+            if (left < period) return 0;
+            const uint64_t it = bw_core(cpu, e, &c, (uint64_t)(left / period), 1, retry_at);
+            if (!it) return 0;
+            (void)live; (void)idle_live;
+            return (long)(it * (uint64_t)period);
+        }
         const uint64_t limit = idle_loop_limit(cpu);
         if (!limit) return 0;
-        const long left = step_cap - steps - period - 1;
         if (left < period) return 0;
         const uint64_t it = idle_loop_charge(cpu, &c, limit, (uint64_t)(left / period));
         if (!it) {

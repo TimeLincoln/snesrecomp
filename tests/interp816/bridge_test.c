@@ -459,7 +459,21 @@ static void cio_note(CpuState *cpu, uint8 bank, uint16 addr, int write, uint8 v)
     g_cio_ev[g_cio_n++] = (CioEvent){ ((uint32_t)bank << 16) | addr, interp_bridge_access_lead(addr, 0xFFFFFFFFu),
                                       cpu->master_cycles, (uint8_t)write, v, interp_bridge_access_cycle(addr, UINT64_MAX) };
 }
+/* The beam wait's fixture (S38): $4210-$4212 read one tested bit that flips at a sample clock (the instruction's clock plus the access
+ * lead), and the beam's next-change answer is that clock. */
+static struct { int on; uint16_t reg; uint8_t bit; int fall; uint64_t edge; } g_beam;
+uint64_t snes_beam_status_next_change(const Snes *snes, uint64_t t, uint16_t reg, uint8_t mask) {
+    (void)snes;
+    if (!g_beam.on || reg != g_beam.reg || !(mask & g_beam.bit)) return UINT64_MAX;
+    return g_beam.edge > t ? g_beam.edge : UINT64_MAX;
+}
+extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
 uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
+    if (g_beam.on && ((bank & 0x7F) < 0x40) && addr == g_beam.reg) {
+        const uint64_t sample = cpu->master_cycles + interp_bridge_access_lead(addr, 20);
+        const int on = (sample >= g_beam.edge) != (g_beam.fall != 0);
+        return (uint8)(on ? g_beam.bit : 0);
+    }
     const uint8 v = RAM[(((uint32)bank << 16) | addr) & 0xFFFFFF];
     cio_note(cpu, bank, addr, 0, v);
     return v;
@@ -1215,6 +1229,117 @@ static void s30_suspend_compiled_frame(void) {
           "suspend: rc=%d resume=$%06X S=%04X", rc,
           (unsigned)interp_bridge_lle_resume_pc(), g_c.S);
 }
+
+typedef struct { uint64_t it, master, cycles, stalls; uint16_t a; uint8_t p, open_bus; uint32_t sum; double apu; } BeamRun;
+/* From the head of a beam loop in the state a lap leaves (A = 0: no bit seen), optionally through the compiled back edge's wait, then
+ * the interpreter to the deadline, resumed at each yield of the quiescent detector. */
+static BeamRun beam_run(const uint8_t *code, int len, int wait) {
+    BeamRun r; memset(&r, 0, sizeof r);
+    memset(RAM, 0, MEMSZ); init_cpu();
+    g_c.emulation = 0; g_c._flag_I = 1; g_c.m_flag = 1; g_c.x_flag = 1; cpu_mirrors_to_p(&g_c);
+    load(0x8900, code, len);
+    RAM[0x2140] = 0xAA;
+    interp_bridge_reset_dynamic_cache();
+    g_c.master_cycles = 1000; g_test_snes.beamMasterLast = 1000;
+    g_test_snes.apuCatchupCycles = 0; g_test_snes.inIrq = false;
+    g_test_irq_master = 0; g_test_stall_at = UINT64_MAX;
+    g_test_refresh_upto = 0; g_test_refresh_stalls = 0;
+    interp_bridge_set_master_deadline(1000 + g_ff.span);
+    if (wait) {
+        interp_bridge_select_idle_loops(&g_ff_table);
+        r.it = interp_bridge_beam_wait(&g_c, 0x008900);
+    }
+    interp_bridge_select_idle_loops(NULL);
+    uint32_t pc = 0x008900;
+    for (int guard = 0; guard < 100000; guard++) {
+        const int rc = interp_bridge_run_until_quiescent(&g_c, pc);
+        (void)rc;
+        const uint32_t resume = interp_bridge_lle_resume_pc();
+        if (g_c.master_cycles >= 1000 + g_ff.span || !resume) break;
+        pc = resume;
+    }
+    interp_bridge_set_master_deadline(0);
+    cpu_mirrors_to_p(&g_c);
+    r.master = g_c.master_cycles; r.cycles = g_c.cycles; r.a = g_c.A; r.p = g_c.P; r.open_bus = g_c.open_bus;
+    r.stalls = g_test_refresh_stalls; r.apu = g_test_snes.apuCatchupCycles;
+    for (uint32_t i = 0; i < 0x2000; i++) r.sum = r.sum * 31u + RAM[i];
+    for (uint32_t i = 0; i < 0x20000; i++) r.sum = r.sum * 31u + RAM[0x7E0000 + i];
+    return r;
+}
+/* S38: the beam wait (snes/beam_wait_bridge.inc). Each loop form on $4210-$4212, run to a deadline stepped (no table) and with the
+ * table, through the interpreter's idle path, and from the compiled tier's back edge (interp_bridge_beam_wait): the same clock,
+ * registers, flags, open bus and memory at the end; the exit edge is a fixed number of INCs before the deadline, so any clock
+ * difference at the edge changes the memory. */
+static void beam_wait_cases(void) {
+    static const struct {
+        const char *name; uint8_t code[16]; unsigned len, loop;      /* len: with the exit tail; loop: bytes of the loop */
+        IdleLoopStep steps[4]; unsigned n; uint16_t reg; uint8_t bit; int fall;
+    } forms[] = {
+        { "vblank wait (LDA $4212 / BPL)", {0xAD,0x12,0x42, 0x10,0xFB, 0xE6,0x10, 0x80,0xFC}, 9, 5,
+          { { 0, 0xAD, 3, 4, 0, 1, SNES_MODE_ABS, 0x4212 }, { 3, 0x10, 2, 3, IDLE_STEP_CLOSING, 0, 255, 0 } }, 2, 0x4212, 0x80, 0 },
+        { "hblank wait (LDA $4212 / AND #$40 / BEQ)", {0xAD,0x12,0x42, 0x29,0x40, 0xF0,0xF9, 0xE6,0x10, 0x80,0xFC}, 11, 7,
+          { { 0, 0xAD, 3, 4, 0, 1, SNES_MODE_ABS, 0x4212 }, { 3, 0x29, 2, 2, 0, 0, 255, 0 }, { 5, 0xF0, 2, 3, IDLE_STEP_CLOSING, 0, 255, 0 } }, 3, 0x4212, 0x40, 0 },
+        { "joypad busy wait (LDA $4212 / AND #$01 / BNE)", {0xAD,0x12,0x42, 0x29,0x01, 0xD0,0xF9, 0xE6,0x10, 0x80,0xFC}, 11, 7,
+          { { 0, 0xAD, 3, 4, 0, 1, SNES_MODE_ABS, 0x4212 }, { 3, 0x29, 2, 2, 0, 0, 255, 0 }, { 5, 0xD0, 2, 3, IDLE_STEP_CLOSING, 0, 255, 0 } }, 3, 0x4212, 0x01, 1 },
+        { "BIT wait (BIT $4212 / BPL)", {0x2C,0x12,0x42, 0x10,0xFB, 0xE6,0x10, 0x80,0xFC}, 9, 5,
+          { { 0, 0x2C, 3, 4, 0, 1, SNES_MODE_ABS, 0x4212 }, { 3, 0x10, 2, 3, IDLE_STEP_CLOSING, 0, 255, 0 } }, 2, 0x4212, 0x80, 0 },
+        { "RDNMI wait (LDA $4210 / BPL)", {0xAD,0x10,0x42, 0x10,0xFB, 0xE6,0x10, 0x80,0xFC}, 9, 5,
+          { { 0, 0xAD, 3, 4, 0, 1, SNES_MODE_ABS, 0x4210 }, { 3, 0x10, 2, 3, IDLE_STEP_CLOSING, 0, 255, 0 } }, 2, 0x4210, 0x80, 0 },
+        { "TIMEUP wait (LDA $4211 / BPL)", {0xAD,0x11,0x42, 0x10,0xFB, 0xE6,0x10, 0x80,0xFC}, 9, 5,
+          { { 0, 0xAD, 3, 4, 0, 1, SNES_MODE_ABS, 0x4211 }, { 3, 0x10, 2, 3, IDLE_STEP_CLOSING, 0, 255, 0 } }, 2, 0x4211, 0x80, 0 },
+    };
+    printf("[S38] the beam wait: skipped is the same as stepped at the exit edge\n");
+    g_cart_rom_saved = g_test_cart.rom;
+    g_test_cart.rom = RAM;
+    g_test_refresh_lines = 0;
+    g_test_refresh_point = 1000 + 100000000ull;    /* the refresh is at the beam (the wait needs that), none inside the runs */
+    memset(&g_ff, 0, sizeof g_ff);
+    g_ff.i = 1; g_ff.m = 1; g_ff.x = 1;
+    for (unsigned f = 0; f < sizeof forms / sizeof *forms; f++) {
+        ff_entry(forms[f].code, forms[f].loop, 3, forms[f].steps, forms[f].n);
+        g_beam.on = 1; g_beam.reg = forms[f].reg; g_beam.bit = forms[f].bit; g_beam.fall = forms[f].fall;
+        for (unsigned k = 0; k < 40; k++) {
+            char what[96];
+            snprintf(what, sizeof what, "%s, edge +%u", forms[f].name, 3000u + 7u * k);
+            g_beam.edge = 1000 + 3000 + 7u * k;
+            g_ff.span = 3000 + 7u * k + 400;
+            ff_case(what, forms[f].code, (int)forms[f].len, forms[f].reg == 0x4212 ? 1 : 0);
+        }
+        /* A far edge: the whole run is skipped but for the margin; the deadline bounds it, never the edge. */
+        /* $4210 and $4211 are not continuous reads: the quiescent detector owns those polls in the interpreter. */
+        g_beam.edge = 1000 + 900000; g_ff.span = 50003;
+        ff_case(forms[f].name, forms[f].code, (int)forms[f].len, forms[f].reg == 0x4212 ? 1 : 0);
+        /* The compiled tier's back edge: from the head after a lap, then the interpreter to the deadline. The stepped reference is
+         * the interpreter alone, resumed whenever the quiescent detector yields ($4210/$4211 polls are its own). */
+        for (unsigned k = 0; k < 24; k++) {
+            g_beam.edge = 1000 + 5000 + 5u * k; g_ff.span = 5000 + 5u * k + 500;
+            BeamRun ref = beam_run(forms[f].code, (int)forms[f].len, 0);
+            BeamRun got = beam_run(forms[f].code, (int)forms[f].len, 1);
+            CHECK(got.it > 0 && ref.it == 0 && got.master == ref.master && got.cycles == ref.cycles && got.a == ref.a && got.p == ref.p &&
+                  got.open_bus == ref.open_bus && got.sum == ref.sum && got.stalls == ref.stalls &&
+                  fabs(got.apu - ref.apu) <= 1e-9 * (ref.apu + 1.0),
+                  "%s compiled entry, edge +%u: skipped %llu master %llu/%llu cyc %llu/%llu A %04X/%04X P %02X/%02X bus %02X/%02X ram %08X/%08X apu %.17g/%.17g",
+                  forms[f].name, 5000u + 5u * k, (unsigned long long)got.it, (unsigned long long)got.master, (unsigned long long)ref.master,
+                  (unsigned long long)got.cycles, (unsigned long long)ref.cycles, got.a, ref.a, got.p, ref.p, got.open_bus, ref.open_bus,
+                  got.sum, ref.sum, got.apu, ref.apu);
+        }
+    }
+    /* A bit the loop does not test: no skip is claimed past a change of another bit's edge, and a loop on another register is not hooked. */
+    g_beam.on = 1; g_beam.reg = 0x4212; g_beam.bit = 0x40; g_beam.fall = 0; g_beam.edge = 1000 + 30000;
+    ff_entry(forms[0].code, forms[0].loop, 3, forms[0].steps, forms[0].n);
+    g_ff.span = 40000;
+    { /* bounded by the deadline alone: the same end state; the flush count may split the APU time at another point (as for the port wait) */
+      const FfRun spin = ff_run(forms[0].code, (int)forms[0].len, 0);
+      FfRun ff = ff_run(forms[0].code, (int)forms[0].len, 1);
+      ff.flushes = spin.flushes;
+      if (fabs(ff.apu - spin.apu) <= 1e-9 * spin.apu) ff.apu = spin.apu;
+      CHECK(ff_same(&spin, &ff) && ff.skipped > 0, "tested bit never changes: skipped %llu", (unsigned long long)ff.skipped); }
+    g_test_refresh_point = UINT64_MAX;
+    ff_case("refresh not at the beam", forms[0].code, (int)forms[0].len, 0);
+    g_beam.on = 0;
+    g_test_cart.rom = g_cart_rom_saved;
+    g_ff.span = 50000;
+}
 static void idle_loop_ff_cases(void) {
     static const uint8_t wait_dp[] = {0xA5,0x10, 0xF0,0xFC};          /* LDA $10 / BEQ */
     static const IdleLoopStep wait_dp_steps[] = {
@@ -1744,6 +1869,7 @@ int main(int argc, char **argv) {
     paired_continuation_bank_cases();
     irq_poll_timing_cases();
     idle_loop_ff_cases();
+    beam_wait_cases();
 
     printf("S0 APU timeline policy remains cartridge-scoped\n");
     CHECK(!interp_bridge_use_absolute_apu_timeline(false, false, false),
