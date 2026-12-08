@@ -145,34 +145,6 @@ static void rtl_desync_exit_keys(char *buf, size_t size) {
   buf[size - 1] = 0;
 }
 
-/* desync_poll_catchup's site: the interpreter's pc while the interpreter runs, else the compiled function. */
-extern int interp_bridge_audit_depth(void) __attribute__((weak));
-extern uint32_t g_interp816_cur_pc;
-extern const char *g_last_recomp_func;
-void rtl_poll_site(uint32_t *pc, const char **fn) {
-  if (interp_bridge_audit_depth && interp_bridge_audit_depth()) { *pc = g_interp816_cur_pc; *fn = NULL; }
-  else { *pc = 0; *fn = g_last_recomp_func; }
-}
-
-/* The context of an audit report (snes/desync.h, SNESRECOMP_TIMING_AUDIT): the S-CPU's clock and the log's, the interpreter's last pc,
- * which tier is running, the guest call path. */
-extern int interp_bridge_audit_depth(void) __attribute__((weak));
-extern uint32_t g_interp816_cur_pc;
-extern const char *g_last_recomp_func;
-extern const char *g_recomp_stack[];
-extern int g_recomp_stack_top;
-void rtl_timing_audit_context(FILE *out, const char *kind) {
-  const Cart *cart = g_snes ? g_snes->cart : NULL;
-  fprintf(out, "  AUDIT %s: clock=%llu frontier=%llu latest_start=%llu log_end=%llu access=%llu entries=%u interp_pc=%06X tier=%s\n", kind,
-          (unsigned long long)g_cpu.master_cycles, (unsigned long long)(cart ? cpu_log_frontier(cart) : 0),
-          (unsigned long long)(cart ? cart->logLastStart : 0), (unsigned long long)(cart ? cart->logEnd : 0),
-          (unsigned long long)(cart ? cart->logAccessStart : 0), cart ? cart->logCount : 0u, (unsigned)g_interp816_cur_pc,
-          interp_bridge_audit_depth && interp_bridge_audit_depth() ? "interpreter" : "compiled");
-  fprintf(out, "  AUDIT %s: in %s; path:", kind, g_last_recomp_func ? g_last_recomp_func : "?");
-  for (int i = g_recomp_stack_top - 1, n = 0; i >= 0 && n < 10; i--, n++) fprintf(out, " %s", g_recomp_stack[i]);
-  fprintf(out, "\n");
-}
-
 /* Every host registers its game here, including custom presentation loops.
  * Use the existing functional counters; no trace history or listener is needed. */
 static void rtl_report_execution_at_exit(void) {
@@ -1531,4 +1503,32 @@ Snes *SnesInit(const uint8 *data, int data_size) {
   g_sram_size = g_snes->cart->ramSize;
   return g_snes;
 #endif /* SNESRECOMP_SETUP_HOST */
+}
+
+/* desync_poll_catchup's site: the interpreter's pc while the interpreter runs, else the compiled function. */
+extern int interp_bridge_audit_depth(void) __attribute__((weak));
+extern uint32_t g_interp816_cur_pc;
+extern const char *g_last_recomp_func;
+void rtl_poll_site(uint32_t *pc, const char **fn) {
+  if (interp_bridge_audit_depth && interp_bridge_audit_depth()) { *pc = g_interp816_cur_pc; *fn = NULL; }
+  else { *pc = 0; *fn = g_last_recomp_func; }
+}
+
+/* The context of an audit report (snes/desync.h, SNESRECOMP_TIMING_AUDIT): the S-CPU's clock and the log's, the interpreter's last pc,
+ * which tier is running, the guest call path. */
+extern int interp_bridge_audit_depth(void) __attribute__((weak));
+extern uint32_t g_interp816_cur_pc;
+extern const char *g_last_recomp_func;
+extern const char *g_recomp_stack[];
+extern int g_recomp_stack_top;
+void rtl_timing_audit_context(FILE *out, const char *kind) {
+  const Cart *cart = g_snes ? g_snes->cart : NULL;
+  fprintf(out, "  AUDIT %s: clock=%llu frontier=%llu latest_start=%llu log_end=%llu access=%llu entries=%u interp_pc=%06X tier=%s\n", kind,
+          (unsigned long long)g_cpu.master_cycles, (unsigned long long)(cart ? cpu_log_frontier(cart) : 0),
+          (unsigned long long)(cart ? cart->logLastStart : 0), (unsigned long long)(cart ? cart->logEnd : 0),
+          (unsigned long long)(cart ? cart->logAccessStart : 0), cart ? cart->logCount : 0u, (unsigned)g_interp816_cur_pc,
+          interp_bridge_audit_depth && interp_bridge_audit_depth() ? "interpreter" : "compiled");
+  fprintf(out, "  AUDIT %s: in %s; path:", kind, g_last_recomp_func ? g_last_recomp_func : "?");
+  for (int i = g_recomp_stack_top - 1, n = 0; i >= 0 && n < 10; i--, n++) fprintf(out, " %s", g_recomp_stack[i]);
+  fprintf(out, "\n");
 }
