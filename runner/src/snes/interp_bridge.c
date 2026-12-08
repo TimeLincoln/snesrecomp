@@ -340,6 +340,14 @@ static inline void bridge_sa1_insn_begin(uint64_t i0) {
     s_sa1_refresh_pending = false;
     s_sa1_refresh_logged = false;
     s_sa1_insn_i0 = i0;
+    /* Halts (HDMA between two instructions, a general DMA's holds) were logged after the fetch the last instruction predicted: the
+     * fetch is in the log before them and this instruction's clock starts after them, as when they came inside the last instruction
+     * (bridge_sa1_insn_end): the first cycle moves back to that entry. */
+    if (!s_sa1_early_next && g_snes && g_snes->cart && g_snes->cart->logPred && g_snes->cart->logPredStart < i0 &&
+        g_snes->cart->logLastStart > g_snes->cart->logPredStart) {
+        s_sa1_early_next = i0 - g_snes->cart->logPredStart;
+        s_sa1_early_at = i0;
+    }
 }
 
 /* Log one cycle of the instruction begun at `i0`, `off` clocks into it (the clocks of the cycles and
@@ -354,7 +362,11 @@ static void bridge_sa1_publish_cycle(uint64_t i0, uint32_t off, unsigned length,
     if (snes_refresh_at_beam()) { const uint64_t p = snes_next_refresh(g_snes, i0 - 1u); point = p >= i0 ? p - i0 : 0; }
     if (!off && s_sa1_early_next) {
         /* the first cycle after a general DMA ran before it */
-        if (s_sa1_early_at == i0) i0 -= s_sa1_early_next;
+        /* only where the cycle is the fetch that was predicted: after a wrong prediction (the next instruction is not the one
+         * after the last) the cycle is the instruction's own and comes at the clock, after the halts */
+        const Cart *const pc = g_snes ? g_snes->cart : NULL;
+        if (s_sa1_early_at == i0 && (!pc || !pc->logPred || (has_adr && (adr & 0xffffffu) == pc->logPredAddress && length == pc->logPredLength)))
+            i0 -= s_sa1_early_next;
         s_sa1_early_next = 0;
     }
     const bool logged = s_sa1_refresh_logged;
