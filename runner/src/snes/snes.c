@@ -75,13 +75,55 @@ bool snes_refresh_at_beam(void) {
 static void snes_beam_at_clock(const Snes *snes, uint64_t at, int64_t *h_out, int *v_out,
                                bool *short_out);
 
-/* The first refresh point after master clock `after` (snes.h). */
+static uint64_t s_walk_edge_master;
+static bool s_walk_edge_on;
+static void snes_beam_pos(const Snes *snes, uint64_t at, int64_t *h_out, int *v_out, bool *parity_out);
+
+/* The first refresh point after master clock `after` (snes.h).
+ * Queries come in runs close together (a loop's laps, a few lines): the line the last answer was found in is kept with the beam
+ * state it was derived from, and a query a few lines on steps from it instead of locating the beam again. The key is every input of
+ * snes_beam_pos (the sync point, the walk edge, the beam, the interlace and short-line rules), so the answer is a function of the
+ * same state as before. */
+static struct { const Snes *snes; uint64_t last, edge_master, start; uint32_t h_pos; uint16_t v_pos, v; bool edge_on, parity, interlace, rule, par, valid; } s_rf;
+
 uint64_t snes_next_refresh(const Snes *snes, uint64_t after) {
-  int64_t h;
-  int v;
+  const uint64_t at = after + 1u;
+  const bool interlace = snes->ppu && PPU_interlace(snes->ppu);
+  const bool rule = snes_short_line_rule();
+  uint64_t line;
   bool short_line;
-  snes_beam_at_clock(snes, after + 1u, &h, &v, &short_line);
-  uint64_t line = after + 1u - (uint64_t)h;
+  if (s_rf.valid && s_rf.snes == snes && s_rf.last == snes->beamMasterLast && s_rf.h_pos == snes->hPos && s_rf.v_pos == snes->vPos &&
+      s_rf.parity == snes->fieldParity && s_rf.edge_on == s_walk_edge_on && (!s_walk_edge_on || s_rf.edge_master == s_walk_edge_master) &&
+      s_rf.interlace == interlace && s_rf.rule == rule && at >= 8192u) {   /* (far from clock 0: the lines stepped back do not wrap) */
+    /* snes_line_clocks with its two rules already read: only line 240 of a field with the parity set can be short */
+    const bool shortable = rule && !interlace;
+    uint64_t start = s_rf.start; uint32_t v = s_rf.v; bool par = s_rf.par; uint32_t len = (v == 240u && par && shortable) ? 1360u : 1364u;
+    for (int n = 0; n < 4 && at >= start + len; n++) {
+      start += len;
+      if (++v >= 262u) { v = 0; par = !par; }
+      len = (v == 240u && par && shortable) ? 1360u : 1364u;
+    }
+    for (int n = 0; n < 4 && at < start; n++) {
+      if (v) v--; else { v = 261u; par = !par; }
+      len = (v == 240u && par && shortable) ? 1360u : 1364u;
+      start -= len;
+    }
+    if (at >= start && at < start + len) {
+      s_rf.start = start; s_rf.v = v; s_rf.par = par;
+      line = start; short_line = len != 1364u;
+      goto have;
+    }
+  }
+  {
+    int64_t h; int v; bool par;
+    snes_beam_pos(snes, at, &h, &v, &par);
+    short_line = snes_line_clocks(snes, (uint32_t)v, par) != 1364u;
+    line = at - (uint64_t)h;
+    s_rf.snes = snes; s_rf.last = snes->beamMasterLast; s_rf.h_pos = snes->hPos; s_rf.v_pos = snes->vPos; s_rf.parity = snes->fieldParity;
+    s_rf.edge_on = s_walk_edge_on; s_rf.edge_master = s_walk_edge_master; s_rf.interlace = interlace; s_rf.rule = rule;
+    s_rf.start = line; s_rf.v = (uint32_t)v; s_rf.par = par; s_rf.valid = true;
+  }
+have:;
   uint64_t point = line + 538u - (line & 7u);
   if (point > after) return point;
   line += short_line ? 1360u : 1364u;
@@ -104,10 +146,9 @@ uint32_t snes_refresh_stall(const Snes *snes, uint64_t start, uint32_t lead) {
 static uint64_t s_walk_edge_master;
 static bool s_walk_edge_on;
 /* The beam at `at` with the parity of its field. */
-static void snes_beam_pos(const Snes *snes, uint64_t at, int64_t *h_out, int *v_out, bool *parity_out) {
-  int64_t h = (int64_t)snes->hPos + (int64_t)(at - (s_walk_edge_on ? s_walk_edge_master : snes->beamMasterLast));
-  int v = snes->vPos;
-  bool parity = snes->fieldParity;
+static int s_beam_walk_slow;   /* tests: walk line by line, to compare with the jumps */
+void snes_beam_pos_set_walk(int on) { s_beam_walk_slow = on; s_rf.valid = false; }
+static void snes_beam_pos_walk(const Snes *snes, int64_t h, int v, bool parity, int64_t *h_out, int *v_out, bool *parity_out) {
   for (int64_t len; h >= (len = snes_line_clocks(snes, (uint32_t)v, parity));) {
     h -= len;
     if (++v >= 262) { v = 0; parity = !parity; }
@@ -119,6 +160,52 @@ static void snes_beam_pos(const Snes *snes, uint64_t at, int64_t *h_out, int *v_
   *h_out = h;
   *v_out = v;
   *parity_out = parity;
+}
+
+/* The same position without walking line by line from the last sync: whole fields (two of them make a fixed length) and runs of
+ * ordinary lines are jumped by division; only the short line (240) and the last few lines are walked. A position is unique, so the
+ * jumps land where the walk lands (tests/snes/beam_pos_test.c compares them). */
+static void snes_beam_pos_fast(const Snes *snes, int64_t h, int v, bool parity, int64_t *h_out, int *v_out, bool *parity_out) {
+  const int64_t cut0 = 1364 - (int64_t)snes_line_clocks(snes, 240u, false), cut1 = 1364 - (int64_t)snes_line_clocks(snes, 240u, true);
+  const int64_t field[2] = { 262 * 1364 - cut0, 262 * 1364 - cut1 };
+  if (h < 0) {
+    /* back to the start of the field, then whole fields back, so that h >= 0 at line 0 of some field */
+    const int64_t cut = parity ? cut1 : cut0;
+    h += (int64_t)v * 1364 - (v > 240 ? cut : 0);
+    v = 0;
+    if (h < 0) {
+      const int64_t pair = field[0] + field[1];
+      const int64_t k = (-h + pair - 1) / pair;
+      h += k * pair;
+      while (h < 0) { parity = !parity; h += field[parity]; }
+    }
+  }
+  if (h >= 1364 * 4) {
+    int64_t cut = parity ? cut1 : cut0;
+    const int64_t rest = (int64_t)(262 - v) * 1364 - (v <= 240 ? cut : 0);   /* from the start of line v to the field's end */
+    if (h >= rest) {
+      h -= rest; v = 0; parity = !parity;
+      const int64_t pair = field[0] + field[1];
+      h %= pair;
+      while (h >= field[parity]) { h -= field[parity]; parity = !parity; }
+    }
+    cut = parity ? cut1 : cut0;
+    int64_t n = h / 1364;
+    if (v <= 240 && v + n > 240) n = 240 - v;   /* stop at the short line, the walk below goes through it */
+    if (n > 0) { v += (int)n; h -= n * 1364; }
+  }
+  snes_beam_pos_walk(snes, h, v, parity, h_out, v_out, parity_out);
+}
+
+static void snes_beam_pos(const Snes *snes, uint64_t at, int64_t *h_out, int *v_out, bool *parity_out) {
+  const int64_t h = (int64_t)snes->hPos + (int64_t)(at - (s_walk_edge_on ? s_walk_edge_master : snes->beamMasterLast));
+  if (s_beam_walk_slow) snes_beam_pos_walk(snes, h, snes->vPos, snes->fieldParity, h_out, v_out, parity_out);
+  else snes_beam_pos_fast(snes, h, snes->vPos, snes->fieldParity, h_out, v_out, parity_out);
+}
+
+/* The beam position at `at` (tests: compare the jumps with the line walk, snes_beam_pos_set_walk). */
+void snes_beam_pos_probe(const Snes *snes, uint64_t at, int64_t *h_out, int *v_out, bool *parity_out) {
+  snes_beam_pos(snes, at, h_out, v_out, parity_out);
 }
 
 static void snes_beam_at_clock(const Snes *snes, uint64_t at, int64_t *h_out, int *v_out,
