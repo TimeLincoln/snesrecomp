@@ -13,7 +13,7 @@ CODE = "A912AAE88D001060"
 def test_plain_board_emits_no_publish_but_keeps_the_instruction_hook():
     c = _emit(CODE)                                   # the test ROM's header says a plain cart
     assert "cpu_aot_pub" not in c
-    assert c.count("cpu_aot_insn_begin") == 5          # the instruction hook is the region pacing's, not the queue's
+    assert c.count("cpu_aot_insn_begin") == 6          # the instruction hook is the region pacing's, not the queue's (the STA has a second body, compiled I/O)
 
 
 def test_consumer_board_keeps_them(monkeypatch):

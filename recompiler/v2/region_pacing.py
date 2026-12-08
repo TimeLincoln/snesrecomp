@@ -78,28 +78,69 @@ def plan(insn, lines, cpu_cycles, *, live_operand=False):
     return " + ".join(costs), paced, []
 
 
+_STACK = {"PHA", "PLA", "PHX", "PLX", "PHY", "PLY", "PHP", "PLP", "PHB", "PLB",
+          "PHK", "PHD", "PLD", "PEA", "PER", "JSR", "JSL", "RTS", "RTL"}
+_WRITES = {"STA", "STX", "STY", "STZ"}
+
+
+def _effective_address(insn):
+    """(ea expression, bank expression the emitted body uses) of a direct-mode data instruction, else None."""
+    mode, value = insn.mode, insn.operand
+    idx = " + cpu->X" if mode in {d.DP_X, d.ABS_X, d.LONG_X} else " + cpu->Y" if mode in {d.DP_Y, d.ABS_Y} else ""
+    if mode in {d.DP, d.DP_X, d.DP_Y}:
+        return f"(uint16)(cpu->D + 0x{value & 0xFF:02X}u{idx})", "0x00"
+    if mode == d.STK:
+        return f"(uint16)(cpu->S + 0x{value & 0xFF:02X}u)", "0x00"
+    if mode in {d.ABS, d.ABS_X, d.ABS_Y}:
+        return f"((((uint32)cpu->DB << 16) + 0x{value & 0xFFFF:04X}u{idx}) & 0xFFFFFFu)", "cpu->DB"
+    if mode in {d.LONG, d.LONG_X}:
+        return f"((0x{value & 0xFFFFFF:06X}u{idx}) & 0xFFFFFFu)", f"0x{(value >> 16) & 0xFF:02X}"
+    return None
+
+
+def io_access(insn):
+    """What the compiled-I/O predicate (interp_bridge_io_ok) needs: (ea, bank expression, width, kind) with kind 0 read,
+    1 write, 2 read-modify-write; None when the instruction is not a plain load/store/ALU/RMW on a data address."""
+    count = data_bytes(insn)
+    if not count or insn.mnem in _STACK or insn.mnem not in (_M | _X | _RMW):
+        return None
+    ea = _effective_address(insn)
+    if ea is None:
+        return None
+    rmw = insn.mnem in _RMW
+    return ea[0], ea[1], (count // 2 if rmw else count), 2 if rmw else 1 if insn.mnem in _WRITES else 0
+
+
+def io_body(lines, rmw):
+    """The paced body's lines with each access made through the interpreter's bus at the access's own time (Rule 3):
+    the dynamic extras are collected, not charged, and the one charge is paid by interp_bridge_io_end before the
+    closing transfer. Only called for a body whose single control transfer is its last line."""
+    out = []
+    for ln in lines:
+        ln = ln.replace("cpu_read8_paced(", "interp_bridge_io_read8(").replace("cpu_read16_paced(", "interp_bridge_io_read16(")
+        ln = ln.replace("cpu_write8_paced(", "interp_bridge_io_write8(")
+        if "cpu_write16_paced(" in ln:
+            ln = re.sub(r"cpu_write16_paced\((.*)\);", lambda m: f"interp_bridge_io_write16({m.group(1)}, {1 if rmw else 0});", ln)
+        ln = ln.replace("cpu_add_aot_master_cycles(", "interp_bridge_io_extra(")
+        out.append(ln)
+    last = max(i for i, l in enumerate(out) if l.strip())
+    out.insert(last, "interp_bridge_io_end(cpu);")
+    return out
+
+
 def mmio_guard(insn):
     """Pure address predicates only; never perform a data/pointer read."""
     count = data_bytes(insn)
     if not count:
         return None
     mode, name, value = insn.mode, insn.mnem, insn.operand
-    stack = {"PHA", "PLA", "PHX", "PLX", "PHY", "PLY", "PHP", "PLP", "PHB", "PLB",
-             "PHK", "PHD", "PLD", "PEA", "PER", "JSR", "JSL", "RTS", "RTL"}
-    if name in stack:
+    if name in _STACK:
         # Conservative window also covers every preincrement/decrement byte.
         return "cpu->S >= 0x1FFBu && cpu->S < 0x6005u"
-    idx = " + cpu->X" if mode in {d.DP_X, d.ABS_X, d.LONG_X} else " + cpu->Y" if mode in {d.DP_Y, d.ABS_Y} else ""
-    if mode in {d.DP, d.DP_X, d.DP_Y}:
-        ea = f"(uint16)(cpu->D + 0x{value & 0xFF:02X}u{idx})"
-    elif mode == d.STK:
-        ea = f"(uint16)(cpu->S + 0x{value & 0xFF:02X}u)"
-    elif mode in {d.ABS, d.ABS_X, d.ABS_Y}:
-        ea = f"((((uint32)cpu->DB << 16) + 0x{value & 0xFFFF:04X}u{idx}) & 0xFFFFFFu)"
-    elif mode in {d.LONG, d.LONG_X}:
-        ea = f"((0x{value & 0xFFFFFF:06X}u{idx}) & 0xFFFFFFu)"
-    else:
+    got = _effective_address(insn)
+    if got is None:
         return None
+    ea = got[0]
     # RMW count includes both directions, but maximum accessed width is half.
     width = count // 2 if name in _RMW else count
     terms = [f"(({ea}) & 0xFFFFu) == 0xFFFFu"] if width > 1 else []

@@ -940,6 +940,18 @@ RecompReturn interp_tier_dispatch_tail_ex(CpuState *cpu, uint32 target_pc24,
  * the next instruction. 0 = not done (off, or the interpreter must own it):
  * hand the instruction back as usual. */
 int interp_bridge_step_in_place(CpuState *cpu, uint32 pc24, unsigned len);
+/* Compiled I/O (Rule 3), interp_bridge.c: the same instruction, run by compiled code at the access's own time. io_ok = this
+ * access may be made here (else hand the instruction back); begin/precharge/extra/end bracket the instruction (the clock stays
+ * at its start until end, which pays the whole charge); read/write go through the interpreter's bus functions. */
+int interp_bridge_io_ok(CpuState *cpu, uint32 ea, uint8 bank, unsigned width, unsigned kind);
+void interp_bridge_io_begin(CpuState *cpu);
+void interp_bridge_io_precharge(CpuState *cpu, uint32 pc24, unsigned len, uint64 internal_clocks);
+void interp_bridge_io_extra(CpuState *cpu, uint64 clocks);
+uint8 interp_bridge_io_read8(CpuState *cpu, uint8 bank, uint16 addr);
+uint16 interp_bridge_io_read16(CpuState *cpu, uint8 bank, uint16 addr);
+void interp_bridge_io_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v);
+void interp_bridge_io_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v, unsigned reversed);
+void interp_bridge_io_end(CpuState *cpu);
 /* RTS/RTL trampoline reached a known function row whose live M/X variant has
  * no AOT body.  The prior frame is already popped, so execution unwinds past
  * the current cpu->S; a bounded bail restores the ordinary dispatch-miss S. */

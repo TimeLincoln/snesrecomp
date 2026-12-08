@@ -41,6 +41,11 @@ def test_all_region_master_charges_use_origin_credit_api(code):
 def test_mmio_or_unmodeled_instruction_falls_back_before_charge(code):
     source = _emit(code)
     block = source.split("L_8000_M1X1:", 1)[1]
+    # the compiled-I/O body (Rule 3) is a second path that makes the access itself and charges at its own end; what is
+    # asserted is the handback path: nothing is charged before it
+    if "interp_bridge_io_ok(" in block:
+        head, rest = block.split("interp_bridge_io_ok(", 1)
+        block = head + rest.split("interp_bridge_io_end(cpu);", 1)[1].split("goto L_", 1)[1].split("}\n", 1)[1]
     guard = block.index("interp_tier_dispatch_tail")
     charge = block.find("cpu->cycles +=")
     assert charge < 0 or guard < charge
@@ -112,6 +117,16 @@ void interp_hb_stats_tail(uint32_t site_pc24, uint32_t target_pc24) { (void)site
 /* An MMIO access in paced code may run in place inside the frame (SNESRECOMP_HANDBACK_INPLACE, default
  * off); 0 is "not done here", the default, and the guard hands the instruction back as these tests expect. */
 int interp_bridge_step_in_place(CpuState *cpu, uint32 pc24, unsigned len) { (void)cpu; (void)pc24; (void)len; return 0; }
+/* Compiled I/O (Rule 3): refused here, so the guard hands back as these tests expect (the runtime side is tests/interp816/bridge_test.c S-CIO). */
+int interp_bridge_io_ok(CpuState *cpu, uint32 ea, uint8 bank, unsigned width, unsigned kind) { (void)cpu; (void)ea; (void)bank; (void)width; (void)kind; return 0; }
+void interp_bridge_io_begin(CpuState *cpu) { (void)cpu; }
+void interp_bridge_io_precharge(CpuState *cpu, uint32 pc24, unsigned len, uint64 internal_clocks) { (void)cpu; (void)pc24; (void)len; (void)internal_clocks; }
+void interp_bridge_io_extra(CpuState *cpu, uint64 clocks) { (void)cpu; (void)clocks; }
+uint8 interp_bridge_io_read8(CpuState *cpu, uint8 bank, uint16 addr) { (void)cpu; (void)bank; (void)addr; return 0; }
+uint16 interp_bridge_io_read16(CpuState *cpu, uint8 bank, uint16 addr) { (void)cpu; (void)bank; (void)addr; return 0; }
+void interp_bridge_io_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) { (void)cpu; (void)bank; (void)addr; (void)v; }
+void interp_bridge_io_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v, unsigned reversed) { (void)cpu; (void)bank; (void)addr; (void)v; (void)reversed; }
+void interp_bridge_io_end(CpuState *cpu) { (void)cpu; }
 static uint64 credited_master;
 static void record_credit(CpuState *cpu, uint64 clocks) { (void)cpu; credited_master += clocks; }
 int cpu_interrupt_context_active(void) { return 0; }
@@ -329,3 +344,24 @@ int cosim_apu_shared_clock(void) { return shared_on; }
 
 def test_executed_native_pacing_matches_interpreter_bus_costs(tmp_path):
     run_region_cases(tmp_path)
+
+
+def test_io_path_is_a_second_body_inside_the_guard():
+    """Rule 3: inside the register-window guard the compiled instruction makes the access itself (interp_bridge_io_*), and the
+    handback stays behind it for what the runtime keeps. The static charge is paid once at the end, before the transfer."""
+    for code, ops in (("AD 40 21 60", ("interp_bridge_io_read8",)), ("8D 18 21 60", ("interp_bridge_io_write8",)),
+                      ("EE 00 42 60", ("interp_bridge_io_read8", "interp_bridge_io_write8"))):
+        source = _emit(code)
+        block = source.split("L_8000_M1X1:", 1)[1].split("L_8003_M1X1:", 1)[0]
+        guard = block.index("interp_bridge_io_ok(")
+        begin = block.index("interp_bridge_io_begin(cpu);")
+        insn = block.index("cpu_aot_insn_begin(", begin)
+        pre = block.index("interp_bridge_io_precharge(", insn)
+        end = block.index("interp_bridge_io_end(cpu);", pre)
+        goto = block.index("goto L_", end)
+        assert guard < begin < insn < pre < end < goto
+        for op in ops:
+            assert pre < block.index(op + "(", pre) < end
+        # the ordinary charge is not paid before the io accesses, and the handback is still there
+        assert "cpu_add_aot_master_cycles" not in block[begin:end]
+        assert "interp_tier_dispatch_tail" in block[goto:]

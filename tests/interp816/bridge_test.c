@@ -446,8 +446,22 @@ uint8_t *cart_getRomPtr(Cart *cart, uint8_t bank, uint16_t adr) {
 /* cpu_state.c isn't linked here; the bridge's constructor installs its
  * step-ring dump into this hook, so provide the slot. */
 void (*g_interp_recent_dump_hook)(int n, FILE *out) = 0;
+/* Compiled I/O (Cio) recorder: what a device behind the register window sees of an access: which, the value, the lead the
+ * interpreter's timing window gives it (interp_bridge_access_lead) and the clock it is made at. */
+extern uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback);
+typedef struct { uint32_t adr, lead; uint64_t clock; uint8_t write, value; } CioEvent;
+static CioEvent g_cio_ev[64];
+static unsigned g_cio_n;
+static int g_cio_rec;
+static void cio_note(CpuState *cpu, uint8 bank, uint16 addr, int write, uint8 v) {
+    if (!g_cio_rec || (bank & 0x7F) >= 0x40 || addr < 0x2000 || addr >= 0x6000 || g_cio_n >= 64) return;
+    g_cio_ev[g_cio_n++] = (CioEvent){ ((uint32_t)bank << 16) | addr, interp_bridge_access_lead(addr, 0xFFFFFFFFu),
+                                      cpu->master_cycles, (uint8_t)write, v };
+}
 uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 addr) {
-    (void)cpu; return RAM[(((uint32)bank << 16) | addr) & 0xFFFFFF];
+    const uint8 v = RAM[(((uint32)bank << 16) | addr) & 0xFFFFFF];
+    cio_note(cpu, bank, addr, 0, v);
+    return v;
 }
 /* Model the claimed immutable read through this harness's flat-memory bus.
  * The actual cpu_state implementation/latches have their own bus test. */
@@ -474,7 +488,8 @@ bool (*g_snes_dma_edge_hook)(uint16_t adr, SnesDmaEdge *edge);
 static SnesDmaEdge g_dma_edge;
 static int g_dma_edge_ok = -1;
 void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
-    (void)cpu; RAM[(((uint32)bank << 16) | addr) & 0xFFFFFF] = v;
+    cio_note(cpu, bank, addr, 1, v);
+    RAM[(((uint32)bank << 16) | addr) & 0xFFFFFF] = v;
     if (bank == 0 && addr == 0x0420) g_write_site_pc24 = g_interp_wlog_pc24;
     if ((bank & 0x7F) < 0x40 && addr == 0x420B && g_snes_dma_edge_hook)
         g_dma_edge_ok = g_snes_dma_edge_hook(0x420B, &g_dma_edge);
@@ -4464,6 +4479,154 @@ int main(int argc, char **argv) {
             "S-RDB: state differs between loops: clock %llu/%llu A %04X/%04X S %04X/%04X",
             (unsigned long long)clk[0], (unsigned long long)clk[1], a[0], a[1], sp[0], sp[1]);
       printf("S-RDB step-loop variants agree (switch %d)\n", SNESRECOMP_REVERSE_DEBUG); }
+
+    /* S-CIO: compiled I/O (Rule 3). A compiled instruction that makes a register access itself (the sequence the emitter writes:
+     * io_begin, io_precharge, the accesses, io_end) must show the device exactly what the interpreter's instruction does: the same
+     * accesses in the same order with the same values, the same lead and clock at each, and leave the clock, A/X/Y and flags the
+     * same. Every addressing mode and width, with the register at the start, in the middle and at the end of the cycle list. */
+    {
+      typedef struct { const char *name; uint8_t op; int len, mode; int kind; /* 0 read 1 write 2 rmw */ char reg; } Form;
+      /* mode: 0 abs, 1 abs,X, 2 long, 3 dp.  reg: 'A' 'X' 'Y' 'Z' stored/loaded register, 'C' compare A, 'B' BIT, 'R' ROL, 'I' INC */
+      static const Form forms[] = {
+        {"LDA abs", 0xAD, 3, 0, 0, 'A'}, {"STA abs", 0x8D, 3, 0, 1, 'A'}, {"CMP abs", 0xCD, 3, 0, 0, 'C'},
+        {"BIT abs", 0x2C, 3, 0, 0, 'B'}, {"ROL abs", 0x2E, 3, 0, 2, 'R'}, {"INC abs", 0xEE, 3, 0, 2, 'I'},
+        {"LDX abs", 0xAE, 3, 0, 0, 'X'}, {"STY abs", 0x8C, 3, 0, 1, 'Y'}, {"STZ abs", 0x9C, 3, 0, 1, 'Z'},
+        {"LDA abs,X", 0xBD, 3, 1, 0, 'A'}, {"STA abs,X", 0x9D, 3, 1, 1, 'A'},
+        {"LDA long", 0xAF, 4, 2, 0, 'A'}, {"STA long", 0x8F, 4, 2, 1, 'A'},
+        {"LDA dp", 0xA5, 2, 3, 0, 'A'}, {"STA dp", 0x85, 2, 3, 1, 'A'}, {"INC dp", 0xE6, 2, 3, 2, 'I'},
+      };
+      static const uint32_t regs[] = { 0x2140, 0x2141, 0x2142, 0x217E };
+      unsigned cases = 0;
+      for (unsigned f = 0; f < sizeof forms / sizeof *forms; f++)
+      for (int wide = 0; wide < 2; wide++)
+      for (unsigned r = 0; r < sizeof regs / sizeof *regs; r++)
+      for (int dl = 0; dl < 2; dl++) {
+        const Form *F = &forms[f];
+        if (F->mode != 3 && dl) continue;
+        if (F->mode == 3 && !dl && 0) continue;
+        const int xidx = F->mode == 1 ? 3 : 0;
+        uint32_t target = regs[r];
+        const uint16_t dreg = F->mode == 3 ? (uint16_t)(target - (F->mode == 3 ? 0x10u : 0u)) : 0;   /* D + operand = target */
+        const uint8_t operand_lo = F->mode == 3 ? 0x10 : (uint8_t)((target - xidx) & 0xFF);
+        const uint8_t operand_hi = (uint8_t)((target - xidx) >> 8);
+        const uint16_t D = dl ? (uint16_t)(dreg - 1u) : dreg;      /* D.l != 0 adds an internal cycle */
+        const uint8_t opd = F->mode == 3 ? (uint8_t)(dl ? 0x11 : 0x10) : operand_lo;
+        uint8_t code[8] = { F->op, opd, operand_hi, 0, 0, 0, 0, 0 };
+        if (F->mode == 2) { code[1] = (uint8_t)target; code[2] = (uint8_t)(target >> 8); code[3] = 0x00; }
+        if (F->mode == 3) code[2] = 0x60;
+        const int len = F->len;
+        code[len] = 0x60;   /* RTS */
+        CioEvent ref[64], got[64]; unsigned nref = 0, ngot = 0;
+        uint64_t clk_ref = 0, clk_got = 0, clk_nop = 0;
+        CpuState cr, cg; memset(&cr, 0, sizeof cr); memset(&cg, 0, sizeof cg);
+        for (int pass = 0; pass < 3; pass++) {
+          memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+          g_c.emulation = 0; g_c.m_flag = wide ? 0 : 1; g_c.x_flag = 1; g_c._flag_I = 1; cpu_mirrors_to_p(&g_c);
+          g_c.A = 0x1234; g_c.X = xidx; g_c.Y = 0x0077; g_c.D = F->mode == 3 ? D : 0; g_c.DB = 0x00;
+          g_c.master_cycles = 100000; g_c._flag_C = 1;
+          RAM[0x2140] = 0x5A; RAM[0x2141] = 0xA5; RAM[0x2118] = 0x11; RAM[0x2119] = 0x22; RAM[0x4212] = 0x80; RAM[0x4016] = 0x01;
+          RAM[0x2142] = 0x33; RAM[0x2143] = 0x44; RAM[0x217E] = 0x77; RAM[0x217F] = 0x88;
+          RAM[0x2137] = 0x33; RAM[0x2100] = 0x44; RAM[0x4200] = 0x55; RAM[0x4310] = 0x66; RAM[0x437E] = 0x77; RAM[0x437F] = 0x88;
+          g_snes->cart = NULL;
+          load(0x8000, code, len + 1);
+          uint8_t nop[] = { 0xEA, 0x60 };
+          if (pass == 2) load(0x8000, nop, 2);
+          cpu_push_jsr_return_frame(&g_c);
+          g_cio_n = 0; g_cio_rec = 1;
+          if (pass != 1 || 1) {
+            if (pass == 0 || pass == 2) {
+              CHECK(interp_bridge_run(&g_c, 0x008000) == 1, "S-CIO %s: interpreted run rc", F->name);
+              if (pass == 0) { memcpy(&cr, &g_c, sizeof cr); memcpy(ref, g_cio_ev, sizeof ref); nref = g_cio_n; clk_ref = g_c.master_cycles; }
+              else clk_nop = g_c.master_cycles;
+            } else {
+              /* the compiled instruction: the sequence the emitter writes, then the RTS the interpreter also runs */
+              CpuState *c = &g_c;
+              const uint32_t pc24 = 0x008000;
+              const unsigned width = wide && F->mode != 3 ? 2u : (wide ? 2u : 1u);
+              const unsigned wbytes = (F->kind == 2 || F->reg != 'X') ? (wide ? 2u : 1u) : 1u;
+              (void)width;
+              const unsigned nb = (F->reg == 'X' || F->reg == 'Y') ? 1u : wbytes;
+              uint32_t ea = F->mode == 3 ? (uint16_t)(c->D + code[1]) : F->mode == 2 ? target : (uint32_t)(((uint32_t)c->DB << 16) + (code[1] | (code[2] << 8)) + c->X);
+              const uint8_t bank = F->mode == 3 ? 0 : F->mode == 2 ? (uint8_t)(target >> 16) : c->DB;
+              CHECK(interp_bridge_io_ok(c, ea, bank, nb, (unsigned)F->kind) == 1, "S-CIO %s $%04X: io_ok refused", F->name, (unsigned)target);
+              interp_bridge_io_begin(c);
+              const unsigned cyc = 0;   /* the static cycle count only picks the internal clocks below */
+              (void)cyc;
+              /* internal clocks of the shape: total cycles - fetches - data bytes */
+              unsigned internal;
+              switch (F->kind) { case 2: internal = 1; break; default: internal = 0; }
+              interp_bridge_io_precharge(c, pc24, (unsigned)len, (uint64_t)internal * 6u);
+              if (F->mode == 3 && (c->D & 0xFF)) interp_bridge_io_extra(c, 6);
+              if (F->mode == 1) { /* page cross */ if (((code[1] | (code[2] << 8)) >> 8) != (((code[1] | (code[2] << 8)) + c->X) >> 8) && F->kind == 0) interp_bridge_io_extra(c, 6); }
+              if (F->mode == 1 && F->kind == 1) interp_bridge_io_extra(c, 6);   /* abs,X store always has its indexing cycle */
+              const uint16_t a16 = (uint16_t)ea;
+              if (F->kind == 0) {
+                if (F->reg == 'X') { c->X = interp_bridge_io_read8(c, bank, a16); c->_flag_Z = !c->X; c->_flag_N = (c->X >> 7) & 1; }
+                else if (wide) { uint16_t v = interp_bridge_io_read16(c, bank, a16);
+                  if (F->reg == 'A') { c->A = v; c->_flag_Z = !v; c->_flag_N = (v >> 15) & 1; }
+                  else if (F->reg == 'C') { c->_flag_C = c->A >= v; c->_flag_Z = c->A == v; c->_flag_N = ((uint16_t)(c->A - v) >> 15) & 1; }
+                  else if (F->reg == 'B') { c->_flag_Z = !(c->A & v); c->_flag_N = (v >> 15) & 1; c->_flag_V = (v >> 14) & 1; } }
+                else { uint8_t v = interp_bridge_io_read8(c, bank, a16);
+                  if (F->reg == 'A') { c->A = (c->A & 0xFF00) | v; c->_flag_Z = !v; c->_flag_N = (v >> 7) & 1; }
+                  else if (F->reg == 'C') { uint8_t a = (uint8_t)c->A; c->_flag_C = a >= v; c->_flag_Z = a == v; c->_flag_N = ((uint8_t)(a - v) >> 7) & 1; }
+                  else if (F->reg == 'B') { c->_flag_Z = !((uint8_t)c->A & v); c->_flag_N = (v >> 7) & 1; c->_flag_V = (v >> 6) & 1; } }
+              } else if (F->kind == 1) {
+                const uint16_t sv = F->reg == 'A' ? c->A : F->reg == 'Y' ? c->Y : 0;
+                if (wide && F->reg != 'Y') interp_bridge_io_write16(c, bank, a16, sv, 0);
+                else interp_bridge_io_write8(c, bank, a16, (uint8_t)sv);
+              } else {
+                if (wide) { uint16_t v = interp_bridge_io_read16(c, bank, a16);
+                  { const unsigned oc = c->_flag_C; if (F->reg == 'R') { c->_flag_C = (v >> 15) & 1; v = (uint16_t)((v << 1) | oc); } else v = (uint16_t)(v + 1); }
+                  c->_flag_Z = !v; c->_flag_N = (v >> 15) & 1;
+                  interp_bridge_io_write16(c, bank, a16, v, 1); }
+                else { uint8_t v = interp_bridge_io_read8(c, bank, a16);
+                  { const unsigned oc = c->_flag_C; if (F->reg == 'R') { c->_flag_C = (v >> 7) & 1; v = (uint8_t)((v << 1) | oc); } else v = (uint8_t)(v + 1); }
+                  c->_flag_Z = !v; c->_flag_N = (v >> 7) & 1;
+                  interp_bridge_io_write8(c, bank, a16, v); }
+              }
+              interp_bridge_io_end(c);
+              memcpy(&cg, c, sizeof cg); memcpy(got, g_cio_ev, sizeof got); ngot = g_cio_n; clk_got = c->master_cycles - 100000;
+            }
+          }
+          g_cio_rec = 0;
+        }
+        cases++;
+        /* the instruction's whole charge: the interpreter's clock after INSN+RTS less after NOP+RTS, plus the NOP's own */
+        { const uint64_t want = clk_ref - clk_nop + cpu_region_speed(0x008000) + 6u;
+          CHECK(clk_got == want, "S-CIO %s %s $%04X dl=%d: charge %llu exp %llu", F->name, wide ? "m16" : "m8", (unsigned)target, dl,
+                (unsigned long long)clk_got, (unsigned long long)want); }
+        /* events: same accesses, values, leads and clocks */
+        int same = nref == ngot;
+        for (unsigned i = 0; same && i < nref; i++)
+          same = ref[i].adr == got[i].adr && ref[i].write == got[i].write && ref[i].value == got[i].value &&
+                 ref[i].lead == got[i].lead && ref[i].clock == got[i].clock;
+        CHECK(same, "S-CIO %s %s $%04X dl=%d: device events differ (ref %u got %u; first ref adr=%06X w=%d v=%02X lead=%u clk=%llu / got adr=%06X w=%d v=%02X lead=%u clk=%llu)",
+              F->name, wide ? "m16" : "m8", (unsigned)target, dl, nref, ngot,
+              nref ? (unsigned)ref[0].adr : 0, nref ? ref[0].write : 0, nref ? ref[0].value : 0, nref ? (unsigned)ref[0].lead : 0, nref ? (unsigned long long)ref[0].clock : 0ull,
+              ngot ? (unsigned)got[0].adr : 0, ngot ? got[0].write : 0, ngot ? got[0].value : 0, ngot ? (unsigned)got[0].lead : 0, ngot ? (unsigned long long)got[0].clock : 0ull);
+        CHECK(cg.A == cr.A && cg.X == cr.X && cg.Y == cr.Y && cg._flag_Z == cr._flag_Z && cg._flag_N == cr._flag_N && cg._flag_C == cr._flag_C,
+              "S-CIO %s %s $%04X: registers differ A %04X/%04X X %04X/%04X Z %d/%d N %d/%d C %d/%d", F->name, wide ? "m16" : "m8", (unsigned)target,
+              cg.A, cr.A, cg.X, cr.X, cg._flag_Z, cr._flag_Z, cg._flag_N, cr._flag_N, cg._flag_C, cr._flag_C);
+      }
+      /* what stays with the interpreter */
+      { memset(RAM, 0, MEMSZ); init_cpu(); g_c.emulation = 0;
+        static const uint16_t refused[] = { 0x4202, 0x4203, 0x4204, 0x4205, 0x4206, 0x420B, 0x420C, 0x420D, 0x4214, 0x4215, 0x4216, 0x4217,
+                                            0x2200, 0x2209, 0x3000, 0x37FF, 0x4380, 0x5000 };
+        for (unsigned i = 0; i < sizeof refused / sizeof *refused; i++)
+          CHECK(interp_bridge_io_ok(&g_c, refused[i], 0, 1, 1) == 0 && interp_bridge_io_ok(&g_c, refused[i], 0, 1, 0) == 0,
+                "S-CIO $%04X must stay with the interpreter", refused[i]);
+        CHECK(interp_bridge_io_ok(&g_c, 0x2140, 0, 1, 0) == 1 && interp_bridge_io_ok(&g_c, 0x1FFF, 0, 1, 0) == 1, "S-CIO plain accesses allowed");
+        CHECK(interp_bridge_io_ok(&g_c, 0x2140, 0x01, 1, 0) == 0, "S-CIO bank mismatch refused");
+        CHECK(interp_bridge_io_ok(&g_c, 0x00FFFF, 0, 2, 0) == 0, "S-CIO word across the page edge refused");
+        CHECK(interp_bridge_io_ok(&g_c, 0x1FFF, 0, 2, 0) == 0, "S-CIO word from WRAM into $2000 (not a register we run) refused");
+        CHECK(interp_bridge_io_ok(&g_c, 0x2140, 0, 2, 0) == 1 && interp_bridge_io_ok(&g_c, 0x20FF, 0, 2, 0) == 0 && interp_bridge_io_ok(&g_c, 0x217F, 0, 2, 0) == 0, "S-CIO APU word allowed, $20FF/$2100 word not (the first byte is not ours)");
+                g_c.emulation = 1;
+        CHECK(interp_bridge_io_ok(&g_c, 0x2140, 0, 1, 0) == 0, "S-CIO emulation mode refused");
+        g_c.emulation = 0; g_test_snes.aluCtr = 3;
+        CHECK(interp_bridge_io_ok(&g_c, 0x2140, 0, 1, 0) == 0, "S-CIO multiply/divide in flight refused");
+        g_test_snes.aluCtr = 0; }
+      printf("S-CIO compiled I/O vs interpreted instruction: %u cases\n", cases);
+    }
 
     printf("\n==== interp_bridge Phase-1: %d/%d checks passed ====\n", g_check - g_fail, g_check);
     if (g_fail) { printf("RESULT: FAIL (%d)\n", g_fail); return 1; }

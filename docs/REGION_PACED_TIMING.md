@@ -87,6 +87,19 @@ pointer exactly once through paced bus helpers, cache it, and preserve full
 operations remain interpreted. The [pointer fixture](../tests/v2/test_region_pointers.py)
 checks all six modes against the actual interpreter, including refusal paths.
 
+Compiled I/O (architecture Rule 3). A direct-mode load/store/ALU/RMW whose effective address falls in the register window
+runs a second body inside its guard instead of unwinding: `interp_bridge_io_ok` decides (register class, no multiply/divide in
+flight, native mode, no word across a page edge), then the emitted code calls `interp_bridge_io_begin` (the refresh the
+interpreter's step settles first), the usual instruction begin and publish, `interp_bridge_io_precharge` (the interpreter's
+bus-timing window with the fetch cycles in it; the static charge is noted as the paced code notes it but not paid yet), the
+accesses through `interp_bridge_io_read8/16`, `write8/16` (the interpreter's own bus functions, so the same APU flush, claimed
+16-bit accesses, epochs and `cpu_read8`/`cpu_write8`), and `interp_bridge_io_end`, which pays the instruction's whole charge
+once. The clock stays at the instruction's start while it runs, and the bus-cycle counters give the devices the same lead
+(`interp_bridge_access_lead`) as for an interpreted instruction. `SNESRECOMP_COMPILED_IO=0` restores the handback for every
+class. Kept with the interpreter (`io_ok` false): $4202-$4206, $4214-$4217 (the multiply/divide unit numbers the interpreter's
+cycles), $420B-$420D (DMA/HDMA start and memory speed need the interpreter's edge info), coprocessor windows, pointer modes.
+Unit test: `S-CIO` in tests/interp816/bridge_test.c compares each form against the interpreted instruction.
+
 MMIO guards do not access a device register to decide whether to fall back.
 The pointer preview does not change open bus, clocks or memory. This preserves
 side effects and leaves unmodeled device-access timing to the interpreter.

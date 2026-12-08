@@ -30,7 +30,7 @@ def test_block_mode_merges_the_run_and_keeps_the_per_instruction_path(monkeypatc
     head = c[c.index("L_8000_M1X1:"):c.index("L_8000_M1X1_i:")]
     assert "CPU_AOT_BLK_FITS" in head and head.count("cpu->cycles +=") == 1 and "cpu_aot_insn_begin" not in head
     assert "goto L_8004_M1X1;" in head                               # continues at the STA
-    assert c.count("cpu_aot_insn_begin") == 5                         # every instruction still has its own block
+    assert c.count("cpu_aot_insn_begin") == 6                         # every instruction still has its own block (the STA has two bodies: the compiled-I/O one inside its register guard)
 
 
 def test_block_mode_leaves_lone_instructions_alone(monkeypatch):

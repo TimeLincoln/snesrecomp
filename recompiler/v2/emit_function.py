@@ -2725,7 +2725,7 @@ def emit_function(rom: bytes, bank: int, start: int,
         _cyc_const = _block_cycle_const(block_per_insn_ir.get(key, []))
         _paced_plan = None
         if region_paced:
-            from v2.region_pacing import plan, mmio_guard, inplace_ok
+            from v2.region_pacing import plan, mmio_guard, inplace_ok, io_access, io_body, data_bytes
             _pairs = block_per_insn_ir.get(key, [])
             if len(_pairs) == 1:
                 _insn = _pairs[0][0]
@@ -2742,6 +2742,18 @@ def emit_function(rom: bytes, bank: int, start: int,
                 f'0x{block_pc24:06X}u, _entry_s, _hrv);')
             for _prefix_line in _paced_plan[2]:
                 src.append('    ' + _prefix_line.replace('@FALLBACK@', _pointer_fallback))
+            _fetch_last = rom_offset(bank, (_insn.addr + _insn.length - 1) & 0xFFFF)
+            # The instruction's begin (shared by the ordinary path and the compiled-I/O path): the open-bus latch of the last fetch;
+            # compiled from here on, reported as the interpreter reports each instruction (the bridge's PC hook); published at its
+            # start with the addresses computed here from the registers (v2/bus_pattern.py), not decoded at run time.
+            _begin_lines = [f'cpu->open_bus = 0x{rom[_fetch_last]:02X}u; /* last opcode/operand fetch */',
+                            f'cpu_aot_insn_begin(cpu, 0x{block_pc24 & 0xFFFF:04X}u);']
+            _pub_ops = [rom[rom_offset(bank, (_insn.addr + 1 + _k) & 0xFFFF)] for _k in range(min(3, _insn.length - 1))
+                        if rom_offset(bank, (_insn.addr + 1 + _k) & 0xFFFF) < len(rom)]
+            _pub = bus_pattern.pub_stmt(_insn.opcode, bytes(_pub_ops), 1 if _insn.m_flag else 0, 1 if _insn.x_flag else 0, block_pc24) \
+                if _board_consumes else None
+            if _pub:
+                _begin_lines.append(_pub)
             _guard = mmio_guard(_insn)
             if _guard:
                 _next_goto = None
@@ -2755,6 +2767,23 @@ def emit_function(rom: bytes, bank: int, start: int,
                     # code inside this frame (no unwind), then continue at the
                     # next instruction. 0 = not eligible now: hand back as before.
                     src.append(f'    if ({_guard}) {{')
+                    _io = io_access(_insn)
+                    if _io:
+                        # Rule 3: the compiled instruction makes the register access itself (runtime/interp_bridge.c, "Compiled I/O"),
+                        # unless the access is one the interpreter keeps (interp_bridge_io_ok).
+                        _ea, _bk, _w, _kind = _io
+                        _internal = (_cyc_const - _insn.length - data_bytes(_insn)) * 6
+                        src.append(f'      if (interp_bridge_io_ok(cpu, {_ea}, {_bk}, {_w}, {_kind})) {{')
+                        src.append('        interp_bridge_io_begin(cpu);')
+                        for _ln in _begin_lines:
+                            src.append('        ' + _ln)
+                        src.append(f'        interp_bridge_io_precharge(cpu, {_transfer_target_expr(block_pc24, False)}, {_insn.length}, {_internal});')
+                        if _cyc_const:
+                            src.append(f'        cpu->cycles += {_cyc_const};')
+                        for _ln in io_body(_paced_plan[1], _kind == 2):
+                            if _ln.strip():
+                                src.append('        ' + _ln.strip())
+                        src.append('      }')
                     src.append(f'      if (interp_bridge_step_in_place(cpu, {_transfer_target_expr(block_pc24, False)}, {_insn.length})) {_next_goto}')
                     src.append('      RecompStackPop();')
                     src.append(f'      return interp_tier_dispatch_tail(cpu, {_transfer_target_expr(block_pc24, False)}, '
@@ -2763,18 +2792,8 @@ def emit_function(rom: bytes, bank: int, start: int,
                     src.append(f'    if ({_guard}) {{ RecompStackPop();')
                     src.append(f'      return interp_tier_dispatch_tail(cpu, {_transfer_target_expr(block_pc24, False)}, '
                                f'0x{block_pc24:06X}u, _entry_s, _hrv); }} /* MMIO remains authoritative LLE */')
-            _fetch_last = rom_offset(bank, (_insn.addr + _insn.length - 1) & 0xFFFF)
-            src.append(f'    cpu->open_bus = 0x{rom[_fetch_last]:02X}u; /* last opcode/operand fetch */')
-            # Compiled from here on: reported as the interpreter reports each
-            # instruction (the bridge's PC hook).
-            src.append(f'    cpu_aot_insn_begin(cpu, 0x{block_pc24 & 0xFFFF:04X}u);')
-            # Published at its start with the addresses computed here from the registers (v2/bus_pattern.py), not decoded at run time.
-            _pub_ops = [rom[rom_offset(bank, (_insn.addr + 1 + _k) & 0xFFFF)] for _k in range(min(3, _insn.length - 1))
-                        if rom_offset(bank, (_insn.addr + 1 + _k) & 0xFFFF) < len(rom)]
-            _pub = bus_pattern.pub_stmt(_insn.opcode, bytes(_pub_ops), 1 if _insn.m_flag else 0, 1 if _insn.x_flag else 0, block_pc24) \
-                if _board_consumes else None
-            if _pub:
-                src.append('    ' + _pub)
+            for _ln in _begin_lines:
+                src.append('    ' + _ln)
         if _cyc_const:
             src.append(f'    cpu->cycles += {_cyc_const};')
             _spd_expr, _spd_const = _block_speed(bank, key.pc)

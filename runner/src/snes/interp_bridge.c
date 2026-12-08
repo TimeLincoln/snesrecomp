@@ -6768,6 +6768,114 @@ int interp_bridge_step_in_place(CpuState *cpu, uint32_t pc24, unsigned len) {
     return 1;
 }
 
+/* ---- Compiled I/O (architecture Rule 3: compiled code does its own I/O) ----
+ * A region-paced data instruction whose effective address falls in the register window ($2000-$5FFF of a system bank) used to
+ * unwind to the interpreter (the guard in recompiler/v2/region_pacing.py mmio_guard). With interp_bridge_io_ok true the
+ * compiled instruction makes the access itself, through the very functions the interpreter's bus uses (bridge_bus_read/
+ * bridge_bus_write and their word forms, so the same APU flush, epochs, claimed 16-bit accesses and cpu_read8/cpu_write8
+ * underneath), and at the access's own time: the clock stays at the instruction's START while it runs (the interpreter charges
+ * it after the opcode), the bus-cycle counters hold the fetch cycles and the earlier accesses (bridge_timing_bus), so
+ * interp_bridge_access_lead gives the device the same lead as for an interpreted instruction. The instruction's whole charge
+ * (fetches, accesses, internal cycles, dynamic extras) is paid once at its end (interp_bridge_io_end). SNESRECOMP_COMPILED_IO=0
+ * restores the handback for every class.
+ * What stays with the interpreter (interp_bridge_io_ok false): registers whose side effects need the interpreter's cycle
+ * numbering or edge info ($4202-$4206 and $4214-$4217 multiply/divide unit, $420B/$420C/$420D DMA/HDMA start and memory speed),
+ * every register outside the allowed list (coprocessor windows), a multiply/divide in flight, emulation mode, and a word that
+ * crosses a bank or page edge. */
+static int s_cio_mode = -1;
+static struct {
+    uint64_t extra, internal;
+    int sa1_log, apu_driving;
+} s_cio;
+
+static int cio_on(void) {
+    if (s_cio_mode < 0) {
+        const char *e = getenv("SNESRECOMP_COMPILED_IO");
+        s_cio_mode = !(e && e[0] == '0');
+    }
+    return s_cio_mode;
+}
+
+/* kind: 0 read, 1 write, 2 read-modify-write. The register classes compiled code runs itself, one class per step of the job. */
+static int cio_reg_ok(uint16_t a, int kind) {
+    (void)kind;
+    if (a >= 0x2140 && a < 0x2180) return 1;                    /* the APU ports (and their mirrors) */
+    return 0;
+}
+
+int interp_bridge_io_ok(CpuState *cpu, uint32_t ea, uint8_t bank, unsigned width, unsigned kind) {
+    if (!cio_on() || !g_snes || cpu->emulation || s_interp_running || s_interp_bus_timing_active) return 0;
+    if ((uint8_t)(ea >> 16) != bank || (bank & 0x7Fu) >= 0x40u) return 0;
+    if (width > 1 && (ea & 0xFFFFu) == 0xFFFFu) return 0;
+    if (g_snes->aluCtr) return 0;                              /* the unit's steps are numbered in the interpreter's cycles */
+    for (unsigned i = 0; i < width; i++) {
+        const uint16_t a = (uint16_t)(ea + i);
+        if (a >= 0x2000 && a < 0x6000 && !cio_reg_ok(a, (int)kind)) return 0;
+    }
+    return 1;
+}
+
+/* At the instruction's start, before its begin hook: what the interpreter's step does first (the refresh stall owed). */
+void interp_bridge_io_begin(CpuState *cpu) {
+    (void)cpu;
+    snes_refresh_charge();
+}
+/* After the begin hook (and the instruction's publish, which needs the cart's log hooks as the compiled path has them): the
+ * interpreter's own bus-timing window with the fetch cycles in it (the leads count bus cycles only), and the static charge noted
+ * as the paced code notes it (fetches plus internal cycles) but paid at the end. */
+void interp_bridge_io_precharge(CpuState *cpu, uint32_t pc24, unsigned len, uint64_t internal_clocks) {
+    s_cio.sa1_log = s_sa1_log; s_sa1_log = 0;   /* the instruction's own entry is the compiled publish, not the interpreter's per-cycle log */
+    s_cio.apu_driving = g_interp_apu_driving; g_interp_apu_driving = 1;
+    s_cio.extra = 0; s_cio.internal = internal_clocks;
+    s_interp_bus_master = 0; s_interp_bus_cycles = 0; s_interp_idle_master = 0; s_ncycles = 0;
+    s_interp_bus_cpu = cpu;
+    s_access_adr = 0;
+    s_interp_bus_timing_active = 1;
+    for (unsigned i = 0; i < len; i++)
+        bridge_timing_bus((pc24 & 0xFF0000u) | ((pc24 + i) & 0xFFFFu), true);
+    if (__builtin_expect(g_cpu_aot_note_hook != NULL, 0))
+        g_cpu_aot_note_hook(cpu, CPU_AOT_NOTE_CHARGE, 0, (uint16_t)(s_interp_bus_master + internal_clocks));
+}
+void interp_bridge_io_extra(CpuState *cpu, uint64_t clocks) {
+    if (__builtin_expect(g_cpu_aot_note_hook != NULL, 0))
+        g_cpu_aot_note_hook(cpu, CPU_AOT_NOTE_CHARGE, 0, (uint16_t)clocks);
+    s_cio.extra += clocks;
+}
+uint8_t interp_bridge_io_read8(CpuState *cpu, uint8_t bank, uint16_t addr) {
+    if (__builtin_expect(g_cpu_aot_note_hook != NULL, 0)) g_cpu_aot_note_hook(cpu, CPU_AOT_NOTE_R8, bank, addr);
+    return bridge_bus_read(cpu, ((uint32_t)bank << 16) | addr);
+}
+uint16_t interp_bridge_io_read16(CpuState *cpu, uint8_t bank, uint16_t addr) {
+    if (__builtin_expect(g_cpu_aot_note_hook != NULL, 0)) g_cpu_aot_note_hook(cpu, CPU_AOT_NOTE_R16, bank, addr);
+    const uint32_t lo = ((uint32_t)bank << 16) | addr, hi = lo + 1u;
+    uint16_t v;
+    if (bridge_bus_read_word(cpu, lo, hi, &v)) return v;
+    const uint8_t l = bridge_bus_read(cpu, lo);
+    return (uint16_t)(l | ((uint16_t)bridge_bus_read(cpu, hi) << 8));
+}
+void interp_bridge_io_write8(CpuState *cpu, uint8_t bank, uint16_t addr, uint8_t v) {
+    if (__builtin_expect(g_cpu_aot_note_hook != NULL, 0)) g_cpu_aot_note_hook(cpu, CPU_AOT_NOTE_W8, bank, addr);
+    bridge_bus_write(cpu, ((uint32_t)bank << 16) | addr, v);
+}
+/* `reversed`: a read-modify-write's write-back (high byte first when the pair is not claimed as one word). */
+void interp_bridge_io_write16(CpuState *cpu, uint8_t bank, uint16_t addr, uint16_t v, unsigned reversed) {
+    if (__builtin_expect(g_cpu_aot_note_hook != NULL, 0)) g_cpu_aot_note_hook(cpu, CPU_AOT_NOTE_W16, bank, addr);
+    const uint32_t lo = ((uint32_t)bank << 16) | addr, hi = lo + 1u;
+    if (bridge_bus_write_word(cpu, lo, hi, v, reversed != 0)) return;
+    if (reversed) { bridge_bus_write(cpu, hi, (uint8_t)(v >> 8)); bridge_bus_write(cpu, lo, (uint8_t)v); }
+    else { bridge_bus_write(cpu, lo, (uint8_t)v); bridge_bus_write(cpu, hi, (uint8_t)(v >> 8)); }
+}
+/* The instruction ends: pay its whole charge at once, as the paced path's pieces add up to. */
+void interp_bridge_io_end(CpuState *cpu) {
+    s_interp_bus_timing_active = 0;
+    s_access_adr = 0;
+    s_sa1_log = s_cio.sa1_log;
+    g_interp_apu_driving = s_cio.apu_driving;
+    const uint64_t total = s_interp_bus_master + s_cio.internal + s_cio.extra;
+    cpu_clock_charge(cpu, total);
+    if (g_cpu_aot_master_credit_hook) g_cpu_aot_master_credit_hook(cpu, total);
+}
+
 /* Upgrade of an unresolved tail-dispatch site (one that would otherwise call
  * cpu_unresolved_abandon_balanced): run the target instead of dropping it. On
  * a clean return the routine's RTS/RTL has balanced the stack; on a bail fall
