@@ -171,3 +171,22 @@ def test_apu_class_unchanged():
     r = _rec("AD4021 D0FB")
     assert r and r.kind == 'apu' and r.beam_regs == ()
 
+
+def test_beam_hook_line(monkeypatch):
+    monkeypatch.delenv('SNESRECOMP_BEAM_WAIT', raising=False)
+    monkeypatch.delenv('SNESRECOMP_EMIT_BEAM_LAPS', raising=False)
+    _, rom, close = _insns("AD1242 10FB")
+    h = P.hook_line(rom, 0, AT, close, 1, 1)
+    # the lap that just ended must have run whole, in this frame, with no interrupt since (the idle skip's guard)
+    assert h == ("if (_idle_last == 0x008100u && _idle_irq == interp_bridge_edge_irq_count()) interp_bridge_beam_wait(cpu, 0x008100u); "
+                 "_idle_last = 0x008100u; _idle_irq = interp_bridge_edge_irq_count();")
+    assert P.hook_kind(rom, 0, AT, close, 1, 1) == 'beam'
+    monkeypatch.setenv('SNESRECOMP_BEAM_WAIT', '0')
+    assert P.hook_line(rom, 0, AT, close, 1, 1) is None
+    monkeypatch.setenv('SNESRECOMP_EMIT_BEAM_LAPS', '1')
+    assert P.hook_line(rom, 0, AT, close, 1, 1) == "interp_bridge_beam_lap(cpu, 0x008100u);"
+    monkeypatch.delenv('SNESRECOMP_BEAM_WAIT')
+    assert P.hook_line(rom, 0, AT, close, 1, 1).startswith("interp_bridge_beam_lap(cpu, 0x008100u); if (_idle_last")
+    # a read-to-clear loop that stays on a set flag gets no hook
+    _, rom2, close2 = _insns("AD1042 30FB")
+    assert P.hook_line(rom2, 0, AT, close2, 1, 1) is None

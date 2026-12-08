@@ -289,9 +289,22 @@ def hook_line(rom: bytes, bank: int, head: int, close: int, m: int, x: int) -> O
     return f"interp_bridge_port_wait(cpu, 0x{(bank << 16) | head:06X}u);"
 
 
+def beam_enabled() -> bool:
+    """SNESRECOMP_BEAM_WAIT: on by default; =0 emits no beam-wait hook (the runtime switch of the same name also turns the wait off)."""
+    return os.environ.get('SNESRECOMP_BEAM_WAIT', '') != '0'
+
+
 def beam_hook_line(bank: int, head: int) -> Optional[str]:
-    """The statement the emitter puts on the taken edge of a beam-status loop, or None. Only the measurement build
-    (SNESRECOMP_EMIT_BEAM_LAPS=1) emits one: it counts laps per loop, printed at exit. A normal build has no call."""
+    """The statement the emitter puts on the taken edge of a beam-status loop, or None.
+
+    The lap that just ended must have run whole, in this frame, with no interrupt taken since (the same guard as the idle skip,
+    v2/idle_skip.py): a frame entered mid-lap has not left the registers a whole lap leaves."""
+    h = f"0x{(bank << 16) | head:06X}u"
+    count = ''
     if os.environ.get('SNESRECOMP_EMIT_BEAM_LAPS', '') == '1':
-        return f"interp_bridge_beam_lap(cpu, 0x{(bank << 16) | head:06X}u);"
-    return None
+        count = f"interp_bridge_beam_lap(cpu, {h}); "      # measurement build: laps per loop, printed at exit
+    if not beam_enabled():
+        return count.strip() or None
+    return (f"{count}if (_idle_last == {h} && _idle_irq == interp_bridge_edge_irq_count()) "
+            f"interp_bridge_beam_wait(cpu, {h}); "
+            f"_idle_last = {h}; _idle_irq = interp_bridge_edge_irq_count();")
