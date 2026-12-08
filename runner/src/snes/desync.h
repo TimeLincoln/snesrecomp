@@ -48,8 +48,11 @@ static inline int desync_audit(void) {
 }
 /* Where the reports go: stderr, or with SNESRECOMP_TIMING_AUDIT=<path> the file <path>.<pid> (a header line names the run's save
  * directory, ref and tier switches), so a gate's filtered run log does not lose their context. */
+/* One handle for the whole program: a static inline's own static would give every translation unit its own FILE, each opening (and
+ * truncating) the same file. */
+__attribute__((weak)) FILE *g_desync_audit_f;
 static inline FILE *desync_audit_file(void) {
-  static FILE *f;
+  FILE *f = g_desync_audit_f;
   if (f) return f;
   const char *e = getenv("SNESRECOMP_TIMING_AUDIT");
   if (!e || !*e || (e[0] == '1' && !e[1])) return stderr;
@@ -57,6 +60,7 @@ static inline FILE *desync_audit_file(void) {
   snprintf(name, sizeof name, "%s.%ld", e, (long)getpid());
   f = fopen(name, "w");
   if (!f) return stderr;
+  g_desync_audit_f = f;
   const char *sd = getenv("SNESRECOMP_SAVE_DIR"), *rf = getenv("SNESRECOMP_TIMING_REF"), *lb = getenv("SNESRECOMP_LLE_BOUNCE"),
              *sc = getenv("SNESRECOMP_SA1_COMPILED");
   fprintf(f, "RUN save_dir=%s ref=%s lle_bounce=%s sa1_compiled=%s\n", sd ? sd : "-", rf ? rf : "-", lb ? lb : "-", sc ? sc : "-");

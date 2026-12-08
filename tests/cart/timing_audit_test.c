@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "snes/cart.h"
 #include "snes/cpu_log.h"
@@ -23,7 +24,9 @@ static void check(int cond, const char *what) {
 }
 
 int main(void) {
-  setenv("SNESRECOMP_TIMING_AUDIT", "1", 1);
+  char path[256];
+  snprintf(path, sizeof path, "/tmp/timing_audit_test.%ld", (long)getpid());
+  setenv("SNESRECOMP_TIMING_AUDIT", path, 1);
   setenv("SNESRECOMP_TIMING_AUDIT_N", "2", 1);
   static Cart cart;
   memset(&cart, 0, sizeof cart);
@@ -33,6 +36,18 @@ int main(void) {
   check(g_desync[DESYNC_LOG_ORDER] == 5, "five out-of-order appends are counted and none aborts");
   check(g_desync_reports[DESYNC_LOG_ORDER] == 5, "every report is counted, the first two printed");
   check(!cpu_log_check_clock(&cart, 5000, 0) && g_desync_reports[DESYNC_LOG_AHEAD] == 1, "a clock ahead of the log is a counted report");
+  /* the report file is one for every translation unit: a line this unit writes must not truncate what cart.c wrote */
+  fprintf(desync_audit_file(), "MARK from the test unit\n");
+  fflush(NULL);
+  {
+    char name[300], line[512]; int cpulog = 0, mark = 0;
+    snprintf(name, sizeof name, "%s.%ld", path, (long)getpid());
+    FILE *f = fopen(name, "r");
+    while (f && fgets(line, sizeof line, f)) { cpulog += strncmp(line, "CPULOG:", 7) == 0; mark += strncmp(line, "MARK", 4) == 0; }
+    if (f) fclose(f);
+    remove(name);
+    check(cpulog >= 2 && mark == 1, "reports of two translation units land in one file");
+  }
   if (g_failures) return 1;
   puts("timing_audit_test ok");
   return 0;
