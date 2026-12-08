@@ -93,7 +93,10 @@ static void rtl_desync_exit_keys(char *buf, size_t size) {
   if (n < size) n += (size_t)snprintf(buf + n, size - n, "},\"catchup_empty\":%llu,\"catchup_noop\":%llu,\"coproc_catchups\":{",
                                      (unsigned long long)g_desync[DESYNC_CATCHUP_EMPTY], (unsigned long long)g_desync[DESYNC_CATCHUP_NOOP]);
   uint64_t cu[CART_CHIP_CU_REASONS][2];
+  memset(cu, 0, sizeof cu);
+#if DESYNC_POLL   /* the per-reason catch-up counts are kept in check and probe builds only (a release build's cost) */
   cart_chip_catchup_stats(cu);
+#endif
   first = true;
   for (int r = 0; r < CART_CHIP_CU_REASONS && n < size; r++) {
     if (!cu[r][0] && !cu[r][1]) continue;

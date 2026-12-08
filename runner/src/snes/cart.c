@@ -227,15 +227,18 @@ static void cart_catch_up_why(Cart *cart, unsigned why) {
   const uint64_t target = cart->lazyTarget;
   cart->lazyTarget = 0;
   uint64_t clk = cart_chip_clock(cart);
-  s_chip_cu[why][target <= clk]++;
 #if DESYNC_POLL
   if (why == 5 || why == 6) desync_poll_catchup(cart->superfx ? 0 : cart->cx4 ? 1 : cart->dsp1 ? 2 : 3, s_acc_adr, s_acc_write);
 #endif
   if (target > clk && target - clk <= CART_LAZY_CHUNK) {   /* the usual span: one call */
+#if DESYNC_POLL
+    s_chip_cu[why][0]++;
+#endif
     cart_chip_sync(cart, target);
     cart_link_ack_chip(cart);
     return;
   }
+  s_chip_cu[why][target <= clk]++;   /* the rare spans */
   while (clk < target) {
     const uint64_t step = target - clk > CART_LAZY_CHUNK ? clk + CART_LAZY_CHUNK : target;
     cart_chip_sync(cart, step);
@@ -577,9 +580,9 @@ static void cpu_log_admit(Cart *cart, uint64_t start, uint32_t length, uint32_t 
   /* A DRAM refresh inside a general DMA that an HDMA halt of the same stretch has been logged past (both fall at one point):
    * it takes the bus where the log ends, nothing published is moved. */
   if (kind == SA1_CPU_CYCLE_REFRESH && cart->logCount && start < cart->logLastStart) start = cart->logEnd;
+#if CPU_LOG_CHECK
   if (cart->logCount && start < cart->logLastStart) {
     desync_note(DESYNC_LOG_ORDER);
-#if CPU_LOG_CHECK
     static int count_only = -1;
     if (count_only < 0) count_only = getenv("SNESRECOMP_LOG_CHECK_COUNT") != NULL;
     cart->logOrderViolations++;
@@ -593,9 +596,7 @@ static void cpu_log_admit(Cart *cart, uint64_t start, uint32_t length, uint32_t 
       if (rtl_timing_audit_context && desync_audit()) rtl_timing_audit_context(out, "log_order");
     }
     if (!count_only && !desync_audit()) abort();
-#endif
   }
-#if CPU_LOG_CHECK
   {
     const uint32_t k = cart->logCount & 63;
     cart->logRecent[k].start = start; cart->logRecent[k].length = length;

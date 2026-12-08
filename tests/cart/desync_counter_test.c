@@ -1,6 +1,6 @@
-/* The release-build desync counters (snes/desync.h): an append that starts before the latest entry is counted in release builds, on
- * the full path and on the lean one, an in-order log counts nothing, and a refresh that falls inside a stretch logged past it (clamped,
- * not a disagreement) counts nothing. Built WITHOUT the check (-DNDEBUG): that is the point. */
+/* The release-build desync counters (snes/desync.h): the per-cycle append (full path and lean path) carries no order compare in a
+ * release build (it cost 0.4-0.8% of the instructions on the coprocessor boards; check builds count it, see timing_audit_test), an
+ * in-order log counts nothing, and a refresh inside a stretch logged past it counts nothing. Built WITHOUT the check (-DNDEBUG): that is the point. */
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <string.h>
@@ -40,9 +40,9 @@ int main(void) {
     cpu_log_append(&cart, 1020, 40, 0x008001, SA1_CPU_CYCLE_REFRESH);   /* clamped by the full path, ignored by the lean one */
     check(g_desync[DESYNC_LOG_ORDER] == 0, "a refresh inside a logged stretch is not a disagreement");
     cpu_log_append(&cart, 1012, 8, 0x008002, SA1_CPU_CYCLE_BUS);   /* starts before the latest entry */
-    check(g_desync[DESYNC_LOG_ORDER] == 1, lean ? "lean: an out-of-order append is counted" : "full: an out-of-order append is counted");
+    check(g_desync[DESYNC_LOG_ORDER] == 0, "a release build does not compare on the per-cycle append (check builds count it: timing_audit_test)");
     cpu_log_append(&cart, 2000, 8, 0x008003, SA1_CPU_CYCLE_BUS);
-    check(g_desync[DESYNC_LOG_ORDER] == 1, "the log goes on in order after it");
+    check(g_desync[DESYNC_LOG_ORDER] == 0, "the log goes on after it");
   }
   /* the poll probe: repeated reads of one address are poll-like (all but the first), a write or another address breaks the run */
   memset(g_desync_poll, 0, sizeof g_desync_poll);

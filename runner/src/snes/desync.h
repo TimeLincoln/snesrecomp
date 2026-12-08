@@ -1,6 +1,8 @@
 /* Desync counters: every disagreement between the clock, the S-CPU's bus-time log and the interpreter's queue that the check
- * builds assert on, counted in release builds too. The count is one increment on the branch that is already failing, so a run
- * that agrees pays nothing. The exit line (common_cpu_infra.c) prints the nonzero kinds as "desync":{"name":n,...}; the
+ * builds assert on, counted in release builds too where the check sits on a path that is not per cycle. The count is one increment
+ * on the branch that is already failing, so a run that agrees pays nothing. Three checks sit on per-cycle paths (the log append's
+ * order compare, the interpreter's clock-versus-log compare at each instruction end, the per-reason chip catch-up counts): measured
+ * at +0.8% of the instructions on two coprocessor boards, they are counted in check builds only. The exit line (common_cpu_infra.c) prints the nonzero kinds as "desync":{"name":n,...}; the
  * catch-up counters are not disagreements, they are printed as "catchup_empty" and "catchup_noop".
  *
  * The array is a weak definition in every translation unit that includes this header (the linker keeps one), so a test or

@@ -478,15 +478,15 @@ static void bridge_sa1_insn_end(uint64_t own_clocks, uint64_t end, uint32_t next
     s_ses_active = false;
     s_ses_next_done = false;
     if (s_confirm.left) s_confirm.left--;
+#if CPU_LOG_CHECK   /* per interpreted instruction: counted in check builds only (a release build pays nothing) */
     if (g_snes && g_snes->cart) {   /* the clock never runs ahead of the log at an instruction boundary (cpu_log_check_clock's rule) */
         const uint64_t frontier = cpu_log_frontier(g_snes->cart);
         if (__builtin_expect(frontier && end > frontier, 0)) {
             desync_note(DESYNC_LOG_AHEAD);
-#if CPU_LOG_CHECK
             if (cpu_log_check_clock) cpu_log_check_clock(g_snes->cart, end, 0);
-#endif
         }
     }
+#endif
 }
 
 static void bridge_timing_bus(uint32_t adr, bool read) {
