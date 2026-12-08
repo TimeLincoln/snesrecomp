@@ -26,6 +26,9 @@ static void cart_link_report(void);
 static uint64_t s_chip_cu[CART_CHIP_CU_REASONS][2];
 void cart_chip_catchup_stats(uint64_t out[CART_CHIP_CU_REASONS][2]) { memcpy(out, s_chip_cu, sizeof s_chip_cu); }
 static void cart_catch_up_why(Cart *cart, unsigned why);
+#if DESYNC_POLL
+static uint32_t s_acc_adr; static int s_acc_write;
+#endif   /* the S-CPU access that asked for the catch-up (cart_sync_access) */
 static Cart *s_report_cart;
 static uint64_t cart_chip_clock(const Cart *cart);
 static int s_log_hash_on;
@@ -225,6 +228,9 @@ static void cart_catch_up_why(Cart *cart, unsigned why) {
   cart->lazyTarget = 0;
   uint64_t clk = cart_chip_clock(cart);
   s_chip_cu[why][target <= clk]++;
+#if DESYNC_POLL
+  if (why == 5 || why == 6) desync_poll_catchup(cart->superfx ? 0 : cart->cx4 ? 1 : cart->dsp1 ? 2 : 3, s_acc_adr, s_acc_write);
+#endif
   if (target > clk && target - clk <= CART_LAZY_CHUNK) {   /* the usual span: one call */
     cart_chip_sync(cart, target);
     cart_link_ack_chip(cart);
@@ -298,7 +304,12 @@ void cart_sync_coprocessors(Cart *cart, uint64_t master_clock) {
  * (cpu_log_access_time), read after the board's presync hook has published the cycles up to this access. A lazy chip is never
  * set back: an access earlier than the clock the chip was already synced to (a boundary sync at the end of an instruction or
  * block ran first) finds the chip ahead and observes it there. */
-static inline void cart_sync_access(Cart *cart) {
+static inline void cart_sync_access(Cart *cart, uint8_t bank, uint16_t adr, int write) {
+#if DESYNC_POLL
+  s_acc_adr = ((uint32_t)bank << 16) | adr; s_acc_write = write;
+#else
+  (void)bank; (void)adr; (void)write;
+#endif
   if (__builtin_expect(cart->sa1PresyncHook != NULL, 0)) cart->sa1PresyncHook();
   const uint64_t t = cpu_log_access_time(cart);
   if (!cart->sa1 && t < cart->lazyClock) {
@@ -1027,7 +1038,7 @@ uint8_t cart_read(Cart* cart, uint8_t bank, uint16_t adr) {
     case CART_EXLOROM: return cart_readLorom(cart, bank, adr);
     case CART_DSP1:
     case CART_DSP1_HIROM:
-      cart_sync_access(cart);
+      cart_sync_access(cart, bank, adr, 0);
       if (cart_is_dsp1_window(cart, bank, adr))
         return dsp1_read(cart->dsp1, cart_dsp1_register(cart, adr));
       if (cart->ramSize > 0 && cart_is_dsp1_sram_window(cart, bank, adr))
@@ -1038,7 +1049,7 @@ uint8_t cart_read(Cart* cart, uint8_t bank, uint16_t adr) {
 case CART_CX4:
       /* Catch the DSP up before observing it: unlike a command-level model,
        * an instruction-level Cx4 produces results as its clock advances. */
-      cart_sync_access(cart);
+      cart_sync_access(cart, bank, adr, 0);
       if (cart_is_cx4_window(cart, bank, adr)) {
         const uint8_t v = cx4_read(cart->cx4, adr);
         cx4_buslog_access(cart->cx4, cpu_log_access_time(cart), bank, adr, v, 0);
@@ -1051,7 +1062,7 @@ case CART_CX4:
         return cx4_read_vector_override(cart->cx4, adr);
       return cart_readLorom(cart, bank, adr);
     case CART_SDD1:
-      cart_sync_access(cart);
+      cart_sync_access(cart, bank, adr, 0);
       if (cart_is_sdd1_window(cart, bank, adr))
         return sdd1_read(cart->sdd1, adr);
       /* S-DD1 CPU-read decompression: when the CPU reads from $C0-$FF:$8000-$FFFF,
@@ -1075,11 +1086,11 @@ case CART_CX4:
     case CART_SUPERFX:
       if ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) &&
           adr >= 0x3000 && adr <= 0x32ff) {
-        cart_sync_access(cart);
+        cart_sync_access(cart, bank, adr, 0);
         return superfx_cpu_read_io(cart->superfx, adr);
       }
       if ((bank == 0x70 || bank == 0x71 || bank == 0xf0 || bank == 0xf1)) {
-        if (cart_sfx_ram_depends(cart->superfx)) cart_sync_access(cart);
+        if (cart_sfx_ram_depends(cart->superfx)) cart_sync_access(cart, bank, adr, 0);
         return superfx_cpu_read_ram(cart->superfx,
                                     ((uint32_t)(bank & 1) << 16) | adr, cart_cpu_open_bus(cart));
       }
@@ -1093,7 +1104,7 @@ case CART_CX4:
        * $701FFF`), so without this the game reads zeros for everything it
        * owns. */
       if (cart_is_superfx_ram_window(cart, bank, adr)) {
-        if (cart_sfx_ram_depends(cart->superfx)) cart_sync_access(cart);
+        if (cart_sfx_ram_depends(cart->superfx)) cart_sync_access(cart, bank, adr, 0);
         return superfx_cpu_read_ram(cart->superfx, adr & 0x1fff, cart_cpu_open_bus(cart));
       }
       /* CPU-visible ROM uses the GSU LoROM/linear mappings and observes the
@@ -1102,12 +1113,12 @@ case CART_CX4:
         uint8_t b = bank & 0x7f;
         uint32_t off = b < 0x40 ? ((uint32_t)b << 15) | (adr & 0x7fff)
                                 : ((uint32_t)(b - 0x40) << 16) | adr;
-        if (cart_sfx_rom_depends(cart->superfx)) cart_sync_access(cart);
+        if (cart_sfx_rom_depends(cart->superfx)) cart_sync_access(cart, bank, adr, 0);
         return superfx_cpu_read_rom(cart->superfx, off, 0);
       }
       return 0;
     case CART_SA1:
-      cart_sync_access(cart);
+      cart_sync_access(cart, bank, adr, 0);
       return sa1_cpu_read(cart->sa1, bank, adr, 0xff);
   }
   assert(0);
@@ -1126,7 +1137,7 @@ void cart_write(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val) {
       break;
     case CART_DSP1:
     case CART_DSP1_HIROM:
-      cart_sync_access(cart);
+      cart_sync_access(cart, bank, adr, 1);
       if (cart_is_dsp1_window(cart, bank, adr))
         dsp1_write(cart->dsp1, cart_dsp1_register(cart, adr), val);
       else if (cart->ramSize > 0 && cart_is_dsp1_sram_window(cart, bank, adr))
@@ -1137,7 +1148,7 @@ void cart_write(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val) {
         cart_writeLorom(cart, bank, adr, val);
       break;
 case CART_CX4:
-      cart_sync_access(cart);
+      cart_sync_access(cart, bank, adr, 1);
       if (cart_is_cx4_window(cart, bank, adr)) {
         cx4_buslog_access(cart->cx4, cpu_log_access_time(cart), bank, adr, val, 1);
         cx4_write(cart->cx4, adr, val);
@@ -1145,7 +1156,7 @@ case CART_CX4:
         cart_writeLorom(cart, bank, adr, val);
       break;
     case CART_SDD1:
-      cart_sync_access(cart);
+      cart_sync_access(cart, bank, adr, 1);
       if (cart_is_sdd1_window(cart, bank, adr)) {
         sdd1_write(cart->sdd1, adr, val);
         if ((adr & 0xf) >= 4) (void)cart_rom_pages_sync_map(cart);   /* $4804-$4807: the bank registers */
@@ -1155,19 +1166,19 @@ case CART_CX4:
     case CART_SUPERFX:
       if ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) &&
           adr >= 0x3000 && adr <= 0x32ff) {
-        cart_sync_access(cart);
+        cart_sync_access(cart, bank, adr, 1);
         superfx_cpu_write_io(cart->superfx, adr, val);
       } else if (bank == 0x70 || bank == 0x71 || bank == 0xf0 || bank == 0xf1) {
-        if (cart_sfx_ram_depends(cart->superfx)) cart_sync_access(cart);
+        if (cart_sfx_ram_depends(cart->superfx)) cart_sync_access(cart, bank, adr, 1);
         superfx_cpu_write_ram(cart->superfx,
                               ((uint32_t)(bank & 1) << 16) | adr, val);
       } else if (cart_is_superfx_ram_window(cart, bank, adr)) {
-        if (cart_sfx_ram_depends(cart->superfx)) cart_sync_access(cart);
+        if (cart_sfx_ram_depends(cart->superfx)) cart_sync_access(cart, bank, adr, 1);
         superfx_cpu_write_ram(cart->superfx, adr & 0x1fff, val);
       }
       break;
     case CART_SA1:
-      cart_sync_access(cart);
+      cart_sync_access(cart, bank, adr, 1);
       sa1_cpu_write(cart->sa1, bank, adr, val);
       if (adr >= 0x2220 && adr <= 0x2223 && (bank & 0x7f) < 0x40) (void)cart_rom_pages_sync_map(cart);   /* Super MMC bank registers */
       break;

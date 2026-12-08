@@ -2544,7 +2544,7 @@ static uint8_t sa1_cpu_read_impl(Sa1 *sa1, uint8_t bank, uint16_t address, uint8
     const bool reg = canonical < 0x40 && address >= 0x2200 && address < 0x2400;
     const bool mem = (canonical < 0x40 && ((address >= 0x3000 && address < 0x3800) || (address >= 0x6000 && address < 0x8000))) || (bank >= 0x40 && bank < 0x50);
     /* a verified loop writes no memory: what the S-CPU reads there is the same whatever the SA-1 has run */
-    if (reg || (mem && (sa1->wq_count || !loop_cert(sa1, sa1->sync_clock)))) { s_cu_why = reg ? 4 : (s_dma_read ? 14 : 5); sa1_catch_up(sa1); }
+    if (reg || (mem && (sa1->wq_count || !loop_cert(sa1, sa1->sync_clock)))) { s_cu_why = reg ? 4 : (s_dma_read ? 14 : 5); desync_poll_catchup(4, ((uint32_t)bank << 16) | address, 0); sa1_catch_up(sa1); }
   }
   if (canonical < 0x40 && address >= 0x2200 && address < 0x2400)
     result = io_read_cpu(sa1, address, open_bus);
@@ -2649,7 +2649,7 @@ void sa1_cpu_write(Sa1 *sa1, uint8_t bank, uint16_t address, uint8_t data) {
       if (sa1->wq_count > sa1->wq_max) sa1->wq_max = sa1->wq_count;
       return;
     }
-    if (reg || (mem && (loop_scpu_hits(sa1, bank, address, false) || !loop_cert(sa1, sa1->sync_clock)))) { s_cu_why = reg ? 12 : 13; sa1_catch_up(sa1); }
+    if (reg || (mem && (loop_scpu_hits(sa1, bank, address, false) || !loop_cert(sa1, sa1->sync_clock)))) { s_cu_why = reg ? 12 : 13; desync_poll_catchup(4, ((uint32_t)bank << 16) | address, 1); sa1_catch_up(sa1); }
   }
   if (loop_scpu_hits(sa1, bank, address, false)) { sa1->loop.cert = false; sa1->ext_writes++; }   /* after the catch-up: the SA-1 instructions before the write ran before it */
   uint8_t canonical = bank & 0x7f;

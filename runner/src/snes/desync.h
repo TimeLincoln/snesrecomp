@@ -71,6 +71,50 @@ static inline int desync_audit_report(enum DesyncKind k) {
 /* Both clocks, the log tail, the interpreter's pc and tier, the call path (common_cpu_infra.c; absent where a test links without it). */
 extern void rtl_timing_audit_context(FILE *out, const char *kind) __attribute__((weak));
 
+/* ---- Poll-loop probe: the S-CPU's catch-ups of a chip that are made by a pure poll (the ceiling of a general signal wait) ----
+ * Every catch-up an S-CPU access to a chip makes (Super FX, Cx4, DSP-1, S-DD1: the access catch-up; SA-1: the register/memory read
+ * and write catch-ups) is noted with the access's address and the site (the interpreter's pc, or the compiled function's name: compiled
+ * code keeps no pc). A catch-up is "poll-like" when it is a read of the address the chip's previous catch-up read, with no write to
+ * the chip between: the signature of a loop of reads and a branch (a loop that stores to the chip, or reads something else from it,
+ * is not counted). The first read of a loop is not counted, so the share is a floor. Printed in the exit line as "poll". */
+/* Compiled in check builds and with -DSNESRECOMP_POLL_PROBE=1 (a measurement build); a release build pays nothing (the probe's
+ * address bookkeeping on every chip access cost 0.8-1.3% of the instructions on the coprocessor boards). */
+#if DESYNC_CHECK_BUILD || defined(SNESRECOMP_POLL_PROBE)
+#define DESYNC_POLL 1
+#else
+#define DESYNC_POLL 0
+#endif
+enum { DESYNC_CHIPS = 5, DESYNC_SITES = 128 };   /* superfx, cx4, dsp1, sdd1, sa1 */
+typedef struct DesyncSite { uint32_t pc, adr; const char *fn; uint64_t n; } DesyncSite;
+typedef struct DesyncPoll {
+  uint64_t catchups, poll;
+  uint32_t prev_adr; uint8_t prev_read;
+  DesyncSite site[DESYNC_SITES];
+} DesyncPoll;
+__attribute__((weak)) DesyncPoll g_desync_poll[DESYNC_CHIPS];
+extern void rtl_poll_site(uint32_t *pc, const char **fn) __attribute__((weak));
+static inline void desync_poll_catchup(int chip, uint32_t adr24, int write) {
+#if !DESYNC_POLL
+  (void)chip; (void)adr24; (void)write;
+  return;
+#endif
+  DesyncPoll *p = &g_desync_poll[chip];
+  p->catchups++;
+  const int like = !write && p->prev_read && p->prev_adr == adr24;
+  p->prev_read = !write; p->prev_adr = adr24;
+  if (!like) return;
+  p->poll++;
+  uint32_t pc = 0; const char *fn = NULL;
+  if (rtl_poll_site) rtl_poll_site(&pc, &fn);
+  unsigned h = (unsigned)((pc * 2654435761u) ^ (adr24 * 40503u) ^ (unsigned)(uintptr_t)fn >> 4) % DESYNC_SITES;
+  for (unsigned i = 0; i < DESYNC_SITES; i++, h = (h + 1) % DESYNC_SITES) {
+    DesyncSite *t = &p->site[h];
+    if (t->n && (t->pc != pc || t->adr != adr24 || t->fn != fn)) continue;
+    t->pc = pc; t->adr = adr24; t->fn = fn; t->n++;
+    return;
+  }
+}
+
 static inline void desync_note(enum DesyncKind k) { g_desync[k]++; }
 
 static inline void desync_note_if(enum DesyncKind k, int cond) { g_desync[k] += cond != 0; }

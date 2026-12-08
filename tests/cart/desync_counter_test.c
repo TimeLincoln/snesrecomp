@@ -44,6 +44,16 @@ int main(void) {
     cpu_log_append(&cart, 2000, 8, 0x008003, SA1_CPU_CYCLE_BUS);
     check(g_desync[DESYNC_LOG_ORDER] == 1, "the log goes on in order after it");
   }
+  /* the poll probe: repeated reads of one address are poll-like (all but the first), a write or another address breaks the run */
+  memset(g_desync_poll, 0, sizeof g_desync_poll);
+  for (int i = 0; i < 4; i++) desync_poll_catchup(1, 0x007f5e, 0);
+  check(g_desync_poll[1].catchups == 4 && g_desync_poll[1].poll == 3, "four reads of one address: three poll-like");
+  desync_poll_catchup(1, 0x007f40, 1);
+  desync_poll_catchup(1, 0x007f5e, 0);
+  desync_poll_catchup(1, 0x007f5f, 0);
+  check(g_desync_poll[1].poll == 3, "a write and a read of another address do not continue the run");
+  check(g_desync_poll[0].catchups == 0, "the other chips are separate");
+  { uint64_t n = 0; for (int i = 0; i < DESYNC_SITES; i++) n += g_desync_poll[1].site[i].n; check(n == 3, "the sites hold the poll-like catch-ups"); }
   if (g_failures) return 1;
   puts("desync_counter_test ok");
   return 0;

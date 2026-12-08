@@ -100,8 +100,44 @@ static void rtl_desync_exit_keys(char *buf, size_t size) {
     n += (size_t)snprintf(buf + n, size - n, "%s\"%d\":[%llu,%llu]", first ? "" : ",", r, (unsigned long long)cu[r][0], (unsigned long long)cu[r][1]);
     first = false;
   }
-  if (n < size) snprintf(buf + n, size - n, "}");
+  if (n < size) n += (size_t)snprintf(buf + n, size - n, "}");
+#if DESYNC_POLL
+  if (n < size) n += (size_t)snprintf(buf + n, size - n, ",\"poll\":{");
+  /* the S-CPU's catch-ups of each chip made by an access, those that repeat the read of the chip's previous catch-up (pure poll loops), and
+   * the ten sites with most of them: "pc" the interpreter's pc, or "fn" the compiled function (compiled code keeps no pc) */
+  static const char *const chip[DESYNC_CHIPS] = {"superfx", "cx4", "dsp1", "sdd1", "sa1"};
+  first = true;
+  for (int c = 0; c < DESYNC_CHIPS && n < size; c++) {
+    const DesyncPoll *p = &g_desync_poll[c];
+    if (!p->catchups) continue;
+    n += (size_t)snprintf(buf + n, size - n, "%s\"%s\":{\"catchups\":%llu,\"poll\":%llu,\"top\":[", first ? "" : ",", chip[c],
+                          (unsigned long long)p->catchups, (unsigned long long)p->poll);
+    first = false;
+    bool used[DESYNC_SITES] = {false};
+    for (int t = 0; t < 10; t++) {
+      int best = -1;
+      for (int i = 0; i < DESYNC_SITES; i++) if (!used[i] && p->site[i].n && (best < 0 || p->site[i].n > p->site[best].n)) best = i;
+      if (best < 0) break;
+      used[best] = true;
+      const DesyncSite *st = &p->site[best];
+      if (st->fn) n += (size_t)snprintf(buf + n, size - n, "%s{\"fn\":\"%s\",\"adr\":\"%06X\",\"n\":%llu}", t ? "," : "", st->fn, (unsigned)st->adr, (unsigned long long)st->n);
+      else n += (size_t)snprintf(buf + n, size - n, "%s{\"pc\":\"%06X\",\"adr\":\"%06X\",\"n\":%llu}", t ? "," : "", (unsigned)st->pc, (unsigned)st->adr, (unsigned long long)st->n);
+      if (n >= size) break;
+    }
+    if (n < size) n += (size_t)snprintf(buf + n, size - n, "]}");
+  }
+  if (n < size) n += (size_t)snprintf(buf + n, size - n, "}");
+#endif
   buf[size - 1] = 0;
+}
+
+/* desync_poll_catchup's site: the interpreter's pc while the interpreter runs, else the compiled function. */
+extern int interp_bridge_audit_depth(void) __attribute__((weak));
+extern uint32_t g_interp816_cur_pc;
+extern const char *g_last_recomp_func;
+void rtl_poll_site(uint32_t *pc, const char **fn) {
+  if (interp_bridge_audit_depth && interp_bridge_audit_depth()) { *pc = g_interp816_cur_pc; *fn = NULL; }
+  else { *pc = 0; *fn = g_last_recomp_func; }
 }
 
 /* The context of an audit report (snes/desync.h, SNESRECOMP_TIMING_AUDIT): the S-CPU's clock and the log's, the interpreter's last pc,
@@ -131,7 +167,7 @@ static void rtl_report_execution_at_exit(void) {
   InterpExecutionShare share;
   uint64_t native_dispatches, misses;
   InterpExecutionShareGet(&share);
-  char desync_exit_keys[1024];
+  char desync_exit_keys[8192];
   rtl_desync_exit_keys(desync_exit_keys, sizeof desync_exit_keys);
   cpu_dispatch_found_totals(&native_dispatches, &misses);
   /* interpreted_*, native_bus_cycles: S-CPU only (g_cpu.cycles units). The
