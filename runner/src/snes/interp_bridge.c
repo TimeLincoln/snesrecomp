@@ -1913,9 +1913,8 @@ uint64_t interp_bridge_idle_loop_ff(CpuState *cpu, uint32_t head_pc24,
     for (unsigned k = 0; k < n; k++) {
         IdleLoopCost c;
         if (!idle_loop_cost(&first[k], &r, &c)) continue;
-        /* Compiled code leaves the edge events of the iteration it just ran undone (refresh stall, beam walk, APU flush: the block head
-         * runs them only when due). A back edge is an instruction boundary: run them, as the head would, before the limit is taken. */
-        cpu_aot_edge_events(cpu, (uint16_t)head_pc24);
+        /* Compiled code leaves the beam behind its clock; a back edge is an instruction boundary, where the walk is due to be synced
+         * (as the port wait does). Running the whole edge-event set here instead perturbs the run (extra boundary marks). */
         if (g_snes && g_snes->beamMasterLast < cpu->master_cycles) snes_sync_master_clock(g_snes, cpu->master_cycles);
         const uint64_t limit = idle_loop_limit(cpu);
         return limit ? idle_loop_charge(cpu, &c, limit, max_iterations) : 0;
