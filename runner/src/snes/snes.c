@@ -103,8 +103,8 @@ uint32_t snes_refresh_stall(const Snes *snes, uint64_t start, uint32_t lead) {
  * request an edge's halt places (bridge_hdma_place's refresh point) must read the beam from the edge's clock, not the start's. */
 static uint64_t s_walk_edge_master;
 static bool s_walk_edge_on;
-static void snes_beam_at_clock(const Snes *snes, uint64_t at, int64_t *h_out, int *v_out,
-                               bool *short_out) {
+/* The beam at `at` with the parity of its field. */
+static void snes_beam_pos(const Snes *snes, uint64_t at, int64_t *h_out, int *v_out, bool *parity_out) {
   int64_t h = (int64_t)snes->hPos + (int64_t)(at - (s_walk_edge_on ? s_walk_edge_master : snes->beamMasterLast));
   int v = snes->vPos;
   bool parity = snes->fieldParity;
@@ -118,7 +118,14 @@ static void snes_beam_at_clock(const Snes *snes, uint64_t at, int64_t *h_out, in
   }
   *h_out = h;
   *v_out = v;
-  if (short_out) *short_out = snes_line_clocks(snes, (uint32_t)v, parity) != 1364u;
+  *parity_out = parity;
+}
+
+static void snes_beam_at_clock(const Snes *snes, uint64_t at, int64_t *h_out, int *v_out,
+                               bool *short_out) {
+  bool parity;
+  snes_beam_pos(snes, at, h_out, v_out, &parity);
+  if (short_out) *short_out = snes_line_clocks(snes, (uint32_t)*v_out, parity) != 1364u;
 }
 
 /* bsnes irqPoll also requires that the counters 6 clocks behind the beam are not
@@ -1423,6 +1430,22 @@ void snes_alu_report(FILE *out) {
   fprintf(out, "]}}\n");
 }
 
+/* $4212 bit 6 (H-blank) and bit 0 (the automatic joypad read) at the sample clock `at`, where the beam is (h, v): the one definition
+ * the register read and snes_beam_status_next_change share. H-blank is H >= 1096 (dot 274, where bsnes sets the flag) or H < 4.
+ * The automatic read runs from the first clock that is 128 past a multiple of 256 and at least 3 after the vblank line began, for
+ * 4352 clocks (17 x 256; MesenCE InternalRegisters::autoReadClockStart), on the vblank line and the five after it. */
+static bool snes_hblank_at(int64_t h) { return h >= 1096 || h < 4; }
+static uint64_t snes_autojoy_start(const Snes *snes, uint64_t at, int64_t h, int v, int vbl) {
+  (void)snes;
+  const uint64_t from = at - (uint64_t)h - (uint64_t)(v - vbl) * 1364u + 3u;
+  return from + (128u - from % 256u + 256u) % 256u;
+}
+static bool snes_autojoy_busy_at(const Snes *snes, uint64_t at, int64_t h, int v, int vbl) {
+  if (!snes->autoJoyRead || v < vbl || v > vbl + 5) return false;
+  const uint64_t start = snes_autojoy_start(snes, at, h, v, vbl);
+  return at >= start && at < start + 4352u;
+}
+
 uint8_t snes_readReg(Snes* snes, uint16_t adr) {
   switch(adr) {
     case 0x4210: {
@@ -1502,16 +1525,11 @@ uint8_t snes_readReg(Snes* snes, uint16_t adr) {
         int64_t h;
         int v;
         snes_beam_at_clock(snes, at, &h, &v, NULL);
-        if (hb_exact) val |= (h >= 1096 || h < 4) << 6;
+        if (hb_exact) val |= snes_hblank_at(h) << 6;
         else val |= (snes->hPos >= 1024) << 6;
         if (vj_exact) {
-          bool busy = false;
           const int vbl = (int)snes_vblank_line_for_read(snes);
-          if (snes->autoJoyRead && v >= vbl && v <= vbl + 5) {
-            const uint64_t from = at - (uint64_t)h - (uint64_t)(v - vbl) * 1364u + 3u;
-            const uint64_t start = from + (128u - from % 256u + 256u) % 256u;
-            busy = at >= start && at < start + 4352u;
-          }
+          const bool busy = snes_autojoy_busy_at(snes, at, h, v, vbl);
           val = (uint8_t)((val & ~1u) | busy | (v >= vbl) << 7);
           return val;
         }
@@ -1998,4 +2016,96 @@ void snes_write(Snes* snes, uint32_t adr, uint8_t val) {
   }
   // write to cart
   cart_write(snes->cart, bank, adr, val);
+}
+
+
+/* Beam-status registers: the first master clock after `t` ($4210, $4211: after the beam's last sync, the state they are read from) at which (the register's value & mask) can differ from its value at `t`
+ * (snes.h). Built on the definitions the register read uses (snes_readReg above): the value at a sample clock is a pure function
+ * of the clock and of state that only an event changes (the $4200 enables, $2133, the H/V IRQ latch, a read of $4210/$4211), so
+ * the answer is the next edge of a tested bit on the lines ahead. Never later than the read model's own change; may be earlier. */
+static bool snes_exact_status_model(void) {
+  extern bool rtl_apu_master_clock(void);
+  static int hb = -2, vj = -2;
+  if (hb == -2) { const char *e = getenv("SNESRECOMP_HBLANK_EXACT"); hb = e ? e[0] != '0' : -1; }
+  if (vj == -2) { const char *e = getenv("SNESRECOMP_HVBJOY_EXACT"); vj = e ? e[0] != '0' : -1; }
+  return (hb >= 0 ? hb : rtl_apu_master_clock()) && (vj >= 0 ? vj : rtl_apu_master_clock());
+}
+
+static uint8_t snes_hvbjoy_exact_at(const Snes *snes, uint64_t at, int vbl) {
+  int64_t h;
+  int v;
+  snes_beam_at_clock(snes, at, &h, &v, NULL);
+  return (uint8_t)(snes_hblank_at(h) << 6 | snes_autojoy_busy_at(snes, at, h, v, vbl) | (v >= vbl) << 7);
+}
+
+#define SNES_STATUS_LINES 530   /* lines searched: two fields */
+
+uint64_t snes_beam_status_next_change(const Snes *snes, uint64_t t, uint16_t reg, uint8_t mask) {
+  if (!snes) return t + 1u;
+  switch (reg) {
+    case 0x4212: {
+      mask &= 0xc1u;                            /* the other bits are the bus's: the same in every lap of one instruction sequence */
+      if (!mask) return UINT64_MAX;
+      if (!snes_exact_status_model()) return t + 1u;
+      const int vbl = (int)snes_vblank_line_for_read(snes);
+      const uint8_t now = (uint8_t)(snes_hvbjoy_exact_at(snes, t, vbl) & mask);
+      int64_t h;
+      int v;
+      bool parity;
+      snes_beam_pos(snes, t, &h, &v, &parity);
+      uint64_t best = UINT64_MAX, line = t - (uint64_t)h;   /* the start of the line of t */
+      for (int k = 0; k < SNES_STATUS_LINES && line < best; k++) {
+        const uint64_t cand[5] = { line, line + 4u, line + 1096u,
+                                   snes_autojoy_start(snes, line, 0, v, vbl),
+                                   snes_autojoy_start(snes, line, 0, v, vbl) + 4352u };
+        for (int c = 0; c < 5; c++) {
+          if (cand[c] <= t || cand[c] >= best) continue;
+          if ((snes_hvbjoy_exact_at(snes, cand[c], vbl) & mask) != now) best = cand[c];
+        }
+        line += snes_line_clocks(snes, (uint32_t)v, parity);
+        if (++v >= 262) { v = 0; parity = !parity; }
+      }
+      return best;
+    }
+    case 0x4210: {
+      (void)t;
+      if (!(mask & 0x80u)) return UINT64_MAX;
+      /* Bit 7: set when the beam walk reaches the vblank line, cleared when it wraps to line 0; read from the state at the beam's last
+       * sync (the flag a $4210 read clears is not modeled: a skipped lap does not read it set). */
+      if (s_rdnmi_beam_off) return UINT64_MAX;
+      const uint64_t sync = snes->beamMasterLast;
+      bool pending = snes->rdnmiPending || snes->inNmi;
+      const bool host = snes->inNmi;
+      const int vbl = (int)snes_vblank_line_for_read(snes);
+      int v = snes->vPos;
+      bool parity = snes->fieldParity;
+      uint64_t line = sync - snes->hPos;
+      const bool at_t = pending;                /* the flag as the state shows it: a read at t sees it unless an event comes first */
+      uint64_t best = UINT64_MAX;
+      for (int k = 0; k < SNES_STATUS_LINES; k++) {
+        line += snes_line_clocks(snes, (uint32_t)v, parity);
+        if (++v >= 262) { v = 0; parity = !parity; }
+        /* the line `v` begins at `line` */
+        if (v == vbl) pending = true;
+        else if (v == 0) pending = host ? pending : false;
+        else continue;
+        if (pending != at_t) { best = line; break; }
+      }
+      return best;
+    }
+    case 0x4211: {
+      if (!(mask & 0x80u)) return UINT64_MAX;
+      /* The line is up SNES_IRQ_LINE_DELAY clocks after the match the walk latched. A latched flag stays up until a read clears it,
+       * but the next match re-latches it and drops the line for those clocks: that is the change a flag that is up can see. */
+      const uint64_t sync = snes->beamMasterLast;
+      const bool latched = snes->inIrq;
+      const uint64_t up_at = latched ? (snes->irqMatchMaster ? snes->irqMatchMaster + SNES_IRQ_LINE_DELAY : 0u) : 0u;
+      if (latched && up_at > sync) return up_at;     /* latched, rising */
+      uint64_t m;
+      if (!snes_next_irq_master(snes, sync, &m)) return UINT64_MAX;
+      return latched ? m + 1u : m + SNES_IRQ_LINE_DELAY;   /* a latched flag that is up drops when the walk re-latches (one clock past the match) */
+    }
+    default:
+      return t + 1u;
+  }
 }
