@@ -93,7 +93,8 @@ static uint64_t g_why_pub[8][3];     /* published entries by kind: calls, cycles
 static uint64_t g_why_skip[2];       /* instructions the loop engine skipped (closed form) or replayed, counted as made (debug) */
 static uint8_t g_why_stop;           /* why the compiled run ended: what the interpreter's next steps are for (debug; sa1_compiled.inc) */
 static uint8_t g_gm_out, g_qz_why;   /* grant audit (debug): what grant_make did last (0 not called, 1 made, 2 until inside the window, 3 no bound known, 4 grants off, 5 made inside an open wait), and why loop_quiet_until gave 0 */
-static uint8_t s_cu_why;             /* who asked for a catch-up (debug) */
+static uint8_t s_cu_why;
+static uint64_t s_cu_count[16];   /* catch-ups made, by who asked (s_cu_why): the S-CPU's register and memory writes are 4 and 5 */             /* who asked for a catch-up (debug) */
 typedef struct Sa1RomWord {
   uint32_t word;              /* address of the word's even byte */
   uint64_t start;             /* master clock its read may start */
@@ -245,6 +246,13 @@ typedef struct Sa1Loop {
 } Sa1Loop;
 
 struct Sa1 {
+  /* The S-CPU's input queue (two-way queue, stage 3): the cartridge's appends are stored here and replayed in order, through the same
+   * bookkeeping as before, when the SA-1 is next asked anything (q_drain: every public entry that can look at the log). The SA-1's
+   * deferral state changes only in those entries, which drain first, so a replayed entry sees exactly the state its admission saw. */
+  struct Sa1QItem *q;
+  struct Sa1QPat *qp;
+  uint32_t q_head, q_count, q_max, q_cap, qp_head, qp_count, qp_max, qp_cap;
+  bool q_draining;
   struct AnnounceChannel *link;   /* the cartridge's chip -> S-CPU queue (cart_load), NULL with SNESRECOMP_TWO_WAY=0 */
   uint8_t *rom;
   uint32_t rom_size;
@@ -706,11 +714,85 @@ static void ring_put(Sa1 *sa1, uint32_t j, uint64_t start, uint32_t length, uint
 }
 
 
+/* ---- the S-CPU's input queue of this SA-1 (see struct Sa1): append is a pure store, consumption replays ---- */
+/* Two FIFOs in append order: the plain entries (24 bytes) and, for a compiled instruction or block, its pattern (an entry of kind PATTERN
+ * stands for the next pattern in the second FIFO). Sizes: a DMA publishes one entry per slot and runs inside one S-CPU instruction,
+ * where no sync point can consume, so the entry queue holds a whole 64 KB transfer plus refreshes (131072); the S-CPU's sync points
+ * check the fill against the high mark (3/4) and consume past it. An append never finds either full (an assertion that reports
+ * the sizes and the high-water marks). */
+typedef struct Sa1QItem { uint64_t start; uint32_t length, address; uint8_t kind; } Sa1QItem;
+typedef struct Sa1QPat { Sa1Pattern pat; uint32_t addr[SA1_PATTERN_MAX]; bool has_addr; uint64_t start; } Sa1QPat;
+#define SA1_Q_CAP 131072u
+#define SA1_Q_HIGH (SA1_Q_CAP / 4 * 3)
+#define SA1_QP_CAP 8192u
+#define SA1_QP_HIGH (SA1_QP_CAP / 4 * 3)
+static uint64_t s_q_full_asserts, s_q_replayed;
+static void sa1_note_cpu_pattern_now(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat);
+static void sa1_note_cpu_cycle_now(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t address, Sa1CpuCycleKind kind);
+void sa1_queue_enable(Sa1 *sa1) {
+  if (!sa1 || sa1->q) return;
+  sa1->q = (Sa1QItem *)calloc(SA1_Q_CAP, sizeof(Sa1QItem));
+  sa1->qp = (Sa1QPat *)calloc(SA1_QP_CAP, sizeof(Sa1QPat));
+  if (!sa1->q || !sa1->qp) { free(sa1->q); free(sa1->qp); sa1->q = NULL; sa1->qp = NULL; return; }
+  sa1->q_cap = SA1_Q_CAP; sa1->qp_cap = SA1_QP_CAP;
+}
+bool sa1_queue_high(const Sa1 *sa1) { return sa1 && (sa1->q_count >= SA1_Q_HIGH || sa1->qp_count >= SA1_QP_HIGH); }
+void sa1_catch_up_stats(uint64_t out[16]) { memcpy(out, s_cu_count, sizeof s_cu_count); }
+void sa1_queue_stats(const Sa1 *sa1, uint64_t out[4]) { out[0] = sa1 ? sa1->q_max : 0; out[1] = s_q_replayed; out[2] = s_q_full_asserts; out[3] = sa1 ? sa1->qp_max : 0; }
+static void sa1_q_full(const Sa1 *sa1, const char *which) {
+  s_q_full_asserts++;
+  fprintf(stderr, "[sa1q] %s queue full on append: entries %u (high mark %u, high-water %u), patterns %u (high mark %u, high-water %u)\n", which,
+          sa1->q_cap, SA1_Q_HIGH, sa1->q_max, sa1->qp_cap, SA1_QP_HIGH, sa1->qp_max);
+  abort();
+}
+/* Consume every queued entry in order, with the bookkeeping the append used to do. An entry may catch the SA-1 up (a cut under what a
+ * deferred call saw): that run does not consume more (the later entries are not yet the log). */
+static void sa1_q_drain(Sa1 *sa1) {
+  if (!sa1->q_count || sa1->q_draining) return;
+  sa1->q_draining = true;
+  while (sa1->q_count) {
+    const Sa1QItem it = sa1->q[sa1->q_head];
+    sa1->q_head = (sa1->q_head + 1) % sa1->q_cap; sa1->q_count--;
+    if (it.kind == SA1_CPU_CYCLE_PATTERN) {
+      Sa1QPat *qp = &sa1->qp[sa1->qp_head];
+      Sa1Pattern p = qp->pat;
+      p.addr = qp->has_addr ? qp->addr : NULL;
+      const uint64_t start = qp->start;
+      sa1->qp_head = (sa1->qp_head + 1) % sa1->qp_cap; sa1->qp_count--;
+      sa1_note_cpu_pattern_now(sa1, start, &p);
+    } else {
+      sa1_note_cpu_cycle_now(sa1, it.start, it.length, it.address, (Sa1CpuCycleKind)it.kind);
+    }
+    s_q_replayed++;
+  }
+  sa1->q_head = 0; sa1->qp_head = 0; sa1->qp_count = 0;
+  sa1->q_draining = false;
+}
+void sa1_note_cpu_pattern(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat) {
+  if (!sa1 || !sa1->q || sa1->q_draining) { sa1_note_cpu_pattern_now(sa1, start, pat); return; }
+  if (sa1->q_count >= sa1->q_cap) sa1_q_full(sa1, "entry");
+  if (sa1->qp_count >= sa1->qp_cap) sa1_q_full(sa1, "pattern");
+  Sa1QItem *it = &sa1->q[(sa1->q_head + sa1->q_count++) % sa1->q_cap];
+  it->start = start; it->kind = SA1_CPU_CYCLE_PATTERN;
+  Sa1QPat *qp = &sa1->qp[(sa1->qp_head + sa1->qp_count++) % sa1->qp_cap];
+  qp->start = start; qp->pat = *pat; qp->has_addr = pat->addr != NULL;
+  if (pat->addr) memcpy(qp->addr, pat->addr, (size_t)(pat->n > SA1_PATTERN_MAX ? SA1_PATTERN_MAX : pat->n) * sizeof(uint32_t));
+  if (sa1->q_count > sa1->q_max) sa1->q_max = sa1->q_count;
+  if (sa1->qp_count > sa1->qp_max) sa1->qp_max = sa1->qp_count;
+}
+void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t address, Sa1CpuCycleKind kind) {
+  if (!sa1 || !sa1->q || sa1->q_draining) { sa1_note_cpu_cycle_now(sa1, start, length, address, kind); return; }
+  if (sa1->q_count >= sa1->q_cap) sa1_q_full(sa1, "entry");
+  Sa1QItem *it = &sa1->q[(sa1->q_head + sa1->q_count++) % sa1->q_cap];
+  it->start = start; it->length = length; it->address = address; it->kind = (uint8_t)kind;
+  if (sa1->q_count > sa1->q_max) sa1->q_max = sa1->q_count;
+}
+
 /* One compiled instruction's cycles as one entry: the same log as noting each cycle with sa1_note_cpu_cycle(BUS), stored once. The
  * entry is appended where the log ends (start order, cpu_log.h). Where the log ends in a predicted fetch that is the instruction's
  * own first cycle, that cycle is the predicted entry confirmed and the entry holds the cycles after it; a different prediction is
  * cut as for a plain cycle. */
-void sa1_note_cpu_pattern(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat) {
+static void sa1_note_cpu_pattern_now(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat) {
   if (g_why_on) { g_why_pub[7][0]++; g_why_pub[7][1] += pat->n; }
   if (!sa1 || !pat || !pat->n || pat->n > SA1_PATTERN_MAX || !pat->own) return;
   if (sa1->deferred && sa1->cpu_ring_count - sa1->cpu_ring_first >= SA1_CPU_RING - 4 &&
@@ -771,8 +853,8 @@ void sa1_note_cpu_pattern(Sa1 *sa1, uint64_t start, const Sa1Pattern *pat) {
   else ring_put(sa1, j, start, pat->len[pat->n - 1], pat->last_addr, SA1_CPU_CYCLE_PATTERN, 0, pat, 1);
 }
 
-void sa1_note_cpu_cycle(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t address,
-                        Sa1CpuCycleKind kind) {
+static void sa1_note_cpu_cycle_now(Sa1 *sa1, uint64_t start, uint32_t length, uint32_t address,
+                                   Sa1CpuCycleKind kind) {
   if (!sa1) return;
   if (g_why_on) { g_why_pub[kind & 7][0]++; g_why_pub[kind & 7][1]++; }
   /* The oldest cycles go when the ring is full: the SA-1 is caught up first if it may still look at the one that does
@@ -2378,6 +2460,7 @@ static void bwram_write_sa1_window(Sa1 *sa1, uint16_t address, uint8_t data) {
 
 uint8_t sa1_cpu_read(Sa1 *sa1, uint8_t bank, uint16_t address,
                      uint8_t open_bus) {
+  if (sa1) sa1_q_drain(sa1);
   if (!sa1) return open_bus;
   sa1->open_bus = open_bus;
   uint8_t canonical = bank & 0x7f;
@@ -2403,6 +2486,7 @@ uint8_t sa1_cpu_read(Sa1 *sa1, uint8_t bank, uint16_t address,
 
 void sa1_cpu_write(Sa1 *sa1, uint8_t bank, uint16_t address, uint8_t data) {
   if (!sa1) return;
+  sa1_q_drain(sa1);
   sa1->open_bus = data;
   if (sa1->deferred) {
     const uint8_t canonical = bank & 0x7f;
@@ -2644,6 +2728,8 @@ void sa1_destroy(Sa1 *sa1) {
   if (!sa1) return;
   sa1c_free(sa1);
   interp816_free(sa1->cpu);
+  free(sa1->q);
+  free(sa1->qp);
   free(sa1);
 }
 
@@ -2651,6 +2737,7 @@ void sa1_destroy(Sa1 *sa1) {
  * looked at. The SA-1's own machine state is the loaded state's. */
 void sa1_cpu_log_reset(Sa1 *sa1) {
   if (!sa1) return;
+  sa1->q_head = sa1->q_count = sa1->qp_head = sa1->qp_count = 0;   /* what the old timeline appended and nobody consumed is gone */
   memset(sa1->cpu_ring_on, 0, sizeof sa1->cpu_ring_on);
   memset(sa1->cpu_ring_before_end, 0, sizeof sa1->cpu_ring_before_end);
   sa1->cpu_ring_count = 0;
@@ -2721,7 +2808,8 @@ bool sa1_deferred(const Sa1 *sa1) { return sa1->deferred; }
 bool sa1_irq_line_now(const Sa1 *sa1) {
   return (sa1->io.cpu_irq_enable && sa1->io.cpu_irq_flag) || (sa1->io.chdma_irq_enable && sa1->io.chdma_irq_flag);
 }
-uint64_t sa1_ack_horizon(const Sa1 *sa1) { return (sa1->io.cpu_irq_enable || sa1->io.chdma_irq_enable) ? 0 : UINT64_MAX; }
+/* The quiet horizon an ack carries: the SA-1's own (a verified loop, no enable, or the timer's match); 0 when it must be run. */
+uint64_t sa1_ack_horizon(const Sa1 *sa1) { return sa1_cpu_irq_quiet_until(sa1, sa1_frontier(sa1)); }
 void sa1_set_cpu_bus_address(Sa1 *sa1, uint32_t address) {
   if (!sa1) return;
   sa1->cpu_bus_address = address & 0xffffffu;
@@ -3763,7 +3851,9 @@ static void sa1_sync_now(Sa1 *sa1, uint64_t master_clock) {
 
 /* Bring the SA-1 to the latest clock the S-CPU asked for (what a sync at every instruction boundary would have done). */
 void sa1_catch_up(Sa1 *sa1) {
+  if (sa1) sa1_q_drain(sa1);
   if (!sa1 || !sa1->deferred) { s_cu_why = 0; return; }
+  s_cu_count[s_cu_why & 15]++;
   sa1->deferred = false;
   if (sa1->deferred_bus_valid) { sa1->deferred_bus_valid = false; sa1_set_cpu_bus_address(sa1, sa1->deferred_bus); }
   sa1_sync_now(sa1, sa1->sync_clock);
@@ -3812,6 +3902,7 @@ static bool loop_defer_ok(Sa1 *sa1, uint64_t T, uint32_t bus_address) {
 }
 void sa1_sync_at(Sa1 *sa1, uint64_t master_clock, uint32_t bus_address) {
   if (!sa1) return;
+  sa1_q_drain(sa1);
   if (sa1_timing() != SA1_TIMING_HYBRID) {
     const uint32_t n = sa1->cpu_ring_count;
     const bool open_wait = sa1->idle_count && sa1->idle[(sa1->idle_count - 1) % SA1_IDLE_SPANS].open;
@@ -3849,6 +3940,7 @@ void sa1_sync(Sa1 *sa1, uint64_t master_clock) {
 
 uint8_t *sa1_cpu_memory_ptr(Sa1 *sa1, uint8_t bank, uint16_t address) {
   if (!sa1) return NULL;
+  sa1_q_drain(sa1);
   uint8_t canonical = bank & 0x7f;
   if (sa1->deferred && ((canonical < 0x40 && ((address >= 0x3000 && address < 0x3800) || (address >= 0x6000 && address < 0x8000))) ||
                         (bank >= 0x40 && bank < 0x50))) {
@@ -3919,6 +4011,7 @@ uint64_t sa1_cpu_irq_quiet_until(const Sa1 *sa1_in, uint64_t now) {
 }
 
 bool sa1_cpu_irq_pending(const Sa1 *sa1) {
+  if (sa1) sa1_q_drain((Sa1 *)sa1);
   /* The line can only change with the SA-1 running, and it is only seen through the enables, which the S-CPU sets. */
   if (sa1 && sa1->deferred && (sa1->io.cpu_irq_enable || sa1->io.chdma_irq_enable) && !loop_cert((Sa1 *)sa1, sa1->sync_clock)) {
     s_cu_why = 7; sa1_catch_up((Sa1 *)sa1);

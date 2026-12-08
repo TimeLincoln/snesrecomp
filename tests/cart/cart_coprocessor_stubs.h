@@ -105,6 +105,10 @@ uint64_t cx4_quiet_until(const Cx4 *c, uint64_t n) { STUB_UNUSED(c); return n; }
 uint64_t dsp1_quiet_until(const Dsp1 *d, uint64_t n) { STUB_UNUSED(d); return n; }
 void sa1_set_link(Sa1 *s, struct AnnounceChannel *l) { STUB_UNUSED(s); STUB_UNUSED(l); }
 uint64_t sa1_frontier(const Sa1 *s) { STUB_UNUSED(s); return 0; }
+void sa1_queue_enable(Sa1 *s) { STUB_UNUSED(s); }
+bool sa1_queue_high(const Sa1 *s) { STUB_UNUSED(s); return false; }
+void sa1_queue_stats(const Sa1 *s, uint64_t o[4]) { STUB_UNUSED(s); o[0] = o[1] = o[2] = o[3] = 0; }
+void sa1_catch_up_stats(uint64_t o[16]) { for (int i = 0; i < 16; i++) o[i] = 0; }
 bool sa1_deferred(const Sa1 *s) { STUB_UNUSED(s); return false; }
 bool sa1_irq_line_now(const Sa1 *s) { STUB_UNUSED(s); return false; }
 uint64_t sa1_ack_horizon(const Sa1 *s) { STUB_UNUSED(s); return 0; }

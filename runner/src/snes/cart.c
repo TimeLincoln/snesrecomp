@@ -19,6 +19,7 @@ extern uint32_t g_interp816_cur_pc;
 
 static int cart_log_hash_enabled(void);
 static void cart_link_report(void);
+static Cart *s_report_cart;
 static uint64_t cart_chip_clock(const Cart *cart);
 static int s_log_hash_on;
 static void cart_log_hash_entry(uint64_t start, uint32_t length, uint32_t address, int kind);
@@ -162,8 +163,9 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
     superfx_set_link(cart->superfx, l);
     cx4_set_link(cart->cx4, l);
     sa1_set_link(cart->sa1, l);
+    if (cart->twoWay >= 2 && !getenv("SNESRECOMP_SA1_QUEUE_OFF")) sa1_queue_enable(cart->sa1);   /* the SA-1's input queue: appends are stores, the SA-1 replays them */
     static int reported;
-    if (cart->twoWay && !reported && getenv("SNESRECOMP_LINK_STATS")) { reported = 1; atexit(cart_link_report); }
+    if (cart->twoWay && !reported && getenv("SNESRECOMP_LINK_STATS")) { reported = 1; s_report_cart = cart; atexit(cart_link_report); }
   }
   cart->coprocIrq = cart->superfx ? (const volatile uint8_t *)&cart->superfx->irq_pending
                   : cart->cx4 ? cx4_irq_line_ptr(cart->cx4) : NULL;
@@ -270,6 +272,7 @@ static void cart_sync_to(Cart *cart, uint64_t master_clock) {
   }
   /* S-DD1: sdd1_sync is empty; nothing to run or defer. */
   if (cart->sa1) {
+    if (__builtin_expect(sa1_queue_high(cart->sa1), 0)) sa1_catch_up(cart->sa1);   /* the S-CPU's own check of the queue's fill */
     sa1_sync_at(cart->sa1, master_clock, cart->cpuBusAddress);
     /* the SA-1's ack: where it got to (a deferred call has run nowhere yet and acks nothing) and its quiet horizon */
     if (cart->twoWay && !sa1_deferred(cart->sa1)) cart_link_publish_ack(cart, sa1_frontier(cart->sa1), sa1_ack_horizon(cart->sa1));
@@ -387,6 +390,13 @@ void cart_note_cpu_bus(Cart *cart, uint8_t bank, uint16_t address) {
 static uint64_t s_link_stat[4];
 void cart_link_stats(uint64_t out[4]) { for (int i = 0; i < 4; i++) out[i] = s_link_stat[i]; }
 static void cart_link_report(void) {
+  if (s_report_cart && s_report_cart->sa1) {
+    uint64_t q[4], cu[16];
+    sa1_queue_stats(s_report_cart->sa1, q); sa1_catch_up_stats(cu);
+    fprintf(stderr, "[sa1q] entries 131072 (high mark 98304) high-water %llu, patterns 8192 (high mark 6144) high-water %llu, replayed %llu, full-assertions %llu; catch-ups by write: register %llu memory %llu (of %llu)\n",
+            (unsigned long long)q[0], (unsigned long long)q[3], (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)cu[4], (unsigned long long)cu[5],
+            (unsigned long long)(cu[1] + cu[2] + cu[3] + cu[4] + cu[5] + cu[6] + cu[7] + cu[8] + cu[9] + cu[10] + cu[11]));
+  }
   fprintf(stderr, "[link] irq entries consumed=%llu acks taken=%llu polled/consumed disagreements=%llu\n",
           (unsigned long long)s_link_stat[0], (unsigned long long)s_link_stat[1], (unsigned long long)s_link_stat[2]);
 }

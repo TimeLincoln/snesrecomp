@@ -39,11 +39,18 @@ void sa1_reset(Sa1 *sa1);
 void sa1_cpu_log_reset(Sa1 *sa1);   /* cpu_log_restart: the S-CPU log restarts */
 void sa1_set_cpu_bus_address(Sa1 *sa1, uint32_t address);
 struct AnnounceChannel;
+/* The S-CPU's input queue of the SA-1 (two-way queue): sa1_note_cpu_cycle/pattern only append once it is enabled; the SA-1 replays the
+ * entries, in order and through the same bookkeeping, at its next public entry (sync, catch-up, S-CPU access, line query). The cart
+ * checks the fill at its sync points (sa1_queue_high); a full queue on append is an assertion. */
+void sa1_queue_enable(Sa1 *sa1);
+bool sa1_queue_high(const Sa1 *sa1);
+void sa1_queue_stats(const Sa1 *sa1, uint64_t out[4]);   /* entry high-water mark, entries replayed, full-queue assertions, pattern high-water mark */
+void sa1_catch_up_stats(uint64_t out[16]);   /* catch-ups made, by who asked: 4 and 5 are the S-CPU's register and memory writes */
 void sa1_set_link(Sa1 *sa1, struct AnnounceChannel *link);   /* the two-way queue link (cart_load) */
 uint64_t sa1_frontier(const Sa1 *sa1);   /* the clock the SA-1 has run to (no catch-up) */
 bool sa1_deferred(const Sa1 *sa1);
 bool sa1_irq_line_now(const Sa1 *sa1);   /* the S-CPU IRQ line from the flags as they are now (no catch-up) */
-uint64_t sa1_ack_horizon(const Sa1 *sa1);   /* the quiet horizon an ack carries: ANNOUNCE_NEVER (UINT64_MAX) while no enable is set, else 0 (unknown) */
+uint64_t sa1_ack_horizon(const Sa1 *sa1);   /* the quiet horizon an ack carries (sa1_cpu_irq_quiet_until at the SA-1's frontier) */
 /* A cycle of the S-CPU's bus, for the accurate model's memory conflicts: from master clock
  * `start`, `length` clocks, `address` on the bus (an internal cycle: the address of the access
  * before it).
