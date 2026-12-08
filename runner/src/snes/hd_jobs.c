@@ -19,7 +19,8 @@ SnesHdFrame *SnesHdFrameCreate(unsigned width, unsigned height) {
   SnesHdFrame *f = calloc(1, sizeof(*f));
   if (!f) return NULL;
   f->lines = calloc(height, sizeof(*f->lines));
-  if (!f->lines) { free(f); return NULL; }
+  f->dirty = calloc(height, 1);
+  if (!f->lines || !f->dirty) { free(f->lines); free(f->dirty); free(f); return NULL; }
   f->width = width; f->height = height; f->supersample = 1;
   return f;
 }
@@ -31,7 +32,7 @@ void SnesHdFrameDestroy(SnesHdFrame *f) {
   if (!f) return;
   for (unsigned i = 0; i < f->source_count; ++i) free(f->sources[i]);
   for (unsigned i = 0; i < f->tilemap_count; ++i) free(f->tilemaps[i]);
-  free(f->lines); free(f);
+  free(f->lines); free(f->dirty); free(f);
 }
 int SnesHdFrameAddPicture(SnesHdFrame *f, const uint16_t vram[32768]) {
   if (!f || f->sealed || f->failed || !vram) return -1;
@@ -90,9 +91,49 @@ bool SnesHdFrameSetLine(SnesHdFrame *f, unsigned y, const SnesHdLine *j) {
       if (!isfinite(j->matrix[i]) || fabs(j->matrix[i]) > 32768) return false;
     if (j->raster_line > 512) return false;
   }
-  f->lines[y] = *j;
+  f->lines[y] = *j; f->dirty[y] = 1;
   f->lines[y].perspective = 0;
   return true;
+}
+bool SnesHdFrameSetNativeLine(SnesHdFrame *f, unsigned y, const uint32_t *pixels) {
+  if (!f || f->sealed || f->failed || !pixels || y >= f->height) return false;
+  SnesHdLine *j = SnesHdFrameFreshLine(f, y);
+  memcpy(j->native, pixels, f->width * 4);
+  j->kind = kSnesHdNative;
+  return true;
+}
+SnesHdLine *SnesHdFrameFreshLine(SnesHdFrame *f, unsigned y) {
+  SnesHdLine *j = &f->lines[y];
+  if (f->dirty[y]) memset(j, 0, sizeof(*j));
+  f->dirty[y] = 1;
+  return j;
+}
+#define HDH(p, n) do { const uint8_t *b_ = (const uint8_t *)(p); \
+    for (size_t i_ = 0; i_ < (size_t)(n); ++i_) { h ^= b_[i_]; h *= UINT64_C(1099511628211); } } while (0)
+#define HDF(x) HDH(&(x), sizeof(x))
+uint64_t SnesHdFrameContentHash(const SnesHdFrame *f) {
+  uint64_t h = UINT64_C(14695981039346656037);
+  if (!f) return h;
+  HDF(f->width); HDF(f->height); HDF(f->source_count); HDF(f->supersample);
+  HDF(f->tilemap_count); HDF(f->sealed);
+  for (unsigned y = 0; y < f->height; ++y) {
+    const SnesHdLine *j = &f->lines[y];
+    HDH(j->native, sizeof(j->native)); HDH(j->overlay, sizeof(j->overlay));
+    HDH(j->object, sizeof(j->object)); HDH(j->object_color, sizeof(j->object_color));
+    HDH(j->palette, sizeof(j->palette)); HDH(j->visibility, sizeof(j->visibility));
+    HDH(j->native_mask, sizeof(j->native_mask));
+    HDF(j->origin_x); HDF(j->origin_y); HDF(j->step_x); HDF(j->step_y); HDF(j->row_x); HDF(j->row_y);
+    HDF(j->screen_left); HDF(j->active_left); HDF(j->active_right); HDF(j->source); HDF(j->fixed_color);
+    HDF(j->kind); HDF(j->control); HDF(j->brightness); HDF(j->cgwsel); HDF(j->cgadsub);
+    HDF(j->affine); HDF(j->matrix); HDF(j->reciprocal); HDF(j->raster_line); HDF(j->camera);
+    HDF(j->perspective); HDF(j->composition); HDF(j->map_offset_x); HDF(j->map_offset_y); HDF(j->tilemap);
+  }
+  for (unsigned i = 0; i < f->source_count; ++i) { HDF(f->sources[i]->hash); HDF(f->sources[i]->vram); }
+  for (unsigned i = 0; i < f->tilemap_count; ++i) {
+    const SnesHdTilemap *m = f->tilemaps[i];
+    HDF(m->hash); HDF(m->width); HDF(m->height); HDH(m->texels, (size_t)m->width * m->height);
+  }
+  return h;
 }
 bool SnesHdFrameSeal(SnesHdFrame *f) {
   if (!f || f->sealed || f->failed) return false;
@@ -151,7 +192,7 @@ bool SnesHdFrameCopyLine(SnesHdFrame *f, unsigned y, const SnesHdFrame *s,
       y >= f->height || sy >= s->height || crop > s->width ||
       f->width > s->width - crop) return false;
   const SnesHdLine *a = &s->lines[sy]; SnesHdLine *b = &f->lines[y];
-  *b = *a;
+  *b = *a; f->dirty[y] = 1;
   memmove(b->native, a->native + crop, f->width * sizeof(uint32_t));
   memmove(b->overlay, a->overlay + crop, f->width * sizeof(uint32_t));
   memmove(b->object, a->object + crop, f->width * sizeof(uint16_t));
@@ -188,7 +229,7 @@ bool SnesHdFrameCopyRows(SnesHdFrame *f, unsigned y, const SnesHdFrame *s) {
     maps[i] = (uint16_t)(n + 1);
   }
   for (unsigned i = 0; i < s->height; ++i) {
-    SnesHdLine *j = &f->lines[y + i]; *j = s->lines[i];
+    SnesHdLine *j = &f->lines[y + i]; *j = s->lines[i]; f->dirty[y + i] = 1;
     if (j->kind != kSnesHdNative) j->source = sources[j->source];
     if (j->tilemap) j->tilemap = maps[j->tilemap - 1];
   }
@@ -196,7 +237,7 @@ bool SnesHdFrameCopyRows(SnesHdFrame *f, unsigned y, const SnesHdFrame *s) {
 }
 bool SnesHdFrameSetOverlay(SnesHdFrame *f, const uint32_t *argb, size_t pitch) {
   if (!f || f->sealed || f->failed || !argb || pitch < f->width * 4) return false;
-  for (unsigned y = 0; y < f->height; ++y)
+  for (unsigned y = 0; y < f->height; ++y, f->dirty[y - 1] = 1)
     memcpy(f->lines[y].overlay, (const uint8_t *)argb + y * pitch, f->width * 4);
   return true;
 }
@@ -205,6 +246,7 @@ bool SnesHdFrameSetNative(SnesHdFrame *f, const uint32_t *pixels,
   if (!f || f->sealed || f->failed || !pixels || pitch < f->width * 4 ||
       (mask && mp < f->width)) return false;
   for (unsigned y = 0; y < f->height; ++y) {
+    f->dirty[y] = 1;
     memcpy(f->lines[y].native, (const uint8_t *)pixels + y * pitch, f->width * 4);
     if (mask) memcpy(f->lines[y].native_mask, mask + y * mp, f->width);
   }

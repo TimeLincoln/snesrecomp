@@ -2999,6 +2999,17 @@ void SnesHdCaptureDestroy(SnesHdCapture *c) {
   SnesHdCaptureReset(c); free(c);
 }
 const SnesHdFrame *SnesHdCaptureFrame(const SnesHdCapture *c) { return c ? c->published : NULL; }
+static void SnesHdHashLogPublished(const SnesHdFrame *f) {
+  static int state; static FILE *log; static unsigned long n;
+  if (!state) {
+    const char *path = getenv("SNESRECOMP_HD_FRAME_HASH");
+    state = 2;
+    if (path && *path && (log = fopen(path, "w"))) state = 1;
+  }
+  if (state != 1) return;
+  fprintf(log, "%lu %016llx\n", n++, (unsigned long long)SnesHdFrameContentHash(f));
+  fflush(log);
+}
 static void SnesHdCaptureLine(SnesHdCapture *c, Ppu *p, unsigned line) {
   if (!c || c->owner != p || !line || line > c->height) return;
   unsigned width = 256u + p->extraLeftRight * 2u;
@@ -3013,9 +3024,7 @@ static void SnesHdCaptureLine(SnesHdCapture *c, Ppu *p, unsigned line) {
     if (c->pending) SnesHdFrameSetSampling(c->pending, c->supersample ? c->supersample : 1);
     if (!c->pending) c->failed = true;
     for (unsigned y = 0; c->pending && y + 1 < line; ++y) {
-      SnesHdLine job = {0}; job.kind = kSnesHdNative;
-      memcpy(job.native, p->renderBuffer + (size_t)y * p->renderPitch, width * 4);
-      if (!SnesHdFrameSetLine(c->pending, y, &job)) c->failed = true;
+      if (!SnesHdFrameSetNativeLine(c->pending, y, (const uint32_t *)(const void *)(p->renderBuffer + (size_t)y * p->renderPitch))) c->failed = true;
     }
   }
   if (c->pending && !c->failed && !SnesHdFrameCaptureLine(c->pending, line - 1, p, line, 0, false)) c->failed = true;
@@ -3023,6 +3032,7 @@ static void SnesHdCaptureLine(SnesHdCapture *c, Ppu *p, unsigned line) {
     SnesHdFrameDestroy(c->published); c->published = NULL;
     if (c->pending && !c->failed && c->pending->source_count && SnesHdFrameSeal(c->pending)) {
       c->published = c->pending; c->pending = NULL;
+      SnesHdHashLogPublished(c->published);
     }
     SnesHdFrameDestroy(c->pending); c->pending = NULL;
   }
@@ -3050,7 +3060,7 @@ bool SnesHdFrameCaptureLine(SnesHdFrame *f, unsigned y, const Ppu *p,
       line > 240 || !p->renderBuffer || crop > native_width ||
       f->width > native_width - crop || p->renderPitch < native_width * 4)
     return false;
-  SnesHdLine *j = &f->lines[y]; memset(j, 0, sizeof(*j));
+  SnesHdLine *j = SnesHdFrameFreshLine(f, y);
   memcpy(j->native, p->renderBuffer + (line - 1) * p->renderPitch + crop * 4,
            f->width * 4);
   j->kind = 1;

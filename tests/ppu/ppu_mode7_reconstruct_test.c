@@ -1,4 +1,5 @@
 #include "snes/hd_jobs.h"
+#include "snes/hd_jobs_internal.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -150,7 +151,34 @@ static void test_quantized_camera_tables(void) {
   }
 }
 
+/* The capture path writes a line without a zeroed 15 KB job and zeroes a line only when something wrote it before: both
+ * must leave exactly the content the zero-job SetLine and the unconditional memset left. */
+static void test_capture_line_zeroing(void) {
+  static uint32_t pix[16][8]; static uint16_t vram[32768];
+  for (unsigned y = 0; y < 16; ++y) for (unsigned x = 0; x < 8; ++x) pix[y][x] = 0xff000000u | (y * 977 + x * 31 + 5);
+  SnesHdFrame *a = SnesHdFrameCreate(8, 16), *b = SnesHdFrameCreate(8, 16);
+  RECON_CHECK(SnesHdFrameAddPicture(a, vram) == 0 && SnesHdFrameAddPicture(b, vram) == 0);
+  for (unsigned y = 0; y < 16; ++y) {
+    SnesHdLine j = {0}; j.kind = kSnesHdNative; memcpy(j.native, pix[y], sizeof(pix[y]));
+    RECON_CHECK(SnesHdFrameSetLine(a, y, &j));
+    RECON_CHECK(SnesHdFrameSetNativeLine(b, y, pix[y]));
+  }
+  RECON_CHECK(SnesHdFrameContentHash(a) == SnesHdFrameContentHash(b));
+  RECON_CHECK(!SnesHdFrameSetNativeLine(b, 16, pix[0]) && !SnesHdFrameSetNativeLine(b, 0, NULL));
+  /* a fresh line is left alone (calloc zero), a written one is cleared, as the old unconditional memset did */
+  SnesHdLine *fresh = SnesHdFrameFreshLine(a, 3);
+  RECON_CHECK(fresh == &a->lines[3] && fresh->kind == 0 && fresh->native[0] == 0 && fresh->native[7] == 0);
+  fresh->kind = 1; fresh->native[0] = 7;
+  SnesHdLine *again = SnesHdFrameFreshLine(a, 3);
+  RECON_CHECK(again->kind == 0 && again->native[0] == 0);
+  SnesHdLine zero = {0}; RECON_CHECK(!memcmp(again, &zero, sizeof(zero)));
+  /* any other writer marks the line */
+  RECON_CHECK(SnesHdFrameSetOverlay(b, pix[0], sizeof(pix[0])));
+  SnesHdLine *o = SnesHdFrameFreshLine(b, 9); RECON_CHECK(o->overlay[0] == 0 && o->native[0] == 0);
+  SnesHdFrameDestroy(a); SnesHdFrameDestroy(b);
+}
 int main(void) {
+  test_capture_line_zeroing();
   test_clipped_math();
   test_quantized_camera_tables(); test_projection_geometry(); test_nonperspective(); test_flat_quantization_and_copy(); test_horizon_edges();
   puts("Mode 7 reconstruction: analytic perspective, quantized coefficients, camera splits, zero/sign-changing coefficients passed");
