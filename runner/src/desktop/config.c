@@ -886,9 +886,9 @@ void ParseConfigFile(const char *filename) {
   g_config.state_menu_pad_binding = 0;
   memset(g_config.input_action_key, 0, sizeof(g_config.input_action_key));
   memset(g_config.input_action_pad, 0, sizeof(g_config.input_action_pad));
-  /* Rewind's built-in ring, matching snes_rewind.c's own defaults so a host
-   * that opts into the launcher rows starts from what it already had. */
-  g_config.rewind_enabled = true;
+  /* Rewind's built-in ring, matching snes_rewind.c's own defaults: off
+   * (snapshots cost ~5% of every frame), 60 snapshots every 6 frames. */
+  g_config.rewind_enabled = false;
   g_config.rewind_depth = 60;
   g_config.rewind_interval = 6;
   /* Default ON to preserve current behaviour across other ports that

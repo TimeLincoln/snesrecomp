@@ -62,10 +62,16 @@ static void advance(int frames) {
 }
 
 int main(void) {
+    unsetenv("SNESRECOMP_REWIND");
+    snes_rewind_configure();
+    check(!snes_rewind_enabled(), "off by default: no host setting, no env");
+    snes_rewind_shutdown();
+
     setenv("SNESRECOMP_REWIND_DEPTH", "8", 1);
     setenv("SNESRECOMP_REWIND_INTERVAL", "1", 1);
+    snes_rewind_set_defaults(1, 0, 0);
     snes_rewind_configure();
-    check(snes_rewind_enabled(), "the ring configures and is enabled");
+    check(snes_rewind_enabled(), "the ring configures and is enabled when the host asks");
 
     check(snes_rewind_open() == 0,
           "open refuses with no history — there is nothing to go back to");
