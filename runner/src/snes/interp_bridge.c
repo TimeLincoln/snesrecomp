@@ -2040,6 +2040,11 @@ static uint64_t idle_loop_charge(CpuState *cpu, const IdleLoopCost *c,
     if (cart && cart->logPublishes && cart->noteCpuPattern) {
         extern uint64_t g_refresh_charged_upto;
         if (!c->lap_ok || !c->lap_n || !snes_refresh_at_beam() || max_iterations == 0) return 0;
+        /* The loop head's fetch is in the log already, before the halts the last instruction's end met (a DMA or HDMA stretch logged
+         * after the predicted fetch): the clock stands that far behind the log, and the first cycle of what runs next is the one
+         * that moves back to that entry (s_sa1_early_next, bridge_sa1_publish_cycle). A repeat entry laid from the clock would start
+         * before the log's end: the head steps once, the skip comes at the next visit. */
+        if (s_sa1_early_next) return 0;
         const uint64_t from = g_refresh_charged_upto < master0 ? g_refresh_charged_upto : master0 - 1u;
         const uint64_t point = snes_next_refresh(g_snes, from);
         if (point <= master0) return 0;
@@ -2291,7 +2296,7 @@ static long bridge_idle_ff_interp(CpuState *cpu, const Interp816 *in,
         if (left < period) return 0;
         const uint64_t it = idle_loop_charge(cpu, &c, limit, (uint64_t)(left / period));
         if (!it) {
-            *retry_at = limit;
+            if (!s_sa1_early_next) *retry_at = limit;   /* not for a skip put off until the first cycle that follows the halts has run: the next lap */
             return 0;
         }
         s_interp_continuous_read_epoch += it * live;
@@ -3209,6 +3214,9 @@ bool bridge_publish_per_insn(void) {
 }
 
 void cpu_aot_pub(const CpuState *cpu, uint32_t pc24, unsigned op, unsigned mx, unsigned extras, const uint32_t *data, const uint32_t *stack, unsigned n_stack) {
+    /* The generator emits the routine's own bank; the code may be running through a mirror (a FastROM bank $80 view of bank $00), whose
+     * fetches the clock prices at the running bank's speed. The published cycles are the ones the clock charges. */
+    pc24 = ((uint32_t)cpu->PB << 16) | (pc24 & 0xFFFFu);
     if (!s_alog.on || !s_ib.on || !s_alog.active || s_alog.pre || !s_sa1_log) return;
     if (s_sa1_early_next) { s_ib_fallback[F_EARLY]++; return; }
     const AotShape *sh = aot_cycle_shape((uint8_t)op, cpu->emulation, mx & 2u, mx & 1u, extras);
@@ -3232,6 +3240,7 @@ void cpu_aot_pub(const CpuState *cpu, uint32_t pc24, unsigned op, unsigned mx, u
 /* An instruction whose addresses the generator cannot give (a pointer it must read first, e.g. (dp),Y): decoded at its start as the
  * interpreter's is. */
 void cpu_aot_pub_decode(const CpuState *cpu, uint32_t pc24) {
+    pc24 = ((uint32_t)cpu->PB << 16) | (pc24 & 0xFFFFu);
     if (s_alog.on && s_alog.active && !s_alog.pre) bridge_alog_predict(cpu, pc24);
 }
 
