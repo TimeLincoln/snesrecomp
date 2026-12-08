@@ -3202,6 +3202,21 @@ int main(int argc, char **argv) {
       CHECK(rc == 1 && g_c.S == 0x01FF, "rc=%d S=%04X", rc, g_c.S);
       CHECK(g_aot_called == 0, "abandoned call dispatched %d times", g_aot_called);
     }
+    /* S14b: a run that switches stacks (TXS to another task's stack) and RTSes there has not returned to its caller:
+     * the other task's RTS leaves S above the entry watermark, but only the pop of the run's own frame (after the
+     * switch back) ends it. Without the stack-switch rule the first RTS exits with the other task's S. */
+    { memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+      g_c.emulation = 0; g_c.m_flag = 0; g_c.x_flag = 0; cpu_mirrors_to_p(&g_c);
+      uint8_t sw[]   = {0xA2,0xFF,0x04, 0x9A, 0x60};              /* LDX #$04FF ; TXS ; RTS (into the other task) */
+      uint8_t task[] = {0xA9,0x42,0x00, 0xA2,0xFD,0x01, 0x9A, 0x60}; /* LDA #$0042 ; LDX #$01FD ; TXS ; RTS (back) */
+      load(0x8400, sw, sizeof sw); load(0x8500, task, sizeof task);
+      RAM[0x0500] = 0xFF; RAM[0x0501] = 0x84;                     /* the other task resumes at $8500 */
+      cpu_push_jsr_return_frame(&g_c);
+      int rc = interp_bridge_run(&g_c, 0x008400);
+      printf("S14b a stack switch inside the run does not end it at the other task's RTS\n");
+      CHECK(rc == 1 && g_c.S == 0x01FF, "rc=%d S=%04X exp 01FF", rc, g_c.S);
+      CHECK(g_c.A == 0x0042, "A=%04X: the other task's code did not run in the run", g_c.A);
+    }
     /* Explicit capture semantics survive a generated low-bank mirror and
      * distinguish an ordinary continuation whose entry equals its site. */
     for (unsigned tail = 0; tail < 2; ++tail) {

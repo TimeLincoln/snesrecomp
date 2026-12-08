@@ -1602,6 +1602,16 @@ static int      s_interp_owner_is_scheduler = 0;
  * watermark, into a compiled ancestor? Never true for a scheduler owner.
  * One predicate, three call sites: they must agree, and when they were
  * spelled out separately they did not. */
+/* Has this interpreter frame returned past its entry? `post_s` is S after an RTS/RTL/return redirect, `enter` the frame's
+ * watermark. Before the frame executed a stack switch (TCS/TXS) any S above the watermark is a return to the caller (or
+ * above it). After one, the stack in use can be another task's, whose own RTS leaves S above the watermark without the
+ * frame having returned; only a pop of the frame's own slot (the 2- or 3-byte return address just above the watermark)
+ * counts, which is what the task switching back to this stack does. */
+static inline int interp_frame_returned(uint16_t post_s, uint16_t enter, int stack_switched) {
+    if (post_s <= enter) return 0;
+    return !stack_switched || (uint16_t)(post_s - enter) <= 3u;
+}
+
 static int interp_owner_crossed(uint16_t post_s) {
     if (!s_interp_owner_exit_valid || s_interp_owner_is_scheduler)
         return 0;
@@ -4213,6 +4223,10 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
     /* Frame base: the routine has returned to its caller when an RTS/RTL pops
      * cpu->S strictly above this. */
     const uint16_t s_enter = s_exit;
+    /* Set once this frame has executed TCS/TXS: from then on the stack the code runs on may be another task's, and
+     * "S above the entry watermark" no longer means the frame's own return (a task's RTS on its private stack lands
+     * above any lower entry depth). See interp_frame_returned. */
+    int stack_switched = 0;
 
     /* Focused bridge trace: SNESRECOMP_IBRWATCH="lo-hi" (hex pc24). When the
      * bridge entry_pc24 is in range, log every call/ret with sp + the AOT-bounce
@@ -4413,8 +4427,13 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
         /* A balanced run inside a compiled frame (an unproven call, a tail the compiled caller cannot run) stops at the slice
          * deadline as compiled code does at its edges, and leaves through the same unwind: its caller takes the unwind as the
          * ack that the call did not return to its continuation, and the owner goes on at this instruction. */
-        if (!auto_quiescent && s_lle_master_deadline && cpu->master_cycles >= s_lle_master_deadline &&
-            s_lle_sched_depth > 0 && s_interp_bounce_owner_depth > 0 && !yield_pc && !stop_on_rti) {
+        if (!auto_quiescent && s_lle_sched_depth > 0 && s_interp_bounce_owner_depth > 0 && !yield_pc && !stop_on_rti &&
+            ((s_lle_master_deadline && cpu->master_cycles >= s_lle_master_deadline) ||
+             (steps && s_irq_next_latch && g_snes && (g_snes->hIrqEnabled || g_snes->vIrqEnabled || s_irq_cart_line)))) {
+            /* The IRQ poll of compiled code's edges (irq_deadline_hit) at this instruction boundary: an interrupt
+             * that falls inside the run takes the same unwind as the deadline, so the owner takes it where the
+             * interpreter alone would (not at the run's end). The boundary is this instruction's start. */
+            s_aot_boundary_marked = 1; s_aot_boundary_master = cpu->master_cycles;
             sync_interp_to_cpu(&in,cpu);
             if (interp_bridge_lle_master_deadline_reached(cpu)) {
                 bridge_apu_flush(cpu);
@@ -4908,7 +4927,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
                          * Honor the same watermark as an interpreted RTS/RTL;
                          * do not execute its caller inside this bridge frame. */
                         if (s_pre_opcode_redirect_is_return && !yield_pc &&
-                            !stop_on_rti && (uint16_t)in.sp > s_enter) {
+                            !stop_on_rti && interp_frame_returned(in.sp, s_enter, stack_switched)) {
                             if (out_return_pc)
                                 *out_return_pc = ((uint32_t)in.k << 16) | in.pc;
                             s_pre_opcode_redirect_is_return = 0;
@@ -5356,6 +5375,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
         const int is_call  = (op == 0x20 || op == 0x22 || op == 0xFC);
         const int call_len = (op == 0x22) ? 4 : 3;
         const int is_ret   = (op == 0x60 || op == 0x6B);
+        if (op == 0x1B || op == 0x9A) stack_switched = 1;   /* TCS / TXS */
 
         /* Compiled resume: this instruction continues a frame a deadline
          * suspended (see AotResumeRec). It runs compiled from here, through
@@ -5844,7 +5864,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
                              * PC. Scheduler/interrupt owners retain their
                              * existing continuation rules. */
                             if (!yield_pc && !stop_on_rti &&
-                                (uint16_t)in.sp > s_enter) {
+                                interp_frame_returned(in.sp, s_enter, stack_switched)) {
                                 if (out_return_pc)
                                     *out_return_pc = s_lle_unwind_pc24;
                                 sync_interp_to_cpu(&in, cpu);
@@ -5966,7 +5986,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
                         "(s_enter=$%04X exit=%d)\n",
                         op, (unsigned)pc_before, (unsigned)in.sp,
                         (unsigned)s_enter, (int)((uint16_t)in.sp > s_enter));
-            if ((uint16_t)in.sp > s_enter) {
+            if (interp_frame_returned(in.sp, s_enter, stack_switched)) {
                 /* The interpreted routine returned past its entry depth. */
                 if (out_return_pc)
                     *out_return_pc = ((uint32_t)in.k << 16) | in.pc;
