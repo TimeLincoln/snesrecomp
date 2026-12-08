@@ -90,7 +90,8 @@ def test_rom_change_regenerates_banks_in_place(tmp_path):
     assert _generated(out_dir) == _generated(fresh_dir)
 
 
-def test_manifest_emitter_keeps_structural_target_as_lle(tmp_path):
+def test_manifest_emitter_keeps_structural_target_as_lle(tmp_path, monkeypatch):
+    monkeypatch.setenv('SNESRECOMP_EMIT_UNPROVEN_CALLS', '0')  # these pin the strict (no unproven call) tiering
     rom_path, cfg_dir, out_dir = _fixture(tmp_path, target_opcode=0x00)
     result = _run(rom_path, cfg_dir, out_dir)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -112,7 +113,8 @@ def test_manifest_emitter_keeps_structural_target_as_lle(tmp_path):
     assert manifest["nodes"]["008010:M1X1"]["disposition"] == "lle_only"
 
 
-def test_all_lle_host_alias_still_links_to_authoritative_dispatch(tmp_path):
+def test_all_lle_host_alias_still_links_to_authoritative_dispatch(tmp_path, monkeypatch):
+    monkeypatch.setenv('SNESRECOMP_EMIT_UNPROVEN_CALLS', '0')  # these pin the strict (no unproven call) tiering
     rom_path, cfg_dir, out_dir = _fixture(tmp_path, target_opcode=0x00)
     (cfg_dir / "funcs.h").write_text(
         "void I_RESET(CpuState *cpu);  /* $00:8000 alias */\n",
@@ -127,7 +129,8 @@ def test_all_lle_host_alias_still_links_to_authoritative_dispatch(tmp_path):
     assert source.count("interp_tier_dispatch(cpu, 0x008000u)") == 5
 
 
-def test_all_lle_interrupt_alias_uses_rti_aware_dispatch(tmp_path):
+def test_all_lle_interrupt_alias_uses_rti_aware_dispatch(tmp_path, monkeypatch):
+    monkeypatch.setenv('SNESRECOMP_EMIT_UNPROVEN_CALLS', '0')  # these pin the strict (no unproven call) tiering
     rom_path, cfg_dir, out_dir = _fixture(tmp_path, target_opcode=0x00)
     rom = bytearray(rom_path.read_bytes())
     rom[0x7FEA:0x7FEC] = bytes([0x00, 0x80])  # native NMI -> $00:8000
