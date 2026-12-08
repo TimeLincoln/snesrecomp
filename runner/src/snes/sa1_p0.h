@@ -148,6 +148,7 @@ static void p0_loop_skipped(const Sa1 *sa1, uint32_t from, uint32_t to, uint64_t
   p0.skipped_clk += span;
   for (uint32_t r = from; r != to; r++) {
     const Sa1LoopRec *rec = &sa1->loop.rec[r % SA1_LOOP_RECS];
+    if (g_rp_on) { int sp; uint32_t off; if (rp_sa1_loc(sa1, rec->pc, &sp, &off)) rp_sa1_skip(sp, off, (uint64_t)rec->clocks * k); }
     P0Pc *e = p0_pc_find(rec->pc);
     if (!e) continue;
     e->cls = P0_CLS_SKIPPED;

@@ -8,6 +8,7 @@
 #include <assert.h>
 #include <time.h>
 #include "snes.h"
+#include "ram_probe.h"
 #include "cpu_log.h"
 #include "cpu.h"
 #include "apu.h"
@@ -403,6 +404,7 @@ void snes_set_wram_write_log_hook(SnesWramWriteLogHook hook) {
 
 static void snes_note_direct_wram_write(uint32_t ram_off, uint8_t value,
                                         const char *via) {
+  if (g_rp_on) rp_write(RP_WRAM, ram_off, value, RK_DMA);
   if (s_wram_write_log_hook)
     s_wram_write_log_hook(ram_off, value, via);
 }

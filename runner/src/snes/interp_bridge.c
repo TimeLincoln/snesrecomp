@@ -12,6 +12,7 @@
 #include "cpu_log.h"
 extern bool cpu_log_check_clock(Cart *cart, uint64_t clock, uint64_t in_flight) __attribute__((weak));   /* tests link the bridge without the cart */
 #include "interp_handback_stats.h"  /* SNESRECOMP_HANDBACK_STATS hooks (off by default) */
+#include "ram_probe.h"
 #include "cpu_plain_rom_read.h"
 #include "interp816.h"
 #include "aot_cycle_shapes.h"
@@ -959,7 +960,7 @@ static int s_idle_poll_now;
 static uint64_t s_scpu_replayed_cycles;
 static uint64_t s_native_resumes;
 #define BRIDGE_CHARGE_REPLAYED(cpu_, n_) do { \
-        (cpu_)->cycles += (n_); s_scpu_replayed_cycles += (n_); } while (0)
+        (cpu_)->cycles += (n_); s_scpu_replayed_cycles += (n_); if (g_rp_on) rp_replayed(n_); } while (0)
 
 bool interp_bridge_set_idle_poll(uint32_t pc24) {
     const uint32_t key = pc24 & 0x7FFFFFu;
@@ -4245,12 +4246,15 @@ static const uint8_t k_interp_op_len[256] = {
     2, 2, 2, 2, 3, 2, 2, 2, 1, 3, 1, 1, 3, 3, 3, 4,  /* F_ */
 };
 
+unsigned rp_op_len(uint8_t op, int mf, int xf);
 static unsigned interp_op_len(uint8_t op, int mf, int xf) {
     unsigned len = k_interp_op_len[op];
     if (!mf && (op & 0x1F) == 0x09) len++;          /* ORA/AND/EOR/ADC/BIT/LDA/CMP/SBC #imm */
     if (!xf && (op == 0xA0 || op == 0xA2 || op == 0xC0 || op == 0xE0)) len++;
     return len;
 }
+
+unsigned rp_op_len(uint8_t op, int mf, int xf) { return interp_op_len(op, mf, xf); }
 
 /* Where an opcode that does not transfer control falls through to. Program
  * counter increments wrap within the bank on the 65816. */
@@ -4701,6 +4705,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
         if (steps >= step_cap) break;
         RtlGuestScopeCheckpoint();
         const uint32_t pc_before = ((uint32_t)in.k << 16) | in.pc;
+        if (__builtin_expect(g_rp_on, 0)) rp_scpu_begin(pc_before, in.mf, in.xf);
         /* Settle the DRAM refresh tax owed by clocks generated code charged
          * after its last per-block settlement: the interpreter settles after
          * each of its own opcodes, so without this the first interpreted step
@@ -5892,6 +5897,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
             cpu->cycles        += (uint64_t)_cyc;
             s_cyc_ref = cpu->cycles; s_cyc_ref_set = 1;   /* this step's cycles are in the index already */
             if (diag && g_interp_hb_stats_on) interp_hb_stats_step(pc_before, (unsigned)_cyc, in.sp, steps == 0);
+            if (__builtin_expect(g_rp_on, 0)) rp_scpu_end(_cyc);
             interp816_account(INTERP816_DOMAIN_SCPU, (uint64_t)_cyc);
             cpu_clock_charge(cpu, _master);
             if (irq_poll_sees_old_i(op))

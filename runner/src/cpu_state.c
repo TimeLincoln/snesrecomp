@@ -28,6 +28,7 @@
  */
 
 #include "cpu_state.h"
+#include "snes/ram_probe.h"
 #include "cpu_plain_rom_read.h"
 #include "common_rtl.h"
 #include "cpu_trace.h"
@@ -604,6 +605,7 @@ void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
     if (off >= 0) {
         uint8 old = cpu->ram[off];
         cpu->ram[off] = v;
+        if (g_rp_on) rp_cpu_write((uint32_t)off, v);
         /* Optional title hook for game-specific stage-window tracking. */
         if (g_stage_window_store_hook) {
             if (off >= 0x1E72 && off <= 0x1E79)
@@ -696,6 +698,7 @@ void cpu_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
                    | ((uint16)cpu->ram[off + 1] << 8);
         cpu->ram[off]     = (uint8)(v & 0xFF);
         cpu->ram[off + 1] = (uint8)(v >> 8);
+        if (g_rp_on) { rp_cpu_write((uint32_t)off, (uint8)v); rp_cpu_write((uint32_t)(off + 1), (uint8)(v >> 8)); }
         cpu->open_bus = (uint8)(v >> 8);
         if (g_stage_window_store_hook) {
             if ((off >= 0x1E72 && off <= 0x1E79) ||
