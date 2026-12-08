@@ -21,6 +21,9 @@ class NativeMutableHooks(unittest.TestCase):
         end = bridge.index('        /* Opt-in control-flow tripwire:', start)
         boundary = bridge[start:end]
         source = '#include <string.h>\n#include "cpu_state.h"\n#include "snes/interp_bridge.h"\n' + registry
+        # the production predicate the boundary code calls (a run that has switched stacks ends only on its own return slot)
+        h = bridge.index('static inline int interp_frame_returned')
+        source += bridge[h:bridge.index('\n}\n', h) + 3]
         source += r'''
 typedef struct { uint16_t sp,pc; uint8_t k; } ProbeInterp;
 static void sync_interp_to_cpu(ProbeInterp *in,CpuState *c) { c->S=in->sp; c->PB=in->k; }
@@ -33,7 +36,7 @@ static void consume(CpuState *c,uint32_t pc) {
   else interp_bridge_pre_opcode_return(0);
 }
 static int actual_boundary(CpuState *cpu,uint16_t s_enter,uint32_t yield_pc,int stop_on_rti,uint32_t *out_return_pc) {
-  ProbeInterp in={cpu->S,0x8100,0};
+  ProbeInterp in={cpu->S,0x8100,0}; int stack_switched=0; (void)stack_switched;
   for(unsigned n=0;n<3;++n) {
     uint32_t pc_before=((uint32_t)in.k<<16)|in.pc;
 '''

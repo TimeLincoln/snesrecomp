@@ -20,7 +20,7 @@ routine the generator created on its own). Regenerate afterwards and run again u
 |---|---|
 | B | a return-address rewrite: `STA d,S` / `STA (d,S),Y` reaching above what the block itself pushed |
 | C | a caller-frame pull used for control flow: at least 2 bytes pulled at the entry before any push, then an indirect jump, or a push and a return |
-| D | a direct `JMP/JML/JSR/JSL` into work RAM (code the game builds at run time) |
+| D | a direct `JMP/JML/JSR/JSL` into work RAM (code the game builds at run time). Reported, not demoted: a `JSR/JSL` there is generated as an unproven call (the interpreter runs the RAM code; the return is only the ack, the PC and the M/X widths, else the unwind to the interpreter), a `JMP/JML` as a tail transfer to the interpreter |
 | E | a stack switch: `TCS`/`TXS` followed in the same block by a pull or a return (the frame pulled belongs to another routine) |
 
 Return addresses a routine pushes itself (`PHK; PEA ret-1; JML target`, `PEA`/`PEI` + `RTS` computed jumps) run
@@ -32,7 +32,7 @@ Each rule is a workaround for something the recompiler does not yet do, kept her
 go away as the gaps are closed in the recompiler; when one is fixed, drop its rule. For rule E the gap is in the
 decoder's width tracking (`recompiler/v2/decoder.py`, `post_state`): a `PLP` with no matching `PHP` in the routine
 keeps the current M/X ("conservative"), so after a stack switch the generated `PLY`/`PLX`/`PLA` pull the wrong width.
-Rules B, C and D are cases where the compiled routine has no way to follow the stack contents or the RAM code.
+Rules B and C are cases where the compiled routine has no way to follow the stack contents.
 
 The pass costs compiled share (each demoted routine runs interpreted) but never correctness; the rules are
 conservative and are screened on the generated C, so they apply to the blocks and widths that were actually compiled.

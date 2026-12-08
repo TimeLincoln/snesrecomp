@@ -183,6 +183,13 @@ def take_rejected_call_targets() -> set:
     return out
 
 
+def _is_work_ram_target(addr_24: int) -> bool:
+    """True when addr_24 is work RAM ($7E/$7F, or the low-RAM mirror below $2000 of banks $00-$3F/$80-$BF): code the
+    game builds at run time. Never a decoder artifact; a call there runs in the interpreter."""
+    bank, pc = (addr_24 >> 16) & 0xFF, addr_24 & 0xFFFF
+    return bank in (0x7E, 0x7F) or ((bank & 0x7F) < 0x40 and pc < 0x2000)
+
+
 def _is_invalid_lorom_call_target(addr_24: int) -> bool:
     """True when addr_24 cannot be a valid LoROM code target.
 
@@ -2311,7 +2318,8 @@ def _emit_call(op: Call) -> List[str]:
     # actually run. To clean up the cfg `name`+`void` stub blocks for
     # similar dead-code targets, delete the cfg entries and re-regen —
     # this gate then rejects them in subsequent runs.
-    if _is_invalid_lorom_call_target(addr) and addr not in _NAME_RESOLVER:
+    ram_call = _is_work_ram_target(addr) and addr not in _NAME_RESOLVER
+    if _is_invalid_lorom_call_target(addr) and addr not in _NAME_RESOLVER and not ram_call:
         _REJECTED_CALL_TARGETS.add(addr)
         return [f"/* Call: target ${addr:06X} not a valid LoROM code "
                 f"address and no cfg name — skipped (decoder followed "
@@ -2422,7 +2430,9 @@ def _emit_call(op: Call) -> List[str]:
             "  }",
             "}",
         ]
-    ack = _is_unproven_call(op)
+    # A call into work RAM (code built at run time) is an unproven call: the interpreter runs the RAM code and the
+    # callee's exit is not known, so the continuation is guarded by the ack (the return PC and the M/X widths).
+    ack = _is_unproven_call(op) or ram_call
     ack_arg = "&_ack_pc" if ack else "NULL"
     if op.long:
         # JSL: PB save/restore wraps the switch. The propagation
