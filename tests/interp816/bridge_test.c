@@ -3004,6 +3004,30 @@ int main(int argc, char **argv) {
       interp_bridge_set_master_deadline(0);
       g_test_resume_count = 0; g_s8r_frame = 0; }
 
+    /* S8h: an H/V IRQ falling inside a balanced run nested in a compiled frame is taken at the instruction boundary where
+     * it falls, as the compiled edges take it (irq_deadline_hit), not at the end of the run. The master deadline is far:
+     * only the IRQ line stops the run. The nested continuation must not run, and the unwind lands inside the run. */
+    { memset(RAM, 0, MEMSZ); init_cpu();
+      g_aot_nested_deadline = 1; g_after_nested_deadline = 0;
+      g_c.emulation = 0; g_c._flag_I = 0; cpu_mirrors_to_p(&g_c);
+      uint8_t scheduler[] = {0x22,0x00,0x81,0x00,0xa9,0x5a,0xad,0x20,0x00,0xd0,0xfb};
+      uint8_t nested[] = {0xEA,0xEA,0xEA,0xEA,0xEA,0xEA,0xEA,0xEA,0x6b};   /* 8 NOPs ; RTL */
+      load(0x8000,scheduler,sizeof scheduler); load(0x8300,nested,sizeof nested);
+      g_test_irq_latch = 40; g_test_snes.hIrqEnabled = true;
+      interp_bridge_set_master_deadline(1000000);
+      interp_bridge_set_irq_deadline(test_next_irq_latch);
+      int rc = interp_bridge_run_loop(&g_c,0x8000,0x8006,0x20,0);
+      uint32_t resume = interp_bridge_lle_resume_pc();
+      printf("S8h IRQ inside a nested balanced run is taken at its boundary\n");
+      CHECK(rc == 1 && g_after_nested_deadline == 0 && g_c.A != 0xdead,
+            "rc=%d after=%d A=%04X: the run went on past the IRQ", rc, g_after_nested_deadline, g_c.A);
+      CHECK(resume > 0x8300 && resume < 0x8308, "resume=$%06X exp inside the 8 NOPs", (unsigned)resume);
+      CHECK(g_c.master_cycles >= 40 && g_c.master_cycles < 120, "master=%llu exp stopped at the first boundary past 40, not at the run's end",
+            (unsigned long long)g_c.master_cycles);
+      interp_bridge_set_irq_deadline(NULL); interp_bridge_set_master_deadline(0);
+      g_test_irq_latch = 0; g_test_snes.hIrqEnabled = false; g_aot_nested_deadline = 0;
+    }
+
     /* A deadline inside scheduler -> AOT -> gap -> AOT belongs to the host,
      * not the nested gap's immediate bounce owner. Retain PHP/JSL and resume
      * the exact inner PC before any outer compiled continuation executes. */
