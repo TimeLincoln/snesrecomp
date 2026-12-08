@@ -898,10 +898,6 @@ uint32_t interp_bridge_access_lead(uint16_t adr, uint32_t fallback) {
     return fallback;
 }
 
-/* The PC of the instruction making the access now: the compiled one that began last, or the interpreter's step. */
-extern uint32_t g_interp_wlog_pc24;
-uint32_t interp_bridge_current_pc24(void) { return s_aot_insn.cpu ? s_aot_insn.pc24 : g_interp_wlog_pc24; }
-
 /* The index (bridge_note_cycle's count) of the bus cycle of the register access at `adr` the interpreter is making,
  * or `fallback` when its cycle is not known (compiled code, a DMA). */
 uint64_t interp_bridge_access_cycle(uint16_t adr, uint64_t fallback) {
@@ -1627,6 +1623,8 @@ static int      s_interp_bounce_recomp_base = -1;
  * never a stale interpreter PC. Always published -- one store per step, next
  * to the step ring's -- so attribution never depends on what was armed. */
 uint32_t g_interp_wlog_pc24 = 0;
+/* The PC of the instruction making the access now: the compiled one that began last, or the interpreter's step. */
+uint32_t interp_bridge_current_pc24(void) { return s_aot_insn.cpu ? s_aot_insn.pc24 : g_interp_wlog_pc24; }
 static uint32_t s_lle_bounce_exclusions[16];
 static size_t   s_lle_bounce_exclusion_count;
 
