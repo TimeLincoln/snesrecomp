@@ -463,6 +463,23 @@ bool cart_sa1_run_to_raise(Cart *cart, uint64_t target, uint64_t *at) {
   return r != 0 && *at != UINT64_MAX;
 }
 
+/* The S-CPU poll skip (designs/central-queue.md, SA-1 write announcements): run the SA-1 to `target`, stopping at its first write into
+ * the watched ranges or at its raise. True: it stopped, `*at` is the write's clock (taken off the link) or the raise's. */
+bool cart_sa1_run_to_write(Cart *cart, uint64_t target, const Sa1Watch *w, unsigned n, uint64_t *at) {
+  sa1_watch_set(cart->sa1, w, n);
+  const uint8_t r = sa1_run_until(cart->sa1, target, SA1_UNTIL_WRITE | SA1_UNTIL_RAISE);
+  sa1_watch_set(cart->sa1, NULL, 0);
+  if (cart->twoWay && !sa1_deferred(cart->sa1)) cart_link_publish_ack(cart, sa1_frontier(cart->sa1), sa1_ack_horizon(cart->sa1));
+  *at = UINT64_MAX;
+  for (uint32_t i = 0; i < cart->link.count; i++) {
+    const AnnounceEntry *e = ann_at(&cart->link, i);
+    if (e->what == ANN_SA1W) { *at = e->time; ann_remove(&cart->link, i); break; }
+  }
+  const uint64_t irq = cart_link_irq_due(cart);
+  if (irq < *at) *at = irq;
+  return r != 0 && *at != UINT64_MAX;
+}
+
 void cpu_log_reset(Cart *cart) {
   cart->logLastStart = cart->logEnd = cart->logAccessStart = 0;
   g_frontier = 0;

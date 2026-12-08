@@ -29,6 +29,7 @@ from snes65816 import (  # noqa: E402
 from v2.idle_skip import idle_skip_enabled  # noqa: E402
 from v2.link_closure import assert_closed  # noqa: E402
 from v2.poll_loops import beam_enabled as beam_wait_enabled  # noqa: E402
+from v2.poll_loops import sa1_enabled as sa1_poll_wait_enabled  # noqa: E402
 from v2.program_analysis import VariantKey  # noqa: E402
 from v2.program_emit import (  # noqa: E402
     CACHE_FORMAT_VERSION,
@@ -59,6 +60,7 @@ EMIT_SWITCHES = {
     "SNESRECOMP_EMIT_UNPROVEN_CALLS": "unproven_calls",
     "SNESRECOMP_EMIT_IDLE_SKIP": "idle_skip",
     "SNESRECOMP_BEAM_WAIT": "beam_wait",
+    "SNESRECOMP_SA1_POLL_WAIT": "sa1_poll_wait",
     "SNESRECOMP_EMIT_BEAM_LAPS": "beam_laps",
 }
 
@@ -72,6 +74,8 @@ def _emit_switch_digest() -> str:
         parts.append("idle_skip=1")
     if beam_wait_enabled():
         parts.append("beam_wait=1")
+    if sa1_poll_wait_enabled():
+        parts.append("sa1_poll_wait=1")
     if os.environ.get("SNESRECOMP_EMIT_BEAM_LAPS") == "1":
         parts.append("beam_laps=1")
     return "\0".join(parts)

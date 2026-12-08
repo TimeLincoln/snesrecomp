@@ -59,6 +59,7 @@ def test_legacy_key_text_is_unchanged(monkeypatch):
     monkeypatch.setenv("SNESRECOMP_EMIT_UNPROVEN_CALLS", "0")
     monkeypatch.setenv("SNESRECOMP_EMIT_IDLE_SKIP", "0")
     monkeypatch.setenv("SNESRECOMP_BEAM_WAIT", "0")
+    monkeypatch.setenv("SNESRECOMP_SA1_POLL_WAIT", "0")
     monkeypatch.delenv("SNESRECOMP_EMIT_BEAM_LAPS", raising=False)
     assert v2_emit._emit_switch_digest() == "aot_deny_gate=0"
     monkeypatch.setenv("SNESRECOMP_EMIT_AOT_DENY_GATE", "yes")

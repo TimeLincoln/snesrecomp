@@ -103,6 +103,9 @@ def hook_line(rom: bytes, bank: int, head: int, close: int, m: int, x: int) -> O
     # same loop was passed in this frame (a frame entered mid-lap, or by an unwind-resume after an interrupt, has none) and no
     # interrupt was taken at an edge since. Memory the lap read is then what the next lap reads.
     h = f"0x{(bank << 16) | head:06X}u"
+    # A loop that reads SA-1 memory waits on the SA-1's announced writes first (interp_bridge_sa1_poll_wait), else as the idle skip does.
+    call = "interp_bridge_sa1_poll_wait(cpu, " + h + ")" if pl.sa1_enabled() and pl.hook_kind(rom, bank, head, close, m, x) == 'sa1' \
+        else f"interp_bridge_idle_loop_ff(cpu, {h}, UINT64_MAX)"
     return (f"if (_idle_last == {h} && _idle_irq == interp_bridge_edge_irq_count()) "
-            f"interp_bridge_idle_loop_ff(cpu, {h}, UINT64_MAX); "
+            f"{call}; "
             f"_idle_last = {h}; _idle_irq = interp_bridge_edge_irq_count();")

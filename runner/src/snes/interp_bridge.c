@@ -1742,6 +1742,10 @@ typedef struct IdleLoopCost {
     uint8_t lap_len[SA1_PATTERN_MAX], lap_mem[SA1_PATTERN_MAX];
     uint32_t lap_addr[SA1_PATTERN_MAX];
     uint16_t lap_starts;
+    /* SA-1 memory reads of the iteration (the SA-1 poll wait, sa1_poll_bridge.inc): only filled while s_idle_cost_sa1 is set. `lead` is the
+     * bus clocks before the access from the lap's start, as for the ports. */
+    unsigned n_sa1;
+    struct { uint32_t lead; uint32_t adr; uint8_t width; } sa1[4];
 } IdleLoopCost;
 static void idle_lap_push(IdleLoopCost *c, uint32_t adr, unsigned len, int internal) {
     if (c->lap_n >= SA1_PATTERN_MAX) { c->lap_ok = 0; return; }
@@ -1750,7 +1754,17 @@ static void idle_lap_push(IdleLoopCost *c, uint32_t adr, unsigned len, int inter
     c->lap_len[k] = (uint8_t)len; c->lap_addr[k] = adr & 0xFFFFFFu; c->lap_mem[k] = (uint8_t)aot_lock_mem_class(adr & 0xFFFFFFu);
 }
 static int s_idle_cost_ports;   /* idle_loop_cost accepts APU-port reads and records them (the port wait) */
+static int s_idle_cost_sa1;     /* idle_loop_cost accepts reads of SA-1 memory and records them (the SA-1 poll wait) */
 static int s_idle_cost_beam;    /* idle_loop_cost accepts $4210-$4212 reads and records them, adr in port[].adr (the beam wait) */
+/* An S-CPU read of memory only the SA-1 writes while the S-CPU does nothing but read: its I-RAM at $3000-$37FF, BW-RAM through the window
+ * $6000-$7FFF and banks $40-$4F (the board decides at run time that this is an SA-1 board: the wait refuses otherwise). */
+static int idle_is_sa1_mem(uint32_t adr) {
+    const uint8_t bank = (uint8_t)(adr >> 16);
+    const uint16_t a = (uint16_t)adr;
+    const int system = bank <= 0x3Fu || (bank >= 0x80u && bank <= 0xBFu);
+    if (system) return (a >= 0x3000u && a < 0x3800u) || (a >= 0x6000u && a < 0x8000u);
+    return bank >= 0x40u && bank <= 0x4Fu;
+}
 static int idle_is_beam_reg(uint32_t adr) {
     const uint8_t bank = (uint8_t)(adr >> 16);
     return (bank <= 0x3Fu || (bank >= 0x80u && bank <= 0xBFu)) && (uint16_t)adr >= 0x4210u && (uint16_t)adr <= 0x4212u;
@@ -1800,12 +1814,17 @@ static int idle_loop_cost(const IdleLoopEntry *e, const IdleLoopRegs *r,
                     return 0;
                 }
                 if (!bridge_read_is_stable(adr)) {
+                    if (s_idle_cost_sa1 && !s_idle_cost_ports && !s_idle_cost_beam && idle_is_sa1_mem(adr) && c->n_sa1 < 4) {
+                        c->sa1[c->n_sa1].lead = master + 2u; c->sa1[c->n_sa1].adr = adr; c->sa1[c->n_sa1].width = 1; c->n_sa1++;
+                    } else
                     if (!((s_idle_cost_ports && bridge_is_apu_port(adr)) || (s_idle_cost_beam && idle_is_beam_reg(adr))) || c->n_port >= 4) return 0;
+                    else {
                     c->port[c->n_port].step = (uint8_t)i;
                     c->port[c->n_port].port = (uint8_t)(adr & 3u);
                     c->port[c->n_port].adr = adr;
                     c->port[c->n_port].lead = master + 2u;   /* bus clocks before the access, as interp_bridge_access_lead */
                     c->n_port++;
+                    }
                 }
                 master += cpu_region_speed(adr);
                 if (j == 0) {   /* the internal cycles before the data: the direct-page penalty, an indexed page crossing */
@@ -1871,7 +1890,8 @@ static uint64_t idle_loop_limit_ex(const CpuState *cpu, uint64_t deadline, int i
     /* irq_only: the loop reads nothing a coprocessor writes (the APU ports, the beam registers), so all a chip can do to it is
      * interrupt it: the chips' IRQ-line horizon (an SA-1 running with its S-CPU IRQ enables clear does not bound it), as the
      * block heads use it. */
-    const uint64_t quiet = irq_only ? cart_coproc_irq_quiet_until(cart, cpu->master_cycles)
+    /* irq_only == 2: the caller runs the chip to its next write itself (the SA-1 poll wait): no chip horizon here. */
+    const uint64_t quiet = irq_only == 2 ? UINT64_MAX : irq_only ? cart_coproc_irq_quiet_until(cart, cpu->master_cycles)
                                     : cart_coproc_quiet_until(cart, cpu->master_cycles);
     if (quiet <= cpu->master_cycles) return 0;
     int hdma = !snes->dma;           /* unknown: assume it may run */
@@ -1902,6 +1922,10 @@ static uint64_t idle_loop_limit(const CpuState *cpu) { return idle_loop_limit_to
  * the cycles, the master clocks, the refresh stall and the APU's pending time
  * with its flush at the same threshold as an interpreted step. The CPU ends
  * where it began, at the loop head. Returns the iterations charged. */
+extern void cpu_log_mark(const Cart *, CpuLogMark *) __attribute__((weak));
+extern void cpu_log_cut_to(Cart *, const CpuLogMark *) __attribute__((weak));
+static int s_sa1_poll_active;   /* idle_loop_charge is called by the SA-1 poll wait (sa1_poll_bridge.inc) */
+static uint64_t sa1_poll_run(CpuState *cpu, const IdleLoopCost *c, const Sa1Pattern *pat, const CpuLogMark *mark, uint64_t master0, uint64_t laps);
 static uint64_t idle_loop_charge(CpuState *cpu, const IdleLoopCost *c,
                                  uint64_t limit, uint64_t max_iterations) {
     const uint64_t room = s_idle_ff_margin < 0 ? 0 :
@@ -1932,8 +1956,12 @@ static uint64_t idle_loop_charge(CpuState *cpu, const IdleLoopCost *c,
         for (unsigned k = 0; k < c->lap_n; k++) { pat.len[k] = c->lap_len[k]; pat.mem[k] = c->lap_mem[k]; pat.own = (uint16_t)(pat.own + c->lap_len[k]); }
         pat.starts = c->lap_starts;
         pat.first_addr = c->lap_addr[0]; pat.last_addr = c->lap_addr[c->lap_n - 1u]; pat.addr = c->lap_addr;
+        CpuLogMark sa1_mark;
+        if (s_sa1_poll_active) cpu_log_mark(cart, &sa1_mark);
         cart_note_cpu_pattern_rep(cart, master0, &pat, (uint32_t)laps);
         max_iterations = laps;
+        /* The SA-1 poll wait: the SA-1 runs on to its next write to what the loop reads, and the laps that cannot see it are the ones kept. */
+        if (s_sa1_poll_active) { laps = sa1_poll_run(cpu, c, &pat, &sa1_mark, master0, laps); max_iterations = laps; if (!laps) return 0; }
     }
     while (n < max_iterations && cpu->master_cycles + room < limit) {
         for (int i = 0; i < c->n; i++) {
@@ -1991,6 +2019,7 @@ uint64_t interp_bridge_idle_loop_ff(CpuState *cpu, uint32_t head_pc24,
 static bool (*s_refresh_inplace)(uint64_t *next_deadline);   /* defined with its setter below */
 #include "port_wait_bridge.inc"   /* the port wait: compiled poll loops wait on the SPC700's announced port writes */
 #include "beam_wait_bridge.inc"   /* the beam wait: compiled poll loops on $4210-$4212 wait for the beam's next change */
+#include "sa1_poll_bridge.inc"    /* the SA-1 poll wait: compiled poll loops on SA-1 memory wait for the SA-1's next write to it */
 
 /* The interpreter's run-state ring (the quiescent detector's) and per-step
  * costs, kept for the last 64 steps of a whole-program run. */

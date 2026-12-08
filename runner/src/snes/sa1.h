@@ -111,10 +111,12 @@ void sa1_sync(Sa1 *sa1, uint64_t master_clock);
 enum { SA1_WATCH_IRAM = 1, SA1_WATCH_BWRAM, SA1_WATCH_REG };   /* the spaces: I-RAM offset, BW-RAM offset (mirrored), register address */
 typedef struct Sa1Watch { uint8_t space; uint32_t lo, hi; } Sa1Watch;   /* [lo, hi) */
 void sa1_watch_set(Sa1 *sa1, const Sa1Watch *w, unsigned n);
+bool sa1_watch_for_cpu_read(const Sa1 *sa1, uint8_t bank, uint16_t address, unsigned width, Sa1Watch *out);
 uint64_t sa1_sync_clock(const Sa1 *sa1);   /* the latest clock the S-CPU asked the SA-1 to be brought to */
 void sa1_set_sync_clock(Sa1 *sa1, uint64_t clock);
 bool sa1_queue_pending_writes(const Sa1 *sa1);
 uint8_t sa1_run_until(Sa1 *sa1, uint64_t target, uint8_t until);
+bool sa1_log_cut_from(Sa1 *sa1, uint64_t start);   /* pop the log copy from the entry that starts at `start` on (itself included) */
 bool sa1_log_cut_after(Sa1 *sa1, uint64_t start);   /* pop the log copy after the anticipated fetch that starts at `start` */
 /* sa1_sync with the S-CPU's bus address (set when the SA-1 is run); the run may be left until sa1_catch_up. */
 void sa1_sync_at(Sa1 *sa1, uint64_t master_clock, uint32_t bus_address);

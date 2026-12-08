@@ -2622,6 +2622,27 @@ static void watch_note(Sa1 *sa1, unsigned space, uint32_t lo, uint32_t n, uint8_
     return;
   }
 }
+/* The watch for what an S-CPU read of `width` bytes at bank:address sees of this chip, or false (not memory the SA-1 alone writes: the
+ * caller refuses the loop). I-RAM at $3000-$37FF; BW-RAM through the S-CPU's window $6000-$7FFF (its page) and banks $40-$4F. */
+bool sa1_watch_for_cpu_read(const Sa1 *sa1, uint8_t bank, uint16_t address, unsigned width, Sa1Watch *out) {
+  if (!sa1 || !width || width > 2) return false;
+  const uint8_t canonical = bank & 0x7f;
+  if (canonical < 0x40 && address >= 0x3000 && address + width <= 0x3800) {
+    out->space = SA1_WATCH_IRAM; out->lo = address & 0x7ffu; out->hi = out->lo + width;
+    return true;
+  }
+  uint32_t offset;
+  if (canonical < 0x40 && address >= 0x6000 && address + width <= 0x8000)
+    offset = (uint32_t)sa1->io.snes_bwram_page * 0x2000u + (address & 0x1fffu);
+  else if (bank >= 0x40 && bank < 0x50)
+    offset = ((uint32_t)(bank & 0x0f) << 16) | address;
+  else return false;
+  if (!sa1->bwram || !sa1->bwram_size) return false;
+  const uint32_t lo = mirror_offset(offset, sa1->bwram_size);
+  if (lo + width > sa1->bwram_size) return false;   /* a read across the image's wrap: refused */
+  out->space = SA1_WATCH_BWRAM; out->lo = lo; out->hi = lo + width;
+  return true;
+}
 void sa1_watch_set(Sa1 *sa1, const Sa1Watch *w, unsigned n) {
   if (!sa1) return;
   if (n > SA1_WATCH_MAX) n = SA1_WATCH_MAX;
@@ -4096,6 +4117,23 @@ bool sa1_log_cut_after(Sa1 *sa1, uint64_t start) {
   c->predicted = 1;
   sa1->has_predicted = true;
   grant_clamp(sa1, 0x0eu, start);   /* a grant the SA-1 was given over the popped entries ends at the anticipated fetch */
+  return true;
+}
+
+/* Cut the log copy back to before the entry that starts at `start` (and every later one): the log as it was before that cycle was published,
+ * where nothing was anticipated at `start` (the S-CPU poll skip, a repeat entry published without an open anticipated fetch). False when
+ * no entry starts there (nothing is changed). */
+bool sa1_log_cut_from(Sa1 *sa1, uint64_t start) {
+  if (!sa1) return false;
+  sa1_q_drain(sa1);
+  const uint32_t first = sa1->cpu_ring_first;
+  uint32_t i = sa1->cpu_ring_count;
+  while (i > first && RING(i - 1)->start >= start) i--;
+  if (i == sa1->cpu_ring_count || RING(i)->start != start) return false;
+  while (sa1->cpu_ring_count > i) ring_remove_impl(sa1, sa1->cpu_ring_count - 1, false);
+  sa1->has_predicted = false;
+  for (uint32_t k = i; k > first && k + 8 > i; k--) if (RING(k - 1)->predicted) { sa1->has_predicted = true; break; }
+  grant_clamp(sa1, 0x0eu, start);
   return true;
 }
 

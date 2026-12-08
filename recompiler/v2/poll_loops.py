@@ -1,4 +1,4 @@
-"""Pure poll loops on an APU port: loops a compiled build may wait out instead of spinning.
+"""Pure poll loops on an APU port, a beam-status register or SA-1 memory: loops a compiled build may wait out instead of spinning.
 
 "Port writes announce themselves; compiled poll loops wait on them" (designs/LATER.md, two-way queue). The SPC700's writes
 to $2140-$2143 are announced entries; a loop that only reads such a port (and flags/RAM), compares it and branches back can
@@ -48,8 +48,9 @@ class PollLoop:
     close: int           # 16-bit address of the closing branch
     ports: tuple         # APU port numbers (0-3) the body reads, sorted (empty for a beam loop)
     port_reads: int      # port read bytes per iteration (beam loops: beam register reads)
-    kind: str = 'apu'    # 'apu': waits on announced SPC700 port writes; 'beam': waits on the beam-status registers
+    kind: str = 'apu'    # 'apu': waits on announced SPC700 port writes; 'beam': waits on the beam-status registers; 'sa1': waits on SA-1 writes
     beam_regs: tuple = ()  # the beam registers ($4210-$4212) a 'beam' loop reads, sorted
+    sa1_spans: tuple = ()  # the SA-1 memory/register ranges a 'sa1' loop reads: (space, lo, hi), space 'iram' | 'bwram' (hi exclusive)
 
 
 def _port_of(insn, width: int):
@@ -82,6 +83,36 @@ def _beam_reg_of(insn, width: int):
     else:
         return None
     return adr if adr in BEAM_REGS else None
+
+
+# What the S-CPU sees of an SA-1 board that only SA-1 writes change (the S-CPU's own writes are the consumer's: it never polls past one):
+# I-RAM $3000-$37FF and the BW-RAM window $6000-$7FFF (and banks $40-$4F). The SA-1's registers ($2300-$230F) are not here: their bits also
+# change with no SA-1 write (a timer, a DMA end), so no write announcement stands for them.
+_SA1_RANGES = (('iram', 0x3000, 0x3800), ('bwram', 0x6000, 0x8000))
+
+
+def _sa1_of(insn, width: int):
+    """(space, lo, hi) of the SA-1 range `insn`'s operand reads (the whole read inside one range), None when it reads none, () when it
+    straddles a range edge (refused)."""
+    if not width:
+        return None
+    if insn.mode == d.ABS:
+        bank = None
+    elif insn.mode == d.LONG:
+        bank = (insn.operand >> 16) & 0xFF
+    else:
+        return None
+    adr = insn.operand & 0xFFFF
+    if bank is not None and 0x40 <= bank <= 0x4F:
+        return ('bwram', adr, adr + width) if adr + width <= 0x10000 else ()
+    if bank is not None and not (bank <= 0x3F or 0x80 <= bank <= 0xBF):
+        return None
+    for space, lo, hi in _SA1_RANGES:
+        if lo <= adr < hi:
+            return (space, adr, adr + width) if adr + width <= hi else ()
+        if adr < lo < adr + width:
+            return ()
+    return None
 
 
 def _touches_beam(insn, width: int) -> bool:
@@ -177,6 +208,7 @@ def recognize(insns: Sequence, m: int, x: int) -> Optional[PollLoop]:
     ports = set()
     port_reads = 0
     beam = []
+    sa1 = []
     written = set()
     first_read = set()
     touched = set()
@@ -209,6 +241,11 @@ def recognize(insns: Sequence, m: int, x: int) -> Optional[PollLoop]:
             if p is not None:
                 ports.update(p)
                 port_reads += width
+            sp = _sa1_of(insn, width)
+            if sp == ():
+                return None                # a read across the edge of an SA-1 range
+            if sp is not None:
+                sa1.append(sp)
             if _touches_beam(insn, width):
                 b = _beam_reg_of(insn, width)
                 if b is None:
@@ -239,6 +276,16 @@ def recognize(insns: Sequence, m: int, x: int) -> Optional[PollLoop]:
         if clears and (len(clears) != 1 or len(beam) != 1 or not _flag_exits(insns, head, end)):
             return None                # a read that clears the flag: the lap that sees it set must leave the loop
         return PollLoop(head, close, (), len(beam), 'beam', tuple(sorted(set(beam))))
+    if sa1:
+        if port_reads or len(sa1) > 4:
+            return None                # one class per loop
+        seen_branch = False
+        for insn in insns[:-1]:
+            if insn.opcode in _BRANCH_FLAG:
+                seen_branch = True
+            elif seen_branch:
+                return None            # the lap that sees the change must run every instruction (as for a beam loop)
+        return PollLoop(head, close, (), len(sa1), 'sa1', (), tuple(sorted(set(sa1))))
     if not port_reads or port_reads > 4:
         return None
     return PollLoop(head, close, tuple(sorted(ports)), port_reads)
@@ -268,7 +315,7 @@ def decode_loop(rom: bytes, bank: int, head: int, close: int, m: int, x: int) ->
 
 
 def hook_kind(rom: bytes, bank: int, head: int, close: int, m: int, x: int) -> Optional[str]:
-    """'apu', 'beam' or None for the loop head..close."""
+    """'apu', 'beam', 'sa1' or None for the loop head..close."""
     if head > close or close - head > 32:
         return None
     insns = decode_loop(rom, bank, head, close, m, x)
@@ -286,12 +333,19 @@ def hook_line(rom: bytes, bank: int, head: int, close: int, m: int, x: int) -> O
         return None
     if r.kind == 'beam':
         return beam_hook_line(bank, head)
+    if r.kind == 'sa1':
+        return None                # the idle skip's hook (v2/idle_skip.py) calls the SA-1 wait first when sa1_enabled()
     return f"interp_bridge_port_wait(cpu, 0x{(bank << 16) | head:06X}u);"
 
 
 def beam_enabled() -> bool:
     """SNESRECOMP_BEAM_WAIT: on by default; =0 emits no beam-wait hook (the runtime switch of the same name also turns the wait off)."""
     return os.environ.get('SNESRECOMP_BEAM_WAIT', '') != '0'
+
+
+def sa1_enabled() -> bool:
+    """SNESRECOMP_SA1_POLL_WAIT: on by default; =0 emits the idle skip's plain hook for these loops (the runtime switch of the same name also turns the wait off)."""
+    return os.environ.get('SNESRECOMP_SA1_POLL_WAIT', '') != '0'
 
 
 def beam_hook_line(bank: int, head: int) -> Optional[str]:

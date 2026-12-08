@@ -104,6 +104,39 @@ int main(int argc, char **argv) {
       CHECK(!diffs, "%s: %u windows differ in what the SA-1 sees", w, diffs);
       sa1_destroy(a.cart.sa1); sa1_destroy(b.cart.sa1);
     }
+  /* the S-CPU poll skip publishes laps up to a limit, lets the SA-1 run, then cuts back to the laps that read the old value: a repeat entry
+   * cut to `keep` laps (the mark, the SA-1's pop, the republish) is the log of `keep` laps published fresh */
+  for (int preseed = 1; preseed <= 2; preseed++)
+    for (uint32_t keep = 0; keep <= 6; keep += (keep < 2 ? 1 : 4)) {
+      const uint32_t reps = 17;
+      const uint64_t t0 = 100000, start = t0 + p.own;
+      Log a, b;
+      open_log(&a, preseed, t0, &p);
+      if (keep) cart_note_cpu_pattern_rep(&a.cart, start, &p, keep);
+      const uint64_t ha = s_log_hash, ca = s_log_count, fa = g_frontier;
+      open_log(&b, preseed, t0, &p);
+      CpuLogMark mark;
+      cpu_log_mark(&b.cart, &mark);
+      cart_note_cpu_pattern_rep(&b.cart, start, &p, reps);
+      CHECK(preseed == 1 ? sa1_log_cut_after(b.cart.sa1, start) : sa1_log_cut_from(b.cart.sa1, start), "cut: the entry at the start is found");
+      cpu_log_cut_to(&b.cart, &mark);
+      if (keep) cart_note_cpu_pattern_rep(&b.cart, start, &p, keep);
+      const uint64_t hb = s_log_hash, cb = s_log_count, fb = g_frontier;
+      char w[64]; snprintf(w, sizeof w, "cut preseed %d keep %u", preseed, keep);
+      CHECK(a.cart.logCount == b.cart.logCount && a.cart.logEnd == b.cart.logEnd && fa == fb && a.cart.logLastStart == b.cart.logLastStart &&
+            a.cart.logAccessStart == b.cart.logAccessStart, "%s: the log's bookkeeping", w);
+      CHECK(a.cart.logPred == b.cart.logPred && a.cart.logPredStart == b.cart.logPredStart, "%s: anticipated fetch", w);
+      if (hash) CHECK(ha == hb && ca == cb, "%s: hash/count", w);
+      CHECK(a.cart.sa1->cpu_ring_count == b.cart.sa1->cpu_ring_count && a.cart.sa1->has_predicted == b.cart.sa1->has_predicted, "%s: the SA-1's ring (%u vs %u entries)", w,
+            a.cart.sa1->cpu_ring_count, b.cart.sa1->cpu_ring_count);
+      unsigned diffs = 0;
+      const uint64_t end = start + (uint64_t)keep * p.own;
+      for (uint64_t q = t0 - 16; q < end + 200; q++)
+        for (int m = 1; m <= 3; m++)
+          if (cpu_holds_scan(a.cart.sa1, m, q, q + 5) != cpu_holds_scan(b.cart.sa1, m, q, q + 5)) diffs++;
+      CHECK(!diffs, "%s: %u windows differ in what the SA-1 sees", w, diffs);
+      sa1_destroy(a.cart.sa1); sa1_destroy(b.cart.sa1);
+    }
   if (!fails) printf("pattern_rep_test %s: ok\n", hash ? "hash" : "nohash");
   return fails ? 1 : 0;
 }

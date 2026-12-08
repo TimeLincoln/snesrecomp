@@ -190,3 +190,46 @@ def test_beam_hook_line(monkeypatch):
     # a read-to-clear loop that stays on a set flag gets no hook
     _, rom2, close2 = _insns("AD1042 30FB")
     assert P.hook_line(rom2, 0, AT, close2, 1, 1) is None
+
+
+# ---- the SA-1 class: loops that read memory only the SA-1 (or the S-CPU's own writes) changes ----
+@pytest.mark.parametrize("code,spans", [
+    ("AD0030 D0FB", (('iram', 0x3000, 0x3001),)),                         # LDA $3000 / BNE
+    ("AD0060 F0FB", (('bwram', 0x6000, 0x6001),)),                        # LDA $6000 / BEQ
+    ("AF000040 D0FA", (('bwram', 0x0000, 0x0001),)),                      # LDA $400000 (long, BW-RAM bank) / BNE
+    ("CD1031 D0FB", (('iram', 0x3110, 0x3111),)),                         # CMP $3110 / BNE
+])
+def test_sa1_class(code, spans):
+    r = _rec(code)
+    assert r and r.kind == 'sa1' and r.sa1_spans == spans and r.ports == ()
+
+
+def test_sa1_16_bit_and_edges():
+    r = _rec("AD0030 D0FB", m=0)
+    assert r and r.sa1_spans == (('iram', 0x3000, 0x3002),)
+    assert _rec("AD FF37 D0FA".replace(" ", ""), m=0) is None      # a 16-bit read across the end of I-RAM
+    assert _rec("AD0023 D0FB") is None                                # the SA-1's registers have no write announcement
+    assert _rec("ADFF5F D0FA", m=0) is None                           # across the start of the BW-RAM window: $5FFF,$6000
+
+
+def test_sa1_one_class_per_loop():
+    assert _rec("AD0030 CD4021 D0F8") is None                         # an SA-1 read and an APU port read
+
+
+def test_sa1_refused_shapes():
+    assert _rec("AD0030 8D0031 D0F8") is None                         # a store in the body
+    assert _rec("BD0030 D0FB") is None                                # indexed
+    assert _rec("A510 D0FC") is None                                  # direct page only: no SA-1 read
+
+
+def test_sa1_hook_line_goes_through_the_idle_skip(monkeypatch):
+    from v2 import idle_skip as IS
+    monkeypatch.delenv('SNESRECOMP_SA1_POLL_WAIT', raising=False)
+    _, rom, close = _insns("AD0030 D0FB")
+    assert P.hook_kind(rom, 0, AT, close, 1, 1) == 'sa1'
+    assert P.hook_line(rom, 0, AT, close, 1, 1) is None               # the idle skip's guard carries the call
+    h = IS.hook_line(rom, 0, AT, close, 1, 1)
+    assert h and "interp_bridge_sa1_poll_wait(cpu, 0x008100u);" in h and "idle_loop_ff" not in h
+    monkeypatch.setenv('SNESRECOMP_SA1_POLL_WAIT', '0')
+    h = IS.hook_line(rom, 0, AT, close, 1, 1)
+    assert h and "interp_bridge_idle_loop_ff(cpu, 0x008100u, UINT64_MAX)" in h and "sa1_poll_wait" not in h
