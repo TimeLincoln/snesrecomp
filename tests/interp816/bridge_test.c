@@ -4495,7 +4495,7 @@ int main(int argc, char **argv) {
         {"LDA long", 0xAF, 4, 2, 0, 'A'}, {"STA long", 0x8F, 4, 2, 1, 'A'},
         {"LDA dp", 0xA5, 2, 3, 0, 'A'}, {"STA dp", 0x85, 2, 3, 1, 'A'}, {"INC dp", 0xE6, 2, 3, 2, 'I'},
       };
-      static const uint32_t regs[] = { 0x2140, 0x2141, 0x2142, 0x217E, 0x2118, 0x2137, 0x2100, 0x2180 };
+      static const uint32_t regs[] = { 0x2140, 0x2141, 0x2142, 0x217E, 0x2118, 0x2137, 0x2100, 0x2180, 0x4016, 0x4212, 0x4200 };
       unsigned cases = 0;
       for (unsigned f = 0; f < sizeof forms / sizeof *forms; f++)
       for (int wide = 0; wide < 2; wide++)
@@ -4516,6 +4516,8 @@ int main(int argc, char **argv) {
         if (F->mode == 3) code[2] = 0x60;
         const int len = F->len;
         code[len] = 0x60;   /* RTS */
+        /* $4212 is read-only here: a write or read-modify-write of it stays with the interpreter (checked below) */
+        if (F->kind != 0 && target == 0x4212) { CHECK(interp_bridge_io_ok(&g_c, target, 0, 1, (unsigned)F->kind) == 0, "S-CIO write of $4212 must be refused"); continue; }
         CioEvent ref[64], got[64]; unsigned nref = 0, ngot = 0;
         uint64_t clk_ref = 0, clk_got = 0, clk_nop = 0;
         CpuState cr, cg; memset(&cr, 0, sizeof cr); memset(&cg, 0, sizeof cg);
@@ -4526,7 +4528,7 @@ int main(int argc, char **argv) {
           g_c.master_cycles = 100000; g_c._flag_C = 1;
           RAM[0x2140] = 0x5A; RAM[0x2141] = 0xA5; RAM[0x2118] = 0x11; RAM[0x2119] = 0x22; RAM[0x4212] = 0x80; RAM[0x4016] = 0x01;
           RAM[0x2142] = 0x33; RAM[0x2143] = 0x44; RAM[0x217E] = 0x77; RAM[0x217F] = 0x88;
-          RAM[0x2137] = 0x33; RAM[0x2100] = 0x44; RAM[0x4200] = 0x55; RAM[0x4310] = 0x66; RAM[0x437E] = 0x77; RAM[0x437F] = 0x88;
+          RAM[0x2137] = 0x33; RAM[0x2100] = 0x44; RAM[0x4200] = 0x55; RAM[0x4212] = 0x80; RAM[0x4016] = 0x01; RAM[0x4310] = 0x66; RAM[0x437E] = 0x77; RAM[0x437F] = 0x88;
           g_snes->cart = NULL;
           load(0x8000, code, len + 1);
           uint8_t nop[] = { 0xEA, 0x60 };
@@ -4618,6 +4620,7 @@ int main(int argc, char **argv) {
         CHECK(interp_bridge_io_ok(&g_c, 0x2140, 0, 1, 0) == 1 && interp_bridge_io_ok(&g_c, 0x1FFF, 0, 1, 0) == 1, "S-CIO plain accesses allowed");
         CHECK(interp_bridge_io_ok(&g_c, 0x2140, 0x01, 1, 0) == 0, "S-CIO bank mismatch refused");
         CHECK(interp_bridge_io_ok(&g_c, 0x00FFFF, 0, 2, 0) == 0, "S-CIO word across the page edge refused");
+        CHECK(interp_bridge_io_ok(&g_c, 0x4210, 0, 1, 1) == 0 && interp_bridge_io_ok(&g_c, 0x4210, 0, 1, 0) == 1, "S-CIO $4210 read only");
         CHECK(interp_bridge_io_ok(&g_c, 0x1FFF, 0, 2, 0) == 0, "S-CIO word from WRAM into $2000 (not a register we run) refused");
         CHECK(interp_bridge_io_ok(&g_c, 0x2140, 0, 2, 0) == 1 && interp_bridge_io_ok(&g_c, 0x20FF, 0, 2, 0) == 0 && interp_bridge_io_ok(&g_c, 0x217F, 0, 2, 0) == 1, "S-CIO APU word allowed, $20FF/$2100 word not (the first byte is not ours)");
                 g_c.emulation = 1;

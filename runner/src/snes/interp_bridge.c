@@ -6798,10 +6798,14 @@ static int cio_on(void) {
 
 /* kind: 0 read, 1 write, 2 read-modify-write. The register classes compiled code runs itself, one class per step of the job. */
 static int cio_reg_ok(uint16_t a, int kind) {
-    (void)kind;
     if (a >= 0x2100 && a < 0x2140) return 1;                    /* the PPU registers */
     if (a >= 0x2140 && a < 0x2180) return 1;                    /* the APU ports (and their mirrors) */
     if (a >= 0x2180 && a < 0x2200) return 1;                    /* the WRAM port and open bus */
+    if (a == 0x4016 || a == 0x4017) return 1;                   /* joypads */
+    if (a == 0x4200 || a == 0x4201) return 1;                   /* NMITIMEN, WRIO */
+    if (a >= 0x4207 && a <= 0x420A) return 1;                   /* H/V timers */
+    if (a >= 0x4210 && a <= 0x4213) return kind == 0;           /* RDNMI, TIMEUP, HVBJOY, RDIO */
+    if (a >= 0x4218 && a <= 0x421F) return kind == 0;           /* auto-joypad results */
     return 0;
 }
 
