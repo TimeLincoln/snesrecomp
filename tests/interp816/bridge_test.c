@@ -2315,6 +2315,29 @@ int main(int argc, char **argv) {
       }
     }
 
+    /* S8i2: the one-instruction due time (the head of every compiled instruction) is 0 while the IRQ line is already up (inIrq:
+     * an IRQ is pending or being taken), as it was before the block heads: a merged block's due times (mode 1/2) differ only
+     * where designs/central-queue.md says (I set, the line's horizon); an instruction never skips the take. */
+    {
+      memset(RAM, 0, MEMSZ); init_cpu();
+      g_test_irq_latch = 5000; g_test_irq_relatch = 0; g_test_irq_raise = 0;
+      interp_bridge_set_master_deadline(1000000);
+      interp_bridge_set_irq_deadline(test_next_irq_latch);
+      g_test_refresh_point = 3000;
+      void (*const saved_pc_hook)(CpuState *, uint32_t) = g_cpu_aot_instruction_pc_hook;
+      g_cpu_aot_instruction_pc_hook = NULL;
+      g_test_snes.inIrq = false;
+      const uint64_t clear = interp_bridge_edge_due(&g_c);
+      g_test_snes.inIrq = true;
+      const uint64_t up = interp_bridge_edge_due(&g_c);
+      CHECK(clear != 0 && clear <= 5000, "S8i2: IRQ not up: due=%llu exp (0,5000]", (unsigned long long)clear);
+      CHECK(up == 0, "S8i2: IRQ line up: due=%llu exp 0 (the instruction path takes it)", (unsigned long long)up);
+      g_test_snes.inIrq = false; g_test_irq_latch = 0; g_test_refresh_point = UINT64_MAX;
+      g_cpu_aot_instruction_pc_hook = saved_pc_hook;
+      interp_bridge_set_irq_deadline(NULL);
+      interp_bridge_set_master_deadline(0);
+    }
+
     /* S8t: a coprocessor's IRQ line (SA-1 through sa1_cpu_irq_pending, Super FX/Cx4 through the line byte) at a
      * region-paced compiled boundary, with no H/V IRQ pending. The body runs to master 200 and polls there; the line
      * rises when the chip has been run to line_at. The interpreter takes it at the first boundary at or after that

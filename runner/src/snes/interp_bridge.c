@@ -3213,10 +3213,10 @@ static uint64_t bridge_edge_due_impl(const CpuState *cpu, int mode) {
     const uint64_t beam = snes_next_beam_point(g_snes);
     if (beam < due) { due = beam; who = 3; }
     if (s_irq_next_latch) {
-        /* mode 1: for a block entered with I set, which no IRQ is taken at or inside (irq_poll_i): the IRQ line and a coprocessor's
+        /* mode 0 (one instruction) and mode 2 keep both checks; mode 1: for a block entered with I set, which no IRQ is taken at or inside (irq_poll_i): the IRQ line and a coprocessor's
          * quiet horizon do not bound it (the head picks the due time by I, CPU_AOT_BLK_FITS) */
-        if (mode == 2 && g_snes->inIrq) { s_blk_why[6]++; return 0; }
-        if (mode == 2 && s_irq_cart_line) {
+        if (mode != 1 && g_snes->inIrq) { if (mode == 2) s_blk_why[6]++; return 0; }
+        if (mode != 1 && s_irq_cart_line) {
             const uint64_t q = mode == 2 ? cart_coproc_irq_quiet_until(g_snes->cart, cpu->master_cycles)
                                          : cart_coproc_quiet_until(g_snes->cart, cpu->master_cycles);
             if (q <= cpu->master_cycles) { if (mode == 2) s_blk_why[7]++; return 0; }
