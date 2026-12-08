@@ -1925,6 +1925,8 @@ static uint64_t idle_loop_limit(const CpuState *cpu) { return idle_loop_limit_to
 extern void cpu_log_mark(const Cart *, CpuLogMark *) __attribute__((weak));
 extern void cpu_log_cut_to(Cart *, const CpuLogMark *) __attribute__((weak));
 static int s_sa1_poll_active;   /* idle_loop_charge is called by the SA-1 poll wait (sa1_poll_bridge.inc) */
+static bool sa1_poll_board_ok(const CpuState *cpu);
+static uint64_t sa1_poll_core(CpuState *cpu, const IdleLoopCost *c, uint64_t max_iterations, uint64_t *retry_at);
 static uint64_t sa1_poll_run(CpuState *cpu, const IdleLoopCost *c, const Sa1Pattern *pat, const CpuLogMark *mark, uint64_t master0, uint64_t laps);
 static uint64_t idle_loop_charge(CpuState *cpu, const IdleLoopCost *c,
                                  uint64_t limit, uint64_t max_iterations) {
@@ -2113,9 +2115,43 @@ static long bridge_idle_ff_interp(CpuState *cpu, const Interp816 *in,
         /* A beam-status loop ($4210-$4212, the beam wait) reads one volatile register per read of the lap; any other volatile
          * read keeps the loop stepping. */
         s_idle_cost_beam = 1;
-        const int costed = idle_loop_cost(e, &r, &c);
+        int costed = idle_loop_cost(e, &r, &c);
         s_idle_cost_beam = 0;
+        /* A loop on SA-1 memory (one volatile read per lap, the SA-1 poll wait, sa1_poll_bridge.inc). */
+        int sa1poll = 0;
+        if (!costed && sa1_poll_board_ok(cpu)) {
+            s_idle_cost_sa1 = 1;
+            costed = idle_loop_cost(e, &r, &c);
+            s_idle_cost_sa1 = 0;
+            sa1poll = costed && c.n_sa1 > 0;
+            if (costed && !sa1poll) costed = 0;
+        }
         if (!costed) continue;
+        if (sa1poll) {
+            if (now->volatile_read_epoch - old->volatile_read_epoch != c.n_sa1) continue;
+            const uint64_t live = now->continuous_read_epoch - old->continuous_read_epoch;
+            const uint64_t idle_live = now->idle_live_epoch - old->idle_live_epoch;
+            int same = 1;
+            for (long j = 0; j < period && same; j++) {
+                const IdleLoopStep *st = &s_idle_loops->steps[e->first_step + (unsigned)j];
+                const uint32_t at = (pc & 0xFF0000u) | (uint16_t)(pc + st->off);
+                const QuiescentState *q = qring_at(ring, (unsigned)(steps - period + j), run);
+                const IdleStepCost *sc = idle_cost_at(cost, (unsigned)(steps - period + j), run);
+                if (q->step != steps - period + j || q->pc != at || sc->step != q->step) same = 0;
+                else if (sc->cyc != c.cyc[j] || sc->master != c.master[j]) { s_idle_ff_stats.model_mismatches++; same = 0; }
+                else if (s_pre_opcode_hook_count && (s_pre_opcode_hook_bits[(at & 0xFFFFu) >> 3] >> (at & 7)) & 1u) same = 0;
+                else if (s_idle_poll_count && bridge_is_idle_poll(at)) same = 0;
+            }
+            if (!same) continue;
+            const long left = step_cap - steps - period - 1;
+            if (left < period) return 0;
+            const uint64_t it = sa1_poll_core(cpu, &c, (uint64_t)(left / period), retry_at);
+            if (!it) return 0;
+            s_interp_volatile_read_epoch += it * c.n_sa1;
+            s_interp_continuous_read_epoch += it * live;
+            s_interp_idle_live_epoch += it * idle_live;
+            return (long)(it * (uint64_t)period);
+        }
         const int beam = c.n_port > 0 && bw_enabled();
         if (c.n_port && !beam) continue;
         if (beam ? now->volatile_read_epoch - old->volatile_read_epoch != c.n_port
