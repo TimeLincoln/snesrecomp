@@ -1,4 +1,5 @@
 """Step 3: the generator reads recomp/ram_images.cfg, compiles each image once, tells overlays apart, and emits g_ram_images[]."""
+import os
 import pathlib
 import re
 import subprocess
@@ -69,9 +70,10 @@ def fixture(tmp_path, images):
     return cfg
 
 
-def emit(tmp_path, cfg, out="gen", flags=("--instruction-blocks", "--region-paced")):
+def emit(tmp_path, cfg, out="gen", flags=("--instruction-blocks", "--region-paced"), env=None):
     r = subprocess.run([sys.executable, str(ROOT / "tools" / "v2_emit.py"), "--rom", str(tmp_path / "game.sfc"), "--cfg-dir", str(cfg),
-                        "--out-dir", str(tmp_path / out), "--no-host-root-scan", *flags], text=True, capture_output=True)
+                        "--out-dir", str(tmp_path / out), "--no-host-root-scan", *flags], text=True, capture_output=True,
+                       env=None if env is None else {**os.environ, **env})
     assert r.returncode == 0, r.stdout + r.stderr
     return (tmp_path / out / "dispatch_v2.c").read_text(), "".join(p.read_text() for p in (tmp_path / out).glob("*_v2.c"))
 
@@ -114,3 +116,13 @@ def test_images_need_region_paced_emission(tmp_path):
     table, everything = emit(tmp_path, cfg, flags=())
     assert "const unsigned g_ram_image_count = 0u;" in table
     assert "bank_7E_2000" not in everything
+
+
+def test_environment_names_the_images_file(tmp_path):
+    """SNESRECOMP_RAM_IMAGES_CFG points both generators at an image set that lives outside the project (gate and measurement runs)."""
+    cfg = fixture(tmp_path, [])
+    (cfg / "ram_images.cfg").unlink()
+    other = tmp_path / "elsewhere.cfg"
+    other.write_text(line(0x7E2000, A, "7E2000:M1X1"))
+    table, everything = emit(tmp_path, cfg, env={"SNESRECOMP_RAM_IMAGES_CFG": str(other)})
+    assert "const unsigned g_ram_image_count = 1u;" in table and "bank_7E_2000_M1X1(CpuState *cpu) {" in everything

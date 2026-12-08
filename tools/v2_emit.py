@@ -41,6 +41,7 @@ from v2.program_emit import (  # noqa: E402
     validate_module_identity,
 )
 from v2_analyze import (  # noqa: E402
+    ram_images_path,
     _load_cfgs,
     _seed_auto_vectors,
     build_manifest_native,
@@ -113,7 +114,7 @@ def _config_digest(parsed, host_alias_header=None) -> str:
         digest.update(path.read_bytes())
         digest.update(b"\0")
     for cfg_dir in sorted(cfg_dirs):
-        images = cfg_dir / RAM_IMAGES_CFG
+        images = ram_images_path(cfg_dir)
         if images.is_file():
             digest.update(RAM_IMAGES_CFG.encode() + b"\0" + images.read_bytes() + b"\0")
     headers = ([pathlib.Path(host_alias_header)] if host_alias_header

@@ -283,7 +283,10 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool, ram_image
         cfgs = snesrecomp_analyzer::hirom_cfg::expand_for(mapping, cfgs);
     }
     // recomp/ram_images.cfg (tools/compile_list/ram_seed.py): RAM code images, after the cfgs' own ram_routine lines
-    let images_path = cfg_dir.join("ram_images.cfg");
+    let images_path = match std::env::var_os("SNESRECOMP_RAM_IMAGES_CFG") {
+        Some(p) if !p.is_empty() => PathBuf::from(p),
+        _ => cfg_dir.join("ram_images.cfg"),
+    };
     if ram_images && images_path.is_file() {
         let images = load_ram_images_cfg(&images_path)?;
         cfgs.first_mut().ok_or("no cfgs")?.ram_routines.extend(images);

@@ -189,6 +189,13 @@ def build_manifest_native(*, rom_path, cfg_dir, all_cfg_roots=False,
     return manifest, helpers, inline_args, completed.stdout.strip()
 
 
+def ram_images_path(cfg_dir: pathlib.Path) -> pathlib.Path:
+    """recomp/ram_images.cfg, or the file SNESRECOMP_RAM_IMAGES_CFG names (measurement and gate runs of image sets that live
+    outside the project; the Rust analyzer reads the same variable)."""
+    override = os.environ.get("SNESRECOMP_RAM_IMAGES_CFG")
+    return pathlib.Path(override) if override else cfg_dir / RAM_IMAGES_CFG
+
+
 def _load_cfgs(cfg_dir: pathlib.Path, ram_images: bool = True):
     parsed = []
     for path in sorted(cfg_dir.glob("bank*.cfg")):
@@ -201,7 +208,7 @@ def _load_cfgs(cfg_dir: pathlib.Path, ram_images: bool = True):
     from v2.hirom_cfg import expand_hirom_cfgs
     parsed = expand_hirom_cfgs(parsed)
     # recomp/ram_images.cfg (tools/compile_list/ram_seed.py): RAM code images, after the cfgs' own ram_routine lines
-    images = cfg_dir / RAM_IMAGES_CFG
+    images = ram_images_path(cfg_dir)
     if ram_images and images.is_file():
         parsed[0][2].ram_routines.extend(load_ram_images_cfg(str(images)))
     from v2.decoder import set_instruction_authority
