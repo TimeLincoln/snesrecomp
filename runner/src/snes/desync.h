@@ -9,6 +9,9 @@
 #define SNESRECOMP_DESYNC_H
 
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 enum DesyncKind {
   DESYNC_LOG_ORDER,        /* an append that starts before the latest entry (cart.c, cpu_log_admit; also the lean append) */
@@ -24,6 +27,49 @@ enum DesyncKind {
 };
 
 __attribute__((weak)) uint64_t g_desync[DESYNC_N];
+
+/* Check builds (the same condition as cpu_log.h's CPU_LOG_CHECK) */
+#if defined(SNESRECOMP_LOG_CHECK) || !defined(NDEBUG)
+#define DESYNC_CHECK_BUILD 1
+#else
+#define DESYNC_CHECK_BUILD 0
+#endif
+
+/* Audit mode (check builds, SNESRECOMP_TIMING_AUDIT=1): a failing check counts and goes on instead of aborting, and the first
+ * SNESRECOMP_TIMING_AUDIT_N (default 20) reports of each kind are printed with their context (both clocks, the log tail, the
+ * interpreter's pc, the tier, the call path: rtl_timing_audit_context). One run then lists everything. */
+__attribute__((weak)) uint64_t g_desync_reports[DESYNC_KINDS];
+static inline int desync_audit(void) {
+  static int on = -1;
+  if (on < 0) on = getenv("SNESRECOMP_TIMING_AUDIT") != NULL;
+  return on;
+}
+/* Where the reports go: stderr, or with SNESRECOMP_TIMING_AUDIT=<path> the file <path>.<pid> (a header line names the run's save
+ * directory, ref and tier switches), so a gate's filtered run log does not lose their context. */
+static inline FILE *desync_audit_file(void) {
+  static FILE *f;
+  if (f) return f;
+  const char *e = getenv("SNESRECOMP_TIMING_AUDIT");
+  if (!e || !*e || (e[0] == '1' && !e[1])) return stderr;
+  char name[1024];
+  snprintf(name, sizeof name, "%s.%ld", e, (long)getpid());
+  f = fopen(name, "w");
+  if (!f) return stderr;
+  const char *sd = getenv("SNESRECOMP_SAVE_DIR"), *rf = getenv("SNESRECOMP_TIMING_REF"), *lb = getenv("SNESRECOMP_LLE_BOUNCE"),
+             *sc = getenv("SNESRECOMP_SA1_COMPILED");
+  fprintf(f, "RUN save_dir=%s ref=%s lle_bounce=%s sa1_compiled=%s\n", sd ? sd : "-", rf ? rf : "-", lb ? lb : "-", sc ? sc : "-");
+  setvbuf(f, NULL, _IOLBF, 0);
+  return f;
+}
+/* Whether this report of `k` is printed (audit mode only); counts it. */
+static inline int desync_audit_report(enum DesyncKind k) {
+  static unsigned limit;
+  if (!desync_audit()) return 0;
+  if (!limit) { const char *e = getenv("SNESRECOMP_TIMING_AUDIT_N"); limit = e && atoi(e) > 0 ? (unsigned)atoi(e) : 20u; }
+  return g_desync_reports[k]++ < limit;
+}
+/* Both clocks, the log tail, the interpreter's pc and tier, the call path (common_cpu_infra.c; absent where a test links without it). */
+extern void rtl_timing_audit_context(FILE *out, const char *kind) __attribute__((weak));
 
 static inline void desync_note(enum DesyncKind k) { g_desync[k]++; }
 

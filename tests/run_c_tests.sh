@@ -738,6 +738,12 @@ echo "=== S-CPU bus-time log: the one append call ==="
     "$ROOT/tests/cart/desync_counter_test.c" \
     "$ROOT/runner/src/snes/cart.c" \
     $GC_SECTIONS_LINKER -o "$OUT/desync_counter_test"
+"$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_LOG_CHECK=1 -ffunction-sections -fdata-sections \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
+    "$ROOT/tests/cart/timing_audit_test.c" \
+    "$ROOT/runner/src/snes/cart.c" \
+    $GC_SECTIONS_LINKER -o "$OUT/timing_audit_test"
+"$OUT/timing_audit_test" 2>/dev/null
 "$OUT/desync_counter_test"
 "$OUT/cpu_log_lean_test"
 "$OUT/cpu_log_test"

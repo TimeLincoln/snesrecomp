@@ -422,15 +422,17 @@ static unsigned long long s_ib_entries, s_ib_cycles, s_ib_fallback[8], s_ib_mism
 static void bridge_ib_mismatch(unsigned k, unsigned length, bool has_adr, uint32_t adr) {
     s_ib_mismatch++;
     desync_note(DESYNC_QUEUE_MISMATCH);
-    if (s_ib.check_abort) {
-        fprintf(stderr, "INTERP_QUEUE mismatch: cycle %u of %u: made len %u adr %s%06X, entry len %u adr %06X\n", k, s_ib.n, length,
+    if (s_ib.check_abort && (!desync_audit() || desync_audit_report(DESYNC_QUEUE_MISMATCH))) {
+        FILE *out = desync_audit() ? desync_audit_file() : stderr;
+        fprintf(out, "INTERP_QUEUE mismatch: cycle %u of %u: made len %u adr %s%06X, entry len %u adr %06X\n", k, s_ib.n, length,
                 has_adr ? "" : "(internal) ", (unsigned)adr, k < s_ib.n ? (unsigned)s_ib.len[k] : 0u, k < s_ib.n ? (unsigned)s_ib.addr[k] : 0u);
         extern uint32_t g_interp816_cur_pc;
-        fprintf(stderr, "  pc %06X entry:", (unsigned)g_interp816_cur_pc);
-        for (unsigned i = 0; i < s_ib.n; i++) fprintf(stderr, " %u@%06X", (unsigned)s_ib.len[i], (unsigned)s_ib.addr[i]);
-        fprintf(stderr, "\n  bytes:");
-        for (unsigned i = 0; i < 4; i++) { uint8_t b = 0; const bool ok = bridge_code_byte(g_interp816_cur_pc + i, &b); fprintf(stderr, " %s%02X", ok ? "" : "?", b); }
-        fprintf(stderr, "\n");
+        fprintf(out, "  pc %06X entry:", (unsigned)g_interp816_cur_pc);
+        for (unsigned i = 0; i < s_ib.n; i++) fprintf(out, " %u@%06X", (unsigned)s_ib.len[i], (unsigned)s_ib.addr[i]);
+        fprintf(out, "\n  bytes:");
+        for (unsigned i = 0; i < 4; i++) { uint8_t b = 0; const bool ok = bridge_code_byte(g_interp816_cur_pc + i, &b); fprintf(out, " %s%02X", ok ? "" : "?", b); }
+        fprintf(out, "\n");
+        if (desync_audit()) { if (rtl_timing_audit_context) rtl_timing_audit_context(out, "queue_mismatch"); return; }
         abort();
     }
 }
@@ -1501,6 +1503,7 @@ static int      s_irq_hold = 0;
  * AOT bounce. A rewritten/non-local return from that AOT root must resume the
  * owning interpreter's guest call chain. */
 static int      s_interp_bridge_depth = 0;
+int interp_bridge_audit_depth(void) { return s_interp_bridge_depth; }   /* the audit report: 0 = compiled code (or idle), n = nested interpreter runs */
 static int      s_interp_bounce_owner_depth = 0;
 /* Region-paced AOT reports each actual instruction-clock increment once.
  * Queue it beside interpreted instruction credit; elapsed bounce spans also
@@ -3600,7 +3603,7 @@ static void bridge_aot_capture_install(void) {
         s_ib.on = on && ib_env && cart->noteCpuPattern;
         if (!s_ib.on) s_ib.published = false;
         static int qc_env = -1;   /* cached: this runs at every interp_bridge_run_ex2, and an uncached getenv scans the environment */
-        if (qc_env < 0) qc_env = getenv("SNESRECOMP_INTERP_QUEUE_CHECK") != NULL;
+        if (qc_env < 0) qc_env = getenv("SNESRECOMP_INTERP_QUEUE_CHECK") != NULL || (DESYNC_CHECK_BUILD && desync_audit());
         s_ib.check_abort = qc_env;
     }
     if (on) bridge_ses_report_once();

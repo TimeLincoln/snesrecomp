@@ -550,6 +550,26 @@ SA1_COLD static void log_check(const Sa1 *sa1, uint32_t index) {
   }
 }
 
+#if DESYNC_CHECK_BUILD
+/* Audit mode: the two cycles and the ring's tail, with the common context. */
+static void sa1_audit_report(enum DesyncKind k, const Sa1 *sa1, uint32_t j, const Sa1CpuCycle *p, const Sa1CpuCycle *c) {
+  if (!desync_audit_report(k)) return;
+  FILE *out = desync_audit_file();
+  fprintf(out, "SA1LOG %s: ring index %u of %u: cycle kind %d start=%llu end=%llu address=%06x follows kind %d start=%llu end=%llu address=%06x\n",
+          desync_name((int)k), j, sa1->cpu_ring_count, c->kind, (unsigned long long)c->start, (unsigned long long)c->end, c->address, p->kind,
+          (unsigned long long)p->start, (unsigned long long)p->end, p->address);
+  for (uint32_t i = j >= 6 && j - 6 > sa1->cpu_ring_first ? j - 6 : sa1->cpu_ring_first; i < j + 3 && i < sa1->cpu_ring_count; i++) {
+    const Sa1CpuCycle *e = RING(i);
+    fprintf(out, "  ring %u: kind %d start=%llu end=%llu address=%06x predicted=%d\n", i, e->kind, (unsigned long long)e->start,
+            (unsigned long long)e->end, e->address, e->predicted);
+  }
+  if (rtl_timing_audit_context) rtl_timing_audit_context(out, desync_name((int)k));
+}
+#define SA1_AUDIT_REPORT(k, sa1, j, p, c) do { if (desync_audit()) sa1_audit_report(k, sa1, j, p, c); } while (0)
+#else
+#define SA1_AUDIT_REPORT(k, sa1, j, p, c) ((void)0)
+#endif
+
 /* The hole flags and the counts before each entry, from entry `from` (at least the oldest) to the end of the log, after the
  * log changed there: an entry put in or taken out, or entries moved. */
 static void ring_fix(Sa1 *sa1, uint32_t from) {
@@ -725,8 +745,8 @@ static void ring_put(Sa1 *sa1, uint32_t j, uint64_t start, uint32_t length, uint
   if (ring_buslike(c) && sa1->cpu_ring_last_bus < (int64_t)j) sa1->cpu_ring_last_bus = j;
   if (j > sa1->cpu_ring_first) {   /* the log_check rules, counted in release builds as well */
     const Sa1CpuCycle *p = RING(j - 1);
-    if (__builtin_expect(p->start > c->start, 0)) desync_note(DESYNC_SA1_UNORDERED);
-    else if (__builtin_expect(p->end > c->start, 0)) desync_note(DESYNC_SA1_OVERLAP);
+    if (__builtin_expect(p->start > c->start, 0)) { desync_note(DESYNC_SA1_UNORDERED); SA1_AUDIT_REPORT(DESYNC_SA1_UNORDERED, sa1, j, p, c); }
+    else if (__builtin_expect(p->end > c->start, 0)) { desync_note(DESYNC_SA1_OVERLAP); SA1_AUDIT_REPORT(DESYNC_SA1_OVERLAP, sa1, j, p, c); }
   }
   if (log_check_on()) { log_check(sa1, j); if (j + 1 < n + 1) log_check(sa1, j + 1); }
 }

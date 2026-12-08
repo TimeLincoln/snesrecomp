@@ -535,12 +535,14 @@ bool cpu_log_check_clock(Cart *cart, uint64_t clock, uint64_t in_flight) {
   static int count_only = -1;
   if (count_only < 0) count_only = getenv("SNESRECOMP_LOG_CHECK_COUNT") != NULL;
   cart->logOrderViolations++;
-  if (!count_only || cart->logOrderViolations <= 12) {
-    fprintf(stderr, "CPULOG: the clock runs ahead of the log: clock=%llu, the log ends at %llu (allowed lead %llu)\n",
+  if (desync_audit() ? desync_audit_report(DESYNC_LOG_AHEAD) : (!count_only || cart->logOrderViolations <= 12)) {
+    FILE *out = desync_audit() ? desync_audit_file() : stderr;
+    fprintf(out, "CPULOG: the clock runs ahead of the log: clock=%llu, the log ends at %llu (allowed lead %llu)\n",
             (unsigned long long)clock, (unsigned long long)cpu_log_frontier(cart), (unsigned long long)in_flight);
-    cpu_log_dump(cart, stderr);
+    cpu_log_dump(cart, out);
+    if (rtl_timing_audit_context && desync_audit()) rtl_timing_audit_context(out, "log_ahead");
   }
-  if (!count_only) abort();
+  if (!count_only && !desync_audit()) abort();
   return false;
 #else
   (void)cart; (void)clock; (void)in_flight;
@@ -570,14 +572,16 @@ static void cpu_log_admit(Cart *cart, uint64_t start, uint32_t length, uint32_t 
     static int count_only = -1;
     if (count_only < 0) count_only = getenv("SNESRECOMP_LOG_CHECK_COUNT") != NULL;
     cart->logOrderViolations++;
-    if (!count_only || cart->logOrderViolations <= 12) {
-      fprintf(stderr, "CPULOG: out-of-order append: start=%llu length=%u address=%06x kind=%d, the latest entry starts at %llu\n",
+    if (desync_audit() ? desync_audit_report(DESYNC_LOG_ORDER) : (!count_only || cart->logOrderViolations <= 12)) {
+      FILE *out = desync_audit() ? desync_audit_file() : stderr;
+      fprintf(out, "CPULOG: out-of-order append: start=%llu length=%u address=%06x kind=%d, the latest entry starts at %llu\n",
               (unsigned long long)start, length, address, kind, (unsigned long long)cart->logLastStart);
-      fprintf(stderr, "  anticipated fetch: open=%d start=%llu length=%u address=%06x\n", cart->logPred,
+      fprintf(out, "  anticipated fetch: open=%d start=%llu length=%u address=%06x\n", cart->logPred,
               (unsigned long long)cart->logPredStart, cart->logPredLength, cart->logPredAddress);
-      cpu_log_dump(cart, stderr);
+      cpu_log_dump(cart, out);
+      if (rtl_timing_audit_context && desync_audit()) rtl_timing_audit_context(out, "log_order");
     }
-    if (!count_only) abort();
+    if (!count_only && !desync_audit()) abort();
 #endif
   }
 #if CPU_LOG_CHECK
