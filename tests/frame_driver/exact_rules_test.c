@@ -69,7 +69,7 @@ void interp_bridge_irq_poll_reset(void) {}
 static uint64_t s_bridge_deadline, s_nmi_at, s_enable_from;
 static uint64_t (*s_irq_hook)(void);
 static uint32_t s_pc = 0x808000;
-static int s_nmis;
+static int s_nmis, s_slices;
 void interp_bridge_set_master_deadline(uint64_t master_clock) { s_bridge_deadline = master_clock; }
 void interp_bridge_set_irq_deadline(uint64_t (*hook)(void)) { s_irq_hook = hook; }
 void interp_bridge_set_refresh_inplace_hook(bool (*hook)(uint64_t *next_deadline)) { (void)hook; }
@@ -83,10 +83,11 @@ int interp_bridge_run_until_quiescent(CpuState *cpu, uint32_t entry_pc24) {
     return 0;
   }
   s_pc = entry_pc24;
+  s_slices++;
   while (!s_bridge_deadline || cpu->master_cycles < s_bridge_deadline) {
     if (g_interp_bridge_pc_hook) g_interp_bridge_pc_hook(s_pc, 1, 1);
-    /* An instruction that enables NMI ($4200) from s_enable_from on. */
-    if (s_enable_from && cpu->master_cycles >= s_enable_from) { g_snes->nmiEnabled = true; s_enable_from = 0; }
+    /* An instruction that enables NMI ($4200 write) from s_enable_from on. */
+    if (s_enable_from && cpu->master_cycles >= s_enable_from) { snes_writeReg(g_snes, 0x4200, 0x80); s_enable_from = 0; }
     cpu->master_cycles += 8;
     s_pc = 0x808000u | ((s_pc + 1u) & 0x7FFFu); /* stays in slow ROM: the entry reads there */
     if (!s_bridge_deadline) break;
@@ -138,7 +139,11 @@ int main(void) {
   assert(s_nmis == 3);
   snes.nmiEnabled = false;              /* the handler turned it off */
   s_enable_from = f3 + 300;
+  s_slices = 0;
   snes_beam_frame_driver_run_frame();   /* field 3 starts at f3, NMI off: the late NMI in it */
+  /* The watch is an event on the $4200 write, not a one-instruction slice per instruction: the field takes a handful of slices
+   * (the old per-instruction watch took ~40 before the write alone), and the hook is off again after it. */
+  assert(s_slices < 8 && g_snes_nmi_enable_hook == NULL);
   assert(s_nmis == 4 && s_nmi_at > f3 + 300 && s_nmi_at < f3 + 300 + 8 + 8 + ENTRY + 8);
   /* the enabling instruction (it starts within 8 clocks of f3 + 300, where
    * the 8-clock grid falls), one more, then the sequence */
