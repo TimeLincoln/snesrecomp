@@ -324,6 +324,7 @@ void snes_catchupApu(Snes *snes) { (void)snes; ++g_relative_syncs; }
 static uint64_t g_test_stall_at = UINT64_MAX;
 static uint32_t g_test_stall_clocks;
 static bool g_test_halt_note;   /* the fake walk notes its stall as a halt (snes_note_halt) */
+static uint64_t g_test_halt_after;   /* ... that many clocks after the clock that triggered it (a halt after the fetch that follows the instruction) */
 static Cart *g_test_cart_ptr;
 /* When set, the stall also stores 1 to this low-WRAM byte (an HDMA write). */
 static uint32_t g_test_stall_store;
@@ -359,9 +360,9 @@ void snes_sync_master_clock(Snes *snes, uint64_t master_clock) {
     if (master_clock >= g_test_stall_at) {
         if (g_test_halt_note && g_test_stall_clocks) {   /* snes_note_halt */
             extern void interp_bridge_note_halt(uint64_t start, uint64_t length);
-            interp_bridge_note_halt(g_test_stall_at, g_test_stall_clocks);
+            interp_bridge_note_halt(g_test_stall_at + g_test_halt_after, g_test_stall_clocks);
             if (g_test_cart_ptr && g_test_cart_ptr->noteCpuCycle)
-                g_test_cart_ptr->noteCpuCycle(g_test_cart_ptr, g_test_stall_at, g_test_stall_clocks, 0, SA1_CPU_CYCLE_HALT);
+                g_test_cart_ptr->noteCpuCycle(g_test_cart_ptr, g_test_stall_at + g_test_halt_after, g_test_stall_clocks, 0, SA1_CPU_CYCLE_HALT);
         }
         g_c.master_cycles += g_test_stall_clocks;
         master_clock = g_c.master_cycles;
@@ -1427,6 +1428,66 @@ static void sa1_repeat_cases(void) {
     g_test_cart.rom = g_cart_rom_saved;
     g_ff.span = 50000;
 }
+/* A halt (HDMA, a general DMA) that starts after an instruction's own cycles, logged after the fetch that follows the instruction: the
+ * log stands ahead of the clock by that fetch, and the first cycle of what runs next moves back to it. A wait loop met there is not
+ * skipped (a repeat entry laid from the clock would start before the log's end): the head steps once, the skip comes at the next
+ * visit, and the log the loop leaves is in start order, the same as the stepped laps'. */
+static void sa1_early_cases(void) {
+    static const uint8_t code[] = {0xA5,0x10, 0xF0,0xFC};            /* LDA $10 / BEQ */
+    static const IdleLoopStep steps[] = {
+        { 0, 0xA5, 2, 3, IDLE_STEP_DP, 1, SNES_MODE_DP, 0x10 },
+        { 2, 0xF0, 2, 3, IDLE_STEP_CLOSING, 0, 255, 0 },
+    };
+    printf("[S30] a wait loop after a halt that follows the predicted fetch: the log stays in start order\n");
+    g_cart_rom_saved = g_test_cart.rom;
+    g_test_cart.rom = RAM;
+    g_test_refresh_lines = 0;
+    memset(&g_ff, 0, sizeof g_ff);
+    g_ff.i = 1; g_ff.m = 1; g_ff.x = 1;
+    ff_entry(code, sizeof code, 3, steps, 2);
+    const Cart saved = g_test_cart;
+    g_test_cart_ptr = &g_test_cart;
+    g_test_cart.sa1 = (Sa1 *)(void *)&g_test_cart_sa1_placeholder;
+    g_test_cart.logPublishes = true;
+    g_test_cart.noteCpuCycle = note_cpu_cycle;
+    g_test_cart.noteCpuPattern = note_cpu_pattern;
+    g_test_halt_note = true;
+    g_test_refresh_point = 1000 + 100000000ull;
+    g_ff.span = 4000;
+    static struct { uint64_t start; uint32_t length, address; int kind; } ref[16384];
+    for (unsigned k = 0; k < 4; k++) {
+        /* the second lap's own cycles end at 1092 (the closing branch is its last; the skip comes at the head after it); the halt starts after the fetch that follows it
+         * (8 clocks), the stall is 24 and up */
+        g_ff.hdma_at = 1000 + 92; g_ff.hdma_stall = 24 + 6 * k; g_test_halt_after = 8;
+        g_sync_n = 0;
+        const FfRun spin = ff_run(code, sizeof code, 0);
+        const unsigned n_ref = g_sync_n;
+        memcpy(ref, g_sync_log, (n_ref < 16384 ? n_ref : 16384) * sizeof ref[0]);
+        g_sync_n = 0; g_rep_calls = 0; g_rep_laps = 0;
+        const FfRun ff = ff_run(code, sizeof code, 1);
+        /* start order, as the cart's append point checks it; a cycle that repeats the anticipated fetch is that entry, confirmed */
+        unsigned disorder = 0;
+        uint64_t last = 0, pred_at = UINT64_MAX;
+        for (unsigned i = 0; i < g_sync_n && i < 16384; i++) {
+            if (g_sync_log[i].kind == SA1_CPU_CYCLE_HALT) continue;
+            if (g_sync_log[i].kind == SA1_CPU_CYCLE_BUS && g_sync_log[i].start == pred_at) { pred_at = UINT64_MAX; continue; }
+            if (g_sync_log[i].start < last) disorder++;
+            last = g_sync_log[i].start;
+            pred_at = g_sync_log[i].kind == SA1_CPU_CYCLE_NEXT ? g_sync_log[i].start : UINT64_MAX;
+        }
+        CHECK(ff_same(&spin, &ff) && ff.skipped > 0 && g_rep_calls > 0,
+              "halt %u: same end state %d, skipped %llu, repeat entries %u", k, ff_same(&spin, &ff),
+              (unsigned long long)ff.skipped, g_rep_calls);
+        CHECK(!disorder, "halt %u: %u entries start before the one before them", k, disorder);
+        CHECK(g_sync_n == n_ref && !memcmp(ref, g_sync_log, n_ref * sizeof ref[0]),
+              "halt %u: the log has %u entries, stepped %u", k, g_sync_n, n_ref);
+    }
+    g_test_cart = saved;
+    g_test_refresh_point = UINT64_MAX;
+    g_test_halt_note = false;
+    g_test_cart.rom = g_cart_rom_saved;
+    g_ff.span = 50000; g_ff.hdma_at = 0; g_ff.hdma_stall = 0; g_test_halt_after = 0;
+}
 static void idle_loop_ff_cases(void) {
     static const uint8_t wait_dp[] = {0xA5,0x10, 0xF0,0xFC};          /* LDA $10 / BEQ */
     static const IdleLoopStep wait_dp_steps[] = {
@@ -1963,6 +2024,7 @@ int main(int argc, char **argv) {
     irq_poll_timing_cases();
     idle_loop_ff_cases();
     sa1_repeat_cases();
+    sa1_early_cases();
     beam_wait_cases();
 
     printf("S0 APU timeline policy remains cartridge-scoped\n");

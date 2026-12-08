@@ -2040,6 +2040,11 @@ static uint64_t idle_loop_charge(CpuState *cpu, const IdleLoopCost *c,
     if (cart && cart->logPublishes && cart->noteCpuPattern) {
         extern uint64_t g_refresh_charged_upto;
         if (!c->lap_ok || !c->lap_n || !snes_refresh_at_beam() || max_iterations == 0) return 0;
+        /* The loop head's fetch is in the log already, before the halts the last instruction's end met (a DMA or HDMA stretch logged
+         * after the predicted fetch): the clock stands that far behind the log, and the first cycle of what runs next is the one
+         * that moves back to that entry (s_sa1_early_next, bridge_sa1_publish_cycle). A repeat entry laid from the clock would start
+         * before the log's end: the head steps once, the skip comes at the next visit. */
+        if (s_sa1_early_next) return 0;
         const uint64_t from = g_refresh_charged_upto < master0 ? g_refresh_charged_upto : master0 - 1u;
         const uint64_t point = snes_next_refresh(g_snes, from);
         if (point <= master0) return 0;
@@ -2291,7 +2296,7 @@ static long bridge_idle_ff_interp(CpuState *cpu, const Interp816 *in,
         if (left < period) return 0;
         const uint64_t it = idle_loop_charge(cpu, &c, limit, (uint64_t)(left / period));
         if (!it) {
-            *retry_at = limit;
+            if (!s_sa1_early_next) *retry_at = limit;   /* not for a skip put off until the first cycle that follows the halts has run: the next lap */
             return 0;
         }
         s_interp_continuous_read_epoch += it * live;
