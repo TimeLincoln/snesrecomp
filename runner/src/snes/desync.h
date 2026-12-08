@@ -121,6 +121,33 @@ static inline void desync_poll_catchup(int chip, uint32_t adr24, int write) {
   }
 }
 
+/* ---- Halt placement audit (check builds): every S-CPU halt/stall is to be published at its true master cycle ----
+ * At each halt (HDMA by the host's edge, HDMA by the request clock, a general DMA, a DRAM refresh) the published start is compared
+ * with the cycle it was scheduled at; a different start means the halt was moved (to the log's end, an instruction edge, the end of
+ * a cycle, a log-time shift). Counted per halt kind and board class; audit mode prints the first reports with the usual context. */
+enum { HALT_HDMA_EDGE, HALT_HDMA_REQ, HALT_DMA, HALT_REFRESH, HALT_KINDS };
+enum { BOARD_PLAIN, BOARD_SUPERFX, BOARD_CX4, BOARD_DSP1, BOARD_SDD1, BOARD_SA1, BOARD_CLASSES };
+__attribute__((weak)) uint64_t g_halt_total[HALT_KINDS][BOARD_CLASSES], g_halt_moved[HALT_KINDS][BOARD_CLASSES], g_halt_reports[HALT_KINDS];
+static inline const char *desync_halt_name(int k) { static const char *const n[] = {"hdma_edge", "hdma_request", "dma", "refresh"}; return n[k]; }
+static inline const char *desync_board_name(int b) { static const char *const n[] = {"plain", "superfx", "cx4", "dsp1", "sdd1", "sa1"}; return n[b]; }
+static inline void desync_halt_place(int kind, int board, uint64_t scheduled, uint64_t published) {
+#if DESYNC_CHECK_BUILD
+  g_halt_total[kind][board]++;
+  if (scheduled == published) return;
+  g_halt_moved[kind][board]++;
+  if (!desync_audit()) return;
+  static unsigned limit;
+  if (!limit) { const char *e = getenv("SNESRECOMP_TIMING_AUDIT_N"); limit = e && atoi(e) > 0 ? (unsigned)atoi(e) : 20u; }
+  if (g_halt_reports[kind]++ >= limit) return;
+  FILE *out = desync_audit_file();
+  fprintf(out, "HALT_PLACE %s board=%s: scheduled=%llu published=%llu (%+lld)\n", desync_halt_name(kind), desync_board_name(board),
+          (unsigned long long)scheduled, (unsigned long long)published, (long long)(published - scheduled));
+  if (rtl_timing_audit_context) rtl_timing_audit_context(out, "halt_place");
+#else
+  (void)kind; (void)board; (void)scheduled; (void)published;
+#endif
+}
+
 static inline void desync_note(enum DesyncKind k) { g_desync[k]++; }
 
 static inline void desync_note_if(enum DesyncKind k, int cond) { g_desync[k] += cond != 0; }

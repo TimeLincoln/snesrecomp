@@ -104,6 +104,17 @@ static void rtl_desync_exit_keys(char *buf, size_t size) {
     first = false;
   }
   if (n < size) n += (size_t)snprintf(buf + n, size - n, "}");
+#if DESYNC_CHECK_BUILD   /* halt placement audit: per kind, per board class, [halts, published away from their scheduled cycle] */
+  if (n < size) n += (size_t)snprintf(buf + n, size - n, ",\"halt_place\":{");
+  first = true;
+  for (int k = 0; k < HALT_KINDS && n < size; k++) for (int b = 0; b < BOARD_CLASSES && n < size; b++) {
+    if (!g_halt_total[k][b]) continue;
+    n += (size_t)snprintf(buf + n, size - n, "%s\"%s.%s\":[%llu,%llu]", first ? "" : ",", desync_halt_name(k), desync_board_name(b),
+                          (unsigned long long)g_halt_total[k][b], (unsigned long long)g_halt_moved[k][b]);
+    first = false;
+  }
+  if (n < size) n += (size_t)snprintf(buf + n, size - n, "}");
+#endif
 #if DESYNC_POLL
   if (n < size) n += (size_t)snprintf(buf + n, size - n, ",\"poll\":{");
   /* the S-CPU's catch-ups of each chip made by an access, those that repeat the read of the chip's previous catch-up (pure poll loops), and

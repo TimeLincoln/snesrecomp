@@ -36,6 +36,12 @@ int main(void) {
   check(g_desync[DESYNC_LOG_ORDER] == 5, "five out-of-order appends are counted and none aborts");
   check(g_desync_reports[DESYNC_LOG_ORDER] == 5, "every report is counted, the first two printed");
   check(!cpu_log_check_clock(&cart, 5000, 0) && g_desync_reports[DESYNC_LOG_AHEAD] == 1, "a clock ahead of the log is a counted report");
+  /* halt placement: a halt published at its scheduled cycle is counted, one published elsewhere is counted as moved and reported */
+  desync_halt_place(HALT_HDMA_EDGE, BOARD_SA1, 5000, 5000);
+  desync_halt_place(HALT_HDMA_EDGE, BOARD_SA1, 5000, 5016);
+  desync_halt_place(HALT_REFRESH, BOARD_PLAIN, 7000, 7004);
+  check(g_halt_total[HALT_HDMA_EDGE][BOARD_SA1] == 2 && g_halt_moved[HALT_HDMA_EDGE][BOARD_SA1] == 1, "a halt published away from its scheduled cycle is counted as moved");
+  check(g_halt_moved[HALT_REFRESH][BOARD_PLAIN] == 1 && g_halt_moved[HALT_DMA][BOARD_PLAIN] == 0, "halt counts are per kind and board class");
   /* the report file is one for every translation unit: a line this unit writes must not truncate what cart.c wrote */
   fprintf(desync_audit_file(), "MARK from the test unit\n");
   fflush(NULL);
