@@ -283,9 +283,14 @@ static uint64_t test_next_refresh(uint64_t t) {
     const uint64_t k = t < FF_REFRESH_PHASE ? 0 : (t - FF_REFRESH_PHASE) / 1364u + 1u;
     return k * 1364u + FF_REFRESH_PHASE;
 }
+static uint64_t g_test_refresh_point = UINT64_MAX;
+static bool g_test_point_charged = true;   /* S34f arms it (false): the refresh point g_test_refresh_point then charges its 40 clocks at the first boundary after it */
 void snes_refresh_charge(void) {
     g_c.master_cycles += g_refresh_owed;
     g_refresh_owed = 0;
+    if (g_test_refresh_point != UINT64_MAX && !g_test_point_charged && g_c.master_cycles > g_test_refresh_point) {
+        g_c.master_cycles += 40u; g_test_point_charged = true;
+    }
     if (!g_test_refresh_lines) return;
     uint64_t m = g_c.master_cycles;
     if (!g_test_refresh_upto || m < g_test_refresh_upto) { g_test_refresh_upto = m; return; }
@@ -334,7 +339,6 @@ static uint64_t g_test_stall_then = UINT64_MAX;
 uint64_t snes_next_beam_point(const Snes *snes) { (void)snes; return g_test_stall_at; }
 uint64_t snes_next_beam_stall(const Snes *snes) { (void)snes; return g_test_stall_at; }
 /* DRAM refresh at the beam (snes.c): one refresh point, or none. */
-static uint64_t g_test_refresh_point = UINT64_MAX;
 bool snes_refresh_at_beam(void) { return g_test_refresh_point != UINT64_MAX; }
 uint64_t snes_next_refresh(const Snes *snes, uint64_t after) {
     (void)snes; return g_test_refresh_point > after ? g_test_refresh_point : UINT64_MAX;
@@ -4407,6 +4411,7 @@ int main(int argc, char **argv) {
               g_test_cart.logPred = false;
               g_sync_n = 0; g_c.master_cycles = base;
               g_test_refresh_point = refresh ? base + 10 : UINT64_MAX;
+              g_test_point_charged = false;
               if (path == 0) (void)interp_bridge_run(&g_c, 0x008000);
               else {
                   (void)interp_bridge_run(&g_c, 0x008000);   /* (installs the hooks; the run above is discarded) */
@@ -4415,7 +4420,7 @@ int main(int argc, char **argv) {
                   g_test_cart.logCount = g_test_cart.logLastStart = g_test_cart.logEnd = g_test_cart.logAccessStart = 0;
                   g_test_cart.logPred = false; g_sync_n = 0; g_c.master_cycles = base;
                   CHECK(cpu_aot_blk_enter(&g_c, in, 3), "refresh %d: the block with a refresh inside was not published", refresh);
-                  g_c.master_cycles = base + 42 + (refresh ? 40 : 0);   /* the clock after the block and the refresh the boundary charges */
+                  g_c.master_cycles = base + 42;   /* the clock after the block; the boundary charges the refresh */
                   cpu_aot_instruction_boundary(&g_c);
               }
               Ent *o = path ? got : ref; unsigned *no = path ? &ngot : &nref;
@@ -4429,12 +4434,6 @@ int main(int argc, char **argv) {
               unsigned m = 0;
               for (unsigned i = 0; i < *no; i++) if (!m || o[i].start != o[m - 1].start || o[i].kind != o[m - 1].kind) o[m++] = o[i];
               *no = m;
-          }
-          if (refresh) {   /* the fixture's interpreter does not charge the stall to its clock, so its later instructions stay unshifted: the per-cycle rule (S34) is the reference */
-              static const struct { uint16_t at, len; int kind; } exp[7] = { {0, 8, SA1_CPU_CYCLE_BUS}, {8, 6, SA1_CPU_CYCLE_BUS}, {14, 40, SA1_CPU_CYCLE_REFRESH},
-                  {54, 8, SA1_CPU_CYCLE_BUS}, {62, 6, SA1_CPU_CYCLE_BUS}, {68, 8, SA1_CPU_CYCLE_BUS}, {76, 6, SA1_CPU_CYCLE_BUS} };
-              nref = 7;
-              for (unsigned i = 0; i < 7; i++) ref[i] = (Ent){base + exp[i].at, exp[i].len, exp[i].kind};
           }
           CHECK(nref >= 6 && nref == ngot, "refresh %d: %u entries one by one, %u in the block", refresh, nref, ngot);
           for (unsigned i = 0; i < nref && i < ngot; i++)
@@ -4450,6 +4449,7 @@ int main(int argc, char **argv) {
       }
       g_test_refresh_point = UINT64_MAX;
       g_test_stall_at = UINT64_MAX; g_test_refresh_point = UINT64_MAX;
+      g_test_point_charged = true;
       g_test_track_log = false;
       g_test_cart.noteCpuCycle = NULL; g_test_cart.noteCpuPattern = NULL;
       g_test_cart.logPublishes = false; g_test_cart.logLean = false;
