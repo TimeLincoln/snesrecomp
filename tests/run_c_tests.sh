@@ -18,7 +18,12 @@ mkdir -p "$OUT"
 
 # runner/src/sha256.c forwards to the shared recomp-mod-core hash (include <recomp_mod.h>, rmod_sha256_bytes, a C++ symbol in
 # runtime.cpp): every harness that links sha256.c needs that header on the include path and the test shim (tests/support) in the link.
-RMOD_SHA256_C="$ROOT/tests/support/rmod_sha256_shim.c"
+# The shim goes in an archive so the linker takes it only where rmod_sha256_bytes is still undefined (a compiler wrapper that
+# injects its own stand-in, or a harness that defines it, then never sees a duplicate).
+"$CC" -std=c11 -O1 -c "$ROOT/tests/support/rmod_sha256_shim.c" -o "$OUT/rmod_sha256_shim.o"
+rm -f "$OUT/librmod_sha256_shim.a"
+ar rcs "$OUT/librmod_sha256_shim.a" "$OUT/rmod_sha256_shim.o"
+RMOD_SHA256_C="$OUT/librmod_sha256_shim.a"
 export CPATH="$ROOT/external/shared-cores/recomp-mod-core/include${CPATH:+:$CPATH}"
 
 LAUNCHER_LIBS=""
