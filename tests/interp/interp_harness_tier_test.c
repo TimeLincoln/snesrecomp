@@ -227,15 +227,15 @@ static int opcode_coverage(const IhTierBackend *ref, const IhTierBackend *cmp) {
     if (!strcmp(cp[pi][0], "mesence") && !ih_have_mesence_behavior()) continue;
     IhCount cnt = { 0, 0 };
     for (unsigned md = 0; md < 5; md++) {
-      for (int d = 0; d < 2; d++) {
+      for (int d = 0; d < (md == 0 ? 3 : 2); d++) {   /* emulation mode also at D=$FF23: the (dp,X) pointer sum passes $FFFF (bsnes: bank 1; mesence: 16-bit) */
         unsigned ninsn;
-        IhProgram p = cover_program(modes[md][0], modes[md][1], modes[md][2], d ? 0x0123 : 0, cp[pi][0], cp[pi][1], &ninsn);
+        IhProgram p = cover_program(modes[md][0], modes[md][1], modes[md][2], d == 2 ? 0xff23 : d ? 0x0123 : 0, cp[pi][0], cp[pi][1], &ninsn);
         ih_compiled_reset_stats();
         IhTrace a, b; IhDiff dd;
         ref->run(ref, &p, &a); cmp->run(cmp, &p, &b);
         ih_tier_compare(&a, &b, &dd);
         IH_EXPECT(&cnt, !dd.differs && a.err[0] == 0, "opcode coverage E%d M%d X%d D=%04x: tiers differ: %s (err \"%s\") at edge %u, instruction %06x", modes[md][0], modes[md][1], modes[md][2],
-                  d ? 0x123 : 0, dd.what, a.err, dd.point, dd.point < a.npoint ? a.point[dd.point].pc24 : 0);
+                  p.regs.dp, dd.what, a.err, dd.point, dd.point < a.npoint ? a.point[dd.point].pc24 : 0);
         IH_EXPECT(&cnt, ih_compiled_stats()->compiled_steps >= ninsn, "opcode coverage E%d M%d X%d: only %llu of %u steps compiled", modes[md][0], modes[md][1], modes[md][2],
                   (unsigned long long)ih_compiled_stats()->compiled_steps, ninsn);
         ih_trace_free(&a); ih_trace_free(&b);
