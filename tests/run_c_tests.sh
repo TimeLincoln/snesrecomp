@@ -1577,6 +1577,17 @@ echo "=== Super FX PC hooks ==="
     -o "$OUT/superfx_pc_hook_test"
 "$OUT/superfx_pc_hook_test"
 
+echo "=== Super FX behavior variants (bsnes base, mesence overrides; ops table, pinned builds) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/superfx/behavior_variant_test.c" \
+    -o "$OUT/superfx_behavior_variant_test"
+"$OUT/superfx_behavior_variant_test"
+for PIN in BSNES MESENCE; do
+"$CC" -std=c11 -Wall -Wextra -Werror -O2 -DSNESRECOMP_PIN_BEHAVIOR_$PIN \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -c "$ROOT/runner/src/snes/superfx.c" -o "$OUT/superfx_pin_$PIN.o"
+done
+
 echo "=== Super FX loop variants (hooked/plain step, replay deadline, guard) vs the per-instruction loop ==="
 for TRACE in 0 1; do
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_TRACE=$TRACE \

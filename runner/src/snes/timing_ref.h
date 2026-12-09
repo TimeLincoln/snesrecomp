@@ -30,4 +30,17 @@ static inline SnesTimingRef snes_timing_ref(void) {
   return SNES_TIMING_REF_BSNES;
 }
 
+/* The behavior axis for the chip cores' variant selection (spec 6.2i): the same precedence as shape_model.h's resolver (SNESRECOMP_BEHAVIOR when set, else
+ * SNESRECOMP_TIMING_REF, else bsnes; any other value is bsnes), here header-only so a core that is linked alone (the unit tests) needs no registry. tests/shapes/
+ * behavior_variant_test.c checks it equals shape_preset_from_env().behavior for every combination. A chip core reads it once, when the device is created. */
+typedef enum { SNES_BEHAVIOR_BSNES = 0, SNES_BEHAVIOR_FPGA = 1, SNES_BEHAVIOR_MESENCE = 2 } SnesBehaviorRef;
+
+static inline SnesBehaviorRef snes_behavior_ref(void) {
+  const char *v = getenv("SNESRECOMP_BEHAVIOR");
+  if (!v || !*v) v = getenv("SNESRECOMP_TIMING_REF");
+  if (v && !strcmp(v, "fpga")) return SNES_BEHAVIOR_FPGA;
+  if (v && !strcmp(v, "mesence")) return SNES_BEHAVIOR_MESENCE;
+  return SNES_BEHAVIOR_BSNES;
+}
+
 #endif /* SNES_TIMING_REF_H */

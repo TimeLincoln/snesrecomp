@@ -61,6 +61,10 @@ typedef struct SuperFxFlightState {
   SuperFxFlightInput in[kSuperFxFlightInputs];
   SuperFxFlightRam ramlog[kSuperFxFlightRamLog];
 } SuperFxFlightState;
+/* The state the mesence behavior variant keeps (superfx_behavior_mesence.inc): the register latch shared by all sixteen registers, and the two halt flags of the RON / RAN
+ * rule. Saved (RTL v17+, after the instruction in progress) by that variant only. */
+typedef struct SuperFxMesenceState { uint8_t latch, wait_rom, wait_ram, pad; } SuperFxMesenceState;
+struct SuperFxOps;
 typedef struct SuperFxFlight {
   SuperFxFlightState st;
   jmp_buf *jb;   /* the abort target: a local of the run in progress, NULL otherwise (so states compare equal across runs) */
@@ -149,6 +153,10 @@ typedef struct SuperFx {
   uint8_t ws_task_pbr;
   struct SuperFxPresentationReplay *presentation;
   SuperFxFlight flight;   /* the instruction in progress (bsnes timing reference) */
+  /* ── behavior variant (spec 6.2i), after every older member so their offsets are unchanged; `mes` is zeroed by a reset, `ops` and `mesence` are kept ── */
+  SuperFxMesenceState mes;
+  const struct SuperFxOps *ops;   /* the active behavior variant (superfx.c), chosen at create */
+  uint8_t mesence;                /* host-only: the active variant is mesence (constant for the core's life) */
 } SuperFx;
 
 /* A title may edit only the private RAM supplied to prepare. Returning false
