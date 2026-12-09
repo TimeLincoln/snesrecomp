@@ -63,6 +63,9 @@ void core_log_init(CoreLog *l, uint64_t start);
 void core_log_free(CoreLog *l);
 /* The one append point. Entries must start at or after the log end (a gap is idle time); returns 1, or 0 when refused (check builds). */
 int core_log_append(CoreLog *l, const QmEntry *e);
+/* A cut landed at `t` (spec.md section 4): pop the entries that start at or after t, newest first. They must be unconsumed (a cursor past one
+ * calls the fail handler and nothing is popped). The end becomes max(end of what remains, t), never later than before. Returns the number popped. */
+size_t core_log_pop_from(CoreLog *l, uint64_t t);
 QmSink core_log_sink(CoreLog *l);                 /* a QmSink appending to this log */
 
 static inline uint64_t core_acct_frontier(const CoreAccount *a) { return a->end; }

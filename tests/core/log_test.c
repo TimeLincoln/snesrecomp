@@ -64,8 +64,25 @@ static void test_one_account(void) {
   core_log_free(&l);
 }
 
+/* A cut lands (spec 4): unconsumed entries that start at or after the cut are popped from the tail; a consumed one is a bug. */
+static void test_pop(void) {
+  CoreLog l; core_log_init(&l, 0); CoreCursor c; core_cursor_attach(&c, &l); QmEntry o;
+  for (unsigned i = 0; i < 6; i++) { QmEntry e = ent(i * 10, 4); core_log_append(&l, &e); }   /* starts 0 10 20 30 40 50; end 54 */
+  CHECK(core_cursor_next(&c, &o) && core_cursor_next(&c, &o));                              /* consumed starts 0, 10 */
+  CHECK(core_log_pop_from(&l, 30) == 3);                                                    /* 30 40 50 popped */
+  CHECK(core_log_count(&l) == 3 && core_log_frontier(&l) == 30);                            /* frontier: max(end of what remains = 24, the cut = 30) */
+  CHECK(core_cursor_next(&c, &o) && o.start == 20 && !core_cursor_next(&c, &o));
+  QmEntry e = ent(30, 4); CHECK(core_log_append(&l, &e) && core_log_count(&l) == 4);        /* appending resumes at the cut */
+  CHECK(core_log_pop_from(&l, 1000) == 0 && core_log_frontier(&l) == 34);                   /* a cut past the end pops nothing */
+  /* a consumed entry cannot be popped: the handler is called, nothing changes */
+  core_set_fail_handler(count_fail); g_handler = 0;
+  CHECK(core_log_pop_from(&l, 20) == 0 && g_handler == 1 && core_log_count(&l) == 4);
+  core_set_fail_handler(NULL);
+  core_cursor_detach(&c); core_log_free(&l);
+}
+
 int main(void) {
-  test_append_and_frontier(); test_ordering(); test_cursors(); test_one_account();
+  test_append_and_frontier(); test_ordering(); test_cursors(); test_one_account(); test_pop();
   if (g_fail) { fprintf(stderr, "core log: %d failures\n", g_fail); return 1; }
   printf("core log: ok\n"); return 0;
 }

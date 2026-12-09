@@ -39,6 +39,20 @@ int core_log_append(CoreLog *l, const QmEntry *e) {
   return 1;
 }
 
+size_t core_log_pop_from(CoreLog *l, uint64_t t) {
+  size_t keep = l->count;
+  while (keep && l->e[keep - 1].start >= t) keep--;
+  const size_t drop = l->count - keep;
+  if (!drop) return 0;
+  for (unsigned i = 0; i < l->ncursor; i++)
+    if (l->cursor[i]->seq > l->first_seq + keep) { s_fail("log: a cut would pop an entry that was already consumed"); return 0; }
+  l->count = keep;
+  uint64_t end = keep ? l->e[keep - 1].start + l->e[keep - 1].length : 0;
+  if (end < t) end = t;                       /* the frontier is not before the cut: nothing was published before it that is gone */
+  if (end < l->acct.end) l->acct.end = end;   /* never later than it was */
+  return drop;
+}
+
 static void sink_append(void *ctx, const QmEntry *e) { core_log_append((CoreLog *)ctx, e); }
 QmSink core_log_sink(CoreLog *l) { return (QmSink){ l, sink_append }; }
 
