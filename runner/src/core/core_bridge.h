@@ -45,7 +45,8 @@ uint64_t core_bridge_publish_insn(CoreBridge *b, uint32_t shape_key, unsigned ex
  * member (members after it never run: the entry comes next), that member being the idleIRQ variant when its opcode has one and the model does it; the
  * published members are blk->def->member_count of the caller's def (blk->def then points at the bridge's prefix copy). A block this cannot cut exactly is
  * refused (0, nothing published; the caller publishes the members one by one): an IRQ with the I flag unknown (a member that changes I before the
- * taking member, or masked at the block start), or more than CORE_BRIDGE_MAX_MEMBERS members to cut.
+ * taking member, or masked at the block start), more than CORE_BRIDGE_MAX_MEMBERS members to cut, or a halt due inside the block while an interrupt is pending
+ * (the halts move the member ends and the last cycles' starts that the interrupt and the idleIRQ variant are decided at, and they are placed one instruction at a time).
  * Returns the clock after the block, or 0 when a member's shape is unknown. `edge_buf`/`edge_cap`: storage for the composed edges; `blk`: the unit. */
 uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBlockDef *def, QmEdge *edge_buf, unsigned edge_cap);
 

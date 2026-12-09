@@ -29,7 +29,8 @@ const QmEvent *core_sched_interrupt_at_end(const CoreSched *s, QmKind *kind_out,
   return NULL;
 }
 
-uint64_t core_publish_unit(CoreSched *s, CoreMember *m, QmUnit *u) {
+uint64_t core_publish_unit(CoreSched *s, CoreMember *m, QmUnit *u) { return core_publish_unit_choosing(s, m, u, NULL); }
+uint64_t core_publish_unit_choosing(CoreSched *s, CoreMember *m, QmUnit *u, const CoreChoice *ch) {
   QmSink sink = core_log_sink(m->log);
   if (u->base.start < core_log_frontier(m->log)) core_fail("publish: unit starts before the log end");
   /* An interrupt this unit does not cut (no allowed edge before its end: it is taken at the end, below) must not stand in front of the halts that
@@ -45,6 +46,17 @@ uint64_t core_publish_unit(CoreSched *s, CoreMember *m, QmUnit *u) {
   }
   QmEventSource src = core_sched_source(s);
   core_log_set_inflight(m->log, u);                  /* the held rest is the unit's own record */
+  if (ch) {   /* the halts that land at or before the last cycle's start, in time order (the driver's own steps), then the choice, then the rest */
+    QmEvent *ev;
+    while ((ev = src.peek(src.ctx, qm_unit_end(u))) != NULL) {
+      const uint64_t edge = qm_unit_find_edge(u, ev->base.start, qm_kind(&ev->base));
+      if (edge == QM_NO_EDGE || edge > u->base.start + u->inserted + ch->last_start) break;
+      qm_unit_publish_upto(u, &sink, edge);
+      src.take(src.ctx);
+      qm_unit_insert(u, &sink, ev);
+    }
+    ch->choose(ch->ctx, u, held, nheld);
+  }
   qm_publish_segmented(u, &sink, &src);
   core_log_set_inflight(m->log, NULL);
   const uint64_t end = qm_unit_end(u);

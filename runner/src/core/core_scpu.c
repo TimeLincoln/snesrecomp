@@ -10,8 +10,6 @@
 /* ---- the recording bus interp816 runs on ---- */
 static void rec_add(CoreScpu *c, uint8_t type, uint32_t addr) {
   if (c->nrec < CORE_SCPU_MAX_CYCLES + 8) { c->rec[c->nrec].type = type; c->rec[c->nrec].addr = addr; c->nrec++; }
-  /* the idleIRQ variant: the interrupt is pending from the start of the opcode's last cycle (interp816 reads PC instead of idling) */
-  if (c->raise && c->nrec == 1) { if (c->raise == 1) c->cpu->irqWanted = true; else c->cpu->nmiWanted = true; }
 }
 static uint8_t rec_read(void *mem, uint32_t a) {
   CoreScpu *c = mem;
@@ -137,41 +135,82 @@ int core_scpu_make_unit(CoreScpu *c, uint32_t key, unsigned extras, const uint8_
   u->insn.unit.prev_cycle_len = c->prev_cycle_len;   /* the previous unit's last bus cycle (0 after a block or a load: unknown) */
   c->prev_cycle_len = n ? len[n - 1] : 0;
   c->last_key = key; c->last_extras = extras;
+  c->idle_armed = 0; c->variant = 0;
   return 1;
 }
 
-/* Publish the prepared unit: the one compare. Nothing scheduled before its end: publish whole; otherwise the segment driver. */
+/* ---- idleIRQ ---- */
+void core_scpu_idle_arm(CoreScpu *c, uint32_t key, unsigned extras, int irq_open) {
+  c->idle_armed = 0;
+  if (((key >> 11) & 7) != S65_CLS_INSN || (extras & S65_X_IRQ)) return;
+  const unsigned op = key & 0xff, mode = (key >> 8) & 7;
+  if (!shape65_irq_idle_reads_pc(c->table, (uint8_t)op, mode)) return;
+  if (!shape_model_idle_reads_pc(c->model, QM_EVENT_IRQ) && !shape_model_idle_reads_pc(c->model, QM_EVENT_NMI) && !shape_model_idle_reads_pc(c->model, QM_EVENT_NMI_ENABLE)) return;
+  const S65Shape *nom = shape65_lookup(c->table, key, extras), *var = shape65_lookup(c->table, key, extras | S65_X_IRQ);
+  if (!nom || !var || nom->sh.n != var->sh.n || nom->sh.n != c->unit.ncyc || c->unit.ncyc < 2) return;
+  c->idle_armed = 1; c->idle_irq_open = irq_open != 0;
+}
+
+/* The unit as the variant: the last cycle is the table's (a read of PC: the opcode's address plus the cycle's fetch index) at its region's speed, the edges are the
+ * variant's over the new lengths. The cycles before it, and so everything published and inserted up to its start, are unchanged. 0: the table does not match. */
+static int retarget_variant(CoreScpu *c) {
+  CoreInsnUnit *u = &c->unit;
+  const unsigned extras = u->insn.unit.shape_extras | S65_X_IRQ, n = u->ncyc;
+  const S65Shape *sh = shape65_lookup(c->table, c->last_key, extras);
+  if (!sh || sh->sh.n != n) return 0;
+  const uint32_t a0 = u->cyc[0].addr;
+  uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
+  for (unsigned i = 0; i < n; i++) {
+    if (i == n - 1) {
+      u->cyc[i].type = CORE_ACC_READ;
+      u->cyc[i].addr = sh->sh.c[i].kind == AOT_CY_FETCH_OPERAND ? (a0 & 0xff0000u) | ((a0 + sh->sh.c[i].idx) & 0xffffu) : u->cyc[i].addr;
+      u->cyc[i].len = (uint8_t)shape_bus_clocks(c->model, u->cyc[i].addr, c->fast);
+    }
+    len[i] = u->cyc[i].len; total += len[i];
+  }
+  uint32_t shape_len = 0;
+  const unsigned ne = shape65_edges_at(c->table, c->last_key, extras, len, u->edge, CORE_SCPU_MAX_EDGES, &shape_len);
+  if (ne == ~0u || shape_len != total) return 0;
+  u->nedge = ne;
+  u->insn.unit.base.length = total;
+  u->insn.unit.shape_extras = extras;
+  c->last_extras = extras; c->prev_cycle_len = len[n - 1]; c->variant = 1;
+  return 1;
+}
+typedef struct IdleCtx { CoreSched *s; CoreScpu *c; int failed; } IdleCtx;
+static int idle_pending_taken(const IdleCtx *x, QmUnit *u, const QmEvent *ev) {
+  const QmKind k = qm_kind(&ev->base);
+  if (!qm_is_interrupt_kind(k) || !((const QmInterruptEvent *)ev)->level) return 0;
+  if (k == QM_EVENT_IRQ && !x->c->idle_irq_open) return 0;
+  if (!shape_model_idle_reads_pc(x->c->model, k)) return 0;
+  return qm_unit_interrupt_taken(u, k, ev->due);   /* the unit's own end row at the end as it stands: the model's sample point, the locks, the halts placed so far */
+}
+static void idle_choose(void *ctx, QmUnit *u, QmEvent *const *held, unsigned nheld) {
+  IdleCtx *x = ctx;
+  int take = 0;
+  for (unsigned i = 0; i < x->s->npend && !take; i++) take = idle_pending_taken(x, u, x->s->pend[i]);
+  for (unsigned i = 0; i < nheld && !take; i++) take = idle_pending_taken(x, u, held[i]);
+  if (take && !retarget_variant(x->c)) { x->failed = 1; core_fail("S-CPU: the idleIRQ variant does not match the shape table entry"); }
+}
+
+/* Publish the prepared unit: the one compare. Nothing scheduled before its end: publish whole (an interrupt that the last cycle's start samples is due before the
+ * end, so an unarmed-by-time unit is never the variant); otherwise the segment driver, with the variant chosen after the halts before the last cycle are placed. */
 uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c) {
   QmUnit *u = &c->unit.insn.unit;
   if (qm_unit_end(u) <= s->next) {
     QmSink sink = core_log_sink(m->log);
     qm_unit_resume(u, &sink);
     core_part_sync(m->p, m->log);
+  } else if (c->idle_armed) {
+    IdleCtx x = { s, c, 0 };
+    uint64_t last = 0;
+    for (unsigned i = 0; i + 1 < c->unit.ncyc; i++) last += c->unit.cyc[i].len;
+    CoreChoice ch = { last, idle_choose, &x };
+    core_publish_unit_choosing(s, m, u, &ch);
   } else {
     core_publish_unit(s, m, u);
   }
   return core_log_clock(&c->log);
-}
-
-/* ---- idleIRQ ---- */
-unsigned core_scpu_idle_irq(const CoreSched *s, const CoreScpu *c, uint32_t key, unsigned extras, uint32_t pc24, int irq_open, QmKind *kind) {
-  if (((key >> 11) & 7) != S65_CLS_INSN) return 0;
-  const unsigned op = key & 0xff, mode = (key >> 8) & 7;
-  if (!shape65_irq_idle_reads_pc(c->table, (uint8_t)op, mode)) return 0;
-  const int does[3] = { shape_model_idle_reads_pc(c->model, QM_EVENT_IRQ), shape_model_idle_reads_pc(c->model, QM_EVENT_NMI), shape_model_idle_reads_pc(c->model, QM_EVENT_NMI_ENABLE) };
-  if (!does[0] && !does[1] && !does[2]) return 0;
-  const S65Shape *sh = shape65_lookup(c->table, key, extras);
-  if (!sh || sh->sh.n < 1 || sh->sh.n > 8) return 0;
-  uint8_t len[8];
-  for (unsigned i = 0; i < sh->sh.n; i++) len[i] = (uint8_t)(i == 0 ? shape_bus_clocks(c->model, pc24, c->fast) : c->model->internal_clocks);
-  QmEdge ed[16]; uint32_t length = 0;
-  const unsigned ne = shape65_edges_at(c->table, key, extras, len, ed, 16, &length);
-  if (ne == ~0u) return 0;
-  static const QmKind kinds[3] = { QM_EVENT_IRQ, QM_EVENT_NMI, QM_EVENT_NMI_ENABLE };
-  uint32_t back[3] = { 0, 0, 0 }; int has[3];
-  for (unsigned x = 0; x < 3; x++) has[x] = does[x] && core_edges_end_row(ed, ne, length, kinds[x], &back[x]);
-  const QmEvent *ev = core_sched_interrupt_at_end(s, kind, back, has, core_log_clock(&c->log) + length, irq_open);
-  return ev ? S65_X_IRQ : 0;
 }
 
 /* ---- one step ---- */
@@ -191,25 +230,21 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   }
   c->last_pc24 = ((uint32_t)cpu->k << 16) | cpu->pc;
 
-  /* 1b. idleIRQ: an interrupt pending at the start of this instruction's last cycle makes it the variant entry (the table's S65_X_IRQ key) */
-  QmKind pend_kind = 0;
-  const unsigned var = core_scpu_idle_irq(s, c, key, extras, ((uint32_t)cpu->k << 16) | cpu->pc, !cpu->i, &pend_kind);
-
-  /* 2. run it on the recording bus: the access list in bus order (the variant: interp816 sees the interrupt from its last cycle, as bsnes's idleIRQ) */
+  /* 2. run it on the recording bus: the access list in bus order */
   c->nrec = 0;
-  const bool sv_irq = cpu->irqWanted, sv_nmi = cpu->nmiWanted;
-  c->raise = var ? (pend_kind == QM_EVENT_NMI || pend_kind == QM_EVENT_NMI_ENABLE ? 2 : 1) : 0;
+  const int irq_open = !cpu->i;   /* the I flag the instruction starts with decides (SEI/CLI: bsnes samples before the flag changes) */
   interp816_runOpcode(cpu);
-  c->raise = 0;
-  if (var) { cpu->irqWanted = sv_irq; cpu->nmiWanted = sv_nmi; }   /* the event applies at the unit's end, not before */
-  extras |= var;
   const S65Shape *sh = shape65_lookup(c->table, key, extras);
   if (!sh || sh->sh.n != c->nrec || c->nrec > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: the recorded cycles do not match the shape table entry"); return core_log_clock(&c->log); }
 
   uint8_t type[CORE_SCPU_MAX_CYCLES]; uint32_t addr[CORE_SCPU_MAX_CYCLES];
   for (unsigned i = 0; i < c->nrec; i++) { type[i] = c->rec[i].type; addr[i] = c->rec[i].addr; }
   if (!core_scpu_make_unit(c, key, extras, type, addr, c->nrec)) return core_log_clock(&c->log);
-  return core_scpu_publish(s, m, c);
+  /* idleIRQ (1b): armed here, decided at publication after the halts are placed; the variant's read of PC is the bus access interp816 made when it saw the interrupt */
+  core_scpu_idle_arm(c, key, extras, irq_open);
+  const uint64_t end = core_scpu_publish(s, m, c);
+  if (c->variant) c->bus.read(c->bus.ctx, c->unit.cyc[c->unit.ncyc - 1].addr);
+  return end;
 }
 
 uint64_t core_scpu_run(CoreSched *s, CoreMember *m, CoreScpu *c, uint64_t until) {

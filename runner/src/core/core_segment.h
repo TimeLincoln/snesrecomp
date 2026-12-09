@@ -28,4 +28,15 @@ int core_event_served_at_end(const QmEvent *ev, uint32_t back, uint64_t end);
 const QmEvent *core_sched_interrupt_at_end(const CoreSched *s, QmKind *kind_out, const uint32_t back[3], const int has_row[3], uint64_t end, int irq_open);
 /* Publish `u` (its start must be at or after the member log's end) and return the clock after it (the unit end, shifted by what was inserted). */
 uint64_t core_publish_unit(CoreSched *s, CoreMember *m, QmUnit *u);
+/* The same, with a choice that needs the halts placed first (the idleIRQ variant: the interrupt is sampled at the last cycle's START, which halts landing
+ * before it move, and a locking halt landing at it cancels the sample). Every pending halt with an edge at or before body offset `last_start` (the start of
+ * the unit's last cycle) is placed first; then `choose` runs once, with the unit published up to there (qm_unit_end(u) is the end shifted by what was
+ * inserted, the locks are noted, u->base.start + u->inserted + last_start is the last cycle's start as it landed) and the interrupt events not yet taken
+ * (the scheduler's pending ones and the `nheld` held aside); it may re-form the unit's tail (the last cycle and its edges only). The rest is published as ever. */
+typedef struct CoreChoice {
+  uint64_t last_start;
+  void (*choose)(void *ctx, QmUnit *u, QmEvent *const *held, unsigned nheld);
+  void *ctx;
+} CoreChoice;
+uint64_t core_publish_unit_choosing(CoreSched *s, CoreMember *m, QmUnit *u, const CoreChoice *ch);
 #endif

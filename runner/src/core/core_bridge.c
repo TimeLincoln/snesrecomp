@@ -9,17 +9,8 @@ void core_bridge_set_irq_mask(CoreBridge *b, int masked) { b->irq_masked = maske
 static int bridge_irq_open(const CoreBridge *b) { return b->irq_masked < 0 ? !b->c->cpu->i : !b->irq_masked; }
 
 uint64_t core_bridge_publish_insn(CoreBridge *b, uint32_t key, unsigned extras, const uint32_t *addr, unsigned n) {
-  /* idleIRQ: the same selection as the interpreter's step (core_scpu_idle_irq), by the same table and rule */
-  QmKind pk = 0;
-  if (n >= 1 && !(extras & S65_X_IRQ)) extras |= core_scpu_idle_irq(b->s, b->c, key, extras, addr[0], bridge_irq_open(b), &pk);
-  uint32_t vaddr[CORE_SCPU_MAX_CYCLES];
   const S65Shape *sh = shape65_lookup(b->c->table, key, extras);
   if (!sh || sh->sh.n != n) return 0;
-  if (extras & S65_X_IRQ) {   /* the variant's read of PC: the address is the table's (opcode address + the cycle's fetch index), not the caller's idle placeholder */
-    if (n > CORE_SCPU_MAX_CYCLES) return 0;
-    for (unsigned i = 0; i < n; i++) vaddr[i] = sh->sh.c[i].kind == AOT_CY_FETCH_OPERAND ? (addr[0] & 0xff0000u) | ((addr[0] + sh->sh.c[i].idx) & 0xffffu) : addr[i];
-    addr = vaddr;
-  }
   uint8_t type[CORE_SCPU_MAX_CYCLES];
   if (n > CORE_SCPU_MAX_CYCLES) return 0;
   for (unsigned i = 0; i < n; i++) {
@@ -27,6 +18,8 @@ uint64_t core_bridge_publish_insn(CoreBridge *b, uint32_t key, unsigned extras, 
     type[i] = k == AOT_CY_INTERNAL ? CORE_ACC_IDLE : (k == AOT_CY_DATA_WRITE || k == AOT_CY_STACK_WRITE) ? CORE_ACC_WRITE : CORE_ACC_READ;
   }
   if (!core_scpu_make_unit(b->c, key, extras, type, addr, n)) return 0;
+  /* idleIRQ: the nominal entry, the variant decided at publication after the halts are placed (the same as the interpreter's step: core_scpu_idle_arm) */
+  core_scpu_idle_arm(b->c, key, extras, bridge_irq_open(b));
   return core_scpu_publish(b->s, b->m, b->c);
 }
 
@@ -36,6 +29,18 @@ static int changes_i(unsigned op) { return op == 0x78 || op == 0x58 || op == 0x2
 uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBlockDef *def, QmEdge *edge_buf, unsigned edge_cap) {
   const uint64_t start = core_log_clock(&b->c->log);
   if (!qm_block_init(blk, &qm_block_default_ops, &b->c->part, start, def, edge_buf, edge_cap)) return 0;
+  /* Halts due inside the block move its members' ends and its last cycles' starts, and an interrupt is taken at the first member end that serves it, as the idleIRQ
+   * variant is chosen from the last cycle's start as the halts left it. Those are decided where the halts are placed, one instruction at a time (core_scpu_publish:
+   * the halts first, then the choice); a block that pending halts and a pending interrupt could both cut is refused, and the caller publishes its members one by one. */
+  {
+    int irq = 0, halt = 0;
+    for (unsigned i = 0; i < b->s->npend; i++) {
+      const QmEvent *ev = b->s->pend[i];
+      if (qm_is_interrupt_kind(qm_kind(&ev->base))) irq |= ((const QmInterruptEvent *)ev)->level != 0;
+      else halt |= ev->due < start + blk->unit.base.length;
+    }
+    if (irq && halt) return 0;
+  }
   /* An interrupt event due inside the block: the first member end whose interrupt row serves it (the unit's own find_edge, the members' rows composed from
    * the table). The block is cut there and that member is the variant when it has one. */
   for (unsigned i = 0; i < b->s->npend; i++) {
