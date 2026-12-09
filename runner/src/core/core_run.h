@@ -24,6 +24,10 @@
  * "failed: <message> at clock C pc P" when a core_fail stopped it. Exit status 0 (N frames, no core_fail), 1 (stopped by a core_fail), 2 (bad
  * arguments, unreadable ROM, not a plain board, a module that cannot be loaded).
  *
+ * Binding (spec 6.9, 6.14): the module is bound only when it lists the run's (behavior, timing) pair with the hash the pair's 65816 table has in this
+ * build (ce_module_match); otherwise one log line (core_info: "compiled: bind refused for module M: ...", both pairs named; also
+ * CoreRunResult.module_refused) and the run is interpreted. A mismatched module is never bound silently. The SA-1 board's leaves take the run's
+ * behavior model too (a named model is both axes for every device).
  * The compiled tier (designs/new-emitter.md; spec I6, 7.5): with a module (CoreRunOpts.module; CLI --module PATH.so[:SYMBOL], default symbol ce_module,
  * built by tools/newcore_build.py; the executable must export the glue, ce_*) the S-CPU runs the module where it has an entry for the state
  * (ce_can_enter) and the interpreter's step elsewhere: interrupt entries and every hand-back. Field ends are seen at every compiled member's end (the
@@ -92,6 +96,7 @@ typedef struct CoreRunResult {
   unsigned drawer_fields, drawer_failed; uint64_t drawer_verify_lines, drawer_mismatch_lines;
   unsigned drawer_first_field, drawer_first_line, drawer_first_x; uint32_t drawer_first_software, drawer_first_drawer;
   uint64_t capture_classes[CORE_RUN_CAPTURE_CLASSES];   /* with the capture: interpreted steps per class (core_capture.h CAP_C_*) */
+  char module_refused[600];  /* a module was given but not bound (ce_module_match: another pair, or tables changed since its build): the log line; the run is interpreted */
   uint8_t wram[0x20000];
   uint16_t cgram[0x100];
 } CoreRunResult;
@@ -125,6 +130,17 @@ void core_run_set_audio_lock(CoreRunSession *s, void (*lock)(int enter));
 /* End the run: the PPU and the APU caught up to the end clock, the hashes and host video stats into r; r->ok when no core_fail stopped it
  * and at least o->frames fields completed. Frees the session (NULL: nothing). */
 void core_run_close(CoreRunSession *s);
+
+/* Save states of the session (spec I10, 6.14; DECIDED (user, 2026-12-09) §13 Q2), between fields (core_run_field returned): the pair block
+ * (core_save.h CoreStatePair: the run's behavior and timing models, the SA-1's behavior, the S-CPU's 65816 table hash and the hash over every
+ * member's tables), then the scheduler's walk (core_sched_saveload). Loading a state saved under another pair is not an error: the session is
+ * rebuilt under the state's pair (every participant's tables, the interpreter variants, the board's event table; the module bound again when it
+ * matches that pair, else refused with its line) and the state loaded into it: a restart of the run under the state's pair. One log line names both
+ * pairs; another one when the state's table hashes differ from this build's. The result's counters (frames, steps, hashes of the drained log)
+ * continue. 1: loaded; 0: a core_fail (r->fail at close). */
+struct SaveLoadInfo;
+int core_run_save_state(CoreRunSession *s, struct SaveLoadInfo *sli);
+int core_run_load_state(CoreRunSession *s, struct SaveLoadInfo *sli);
 
 /* A compiled module (CLI --module PATH[:SYMBOL], default symbol ce_module): dlopen'd, its CeModule checked for CE_ABI. NULL on failure (the
  * reason in err); *handle is for core_run_unload_module. */

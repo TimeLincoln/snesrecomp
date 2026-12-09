@@ -67,11 +67,28 @@ def test_is_variant_resolves_runtime_extras(facts):
     assert facts.is_variant(sf.s65_key(0x06, 0), facts.mask[(0x06, 0)])    # ASL dp, E mode, DL at run time
 
 
+def test_pairs_name_every_behavior_timing_pair_with_its_table_hash(facts):
+    # spec 6.9, 6.14 (fix/module-pair-bind): the facts list every (behavior, timing) pair of the registered models with the hash of the pair's
+    # 65816 table; the emitter writes them into the module and the runner binds it only under a listed pair with the same hash
+    names = [m.name for m in facts.models]
+    assert [(p.behavior, p.timing) for p in facts.pairs] == [(b, t) for b in names for t in names]
+    for m in facts.models:
+        assert facts.pair_hash(m.name, m.name) == m.table_hash          # a pure pair's table is the model's
+    # bsnes and fpga run the same interpreter variant but are not the same execution model (fpga's WAI): their pairs are told apart
+    assert facts.pair_hash("fpga", "fpga") != facts.pair_hash("bsnes", "fpga")
+    assert facts.pair_hash("nosuch", "bsnes") is None
+
+
 def test_parse_is_deterministic_and_rejects_garbage():
-    text = "MODEL bsnes 1\nMODEL mesence 2\nOP 0 0 0 7\nVAR 000000EE 0 2 0 1\nEND 1\n"
+    text = ("MODEL bsnes 1\nMODEL mesence 2\nPAIR bsnes bsnes 1\nPAIR bsnes mesence 3\nPAIR mesence bsnes 4\nPAIR mesence mesence 2\n"
+            "OP 0 0 0 7\nVAR 000000EE 0 2 0 1\nEND 1\n")
     f = sf.parse(text)
     assert f.mask[(0, 0)] == 0 and f.cycles[(0, 0)] == 7 and f.variants[(0xEE, 0)] == (0, 1)
     with pytest.raises(ValueError):
         sf.parse(text.replace("END 1", "END 2"))      # the variant count must match
     with pytest.raises(ValueError):
-        sf.parse("MODEL bsnes 1\nOP 0 0 9 2\nEND 0\n")  # an extras bit outside DL|CROSS|TAKEN
+        sf.parse("MODEL bsnes 1\nPAIR bsnes bsnes 1\nOP 0 0 9 2\nEND 0\n")  # an extras bit outside DL|CROSS|TAKEN
+    with pytest.raises(ValueError):
+        sf.parse("MODEL bsnes 1\nMODEL mesence 2\nOP 0 0 0 7\nVAR 000000EE 0 2 0 1\nEND 1\n")   # facts without the pairs (an older tool's text)
+    with pytest.raises(ValueError):
+        sf.parse(text.replace("PAIR mesence mesence 2", "PAIR mesence mesence 5"))   # a pure pair's hash is its MODEL hash

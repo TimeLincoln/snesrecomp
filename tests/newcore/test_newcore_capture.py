@@ -34,10 +34,10 @@ def looped(tmp_path_factory):
     return base, r
 
 
-def loop(base, max_iter):
+def loop(base, max_iter, model="bsnes"):
     env = dict(os.environ, SNESRECOMP_NATIVE_ANALYZER=synth.analyzer_path())
     return subprocess.run([sys.executable, "-I", TOOL, "--rom", str(base / "rom.sfc"), "--work", str(base / "work"), "--cfg-dir", str(base / "cfg"),
-                           "--frames", "12", "--max-iter", str(max_iter), "--analyzer-arg=--all-cfg-roots", "--analyzer-arg=--unproven-calls",
+                           "--frames", "12", "--max-iter", str(max_iter), "--model", model, "--analyzer-arg=--all-cfg-roots", "--analyzer-arg=--unproven-calls",
                            "--final-models", "bsnes,fpga,mesence", "--jobs", "4", "--runner-lib", str(base / "work" / "runner-lib")],
                           capture_output=True, text=True, env=env, timeout=1800)
 
@@ -64,7 +64,7 @@ def ranges(base, rnd):
 def test_ram_code(looped):
     base, _ = looped
     cap, by = ranges(base, 1)
-    assert cap["format"] == 1 and cap["overflow"] == {"ram": 0, "roots": 0, "steps": 0}
+    assert cap["format"] == 2 and cap["overflow"] == {"ram": 0, "roots": 0, "steps": 0}
     assert sum(cap["classes"].values()) == cap["interp_steps"]
     rom = (base / "rom.sfc").read_bytes()
     a, b, c, d, e, f = (by[p] for p in (0x7E4000, 0x7E4100, 0x7E4200, 0x7E4300, 0x7E4400, 0x7E4500))
@@ -108,3 +108,37 @@ def test_rerun_continues(looped):
     assert r.returncode == 0, r.stdout + r.stderr
     rounds = json.load(open(base / "work" / "capture" / "rounds.json"))
     assert len(rounds) == 3 and rounds[2]["new_roots"] == rounds[2]["new_images"] == 0
+
+
+def test_capture_and_rounds_record_the_pair(looped):
+    # spec 6.14 (fix/module-pair-bind): the capture records the run's (behavior, timing) pair and its table hashes, and whether the module was bound
+    # under it; every round row carries the pair of its capture
+    base, _ = looped
+    cap, _ = ranges(base, 1)
+    pair = cap["pair"]
+    assert pair["behavior"] == "bsnes" and pair["timing"] == "bsnes" and cap["module_bound"] is True
+    assert len(pair["insn_hash"]) == 16 and len(pair["tables_hash"]) == 16 and int(pair["insn_hash"], 16) and int(pair["tables_hash"], 16)
+    rounds = json.load(open(base / "work" / "capture" / "rounds.json"))
+    assert all(r["pair"] == pair for r in rounds)
+
+
+def test_rounds_of_another_pair_are_refused(looped):
+    # the loop never mixes rounds of different pairs: rerun on the same work dir under fpga, its first round's capture is refused and nothing merged
+    base, _ = looped
+    before = (base / "work" / "capture" / "rounds.json").read_text(), (base / "work" / "capture" / "roots.txt").read_text()
+    r = loop(base, max_iter=1, model="fpga")
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "not mixed" in r.stdout and "(fpga, fpga)" in r.stdout and "(bsnes, bsnes)" in r.stdout
+    assert ((base / "work" / "capture" / "rounds.json").read_text(), (base / "work" / "capture" / "roots.txt").read_text()) == before
+
+
+def test_pair_check_unit():
+    sys.path.insert(0, os.path.join(synth.ROOT, "tools"))
+    import newcore_capture as nc
+    a = {"behavior": "bsnes", "timing": "bsnes", "insn_hash": "1" * 16, "tables_hash": "2" * 16}
+    b = dict(a, timing="fpga")
+    assert nc.pair_conflict([{"round": 1, "pair": a}], a) is None
+    assert "(bsnes, fpga)" in nc.pair_conflict([{"round": 1, "pair": a}], b)
+    assert "tables" in nc.pair_conflict([{"round": 1, "pair": a}], dict(a, tables_hash="3" * 16))
+    assert "no pair" in nc.pair_conflict([{"round": 1}], a)      # a row from before the pair was recorded
+    assert nc.pair_conflict([], b) is None

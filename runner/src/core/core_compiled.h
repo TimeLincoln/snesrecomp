@@ -23,7 +23,7 @@
 #include "core_bridge.h"
 #include "core_block_table.h"
 
-#define CE_ABI 3u
+#define CE_ABI 4u
 
 enum {
   CE_EXIT_NONE = 0,
@@ -47,6 +47,10 @@ typedef struct CeBlock { uint32_t first_label; uint16_t members; int16_t range; 
 typedef struct CeRange { uint32_t base; uint32_t length; const uint8_t *bytes; const uint8_t *live; } CeRange;
 typedef struct CeLabel { uint32_t pc24; int16_t range; uint16_t block_member; } CeLabel;   /* per label */
 
+/* A (behavior, timing) pair the module was compiled for (spec 6.9, 6.14): the models' names and the hash of the pair's 65816 table (shape65_hash of
+ * shape65_for_pair; today's table hash, the shape facts' PAIR rows). */
+typedef struct CePair { const char *behavior, *timing; uint64_t hash; } CePair;
+
 struct CeCtx;
 typedef struct CeModule {
   uint32_t abi;                       /* CE_ABI */
@@ -61,6 +65,7 @@ typedef struct CeModule {
   const char *const *variant;         /* per model: the interpreter variant it runs (Interp816Ops name); models with the same one share bodies */
   uint32_t nmodel;
   int32_t pin;                        /* built with -DCE_PIN_BEHAVIOR: the index of the one model whose bodies it holds; -1 not pinned */
+  const CePair *pair; uint32_t npair; /* every pair it was compiled for: it binds only under one of them, with the same table hash */
 } CeModule;
 
 #define CE_MAX_BLOCK_MEMBERS CORE_BRIDGE_MAX_MEMBERS
@@ -73,7 +78,7 @@ typedef struct CeCtx {
   CoreBridge br;
   CoreSched *s; CoreMember *mem; CoreScpu *c; Interp816 *cpu;
   const CeModule *mod;
-  int bm;                             /* the index in mod->model of the first model whose interpreter variant the S-CPU runs */
+  int bm;                             /* the index in mod->model of the S-CPU's behavior model (ce_module_match) */
   uint64_t limit;                     /* what the one compare reads: the scheduler's next value, or 0 when the next edge must look */
   int publish_blocks;                 /* 1 (default): blocks entered at their head may run merged; 0: every member is published as an instruction */
   /* the member in progress */
@@ -98,8 +103,14 @@ typedef struct CeCtx {
   CeStats st;
 } CeCtx;
 
-/* Bind a module to the S-CPU `c` on scheduler `s` (member `m`): the bridge, the behavior model (by the interpreter's variant name), the bus
- * wrapper that tracks writes into the module's ranges, the block bounds. 0 on failure (ABI, unknown behavior model, no memory). */
+/* The module's model for the S-CPU `c` (spec 6.9, 6.14: by pair and table hash, never by interp816's variant name): the module must list the pair
+ * of the S-CPU's table (its behavior and timing models' names) with the hash that table has in this build, hold the behavior model in its model
+ * list (a pinned build: as its pinned model) and run it on the interpreter variant the S-CPU runs. Returns the model's index (CeCtx.bm), or -1 with
+ * one line in `why` naming the module's pair(s) and the run's. */
+int ce_module_match(const CeModule *mod, const CoreScpu *c, char *why, size_t n);
+/* Bind a module to the S-CPU `c` on scheduler `s` (member `m`): the bridge, the behavior model (ce_module_match), the bus wrapper that tracks writes
+ * into the module's ranges, the block bounds. 0 on failure (ABI, a pair the module was not built for (core_fail with ce_module_match's line), no
+ * memory). The runner checks ce_module_match first and runs interpreted on a mismatch (core_run.h). */
 int ce_bind(CeCtx *x, const CeModule *mod, CoreSched *s, CoreMember *m, CoreScpu *c);
 void ce_unbind(CeCtx *x);
 /* Tracked code in WRAM (designs/core-capture.md §3.3): the bitmap of tracked WRAM bytes, and the notify for a write onto one (off: the WRAM

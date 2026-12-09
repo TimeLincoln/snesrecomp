@@ -102,6 +102,8 @@ typedef struct CoreSa1 {
 
 /* `sa1`: the cart's SA-1 (Cart.sa1); `cpu_log`: the S-CPU's log; `timing`: the timing model (the behavior is snes_behavior_ref()). 0 on failure. */
 int core_sa1_init(CoreSa1 *w, Sa1 *sa1, CoreLog *cpu_log, const struct ShapeModel *timing);   /* timing NULL: the current timing model */
+/* The same with the behavior model named (NULL: snes_behavior_ref(), as core_sa1_init): the runner's pair (core_run.h). */
+int core_sa1_init_pair(CoreSa1 *w, Sa1 *sa1, CoreLog *cpu_log, const struct ShapeModel *behavior, const struct ShapeModel *timing);
 void core_sa1_free(CoreSa1 *w);
 void core_sa1_attach_sched(CoreSa1 *w, struct CoreSched *s);
 /* the S-CPU's side: an access to the SA-1's space at clock t (the access's clock). A write takes effect at t: a TO_CHIP link entry the SA-1 applies when it

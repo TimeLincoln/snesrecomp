@@ -25,6 +25,34 @@ int core_sched_saveload(CoreSched *s, SaveLoadInfo *sli) {
   return 1;
 }
 
+int core_state_pair_saveload(CoreStatePair *p, SaveLoadInfo *sli) {
+  uint32_t magic = CORE_STATE_MAGIC;
+  sli->func(sli, &magic, sizeof magic);
+  if (magic != CORE_STATE_MAGIC) { core_fail("save state: no pair block (not a state of this core, or an older one)"); return 0; }
+  sli->func(sli, p->behavior, sizeof p->behavior); sli->func(sli, p->timing, sizeof p->timing); sli->func(sli, p->sa1_behavior, sizeof p->sa1_behavior);
+  sli->func(sli, &p->insn_hash, sizeof p->insn_hash); sli->func(sli, &p->tables_hash, sizeof p->tables_hash);
+  p->behavior[sizeof p->behavior - 1] = p->timing[sizeof p->timing - 1] = p->sa1_behavior[sizeof p->sa1_behavior - 1] = 0;
+  return 1;
+}
+
+uint64_t core_sched_tables_hash(const CoreSched *s) {
+  uint64_t h = 0xcbf29ce484222325ull;
+#define FNV_MIX(v) do { h ^= (uint8_t)(v); h *= 0x100000001b3ull; } while (0)
+  for (unsigned i = 0; i < s->nmember; i++) {
+    const QmParticipant *p = s->member[i].p;
+    FNV_MIX(p->base.kind);
+    for (unsigned k = 0; k < QM_SHAPE_CLASSES; k++) {
+      const QmShapeTable *t = p->shapes[k];
+      FNV_MIX(k); FNV_MIX(t != NULL);
+      if (!t) continue;
+      for (const char *c = t->name ? t->name : ""; *c; c++) FNV_MIX(*c);
+      for (unsigned b = 0; b < 8; b++) FNV_MIX(t->hash >> (8 * b));
+    }
+  }
+#undef FNV_MIX
+  return h;
+}
+
 int core_sched_describe(const CoreSched *s, char *buf, size_t n) {
   size_t w = 0;
   if (!n) return 0;

@@ -2,7 +2,8 @@
 
 The front end takes from the shape tables, never from its own rules: the runtime-extras mask of every (opcode, mode) (which of DL, CROSS,
 TAKEN change the entry under any registered model), the most bus cycles of any entry (an access count, for the block caps), and the
-behavior-variant keys (keys whose access sequence differs between behavior models; timing ignored). `build` compiles
+behavior-variant keys (keys whose access sequence differs between behavior models; timing ignored), and every (behavior, timing) pair with
+the hash of its 65816 table (the module records them; the runner binds a module only under a pair it lists, spec 6.9, 6.14). `build` compiles
 recompiler/newcore/shape65_facts.c with the runner's shape sources and parses its output; `parse` reads that text.
 """
 from __future__ import annotations
@@ -25,12 +26,26 @@ class Model:
     table_hash: int
 
 
+@dataclass(frozen=True)
+class Pair:
+    behavior: str
+    timing: str
+    table_hash: int     # the pair's 65816 table (shape65_for_pair); a pure pair's is its model's table_hash
+
+
 @dataclass
 class Facts:
     models: List[Model] = field(default_factory=list)
+    pairs: List[Pair] = field(default_factory=list)                         # every (behavior, timing) pair, behavior-major in model order
     mask: Dict[Tuple[int, int], int] = field(default_factory=dict)          # (opcode, mode) -> runtime extras that matter
     cycles: Dict[Tuple[int, int], int] = field(default_factory=dict)        # (opcode, mode) -> most bus cycles of any entry
     variants: Dict[Tuple[int, int], Tuple[int, ...]] = field(default_factory=dict)   # (key, extras) -> group per model
+
+    def pair_hash(self, behavior: str, timing: str) -> Optional[int]:
+        for p in self.pairs:
+            if p.behavior == behavior and p.timing == timing:
+                return p.table_hash
+        return None
 
     def variant_entries(self, key: int, rt_mask: int) -> List[Tuple[int, int]]:
         """The variant-list entries an instruction with shape `key` and runtime extras `rt_mask` can resolve to at execution: every
@@ -71,6 +86,8 @@ def parse(text: str) -> Facts:
             continue
         if w[0] == "MODEL" and len(w) == 3:
             f.models.append(Model(w[1], int(w[2], 16)))
+        elif w[0] == "PAIR" and len(w) == 4:
+            f.pairs.append(Pair(w[1], w[2], int(w[3], 16)))
         elif w[0] == "OP" and len(w) == 5:
             op, mode, mask, cyc = (int(v) for v in w[1:])
             if not (0 <= op < 256 and 0 <= mode < MODES) or mask & ~RUNTIME_EXTRAS:
@@ -85,6 +102,12 @@ def parse(text: str) -> Facts:
             raise ValueError(f"line {n}: not a facts row {line!r}")
     if end is None or end != len(f.variants):
         raise ValueError(f"variant count {len(f.variants)} != END {end}")
+    names = [m.name for m in f.models]
+    if [(p.behavior, p.timing) for p in f.pairs] != [(b, t) for b in names for t in names]:
+        raise ValueError("the PAIR rows are not every (behavior, timing) pair of the MODEL rows (facts from an older tool?)")
+    for m in f.models:
+        if f.pair_hash(m.name, m.name) != m.table_hash:
+            raise ValueError(f"the pure pair of {m.name} has another hash than its MODEL row")
     return f
 
 

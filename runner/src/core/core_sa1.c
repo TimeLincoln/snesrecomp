@@ -607,7 +607,8 @@ static void op_write(QmParticipant *p, uint32_t adr, uint8_t v, uint64_t at) { c
 static uint64_t op_next_event(const QmParticipant *p, uint16_t what, uint64_t now) { (void)p; (void)what; (void)now; return ANNOUNCE_NEVER; }   /* the link answers */
 const QmParticipantOps core_sa1_ops = { { qm_default_when, qm_default_end, qm_default_place, NULL }, op_reset, op_saveload, op_catch_up, op_read, op_write, op_next_event, NULL };
 
-int core_sa1_init(CoreSa1 *w, Sa1 *sa1, CoreLog *cpu_log, const ShapeModel *timing) {
+int core_sa1_init(CoreSa1 *w, Sa1 *sa1, CoreLog *cpu_log, const ShapeModel *timing) { return core_sa1_init_pair(w, sa1, cpu_log, NULL, timing); }
+int core_sa1_init_pair(CoreSa1 *w, Sa1 *sa1, CoreLog *cpu_log, const ShapeModel *behavior, const ShapeModel *timing) {
   memset(w, 0, sizeof *w);
   if (!sa1 || !cpu_log) return 0;
   unit_ops_init();
@@ -615,7 +616,8 @@ int core_sa1_init(CoreSa1 *w, Sa1 *sa1, CoreLog *cpu_log, const ShapeModel *timi
   const ShapeModel *tm = timing ? timing : shape_model_current();
   if (!tm) return 0;
   /* the pair (spec 6.2f): the cycle lists and the device's behavior variant by the behavior axis, every length by the timing axis */
-  const SnesBehaviorRef br = snes_behavior_ref();
+  const ShapeRef bref = behavior ? shape_model_ref(behavior) : SHAPE_REF_BSNES;
+  const SnesBehaviorRef br = !behavior ? snes_behavior_ref() : bref == SHAPE_REF_MESENCE ? SNES_BEHAVIOR_MESENCE : bref == SHAPE_REF_FPGA ? SNES_BEHAVIOR_FPGA : SNES_BEHAVIOR_BSNES;
   w->behavior = br == SNES_BEHAVIOR_MESENCE ? SHAPE_REF_MESENCE : br == SNES_BEHAVIOR_FPGA ? SHAPE_REF_FPGA : SHAPE_REF_BSNES;
   w->timing = shape_model_ref(tm);
   w->bus = sa1_bus_timing(w->timing);

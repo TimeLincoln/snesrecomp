@@ -22,8 +22,10 @@
  * Classes: interrupt (entry units), wait (WAI/STP cycles), ram, no_entry (no entry at the pc in any mode, either mirror bank), entry_miss (an entry
  * at the pc or its mirror bank in another E/M/X), interp_reason (the module has the entry but hands back: an interpreter reason), other (not ROM,
  * not WRAM: SRAM, I/O, open bus).
- * Output (core_capture_write): JSON, format 1, keys sorted: {classes, compiled_steps, format, frames, interp_steps, model, module, overflow
- * {ram, steps}, ram_code [...], rom {fnv1a64, size}, roots [...], steps [...]}. It holds addresses, counts and RAM bytes: game-derived, so it is
+ * Output (core_capture_write): JSON, format 2, keys sorted: {classes, compiled_steps, format, frames, interp_steps, model, module, module_bound, overflow
+ * {ram, steps}, pair {behavior, insn_hash, tables_hash, timing}, ram_code [...], rom {fnv1a64, size}, roots [...], steps [...]}. pair: the run's
+ * (behavior, timing) models and table hashes (16 hex digits; core_save.h CoreStatePair: spec 6.14, what the capture is valid for); model: the timing
+ * model's name (format 1's key); module_bound: the module was bound (false: none given, or refused for another pair, core_run.h). It holds addresses, counts and RAM bytes: game-derived, so it is
  * written only where the caller points. */
 #ifndef CORE_CAPTURE_H
 #define CORE_CAPTURE_H
@@ -48,8 +50,9 @@ void core_capture_before(CoreCapture *cap, int exit_code, unsigned field);
 void core_capture_after(CoreCapture *cap);
 void core_capture_compiled(CoreCapture *cap);
 /* the file (0 on a write error) */
-int core_capture_write(const CoreCapture *cap, FILE *f, const uint8_t *rom, size_t rom_len, const char *module, const char *model, unsigned frames,
-                       uint64_t compiled_steps, uint64_t interp_steps);
+#include "core_save.h"
+int core_capture_write(const CoreCapture *cap, FILE *f, const uint8_t *rom, size_t rom_len, const char *module, const CoreStatePair *pair, int module_bound,
+                       unsigned frames, uint64_t compiled_steps, uint64_t interp_steps);
 /* per class (tests) */
 uint64_t core_capture_class(const CoreCapture *cap, unsigned cls);
 #endif

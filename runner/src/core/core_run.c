@@ -1,4 +1,5 @@
 /* core_run.c: see core_run.h. Compiled only with SNESRECOMP_NEW_CORE. */
+#define _POSIX_C_SOURCE 200809L
 #include "core_build.h"
 #ifdef SNESRECOMP_NEW_CORE
 #if defined(__unix__) || defined(__APPLE__)
@@ -14,6 +15,7 @@
 #include "core_apu.h"
 #include "core_sa1.h"
 #include "core_sched.h"
+#include "core_save.h"
 #include "snes/snes.h"
 #include "snes/cart.h"
 #include "snes/joypad.h"
@@ -139,26 +141,111 @@ int core_run_rom(const uint8_t *rom, size_t len, const CoreRunOpts *o, CoreRunRe
 
 struct CoreRunSession {
   const CoreRunOpts *o; CoreRunResult *r;
-  CoreBoard *b; CoreScpu *c; CorePpu *p; CoreApu *a; CoreSched *s; CoreVideo *video; uint8_t *img;
+  CoreBoard *b; CoreScpu *c; CorePpu *p; CoreApu *a; CoreSched *s; CoreVideo *video; uint8_t *img; uint32_t img_size;
+  const CoreRunVideo *vo;
   CoreSa1 *w;                       /* the SA-1 participant (CART_SA1), else NULL */
   CoreCursor cc, pc, ac, wc; RunCtx k;
-  const ShapeModel *m;
+  const ShapeModel *m;              /* the timing model of the run's pair */
   CoreCapture *cap;                 /* NULL: off (o->capture unset) */
   uint8_t *cap_rom; size_t cap_len; /* with the capture: the ROM as given (its file names it), kept until close */
   int last_exit;                    /* run_loop's last compiled exit, across fields */
+  int attached;                     /* the cursors are attached to the participants' logs */
 };
 
-static void session_free(CoreRunSession *ss) {
-  core_set_fail_handler(NULL);
+/* the participants, the board, the scheduler, the module binding and the capture: what a pair builds (session_build) */
+static void session_drop(CoreRunSession *ss) {
+  RunCtx *k = &ss->k; CoreRunResult *r = ss->r;
+  if (ss->attached) {
+    core_cursor_detach(&ss->cc); core_cursor_detach(&ss->pc); core_cursor_detach(&ss->ac);
+    if (ss->w) core_cursor_detach(&ss->wc);
+    ss->attached = 0;
+  }
+  if (k->x) {
+    r->blocks += k->x->st.blocks; r->block_members += k->x->st.block_members; r->demoted += k->x->st.demoted; r->refused += k->x->st.refused;
+    ce_unbind(k->x); free(k->x); k->x = NULL;
+  }
+  if (ss->cap) { core_capture_free(ss->cap); ss->cap = NULL; }
   if (ss->w) { core_sa1_free(ss->w); free(ss->w); }
   if (ss->a && ss->a->apu) core_apu_free(ss->a);
   if (ss->p && ss->p->ppu) core_ppu_free(ss->p);
   if (ss->c && ss->c->cpu) core_scpu_free(ss->c);
   if (ss->b) core_board_free(ss->b);
-  if (ss->cap) core_capture_free(ss->cap);
-  free(ss->a); free(ss->p); free(ss->c); free(ss->b); free(ss->s); free(ss->img); free(ss->cap_rom);
+  free(ss->a); free(ss->p); free(ss->c); free(ss->b); free(ss->s);
+  ss->w = NULL; ss->a = NULL; ss->p = NULL; ss->c = NULL; ss->b = NULL; ss->s = NULL;
+}
+static void session_free(CoreRunSession *ss) {
+  core_set_fail_handler(NULL);
+  session_drop(ss);
+  free(ss->img); free(ss->cap_rom);
   core_video_destroy(ss->video);
   free(ss);
+}
+
+/* Build the run under a pair: bm NULL: the pair of the options (a named model is both axes; none: the switches, core_scpu_init), else (bm, tm)
+ * explicitly (a state load that switches the run to the state's pair). Every participant is built for the pair: the S-CPU's table and interpreter
+ * variant, the PPU, the APU and the SA-1 (its behavior variant by the run's behavior model, its lengths by the timing model), the board's event table
+ * (core_board_attach_scpu); then the module is bound when it matches the pair (ce_module_match), else refused with one log line. 0: failed (r->fail). */
+static int session_build(CoreRunSession *ss, const ShapeModel *bm, const ShapeModel *tm) {
+  const CoreRunOpts *o = ss->o; CoreRunResult *r = ss->r; const CoreRunVideo *vo = ss->vo;
+  ss->m = tm;
+  CoreBoard *b = ss->b = calloc(1, sizeof *b); CoreScpu *c = ss->c = calloc(1, sizeof *c); CorePpu *p = ss->p = calloc(1, sizeof *p);
+  CoreApu *a = ss->a = calloc(1, sizeof *a); CoreSched *s = ss->s = calloc(1, sizeof *s);
+  CoreSa1 *w = ss->w = r->cart_type == CART_SA1 ? calloc(1, sizeof *w) : NULL;
+  if (!b || !c || !p || !a || !s || (r->cart_type == CART_SA1 && !w)) { snprintf(r->fail, sizeof r->fail, "out of memory"); return 0; }
+  /* the board's leaves that pick a behavior variant when they are created (the SA-1's interp816, as the S-CPU's: core_scpu.c interp_for) take the
+   * run's behavior model: the axis switch set for the board's creation and restored after it */
+  const ShapeModel *be = bm ? bm : o->model ? tm : shape_behavior_current();
+  const char *v = getenv("SNESRECOMP_BEHAVIOR");
+  char *keep = v ? strdup(v) : NULL;
+  setenv("SNESRECOMP_BEHAVIOR", be->name, 1);
+  const int board_ok = core_board_init(b, r->cart_type, ss->img, ss->img_size, r->ram_size);
+  if (keep) setenv("SNESRECOMP_BEHAVIOR", keep, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
+  free(keep);
+  const int scpu_ok = board_ok && (bm ? core_scpu_init_pair(c, &b->bus, bm, tm) : core_scpu_init(c, &b->bus, o->model ? tm : NULL));
+  if (!scpu_ok || !core_ppu_init(p, tm) || !core_apu_init(a, (DevRef)shape_ref_parse(tm->name, SHAPE_REF_BSNES))
+      || (w && !core_sa1_init_pair(w, b->cart->sa1, &c->log, shape65_behavior(c->table), tm))) {
+    snprintf(r->fail, sizeof r->fail, "the board could not be built%s%s", s_failed ? ": " : "", s_fail);
+    return 0;
+  }
+  snprintf(r->behavior, sizeof r->behavior, "%s", shape65_behavior(c->table)->name);
+  snprintf(r->timing, sizeof r->timing, "%s", shape65_timing(c->table)->name);
+  snprintf(r->interp, sizeof r->interp, "%s", c->cpu->ops ? c->cpu->ops->name : "(none)");
+  /* the S-CPU came out of reset on the board's bus (interp816_reset read the vector) */
+  core_sched_init(s);
+  core_sched_add(s, &c->part, &c->log); core_sched_add(s, &p->part, &p->log); core_sched_add_linked(s, &a->part, &a->log, &a->link);
+  if (w) { core_sched_add_linked(s, &w->part, &w->log, &w->link); core_sa1_attach_sched(w, s); core_board_attach_sa1(b, w); }
+  core_board_attach_scpu(b, c); core_board_attach_ppu(b, p); core_board_attach_apu(b, a); core_board_attach_sched(b, s);
+  if (ss->video) {
+    core_video_on_field(ss->video, vo->on_field, vo->on_field_ctx);
+    core_video_set_drawer(ss->video, vo->drawer);
+    if (vo->dump_frame && vo->dump_path) core_video_dump_at(ss->video, vo->dump_frame, vo->dump_path);
+    p->video = core_video_sink(ss->video);
+  }
+  core_cursor_attach(&ss->cc, &c->log); core_cursor_attach(&ss->pc, &p->log); core_cursor_attach(&ss->ac, &a->log);
+  if (w) core_cursor_attach(&ss->wc, &w->log);
+  ss->attached = 1;
+  ss->k = (RunCtx){ o, r, b, c, p, a, NULL, s, &ss->cc, &ss->pc, &ss->ac, o->log_head < CORE_RUN_MAX_HEAD ? o->log_head : CORE_RUN_MAX_HEAD, w, w ? &ss->wc : NULL, 0, 0, NULL };
+  RunCtx *k = &ss->k;
+  step_end(k);
+  char why[600];
+  r->module_refused[0] = 0;
+  if (o->module && ce_module_match(o->module, c, why, sizeof why) < 0) {   /* spec 6.9, 6.14: a module of another pair, or of other tables, is never bound */
+    core_info(why); snprintf(r->module_refused, sizeof r->module_refused, "%s", why);
+  } else if (o->module) {   /* the compiled tier: bound to the S-CPU (its bus wrapped for write tracking; the bridge on the S-CPU's member) */
+    k->x = calloc(1, sizeof *k->x);
+    if (!k->x || !ce_bind(k->x, o->module, s, &s->member[0], c)) { free(k->x); k->x = NULL; on_fail("compiled: the module could not be bound"); }
+    else {
+      k->x->publish_blocks = o->merged != 0; k->x->hook = on_member; k->x->hook_ctx = k;
+      /* tracked code in WRAM: every WRAM write path of the board notifies (DMA, HDMA, the $2180 port, state load: designs/core-capture.md G1) */
+      core_board_watch_wram(b, ce_wram_code_bits(k->x), on_wram_write, k->x);
+      ce_track_wram_externally(k->x);
+    }
+  }
+  if (o->capture && ss->cap_rom) {   /* the capture (core_capture.h): every WRAM write watched and recorded, then passed on to the tracking */
+    if (!(ss->cap = core_capture_new(b, c, k->x))) on_fail("capture: out of memory");
+    else core_board_watch_wram(b, core_capture_all_bits(), core_capture_on_wram, ss->cap);
+  }
+  return 1;
 }
 
 CoreRunSession *core_run_open(const uint8_t *rom, size_t len, const CoreRunOpts *o, const CoreRunVideo *vo, CoreRunResult *r) {
@@ -169,55 +256,62 @@ CoreRunSession *core_run_open(const uint8_t *rom, size_t len, const CoreRunOpts 
   if (!load_cart(rom, len, r, &img, &img_size)) return NULL;
   CoreRunSession *ss = calloc(1, sizeof *ss);
   if (!ss) { free(img); snprintf(r->fail, sizeof r->fail, "out of memory"); return NULL; }
-  ss->o = o; ss->r = r; ss->img = img; ss->m = m;
-  CoreBoard *b = ss->b = calloc(1, sizeof *b); CoreScpu *c = ss->c = calloc(1, sizeof *c); CorePpu *p = ss->p = calloc(1, sizeof *p);
-  CoreApu *a = ss->a = calloc(1, sizeof *a); CoreSched *s = ss->s = calloc(1, sizeof *s);
-  CoreSa1 *w = ss->w = r->cart_type == CART_SA1 ? calloc(1, sizeof *w) : NULL;
+  ss->o = o; ss->r = r; ss->img = img; ss->img_size = img_size; ss->m = m; ss->vo = vo;
   /* host video: only when something wants pictures */
-  CoreVideo *video = ss->video = vo && (vo->dump_frame || vo->verify || vo->on_field || vo->drawer) ? core_video_create(vo->verify) : NULL;
+  ss->video = vo && (vo->dump_frame || vo->verify || vo->on_field || vo->drawer) ? core_video_create(vo->verify) : NULL;
   s_failed = 0; s_fail[0] = 0;
   core_set_fail_handler(on_fail);
-  if (!b || !c || !p || !a || !s || (r->cart_type == CART_SA1 && !w)) { snprintf(r->fail, sizeof r->fail, "out of memory"); session_free(ss); return NULL; }
-  if (!core_board_init(b, r->cart_type, img, img_size, r->ram_size) || !core_scpu_init(c, &b->bus, o->model ? m : NULL) || !core_ppu_init(p, m)
-      || !core_apu_init(a, (DevRef)shape_ref_parse(m->name, SHAPE_REF_BSNES)) || (w && !core_sa1_init(w, b->cart->sa1, &c->log, m))) {
-    snprintf(r->fail, sizeof r->fail, "the board could not be built%s%s", s_failed ? ": " : "", s_fail);
-    session_free(ss); return NULL;
-  }
-  snprintf(r->behavior, sizeof r->behavior, "%s", shape65_behavior(c->table)->name);
-  snprintf(r->timing, sizeof r->timing, "%s", shape65_timing(c->table)->name);
-  snprintf(r->interp, sizeof r->interp, "%s", c->cpu->ops ? c->cpu->ops->name : "(none)");
-  /* the S-CPU came out of reset on the board's bus (interp816_reset read the vector) */
-  core_sched_init(s);
-  core_sched_add(s, &c->part, &c->log); core_sched_add(s, &p->part, &p->log); core_sched_add_linked(s, &a->part, &a->log, &a->link);
-  if (w) { core_sched_add_linked(s, &w->part, &w->log, &w->link); core_sa1_attach_sched(w, s); core_board_attach_sa1(b, w); }
-  core_board_attach_scpu(b, c); core_board_attach_ppu(b, p); core_board_attach_apu(b, a); core_board_attach_sched(b, s);
-  if (video) {
-    core_video_on_field(video, vo->on_field, vo->on_field_ctx);
-    core_video_set_drawer(video, vo->drawer);
-    if (vo->dump_frame && vo->dump_path) core_video_dump_at(video, vo->dump_frame, vo->dump_path);
-    p->video = core_video_sink(video);
-  }
-  core_cursor_attach(&ss->cc, &c->log); core_cursor_attach(&ss->pc, &p->log); core_cursor_attach(&ss->ac, &a->log);
-  if (w) core_cursor_attach(&ss->wc, &w->log);
   r->log_hash = FNV0;
-  ss->k = (RunCtx){ o, r, b, c, p, a, NULL, s, &ss->cc, &ss->pc, &ss->ac, o->log_head < CORE_RUN_MAX_HEAD ? o->log_head : CORE_RUN_MAX_HEAD, w, w ? &ss->wc : NULL, 0, 0, NULL };
-  RunCtx *k = &ss->k;
-  step_end(k);
-  if (o->module) {   /* the compiled tier: bound to the S-CPU (its bus wrapped for write tracking; the bridge on the S-CPU's member) */
-    k->x = calloc(1, sizeof *k->x);
-    if (!k->x || !ce_bind(k->x, o->module, s, &s->member[0], c)) { free(k->x); k->x = NULL; on_fail("compiled: the module could not be bound"); }
-    else {
-      k->x->publish_blocks = o->merged != 0; k->x->hook = on_member; k->x->hook_ctx = k;
-      /* tracked code in WRAM: every WRAM write path of the board notifies (DMA, HDMA, the $2180 port, state load: designs/core-capture.md G1) */
-      core_board_watch_wram(b, ce_wram_code_bits(k->x), on_wram_write, k->x);
-      ce_track_wram_externally(k->x);
-    }
-  }
-  if (o->capture) {   /* the capture (core_capture.h): every WRAM write watched and recorded, then passed on to the tracking */
-    if (!(ss->cap_rom = malloc(len ? len : 1)) || !(ss->cap = core_capture_new(b, c, k->x))) on_fail("capture: out of memory");
-    else { memcpy(ss->cap_rom, rom, len); ss->cap_len = len; core_board_watch_wram(b, core_capture_all_bits(), core_capture_on_wram, ss->cap); }
-  }
+  if (o->capture && (!(ss->cap_rom = malloc(len ? len : 1)))) on_fail("capture: out of memory");
+  else if (o->capture) { memcpy(ss->cap_rom, rom, len); ss->cap_len = len; }
+  if (!session_build(ss, NULL, m)) { session_free(ss); return NULL; }
   return ss;
+}
+
+/* ---- save states (spec I10, 6.14): the pair block, then the scheduler's walk ---- */
+static void pair_of(const CoreRunSession *ss, CoreStatePair *sp) {
+  memset(sp, 0, sizeof *sp);
+  snprintf(sp->behavior, sizeof sp->behavior, "%s", shape65_behavior(ss->c->table)->name);
+  snprintf(sp->timing, sizeof sp->timing, "%s", shape65_timing(ss->c->table)->name);
+  if (ss->w) snprintf(sp->sa1_behavior, sizeof sp->sa1_behavior, "%s", shape_ref_name(ss->w->behavior));
+  sp->insn_hash = shape65_hash(ss->c->table);
+  sp->tables_hash = core_sched_tables_hash(ss->s);
+}
+int core_run_save_state(CoreRunSession *ss, SaveLoadInfo *sli) {
+  if (!ss || s_failed) return 0;
+  CoreStatePair sp; pair_of(ss, &sp);
+  return core_state_pair_saveload(&sp, sli) && core_sched_saveload(ss->s, sli);
+}
+int core_run_load_state(CoreRunSession *ss, SaveLoadInfo *sli) {
+  if (!ss || s_failed) return 0;
+  CoreStatePair want, have;
+  if (!core_state_pair_saveload(&want, sli)) return 0;
+  const ShapeModel *bm = shape_model_find(want.behavior), *tm = shape_model_find(want.timing);
+  if (!bm || !tm) {
+    char msg[200]; snprintf(msg, sizeof msg, "save state: its pair (%s, %s) is not in this build", want.behavior, want.timing);
+    core_fail(msg); return 0;
+  }
+  pair_of(ss, &have);
+  char line[400];
+  if (strcmp(want.behavior, have.behavior) || strcmp(want.timing, have.timing) || strcmp(want.sa1_behavior, have.sa1_behavior)) {
+    /* not an error (§13 Q2): the run restarts under the state's pair, with that pair's tables, and the module bound only if it matches it */
+    snprintf(line, sizeof line, "save state: saved under (%s, %s), the run is (%s, %s): the run continues under (%s, %s)", want.behavior, want.timing,
+             have.behavior, have.timing, want.behavior, want.timing);
+    core_info(line);
+    session_drop(ss);
+    if (!session_build(ss, bm, tm)) { if (!s_failed) on_fail(ss->r->fail[0] ? ss->r->fail : "save state: the run could not be rebuilt under the state's pair"); return 0; }
+    pair_of(ss, &have);
+  }
+  if (want.insn_hash != have.insn_hash || want.tables_hash != have.tables_hash) {
+    snprintf(line, sizeof line, "save state: the tables of (%s, %s) changed since the save (65816 table %016llx, now %016llx; all tables %016llx, now %016llx)",
+             want.behavior, want.timing, (unsigned long long)want.insn_hash, (unsigned long long)have.insn_hash, (unsigned long long)want.tables_hash,
+             (unsigned long long)have.tables_hash);
+    core_info(line);
+  }
+  if (!core_sched_saveload(ss->s, sli)) return 0;
+  step_end(&ss->k);   /* the beam line at the loaded clock: the next field ends when it goes down */
+  ss->last_exit = 0;
+  return !s_failed;
 }
 
 int core_run_field(CoreRunSession *ss) {
@@ -244,7 +338,8 @@ void core_run_close(CoreRunSession *ss) {
   if (ss->cap) {
     const CoreRunOpts *o = ss->o;
     FILE *cf = fopen(o->capture, "w");
-    if (!cf || !core_capture_write(ss->cap, cf, ss->cap_rom, ss->cap_len, o->module ? o->module->name : NULL, ss->m->name, r->frames, r->compiled_steps, r->interp_steps))
+    CoreStatePair sp; pair_of(ss, &sp);   /* what the capture is valid for (spec 6.14) */
+    if (!cf || !core_capture_write(ss->cap, cf, ss->cap_rom, ss->cap_len, o->module ? o->module->name : NULL, &sp, k->x != NULL, r->frames, r->compiled_steps, r->interp_steps))
       on_fail("capture: the file could not be written");
     if (cf) fclose(cf);
     r->capture_classes[0] = 0;
@@ -252,7 +347,7 @@ void core_run_close(CoreRunSession *ss) {
     core_capture_free(ss->cap); ss->cap = NULL;
   }
   if (k->x) {
-    r->blocks = k->x->st.blocks; r->block_members = k->x->st.block_members; r->demoted = k->x->st.demoted; r->refused = k->x->st.refused;
+    r->blocks += k->x->st.blocks; r->block_members += k->x->st.block_members; r->demoted += k->x->st.demoted; r->refused += k->x->st.refused;
     ce_unbind(k->x); free(k->x); k->x = NULL;
   }
   const uint64_t end = core_log_clock(&c->log);
@@ -264,6 +359,7 @@ void core_run_close(CoreRunSession *ss) {
   drain(&ss->cc, &c->log, r, k->want_head, NULL);
   core_cursor_detach(&ss->cc); core_cursor_detach(&ss->pc); core_cursor_detach(&ss->ac);
   if (w) core_cursor_detach(&ss->wc);
+  ss->attached = 0;
   r->clock = end; r->pc = ((uint32_t)c->cpu->k << 16) | c->cpu->pc;
   if (w) { r->sa1_instructions = sa1_instructions_executed(w->sa1); r->sa1_clock = core_sa1_clock(w); r->sa1_catch_ups = w->catch_ups; r->sa1_accesses = w->accesses; r->sa1_writes_early = w->writes_early; }
   memcpy(r->wram, b->wram, sizeof r->wram); memcpy(r->cgram, p->ppu->cgram, sizeof r->cgram);

@@ -25,6 +25,7 @@ void RtlApuLock(void) {}
 void RtlApuUnlock(void) {}
 static int g_fail;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
+#include "state_pair.h"
 
 enum { ROM_SIZE = 0x10000, SCPU_ORG = 0x0000, SA1_ORG = 0x0800, SA1_IRQ_ORG = 0x0c00, SCPU_IRQ_ORG = 0x0e00, DMA_SRC = 0x1000, CC_SRC = 0x1100 };
 typedef struct Asm { uint8_t *rom; unsigned at; } Asm;
@@ -175,6 +176,19 @@ int main(void) {
   for (unsigned i = 0; i < 3; i++) {
     setenv("SNESRECOMP_BEHAVIOR", models[i], 1);   /* the pair (behavior, timing) = (model, model): --model sets only timing until fix/model-pair */
     test_model(models[i]);
+  }
+  /* a state loaded under another pair on the SA-1 board (spec I10, 6.14, §13 Q2): the run switches to the state's pair, the SA-1's behavior variant
+   * and lengths included, and equals the run that stayed under it. No behavior switch set: a named model is both axes for every device. */
+  unsetenv("SNESRECOMP_BEHAVIOR");
+  {
+    uint8_t *rom = make_rom(0x0050);
+    state_pair_switch("SA-1 (mesence, mesence) state", "mesence", "mesence", "mesence", "bsnes", NULL, rom, ROM_SIZE, 3, 2, 3);
+    state_pair_switch("SA-1 (bsnes, bsnes) state", "bsnes", "bsnes", "bsnes", "fpga", NULL, rom, ROM_SIZE, 2, 3, 2);
+    /* the SA-1's behavior follows the named model: mesence has no SA-1 timer IRQ (w[0x14] stays 0), bsnes has */
+    CoreRunOpts o = { .frames = 6, .model = "mesence" }; CoreRunResult *r = calloc(1, sizeof *r);
+    CHECK(core_run_rom(rom, ROM_SIZE, &o, r) == 1 && r->ok && r->wram[0x14] == 0);
+    if (!r->ok) fprintf(stderr, "  [SA-1 named mesence] failed: %s\n", r->fail);
+    free(r); free(rom);
   }
   if (g_fail) { fprintf(stderr, "core sa1: %d failures\n", g_fail); return 1; }
   printf("core sa1: ok\n");
