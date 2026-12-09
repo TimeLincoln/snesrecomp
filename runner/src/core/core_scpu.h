@@ -55,6 +55,7 @@ typedef struct CoreScpu {
   unsigned nacc;
   CoreInsnUnit prov;                         /* scratch: the provisional unit of core_scpu_access_clock */
   uint64_t cycles;                           /* S-CPU cycles of the units published (the math unit steps once per cycle) */
+  void (*save_hook)(void *ctx, struct SaveLoadInfo *sli); void *save_ctx;   /* the board's block, after the S-CPU's own (bus-wrapper.md save layout) */
   void (*entry_hook)(void *ctx, unsigned cls); void *entry_ctx;   /* after an interrupt entry unit is published (cls: S65_CLS_IRQ / _NMI): a level line still up re-raises */
 } CoreScpu;
 

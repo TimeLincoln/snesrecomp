@@ -103,7 +103,21 @@ void core_ppu_write(CorePpu *p, uint8_t adr, uint8_t v, uint64_t t) {
 
 /* ---- participant ops ---- */
 static void op_reset(QmParticipant *qp) { CorePpu *p = (CorePpu *)qp; if (p->ppu) ppu_reset(p->ppu); }
-static void op_saveload(QmParticipant *qp, struct SaveLoadInfo *sli) { (void)qp; (void)sli; }   /* step 7 (bus-wrapper.md) */
+/* the leaf's block, its within-frame ports and counters (the rollback residue: a core save may fall anywhere in a frame), and the beam bookkeeping
+ * the clock does not give (the line the frontier is in, the field's V-blank decisions) */
+static void op_saveload(QmParticipant *qp, struct SaveLoadInfo *sli) {
+  CorePpu *p = (CorePpu *)qp;
+  ppu_saveload(p->ppu, sli);
+  PpuRollbackResidue res; memset(&res, 0, sizeof res);
+  if (!sli->loading) ppu_rb_residue_get(p->ppu, &res);
+  sli->func(sli, &res, sizeof res);
+  if (sli->loading) ppu_rb_residue_set(p->ppu, &res);
+  sli->func(sli, &p->at, sizeof p->at);
+  sli->func(sli, &p->ov_line0, sizeof p->ov_line0); sli->func(sli, &p->ov_start, sizeof p->ov_start); sli->func(sli, &p->vdisp_known, sizeof p->vdisp_known);
+  sli->func(sli, &p->vdisp, sizeof p->vdisp);
+  sli->func(sli, &p->vbl_start, sizeof p->vbl_start); sli->func(sli, &p->prev_vbl_start, sizeof p->prev_vbl_start); sli->func(sli, &p->field_start, sizeof p->field_start);
+  sli->func(sli, &p->rendered, sizeof p->rendered);
+}
 static int op_describe(const QmBase *m, char *buf, size_t n) {
   const CorePpu *p = (const CorePpu *)m;
   return snprintf(buf, n, " v=%u field=%u frontier=%llu", p->at.v, p->at.field, (unsigned long long)core_log_frontier(&p->log));

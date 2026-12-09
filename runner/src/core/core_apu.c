@@ -63,7 +63,17 @@ uint8_t core_apu_read_port(CoreApu *a, unsigned port, uint64_t sample) {
 }
 
 static void op_reset(QmParticipant *p) { CoreApu *a = (CoreApu *)p; apu_reset(a->apu); }
-static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) { (void)p; (void)sli; }   /* step 7 */
+/* the leaf's block (RAM, ports, timers, S-DSP, SPC700), its SPC-cycle clock and the CPU writes it has queued (apu_port_sched_save), the ports shown */
+static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) {
+  CoreApu *a = (CoreApu *)p;
+  apu_saveload(a->apu, sli);
+  static ApuPortSched q;   /* large: not on the stack */
+  memset(&q, 0, sizeof q);
+  if (!sli->loading) apu_port_sched_save(a->apu, &q);
+  sli->func(sli, &q, sizeof q);
+  if (sli->loading) { apu_port_sched_restore(a->apu, &q); memset(&a->apu->pub, 0, sizeof a->apu->pub); }
+  sli->func(sli, &a->posted, sizeof a->posted); sli->func(sli, a->shown, sizeof a->shown);
+}
 static uint64_t op_catch_up(QmParticipant *p, uint64_t target) { return core_apu_catch_up((CoreApu *)p, target); }
 static uint8_t op_read(QmParticipant *p, uint32_t adr, uint64_t at) { return core_apu_read_port((CoreApu *)p, adr & 3, at); }
 static void op_write(QmParticipant *p, uint32_t adr, uint8_t v, uint64_t at) { core_apu_write_port((CoreApu *)p, adr & 3, v, at); }

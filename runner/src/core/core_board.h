@@ -31,7 +31,7 @@
 struct CoreBoard;
 /* A general DMA ($420B) as a halt of the S-CPU (spec 3.4, 4.7): its apply publishes the DMA as a nested unit through the segment driver, so a
  * refresh (or HDMA) due inside cuts it at the DMA shape's landing edges; its length is known after that (the stretch). */
-typedef struct CoreDmaHalt { CoreHaltEvent h; struct CoreBoard *b; uint64_t len, inner; uint8_t channels; } CoreDmaHalt;   /* inner: the refreshes inside it */   /* HDMA: channels = 0 init, 1 line */
+typedef struct CoreDmaHalt { CoreHaltEvent h; struct CoreBoard *b; uint64_t len, inner; uint8_t channels, applied; } CoreDmaHalt;   /* inner: the refreshes inside it */   /* HDMA: channels = 0 init, 1 line; before it is applied its length is predicted (the S-CPU's access clock asks it placed at its edge) */
 
 struct CoreApu;
 typedef struct CoreBoard {

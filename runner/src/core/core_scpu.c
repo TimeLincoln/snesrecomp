@@ -64,6 +64,9 @@ static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) {
   int fast = c->fast;
   sli->func(sli, &fast, sizeof fast);
   c->fast = fast;
+  sli->func(sli, &c->cycles, sizeof c->cycles);
+  sli->func(sli, &c->prev_cycle_len, sizeof c->prev_cycle_len);   /* the edge rows of start-relative checks read it at the next unit */
+  if (c->save_hook) c->save_hook(c->save_ctx, sli);
 }
 static int op_describe(const QmBase *m, char *buf, size_t n) {
   const CoreScpu *c = (const CoreScpu *)m;
@@ -232,6 +235,8 @@ uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
   }
   CoreInsnUnit *u = &c->prov;
   memset(u, 0, sizeof *u);
+  for (unsigned i = 0; i < n; i++) { u->cyc[i].type = i < c->nrec ? c->rec[i].type : 0; u->cyc[i].addr = i < c->nrec ? c->rec[i].addr : 0; u->cyc[i].len = len[i]; }
+  u->ncyc = n;
   uint32_t shape_len = 0;
   u->nedge = shape65_edges_at(c->table, c->step_key, c->step_extras, len, u->edge, CORE_SCPU_MAX_EDGES, &shape_len);
   if (u->nedge == ~0u || shape_len != total) { core_fail("S-CPU: edge expansion failed (access clock)"); return c->step_start + at + point; }
@@ -251,7 +256,12 @@ uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
     if (edge == QM_NO_EDGE) { if (qm_is_interrupt_kind(kind)) continue; break; }
     if (edge > c->step_start + q->inserted + at + point) break;
     q->published = edge - (c->step_start + q->inserted);
+    /* the length publication will give it: a halt whose length depends on where it lands (a DMA's alignment, the cycle it preempts) is asked
+     * placed at its edge, with the provisional unit's cycles (u->cyc) for the cycle there; its own start is kept */
+    const uint64_t s0 = ev->base.start, l0 = ev->base.length;
+    qm_place(&ev->base, edge, l0);
     q->inserted += qm_event_length(ev);
+    qm_place(&ev->base, s0, l0);
   }
   const uint64_t clock = c->step_start + q->inserted + at + point;
   if (CORE_CHECK && c->nacc < CORE_SCPU_MAX_CYCLES) { c->acc[c->nacc].cycle = k; c->acc[c->nacc].point = point; c->acc[c->nacc].clock = clock; c->nacc++; }

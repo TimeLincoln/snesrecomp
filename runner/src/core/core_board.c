@@ -263,6 +263,7 @@ typedef struct BoardDmaUnit {
   uint64_t setup, body, counted; uint32_t preempted;   /* for the tail when an HDMA runs inside (its nested charge counts in the rounding) */
   /* HDMA: the effects queued at their body offsets (the slot's end; reads were done when the halt was applied) */
   struct { uint64_t off; uint32_t adr; uint8_t v, bus; } op[64]; unsigned nop, kop;
+  uint8_t dry;
 } BoardDmaUnit;
 static void dma_seek(BoardDmaUnit *u, uint64_t pos) {   /* from body offset `pos` (a channel's start) to its first byte */
   while (u->k < u->nch) {
@@ -333,7 +334,7 @@ static QmEvent *halts_peek(void *ctx, uint64_t before) {
 static void halts_take(void *ctx) { CoreBoard *b = ctx; QmEvent *ev = halt_first(b->sched, UINT64_MAX); if (ev) core_sched_cancel(b->sched, ev); }
 /* the S-CPU cycle the DMA preempts: the one starting where it landed (the unit's next cycle, or the next instruction's opcode fetch) */
 static uint32_t preempted_len(const CoreBoard *b) {
-  const CoreInsnUnit *iu = &b->scpu->unit;
+  const CoreInsnUnit *iu = b->scpu->stepping ? &b->scpu->prov : &b->scpu->unit;   /* inside a step: the access clock's provisional unit */
   uint64_t off = 0;
   for (uint32_t k = 0; k < iu->ncyc; k++) { if (off == iu->insn.unit.published) return iu->cyc[k].len; off += iu->cyc[k].len; }
   const Interp816 *cpu = b->scpu->cpu;
@@ -360,10 +361,19 @@ static void dma_apply(QmEvent *ev, QmSink *sink) {
   b->dma_run = u;
   qm_publish_segmented(&u->dma.unit, sink, &src);
   b->dma_run = NULL;
-  d->len = qm_unit_end(&u->dma.unit) - start;
+  d->len = qm_unit_end(&u->dma.unit) - start; d->applied = 1;
   free(u);
 }
-static uint64_t dma_length(const QmEvent *ev) { return ((const CoreDmaHalt *)ev)->len; }
+static uint64_t dma_length(const QmEvent *ev) {
+  const CoreDmaHalt *d = (const CoreDmaHalt *)ev;
+  if (d->applied) return d->len;
+  /* predicted at its landing (ev->base.start): the shape's halt over the channels' counts; refreshes inside are not in it */
+  const CoreBoard *b = d->b; const DmaShape *s = general_shape(b);
+  if (!s) return 0;
+  uint32_t bytes[8]; unsigned nch = 0;
+  for (unsigned c = 0; c < 8; c++) if (d->channels & (1u << c)) bytes[nch++] = (uint32_t)(b->dma[c][6] << 8 | b->dma[c][5]);
+  return dma_shape_halt_clocks(s, ev->base.start, dma_shape_body_clocks(s, nch, bytes), preempted_len(b), NULL, NULL);
+}
 static const QmEventOps s_dma_halt_ops = { { qm_default_when, qm_default_end, qm_default_place, NULL }, dma_apply, dma_length };
 static void dma_start(CoreBoard *b, uint8_t channels, uint64_t w) {
   if (!channels || !b->sched || !b->ppu) return;
@@ -371,7 +381,7 @@ static void dma_start(CoreBoard *b, uint8_t channels, uint64_t w) {
   core_halt_init(&b->dma_ev.h, QM_EVENT_HALT_DMA, &b->scpu->part, w, channels, HALT_ROLE_DMA_START, 0);
   b->dma_ev.h.h.ev.base.ops = &s_dma_halt_ops.base;
   core_halt_lock_from_model(&b->dma_ev.h, b->scpu->model);
-  b->dma_ev.b = b; b->dma_ev.channels = channels; b->dma_ev.len = 0;
+  b->dma_ev.b = b; b->dma_ev.channels = channels; b->dma_ev.len = 0; b->dma_ev.applied = 0;
   if (!core_sched_schedule(b->sched, &b->dma_ev.h.h.ev)) core_fail("board: the scheduler is full");
   tap(b, QM_EVENT_HALT_DMA, w);
 }
@@ -417,7 +427,7 @@ static void hdma_op(BoardDmaUnit *u, uint64_t off, uint32_t adr, uint8_t v, uint
   else core_fail("board: HDMA effects overflow");
 }
 /* run the init (line = 0) or line work now, queueing the writes at their body offsets from `pos`; returns the work in clocks */
-static uint64_t hdma_work(CoreBoard *b, BoardDmaUnit *u, int line, uint64_t pos) {
+static uint64_t hdma_work(CoreBoard *b, BoardDmaUnit *u, int line, uint64_t pos) {   /* u->dry: count only (no effects queued, no B-bus reads) */
   const DmaShape *s = u->s; uint64_t t = pos;
   if (!line) {
     for (unsigned c = 0; c < 8; c++) {
@@ -440,6 +450,7 @@ static uint64_t hdma_work(CoreBoard *b, BoardDmaUnit *u, int line, uint64_t pos)
       const uint8_t adr_b = (uint8_t)(r[1] + s->b_offset[mode][i]);
       const int valid = adr_b != 0x80 || ((a & 0xfe0000u) != 0x7e0000u && (a & 0x40e000u) != 0);
       t += s->slot_clocks;
+      if (u->dry) continue;
       if (!(r[0] & 0x80)) { const uint8_t v = hdma_read_a(b, a); if (valid) hdma_op(u, t, adr_b, v, 1); }
       else { const uint8_t v = valid ? b_read(b, adr_b, u->dma.unit.base.start + t - (s->slot_clocks - rd)) : 0; b->mdr = v; if (valid_a(a)) hdma_op(u, t, a, v, 0); }
     }
@@ -498,19 +509,34 @@ static void hdma_apply(QmEvent *ev, QmSink *sink) {
   qm_unit_init(&u->dma.unit, &s_hdma_unit_ops, QM_UNIT_DMA_HDMA, QM_PART_SCPU, start, total);
   QmEventSource src = { b, halts_peek, halts_take };
   qm_publish_segmented(&u->dma.unit, sink, &src);
-  d->len = qm_unit_end(&u->dma.unit) - start;
+  d->len = qm_unit_end(&u->dma.unit) - start; d->applied = 1;
   d->inner = u->dma.unit.inserted;
   d->h.h.what = (uint32_t)counted;
   free(u);
   hdma_plan_line(b, start);
 }
-static uint64_t hdma_length(const QmEvent *ev) { return ((const CoreDmaHalt *)ev)->len; }
+/* before it is applied: a dry run of the channel walk on a copy of the state (A-bus reads of ROM/WRAM have no effects; the state is put back) */
+static uint64_t hdma_length(const QmEvent *ev) {
+  const CoreDmaHalt *d = (const CoreDmaHalt *)ev;
+  if (d->applied) return d->len;
+  CoreBoard *b = d->b; const DmaShape *s = hdma_shape(b);
+  if (!s) return 0;
+  uint8_t regs[8][16]; memcpy(regs, b->dma, sizeof regs);
+  const uint8_t done = b->hdma_done, xfer = b->hdma_xfer, mdr = b->mdr;
+  BoardDmaUnit u; memset(&u, 0, sizeof u); u.b = b; u.s = s; u.dry = 1;
+  if (!d->channels) { b->hdma_done = 0; b->hdma_xfer = 0; }
+  const uint64_t start = ev->base.start;
+  const uint64_t align = s->align_grid ? s->align_grid - ((start + s->align_offset) & (s->align_grid - 1u)) : 0;
+  const uint64_t work = hdma_work(b, &u, d->channels != 0, align + s->setup_clocks);
+  memcpy(b->dma, regs, sizeof regs); b->hdma_done = done; b->hdma_xfer = xfer; b->mdr = mdr;
+  return dma_shape_halt_clocks(s, start, work, preempted_len(b), NULL, NULL);
+}
 static const QmEventOps s_hdma_halt_ops = { { qm_default_when, qm_default_end, qm_default_place, NULL }, hdma_apply, hdma_length };
 static void hdma_schedule(CoreBoard *b, CoreDmaHalt *d, int line, uint64_t pt, HaltRole role) {
   core_halt_init(&d->h, QM_EVENT_HALT_HDMA, &b->scpu->part, pt, 0, role, 0);
   d->h.h.ev.base.ops = &s_hdma_halt_ops.base;
   core_halt_lock_from_model(&d->h, b->scpu->model);
-  d->b = b; d->channels = (uint8_t)line; d->len = 0;
+  d->b = b; d->channels = (uint8_t)line; d->len = 0; d->applied = 0;
   if (!core_sched_schedule(b->sched, &d->h.h.ev)) core_fail("board: the scheduler is full");
   tap(b, QM_EVENT_HALT_HDMA, pt);
 }
@@ -746,17 +772,67 @@ void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
   if (c) { c->fast = b->memsel; b->ev = scpu_event_table_model(shape_ref_parse(c->model->name, SHAPE_REF_BSNES)); }
 }
 void core_board_attach_ppu(CoreBoard *b, CorePpu *p) { b->ppu = p; if (p) p->ctx->ppuLatch = (b->wrio & 0x80) != 0; }
+static void board_saveload(void *ctx, struct SaveLoadInfo *sli);
 void core_board_attach_sched(CoreBoard *b, struct CoreSched *s) {
   b->sched = s;
   if (!s || !b->ppu || !b->scpu) { core_fail("board: attach the S-CPU and the PPU before the scheduler"); return; }
   b->scpu->entry_hook = entry_hook; b->scpu->entry_ctx = b;
   b->ppu->on_line = on_line; b->ppu->on_line_ctx = b;
+  b->scpu->save_hook = board_saveload; b->scpu->save_ctx = b;
   b->planned_next = b->ppu->at.line_start;
   CoreBeam ln = b->ppu->at;
   for (int i = 0; i < 2; i++) { plan_line(b, &ln, 0, PLAN_ALL); b->planned_next = ln.line_start + ln.line_len; core_ppu_beam_at(b->ppu, b->planned_next, &ln); }
   core_sched_recompute(s);
 }
 void core_board_attach_apu(CoreBoard *b, struct CoreApu *a) { b->apu = a; }
+
+/* ---- the board's save block (step 7; bus-wrapper.md save layout), after the S-CPU's own. Its pending events are its state: each is saved as
+ * its own descriptor (pending, due, what) and rescheduled on a load with the constructor that made it (core_save.h: the owner re-derives them) ---- */
+#define SL(x) sli->func(sli, &(x), sizeof(x))
+static void sl_halt(CoreBoard *b, SaveLoadInfo *sli, CoreHaltEvent *h, QmKind kind, unsigned role, const QmEventOps *ops) {
+  uint8_t pend = b->sched && is_pending(b, &h->h.ev); uint64_t due = h->h.ev.due; uint32_t what = h->h.what;
+  SL(pend); SL(due); SL(what);
+  if (!sli->loading) return;
+  if (b->sched && is_pending(b, &h->h.ev)) core_sched_cancel(b->sched, &h->h.ev);
+  if (!pend) return;
+  core_halt_init(h, kind, &b->scpu->part, due, what, role, 0);
+  if (ops) h->h.ev.base.ops = &ops->base;
+  core_halt_lock_from_model(h, b->scpu->model);
+  if (!core_sched_schedule(b->sched, &h->h.ev)) core_fail("board: the scheduler is full");
+}
+static void sl_irq(CoreBoard *b, SaveLoadInfo *sli, CoreInterruptEvent *e, uint64_t *rise, uint8_t *busy) {
+  uint8_t pend = *busy && b->sched && is_pending(b, &e->irq.ev); uint64_t due = e->irq.ev.due; uint8_t kind = qm_kind(&e->irq.ev.base);
+  SL(pend); SL(due); SL(kind); SL(*rise);
+  if (!sli->loading) return;
+  if (b->sched && is_pending(b, &e->irq.ev)) core_sched_cancel(b->sched, &e->irq.ev);
+  *busy = pend;
+  if (!pend) return;
+  core_irq_init(e, (QmKind)kind, QM_PART_SCPU, due, 0, 1, irq_take, b);
+  if (!core_sched_schedule(b->sched, &e->irq.ev)) core_fail("board: the scheduler is full");
+}
+static void board_saveload(void *ctx, struct SaveLoadInfo *sli) {
+  CoreBoard *b = ctx;
+  sli->func(sli, b->wram, sizeof b->wram); SL(b->wram_adr);
+  if (b->cart) cart_saveload(b->cart, sli);
+  SL(b->mdr); SL(b->memsel); SL(b->wrio); SL(b->nmitimen); SL(b->htime); SL(b->vtime);
+  SL(b->rdnmi_cleared); SL(b->timeup_cleared); sli->func(sli, b->rise, sizeof b->rise); SL(b->nrise); SL(b->planned_next);
+  SL(b->alu); sli->func(sli, b->joy_reg, sizeof b->joy_reg); SL(b->joy_start); SL(b->joy_vbl); SL(b->joy_en);
+  sli->func(sli, b->dma, sizeof b->dma); SL(b->hdmaen); SL(b->hdma_done); SL(b->hdma_xfer); SL(b->hdma_reset_at);
+  for (unsigned i = 0; i < 2; i++) sl_irq(b, sli, &b->nmi[i].e, &b->nmi[i].rise, &b->nmi[i].busy);
+  for (unsigned i = 0; i < 4; i++) sl_irq(b, sli, &b->irq[i].e, &b->irq[i].rise, &b->irq[i].busy);
+  for (unsigned i = 0; i < 4; i++) sl_halt(b, sli, &b->refresh[i], QM_EVENT_HALT_REFRESH, HALT_ROLE_REFRESH, NULL);
+  SL(b->dma_ev.channels); sl_halt(b, sli, &b->dma_ev.h, QM_EVENT_HALT_DMA, HALT_ROLE_DMA_START, &s_dma_halt_ops);
+  if (sli->loading) b->dma_ev.b = b;
+  sl_halt(b, sli, &b->hdma_init_ev.h, QM_EVENT_HALT_HDMA, HALT_ROLE_HDMA_INIT, &s_hdma_halt_ops);
+  for (unsigned i = 0; i < 2; i++) { SL(b->hdma_line_ev[i].channels); sl_halt(b, sli, &b->hdma_line_ev[i].h, QM_EVENT_HALT_HDMA, HALT_ROLE_HDMA_LINE, &s_hdma_halt_ops); }
+  if (sli->loading) {
+    b->hdma_init_ev.b = b; b->hdma_init_ev.channels = 0; b->hdma_line_ev[0].b = b; b->hdma_line_ev[1].b = b;
+    b->dma_ev.applied = b->hdma_init_ev.applied = b->hdma_line_ev[0].applied = b->hdma_line_ev[1].applied = 0;   /* a pending halt has not run */
+    if (b->ppu) b->ppu->ctx->ppuLatch = (b->wrio & 0x80) != 0;
+    if (b->scpu) b->scpu->fast = b->memsel;
+  }
+}
+#undef SL
 void core_board_free(CoreBoard *b) { if (b->cart) cart_free(b->cart); b->cart = NULL; }
 #else
 typedef int core_board_disabled;
