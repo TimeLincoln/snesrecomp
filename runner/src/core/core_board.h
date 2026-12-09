@@ -65,6 +65,7 @@ typedef struct CoreBoard {
   uint8_t joy_en;            /* 1: the read at joy_start runs ($4200 bit 0 as of joy_start), 2: not yet decided */
   struct CoreApu *apu;       /* $2140-$217F: the APU's ports on its link (NULL: open bus) */
   struct CoreSa1 *sa1;       /* the SA-1 board (CART_SA1): its registers, I-RAM, BW-RAM and ROM through the SA-1 participant (NULL: a plain board) */
+  uint64_t bus_at;           /* a DMA byte's A-bus clock while it is made (0: the S-CPU's access clock) */
   uint8_t chip_irq;          /* the SA-1's S-CPU IRQ line as the S-CPU last consumed it (ORed with the H/V IRQ) */
   uint8_t hdmaen;            /* $420C */
   uint8_t hdma_done, hdma_xfer;   /* per channel: bsnes hdmaCompleted, hdmaDoTransfer */

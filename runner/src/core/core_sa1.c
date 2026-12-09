@@ -22,6 +22,13 @@ int core_sa1_space(uint32_t a24) {
   return 1;                                      /* $40-$7D, $C0-$FF: BW-RAM, ROM (the leaf answers open bus where it maps nothing) */
 }
 
+int core_sa1_timed(uint32_t a24) {
+  const uint8_t bank = (uint8_t)(a24 >> 16), cb = bank & 0x7f; const uint16_t adr = (uint16_t)a24;
+  if (cb < 0x40) return adr < 0x8000 || (cb == 0 && adr >= 0xffea && adr < 0xfff0);
+  return bank >= 0x40 && bank < 0x50;
+}
+uint8_t core_sa1_rom_read(CoreSa1 *w, uint32_t a24, uint8_t open_bus) { return sa1_cpu_read(w->sa1, (uint8_t)(a24 >> 16), (uint16_t)a24, open_bus); }
+
 /* ---- the S-CPU's bus time, from its log ---- */
 static void feed(CoreSa1 *w, uint64_t upto) {
   QmEntry e;

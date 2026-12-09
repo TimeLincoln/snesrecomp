@@ -167,6 +167,7 @@ int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, con
     core_cursor_detach(&cc); core_cursor_detach(&pc); core_cursor_detach(&ac);
     if (w) core_cursor_detach(&wc);
     r->clock = end; r->pc = ((uint32_t)c->cpu->k << 16) | c->cpu->pc;
+    if (w) { r->sa1_instructions = sa1_instructions_executed(w->sa1); r->sa1_clock = sa1_frontier(w->sa1); r->sa1_catch_ups = w->catch_ups; r->sa1_accesses = w->accesses; }
     memcpy(r->wram, b->wram, sizeof r->wram); memcpy(r->cgram, p->ppu->cgram, sizeof r->cgram);
     r->wram_hash = fnv(FNV0, b->wram, sizeof b->wram);
     uint64_t h = fnv(FNV0, p->ppu->vram, sizeof p->ppu->vram);
@@ -295,6 +296,9 @@ int core_run_main(int argc, char **argv, FILE *out) {
       fprintf(out, "\nmerged blocks %llu members %llu demoted %llu refused %llu\n", (unsigned long long)r->blocks, (unsigned long long)r->block_members,
               (unsigned long long)r->demoted, (unsigned long long)r->refused);
     }
+    if (r->cart_type == CART_SA1)
+      fprintf(out, "sa1 instructions %llu clock %llu catch-ups %llu accesses %llu\n", (unsigned long long)r->sa1_instructions, (unsigned long long)r->sa1_clock,
+              (unsigned long long)r->sa1_catch_ups, (unsigned long long)r->sa1_accesses);
     if (vo.dump_frame)
       fprintf(out, "dump %u %s: %s picture %016llx\n", vo.dump_frame, vo.dump_path, r->dumped > 0 ? "written" : r->dumped < 0 ? "failed" : "not reached",
               (unsigned long long)r->picture_hash);

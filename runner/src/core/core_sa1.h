@@ -56,6 +56,10 @@ void core_sa1_cpu_write(CoreSa1 *w, uint32_t a24, uint8_t v, uint64_t t);
 int core_sa1_cpu_peek(CoreSa1 *w, uint32_t a24, uint8_t *out);   /* no side effects; 0 where nothing can be given (registers) */
 /* is the address the SA-1's (the S-CPU's view; WRAM and the S-CPU's own I/O excluded) */
 int core_sa1_space(uint32_t a24);
+/* does an access need the SA-1 at its clock: registers, I-RAM, BW-RAM and the S-CPU's switched NMI/IRQ vectors. ROM elsewhere depends only on the
+ * MMC registers, which the S-CPU's own writes set at once: read without a clock (core_sa1_rom_read). */
+int core_sa1_timed(uint32_t a24);
+uint8_t core_sa1_rom_read(CoreSa1 *w, uint32_t a24, uint8_t open_bus);
 uint64_t core_sa1_catch_up(CoreSa1 *w, uint64_t target);
 /* The owner's periodic call (a field end): the SA-1 run to `t` whatever its horizon (it bounds how far the S-CPU's log is held for it), its ack taken. */
 void core_sa1_bring(CoreSa1 *w, uint64_t t);

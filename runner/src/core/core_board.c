@@ -272,8 +272,8 @@ static void dma_byte(CoreBoard *b, const DmaShape *s, unsigned ch, unsigned idx,
   const uint8_t adr_b = (uint8_t)(r[1] + s->b_offset[mode][idx % ub]);
   const uint32_t a = (uint32_t)r[4] << 16 | (uint32_t)r[3] << 8 | r[2];
   const int valid = adr_b != 0x80 || ((a & 0xfe0000u) != 0x7e0000u && (a & 0x40e000u) != 0);   /* WRAM to WRAM is not transferred */
-  if (!(r[0] & 0x80)) { const uint8_t v = valid_a(a) ? board_read(b, a) : 0; b->mdr = v; if (valid) b_write(b, adr_b, v, t_write); }
-  else { const uint8_t v = valid ? b_read(b, adr_b, t_read) : 0; b->mdr = v; if (valid_a(a)) board_write(b, a, v); }
+  if (!(r[0] & 0x80)) { b->bus_at = t_read; const uint8_t v = valid_a(a) ? board_read(b, a) : 0; b->bus_at = 0; b->mdr = v; if (valid) b_write(b, adr_b, v, t_write); }
+  else { const uint8_t v = valid ? b_read(b, adr_b, t_read) : 0; b->mdr = v; b->bus_at = t_write; if (valid_a(a)) board_write(b, a, v); b->bus_at = 0; }
   if (!(r[0] & 0x08)) { const uint16_t na = (uint16_t)((r[3] << 8 | r[2]) + ((r[0] & 0x10) ? -1 : 1)); r[2] = (uint8_t)na; r[3] = (uint8_t)(na >> 8); }
   const uint16_t das = (uint16_t)((r[6] << 8 | r[5]) - 1); r[5] = (uint8_t)das; r[6] = (uint8_t)(das >> 8);
   tap(b, QM_UNIT_DMA_GENERAL, t_write);
@@ -769,7 +769,8 @@ static uint8_t board_read(void *ctx, uint32_t a) {
   if (b->sa1 && core_sa1_space(a)) {   /* the SA-1's space: at the access's clock (a prediction only peeks) */
     uint8_t v = b->mdr;
     if (b->dry) { if (!core_sa1_cpu_peek(b->sa1, a, &v)) v = b->mdr; return b->mdr = v; }
-    return b->mdr = core_sa1_cpu_read(b->sa1, a, b->mdr, read_clock(b));
+    if (!core_sa1_timed(a)) return b->mdr = core_sa1_rom_read(b->sa1, a, b->mdr);
+    return b->mdr = core_sa1_cpu_read(b->sa1, a, b->mdr, b->bus_at ? b->bus_at : read_clock(b));
   }
   if (is_io(a)) return b->mdr = io_read(b, (uint16_t)a);
   const uint8_t bank = (uint8_t)(a >> 16); const uint16_t adr = (uint16_t)a;
@@ -782,7 +783,7 @@ static void board_write(void *ctx, uint32_t a, uint8_t v) {
   b->mdr = v;
   const int w = wram_offset(a);
   if (w >= 0) { b->wram[w] = v; return; }
-  if (b->sa1 && core_sa1_space(a)) { if (!b->dry) core_sa1_cpu_write(b->sa1, a, v, write_clock(b, a)); return; }
+  if (b->sa1 && core_sa1_space(a)) { if (!b->dry) core_sa1_cpu_write(b->sa1, a, v, b->bus_at ? b->bus_at : write_clock(b, a)); return; }
   if (is_io(a)) { io_write(b, (uint16_t)a, v); return; }
   cart_write(b->cart, (uint8_t)(a >> 16), (uint16_t)a, v);
 }
