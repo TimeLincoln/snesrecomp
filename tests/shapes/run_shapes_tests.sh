@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Shape tables of the new timing core (runner/src/snes/shapes): each table is compared with what the old core charges, per timing reference.
+# Usage: run_shapes_tests.sh [ROOT [OUT]]   (called by run_c_tests.sh)
+set -euo pipefail
+ROOT="${1:-$(cd "$(dirname "$0")/../.." && pwd)}"
+OUT="${2:-$ROOT/build/shapes-tests}"
+CC="${CC:-gcc}"
+mkdir -p "$OUT"
+SH="$ROOT/runner/src/snes/shapes"
+INC=(-I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/shapes" -I "$ROOT/external/shared-cores/recomp-mod-core/include")
+COMMON=("$SH/dma_shape.c" "$SH/shape_registry.c")
+GC="-Wl,--gc-sections"
+
+echo "=== shapes: S-CPU general DMA and HDMA vs snes.c/dma.c ==="
+"$CC" -std=gnu11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 -ffunction-sections -fdata-sections -I "$ROOT/tests/dma" "${INC[@]}" \
+    "$ROOT/tests/shapes/scpu_dma_shapes_test.c" "${COMMON[@]}" "$SH/scpu_dma_shapes.c" \
+    "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" "$ROOT/runner/src/snes/sdd1.c" "$ROOT/runner/src/ram_code_track.c" \
+    $GC -o "$OUT/scpu_dma_shapes_test" 2> "$OUT/scpu_dma_shapes_test.cc.log" || { cat "$OUT/scpu_dma_shapes_test.cc.log"; exit 1; }
+for ref in bsnes fpga; do for mode in main noalign refresh; do
+  SNESRECOMP_TIMING_REF=$ref "$OUT/scpu_dma_shapes_test" $([ $mode = main ] || echo $mode) 2>&1 | grep -v "dma hash" | sed "s/^/[$ref] /"
+done; done
+
+echo "=== shapes: S-DD1 DMA entry and the shared edge helpers ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/sdd1_dma_shapes_test.c" "${COMMON[@]}" "$SH/scpu_dma_shapes.c" "$SH/sdd1_dma_shapes.c" \
+    -o "$OUT/sdd1_dma_shapes_test"
+"$OUT/sdd1_dma_shapes_test" 2>&1 | grep -v "dma hash"
+
+echo "=== shapes: SA-1 DMA and character conversion vs sa1.c (accurate, fast, hybrid) ==="
+"$CC" -std=gnu11 -Wall -Wextra -O1 "${INC[@]}" "$ROOT/tests/shapes/sa1_dma_shapes_test.c" "${COMMON[@]}" "$SH/sa1_dma_shapes.c" \
+    "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/ram_code_track.c" -o "$OUT/sa1_dma_shapes_test"
+for m in accurate fast hybrid; do SNESRECOMP_SA1_TIMING=$m "$OUT/sa1_dma_shapes_test" 2>&1 | grep -v "dma hash"; done
+
+echo "=== shapes: Cx4 DMA vs cx4.c (bsnes and fpga) ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/cx4_dma_shapes_test.c" "${COMMON[@]}" "$SH/cx4_dma_shapes.c" \
+    "$ROOT/runner/src/snes/cx4.c" -lm -o "$OUT/cx4_dma_shapes_test"
+"$OUT/cx4_dma_shapes_test" 2>&1 | grep -v "dma .* hash"
+
+echo "=== shapes: S-CPU halts (refresh, HDMA init and line, DMA-start delay) vs snes.c/dma.c ==="
+"$CC" -std=gnu11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 -ffunction-sections -fdata-sections -I "$ROOT/tests/dma" "${INC[@]}" \
+    "$ROOT/tests/shapes/halt_shapes_test.c" "${COMMON[@]}" "$SH/scpu_dma_shapes.c" "$SH/halt_shapes.c" \
+    "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" "$ROOT/runner/src/snes/sdd1.c" "$ROOT/runner/src/ram_code_track.c" \
+    $GC -o "$OUT/halt_shapes_test" 2> "$OUT/halt_shapes_test.cc.log" || { cat "$OUT/halt_shapes_test.cc.log"; exit 1; }
+for ref in bsnes fpga; do for mode in main refresh; do
+  SNESRECOMP_TIMING_REF=$ref "$OUT/halt_shapes_test" $([ $mode = main ] || echo $mode) 2>&1 | grep -v "halt hashes\|delay grid" | sed "s/^/[$ref] /"
+done; done
+
+echo "=== shapes: the 4-clock question (refresh publication and HDMA placement) vs interp_bridge.c ==="
+"$CC" -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -D_POSIX_C_SOURCE=200809L -DSNESRECOMP_TIER2_TEST=1 "${INC[@]}" \
+    "$ROOT/tests/shapes/halt_edge_test.c" "$SH/halt_shapes.c" "$SH/shape_registry.c" \
+    "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" "$ROOT/runner/src/snes/interp_bridge.c" \
+    "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp_handback_stats.c" "$ROOT/runner/src/snes/cx4.c" "$ROOT/runner/src/ram_code_track.c" \
+    "$ROOT/runner/src/snes/ram_code_capture.c" -lm -o "$OUT/halt_edge_test"
+"$OUT/halt_edge_test" 2>&1 | grep "halt_edge_test:\|FAIL"
+
+echo "=== shapes: bus timing (S-CPU region speeds, SA-1 memories and hold windows) ==="
+awk '/^uint32_t cpu_region_speed\(uint32_t adr\) \{/{p=1} p{print} p&&/^}/{exit}' "$ROOT/runner/src/cpu_state.c" > "$OUT/cpu_region_speed.inc"
+"$CC" -std=gnu11 -Wall -Wextra -O1 -I "$OUT" "${INC[@]}" "$ROOT/tests/shapes/bus_timing_test.c" "$SH/bus_timing.c" "$SH/shape_registry.c" \
+    "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/ram_code_track.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" -lm -o "$OUT/bus_timing_test" 2> "$OUT/bus_timing_test.cc.log" || { cat "$OUT/bus_timing_test.cc.log"; exit 1; }
+for m in accurate fast hybrid; do SNESRECOMP_SA1_TIMING=$m "$OUT/bus_timing_test" 2>&1 | grep -v "bus hashes\|first fetch"; done
+SNESRECOMP_TIMING_REF=fpga "$OUT/bus_timing_test" 2>&1 | grep -v "bus hashes\|first fetch"
+# the Python copy (recompiler/snes_cycles.py region_speed) over the same pages
+"$OUT/bus_timing_test" dump | python3 -I -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from snes_cycles import region_speed
+bad = 0
+for line in sys.stdin:
+    ms, a, v = line.split()
+    if region_speed(int(a, 16), int(ms)) != int(v): bad += 1; print("FAIL: snes_cycles.py region_speed differs at", ms, a, v)
+print("bus_timing python copy: " + ("FAIL" if bad else "PASS"))
+sys.exit(1 if bad else 0)' "$ROOT/recompiler"
+
+echo "=== shapes: behavior and timing axes (compose, difference list, per-axis switches) ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/axes_test.c" "${COMMON[@]}" "$SH/ref_diffs.c" "$SH/scpu_dma_shapes.c" "$SH/sa1_dma_shapes.c" \
+    "$SH/sdd1_dma_shapes.c" "$SH/cx4_dma_shapes.c" "$SH/halt_shapes.c" -o "$OUT/axes_test"
+"$OUT/axes_test"

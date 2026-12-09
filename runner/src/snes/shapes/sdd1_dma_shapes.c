@@ -1,0 +1,33 @@
+/* The S-DD1's DMA shape (device "sdd1"): a general DMA whose source bytes come from the decompressor. The old core charges no cycle of its
+ * own for the chip (sdd1.c has no clock charge; dma.c dma_transferByte reads sdd1_dma_get_byte inside the same 8-clock slot), so the numbers
+ * are the S-CPU general DMA's and the difference is two named overrides: the byte source and the arming (enable bits $4800/$4801 per channel
+ * with a $C0-$FF source window, dma.c dma_startDma). Copied from the S-CPU's entry at registration time so the two cannot drift: a test pins
+ * the equality of every numeric field. */
+#include "dma_shape.h"
+#include <string.h>
+
+static DmaShape s_sdd1[1];
+static int s_built;
+static void build(void) {
+  if (s_built) return;
+  unsigned n; const DmaShape *all = scpu_dma_shapes(SHAPE_REF_BSNES, &n);
+  const DmaShape *g = dma_shape_find(all, n, QM_UNIT_DMA_GENERAL);
+  s_sdd1[0] = *g;
+  s_sdd1[0].name = "sdd1.dma";
+  s_sdd1[0].unit_kind = QM_UNIT_DMA_SDD1;
+  s_sdd1[0].overrides |= DMA_OV_BYTE_SOURCE | DMA_OV_ARM;
+  s_built = 1;
+}
+const DmaShape *sdd1_dma_shapes(ShapeRef ref, unsigned *n) { (void)ref; build(); if (n) *n = 1; return s_sdd1; }
+uint64_t sdd1_dma_shapes_hash(ShapeRef ref) { (void)ref; build(); return dma_shape_set_hash(s_sdd1, 1); }
+int sdd1_dma_shapes_register(void) {
+  int bad = 0;
+  build();
+  for (int r = 0; r < SHAPE_REF_COUNT; r++) {
+    static char name[SHAPE_REF_COUNT][24];
+    strcpy(name[r], r == SHAPE_REF_FPGA ? "sdd1.dma.fpga" : "sdd1.dma.bsnes");
+    const ShapeSetDesc d = { "sdd1", (ShapeRef)r, SHAPE_TBL_DMA, name[r], 1, sdd1_dma_shapes_hash((ShapeRef)r), s_sdd1 };
+    bad |= shape_register(&d);
+  }
+  return bad;
+}

@@ -1604,3 +1604,6 @@ echo "=== Super FX shape table (generated from the core with the probe hook, per
     "$ROOT/runner/src/snes/superfx.c" \
     -lm -o "$OUT/superfx_shapes_test"
 "$OUT/superfx_shapes_test"
+
+echo "=== shape tables of the new timing core (DMA, halts, bus timing) vs the old core ==="
+bash "$ROOT/tests/shapes/run_shapes_tests.sh" "$ROOT" "$OUT/shapes"
