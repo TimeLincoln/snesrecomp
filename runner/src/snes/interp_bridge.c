@@ -21,6 +21,7 @@ extern bool cpu_log_check_clock(Cart *cart, uint64_t clock, uint64_t in_flight) 
 #include "snes_cycles.h"  /* SNES_MODE_* (idle-loop fast-forward) */
 #include "apu.h"
 #include "superfx.h"
+#include "chip_wait.h"
 #include "cx4.h"
 #include "sa1.h"
 #include "sdd1.h"
@@ -1881,6 +1882,10 @@ typedef struct IdleLoopCost {
      * bus clocks before the access from the lap's start, as for the ports. */
     unsigned n_sa1;
     struct { uint32_t lead; uint32_t adr; uint8_t width; } sa1[4];
+    /* Reads a coprocessor hookup covers (the signal wait, signal_wait_bridge.inc): only filled while s_idle_cost_chip is set. `src` the loop's bytes. */
+    unsigned n_chip;
+    struct { uint8_t step, mask; uint32_t adr, lead; const ChipWaitHook *hook; } chip[2];
+    const uint8_t *src; uint8_t src_ram; uint32_t head;
 } IdleLoopCost;
 static void idle_lap_push(IdleLoopCost *c, uint32_t adr, unsigned len, int internal) {
     if (c->lap_n >= SA1_PATTERN_MAX) { c->lap_ok = 0; return; }
@@ -1890,6 +1895,8 @@ static void idle_lap_push(IdleLoopCost *c, uint32_t adr, unsigned len, int inter
 }
 static int s_idle_cost_ports;   /* idle_loop_cost accepts APU-port reads and records them (the port wait) */
 static int s_idle_cost_sa1;     /* idle_loop_cost accepts reads of SA-1 memory and records them (the SA-1 poll wait) */
+static uint32_t s_idle_unc_adr;  /* the volatile read idle_loop_cost last refused for want of a hookup (the unconverted-loop finder, desync.h) */
+static int s_idle_cost_chip;    /* idle_loop_cost accepts reads a chip hookup covers and records them (the signal wait) */
 static int s_idle_cost_beam;    /* idle_loop_cost accepts $4210-$4212 reads and records them, adr in port[].adr (the beam wait) */
 /* An S-CPU read of memory only the SA-1 writes while the S-CPU does nothing but read: its I-RAM at $3000-$37FF, BW-RAM through the window
  * $6000-$7FFF and banks $40-$4F (the board decides at run time that this is an SA-1 board: the wait refuses otherwise). */
@@ -1919,7 +1926,8 @@ static int idle_loop_cost(const IdleLoopEntry *e, const IdleLoopRegs *r,
         idle_loop_hash(g_snes->cart->rom + off, e->len) != e->hash)
         return 0;
     }
-    memset(c, 0, sizeof *c);
+    memset(c, 0, offsetof(IdleLoopCost, n_chip));   /* the chip fields after it are written before they are read */
+    c->n_chip = 0; c->src = NULL; c->src_ram = 0; c->head = 0;
     c->n = e->n_steps;
     c->lap_ok = 1;
     for (int i = 0; i < c->n; i++) {
@@ -1956,10 +1964,18 @@ static int idle_loop_cost(const IdleLoopEntry *e, const IdleLoopRegs *r,
                     return 0;
                 }
                 if (!bridge_read_is_stable(adr)) {
+                    uint8_t cw_mask = 0;
+                    const ChipWaitHook *cw_hook = NULL;
+                    if (s_idle_cost_chip && !s_idle_cost_sa1 && !s_idle_cost_ports && !s_idle_cost_beam && c->n_chip < 2 && s->width == 1 &&
+                        (cw_hook = cart_wait_find(g_snes->cart, adr, &cw_mask)) != NULL) {
+                        c->chip[c->n_chip].step = (uint8_t)i; c->chip[c->n_chip].mask = cw_mask; c->chip[c->n_chip].adr = adr;
+                        c->chip[c->n_chip].lead = master + 2u; c->chip[c->n_chip].hook = cw_hook; c->n_chip++;
+                        c->src = s_idle_ram_bytes ? s_idle_ram_bytes : g_snes->cart->rom + e->rom_offset; c->src_ram = s_idle_ram_bytes != NULL; c->head = ((uint32_t)r->pb << 16) | r->pc;
+                    } else
                     if (s_idle_cost_sa1 && !s_idle_cost_ports && !s_idle_cost_beam && idle_is_sa1_mem(adr) && c->n_sa1 < 4) {
                         c->sa1[c->n_sa1].lead = master + 2u; c->sa1[c->n_sa1].adr = adr; c->sa1[c->n_sa1].width = 1; c->n_sa1++;
                     } else
-                    if (!((s_idle_cost_ports && bridge_is_apu_port(adr)) || (s_idle_cost_beam && idle_is_beam_reg(adr))) || c->n_port >= 4) return 0;
+                    if (!((s_idle_cost_ports && bridge_is_apu_port(adr)) || (s_idle_cost_beam && idle_is_beam_reg(adr))) || c->n_port >= 4) { s_idle_unc_adr = adr; return 0; }
                     else {
                     c->port[c->n_port].step = (uint8_t)i;
                     c->port[c->n_port].port = (uint8_t)(adr & 3u);
@@ -2139,6 +2155,7 @@ static uint64_t idle_loop_charge(CpuState *cpu, const IdleLoopCost *c,
     return n;
 }
 
+static uint64_t sw_compiled(CpuState *cpu, const IdleLoopEntry *e, const IdleLoopRegs *r, IdleLoopCost *c, uint64_t max_iterations);
 /* The compiled tier's entry (docs/IDLE_POLL.md, "Where it runs"): `cpu`
  * stands at the head of a table loop whose previous iteration it has just
  * executed from this same state. Skips what may be skipped and returns the
@@ -2155,7 +2172,14 @@ uint64_t interp_bridge_idle_loop_ff(CpuState *cpu, uint32_t head_pc24,
                              cpu->D, cpu->X, cpu->Y };
     for (unsigned k = 0; k < n; k++) {
         IdleLoopCost c;
-        if (!idle_loop_cost(&first[k], &r, &c)) continue;
+        s_idle_unc_adr = 0;
+        if (!idle_loop_cost(&first[k], &r, &c)) {
+            /* a volatile read a chip hookup covers: the signal wait (signal_wait_bridge.inc) */
+            const uint64_t w = sw_compiled(cpu, &first[k], &r, &c, max_iterations);
+            if (w) return w;
+            if (s_idle_unc_adr) desync_unc_note(head_pc24, s_idle_unc_adr, 0);
+            continue;
+        }
         /* Compiled code leaves the beam behind its clock; a back edge is an instruction boundary, where the walk is due to be synced
          * (as the port wait does). Running the whole edge-event set here instead perturbs the run (extra boundary marks). */
         if (g_snes && g_snes->beamMasterLast < cpu->master_cycles) snes_sync_master_clock(g_snes, cpu->master_cycles);
@@ -2169,6 +2193,7 @@ static bool (*s_refresh_inplace)(uint64_t *next_deadline);   /* defined with its
 #include "port_wait_bridge.inc"   /* the port wait: compiled poll loops wait on the SPC700's announced port writes */
 #include "beam_wait_bridge.inc"   /* the beam wait: compiled poll loops on $4210-$4212 wait for the beam's next change */
 #include "sa1_poll_bridge.inc"    /* the SA-1 poll wait: compiled poll loops on SA-1 memory wait for the SA-1's next write to it */
+#include "signal_wait_bridge.inc"  /* the signal wait: poll loops on a lazy coprocessor's status byte wait for the chip's announcement (chip_wait.h) */
 
 /* The interpreter's run-state ring (the quiescent detector's) and per-step
  * costs, kept for the last 64 steps of a whole-program run. */
@@ -2262,6 +2287,7 @@ static long bridge_idle_ff_interp(CpuState *cpu, const Interp816 *in,
         /* A beam-status loop ($4210-$4212, the beam wait) reads one volatile register per read of the lap; any other volatile
          * read keeps the loop stepping. */
         s_idle_cost_beam = 1;
+        s_idle_unc_adr = 0;
         int costed = idle_loop_cost(e, &r, &c);
         s_idle_cost_beam = 0;
         /* A loop on SA-1 memory (one volatile read per lap, the SA-1 poll wait, sa1_poll_bridge.inc). */
@@ -2276,7 +2302,42 @@ static long bridge_idle_ff_interp(CpuState *cpu, const Interp816 *in,
             if (sa1poll) s_sp_stats.interp_costed++;
             if (costed && !sa1poll) costed = 0;
         }
-        if (!costed) continue;
+        /* A loop on a coprocessor's status byte (the signal wait, signal_wait_bridge.inc). */
+        int chipwait = 0;
+        if (!costed && sw_board_ok(cpu)) {
+            s_sw_stats.interp_seen++;
+            s_idle_cost_chip = 1;
+            costed = idle_loop_cost(e, &r, &c);
+            s_idle_cost_chip = 0;
+            chipwait = costed && c.n_chip > 0;
+            if (costed && !chipwait) costed = 0;
+        }
+        if (!costed) { if (s_idle_unc_adr) desync_unc_note(pc, s_idle_unc_adr, 1); continue; }
+        if (chipwait) {
+            if (now->volatile_read_epoch - old->volatile_read_epoch != c.n_chip) continue;
+            const uint64_t live = now->continuous_read_epoch - old->continuous_read_epoch;
+            const uint64_t idle_live = now->idle_live_epoch - old->idle_live_epoch;
+            int same = 1;
+            for (long j = 0; j < period && same; j++) {
+                const IdleLoopStep *st = &s_idle_loops->steps[e->first_step + (unsigned)j];
+                const uint32_t at = (pc & 0xFF0000u) | (uint16_t)(pc + st->off);
+                const QuiescentState *q = qring_at(ring, (unsigned)(steps - period + j), run);
+                const IdleStepCost *sc = idle_cost_at(cost, (unsigned)(steps - period + j), run);
+                if (q->step != steps - period + j || q->pc != at || sc->step != q->step) same = 0;
+                else if (sc->cyc != c.cyc[j] || sc->master != c.master[j]) { s_idle_ff_stats.model_mismatches++; same = 0; }
+                else if (s_pre_opcode_hook_count && (s_pre_opcode_hook_bits[(at & 0xFFFFu) >> 3] >> (at & 7)) & 1u) same = 0;
+                else if (s_idle_poll_count && bridge_is_idle_poll(at)) same = 0;
+            }
+            if (!same) continue;
+            const long left = step_cap - steps - period - 1;
+            if (left < period) return 0;
+            const uint64_t it = sw_core(cpu, e, &c, (uint64_t)(left / period), retry_at);
+            if (!it) return 0;
+            s_interp_volatile_read_epoch += it * c.n_chip;
+            s_interp_continuous_read_epoch += it * live;
+            s_interp_idle_live_epoch += it * idle_live;
+            return (long)(it * (uint64_t)period);
+        }
         if (sa1poll) {
             if (now->volatile_read_epoch - old->volatile_read_epoch != c.n_sa1) continue;
             const uint64_t live = now->continuous_read_epoch - old->continuous_read_epoch;

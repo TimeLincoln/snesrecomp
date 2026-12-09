@@ -39,6 +39,9 @@ struct Cart {
    * last clock passed to cart_sync_coprocessors, or the chip's own after a
    * load/reset. >= the chip's clock; lazyTarget is it while the chip lags. */
   uint64_t lazyClock;
+  /* The clock a signal wait (chip_wait.h) ran the chip ahead to, 0 = not ahead. While the S-CPU is before it an earlier boundary sync changes
+   * nothing (it is not the chips' reset path); the first sync at or past it ends the state. */
+  uint64_t waitAhead;
   /* The chip's IRQ-line byte (SuperFx.irq_pending / Cx4 irq_line), or NULL (then the slow path decides). */
   const volatile uint8_t *coprocIrq;
   /* The central bus queue's append point (cpu_log.h, designs/central-queue.md), set on every board by cart_load: cart_note_cpu_cycle
@@ -280,7 +283,7 @@ void cart_sync_coprocessors(Cart *cart, uint64_t master_clock);
 /* Run the lazily-synced coprocessor up to the clock the last
  * cart_sync_coprocessors recorded. Idempotent; no-op when nothing lags. */
 void cart_catch_up_coprocessors(Cart *cart);
-#define CART_CHIP_CU_REASONS 11
+#define CART_CHIP_CU_REASONS 12
 /* Catch-ups of the lazy chips (Super FX, Cx4, DSP-1) by reason, [reason][0] that ran the chip and [reason][1] that found it at the clock. */
 void cart_chip_catchup_stats(uint64_t out[CART_CHIP_CU_REASONS][2]);
 /* The SuperFX/Cx4 IRQ lines (not the SA-1's), as the chips hold them at the

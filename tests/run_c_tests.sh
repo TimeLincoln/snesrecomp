@@ -1303,6 +1303,14 @@ echo "=== Super FX overclock ==="
     -o "$OUT/superfx_overclock_test"
 "$OUT/superfx_overclock_test"
 
+echo "=== Super FX signal wait hookup ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 -D_GNU_SOURCE \
+    -I "$ROOT/runner/src" \
+    "$ROOT/tests/superfx/signal_wait_test.c" \
+    "$ROOT/runner/src/snes/superfx.c" \
+    -o "$OUT/superfx_signal_wait_test"
+"$OUT/superfx_signal_wait_test"
+
 echo "=== Super FX PC hooks ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" \
