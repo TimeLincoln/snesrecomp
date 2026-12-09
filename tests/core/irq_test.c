@@ -221,6 +221,67 @@ static void test_refresh(const char *model) {
   rig_free(r); free(r);
 }
 
+/* General DMA (step 4): two channels in one $420B write: ROM -> WRAM port ($2180, 400 bytes, long enough to cross refresh points) and ROM -> CGRAM
+ * ($2122, 32 bytes). The data lands; the channel registers end as bsnes leaves them (count 0, A address advanced); in the S-CPU log the DMA is
+ * one stretch starting at the end of the cycle after the write's (the DMA cut rule: seen at a write's end, lag 1), its length
+ * dma_shape_halt_clocks(start, body, the preempted cycle) plus the refreshes that land inside it (spec 4.7 option B: refresh entries inside the
+ * stretch, between DMA pieces); each byte's B-bus write at its slot's end (the tap's clocks: first and last byte). */
+static void test_dma(const char *model) {
+  Asm a = { { 0 }, 0 };
+  enum { N0 = 400, N1 = 32 };
+  e1(&a, 0x18); e1(&a, 0xfb);
+  static const struct { uint16_t reg; uint8_t v; } k_w[] = {
+    { 0x2181, 0x00 }, { 0x2182, 0x20 }, { 0x2183, 0x00 }, { 0x2121, 0x00 },
+    { 0x4300, 0x00 }, { 0x4301, 0x80 }, { 0x4302, 0x00 }, { 0x4303, 0x88 }, { 0x4304, 0x00 }, { 0x4305, N0 & 0xff }, { 0x4306, N0 >> 8 },
+    { 0x4310, 0x00 }, { 0x4311, 0x22 }, { 0x4312, 0x00 }, { 0x4313, 0x8a }, { 0x4314, 0x00 }, { 0x4315, N1 }, { 0x4316, 0x00 },
+    { 0x420b, 0x03 } };
+  for (unsigned i = 0; i < sizeof k_w / sizeof k_w[0]; i++) { e2(&a, 0xa9, k_w[i].v); e3(&a, 0x8d, k_w[i].reg); }
+  e1(&a, 0xea); e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, model, &a, NULL, NULL);
+  for (unsigned i = 0; i < N0; i++) r->rom[0x800 + i] = (uint8_t)(i * 7 + 1);
+  for (unsigned i = 0; i < N1; i++) r->rom[0xa00 + i] = (uint8_t)(i * 5 + 3);
+  core_board_free(r->b); CHECK(core_board_init(r->b, CART_LOROM, r->rom, 0x10000, 0));   /* the rig loaded the ROM before the data: reload it */
+  core_board_attach_scpu(r->b, r->c); core_board_attach_ppu(r->b, r->p); r->b->tap = tap; r->b->tap_ctx = r;
+  r->nrec = 0; core_sched_init(&r->s); core_sched_add(&r->s, &r->c->part, &r->c->log); core_sched_add(&r->s, &r->p->part, &r->p->log); core_board_attach_sched(r->b, &r->s);
+  rig_run(r, 12000);
+  unsigned bad = 0;
+  for (unsigned i = 0; i < N0; i++) if (r->b->wram[0x2000 + i] != r->rom[0x800 + i]) { if (bad++ < 2) fprintf(stderr, "  [%s] wram %u = %02x want %02x\n", model, i, r->b->wram[0x2000 + i], r->rom[0x800 + i]); }
+  for (unsigned i = 0; i < N1 / 2; i++) if (r->p->ppu->cgram[i] != (uint16_t)(r->rom[0xa00 + 2 * i] | r->rom[0xa01 + 2 * i] << 8)) { if (bad++ < 2) fprintf(stderr, "  [%s] cgram %u = %04x\n", model, i, r->p->ppu->cgram[i]); }
+  CHECK(bad == 0);
+  CHECK(r->b->dma[0][5] == 0 && r->b->dma[0][6] == 0 && r->b->dma[0][2] == (uint8_t)(N0 & 0xff) && r->b->dma[0][3] == (uint8_t)(0x88 + (N0 >> 8)));
+  CHECK(r->b->dma[1][5] == 0 && r->b->dma[1][2] == N1 && r->b->dma[1][3] == 0x8a);
+  /* the stretch */
+  const QmEntry *E = r->c->log.e; const size_t n = r->c->log.count;
+  size_t w = n, f = n, l = n;
+  for (size_t i = 0; i < n; i++) if (E[i].kind == QM_UNIT_INSN && E[i].reserved == CORE_ACC_WRITE && (E[i].arg & 0xffff) == 0x420b) { w = i; break; }
+  for (size_t i = w; i < n; i++) if (E[i].kind == QM_UNIT_DMA_GENERAL) { if (f == n) f = i; l = i; }
+  CHECK(w < n && f < n);
+  if (w >= n || f >= n) { rig_free(r); free(r); return; }
+  const uint64_t S = E[f].start, end = E[l].start + E[l].length;
+  size_t nx = w + 1; while (nx < n && E[nx].kind != QM_UNIT_INSN) nx++;   /* the cycle after the write's */
+  CHECK(S == E[nx].start + E[nx].length);
+  unsigned nref = 0; uint64_t reflen = 0, t = S;
+  for (size_t i = f; i <= l; i++) { if (E[i].start != t) bad++; t = E[i].start + E[i].length; if (E[i].kind == QM_EVENT_HALT_REFRESH) { nref++; reflen += E[i].length; } else if (E[i].kind != QM_UNIT_DMA_GENERAL) bad++; }
+  size_t pr = l + 1; while (pr < n && E[pr].kind != QM_UNIT_INSN) pr++;
+  unsigned nd = 0; const DmaShape *dset = scpu_dma_shapes(r->ref, &nd), *ds = dma_shape_find(dset, nd, QM_UNIT_DMA_GENERAL);
+  const uint32_t bytes[2] = { N0, N1 };
+  const uint64_t body = dma_shape_body_clocks(ds, 2, bytes);
+  uint64_t setup = 0, tail = 0;
+  const uint64_t want = dma_shape_halt_clocks(ds, S, body, (uint32_t)E[pr].length, &setup, &tail);
+  if (end - S != want + reflen || nref < 1 || bad) fprintf(stderr, "  [%s] DMA stretch %llu..%llu = %llu, want %llu + %u refreshes (%llu), bad %u\n", model, (unsigned long long)S, (unsigned long long)end, (unsigned long long)(end - S), (unsigned long long)want, nref, (unsigned long long)reflen, bad);
+  CHECK(end - S == want + reflen && nref >= 1 && bad == 0);
+  /* every line keeps its refresh while the DMA runs (the lines it spans are planned inside it): consecutive refreshes at most a line and a bus cycle apart */
+  uint64_t prev = 0; unsigned miss = 0, nall = 0;
+  for (size_t i = 0; i < n; i++) if (E[i].kind == QM_EVENT_HALT_REFRESH) { if (prev && E[i].start - prev > 1364 + 40) miss++; prev = E[i].start; nall++; }
+  if (miss || nref < 2) fprintf(stderr, "  [%s] refreshes: %u in the stretch, %u in all, %u gaps over a line\n", model, nref, nall, miss);
+  CHECK(miss == 0 && nref >= 2);
+  /* byte clocks: the first byte's write at the end of its slot (no refresh before it) */
+  uint64_t first = 0; unsigned nbytes = 0;
+  for (unsigned i = 0; i < r->nrec; i++) if (r->rec[i].kind == QM_UNIT_DMA_GENERAL) { if (!nbytes) first = r->rec[i].due; nbytes++; }
+  CHECK(nbytes == N0 + N1 && first == S + setup + ds->channel_clocks + ds->slot_clocks);
+  rig_free(r); free(r);
+}
+
 int main(void) {
   shape_models_register_builtins();
   static const char *models[] = { "bsnes", "fpga", "mesence" };
@@ -232,6 +293,7 @@ int main(void) {
     test_irq(models[i], 0x10, 200, 0);
     test_irq_reeval(models[i]);
     test_refresh(models[i]);
+    test_dma(models[i]);
   }
   if (g_fail) { fprintf(stderr, "core irq: %d failures\n", g_fail); return 1; }
   printf("core irq: ok\n"); return 0;

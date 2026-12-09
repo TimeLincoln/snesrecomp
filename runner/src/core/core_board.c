@@ -208,16 +208,152 @@ static uint8_t read_timeup(CoreBoard *b, uint64_t t) {
   return (uint8_t)(up << 7 | (b->mdr & 0x7f));
 }
 
+/* ---- general DMA (step 4) ---- */
+static uint8_t board_read(void *ctx, uint32_t a);
+static void board_write(void *ctx, uint32_t a, uint8_t v);
+static const DmaShape *general_shape(const CoreBoard *b) {
+  unsigned n = 0; const DmaShape *set = scpu_dma_shapes(b->ppu->ref, &n);
+  return dma_shape_find(set, n, QM_UNIT_DMA_GENERAL);
+}
+static int valid_a(uint32_t a) {   /* bsnes cpu/dma.cpp validA: the A bus cannot reach the B bus or the S-CPU's I/O */
+  const uint32_t x = a & 0x40ffffu;
+  return !((x & 0x40ff00u) == 0x2100 || (x & 0x40fe00u) == 0x4000 || (x & 0x40ffe0u) == 0x4200 || (x & 0x40ff80u) == 0x4300);
+}
+static uint8_t b_read(CoreBoard *b, uint8_t adr, uint64_t t) {
+  if (adr < 0x40) { if (!b->ppu) return b->mdr; const uint8_t v = core_ppu_read(b->ppu, adr, t); return ppu_reg_drives_bus(adr) ? v : b->mdr; }
+  if (adr == 0x80) { const uint8_t v = b->wram[b->wram_adr]; b->wram_adr = (b->wram_adr + 1) & 0x1ffffu; return v; }
+  return b->mdr;   /* $2140-$217F: the APU link (step 6); the rest is open bus */
+}
+static void b_write(CoreBoard *b, uint8_t adr, uint8_t v, uint64_t t) {
+  if (adr < 0x40) { if (b->ppu) core_ppu_write(b->ppu, adr, v, t); return; }
+  if (adr == 0x80) { b->wram[b->wram_adr] = v; b->wram_adr = (b->wram_adr + 1) & 0x1ffffu; return; }
+  if (adr >= 0x81 && adr <= 0x83) { const uint32_t sh = (adr - 0x81u) * 8u; b->wram_adr = ((b->wram_adr & ~(0xffu << sh)) | (uint32_t)v << sh) & 0x1ffffu; return; }
+}
+/* one byte of channel `ch` (its `idx`-th of the run): the read at t_read, the write at t_write (bsnes cpu/dma.cpp transfer: readA/readB mid-slot, the write at the slot's end) */
+static void dma_byte(CoreBoard *b, const DmaShape *s, unsigned ch, unsigned idx, uint64_t t_read, uint64_t t_write) {
+  uint8_t *r = b->dma[ch];
+  const unsigned mode = r[0] & 7, ub = s->unit_bytes[mode] ? s->unit_bytes[mode] : 1;
+  const uint8_t adr_b = (uint8_t)(r[1] + s->b_offset[mode][idx % ub]);
+  const uint32_t a = (uint32_t)r[4] << 16 | (uint32_t)r[3] << 8 | r[2];
+  const int valid = adr_b != 0x80 || ((a & 0xfe0000u) != 0x7e0000u && (a & 0x40e000u) != 0);   /* WRAM to WRAM is not transferred */
+  if (!(r[0] & 0x80)) { const uint8_t v = valid_a(a) ? board_read(b, a) : 0; b->mdr = v; if (valid) b_write(b, adr_b, v, t_write); }
+  else { const uint8_t v = valid ? b_read(b, adr_b, t_read) : 0; b->mdr = v; if (valid_a(a)) board_write(b, a, v); }
+  if (!(r[0] & 0x08)) { const uint16_t na = (uint16_t)((r[3] << 8 | r[2]) + ((r[0] & 0x10) ? -1 : 1)); r[2] = (uint8_t)na; r[3] = (uint8_t)(na >> 8); }
+  const uint16_t das = (uint16_t)((r[6] << 8 | r[5]) - 1); r[5] = (uint8_t)das; r[6] = (uint8_t)(das >> 8);
+  tap(b, QM_UNIT_DMA_GENERAL, t_write);
+}
+/* the nested DMA unit: one entry per piece; the bytes whose slot ends inside a piece run at their clocks; events land where the shape's landing columns say */
+typedef struct BoardDmaUnit {
+  QmDmaUnit dma; CoreBoard *b; const DmaShape *s; DmaLayout lay;
+  uint8_t ch[8]; unsigned nch, k;            /* channels in order; k = the channel running */
+  uint64_t next_end; uint32_t left, idx;     /* body offset of the next byte's slot end; bytes left in channel k; its index */
+} BoardDmaUnit;
+static void dma_seek(BoardDmaUnit *u, uint64_t pos) {   /* from body offset `pos` (a channel's start) to its first byte */
+  while (u->k < u->nch) {
+    const uint8_t *r = u->b->dma[u->ch[u->k]];
+    const uint32_t n = (uint32_t)(r[6] << 8 | r[5]);
+    u->left = n ? n : 0x10000u; u->idx = 0;
+    u->next_end = pos + u->s->channel_clocks + u->s->slot_clocks;
+    return;
+  }
+  u->next_end = UINT64_MAX;
+}
+static void dma_unit_piece(QmUnit *qu, QmSink *sink, uint64_t from, uint64_t to, uint64_t at) {
+  BoardDmaUnit *u = (BoardDmaUnit *)qu;
+  QmEntry e = { at, to - from, from, u->k < u->nch ? u->ch[u->k] : 0xff, 0, qu->base.kind, qu->base.producer, 0 };
+  qm_sink_append(sink, &e);
+  const uint32_t rd = u->s->native.landing.slot_step ? u->s->native.landing.slot_step : u->s->slot_clocks;
+  while (u->next_end <= to && u->k < u->nch) {
+    const uint64_t tw = at + (u->next_end - from);
+    dma_byte(u->b, u->s, u->ch[u->k], u->idx, tw - (u->s->slot_clocks - rd), tw);
+    u->idx++;
+    if (--u->left) u->next_end += u->s->slot_clocks;
+    else { const uint64_t pos = u->next_end; u->k++; dma_seek(u, pos); }
+  }
+  qu->resume_pos = (uint32_t)to;
+}
+static const QmEdge *dma_unit_edges(const QmUnit *qu, unsigned *n) { (void)qu; *n = 0; return NULL; }
+static uint64_t dma_unit_find_edge(const QmUnit *qu, uint64_t P, QmKind kind) {
+  const BoardDmaUnit *u = (const BoardDmaUnit *)qu;
+  const uint64_t base = qu->base.start + qu->inserted;
+  const uint64_t off = dma_shape_land(u->s, &u->lay, (int64_t)P - (int64_t)base, kind);
+  if (off == UINT64_MAX) return QM_NO_EDGE;
+  const uint64_t at = base + off;
+  return at < qm_unit_cursor(qu) || at >= qm_unit_end(qu) ? QM_NO_EDGE : at;
+}
+static QmUnitOps s_dma_unit_ops;
+/* the scheduler's events without the interrupts (taken at instruction ends, never inside a DMA: they wait behind it) */
+static QmEvent *halt_first(const CoreSched *s, uint64_t before) {
+  for (unsigned i = 0; i < s->npend && s->pend[i]->due < before; i++) if (!qm_is_interrupt_kind(qm_kind(&s->pend[i]->base))) return s->pend[i];
+  return NULL;
+}
+/* the lines a halt spans are planned as it reaches them (the PPU, behind the halt, does not enter them until it is done): a line at a time,
+ * until a halt is due before `before` or the planned lines cover it */
+static QmEvent *halts_peek(void *ctx, uint64_t before) {
+  CoreBoard *b = ctx;
+  QmEvent *ev;
+  while (!(ev = halt_first(b->sched, before)) && b->planned_next < before) {
+    CoreBeam ln; core_ppu_beam_at(b->ppu, b->planned_next, &ln);
+    plan_line(b, &ln, 0, PLAN_ALL);
+    b->planned_next = ln.line_start + ln.line_len;
+  }
+  return ev;
+}
+static void halts_take(void *ctx) { CoreBoard *b = ctx; QmEvent *ev = halt_first(b->sched, UINT64_MAX); if (ev) core_sched_cancel(b->sched, ev); }
+/* the S-CPU cycle the DMA preempts: the one starting where it landed (the unit's next cycle, or the next instruction's opcode fetch) */
+static uint32_t preempted_len(const CoreBoard *b) {
+  const CoreInsnUnit *iu = &b->scpu->unit;
+  uint64_t off = 0;
+  for (uint32_t k = 0; k < iu->ncyc; k++) { if (off == iu->insn.unit.published) return iu->cyc[k].len; off += iu->cyc[k].len; }
+  const Interp816 *cpu = b->scpu->cpu;
+  return shape_bus_clocks(b->scpu->model, (uint32_t)cpu->k << 16 | cpu->pc, b->scpu->fast);
+}
+static void dma_apply(QmEvent *ev, QmSink *sink) {
+  CoreDmaHalt *d = (CoreDmaHalt *)ev;
+  CoreBoard *b = d->b;
+  const DmaShape *s = general_shape(b);
+  BoardDmaUnit *u = calloc(1, sizeof *u);
+  if (!s || !u) { core_fail("board: no general DMA shape"); free(u); d->len = 0; return; }
+  u->b = b; u->s = s;
+  uint32_t bytes[8];
+  for (unsigned c = 0; c < 8; c++) if (d->channels & (1u << c)) { bytes[u->nch] = (uint32_t)(b->dma[c][6] << 8 | b->dma[c][5]); u->ch[u->nch++] = (uint8_t)c; }
+  const uint64_t start = ev->base.start, body = dma_shape_body_clocks(s, u->nch, bytes);
+  uint64_t setup = 0, tail = 0;
+  const uint64_t total = dma_shape_halt_clocks(s, start, body, preempted_len(b), &setup, &tail);
+  dma_shape_layout_general(s, setup - s->setup_clocks, u->nch, bytes, tail, &u->lay);
+  if (!s_dma_unit_ops.piece) { s_dma_unit_ops = qm_dma_default_ops; s_dma_unit_ops.piece = dma_unit_piece; s_dma_unit_ops.edges = dma_unit_edges; s_dma_unit_ops.find_edge = dma_unit_find_edge; }
+  qm_unit_init(&u->dma.unit, &s_dma_unit_ops, QM_UNIT_DMA_GENERAL, QM_PART_SCPU, start, total);
+  dma_seek(u, setup);
+  QmEventSource src = { b, halts_peek, halts_take };
+  qm_publish_segmented(&u->dma.unit, sink, &src);
+  d->len = qm_unit_end(&u->dma.unit) - start;
+  free(u);
+}
+static uint64_t dma_length(const QmEvent *ev) { return ((const CoreDmaHalt *)ev)->len; }
+static const QmEventOps s_dma_halt_ops = { { qm_default_when, qm_default_end, qm_default_place, NULL }, dma_apply, dma_length };
+static void dma_start(CoreBoard *b, uint8_t channels, uint64_t w) {
+  if (!channels || !b->sched || !b->ppu) return;
+  if (is_pending(b, &b->dma_ev.h.h.ev)) { b->dma_ev.channels |= channels; return; }
+  core_halt_init(&b->dma_ev.h, QM_EVENT_HALT_DMA, &b->scpu->part, w, channels, HALT_ROLE_DMA_START, 0);
+  b->dma_ev.h.h.ev.base.ops = &s_dma_halt_ops.base;
+  core_halt_lock_from_model(&b->dma_ev.h, b->scpu->model);
+  b->dma_ev.b = b; b->dma_ev.channels = channels; b->dma_ev.len = 0;
+  if (!core_sched_schedule(b->sched, &b->dma_ev.h.h.ev)) core_fail("board: the scheduler is full");
+  tap(b, QM_EVENT_HALT_DMA, w);
+}
+
 static uint8_t io_read(CoreBoard *b, uint16_t adr) {
   if (adr >= 0x2100 && adr < 0x2140) {
     if (!b->ppu) return b->mdr;
     const uint8_t v = core_ppu_read(b->ppu, (uint8_t)adr, read_clock(b));
     return ppu_reg_drives_bus((uint8_t)adr) ? v : b->mdr;
   }
+  if (adr >= 0x4300 && adr < 0x4380) return b->dma[(adr >> 4) & 7][adr & 15];
   switch (adr) {
     case 0x4210: return b->ppu ? read_rdnmi(b, read_clock(b)) : b->mdr;
     case 0x4212: return b->ppu ? read_hvbjoy(b, read_clock(b)) : b->mdr;
     case 0x4211: return b->ppu && b->sched ? read_timeup(b, read_clock(b)) : b->mdr;
+    case 0x420b: case 0x420c: return b->mdr;   /* write-only */
     case 0x2180: { const uint8_t v = b->wram[b->wram_adr]; b->wram_adr = (b->wram_adr + 1) & 0x1ffffu; return v; }
     default: return b->mdr;   /* no device attached here (yet): open bus */
   }
@@ -230,6 +366,7 @@ static void io_write(CoreBoard *b, uint16_t adr, uint8_t v) {
     if (adr == 0x2133 && b->sched) replan(b, w, 1, 0);   /* overscan: the predicted V-blank line may move */
     return;
   }
+  if (adr >= 0x4300 && adr < 0x4380) { b->dma[(adr >> 4) & 7][adr & 15] = v; return; }
   if (adr == 0x4200 || (adr >= 0x4207 && adr <= 0x420a)) {
     const uint8_t on = b->nmitimen; const uint16_t oh = b->htime, ov = b->vtime;
     switch (adr) {
@@ -248,6 +385,8 @@ static void io_write(CoreBoard *b, uint16_t adr, uint8_t v) {
     case 0x2181: b->wram_adr = (b->wram_adr & 0x1ff00u) | v; break;
     case 0x2182: b->wram_adr = (b->wram_adr & 0x100ffu) | ((uint32_t)v << 8); break;
     case 0x2183: b->wram_adr = (b->wram_adr & 0x0ffffu) | ((uint32_t)(v & 1) << 16); break;
+    case 0x420b: dma_start(b, v, write_clock(b, adr)); break;
+    case 0x420c: b->hdmaen = v; break;
     case 0x420d: b->memsel = v & 1; if (b->scpu) b->scpu->fast = b->memsel; break;
     default: break;
   }
