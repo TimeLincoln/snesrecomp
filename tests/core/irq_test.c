@@ -410,6 +410,105 @@ static void test_hdma_in_dma(const char *model) {
   rig_free(r); free(r);
 }
 
+/* bsnes cpu/timing.cpp aluEdge, independently: `steps` steps of a multiply (op 1) or divide (op 2) */
+static void ref_alu(int op, uint16_t a, uint8_t bv, uint16_t q0, unsigned steps, uint16_t *rddiv, uint16_t *rdmpy) {   /* q0: RDDIV before a divide (its write leaves it) */
+  uint32_t shift; uint16_t q, m;
+  if (op == 1) { m = 0; q = (uint16_t)(bv << 8 | (a & 0xff)); shift = bv; } else { m = a; q = q0; shift = (uint32_t)bv << 16; }
+  for (unsigned i = 0; i < steps && i < (op == 1 ? 8u : 16u); i++) {
+    if (op == 1) { if (q & 1) m = (uint16_t)(m + shift); q >>= 1; shift <<= 1; }
+    else { q = (uint16_t)(q << 1); shift >>= 1; if (m >= shift) { m = (uint16_t)(m - shift); q |= 1; } }
+  }
+  *rddiv = q; *rdmpy = m;
+}
+/* The math unit (step 5): multiplies and divides read back after n = 0..6 NOPs. A read at cycle R of an operation started by the write at cycle W sees
+ * (R - W) - first steps (the unit rows: count, first step cycle; a write's step is at its start, a read's at its end), plus the credit row's
+ * count per refresh the log shows between them; the value is bsnes's aluEdge after that many steps (a divide starts from the RDDIV the previous
+ * operation left: io.cpp's $4206 write does not clear it). Every operation here completes before the next starts. */
+static void test_math(const char *model) {
+  Asm a = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb);
+  for (unsigned n = 0; n < 7; n++) {   /* multiply $D5 x $9B */
+    e2(&a, 0xa9, 0x9b); e3(&a, 0x8d, 0x4202); e2(&a, 0xa9, 0xd5); e3(&a, 0x8d, 0x4203);
+    for (unsigned k = 0; k < n; k++) e1(&a, 0xea);
+    e3(&a, 0xad, 0x4216); e3(&a, 0x8d, (uint16_t)(0x1000 + 4 * n)); e3(&a, 0xad, 0x4217); e3(&a, 0x8d, (uint16_t)(0x1001 + 4 * n));
+  }
+  for (unsigned n = 0; n < 7; n++) {   /* divide $F234 / $56 */
+    e2(&a, 0xa9, 0x34); e3(&a, 0x8d, 0x4204); e2(&a, 0xa9, 0xf2); e3(&a, 0x8d, 0x4205); e2(&a, 0xa9, 0x56); e3(&a, 0x8d, 0x4206);
+    for (unsigned k = 0; k < n; k++) e1(&a, 0xea);
+    e3(&a, 0xad, 0x4214); e3(&a, 0x8d, (uint16_t)(0x1100 + 4 * n)); e3(&a, 0xad, 0x4216); e3(&a, 0x8d, (uint16_t)(0x1101 + 4 * n));
+    e3(&a, 0xad, 0x4215); e3(&a, 0x8d, (uint16_t)(0x1102 + 4 * n));
+  }
+  e1(&a, 0xea); e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, model, &a, NULL, NULL);
+  rig_run(r, 40000);
+  const QmEntry *E = r->c->log.e; const size_t n = r->c->log.count;
+  const unsigned credit = dev_entry(scpu_unit_table_model(r->ref), SCPU_U_MATH_REFRESH_CREDIT)->count;
+  unsigned bad = 0, nread = 0;
+  /* walk the cycles: the index of every cycle, the starting writes and the reads */
+  uint64_t cyc = 0, w_cyc = 0; size_t w_i = 0; int op = 0; uint16_t q0 = 0, qfin = 0, mfin;
+  for (size_t i = 0; i < n; i++) {
+    if (E[i].kind != QM_UNIT_INSN) continue;
+    const uint16_t adr = (uint16_t)E[i].arg;
+    if (E[i].reserved == CORE_ACC_WRITE && (adr == 0x4203 || adr == 0x4206)) { op = adr == 0x4203 ? 1 : 2; w_cyc = cyc; w_i = i; q0 = qfin; ref_alu(op, op == 1 ? 0x9b : 0xf234, op == 1 ? 0xd5 : 0x56, q0, 99, &qfin, &mfin); }
+    if (E[i].reserved == CORE_ACC_READ && adr >= 0x4214 && adr <= 0x4217 && op) {
+      unsigned nref = 0; for (size_t j = w_i; j < i; j++) if (E[j].kind == QM_EVENT_HALT_REFRESH) nref++;
+      const unsigned first = scpu_math_first_step_cycle((DevRef)r->ref, op == 2);
+      const uint64_t d = cyc - w_cyc;
+      const unsigned steps = (unsigned)((d > first ? d - first : 0) + (uint64_t)nref * credit);
+      uint16_t q, m; ref_alu(op, op == 1 ? 0x9b : 0xf234, op == 1 ? 0xd5 : 0x56, q0, steps, &q, &m);
+      const uint8_t want = adr == 0x4214 ? (uint8_t)q : adr == 0x4215 ? (uint8_t)(q >> 8) : adr == 0x4216 ? (uint8_t)m : (uint8_t)(m >> 8);
+      /* the value read is what the next STA stores */
+      size_t k = i + 1; while (k < n && !(E[k].kind == QM_UNIT_INSN && E[k].reserved == CORE_ACC_WRITE)) k++;
+      const uint16_t dst = k < n ? (uint16_t)E[k].arg : 0;
+      if (k >= n || r->b->wram[dst] != want) { if (bad++ < 4) fprintf(stderr, "  [%s] math %s $%04x after %u steps: %02x want %02x\n", model, op == 1 ? "mul" : "div", adr, steps, k < n ? r->b->wram[dst] : 0, want); }
+      nread++;
+    }
+    cyc++;
+  }
+  CHECK(nread == 7 * 2 + 7 * 3 && bad == 0);
+  rig_free(r); free(r);
+}
+
+/* Auto-joypad (step 5): $4200 bit 0 on; the program waits for $4212 bit 0, reads $4218 at once (mid-read) and again after busy ends ($4218-$421B).
+ * The mid-read value is the controller's bits shifted in by the unit row's edges at the read's sample clock (edge 0 clears); the final values are the
+ * controllers'; busy is seen. */
+static void test_joy(const char *model) {
+  Asm a = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb);
+  e2(&a, 0xa9, 0x01); e3(&a, 0x8d, 0x4200);
+  const uint16_t wait1 = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4212); e2(&a, 0x29, 0x01); e2(&a, 0xf0, (uint8_t)(wait1 - (0x8000 + a.n + 2)));
+  e3(&a, 0xad, 0x4218); e3(&a, 0x8d, 0x1000); e3(&a, 0xad, 0x4219); e3(&a, 0x8d, 0x1001);
+  const uint16_t wait2 = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4212); e2(&a, 0x29, 0x01); e2(&a, 0xd0, (uint8_t)(wait2 - (0x8000 + a.n + 2)));
+  e3(&a, 0xad, 0x4218); e3(&a, 0x8d, 0x1010); e3(&a, 0xad, 0x4219); e3(&a, 0x8d, 0x1011);
+  e3(&a, 0xad, 0x421a); e3(&a, 0x8d, 0x1012); e3(&a, 0xad, 0x421b); e3(&a, 0x8d, 0x1013);
+  e1(&a, 0xea); e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, model, &a, NULL, NULL);
+  r->b->joy_in[0] = 0xa5c3; r->b->joy_in[1] = 0x1234;
+  rig_run(r, 400000);
+  CHECK(r->b->wram[0x1010] == 0xc3 && r->b->wram[0x1011] == 0xa5 && r->b->wram[0x1012] == 0x34 && r->b->wram[0x1013] == 0x12);
+  /* the mid-read: the first read of $4218 */
+  const QmEntry *E = r->c->log.e; const size_t n = r->c->log.count;
+  size_t i = 0; while (i < n && !(E[i].kind == QM_UNIT_INSN && E[i].reserved == CORE_ACC_READ && (uint16_t)E[i].arg == 0x4218)) i++;
+  CHECK(i < n);
+  if (i < n) {
+    const DevTable *ev = scpu_event_table_model(r->ref);
+    const uint64_t t = E[i].start + dev_entry(ev, SCPU_E_ACCESS_SAMPLE)->due;
+    CoreBeam bm; core_ppu_beam_at(r->p, t, &bm);
+    const uint64_t vbl = line_start(r, t - 3 * 1364, core_ppu_vdisp(r->p));
+    const uint64_t S = scpu_autojoy_start((DevRef)r->ref, vbl);
+    const DevEntry *u = dev_entry(scpu_unit_table_model(r->ref), SCPU_U_AUTOJOY_READ);
+    unsigned k = 0; for (unsigned e = 0; e < u->nedges; e++) if (S + u->edges[e].offset <= t) k = e + 1;
+    const unsigned bits = k ? k - 1 : 0, nb = u->nedges - 1;
+    const uint16_t want = bits >= nb ? 0xa5c3 : (uint16_t)(0xa5c3 >> (nb - bits));
+    const uint8_t got = r->b->wram[0x1000];
+    if (got != (uint8_t)want || t < S || bits >= nb) fprintf(stderr, "  [%s] joy mid-read at %llu (start %llu): %02x want %02x (%u bits)\n", model, (unsigned long long)t, (unsigned long long)S, got, (uint8_t)want, bits);
+    CHECK(got == (uint8_t)want && t >= S && bits < nb);
+  }
+  rig_free(r); free(r);
+}
+
 int main(void) {
   shape_models_register_builtins();
   static const char *models[] = { "bsnes", "fpga", "mesence" };
@@ -424,6 +523,8 @@ int main(void) {
     test_dma(models[i]);
     test_hdma(models[i]);
     test_hdma_in_dma(models[i]);
+    test_math(models[i]);
+    test_joy(models[i]);
   }
   if (g_fail) { fprintf(stderr, "core irq: %d failures\n", g_fail); return 1; }
   printf("core irq: ok\n"); return 0;

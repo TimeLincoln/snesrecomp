@@ -306,6 +306,7 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   core_scpu_idle_arm(c, key, extras, irq_open);
   const size_t first = c->log.count;
   const uint64_t end = core_scpu_publish(s, m, c);
+  c->cycles += c->nrec;
   if (CORE_CHECK && c->nacc) check_access_clocks(c, first);
   if (c->variant) c->bus.read(c->bus.ctx, c->unit.cyc[c->unit.ncyc - 1].addr);
   if (c->entry_hook && ((key >> 11) & 7) != S65_CLS_INSN) c->entry_hook(c->entry_ctx, (key >> 11) & 7);

@@ -45,6 +45,7 @@ static uint8_t read_rdnmi(CoreBoard *b, uint64_t t) {
   if (flag) b->rdnmi_cleared = t + ev_due(b, SCPU_E_RDNMI_CLEAR_READ);
   return (uint8_t)(flag << 7 | (b->mdr & 0x70) | SCPU_VERSION);
 }
+static int joy_busy(CoreBoard *b, uint64_t t);
 static uint8_t read_hvbjoy(CoreBoard *b, uint64_t t) {
   CorePpu *p = b->ppu;
   core_ppu_catch_up(p, t);
@@ -52,7 +53,7 @@ static uint8_t read_hvbjoy(CoreBoard *b, uint64_t t) {
   const uint32_t h = (uint32_t)(t - bm.line_start), vdisp = core_ppu_vdisp(p);
   const int vb = bm.v > vdisp || (bm.v == vdisp && h >= ev_due(b, SCPU_E_VBLANK_ON)) || (bm.v == 0 && h < ev_due(b, SCPU_E_VBLANK_OFF));
   const int hb = scpu_hblank((DevRef)p->ref, h);
-  return (uint8_t)(vb << 7 | hb << 6 | (b->mdr & 0x3e));
+  return (uint8_t)(vb << 7 | hb << 6 | (b->mdr & 0x3e) | joy_busy(b, t));
 }
 
 /* ---- interrupts (step 2b) ---- */
@@ -138,10 +139,11 @@ static void plan_refresh(CoreBoard *b, const CoreBeam *ln) {
   core_fail("board: no free refresh event");
 }
 static void hdma_plan_init(CoreBoard *b, const CoreBeam *ln);
+static void joy_plan(CoreBoard *b, const CoreBeam *ln);
 enum { PLAN_NMI = 1, PLAN_IRQ = 2, PLAN_REFRESH = 4, PLAN_ALL = 7 };
 /* plan line `ln`'s events due after `from` */
 static void plan_line(CoreBoard *b, const CoreBeam *ln, uint64_t from, unsigned what) {
-  if (what & PLAN_REFRESH) { plan_refresh(b, ln); hdma_plan_init(b, ln); }
+  if (what & PLAN_REFRESH) { plan_refresh(b, ln); hdma_plan_init(b, ln); joy_plan(b, ln); }
   if ((what & PLAN_NMI) && (b->nmitimen & 0x80) && ln->v == core_ppu_vdisp(b->ppu)) {
     const uint64_t due = ln->line_start + ev_due(b, SCPU_E_NMI_SEEN);
     if (due > from) sched_nmi(b, QM_EVENT_NMI, due);
@@ -540,6 +542,94 @@ static void hdma_enable_write(CoreBoard *b, uint8_t v, uint64_t w) {
   else if (!v && is_pending(b, &b->hdma_init_ev.h.h.ev) && b->hdma_init_ev.h.h.ev.due > w) { b->hdma_reset_at = b->hdma_init_ev.h.h.ev.due; core_sched_cancel(b->sched, &b->hdma_init_ev.h.h.ev); }
 }
 
+/* ---- the math unit (step 5): bsnes cpu/io.cpp:160-200 (start), timing.cpp:142-159 (aluEdge); steps from the unit rows ---- */
+static const DevEntry *unit_row(const CoreBoard *b, unsigned u) { return dev_entry(scpu_unit_table_model(b->ppu ? b->ppu->ref : SHAPE_REF_BSNES), u); }
+static void alu_edge(CoreBoard *b) {
+  if (b->alu.op == 1) {
+    if (b->alu.rddiv & 1) b->alu.rdmpy = (uint16_t)(b->alu.rdmpy + b->alu.shift);
+    b->alu.rddiv >>= 1; b->alu.shift <<= 1;
+  } else if (b->alu.op == 2) {
+    b->alu.rddiv = (uint16_t)(b->alu.rddiv << 1); b->alu.shift >>= 1;
+    if (b->alu.rdmpy >= b->alu.shift) { b->alu.rdmpy = (uint16_t)(b->alu.rdmpy - b->alu.shift); b->alu.rddiv |= 1; }
+  }
+}
+/* refresh points in (from, to]: each adds the credit row's count of steps (bsnes: five aluEdge calls in a refresh) */
+static unsigned refreshes_between(const CoreBoard *b, uint64_t from, uint64_t to) {
+  if (!b->ppu || to <= from) return 0;
+  unsigned n = 0; CoreBeam ln; core_ppu_beam_at(b->ppu, from, &ln);
+  for (;;) {
+    const uint64_t pt = halt_shape_point_on_line(b->ppu->lines, ln.line_start);
+    if (pt != UINT64_MAX && pt > to) break;
+    if (pt != UINT64_MAX && pt > from) n++;
+    if (ln.line_start > to) break;
+    core_ppu_beam_at(b->ppu, ln.line_start + ln.line_len, &ln);
+  }
+  return n;
+}
+/* run the operation to the access now (a write's step is at its start, a read sees the steps of the cycles before it) */
+static void alu_sync(CoreBoard *b, int is_write, uint64_t clock) {
+  if (!b->alu.op || !b->scpu) return;
+  const unsigned divide = b->alu.op == 2, count = scpu_math_steps(dref(b), divide), first = scpu_math_first_step_cycle(dref(b), divide);
+  const uint64_t cyc = core_scpu_cycle_now(b->scpu) - b->alu.start_cycle + (is_write ? 1u : 0u);
+  uint64_t due = cyc > first ? cyc - first : 0;
+  due += (uint64_t)refreshes_between(b, b->alu.start_clock, clock) * unit_row(b, SCPU_U_MATH_REFRESH_CREDIT)->count;
+  if (due > count) due = count;
+  while (b->alu.done < due) { alu_edge(b); b->alu.done++; }
+  if (b->alu.done >= count) b->alu.op = 0;
+}
+static void alu_write(CoreBoard *b, uint16_t adr, uint8_t v, uint64_t w) {
+  alu_sync(b, 1, w);
+  switch (adr) {
+    case 0x4202: b->alu.wrmpya = v; break;
+    case 0x4203:
+      b->alu.rdmpy = 0;
+      if (b->alu.op) break;
+      b->alu.wrmpyb = v; b->alu.rddiv = (uint16_t)(v << 8 | b->alu.wrmpya);
+      b->alu.op = 1; b->alu.shift = v; b->alu.done = 0; b->alu.start_cycle = core_scpu_cycle_now(b->scpu); b->alu.start_clock = w;
+      break;
+    case 0x4204: b->alu.wrdiva = (uint16_t)((b->alu.wrdiva & 0xff00) | v); break;
+    case 0x4205: b->alu.wrdiva = (uint16_t)((b->alu.wrdiva & 0x00ff) | v << 8); break;
+    case 0x4206:
+      b->alu.rdmpy = b->alu.wrdiva;
+      if (b->alu.op) break;
+      b->alu.wrdivb = v;
+      b->alu.op = 2; b->alu.shift = (uint32_t)v << 16; b->alu.done = 0; b->alu.start_cycle = core_scpu_cycle_now(b->scpu); b->alu.start_clock = w;
+      break;
+  }
+}
+static uint8_t alu_read(CoreBoard *b, uint16_t adr, uint64_t t) {
+  alu_sync(b, 0, t);
+  switch (adr) { case 0x4214: return (uint8_t)b->alu.rddiv; case 0x4215: return (uint8_t)(b->alu.rddiv >> 8); case 0x4216: return (uint8_t)b->alu.rdmpy; default: return (uint8_t)(b->alu.rdmpy >> 8); }
+}
+
+/* ---- auto-joypad (step 5): the read starts at scpu_autojoy_start of the V-blank line when $4200 bit 0 is set there (bsnes cpu/timing.cpp:212-264);
+ * the unit row's edges: the first clears $4218-$421F, each later one shifts a bit in (the serial order, bit 15 first) ---- */
+static void joy_decide(CoreBoard *b, uint64_t t) {   /* $4200 bit 0 as of the start, the first time it is consulted at or after it */
+  if (b->joy_en == 2 && b->joy_start && t >= b->joy_start) b->joy_en = b->nmitimen & 1;
+}
+static void joy_plan(CoreBoard *b, const CoreBeam *ln) {
+  if (ln->v != core_ppu_vdisp(b->ppu)) return;
+  if (b->joy_start) {   /* the previous frame's read: its result stays in the registers */
+    joy_decide(b, b->joy_start);
+    if (b->joy_en == 1) for (unsigned p = 0; p < 4; p++) b->joy_reg[p] = b->joy_in[p];
+  }
+  b->joy_vbl = ln->line_start; b->joy_start = scpu_autojoy_start(dref(b), ln->line_start); b->joy_en = 2;
+}
+static uint16_t joy_value(CoreBoard *b, unsigned port, uint64_t t) {
+  joy_decide(b, t);
+  if (!b->joy_start || t < b->joy_start || b->joy_en != 1) return b->joy_reg[port];
+  const DevEntry *u = unit_row(b, SCPU_U_AUTOJOY_READ);
+  unsigned k = 0;
+  for (unsigned i = 0; i < u->nedges; i++) if (b->joy_start + u->edges[i].offset <= t) k = i + 1;
+  if (!k) return b->joy_reg[port];
+  const unsigned bits = k - 1, nbits = u->nedges - 1;   /* edge 0 clears */
+  return bits >= nbits ? b->joy_in[port] : (uint16_t)(b->joy_in[port] >> (nbits - bits));
+}
+static int joy_busy(CoreBoard *b, uint64_t t) {
+  joy_decide(b, t);
+  return b->joy_start && b->joy_en == 1 && t >= b->joy_start && t < scpu_autojoy_end(dref(b), b->joy_vbl);
+}
+
 static uint8_t io_read(CoreBoard *b, uint16_t adr) {
   if (adr >= 0x2100 && adr < 0x2140) {
     if (!b->ppu) return b->mdr;
@@ -552,6 +642,12 @@ static uint8_t io_read(CoreBoard *b, uint16_t adr) {
     case 0x4212: return b->ppu ? read_hvbjoy(b, read_clock(b)) : b->mdr;
     case 0x4211: return b->ppu && b->sched ? read_timeup(b, read_clock(b)) : b->mdr;
     case 0x420b: case 0x420c: return b->mdr;   /* write-only */
+    case 0x4214: case 0x4215: case 0x4216: case 0x4217: return alu_read(b, adr, read_clock(b));
+    case 0x4218: case 0x4219: case 0x421a: case 0x421b: case 0x421c: case 0x421d: case 0x421e: case 0x421f: {
+      if (!b->ppu) return 0;
+      const uint16_t v = joy_value(b, (adr - 0x4218u) >> 1, read_clock(b));
+      return (uint8_t)(adr & 1 ? v >> 8 : v);
+    }
     case 0x2180: { const uint8_t v = b->wram[b->wram_adr]; b->wram_adr = (b->wram_adr + 1) & 0x1ffffu; return v; }
     default: return b->mdr;   /* no device attached here (yet): open bus */
   }
@@ -568,7 +664,7 @@ static void io_write(CoreBoard *b, uint16_t adr, uint8_t v) {
   if (adr == 0x4200 || (adr >= 0x4207 && adr <= 0x420a)) {
     const uint8_t on = b->nmitimen; const uint16_t oh = b->htime, ov = b->vtime;
     switch (adr) {
-      case 0x4200: b->nmitimen = v; break;
+      case 0x4200: if (b->ppu) joy_decide(b, write_clock(b, adr)); b->nmitimen = v; break;
       case 0x4207: b->htime = (uint16_t)((b->htime & 0x100) | v); break;
       case 0x4208: b->htime = (uint16_t)((b->htime & 0xff) | (v & 1) << 8); break;
       case 0x4209: b->vtime = (uint16_t)((b->vtime & 0x100) | v); break;
@@ -583,6 +679,7 @@ static void io_write(CoreBoard *b, uint16_t adr, uint8_t v) {
     case 0x2181: b->wram_adr = (b->wram_adr & 0x1ff00u) | v; break;
     case 0x2182: b->wram_adr = (b->wram_adr & 0x100ffu) | ((uint32_t)v << 8); break;
     case 0x2183: b->wram_adr = (b->wram_adr & 0x0ffffu) | ((uint32_t)(v & 1) << 16); break;
+    case 0x4202: case 0x4203: case 0x4204: case 0x4205: case 0x4206: alu_write(b, adr, v, write_clock(b, adr)); break;
     case 0x420b: dma_start(b, v, write_clock(b, adr)); break;
     case 0x420c: if (b->sched && b->ppu) hdma_enable_write(b, v, write_clock(b, adr)); else b->hdmaen = v; break;
     case 0x420d: b->memsel = v & 1; if (b->scpu) b->scpu->fast = b->memsel; break;

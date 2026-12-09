@@ -50,6 +50,16 @@ typedef struct CoreBoard {
   uint16_t htime, vtime;    /* $4207-$420A (9 bits) */
   struct { CoreInterruptEvent e; uint64_t rise; uint8_t busy; } nmi[2], irq[4];   /* pending events; irq rise = the $4211 flag's rise */
   uint8_t dma[8][16];        /* $4300-$437F: per channel DMAP, BBAD, A1T (3), DAS (2), A2A (2), NLTR, unused $xB-$xF (read back) */
+  struct {                   /* the math unit (bsnes cpu/io.cpp $4202-$4206, timing.cpp aluEdge): run lazily up to the access that reads or writes it */
+    uint8_t wrmpya, wrmpyb, wrdivb, op;   /* op: 0 none, 1 multiply, 2 divide */
+    uint16_t wrdiva, rddiv, rdmpy;
+    uint32_t shift;
+    uint64_t start_cycle, start_clock; unsigned done;   /* the starting write's cycle and clock; steps applied */
+  } alu;
+  uint16_t joy_in[4];        /* the controllers' buttons as auto-joypad reads them (bit 15 = B ... bit 4 = R, the serial order) */
+  uint16_t joy_reg[4];       /* $4218-$421F as of joy_at */
+  uint64_t joy_start, joy_vbl;   /* this frame's auto-joypad read start (scpu_autojoy_start) and its V-blank line's start; 0 none planned */
+  uint8_t joy_en;            /* 1: the read at joy_start runs ($4200 bit 0 as of joy_start), 2: not yet decided */
   uint8_t hdmaen;            /* $420C */
   uint8_t hdma_done, hdma_xfer;   /* per channel: bsnes hdmaCompleted, hdmaDoTransfer */
   uint64_t hdma_reset_at;    /* the line-0 init point of a frame with HDMA disabled there: its reset (bsnes hdmaReset) is applied when next consulted; 0 none */

@@ -54,9 +54,12 @@ typedef struct CoreScpu {
   struct { uint32_t cycle, point; uint64_t clock; } acc[CORE_SCPU_MAX_CYCLES];   /* the clocks handed out in this step (checked after publication) */
   unsigned nacc;
   CoreInsnUnit prov;                         /* scratch: the provisional unit of core_scpu_access_clock */
+  uint64_t cycles;                           /* S-CPU cycles of the units published (the math unit steps once per cycle) */
   void (*entry_hook)(void *ctx, unsigned cls); void *entry_ctx;   /* after an interrupt entry unit is published (cls: S65_CLS_IRQ / _NMI): a level line still up re-raises */
 } CoreScpu;
 
+/* The index of the S-CPU cycle running now: inside a step the access being made (its place in the unit), else the next cycle. */
+static inline uint64_t core_scpu_cycle_now(const CoreScpu *c) { return c->cycles + (c->stepping && c->nrec ? c->nrec - 1u : 0u); }
 /* Create the S-CPU on `bus` under `model` (NULL: the selected model). Registers nothing. 0 on failure. */
 int core_scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *model);
 void core_scpu_free(CoreScpu *c);
