@@ -24,8 +24,8 @@
 
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 
-#define GOLDEN_BSNES 0x6086ca7f1e6587b0ull   /* pinned below: update only when interp816's cycle sequences or the model's rules change on purpose */
-#define GOLDEN_FPGA  0x17d2ea351c339571ull
+#define GOLDEN_BSNES 0xdd097bf11af2327cull   /* pinned below: update only when interp816's cycle sequences or the model's rules change on purpose */
+#define GOLDEN_FPGA  0x5c710d3ec60d95b1ull
 
 static unsigned g_fail;
 #define CHECK(c) do { if (!(c)) { g_fail++; if (g_fail <= 40) printf("    FAIL line %d: %s\n", __LINE__, #c); } } while (0)
@@ -151,9 +151,12 @@ static void check_edges(const Shape65Table *tb, const Shape65Table *tf) {
     CHECK(shape65_length(tb, k, 0) == 32 && shape65_length(tf, k, 0) == 32);
     /* HDMA: seen at the end of cycle j (read: also 4 before), taken at the end of the next cycle (lag 1, back = that cycle) */
     CHECK(row_find(eb, nb, 16, BIT_HDMA, 8) && row_find(eb, nb, 24, BIT_HDMA, 8) && row_find(eb, nb, 32, BIT_HDMA, 8));
-    CHECK(!row_find(eb, nb, 8, BIT_HDMA, 8));   /* nothing lands at the first cycle's end: the check of cycle 0 is its end, landing after cycle 1 */
-    /* DMA: only a write cycle starts one; the write is the last cycle: it lands in the next unit */
-    CHECK(!any_row(eb, nb, BIT_DMA) && !any_row(ef, nf, BIT_DMA));
+    /* an event seen before the unit's first cycle (in the previous unit's last cycle, at offset 0) takes the bus at the end of this unit's first cycle:
+     * the row {8, back 8} serves due times up to offset 0. Without it a unit published alone lands the halt one cycle later than a composed block. */
+    CHECK(row_find(eb, nb, 8, BIT_HDMA, 8) && row_find(ef, nf, 8, BIT_HDMA, 8));
+    /* DMA: only a write cycle starts one; the write is the last cycle (lands in the next unit): the one row is the carried one at the first cycle's end */
+    CHECK(row_find(eb, nb, 8, BIT_DMA, 8) && row_find(ef, nf, 8, BIT_DMA, 8));
+    { unsigned dma_rows = 0; for (unsigned i = 0; i < nb; i++) dma_rows += (eb[i].cut_mask & BIT_DMA) != 0; CHECK(dma_rows == 1); }
     /* refresh: bsnes at the end of each cycle and 4 before the end of each read; before the write's access at the end of the write */
     CHECK(row_find(eb, nb, 4, BIT_REF, 0) && row_find(eb, nb, 12, BIT_REF, 0) && row_find(eb, nb, 20, BIT_REF, 0) && !row_find(eb, nb, 28, BIT_REF, 0));
     CHECK(row_find(eb, nb, 8, BIT_REF, 0) && row_find(eb, nb, 32, BIT_REF, 0));
@@ -167,7 +170,7 @@ static void check_edges(const Shape65Table *tb, const Shape65Table *tf) {
     const uint32_t kw = S65_KEY(0x48, 1, S65_CLS_INSN, 0);   /* PHA: fetch, internal, write */
     unsigned nw; const QmEdge *ew = shape65_edges(tb, kw, 0, &nw);
     CHECK(shape65_length(tb, kw, 0) == 8 + 6 + 8);
-    CHECK(!any_row(ew, nw, BIT_DMA));
+    { unsigned dr = 0; for (unsigned i = 0; i < nw; i++) dr += (ew[i].cut_mask & BIT_DMA) != 0; CHECK(dr == 1 && row_find(ew, nw, 8, BIT_DMA, 8)); }   /* the write is the last cycle: only the carried row */
     const uint32_t kj = S65_KEY(0x20, 1, S65_CLS_INSN, 0);   /* JSR abs: write cycles in the middle */
     unsigned nj; const QmEdge *ej = shape65_edges(tb, kj, 0, &nj);
     CHECK(any_row(ej, nj, BIT_DMA));
@@ -234,7 +237,8 @@ static void check_registry(void) {
     CHECK(shape65_length(tf, k, 0) == 40);
     unsigned n; const QmEdge *e = shape65_edges(tf, k, 0, &n);
     CHECK(row_find(e, n, 10, BIT_HDMA, 0) && row_find(e, n, 40, BIT_HDMA, 0));
-    CHECK(row_find(e, n, 30, BIT_REF, 20) && row_find(e, n, 40, BIT_REF, 20) && !any_row(e, n, BIT_DMA));
+    CHECK(row_find(e, n, 30, BIT_REF, 20) && row_find(e, n, 40, BIT_REF, 20));
+    CHECK(row_find(e, n, 20, BIT_REF, 20));   /* lag 2: seen before the first cycle (offset 0), lands at the end of the second */
     shape_model_select(NULL);
     CHECK(shape_model_current() == b);
     /* the built-in models are unchanged by the registration */

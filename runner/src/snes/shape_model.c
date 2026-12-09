@@ -71,6 +71,11 @@ unsigned shape_policy_edges(const ShapeModel *m, const ShapeCyc *cyc, unsigned n
     const ShapeCutRule *cr = &m->rules[r];
     const uint64_t bit = QM_EVENT_BIT(cr->event_kind);
     if (cr->checks & SHP_CHK_UNIT_END) { if (n) ADD(end[n - 1], bit, cyc[n - 1].len, 0); continue; }
+    /* An event seen before this unit's first cycle (in the previous unit's last cycle, whose end is this unit's offset 0) takes the bus after `lag`
+     * whole cycles of this unit: the row at the lag-th cycle's end, serving due times up to offset 0 (back = its distance from 0). Without it a unit
+     * published alone lands such an event one cycle later than the same cycles composed into a block, where the member boundary has the row. Whether
+     * the previous cycle could raise the event (a write for a DMA) is the scheduler's business: it only schedules events that were raised. */
+    if (cr->lag >= 1 && cr->lag <= n && (cr->checks & SHP_CHK_END)) ADD(end[cr->lag - 1], bit, end[cr->lag - 1], 0);
     for (unsigned j = 0; j < n; j++) {
       if ((cr->checks & SHP_CHK_WRITE_ONLY) && !cyc[j].is_write) continue;
       const uint32_t chk_end = end[j];

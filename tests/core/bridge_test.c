@@ -94,13 +94,9 @@ static void test_block_equals_members(const char *model) {
     QmBlockUnit blk; QmEdge edges[128];
     const uint64_t endb = core_bridge_publish_block(&b.br, &blk, &def, edges, 128);
     CHECK(endb == core_log_clock(&a.c.log));                          /* same total extent, shifted by the same halt */
-    /* A halt seen in a member's last cycle lands, in the block, one cycle into the next member. A unit published alone has no row for
-     * "seen before my first cycle" (shape_policy_edges emits rows only from a unit's own checks), so per instruction it lands one cycle
-     * later: a KNOWN GAP in the per-unit edge rows (feat/shapes), reported in the handoff. Pinned here so a fix flips this test. */
-    const uint64_t bounds[5] = { 24, 72, 96, 110, 124 }; int in_gap = 0;
-    for (unsigned q = 0; q < 5; q++) if (dues[k] + 8 > bounds[q] && dues[k] <= bounds[q]) in_gap = 1;
-    if (!in_gap) CHECK(ea.h.ev.base.start == eb.h.ev.base.start);       /* the halt lands at the same clock in both */
-    else CHECK(ea.h.ev.base.start > eb.h.ev.base.start && ea.h.ev.base.start <= eb.h.ev.base.start + 8);   /* known gap: one cycle (6 or 8 clocks) later per instruction */
+    /* A halt seen in a member's last cycle lands one cycle into the next member, whether the members are published one by one or composed in a
+     * block: every unit's edge list has a row serving events seen before its first cycle (shape_policy_edges). Identical for every due time. */
+    CHECK(ea.h.ev.base.start == eb.h.ev.base.start);
     rig_free(&a); rig_free(&b);
   }
   Rig z; rig_init(&z, m); QmBlockDef bad = { QM_BLK_AOT_ROM, QM_BLKV_NONE, 0, bm, 5 }; QmBlockMember badm[1] = { { 0xffffffffu, 0, 0 } }; bad.member = badm; bad.member_count = 1;
