@@ -74,6 +74,46 @@ int ih_tier_compare(const IhTrace *a, const IhTrace *b, IhDiff *d) {
   return 0;
 }
 
+int ih_tier_compare_spans(const IhTrace *a, const IhTrace *b, IhDiff *d) {
+  memset(d, 0, sizeof *d);
+#define DIFF(...) do { d->differs = 1; snprintf(d->what, sizeof d->what, __VA_ARGS__); return 1; } while (0)
+  if (strcmp(a->err, b->err)) DIFF("core failure differs: \"%s\" vs \"%s\"", a->err, b->err);
+  const unsigned nb = a->nbus < b->nbus ? a->nbus : b->nbus;
+  for (unsigned i = 0; i < nb; i++) {
+    d->entry = i;
+    if (a->bus[i].type != b->bus[i].type || a->bus[i].addr != b->bus[i].addr || a->bus[i].value != b->bus[i].value)
+      DIFF("bus access %u %u %06x=%02x vs %u %06x=%02x", i, a->bus[i].type, a->bus[i].addr, a->bus[i].value, b->bus[i].type, b->bus[i].addr, b->bus[i].value);
+  }
+  if (a->nbus != b->nbus) DIFF("bus has %u accesses vs %u", a->nbus, b->nbus);
+  const unsigned np = a->npoint < b->npoint ? a->npoint : b->npoint;
+  for (unsigned i = 0; i < np; i++) {
+    const IhPoint *x = &a->point[i], *y = &b->point[i];
+    d->point = i;
+    if (memcmp(&x->regs, &y->regs, sizeof x->regs)) DIFF("edge %u registers differ (pc %04x vs %04x, a %04x vs %04x)", i, x->regs.pc, y->regs.pc, x->regs.a, y->regs.a);
+    if (x->pc24 != y->pc24 || x->irq_wanted != y->irq_wanted || x->nmi_wanted != y->nmi_wanted) DIFF("edge %u instruction at %06x lines %u%u vs %06x lines %u%u", i, x->pc24, x->irq_wanted, x->nmi_wanted, y->pc24, y->irq_wanted, y->nmi_wanted);
+    if (!y->partial && x->clock != y->clock) DIFF("edge %u (published) clock %llu vs %llu", i, (unsigned long long)x->clock, (unsigned long long)y->clock);
+  }
+  if (a->npoint != b->npoint) DIFF("%u instruction edges vs %u", a->npoint, b->npoint);
+  unsigned ia = 0, ib = 0; uint64_t ca = 0, cb = 0, ea = 0, eb = 0;
+  for (;;) {
+    while (ia < a->nentry && !a->entry[ia].event) { ca += a->entry[ia].length; ia++; }
+    while (ib < b->nentry && !b->entry[ib].event) { cb += b->entry[ib].length; ib++; }
+    if (ia >= a->nentry || ib >= b->nentry) break;
+    const IhEntry *x = &a->entry[ia], *y = &b->entry[ib];
+    d->entry = ia;
+    if (x->start != y->start || x->length != y->length || x->kind != y->kind)
+      DIFF("event entry %u: %llu+%llu kind %u vs %llu+%llu kind %u", ia, (unsigned long long)x->start, (unsigned long long)x->length, x->kind, (unsigned long long)y->start, (unsigned long long)y->length, y->kind);
+    ia++; ib++;
+  }
+  if (ia < a->nentry || ib < b->nentry) DIFF("event entries: one log has more");
+  for (unsigned i = 0; i < a->nentry; i++) if (a->entry[i].start + a->entry[i].length > ea) ea = a->entry[i].start + a->entry[i].length;
+  for (unsigned i = 0; i < b->nentry; i++) if (b->entry[i].start + b->entry[i].length > eb) eb = b->entry[i].start + b->entry[i].length;
+  if (ea != eb) DIFF("log ends at %llu vs %llu", (unsigned long long)ea, (unsigned long long)eb);
+  if (ca != cb) DIFF("instruction time %llu vs %llu", (unsigned long long)ca, (unsigned long long)cb);
+#undef DIFF
+  return 0;
+}
+
 /* ---- planted differences ---- */
 static const char *const k_plant_names[IH_PLANT_COUNT] = { "none", "a cycle one clock longer", "a cycle starting one clock late", "a wrong bus address", "a wrong access type",
   "a dropped cycle", "an extra cycle", "a wrong register", "a wrong flag", "a wrong clock at an edge", "a wrong value on the bus", "a wrong idleIRQ variant flag" };

@@ -1091,19 +1091,19 @@ sed -n '/^uint32_t cpu_region_speed/,/^}/p' "$ROOT/runner/src/cpu_state.c" | sed
     "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/interp_harness_models_test" "$RLIB_CORE" -lm
 "$OUT/interp_harness_models_test"
 
-echo "=== interp harness: tier-equality scaffold (I6; compiled backend is a stub until the emitter exists) ==="
+echo "=== interp harness: tier equality (I6; the compiled tier is the new emitter's), tier hand-back, opcode coverage ==="
 IH_SRC="$ROOT/runner/src/core"; IH_SHP="$ROOT/runner/src/snes/shapes"
 # the S-CPU core without the board (core_board/core_ppu/core_apu link the cart, PPU and APU leaves; core_run builds the board): the harness drives core_scpu on synthetic memory
 IH_CORE=$(ls "$IH_SRC"/core_*.c | grep -v -e "/core_board\.c$" -e "/core_ppu\.c$" -e "/core_apu\.c$" -e "/core_run\.c$")
 sed -n '/^uint32_t cpu_region_speed/,/^}/p' "$ROOT/runner/src/cpu_state.c" | sed '1i #include <stdint.h>\nint g_memsel;' > "$OUT/interp_harness_region_speed.c"
-"$CC" -std=c11 -Wall -Wextra -Werror -O1 -Wno-unused-parameter -DSNESRECOMP_NEW_CORE \
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 -Wno-unused-parameter -DSNESRECOMP_NEW_CORE -rdynamic -DIH_ROOT="\"$ROOT\"" -DIH_WORK="\"$OUT/ih_compiled\"" \
     -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" -I "$IH_SRC" -I "$ROOT/tests/interp" \
-    "$ROOT/tests/interp/interp_harness_tier_test.c" "$ROOT/tests/interp/ih_fixture.c" "$ROOT/tests/interp/ih_oracle.c" "$ROOT/tests/interp/ih_tier.c" "$ROOT/tests/interp/ih_compiled_stub.c" $IH_CORE \
+    "$ROOT/tests/interp/interp_harness_tier_test.c" "$ROOT/tests/interp/ih_fixture.c" "$ROOT/tests/interp/ih_oracle.c" "$ROOT/tests/interp/ih_tier.c" "$ROOT/tests/interp/ih_compiled.c" $IH_CORE \
     "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
     "$IH_SHP/shape_registry.c" "$IH_SHP/dma_shape.c" "$IH_SHP/scpu_dma_shapes.c" "$IH_SHP/halt_shapes.c" "$IH_SHP/bus_timing.c" "$IH_SHP/dev_shape.c" "$IH_SHP/scpu_timing.c" \
     "$IH_SHP/source_summary.c" "$IH_SHP/device_use.c" "$IH_SHP/fx3_shapes.c" "$IH_SHP/fx3_dev_timing.c" \
     "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" "$OUT/interp_harness_region_speed.c" \
-    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/interp_harness_tier_test" "$RLIB_CORE" -lm
+    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/interp_harness_tier_test" "$RLIB_CORE" -lm -ldl
 "$OUT/interp_harness_tier_test"
 
 echo "=== device shape tables: S-CPU (math unit, H/V IRQ, NMI, beam flags, auto-joypad, latch) at both timing references ==="

@@ -99,6 +99,62 @@ static void test_block_equals_members(const char *model) {
   rig_free(&z);
 }
 
+/* core_bridge_publish_insn_cycles: a compiled instruction that writes $420D (MEMSEL) publishes each cycle at the MEMSEL its access started with, as the
+ * interpreter records it (core_scpu_make_unit_speeds), so the log equals the interpreter's. Code in bank $80 (its fetch speed follows MEMSEL). */
+typedef struct MsRig { Rig r; CoreBus inner; } MsRig;
+static void ms_write(void *ctx, uint32_t a, uint8_t v) { MsRig *m = ctx; if ((a & 0xffffffu) == 0x00420du || (a & 0xffffffu) == 0x80420du) m->r.c.fast = v & 1; m->inner.write(m->inner.ctx, a, v); }
+static uint8_t ms_read(void *ctx, uint32_t a) { MsRig *m = ctx; return m->inner.read(m->inner.ctx, a); }
+static bool ms_peek(void *ctx, uint32_t a, uint8_t *o) { MsRig *m = ctx; return m->inner.peek(m->inner.ctx, a, o); }
+static void ms_init(MsRig *m, const ShapeModel *model, const uint8_t *prog, unsigned n) {
+  memset(m, 0, sizeof *m);
+  core_plain_bus_init(&m->r.pb, &m->inner); memcpy(m->r.pb.mem + 0x808000, prog, n);
+  m->r.bus = (CoreBus){ m, ms_read, ms_write, ms_peek };
+  core_scpu_init(&m->r.c, &m->r.bus, model); core_sched_init(&m->r.s); core_sched_add(&m->r.s, &m->r.c.part, &m->r.c.log);
+  core_scpu_set_pc(&m->r.c, 0x808000); m->r.c.cpu->sp = 0x1ff;
+  core_bridge_init(&m->r.br, &m->r.s, &m->r.s.member[0], &m->r.c);
+}
+static void test_insn_cycles(const char *model) {
+  static const uint8_t prog[] = { 0xa9, 0x01, 0x8d, 0x0d, 0x42, 0xa9, 0x00, 0x8f, 0x0d, 0x42, 0x00, 0xea, 0xea };   /* LDA #1; STA $420D; LDA #0; STA $00420D; NOP NOP */
+  const ShapeModel *m = shape_model_find(model);
+  MsRig *a = calloc(1, sizeof *a), *b = calloc(1, sizeof *b), *c = calloc(1, sizeof *c);
+  ms_init(a, m, prog, sizeof prog); ms_init(b, m, prog, sizeof prog); ms_init(c, m, prog, sizeof prog);
+  for (unsigned i = 0; i < 6; i++) {
+    core_scpu_step(&a->r.s, &a->r.s.member[0], &a->r.c);
+    uint32_t addr[CORE_SCPU_MAX_CYCLES]; uint8_t fast[CORE_SCPU_MAX_CYCLES], type[CORE_SCPU_MAX_CYCLES];
+    for (uint32_t k = 0; k < a->r.c.nrec; k++) { addr[k] = a->r.c.rec[k].addr; fast[k] = a->r.c.rec[k].fast; type[k] = a->r.c.rec[k].type; }
+    const uint32_t key = a->r.c.last_key; const unsigned extras = a->r.c.last_extras, n = a->r.c.nrec;
+    interp816_runOpcode(b->r.c.cpu); interp816_runOpcode(c->r.c.cpu);
+    CHECK(core_bridge_publish_insn_cycles(&b->r.br, key, extras, type, addr, fast, n) == core_log_clock(&a->r.c.log));
+    core_bridge_publish_insn(&c->r.br, key, extras, addr, n);   /* today's publish_insn: types from the shape, MEMSEL at publication */
+  }
+  unsigned bad = 0, bad_null = 0;
+  CHECK(a->r.c.log.count == b->r.c.log.count);
+  for (unsigned i = 0; i < a->r.c.log.count && i < b->r.c.log.count; i++) bad += !same_entry(&a->r.c.log.e[i], &b->r.c.log.e[i]);
+  for (unsigned i = 0; i < a->r.c.log.count && i < c->r.c.log.count; i++) bad_null += !same_entry(&a->r.c.log.e[i], &c->r.c.log.e[i]);
+  CHECK(bad == 0);
+  CHECK(bad_null != 0);   /* the control: without the recorded MEMSEL the cycles before a $420D write are charged at the new speed */
+  rig_free(&a->r); rig_free(&b->r); rig_free(&c->r); free(a); free(b); free(c);
+}
+
+/* The table stays the authority: recorded cycles that do not match the shape entry (count, or an access type the entry does not have) are refused
+ * loudly and nothing is published; the idleIRQ read of PC is accepted only at the entry's idleIRQ cycle. */
+static int g_fails_seen; static void count_fail(const char *m) { (void)m; g_fails_seen++; }
+static void test_cycles_validated(void) {
+  Rig r; rig_init(&r, shape_model_find("bsnes"));
+  core_set_fail_handler(count_fail);
+  const uint32_t nop = S65_KEY(0xea, 0, S65_CLS_INSN, 0), lda = S65_KEY(0xa9, 0, S65_CLS_INSN, 0);
+  const uint32_t a2[2] = { 0x008000, 0x008001 };
+  uint8_t t_ok[2] = { CORE_ACC_READ, CORE_ACC_IDLE }, t_irq[2] = { CORE_ACC_READ, CORE_ACC_READ }, t_bad[2] = { CORE_ACC_READ, CORE_ACC_WRITE };
+  g_fails_seen = 0;
+  CHECK(core_bridge_publish_insn_cycles(&r.br, nop, 0, t_bad, a2, NULL, 2) == 0 && g_fails_seen == 1 && r.c.log.count == 0);   /* a write where the entry idles */
+  CHECK(core_bridge_publish_insn_cycles(&r.br, nop, 0, t_ok, a2, NULL, 3) == 0 && g_fails_seen == 2 && r.c.log.count == 0);    /* count differs */
+  CHECK(core_bridge_publish_insn_cycles(&r.br, lda, 0, t_ok, a2, NULL, 2) == 0 && g_fails_seen == 3 && r.c.log.count == 0);   /* LDA #: its 2nd cycle is a fetch, not idle */
+  CHECK(core_bridge_publish_insn_cycles(&r.br, nop, 0, t_irq, a2, NULL, 2) != 0 && g_fails_seen == 3);                         /* NOP's idleIRQ cycle read as PC */
+  CHECK(core_bridge_publish_insn_cycles(&r.br, nop, 0, t_ok, a2, NULL, 2) != 0 && g_fails_seen == 3);
+  core_set_fail_handler(NULL);
+  rig_free(&r);
+}
+
 static void test_next_compare(void) {
   Rig r; rig_init(&r, shape_model_find("bsnes"));
   CHECK(*core_bridge_next(&r.br) == ANNOUNCE_NEVER && !core_bridge_due(&r.br, 1000000));
@@ -126,6 +182,7 @@ int main(void) {
   shape_models_register_builtins();
   test_insn_equals_interp("bsnes", 0); test_insn_equals_interp("bsnes", 1); test_insn_equals_interp("fpga", 1);
   test_block_equals_members("bsnes"); test_block_equals_members("fpga");
+  test_insn_cycles("bsnes"); test_insn_cycles("fpga"); test_cycles_validated();
   test_next_compare(); test_handback();
   CHECK(core_events_unshaped() == 0);
   if (g_fail) { fprintf(stderr, "core bridge: %d failures\n", g_fail); return 1; }

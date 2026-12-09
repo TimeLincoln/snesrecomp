@@ -6,7 +6,7 @@
  *            it changes speed. MEMSEL starting 0 and 1.
  *   idleirq  the instruction after a CLI with an IRQ held pending (I set before the CLI): interp816 reads PC in place of the NOP's internal cycle
  *            (kIdleIrq); the recorded read is the idleIRQ variant's cycle, accepted, and the entry after it matches.
- *   refused  recorded types that are neither the entry's nor its variant's: 0, nothing published.
+ *   refused  recorded types that are neither the entry's nor its variant's: core_fail, 0, nothing published.
  * Synthetic code only. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +16,7 @@
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 static int g_fail;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
+static int g_refusals; static void count_refusal(const char *m) { (void)m; g_refusals++; }
 
 /* a plain bus whose $420D write sets the S-CPU's MEMSEL (the board's register, reduced to the one bit) */
 typedef struct Rig { CoreSched s; CoreScpu c; CorePlainBus pb; CoreBus bus, inner; CoreBridge br; } Rig;
@@ -112,7 +113,9 @@ static void idleirq(const char *model, int fast) {
   /* refused: the NOP's cycles with a write where the entry has none */
   Rig z; rig_init(&z, m, 0x80, fast);
   const uint8_t bad[2] = { CORE_ACC_READ, CORE_ACC_WRITE };
-  CHECK(core_bridge_publish_insn_cycles(&z.br, key, 0, bad, ad, fs, n) == 0 && z.c.log.count == 0);
+  g_refusals = 0; core_set_fail_handler(count_refusal);   /* the refusal is loud (core_fail): counted here in place of the default abort */
+  CHECK(core_bridge_publish_insn_cycles(&z.br, key, 0, bad, ad, fs, n) == 0 && g_refusals == 1 && z.c.log.count == 0);
+  core_set_fail_handler(NULL);
   g_cases++;
   rig_free(&r[0]); rig_free(&r[1]); rig_free(&z);
 }

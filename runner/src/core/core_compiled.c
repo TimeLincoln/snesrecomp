@@ -1,0 +1,252 @@
+/* core_compiled.c: see core_compiled.h. Compiled only with SNESRECOMP_NEW_CORE. */
+#include "core_build.h"
+#ifdef SNESRECOMP_NEW_CORE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "core_compiled.h"
+
+/* The address shape65.c's block composition (d_compose) charges every data and stack cycle at: merged mode runs only while the accesses are at
+ * that address's bus speed under the timing model (an address, not a time: the speed comes from the model's bus rows). */
+#define CE_NOMINAL_DATA_ADDR 0x7e0100u
+#define CE_EDGE_CAP 4096u
+
+static const char *const k_exit_names[CE_EXIT_COUNT] = { "none", "interrupt", "interpreter", "no entry", "mode", "code write", "generation", "steps", "fail" };
+const char *ce_exit_name(int code) { return code >= 0 && code < CE_EXIT_COUNT ? k_exit_names[code] : "?"; }
+
+/* ---- the bus wrapper: every write (both tiers) into a tracked range bumps its generation; during a module run it asks for an exit ---- */
+static uint8_t trk_read(void *ctx, uint32_t a) { CeCtx *x = ctx; return x->inner.read(x->inner.ctx, a); }
+static bool trk_peek(void *ctx, uint32_t a, uint8_t *o) { CeCtx *x = ctx; return x->inner.peek(x->inner.ctx, a, o); }
+static void trk_write(void *ctx, uint32_t a, uint8_t v) {
+  CeCtx *x = ctx;
+  for (uint32_t r = 0; r < x->mod->nrange; r++) {
+    const CeRange *g = &x->mod->range[r];
+    if (a - g->base < g->length && !(g->live && g->live[a - g->base])) { x->gen[r]++; if (x->running) { x->exit_req = 1; x->limit = 0; } }
+  }
+  x->inner.write(x->inner.ctx, a, v);
+}
+
+static int range_ok(CeCtx *x, int r) {
+  if (r < 0) return 1;
+  if (x->gen[r] == x->gen_ok[r]) return 1;
+  const CeRange *g = &x->mod->range[r];
+  for (uint32_t i = 0; i < g->length; i++) {
+    uint8_t b;
+    if (g->live && g->live[i]) continue;
+    if (!x->inner.peek(x->inner.ctx, (g->base + i) & 0xffffffu, &b) || b != g->bytes[i]) return 0;
+  }
+  x->gen_ok[r] = x->gen[r];
+  return 1;
+}
+
+static void limit_refresh(CeCtx *x) {
+  const Interp816 *c = x->cpu;
+  x->limit = (c->irqWanted || c->nmiWanted || x->exit_req || x->stop) ? 0 : x->s->next;
+}
+
+int ce_bind(CeCtx *x, const CeModule *mod, CoreSched *s, CoreMember *m, CoreScpu *c) {
+  memset(x, 0, sizeof *x);
+  if (!mod || mod->abi != CE_ABI) return 0;
+  x->mod = mod; x->s = s; x->mem = m; x->c = c; x->cpu = c->cpu;
+  x->publish_blocks = 1;   /* blocks entered at their head publish merged (tier test: equal span by span on every pair) */
+  core_bridge_init(&x->br, s, m, c);
+  const char *beh = c->cpu->ops ? c->cpu->ops->name : "bsnes";
+  x->bm = -1;
+  for (uint32_t i = 0; i < mod->nmodel && x->bm < 0; i++) if (!strcmp(mod->variant[i], beh)) x->bm = (int)i;
+  if (mod->nmodel == 0) x->bm = 0;
+  if (x->bm < 0) { core_fail("compiled: the module has no code for the active behavior model"); return 0; }
+  if (mod->pin >= 0 && ((uint32_t)mod->pin >= mod->nmodel || strcmp(mod->variant[mod->pin], beh))) {   /* a pinned build holds one variant's bodies */
+    char msg[160];
+    snprintf(msg, sizeof msg, "compiled: bind refused: the module is pinned to behavior model %s, the S-CPU runs the %s variant",
+             (uint32_t)mod->pin < mod->nmodel ? mod->model[mod->pin] : "?", beh);   /* beh: the interpreter variant */
+    core_fail(msg);
+    return 0;
+  }
+  x->gen = calloc(mod->nrange + 1, sizeof *x->gen); x->gen_ok = calloc(mod->nrange + 1, sizeof *x->gen_ok);
+  x->mrec = calloc(CE_MAX_BLOCK_MEMBERS, sizeof *x->mrec); x->mdef_member = calloc(CE_MAX_BLOCK_MEMBERS, sizeof *x->mdef_member);
+  x->edge = calloc(CE_EDGE_CAP, sizeof *x->edge); x->edge_cap = CE_EDGE_CAP;
+  const uint32_t nb = mod->table ? mod->table->block_count : 0;
+  x->bound = calloc(2 * (size_t)nb + 1, sizeof *x->bound);
+  if (!x->gen || !x->gen_ok || !x->mrec || !x->mdef_member || !x->edge || !x->bound) { ce_unbind(x); return 0; }
+  for (uint32_t r = 0; r < mod->nrange; r++) x->gen_ok[r] = ~0u;   /* not verified yet */
+  /* block bounds: the composition at every member's full runtime extras (the most cycles it can take), per MEMSEL; 0 when it cannot be composed */
+  const QmShapeTable *t = qm_shape_of(&c->part, QM_SHAPE_INSN);
+  for (uint32_t b = 0; b < nb; b++) {
+    const QmBlockDef *d = &mod->table->block[b];
+    if (d->member_count > CE_MAX_BLOCK_MEMBERS) continue;
+    for (unsigned i = 0; i < d->member_count; i++) x->mdef_member[i] = (QmBlockMember){ d->member[i].shape_id | (d->member[i].rt_extras << 16), d->member[i].pc, 0 };
+    QmBlockDef full = *d; full.member = x->mdef_member;
+    for (int f = 0; f < 2; f++) {
+      uint64_t len = 0;
+      if (qm_block_compose_edges(t, &full, f, x->edge, x->edge_cap, &len, NULL) != QM_COMPOSE_FAIL) x->bound[2 * b + f] = len;
+    }
+  }
+  x->inner = c->bus;
+  c->bus = (CoreBus){ x, trk_read, trk_write, trk_peek };
+  x->limit = 0;
+  return 1;
+}
+
+void ce_unbind(CeCtx *x) {
+  if (x->c && x->inner.read) x->c->bus = x->inner;
+  free(x->gen); free(x->gen_ok); free(x->mrec); free(x->mdef_member); free(x->edge); free(x->bound);
+  x->gen = x->gen_ok = NULL; x->mrec = NULL; x->mdef_member = NULL; x->edge = NULL; x->bound = NULL; x->inner.read = NULL;
+}
+
+int ce_lookup(const CeCtx *x, uint32_t pc24, int e, int m, int xf) {
+  const uint32_t k = CE_ENTRY_KEY(pc24 & 0xffffffu, e, m, xf);
+  uint32_t lo = 0, hi = x->mod->nentry;
+  while (lo < hi) {
+    const uint32_t mid = (lo + hi) / 2;
+    if (x->mod->entry[mid].key < k) lo = mid + 1; else hi = mid;
+  }
+  return lo < x->mod->nentry && x->mod->entry[lo].key == k ? (int)x->mod->entry[lo].label : -1;
+}
+static uint32_t pc_of(const Interp816 *c) { return ((uint32_t)c->k << 16) | c->pc; }
+static int lookup_here(const CeCtx *x) { const Interp816 *c = x->cpu; return ce_lookup(x, pc_of(c), c->e, c->mf, c->xf); }
+
+int ce_can_enter(CeCtx *x) {
+  const int l = lookup_here(x);
+  return l >= 0 && range_ok(x, x->mod->label[l].range);
+}
+
+int ce_enter(CeCtx *x) {
+  const int l = lookup_here(x);
+  if (l < 0) { x->st.exits[CE_EXIT_NO_ENTRY]++; return CE_EXIT_NO_ENTRY; }
+  if (!range_ok(x, x->mod->label[l].range)) { x->st.exits[CE_EXIT_GENERATION]++; return CE_EXIT_GENERATION; }
+  x->limit = 0;   /* the first member's compare fires: its start is an instruction start like any other (service, interrupts) */
+  x->running = 1;
+  const int r = x->mod->run(x, (uint32_t)l);
+  x->running = 0;
+  return r;
+}
+
+/* ---- publication ---- */
+static void publish_rec_insn(CeCtx *x, const CeMemberRec *r) {
+  CoreScpu *c = x->c;
+  core_bridge_set_irq_mask(&x->br, r->i_start);
+  const uint64_t end = core_bridge_publish_insn_cycles(&x->br, r->key, r->extras, r->type, r->addr, r->fast, r->n);
+  c->cycles += r->n;
+  if (!end) { x->stop = 1; x->exit_req = 0; x->fails_at_entry++; return; }
+  if (c->variant) c->bus.read(c->bus.ctx, c->unit.cyc[c->unit.ncyc - 1].addr);   /* the idleIRQ variant's read of PC, as core_scpu_step makes it */
+  x->st.insns++;
+}
+
+/* The members finished in merged mode, published as one block by its QmBlockDef (resolved extras static in the keys), or one by one when the
+ * bridge refuses the block. */
+static void publish_merged(CeCtx *x, unsigned count) {
+  if (!count) return;
+  CoreScpu *c = x->c;
+  const QmBlockDef *d = &x->mod->table->block[x->mblock];
+  unsigned ncyc = 0;
+  for (unsigned i = 0; i < count; i++) { x->mdef_member[i] = (QmBlockMember){ x->mrec[i].key | ((uint32_t)x->mrec[i].extras << 16), x->mrec[i].pc24, 0 }; ncyc += x->mrec[i].n; }
+  x->mdef = (QmBlockDef){ d->source, d->validate, d->validate_arg, x->mdef_member, (uint16_t)count };
+  core_bridge_set_irq_mask(&x->br, x->mrec[0].i_start);
+  core_bridge_set_memsel(&x->br, x->memsel_start);
+  if (core_bridge_publish_block(&x->br, &x->blk, &x->mdef, x->edge, x->edge_cap)) {
+    /* the bridge cuts a block at an interrupt due inside it; the members after the cut have run here already, so a cut is never right. Merged
+     * mode is entered only when nothing is due within the block's bound and no line is up (ce_block_try), so this does not happen. */
+    if (x->blk.def->member_count != count) { core_fail("compiled: a merged block was cut at an interrupt after all its members ran"); x->stop = 1; x->fails_at_entry++; }
+    c->cycles += ncyc; x->st.blocks++; x->st.block_members += count;
+    return;
+  }
+  x->st.refused++;
+  for (unsigned i = 0; i < count; i++) publish_rec_insn(x, &x->mrec[i]);
+}
+static void flush_merged(CeCtx *x) {
+  if (!x->merged) return;
+  publish_merged(x, x->mcount);
+  x->merged = 0;
+}
+
+void ce_block_try(CeCtx *x, uint32_t block) {
+  if (!x->publish_blocks || x->merged) return;
+  CoreScpu *c = x->c;
+  const uint64_t bound = x->bound[2 * block + (c->fast != 0)];
+  const Interp816 *cpu = x->cpu;
+  if (!bound || cpu->irqWanted || cpu->nmiWanted || x->exit_req || x->stop || core_bridge_due(&x->br, bound)) return;
+  x->merged = 1; x->mblock = block; x->mcount = 0; x->mleft = x->mod->block[block].members; x->memsel_start = c->fast != 0;
+  x->nominal = shape_bus_clocks(c->model, CE_NOMINAL_DATA_ADDR, c->fast);
+  c->stepping = 0;
+}
+
+/* A data access in merged mode at another speed than the composition charges: the members finished so far are published, and the member in
+ * progress becomes an instruction step from here (its accesses so far are in the S-CPU's record; its step starts at the clock now). */
+void ce_demote(CeCtx *x) {
+  CoreScpu *c = x->c;
+  publish_merged(x, x->mcount);
+  x->merged = 0;
+  c->step_sched = x->s; c->step_start = core_log_clock(&c->log); c->step_key = x->key; c->step_extras = x->extras; c->stepping = 1;
+  x->st.demoted++;
+  limit_refresh(x);
+}
+uint8_t ce_rd_slow(CeCtx *x, uint32_t a) {
+  CoreScpu *c = x->c;
+  if (shape_bus_clocks(c->model, a, c->fast) != x->nominal) ce_demote(x);
+  ce_rec(x, CORE_ACC_READ, a);
+  return c->bus.read(c->bus.ctx, a);
+}
+void ce_wr_slow(CeCtx *x, uint32_t a, uint8_t v) {
+  CoreScpu *c = x->c;
+  if (shape_bus_clocks(c->model, a, c->fast) != x->nominal) ce_demote(x);
+  ce_rec(x, CORE_ACC_WRITE, a);
+  c->bus.write(c->bus.ctx, a, v);
+}
+
+void ce_end_slow(CeCtx *x) {
+  CoreScpu *c = x->c;
+  CeMemberRec r;
+  CeMemberRec *rp = x->merged ? &x->mrec[x->mcount] : &r;
+  rp->key = x->key; rp->pc24 = x->pc24; rp->extras = x->extras; rp->i_start = x->i_start;
+  rp->n = (uint8_t)(c->nrec < CORE_SCPU_MAX_CYCLES ? c->nrec : CORE_SCPU_MAX_CYCLES);
+  for (unsigned i = 0; i < rp->n; i++) { rp->type[i] = c->rec[i].type; rp->addr[i] = c->rec[i].addr; rp->fast[i] = c->rec[i].fast; }
+  if (x->merged) {
+    x->mcount++;
+    if (--x->mleft == 0) { publish_merged(x, x->mcount); x->merged = 0; }
+  } else {
+    c->stepping = 0;
+    publish_rec_insn(x, rp);
+  }
+  if (x->hook) x->hook(x->hook_ctx, CE_HOOK_END, x->pc24);   /* the begin hook is compiled into modules built with CE_EDGE_HOOK */
+  limit_refresh(x);
+}
+
+/* ---- edges and exits ---- */
+int ce_exit(CeCtx *x, int code, uint32_t pc24) {
+  flush_merged(x);
+  x->cpu->k = (uint8_t)(pc24 >> 16); x->cpu->pc = (uint16_t)pc24;
+  x->st.exits[code < CE_EXIT_COUNT ? code : 0]++;
+  return code;
+}
+
+/* What core_scpu_step does at an instruction start before it runs one: the scheduler's service when its value has come, then an interrupt
+ * to take (handed back: the interpreter makes the entry unit) or interp816_runPending's clearing of the IRQ sample when a request is up. */
+int ce_edge_slow(CeCtx *x, uint32_t pc24) {
+  flush_merged(x);
+  Interp816 *c = x->cpu;
+  c->k = (uint8_t)(pc24 >> 16); c->pc = (uint16_t)pc24;
+  if (x->fails_at_entry) return ce_exit(x, CE_EXIT_FAIL, pc24);
+  if (x->stop) return ce_exit(x, CE_EXIT_STEPS, pc24);
+  if (x->exit_req) { x->exit_req = 0; return ce_exit(x, CE_EXIT_CODE_WRITE, pc24); }
+  if (core_log_clock(&x->c->log) >= x->s->next) core_sched_service(x->s);
+  if (c->nmiWanted || c->irqWanted || c->waiting || c->stopped) {
+    if (c->nmiWanted) return ce_exit(x, CE_EXIT_INTERRUPT, pc24);
+    const bool open = interp816_irqOpen(c);
+    if (open && c->irqWanted) return ce_exit(x, CE_EXIT_INTERRUPT, pc24);
+    c->irqSample = 0;
+  }
+  limit_refresh(x);
+  return 0;
+}
+
+int ce_dyn(CeCtx *x) {
+  const Interp816 *c = x->cpu;
+  const uint32_t pc24 = pc_of(c);
+  const int l = ce_lookup(x, pc24, c->e, c->mf, c->xf);
+  if (l < 0) return -ce_exit(x, CE_EXIT_NO_ENTRY, pc24);
+  if (!range_ok(x, x->mod->label[l].range)) return -ce_exit(x, CE_EXIT_GENERATION, pc24);
+  return l;
+}
+#else
+typedef int core_compiled_disabled;
+#endif

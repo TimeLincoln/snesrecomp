@@ -26,6 +26,8 @@ struct Ih {
   /* scripted events */
   CoreInterruptEvent irq[IH_MAX_EVENTS]; unsigned nirq;
   CoreHaltEvent halt[IH_MAX_EVENTS]; unsigned nhalt;
+  /* a step made by another tier (ih_step_begin / ih_step_end) */
+  uint32_t step_pc24; unsigned step_nerr;
 };
 
 /* ---- failure handler: the core's fail hook records instead of aborting ---- */
@@ -145,7 +147,7 @@ static void snap(Ih *h, uint32_t pc24) {
   IhPoint *p = &h->pt[h->npt++];
   p->regs = ih_regs(h); p->clock = core_log_clock(&h->c.log); p->nentries = (unsigned)h->c.log.count; p->nbus = (unsigned)h->nrec;
   p->pc24 = pc24; p->key = h->c.last_key; p->extras = h->c.last_extras; p->variant = h->c.variant;
-  p->irq_wanted = h->c.cpu->irqWanted; p->nmi_wanted = h->c.cpu->nmiWanted;
+  p->irq_wanted = h->c.cpu->irqWanted; p->nmi_wanted = h->c.cpu->nmiWanted; p->partial = 0;
 }
 IhRegs ih_regs(const Ih *h) {
   const Interp816 *c = h->c.cpu;
@@ -199,17 +201,28 @@ static void convert_new(Ih *h) {
   }
   h->ent_conv = l->count;
 }
-int ih_step(Ih *h) {
-  const unsigned before = g_nerr;
+void ih_step_begin(Ih *h) {
+  h->step_nerr = g_nerr;
   const uint32_t first = (uint32_t)h->c.log.count;
   if (h->npt > h->nstep_first) { h->nstep_first = h->npt + 1024; h->step_first = realloc(h->step_first, h->nstep_first * sizeof *h->step_first); }
   h->step_first[h->npt - 1] = first;
-  const uint32_t pc24 = ((uint32_t)h->c.cpu->k << 16) | h->c.cpu->pc;
-  core_scpu_step(&h->s, &h->s.member[0], &h->c);
-  convert_new(h);
-  snap(h, pc24);
-  return g_nerr == before;
+  h->step_pc24 = ((uint32_t)h->c.cpu->k << 16) | h->c.cpu->pc;
 }
+int ih_step_end(Ih *h) {
+  convert_new(h);
+  snap(h, h->step_pc24);
+  return g_nerr == h->step_nerr;
+}
+int ih_step(Ih *h) {
+  ih_step_begin(h);
+  core_scpu_step(&h->s, &h->s.member[0], &h->c);
+  return ih_step_end(h);
+}
+CoreSched *ih_sched(Ih *h) { return &h->s; }
+CoreScpu *ih_scpu(Ih *h) { return &h->c; }
+CoreMember *ih_member(Ih *h) { return &h->s.member[0]; }
+void ih_sync_log(Ih *h) { convert_new(h); }
+void ih_mark_partial(Ih *h) { if (h->npt) h->pt[h->npt - 1].partial = 1; }
 int ih_run(Ih *h, unsigned n) { for (unsigned i = 0; i < n; i++) if (!ih_step(h)) return 0; return 1; }
 int ih_run_until(Ih *h, uint64_t clock) { while (core_log_clock(&h->c.log) < clock) if (!ih_step(h)) return 0; return 1; }
 

@@ -35,7 +35,10 @@ uint64_t core_bridge_publish_insn(CoreBridge *b, uint32_t key, unsigned extras, 
   return publish_made(b, key, extras);
 }
 uint64_t core_bridge_publish_insn_cycles(CoreBridge *b, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, const uint8_t *fast, unsigned n) {
-  if (!core_scpu_cycles_valid(b->c, key, extras, type, n)) return 0;   /* the recorded accesses are the entry's, or its idleIRQ variant's (core_scpu_step checks the count only: its tests pair a mesence table with the bsnes interpreter) */
+  if (!core_scpu_cycles_valid(b->c, key, extras, type, n)) {   /* the recorded accesses are the entry's, or its idleIRQ variant's (core_scpu_step checks the count only: its tests pair a mesence table with the bsnes interpreter) */
+    core_fail("bridge: the recorded cycles do not match the shape table entry");
+    return 0;
+  }
   if (!core_scpu_make_unit_speeds(b->c, key, extras, type, addr, fast, n)) return 0;   /* each access at the MEMSEL it ran under, as the interpreted step */
   return publish_made(b, key, extras);
 }
