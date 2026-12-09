@@ -383,6 +383,28 @@ set(SNESRECOMP_RUNNER_SOURCES
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/interp_handback_stats.c
 )
 
+# New timing core (designs/spec.md 9.4): compiled only with this option; the default build is the old core, unchanged. Every
+# runner/src/core/*.c is an empty translation unit without the define. The old core is the referee until the board classes move over.
+option(SNESRECOMP_NEW_CORE "Build the new timing core (runner/src/core) beside the old one" OFF)
+if(SNESRECOMP_NEW_CORE)
+    add_compile_definitions(SNESRECOMP_NEW_CORE=1)
+    list(APPEND SNESRECOMP_RUNNER_SOURCES
+        ${SNESRECOMP_RUNNER_ROOT}/src/core/core_log.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/core/core_sched.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/core/core_segment.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/core/core_events.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/core/core_bus.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/core/core_scpu.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/core/core_bridge.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/core/core_save.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/shape65.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/shape_model.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/shape_models_builtin.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/queue/qm_base.c
+    )
+    include_directories(${SNESRECOMP_RUNNER_ROOT}/src/core ${SNESRECOMP_RUNNER_ROOT}/src/snes/queue)
+endif()
+
 # â”€â”€ Capcom Cx4 coprocessor (Mega Man X2 / X3 only) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # cx4.c is an instruction-level Hitachi HG51B S169 core ported from ares
 # (ISC licence â€” permissive, notice-only). It is the faithful LLE floor; any
