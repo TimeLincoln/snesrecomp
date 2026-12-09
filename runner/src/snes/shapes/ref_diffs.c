@@ -26,6 +26,15 @@ static const RefDiff s_diffs[] = {
   { "scpu", "scpu.halt", "publish_rule (refresh)", REF_DIFF_TIMING, 1, "MID_READ", "CYCLE_END", "bsnes cpu/timing.cpp:53-61 (the refresh runs after step<speed-4>); the old core publishes at the cycle end under both references (D7: the bsnes table is 4 clocks earlier than the old core's entry for a point in a read's first part)" },
   { "scpu", "scpu.halt", "init_event_cycles (HDMA init)", REF_DIFF_TIMING, 1, "0", "2 (6 clocks each)", "bsnes cpu/timing.cpp:179-202 has no delay of a DMA start by the HDMA init event (HDMA first, then DMA, in one dmaEdge); the rule is the old core's MesenCE measurement (snes.c $420B handler), kept in the fpga row" },
   { "scpu", "model scpu cut rules", "refresh publication (D7)", REF_DIFF_TIMING, 1, "mid-read: 4 clocks before a read's end (step<speed-4>)", "at the cycle end", "bsnes cpu/timing.cpp step(); facts/dma-fpga-sim.md (the new core's bsnes rows are 4 clocks earlier than the old core's published entry)" },
+  /* native columns (this branch): the bsnes values come from the complete bsnes source, the fpga values from facts/dma-fpga-sim.md where measured; in_old_core 1: the old core
+   * has no such rule (it cuts at its own clock and charges one length per unit shape), so only the new core's tables carry them */
+  { "scpu", "scpu.general", "native.landing", REF_DIFF_TIMING, 1, "HDMA: set-up end (age != 0), slot ends (age >= 16), never in the tail; refresh: every step end (align, set-up, channel 8, byte 4+4, tail)",
+    "HDMA: set-up end, slot ends, never in the tail (slots measured, the rest assumed); refresh: slot boundaries (measured), part ends otherwise (assumed); no age rule (assumed)",
+    "bsnes cpu/timing.cpp:53,179-216, dma.cpp:19,111,117 (complete source); facts/dma-fpga-sim.md 'HDMA' (hdmadma: H block at the next slot boundary) and 'Refresh' (slot boundary inside long DMA)" },
+  { "scpu", "scpu.hdma", "native.landing", REF_DIFF_TIMING, 1, "a refresh cuts an HDMA at any 4-clock step end (also nested); no HDMA cuts an HDMA", "atomic (no cut), assumed: refresh inside an HDMA H block was not measured",
+    "bsnes cpu/timing.cpp:53, dma.cpp:64-69; facts/dma-fpga-sim.md (not measured)" },
+  { "scpu", "scpu.hdma", "native.nested", REF_DIFF_TIMING, 1, "an HDMA inside a DMA: align step 8 - dmaCounter() (not counted), 8 + work counted, no tail", "H block 9 + work at the slot boundary: no alignment (measured), counted in the resume rounding (assumed), no tail",
+    "bsnes cpu/timing.cpp:173-190, dma.cpp:35-41 (the partial copy had no align step); facts/dma-fpga-sim.md 'HDMA during general DMA' (24-25 clocks, 1 channel mode 0)" },
   /* behavior differences that live in the chips agent's tables (listed so one place has all of them) */
   { "cx4", "cx4 page load", "reads per page load", REF_DIFF_BEHAVIOR, 0, "256", "512", "cx4.c / MiSTer (chips table, feat/shapes-chips; not in this branch)" },
   { "cx4", "cx4 bus", "$2E/$2F read cost", REF_DIFF_TIMING, 0, "1 + wait", "wait", "cx4.c (chips table; not in this branch)" },

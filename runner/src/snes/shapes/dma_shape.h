@@ -38,6 +38,45 @@ enum {
   DMA_OV_START_PLACE = 1u << 6        /* the start edge is derived by the bridge (g_snes_dma_edge_hook) */
 };
 
+/* ---- Native columns (spec 1.3a): what the timing model's source does, beside the old core's columns above (edge_granularity, cut_*, halt_overhead_unplaced,
+ * end_*). A shape with all native columns zero has none: the old columns decide (dma_shape_land falls back to them). The assembler and the segment driver read
+ * these fields; no code anywhere tests which device or model it runs under (spec I1, I7). */
+/* (1) landing granularity per event kind per DMA part: where, inside a part, an event may take effect. */
+enum { DMA_LK_HDMA = 0, DMA_LK_REFRESH = 1, DMA_LK_COUNT };   /* event kinds that land inside a DMA: QM_EVENT_HALT_HDMA, QM_EVENT_HALT_REFRESH */
+enum { DMA_PART_SETUP = 0, DMA_PART_SLOTS = 1, DMA_PART_END = 2, DMA_PARTS };   /* [0,setup_end) set-up, [setup_end,slots_end) channels and bytes, [slots_end,end) tail */
+enum {
+  DMA_LAND_DEFAULT = 0,   /* the old columns decide (edge_granularity, cut_* masks) */
+  DMA_LAND_NONE,          /* never lands inside this part: it carries past the unit or waits for a later part */
+  DMA_LAND_ANY,           /* at its own clock */
+  DMA_LAND_SLOT,          /* the end of the next slot (a channel's overhead or a transferred unit); in the set-up part: its end */
+  DMA_LAND_PART_END,      /* the end of the part only */
+  DMA_LAND_STEP           /* the end of the next step: set-up = the align step and the set-up step, slots = steps of channel_step / slot_step clocks, tail = one step */
+};
+typedef struct DmaLanding {
+  uint8_t land[DMA_LK_COUNT][DMA_PARTS];        /* DMA_LAND_* */
+  uint16_t min_age[DMA_LK_COUNT][DMA_PARTS];    /* an event lands at an edge only when edge - due >= min_age clocks (bsnes hdmaRequested: 1 = not on the very clock, 16 inside the channel loop) */
+  uint8_t slot_step, channel_step;              /* clocks of one step inside a slot / a channel's overhead, for DMA_LAND_STEP */
+} DmaLanding;
+/* (2) the charge of this unit when it runs NESTED inside another DMA's stretch (an HDMA served by the DMA's own edge). */
+typedef struct DmaNested {
+  uint8_t defined;          /* 1: this unit has a nested rule; 0: it is charged stand-alone (align + set-up + work + tail) */
+  uint8_t align_grid;       /* alignment step before the unit (clocks to the next multiple, 1..grid); 0 none */
+  uint8_t align_counts;     /* the alignment counts in the host's tail rounding */
+  uint8_t setup_counts;     /* the set-up and the work count in the host's tail rounding */
+  uint8_t tail;             /* 1: it has a tail to the preempted cycle's grid of its own; 0 none */
+} DmaNested;
+/* (3) two units pending at one edge: the lower rank runs first. A unit that runs first at a shared edge is charged by its nested rule and its clocks do not count in
+ * the next unit's rounding; the unit after it realigns from the new position. */
+typedef struct DmaSameEdge {
+  uint8_t defined, rank, unaligned, realign;
+} DmaSameEdge;
+typedef struct DmaNative {
+  DmaLanding landing;
+  DmaNested nested;
+  DmaSameEdge same_edge;
+  const char *source;       /* citation and, per field, "measured" / "assumed" (not hashed) */
+} DmaNative;
+
 typedef struct DmaShape {
   const char *name;
   uint8_t unit_kind;                  /* QmKind (QM_UNIT_DMA_*) of the unit class this shape belongs to */
@@ -73,6 +112,7 @@ typedef struct DmaShape {
   uint32_t end_clocks;                /* fixed end cost otherwise */
   /* edges: which events cut which part (bit QM_EVENT_BIT(kind)); IRQ/NMI never (interrupts are taken at instruction ends) */
   uint64_t cut_setup, cut_slot, cut_end;
+  DmaNative native;
 } DmaShape;
 
 /* Behavior and timing are separate axes (spec 6.2a/6.2b). In a DmaShape the BEHAVIOR fields are `flags` and `overrides` (what accesses happen and
@@ -110,6 +150,31 @@ uint32_t dma_shape_hdma_halt_unplaced(const DmaShape *s, uint32_t work);   /* 0 
  * cannot at all before `body`. `setup_end`: end of the set-up part; `end_start`: where the end part begins. Part boundaries: [0,setup_end) set-up,
  * [setup_end,end_start) slots, [end_start, body) end. */
 uint64_t dma_shape_find_edge(const DmaShape *s, uint64_t p, uint64_t setup_end, uint64_t end_start, uint64_t body, QmKind event_kind);
+/* ---- The native landing and charging (used by the assembler and the segment driver) ---- */
+/* A unit's layout, in master clocks from its start: the align step, the set-up step, runs of equal steps (a channel's overhead, a channel's bytes), the tail step. */
+typedef struct DmaRun { uint32_t clocks, unit, step; } DmaRun;   /* `unit` = slot length (SLOT edges), `step` = step length (STEP edges); clocks is a multiple of both */
+#define DMA_LAYOUT_RUNS 24
+typedef struct DmaLayout {
+  uint64_t align, setup;
+  unsigned nruns; DmaRun run[DMA_LAYOUT_RUNS];
+  uint64_t tail;
+} DmaLayout;
+/* General DMA of `nch` channels (<= 8) with `bytes` per channel (0 = 65536). */
+void dma_shape_layout_general(const DmaShape *s, uint64_t align, unsigned nch, const uint32_t *bytes, uint64_t tail, DmaLayout *out);
+/* HDMA with `work` clocks of bus work (counter reads and bytes: steps of channel_step). Nested: tail 0. */
+void dma_shape_layout_hdma(const DmaShape *s, uint64_t align, uint64_t work, uint64_t tail, DmaLayout *out);
+/* The offset (from the unit's start) of the first edge at which an event of `kind` due at offset `p` (may be negative: due before the unit) takes effect, or
+ * UINT64_MAX when it does not inside the unit. Reads the native landing columns; DMA_LAND_DEFAULT parts use the old columns. */
+uint64_t dma_shape_land(const DmaShape *s, const DmaLayout *lay, int64_t p, QmKind kind);
+/* A unit nested in a host DMA's stretch, starting at absolute clock `at`: returns its total clocks (alignment + set-up + work + tail); *counted = the clocks that
+ * count in the host's tail rounding. A unit without a nested rule is charged stand-alone (the host's rounding sees none of it). */
+uint64_t dma_shape_nested_clocks(const DmaShape *nested, uint64_t at, uint64_t work, uint64_t *counted);
+/* The host's total with nested units inside: align + set-up + body + nested_total, the tail rounding align + set-up + body + nested_counted. */
+uint64_t dma_shape_halt_clocks_nested(const DmaShape *host, uint64_t start, uint64_t body, uint32_t preempted, uint64_t nested_total, uint64_t nested_counted, uint64_t *setup_out, uint64_t *tail_out);
+/* `first` (lower same-edge rank) and `host` pending at the edge at absolute clock `start`: the first runs with its nested charge, the host then realigns from where the
+ * first ended; returns the total stretch. */
+uint64_t dma_shape_same_edge_halt(const DmaShape *first, uint64_t first_work, const DmaShape *host, uint64_t start, uint64_t body, uint32_t preempted);
+
 /* The slot-boundary edge list of a unit with `slots` slots of `slot` clocks after `setup_end` (DMA_EDGE_SLOT granularity; one edge per boundary,
  * cut_mask = the slot mask). Returns the count written (capped at cap). For ANY_CLOCK shapes the list is the slot boundaries too (the clock-exact
  * cut is dma_shape_find_edge). */

@@ -29,7 +29,15 @@ static const DmaShape s_scpu[2] = {
     .channel_clocks = 8, .slot_clocks = 8,
     .unit_bytes = MODE_BYTES, .b_offset = MODE_OFFS,
     .end_grid_preempted = 1,
-    .cut_setup = CUT_HALTS, .cut_slot = CUT_HALTS, .cut_end = CUT_HALTS },
+    .cut_setup = CUT_HALTS, .cut_slot = CUT_HALTS, .cut_end = CUT_HALTS,
+    /* native columns (bsnes source, complete: cpu/timing.cpp, cpu/dma.cpp). Landing: an HDMA request is served by the nested dmaEdge() after the set-up step<8> (dma.cpp:19,
+     * timing.cpp:179: dmaTransferring is not yet set, so age != 0 suffices), after each channel's step<8> (dma.cpp:111) and each byte (dma.cpp:117) with age >= 16 (dmaTransferring,
+     * timing.cpp:213-217), never in the tail (a step(uint) with no edge after it). The refresh is checked after every step (timing.cpp:53): the align step, the set-up step<8>, a channel's
+     * step<8>, a byte's two step<4> (dma.cpp:64-69), the tail step. Same edge: HDMA first (timing.cpp:170-190), then the DMA realigns (timing.cpp:197). */
+    .native = { .landing = { .land = { { DMA_LAND_PART_END, DMA_LAND_SLOT, DMA_LAND_NONE }, { DMA_LAND_STEP, DMA_LAND_STEP, DMA_LAND_STEP } },
+                             .min_age = { { 1, 16, 0 }, { 0, 0, 0 } }, .slot_step = 4, .channel_step = 8 },
+                .same_edge = { 1, 1, 0, 1 },
+                .source = "bsnes cpu/timing.cpp:53,165-216, cpu/dma.cpp:16-122 (complete source)" } },
   { .name = "scpu.hdma", .unit_kind = QM_UNIT_DMA_HDMA, .edge_granularity = DMA_EDGE_NONE,
     .flags = DMA_F_HALTS_CPU | DMA_F_START_NEEDS_EDGE | DMA_F_PER_LINE,
     .overrides = DMA_OV_TRANSFER_BYTE | DMA_OV_START_PLACE,
@@ -39,7 +47,14 @@ static const DmaShape s_scpu[2] = {
     .reload_indirect_clocks = 16, .terminated_reads_alone = 1, .terminated_reads_later = 2, .halt_overhead_unplaced = 18,
     .unit_bytes = MODE_BYTES, .b_offset = MODE_OFFS,
     .end_grid_preempted = 1,
-    .cut_setup = 0, .cut_slot = 0, .cut_end = 0 },   /* an HDMA is atomic in the old core (snes.c: "refresh inside an HDMA is not modeled as a cut") */
+    .cut_setup = 0, .cut_slot = 0, .cut_end = 0,   /* an HDMA is atomic in the old core (snes.c: "refresh inside an HDMA is not modeled as a cut") */
+    /* native columns: a refresh cuts an HDMA at any step end (the counter read, indirect reads and bytes are readA = two step<4> each; dma.cpp:64-69; the fixed part and the align and
+     * tail steps are one step each), also when it runs nested; an HDMA does not cut an HDMA. Nested charge (timing.cpp:173-190, dma.cpp:35-41, complete source): an align step
+     * `step(8 - dmaCounter())` that is NOT added to counter.dma (8 clocks at a slot boundary), then `counter.dma += 8; step<8,0>()` and the work, both counted in the host's
+     * tail rounding, and no tail. The partial copy of bsnes lacked the align step (it charged 8 + work). */
+    .native = { .landing = { .land = { { DMA_LAND_NONE, DMA_LAND_NONE, DMA_LAND_NONE }, { DMA_LAND_STEP, DMA_LAND_STEP, DMA_LAND_STEP } }, .slot_step = 4, .channel_step = 4 },
+                .nested = { 1, 8, 0, 1, 0 }, .same_edge = { 1, 0, 1, 0 },
+                .source = "bsnes cpu/timing.cpp:53,165-216, cpu/dma.cpp:28-41,64-69 (complete source)" } },
 };
 
 /* The fpga set (spec 1.3a, D6): the same behavior, the MiSTer S-CPU's timing where the old core never modeled it (facts/dma-fpga-sim.md "General DMA",
@@ -53,6 +68,16 @@ static void build_fpga(void) {
   memcpy(s_scpu_fpga, s_scpu, sizeof s_scpu);
   s_scpu_fpga[0].name = "scpu.general"; s_scpu_fpga[0].align_offset = 1; s_scpu_fpga[0].setup_clocks = 2; s_scpu_fpga[0].setup_unplaced = 6; s_scpu_fpga[0].refresh_in_resume_rounding = 1;
   s_scpu_fpga[1].setup_clocks = 9; s_scpu_fpga[1].setup_unplaced = 19; s_scpu_fpga[1].halt_overhead_unplaced = 19;
+  /* native columns, fpga (facts/dma-fpga-sim.md "HDMA", hdmadma 40 tests): MEASURED: an HDMA request during a general DMA is serviced as an H block of 24-25 clocks (1 channel mode 0:
+   * 9 + 8 + 8) at the next slot boundary, no alignment and no tail beyond it; a refresh inside a long DMA lands on an 8-clock slot boundary. ASSUMED (not measured): the set-up and
+   * tail parts (the part end), the age rule (none), that the nested clocks count in the resume rounding (as the refresh's do), a refresh cutting an HDMA (atomic, as the old core),
+   * the same-edge order (HDMA first, nested charge, the DMA realigns: "HDMA during a pending general DMA" was not measured). */
+  memset(&s_scpu_fpga[0].native, 0, sizeof s_scpu_fpga[0].native); memset(&s_scpu_fpga[1].native, 0, sizeof s_scpu_fpga[1].native);
+  s_scpu_fpga[0].native = (DmaNative){ .landing = { .land = { { DMA_LAND_PART_END, DMA_LAND_SLOT, DMA_LAND_NONE }, { DMA_LAND_PART_END, DMA_LAND_SLOT, DMA_LAND_PART_END } } },
+                                       .same_edge = { 1, 1, 0, 1 }, .source = "facts/dma-fpga-sim.md: slot landing measured (hdmadma, refresh in long DMA); set-up/end parts, ages, same-edge assumed" };
+  s_scpu_fpga[1].native = (DmaNative){ .landing = { .land = { { DMA_LAND_NONE, DMA_LAND_NONE, DMA_LAND_NONE }, { DMA_LAND_NONE, DMA_LAND_NONE, DMA_LAND_NONE } } },
+                                       .nested = { 1, 0, 0, 1, 0 }, .same_edge = { 1, 0, 1, 0 },
+                                       .source = "facts/dma-fpga-sim.md: nested H block 9 + work with no alignment measured; rounding, refresh-in-HDMA, same-edge assumed" };
   s_fpga_built = 1;
 }
 const DmaShape *scpu_dma_shapes(ShapeRef ref, unsigned *n) { if (n) *n = 2; build_fpga(); return ref == SHAPE_REF_FPGA ? s_scpu_fpga : s_scpu; }

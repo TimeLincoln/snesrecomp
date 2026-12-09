@@ -35,7 +35,7 @@ static unsigned differing_fields(const DmaShape *a, const DmaShape *b, const cha
 #define F(x) if (memcmp(&a->x, &b->x, sizeof a->x) && n < max) names[n++] = #x
   F(clock_num); F(clock_den); F(align_offset); F(refresh_in_resume_rounding); F(align_grid); F(setup_clocks); F(setup_unplaced); F(edge_write_end); F(edge_next); F(edge_preempted); F(channel_clocks); F(slot_clocks);
   F(slot_by_kind); F(lead_by_kind); F(access_base); F(src_adjust_dst_ram); F(src_adjust_min_wait); F(reload_indirect_clocks); F(terminated_reads_alone);
-  F(terminated_reads_later); F(halt_overhead_unplaced); F(unit_bytes); F(b_offset); F(end_grid_preempted); F(end_clocks); F(cut_setup); F(cut_slot); F(cut_end); F(edge_granularity);
+  F(terminated_reads_later); F(halt_overhead_unplaced); F(unit_bytes); F(b_offset); F(end_grid_preempted); F(end_clocks); F(cut_setup); F(cut_slot); F(cut_end); F(edge_granularity); F(native.landing); F(native.nested); F(native.same_edge);
 #undef F
   return n;
 }
