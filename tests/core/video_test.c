@@ -139,7 +139,7 @@ static int read_png(const char *path, uint32_t *px) {
 
 static void test_model(const char *model, const uint8_t *rom) {
   Seen *s = calloc(1, sizeof *s);
-  CoreRunOpts o = { NF, 4, model };
+  CoreRunOpts o = { .frames = NF, .log_head = 4, .model = model };
   CoreRunResult *off = calloc(1, sizeof *off), *on = calloc(1, sizeof *on), *on2 = calloc(1, sizeof *on2);
   CoreRunVideo vo = { 0, NULL, 1, on_field, s };
   CHECK(core_run_rom(rom, ROM_SIZE, &o, off) == 1 && off->ok);
