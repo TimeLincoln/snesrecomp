@@ -371,13 +371,14 @@ static int stp_one(unsigned bi, unsigned ti, int what, long d) {
   else if (what == 2 && ti == MB) { want = u; while (want < due) want += ic; want += ic; }
   else if (what == 2 && ti == MF) { want = u; while (want + 2 < due) want += ic; want += 2 * ic; }
   long land = -1, len = 0;
+  for (size_t i = n0; i < r.c.log.count && land < 0; i++) if (r.c.log.e[i].kind == QM_EVENT_HALT_REFRESH || r.c.log.e[i].kind == QM_EVENT_HALT_HDMA) { land = (long)r.c.log.e[i].start; len = (long)r.c.log.e[i].length; }
   int ok = g_core_fails == f0 && r.c.cpu->stopped;
   long t = u;   /* contiguous; every unit start on the step grid (shifted by the halt) */
   for (size_t i = n0; ok && i < r.c.log.count; i++) {
     const QmEntry *e = &r.c.log.e[i];
     if ((long)e->start != t) ok = 0;
     t = (long)(e->start + e->length);
-    if (e->kind == QM_EVENT_HALT_REFRESH || e->kind == QM_EVENT_HALT_HDMA) { if (land < 0) { land = (long)e->start; len = (long)e->length; } continue; }
+    if (e->kind == QM_EVENT_HALT_REFRESH || e->kind == QM_EVENT_HALT_HDMA) continue;
     if (e->reserved != CORE_ACC_IDLE) ok = 0;
     const long shifted = (long)e->start - (land >= 0 && (long)e->start > land ? len : 0) - u;
     if (e->unit_offset == 0 && shifted % st) ok = 0;
