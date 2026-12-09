@@ -22,6 +22,10 @@ static void note(Cart *cart, uint64_t start, uint32_t length, uint32_t address, 
   rec[nrec++] = (Rec){start, length, address, kind};
 }
 
+/* the stall of a refresh that the interpreted instruction which started the DMA has published itself (snes.c: interp_bridge_sa1_log_shift) */
+static uint32_t s_log_shift;
+uint32_t interp_bridge_sa1_log_shift(void) { return s_log_shift; }
+
 static uint64_t s_charged;
 static void charge(Snes *snes, uint64_t clocks) {
   s_charged += clocks;
@@ -271,12 +275,33 @@ static void test_refresh_hdma(void) {
   g_snes_hdma_edge_hook = NULL;
 }
 
+/* The instruction that started the DMA published the refresh stall that falls in its last cycles itself (the log's time is ahead of the
+ * clock by it, in the DMA's lead). The DMA does not publish it again, but charges it to the clock, which now catches up with the log:
+ * the lead gives up those 40 clocks, and the log still ends where the clock does. */
+static void test_refresh_logged(void) {
+  g_snes_dma_edge_hook = edge_hook;
+  const uint64_t line0 = 9100000u, point = refresh_point(line0), begin = point - 10u;
+  machine(line0, 10, 100);
+  s.hPos = (uint16_t)(begin - line0); s.beamMasterLast = g_cpu.master_cycles = begin;
+  channel_setup(0, 0x0200, 100);
+  s_log_shift = 40;
+  nrec = 0;
+  snes_writeReg(&s, 0x420b, 0x01);
+  s_log_shift = 0;
+  dma_free(s.dma);
+  unsigned refreshes = 0;
+  for (unsigned i = 0; i < nrec; i++) refreshes += rec[i].kind == SA1_CPU_CYCLE_REFRESH;
+  expect(refreshes == 0, "the stall the instruction published is not published again");
+  expect(rec[nrec - 1].start + rec[nrec - 1].length == begin + 30 + s_charged, "the log ends where the clock does, the instruction's own stall (40) being in the lead");
+  g_snes_dma_edge_hook = NULL;
+}
+
 int main(int argc, char **argv) {
   const bool refresh = argc > 1 && !strcmp(argv[1], "refresh");
   setenv("SNESRECOMP_REFRESH_AT_BEAM", refresh ? "1" : "0", 1);
   snes_set_master_clock_charge_hook(charge);
   g_snes_dma_edge_hook = edge_hook;
-  if (refresh) { test_refresh(); test_refresh_hdma(); }
+  if (refresh) { test_refresh(); test_refresh_hdma(); test_refresh_logged(); }
   else { test_general(); test_hdma(); test_hdma_in_dma(); }
   if (fails) return 1;
   printf("DMA filled log (%s): PASS\n", refresh ? "refresh" : "plain");

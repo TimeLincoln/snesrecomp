@@ -1412,7 +1412,7 @@ static void snes_dma_piece_watched(Snes *snes, uint32_t clocks, uint32_t address
  * past it. Outside the slot's cut window, so an HDMA request that lands in it waits for its end (the log's end). */
 static void snes_dma_refresh_halt(Snes *snes, uint32_t address, bool pre) {
   if (snes->cart && snes->cart->noteCpuCycle) {
-    if (pre && s_dma_rf_skip) s_dma_rf_skip--;
+    if (pre && s_dma_rf_skip) { s_dma_rf_skip--; s_dma_note_lead -= 40u; }   /* in the log's time already (the lead holds it); the clock now has it too */
     else cpu_log_append(snes->cart, snes_dma_clock(snes), 40u, address, SA1_CPU_CYCLE_REFRESH);
   }
   s_master_clock_charge_hook(snes, 40u);
