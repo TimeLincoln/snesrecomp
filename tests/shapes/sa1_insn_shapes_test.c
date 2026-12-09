@@ -16,7 +16,7 @@
 #include "snes/shape_model.h"
 
 #define PIN_BSNES 0x8d86c318b4992120ull
-#define PIN_FPGA 0xa119bbe4c7e78e95ull
+#define PIN_FPGA 0xc90f65cb7deb2184ull
 static int fails, checks;
 #define EXPECT(c, what) do { checks++; if (!(c)) { fprintf(stderr, "FAIL: %s (line %d)\n", what, __LINE__); fails++; } } while (0)
 

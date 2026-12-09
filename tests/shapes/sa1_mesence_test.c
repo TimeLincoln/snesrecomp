@@ -16,7 +16,7 @@
 
 #define PIN_BUS 0x0409b4e993c0d5c1ull
 #define PIN_DMA 0x0e9e6f9d8595da51ull
-#define PIN_INSN 0x9c81a78ecbd8aa45ull
+#define PIN_INSN 0x53584ae7c69f80aaull
 #define PIN_EVENTS 0x666395c57fca5bdbull
 static int fails, checks;
 #define EXPECT(c, what) do { checks++; if (!(c)) { fprintf(stderr, "FAIL: %s (line %d)\n", what, __LINE__); fails++; } } while (0)
