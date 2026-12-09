@@ -262,7 +262,7 @@ static void test_fields(void) {
   /* HDMA init: 12 + dmaCounter() at line 0 (timing.cpp:106, 104); line request 1104 on visible lines (timing.cpp:117-119) */
   CHECK(in->pos_base == 12 && in->pos_align_sign == 1 && in->pos_align_mask == 7 && in->on_line_first == 0 && in->every_line == 0, "HDMA init at 12 + (line 0 & 7)");
   CHECK(ln->pos_base == 1104 && ln->every_line == 1, "HDMA line request at 1104");
-  CHECK(r->line_clocks == 1364, "line 1364 (cpu.cpp:128)");
+  CHECK(r->line_clocks == 1364, "line 1364 (timing.cpp:128 counts 1364 per line; the PPUcounter itself is not in the copy)");
   /* seen: a request is checked at every step end; a read's last step is 4 clocks (cpu-memory.cpp:15-20, 41); a write or internal cycle is one step */
   CHECK(r->seen_check_read_lead == 4 && r->native_seen_read_lead == 4 && in->seen_check_read_lead == 4 && ln->seen_check_read_lead == 4 && in->native_seen_read_lead == 4 && ln->native_seen_read_lead == 4, "seen 4 before a read's end and at every cycle end");
   CHECK(dm->seen_check_read_lead == 0 && dm->native_seen_read_lead == 0, "a general DMA is raised by a write (io.cpp:236): seen at the write's end only");
