@@ -926,6 +926,16 @@ echo "=== device shape tables: S-CPU (math unit, H/V IRQ, NMI, beam flags, auto-
 "$OUT/scpu_timing_test" bsnes
 "$OUT/scpu_timing_test" fpga
 
+echo "=== device shape tables: SA-1 (arithmetic, bit port, timer, message/IRQ registers) ==="
+for REF in bsnes fpga; do
+"$CC" -std=gnu11 -O1 -Wall -Wextra -DSNESRECOMP_REF_UNUSED=0 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" -I "$ROOT/runner/src/snes/shapes" \
+    "$ROOT/tests/shapes/sa1_timing_test.c" "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/sa1_timing.c" \
+    "$ROOT/runner/src/snes/tier2_capture.c" "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/ram_code_track.c" \
+    -o "$OUT/sa1_timing_shapes_test"
+"$OUT/sa1_timing_shapes_test" $REF
+done
+
 echo "=== port wait (SPC700 port announcements, poll-loop plan) ==="
 for APU_NATIVE in 0 1; do
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_APU_NATIVE=$APU_NATIVE \
