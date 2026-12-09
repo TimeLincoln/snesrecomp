@@ -100,6 +100,45 @@ int main(void) {
   }
   CHECK(g->native.same_edge.defined && h->native.same_edge.defined, "same-edge rows");
 
+  /* (B2) an HDMA with a pending general DMA (gap 5). MesenCE is NOT stand-alone there: the $420B write sets DmaActive when it executes (SnesDmaController.cpp:422-426), so an HDMA that runs after it has
+   * needSync = !HasActiveDmaChannel() false (:258-263): no alignment, no tail (the nested charge). One delay flag (_dmaStartDelay) is armed by BOTH requests (BeginHdmaTransfer :364-371 and the write :430-433), a
+   * call that finds it up only clears it, and each call serves ONE of them, the HDMA first (:380-417): the DMA follows the HDMA by a whole CPU cycle, and a request arriving while the delay is up costs
+   * another cycle. The transcription below is the call loop alone (own flags, no table). */
+  CHECK(g->native.same_edge.shared_delay == 1 && h->native.same_edge.shared_delay == 0, "shared start delay on the host");
+  {
+    const DmaShape *gb2 = dma_shape_find(scpu_dma_shapes(SHAPE_REF_BSNES, &(unsigned){0}), 2, QM_UNIT_DMA_GENERAL);
+    CHECK(gb2 && !gb2->native.same_edge.shared_delay, "bsnes has no shared delay (HDMA first, then the DMA at the same edge)");
+    unsigned both = 0, nested = 0, alone = 0;
+    for (unsigned it = 0; it < 6000; it++) {
+      uint64_t st[12]; const unsigned n = 8 + rnd(4); uint64_t t = 0; const unsigned lens[3] = { 6, 8, 12 };
+      for (unsigned i = 0; i < n; i++) { st[i] = t; t += lens[rnd(3)]; }
+      const unsigned w = 1 + rnd(4);                                    /* the $420B write's cycle */
+      const int64_t dset = (int64_t)st[w + 1], fire = (int64_t)rnd((unsigned)st[n - 1]) ;
+      /* the transcription */
+      int hp = 0, dp = 0, delay = 0, hd = 0, dd = 0, act = 0; uint64_t hat = UINT64_MAX, dat = UINT64_MAX; int hn = 0;
+      for (unsigned i = 0; i < n; i++) {
+        if (!hd && !hp && fire <= (int64_t)st[i]) { hp = 1; delay = 1; }                 /* BeginHdmaTransfer */
+        if (!dd && !dp && dset <= (int64_t)st[i]) { dp = 1; act = 1; delay = 1; }        /* Write($420B): DmaActive, _dmaPending, _dmaStartDelay */
+        if (delay) { delay = 0; continue; }                                              /* ProcessPendingTransfers :386-389 */
+        if (hp) { hp = 0; hd = 1; hat = st[i]; hn = act; continue; }                     /* :391-393 */
+        if (dp) { dp = 0; dd = 1; dat = st[i]; }                                         /* :395 */
+      }
+      uint64_t ha, da; int tn;
+      const int ok = dma_shape_shared_start(g, st, n, fire, dset, &ha, &da, &tn);
+      CHECK(ok && ha == hat && da == dat && (ha == UINT64_MAX || tn == hn), "shared start: fire %lld write end %lld: sim hdma %llu dma %llu nested %d, table %llu %llu %d", (long long)fire, (long long)dset,
+            (unsigned long long)hat, (unsigned long long)dat, hn, (unsigned long long)ha, (unsigned long long)da, tn);
+      if (hat != UINT64_MAX && dat != UINT64_MAX) { both++; if (hn) nested++; else alone++; CHECK(hat != dat, "one request per call: never the same start"); }
+      CHECK(!dma_shape_shared_start(gb2, st, n, fire, dset, &ha, &da, &tn), "bsnes: no shared delay");
+    }
+    CHECK(both > 100 && nested > 100 && alone > 100, "the cases are exercised: both %u nested %u stand-alone %u", both, nested, alone);
+    /* a nested HDMA ahead of the DMA (the shared edge): its charge has no align step, and the DMA realigns from where the HDMA left the clock (SyncStartDma resets the counter) */
+    for (unsigned it = 0; it < 2000; it++) {
+      const uint64_t start = rnd(4096) * 2u, work = 8ull * (1 + rnd(12)), body = 8ull * (1 + rnd(30)); const unsigned sp = 8;
+      const uint64_t t1 = 8 + work, d0 = start + t1, align = 8 - (d0 & 7), cnt = align + 8 + body, want = t1 + cnt + (sp - cnt % sp);
+      CHECK(dma_shape_same_edge_halt(h, work, g, start, body, sp) == want, "shared edge total, nested HDMA then a realigned DMA");
+    }
+  }
+
   /* (C) fields -------------------------------------------------------------------------------------------------------------------------- */
   const HaltShape *r = H(HALT_ROLE_REFRESH), *in = H(HALT_ROLE_HDMA_INIT), *ln = H(HALT_ROLE_HDMA_LINE), *dm = H(HALT_ROLE_DMA_START);
   CHECK(r && in && ln && dm, "four halt rows");

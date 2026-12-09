@@ -25,6 +25,7 @@ uint64_t dma_shape_hash(uint64_t h, const DmaShape *s) {
     h = shape_hash_mix(h, n->landing.slot_step); h = shape_hash_mix(h, n->landing.channel_step);
     h = shape_hash_mix(h, n->nested.defined); h = shape_hash_mix(h, n->nested.align_grid); h = shape_hash_mix(h, n->nested.align_counts); h = shape_hash_mix(h, n->nested.setup_counts); h = shape_hash_mix(h, n->nested.tail);
     h = shape_hash_mix(h, n->same_edge.defined); h = shape_hash_mix(h, n->same_edge.rank); h = shape_hash_mix(h, n->same_edge.unaligned); h = shape_hash_mix(h, n->same_edge.realign);
+    if (n->same_edge.shared_delay) h = shape_hash_mix(h, 0x5d00 + n->same_edge.shared_delay);   /* only when set: the other models keep their hash */
     for (unsigned k = 0; k < 5; k++) { h = shape_hash_mix(h, n->device.conflict_tests[k][0]); h = shape_hash_mix(h, n->device.conflict_tests[k][1]); }
     h = shape_hash_mix(h, n->device.conflict_step); h = shape_hash_mix(h, (uint64_t)(int64_t)n->device.access_other_adjust);
   }
@@ -183,6 +184,20 @@ unsigned dma_shape_cx4_byte_clocks(const DmaShape *s, unsigned src, unsigned dst
 uint64_t dma_shape_same_edge_halt(const DmaShape *first, uint64_t first_work, const DmaShape *host, uint64_t start, uint64_t body, uint32_t preempted) {
   const uint64_t t1 = dma_shape_nested_clocks(first, start, first_work, NULL);
   return t1 + dma_shape_halt_clocks(host, start + t1, body, preempted, NULL, NULL);
+}
+
+int dma_shape_shared_start(const DmaShape *host, const uint64_t *start, unsigned n, int64_t hdma_fire, int64_t dma_set, uint64_t *hdma_at, uint64_t *dma_at, int *hdma_nested) {
+  *hdma_at = *dma_at = UINT64_MAX; *hdma_nested = 0;
+  if (!host->native.same_edge.shared_delay) return 0;
+  int hp = 0, dp = 0, delay = 0, hdone = 0, ddone = 0, dflag = 0;
+  for (unsigned i = 0; i < n; i++) {
+    if (!hp && !hdone && hdma_fire <= (int64_t)start[i]) { hp = 1; delay = 1; }
+    if (!dp && !ddone && dma_set <= (int64_t)start[i]) { dp = 1; dflag = 1; delay = 1; }
+    if (delay) delay = 0;
+    else if (hp) { hp = 0; hdone = 1; *hdma_at = start[i]; *hdma_nested = dflag; }
+    else if (dp) { dp = 0; ddone = 1; *dma_at = start[i]; }
+  }
+  return 1;
 }
 
 unsigned dma_shape_slot_edges(const DmaShape *s, uint64_t setup_end, unsigned slots, uint32_t slot, QmEdge *out, unsigned cap) {

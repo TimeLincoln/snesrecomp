@@ -69,6 +69,8 @@ typedef struct DmaNested {
  * the next unit's rounding; the unit after it realigns from the new position. */
 typedef struct DmaSameEdge {
   uint8_t defined, rank, unaligned, realign;
+  uint8_t shared_delay;     /* 1: the requests of both units arm ONE start delay (every arming costs a call that only clears it) and one request is served per call, the HDMA first
+                             * (MesenCE ProcessPendingTransfers, SnesDmaController.cpp:380-417); 0: each lands at its own edge, both at one edge when they coincide (bsnes). Hashed only when set. */
 } DmaSameEdge;
 /* (4) device-specific timing data of a DMA that numbers per slot cannot hold. */
 #define DMA_CT_ROM  (1u << 1)   /* memory classes of a conflict test: the BUS_MEM_* values of bus_timing.h as bits */
@@ -183,6 +185,11 @@ uint64_t dma_shape_nested_clocks(const DmaShape *nested, uint64_t at, uint64_t w
 uint64_t dma_shape_halt_clocks_nested(const DmaShape *host, uint64_t start, uint64_t body, uint32_t preempted, uint64_t nested_total, uint64_t nested_counted, uint64_t *setup_out, uint64_t *tail_out);
 /* `first` (lower same-edge rank) and `host` pending at the edge at absolute clock `start`: the first runs with its nested charge, the host then realigns from where the
  * first ended; returns the total stretch. */
+/* The shared start delay (same_edge.shared_delay = 1) played over the cycle starts start[0..n-1] (ascending): the HDMA request fired at hdma_fire and the general DMA's flags set at dma_set (the end of
+ * the $420B write's cycle) become pending at the first call at or after them; each arming sets the delay; a call clears the delay, or else serves the HDMA, or else the DMA. Returns the starts the HDMA
+ * and the DMA are served at (UINT64_MAX: not within the list) and sets *hdma_nested to 1 when the DMA's channel flag is already set when the HDMA runs (the write has executed: HDMA charged by its
+ * nested rule, no alignment and no tail, SnesDmaController.cpp:258-263 + :422-426) and 0 when it is not (stand-alone). Returns 0 when the shape has no shared delay. */
+int dma_shape_shared_start(const DmaShape *host, const uint64_t *start, unsigned n, int64_t hdma_fire, int64_t dma_set, uint64_t *hdma_at, uint64_t *dma_at, int *hdma_nested);
 uint64_t dma_shape_same_edge_halt(const DmaShape *first, uint64_t first_work, const DmaShape *host, uint64_t start, uint64_t body, uint32_t preempted);
 
 /* SA-1 normal DMA: device clocks of one byte of transfer `kind` (1 ROM->I-RAM, 2 ROM->BW-RAM, 3 I-RAM->BW-RAM, 4 BW-RAM->I-RAM): slot_by_kind plus conflict_step for each of the

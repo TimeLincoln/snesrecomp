@@ -87,8 +87,9 @@ static void build_fpga(void) {
  * costs one call (_dmaStartDelay, :364-371): it takes the bus at the SECOND call at or after the request: slots part, step 8, min_age 8; not in the set-up part (its only call is the set-up end,
  * which consumes the delay), not in the tail. bsnes: age 16 in the byte loop, the set-up end at age 1. (2) A refresh fires from Exec's 2-clock step (SnesMemoryManager.cpp:206-222) wherever the
  * clock is, align and tail included: ANY in all parts (bsnes: step ends). (3) An HDMA inside a DMA: no alignment, `8 + work` counted in the host counter, no tail (:258-263 needSync false) = the
- * bsnes nested charge without its align step. GAP: an HDMA that runs first at a shared edge with a pending DMA is stand-alone in MesenCE (own align and own tail, needSync true); the nested rule
- * cannot express both, the nested charge is used there. */
+ * bsnes nested charge without its align step. (4) An HDMA with a pending general DMA is NOT stand-alone: the $420B write sets DmaActive when it executes (:422-426), so an HDMA that runs after it has
+ * needSync false (:258-263) = the nested charge, and the two requests arm one start delay and are served one per call, the HDMA first (:364-371, :380-417): same_edge.shared_delay (the DMA follows by a
+ * whole cycle; dma_shape_shared_start). An HDMA that runs before the write is stand-alone (align and tail of its own). */
 static DmaShape s_scpu_mesence[2];
 static int s_mesence_built;
 static void build_mesence(void) {
@@ -97,7 +98,7 @@ static void build_mesence(void) {
   memset(&s_scpu_mesence[0].native, 0, sizeof s_scpu_mesence[0].native); memset(&s_scpu_mesence[1].native, 0, sizeof s_scpu_mesence[1].native);
   s_scpu_mesence[0].native = (DmaNative){
     .landing = { .land = { { DMA_LAND_NONE, DMA_LAND_STEP, DMA_LAND_NONE }, { DMA_LAND_ANY, DMA_LAND_ANY, DMA_LAND_ANY } }, .min_age = { { 0, 8, 0 }, { 0, 0, 0 } }, .slot_step = 8, .channel_step = 8 },
-    .same_edge = { 1, 1, 0, 1 }, .source = "MesenCE SnesDmaController.cpp:74-107,210-222,380-417, SnesMemoryManager.cpp:194-222" };
+    .same_edge = { 1, 1, 0, 1, 1 }, .source = "MesenCE SnesDmaController.cpp:74-107,210-222,380-417, SnesMemoryManager.cpp:194-222" };
   s_scpu_mesence[1].native = (DmaNative){
     .landing = { .land = { { DMA_LAND_NONE, DMA_LAND_NONE, DMA_LAND_NONE }, { DMA_LAND_ANY, DMA_LAND_ANY, DMA_LAND_ANY } } },
     .nested = { 1, 0, 0, 1, 0 }, .same_edge = { 1, 0, 1, 0 },
