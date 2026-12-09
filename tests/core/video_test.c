@@ -13,7 +13,11 @@
  *      backdrop color differs between rows 8 lines apart; sprite 0's tile is drawn at its moved position below line 100;
  *   2. rendering on vs off: the same frame checksum, WRAM and PPU hashes, S-CPU log hash and entry count, clock and steps; two rendering runs
  *      give the same picture hash;
- *   3. the frame dump: core_run_main --dump-frame N --dump-out PATH writes a PNG (256x224, RGB) whose pixels equal field N's. */
+ *   3. the frame dump: core_run_main --dump-frame N --dump-out PATH writes a PNG (256x224, RGB) whose pixels equal field N's;
+ *   4. the session (core_run_open / core_run_field / core_run_close; designs/host-video.md step B): each core_run_field completes one field;
+ *      the previous field's picture reaches the callback during it (the last one at close); the pictures and every result hash equal core_run_rom_video's; a session run past
+ *      CoreRunOpts.frames is ok and equals a batch run of that many fields; the host switches: --new-core-run --headless is the CLI,
+ *      --new-core-run alone is a session whose options (--model, --module, --blocks) are taken out of argv. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -189,11 +193,70 @@ static void test_model(const char *model, const uint8_t *rom) {
   free(px); free(s); free(off); free(on); free(on2);
 }
 
+/* 4. the session against the batch run */
+static void test_session(const char *model, const uint8_t *rom) {
+  Seen *batch = calloc(1, sizeof *batch), *sess = calloc(1, sizeof *sess);
+  CoreRunResult *rb = calloc(1, sizeof *rb), *rs = calloc(1, sizeof *rs), *rl = calloc(1, sizeof *rl), *rbl = calloc(1, sizeof *rbl);
+  CoreRunOpts o = { .frames = NF, .log_head = 4, .model = model };
+  CoreRunVideo vb = { 0, NULL, 0, on_field, batch, NULL }, vs = { 0, NULL, 0, on_field, sess, NULL };
+  CHECK(core_run_rom_video(rom, ROM_SIZE, &o, &vb, rb) == 1 && rb->ok);
+  CoreRunSession *s = core_run_open(rom, ROM_SIZE, &o, &vs, rs);
+  CHECK(s != NULL);
+  if (!s) { free(batch); free(sess); free(rb); free(rs); free(rl); free(rbl); return; }
+  for (unsigned f = 1; f <= NF; f++) {
+    CHECK(core_run_field(s) == 1 && rs->frames == f);
+    /* a field's picture is drawn when the PPU reaches the next field's line 0: during the next core_run_field */
+    CHECK(sess->last == f - 1);
+  }
+  core_run_close(s);
+  CHECK(sess->last == NF);
+  CHECK(rs->ok && rs->frames == NF);
+  CHECK(rs->frame_hash == rb->frame_hash && rs->log_hash == rb->log_hash && rs->log_entries == rb->log_entries && rs->clock == rb->clock && rs->steps == rb->steps);
+  CHECK(rs->picture_hash == rb->picture_hash && rs->fields_drawn == rb->fields_drawn && rs->nhead == rb->nhead && !memcmp(rs->head, rb->head, sizeof rs->head));
+  for (unsigned f = 2; f <= NF; f++) CHECK(sess->got[f] && batch->got[f] && !memcmp(sess->px[f], batch->px[f], sizeof sess->px[0]));
+  /* past CoreRunOpts.frames: ok, and the same as a batch of that many fields */
+  CoreRunOpts o2 = o; o2.frames = 2;
+  s = core_run_open(rom, ROM_SIZE, &o2, NULL, rl);
+  CHECK(s != NULL);
+  if (s) { for (unsigned f = 0; f < NF + 2; f++) core_run_field(s); core_run_close(s); }
+  CoreRunOpts o3 = o; o3.frames = NF + 2;
+  CHECK(core_run_rom(rom, ROM_SIZE, &o3, rbl) == 1);
+  CHECK(rl->ok && rl->frames == NF + 2 && rl->frame_hash == rbl->frame_hash && rl->log_hash == rbl->log_hash && rl->steps == rbl->steps);
+  printf("  [%s] session: %u fields, picture %016llx, frame %016llx\n", model, rs->frames, (unsigned long long)rs->picture_hash, (unsigned long long)rs->frame_hash);
+  free(batch); free(sess); free(rb); free(rs); free(rl); free(rbl);
+}
+
+/* the host's switches (host_main.c): --headless keeps the CLI; without it the options are taken out for the session */
+static void test_host_switches(const uint8_t *rom) {
+  char path[] = "/tmp/core_video_rom_XXXXXX";
+  const int fd = mkstemp(path);
+  CHECK(fd >= 0 && write(fd, rom, ROM_SIZE) == ROM_SIZE); close(fd);
+  char *cli[] = { "host", "--new-core-run", "--headless", "--frames", "2", path, NULL };
+  FILE *out = fopen("/dev/null", "w");
+  CHECK(core_run_main(6, cli, out) == 0);
+  fclose(out);
+  char *win[] = { "host", "--new-core-run", "--model", "fpga", "--module", "/x/m.so:sym", "--blocks", "1", "--exit-at-frame", "9", path, NULL };
+  CHECK(core_run_if_asked(11, win) == -1);
+  int argc = 11; CoreRunHostArgs a;
+  CHECK(core_run_session_args(&argc, win, &a) == 1);
+  CHECK(argc == 4 && !strcmp(win[0], "host") && !strcmp(win[1], "--exit-at-frame") && !strcmp(win[2], "9") && win[3] == path && win[4] == NULL);
+  CHECK(a.model && !strcmp(a.model, "fpga") && a.module && !strcmp(a.module, "/x/m.so:sym") && a.merged == 1);
+  char *plain[] = { "host", path, NULL };
+  argc = 2;
+  CHECK(core_run_if_asked(2, plain) == -1 && core_run_session_args(&argc, plain, &a) == 0 && argc == 2);
+  char *headless[] = { "host", "--new-core-run", "--headless", path, NULL };
+  argc = 4;
+  CHECK(core_run_session_args(&argc, headless, &a) == 0 && argc == 4);
+  unlink(path);
+}
+
 #ifndef CORE_VIDEO_TEST_SCENES_ONLY   /* tests/gpu/gpu_video_test.c includes the scenes (the ROM) */
 int main(void) {
   uint8_t *rom = make_rom();
   static const char *const models[] = { "bsnes", "fpga", "mesence" };
   for (unsigned i = 0; i < 3; i++) test_model(models[i], rom);
+  for (unsigned i = 0; i < 3; i++) test_session(models[i], rom);
+  test_host_switches(rom);
   free(rom);
   if (g_fail) { fprintf(stderr, "core video: %d failures\n", g_fail); return 1; }
   printf("core video: ok\n");
