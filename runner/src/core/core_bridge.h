@@ -38,8 +38,9 @@ void core_bridge_set_irq_mask(CoreBridge *b, int masked);
 void core_bridge_init(CoreBridge *b, CoreSched *s, CoreMember *m, CoreScpu *c);
 static inline const uint64_t *core_bridge_next(const CoreBridge *b) { return core_sched_next_ptr(b->s); }
 static inline uint64_t core_bridge_clock(const CoreBridge *b) { return core_log_clock(b->m->log); }
-/* The compiled code's compare: nonzero when an event is due before the clock plus `len` clocks, so the slow (segmenting) path must run. */
-static inline int core_bridge_due(const CoreBridge *b, uint64_t len) { return core_bridge_clock(b) + len > *core_bridge_next(b); }
+/* The compiled code's compare: nonzero when an event is due at or before the clock plus `len` clocks, so the slow (segmenting) path must run. An event due
+ * exactly at the end is served by the unit's end row (core_scpu_publish), as at a member end inside a block. */
+static inline int core_bridge_due(const CoreBridge *b, uint64_t len) { return core_bridge_clock(b) + len >= *core_bridge_next(b); }
 
 /* addr[i]: the 24-bit address of cycle i (n = the entry's cycle count); returns the clock after the instruction, or 0 on a bad shape id. */
 uint64_t core_bridge_publish_insn(CoreBridge *b, uint32_t shape_key, unsigned extras, const uint32_t *addr, unsigned n);
