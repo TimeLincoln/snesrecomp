@@ -213,6 +213,62 @@ uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c) {
   return core_log_clock(&c->log);
 }
 
+/* ---- the clock of an access inside the step (Q1) ---- */
+uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
+  if (!c->stepping || !c->nrec || !c->step_sched) return core_log_clock(&c->log) + point;
+  const unsigned k = c->nrec - 1;   /* the access being made is the last one recorded */
+  const S65Shape *sh = shape65_lookup(c->table, c->step_key, c->step_extras);
+  if (!sh || sh->sh.n > CORE_SCPU_MAX_CYCLES || k >= sh->sh.n) { core_fail("S-CPU: an access outside the shape entry"); return core_log_clock(&c->log) + point; }
+  const unsigned n = sh->sh.n;
+  uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0, at = 0;
+  for (unsigned i = 0; i < n; i++) {
+    if (i <= k) len[i] = (uint8_t)(c->rec[i].type == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, c->rec[i].addr, c->fast));
+    else len[i] = (uint8_t)c->model->internal_clocks;   /* placeholder: no edge at or before the access depends on it */
+    if (i < k) at += len[i];
+    total += len[i];
+  }
+  CoreInsnUnit *u = &c->prov;
+  memset(u, 0, sizeof *u);
+  uint32_t shape_len = 0;
+  u->nedge = shape65_edges_at(c->table, c->step_key, c->step_extras, len, u->edge, CORE_SCPU_MAX_EDGES, &shape_len);
+  if (u->nedge == ~0u || shape_len != total) { core_fail("S-CPU: edge expansion failed (access clock)"); return c->step_start + at + point; }
+  qm_unit_init(&u->insn.unit, &s_insn_ops, QM_UNIT_INSN, QM_PART_SCPU, c->step_start, total);
+  qm_unit_bind_device(&u->insn.unit, &c->part, QM_SHAPE_INSN, c->step_key);
+  u->insn.unit.shape_extras = c->step_extras;
+  u->insn.unit.prev_cycle_len = c->prev_cycle_len;
+  /* the walk of the segment driver over the pending events, without publishing or applying: interrupts without an edge are held aside
+   * (core_publish_unit), the first other event without an edge ends it, an edge after the point ends it */
+  const CoreSched *s = c->step_sched;
+  QmUnit *q = &u->insn.unit;
+  for (unsigned i = 0; i < s->npend; i++) {
+    QmEvent *ev = s->pend[i];
+    if (ev->due >= qm_unit_end(q)) break;
+    const QmKind kind = qm_kind(&ev->base);
+    const uint64_t edge = qm_unit_find_edge(q, ev->base.start, kind);
+    if (edge == QM_NO_EDGE) { if (qm_is_interrupt_kind(kind)) continue; break; }
+    if (edge > c->step_start + q->inserted + at + point) break;
+    q->published = edge - (c->step_start + q->inserted);
+    q->inserted += qm_event_length(ev);
+  }
+  const uint64_t clock = c->step_start + q->inserted + at + point;
+  if (CORE_CHECK && c->nacc < CORE_SCPU_MAX_CYCLES) { c->acc[c->nacc].cycle = k; c->acc[c->nacc].point = point; c->acc[c->nacc].clock = clock; c->nacc++; }
+  return clock;
+}
+/* Check builds: each clock handed out equals the published log's clock of that point (the last piece of the cycle holding it). */
+static void check_access_clocks(CoreScpu *c, size_t first) {
+  for (unsigned a = 0; a < c->nacc; a++) {
+    uint64_t body = 0, got = UINT64_MAX;
+    for (uint32_t i = 0; i < c->acc[a].cycle && i < c->unit.ncyc; i++) body += c->unit.cyc[i].len;
+    body += c->acc[a].point;
+    for (size_t i = first; i < c->log.count; i++) {
+      const QmEntry *e = &c->log.e[i];
+      if (e->kind != QM_UNIT_INSN || e->pos != c->acc[a].cycle) continue;
+      if (e->unit_offset <= body && body <= e->unit_offset + e->length) got = e->start + (body - e->unit_offset);
+    }
+    if (got != c->acc[a].clock) core_fail("S-CPU: an access clock differs from the published log");
+  }
+}
+
 /* ---- one step ---- */
 uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   Interp816 *cpu = c->cpu;
@@ -231,9 +287,11 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   c->last_pc24 = ((uint32_t)cpu->k << 16) | cpu->pc;
 
   /* 2. run it on the recording bus: the access list in bus order */
-  c->nrec = 0;
+  c->nrec = 0; c->nacc = 0;
   const int irq_open = !cpu->i;   /* the I flag the instruction starts with decides (SEI/CLI: bsnes samples before the flag changes) */
+  c->step_sched = s; c->step_start = core_log_clock(&c->log); c->step_key = key; c->step_extras = extras; c->stepping = 1;
   interp816_runOpcode(cpu);
+  c->stepping = 0;
   const S65Shape *sh = shape65_lookup(c->table, key, extras);
   if (!sh || sh->sh.n != c->nrec || c->nrec > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: the recorded cycles do not match the shape table entry"); return core_log_clock(&c->log); }
 
@@ -242,7 +300,9 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   if (!core_scpu_make_unit(c, key, extras, type, addr, c->nrec)) return core_log_clock(&c->log);
   /* idleIRQ (1b): armed here, decided at publication after the halts are placed; the variant's read of PC is the bus access interp816 made when it saw the interrupt */
   core_scpu_idle_arm(c, key, extras, irq_open);
+  const size_t first = c->log.count;
   const uint64_t end = core_scpu_publish(s, m, c);
+  if (CORE_CHECK && c->nacc) check_access_clocks(c, first);
   if (c->variant) c->bus.read(c->bus.ctx, c->unit.cyc[c->unit.ncyc - 1].addr);
   return end;
 }

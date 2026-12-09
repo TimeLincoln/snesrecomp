@@ -49,6 +49,11 @@ typedef struct CoreScpu {
   uint8_t idle_armed, idle_irq_open;         /* the unit made last may become the idleIRQ variant at publication (core_scpu_idle_arm); an IRQ counts only when unmasked */
   uint8_t variant;                           /* the unit published last was re-formed as the variant (its last cycle a read of PC) */
   CoreInsnUnit unit;                         /* the unit of the step in progress (one at a time per S-CPU) */
+  /* the step in progress, for core_scpu_access_clock: its scheduler, start clock and shape entry (stepping: inside interp816_runOpcode) */
+  CoreSched *step_sched; uint64_t step_start; uint32_t step_key; unsigned step_extras; uint8_t stepping;
+  struct { uint32_t cycle, point; uint64_t clock; } acc[CORE_SCPU_MAX_CYCLES];   /* the clocks handed out in this step (checked after publication) */
+  unsigned nacc;
+  CoreInsnUnit prov;                         /* scratch: the provisional unit of core_scpu_access_clock */
 } CoreScpu;
 
 /* Create the S-CPU on `bus` under `model` (NULL: the selected model). Registers nothing. 0 on failure. */
@@ -71,6 +76,13 @@ uint64_t core_scpu_run(CoreSched *s, CoreMember *m, CoreScpu *c, uint64_t until)
  * (qm_unit_interrupt_taken: the model's sample point, locks, the end shifted by the halts placed) and re-forms the last cycle as a read of PC. Per instruction and in
  * composed blocks the choice is the same (a block that pending halts and interrupts could not both cut exactly is published member by member: core_bridge.h). */
 void core_scpu_idle_arm(CoreScpu *c, uint32_t key, unsigned extras, int irq_open);
+/* The clock of the bus access being made now (called from inside the bus during a step), at `point` clocks into its bus cycle: the step's
+ * start + the cycles recorded so far + the lengths of the scheduled halts that publication will place at an allowed edge at or before that
+ * point (spec 3.2 / bus-wrapper.md Q1: the same find_edge, on a provisional unit whose cycles after the access take placeholder lengths:
+ * edges up to the access depend only on the cycles before it). An access outside a step gets the log clock + point. In check builds
+ * the published log is compared after publication (core_fail on a difference). The caller says which point matters (a read's sample
+ * point from its event table, 0 for a cycle start); no timing number lives here. */
+uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point);
 /* Interrupt events whose take callback raises the line in interp816 (taken at the next instruction edge by the entry unit). */
 void core_scpu_irq_init(CoreInterruptEvent *e, CoreScpu *c, QmKind kind, uint64_t due, uint8_t level);
 extern const QmParticipantOps core_scpu_ops;

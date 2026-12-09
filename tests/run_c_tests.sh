@@ -1000,7 +1000,7 @@ CORE_CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -Wno-unused-parameter -DSNESRECO
 # the S-CPU wrapper, bridge and save framework: every core file plus the 65816 tables and interp816
 # the core without the board (core_board.c links the cart leaf, which only the board harness pulls from the runner library)
 CORE_NO_BOARD=$(ls "$CORE_SRC"/core_*.c | grep -v "/core_board\.c$")
-for t in scpu bridge bridge_irq save idle_irq startup_log; do
+for t in scpu bridge bridge_irq save idle_irq startup_log access_clock; do
     "$CC" $CORE_CFLAGS "$ROOT/tests/core/${t}_test.c" $CORE_NO_BOARD \
         "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
         "$SHP/shape_registry.c" "$SHP/dma_shape.c" "$SHP/scpu_dma_shapes.c" "$SHP/halt_shapes.c" "$SHP/bus_timing.c" "$SHP/dev_shape.c" "$SHP/scpu_timing.c" \
