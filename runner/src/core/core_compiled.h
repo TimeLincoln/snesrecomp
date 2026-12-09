@@ -22,7 +22,7 @@
 #include "core_bridge.h"
 #include "core_block_table.h"
 
-#define CE_ABI 2u
+#define CE_ABI 3u
 
 enum {
   CE_EXIT_NONE = 0,
@@ -41,7 +41,9 @@ const char *ce_exit_name(int code);
 typedef struct CeEntry { uint32_t key; uint32_t label; } CeEntry;              /* key = CE_ENTRY_KEY(pc24, e, m, x); sorted by key */
 #define CE_ENTRY_KEY(pc24, e, m, x) (((uint32_t)(pc24) << 3) | ((uint32_t)((e) != 0) << 2) | ((uint32_t)((m) != 0) << 1) | (uint32_t)((x) != 0))
 typedef struct CeBlock { uint32_t first_label; uint16_t members; int16_t range; } CeBlock;   /* per block of the module's block table */
-typedef struct CeRange { uint32_t base; uint32_t length; const uint8_t *bytes; } CeRange;   /* tracked code: base is a 24-bit address */
+/* tracked code: base is a 24-bit address. live (NULL: none): per byte, nonzero for a live operand byte (C42, cfg live_operand/mod_operand): the
+ * program rewrites it and the compiled code reads it at run time, so it is neither checked nor a code write */
+typedef struct CeRange { uint32_t base; uint32_t length; const uint8_t *bytes; const uint8_t *live; } CeRange;
 typedef struct CeLabel { uint32_t pc24; int16_t range; uint16_t block_member; } CeLabel;   /* per label */
 
 struct CeCtx;

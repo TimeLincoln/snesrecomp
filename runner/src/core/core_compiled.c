@@ -21,7 +21,7 @@ static void trk_write(void *ctx, uint32_t a, uint8_t v) {
   CeCtx *x = ctx;
   for (uint32_t r = 0; r < x->mod->nrange; r++) {
     const CeRange *g = &x->mod->range[r];
-    if (a - g->base < g->length) { x->gen[r]++; if (x->running) { x->exit_req = 1; x->limit = 0; } }
+    if (a - g->base < g->length && !(g->live && g->live[a - g->base])) { x->gen[r]++; if (x->running) { x->exit_req = 1; x->limit = 0; } }
   }
   x->inner.write(x->inner.ctx, a, v);
 }
@@ -32,6 +32,7 @@ static int range_ok(CeCtx *x, int r) {
   const CeRange *g = &x->mod->range[r];
   for (uint32_t i = 0; i < g->length; i++) {
     uint8_t b;
+    if (g->live && g->live[i]) continue;
     if (!x->inner.peek(x->inner.ctx, (g->base + i) & 0xffffffu, &b) || b != g->bytes[i]) return 0;
   }
   x->gen_ok[r] = x->gen[r];

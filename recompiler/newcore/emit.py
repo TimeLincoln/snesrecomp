@@ -507,6 +507,17 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
         if mi != len(b.members):
             raise ValueError(f"block {bi}: {len(b.members)} members but {mi} labels")
         blocks_c.append((first, mi, r))
+    # live operands (C42): immediates only (the key stays the immediate opcode's, frontend.md); their bytes are masked out of the tracked ranges
+    live_bytes: Dict[int, set] = {}
+    for (vk, k, pc24, r, bi, mi) in labels:
+        if pc24 not in opts.live_pcs or mi and nodes[vk][k].opcode == 0x00:
+            continue
+        ins = nodes[vk][k]
+        if ops65.OPS[ins.opcode][1] not in ("imm", "immx", "imm8"):
+            raise ValueError(f"live operand at {pc24:06X}: {ops65.OPS[ins.opcode][0]} {ops65.OPS[ins.opcode][1]} has no immediate")
+        if r >= 0:
+            for i in range(1, ops65.length(ins.opcode, k.m, k.x, k.e)):
+                live_bytes.setdefault(r, set()).add((pc24 & 0xFF0000) | ((pc24 + i) & 0xFFFF))
     entries: Dict[int, int] = {}
     for n, (vk, k, pc24, r, bi, mi) in enumerate(labels):
         ek = (pc24 << 3) | (k.e << 2) | ((1 if (k.e or k.m) else 0) << 1) | (1 if (k.e or k.x) else 0)
@@ -679,8 +690,11 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
     w("};")
     for n, (b, d) in enumerate(ranges):
         w(f"static const uint8_t {name}_range{n}[{max(1, len(d))}] = {{ {', '.join(str(v) for v in d) or '0'} }};")
+        if n in live_bytes:
+            mask = [1 if (b + i) in live_bytes[n] else 0 for i in range(len(d))]
+            w(f"static const uint8_t {name}_live{n}[{max(1, len(d))}] = {{ {', '.join(str(v) for v in mask)} }};")
     w(f"static const CeRange {name}_range[{max(1, len(ranges))}] = {{")
-    out += [f"  {{ {_hex(b)}, {len(d)}u, {name}_range{n} }}," for n, (b, d) in enumerate(ranges)] or ["  { 0, 0, 0 },"]
+    out += [f"  {{ {_hex(b)}, {len(d)}u, {name}_range{n}, {name + '_live' + str(n) if n in live_bytes else '0'} }}," for n, (b, d) in enumerate(ranges)] or ["  { 0, 0, 0, 0 },"]
     w("};")
     w(f"static int {name}_run(CeCtx *x, uint32_t label) {{")
     w("  Interp816 *const cpu = x->cpu;")
