@@ -583,6 +583,12 @@ uint8_t interp816_getFlags(Interp816* cpu) {
   return val;
 }
 
+/* bsnes decides an IRQ at the last cycle of SEI, CLI, PLP, REP and SEP with the I flag from before the instruction changes it.
+ * Called by those opcodes just before the flag changes (cpu->pc is already the next slot): records the old I for that slot. */
+static inline void interp816_sampleIrq(Interp816* cpu) {
+  if(cpu->irqWanted) cpu->irqSample = ((uint32_t)(cpu->i ? 2 : 1) << 24) | ((uint32_t)cpu->k << 16) | cpu->pc;
+}
+
 void interp816_setFlags(Interp816* cpu, uint8_t val) {
   cpu->n = val & 0x80;
   cpu->v = val & 0x40;
@@ -1765,7 +1771,9 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
       break;
     }
     case 0x28: { // plp imp
-      interp816_setFlags(cpu, interp816_pullByte(cpu));
+      const uint8_t p = interp816_pullByte(cpu);
+      interp816_sampleIrq(cpu);
+      interp816_setFlags(cpu, p);
       break;
     }
     case 0x29: { // and imm(m)
@@ -2077,7 +2085,7 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
       break;
     }
     case 0x58: { // cli imp
-      if(cpu->irqWanted) cpu->irqSample = ((uint32_t)(cpu->i ? 2 : 1) << 24) | ((uint32_t)cpu->k << 16) | cpu->pc;  // bsnes: decided with I from before
+      interp816_sampleIrq(cpu);  // bsnes: decided with I from before
       cpu->i = false;
       break;
     }
@@ -2276,7 +2284,7 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
       break;
     }
     case 0x78: { // sei imp
-      if(cpu->irqWanted) cpu->irqSample = ((uint32_t)(cpu->i ? 2 : 1) << 24) | ((uint32_t)cpu->k << 16) | cpu->pc;  // bsnes: decided with I from before
+      interp816_sampleIrq(cpu);  // bsnes: decided with I from before
       cpu->i = true;
       break;
     }
@@ -2741,7 +2749,9 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
       break;
     }
     case 0xc2: { // rep imm(s)
-      interp816_setFlags(cpu, interp816_getFlags(cpu) & ~interp816_readOpcode(cpu));
+      const uint8_t mask = interp816_readOpcode(cpu);
+      interp816_sampleIrq(cpu);
+      interp816_setFlags(cpu, interp816_getFlags(cpu) & ~mask);
       break;
     }
     case 0xc3: { // cmp sr
@@ -2933,7 +2943,9 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
       break;
     }
     case 0xe2: { // sep imm(s)
-      interp816_setFlags(cpu, interp816_getFlags(cpu) | interp816_readOpcode(cpu));
+      const uint8_t mask = interp816_readOpcode(cpu);
+      interp816_sampleIrq(cpu);
+      interp816_setFlags(cpu, interp816_getFlags(cpu) | mask);
       break;
     }
     case 0xe3: { // sbc sr
