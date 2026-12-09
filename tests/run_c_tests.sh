@@ -1428,7 +1428,7 @@ echo "=== Cx4 signal wait hookup ==="
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/cart/signal_wait_chips_test.c" \
     "$ROOT/runner/src/snes/dsp1_hle.c" "$ROOT/runner/src/snes/snes_other.c" \
-    "$ROOT/runner/src/snes/sa1.c" "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/snes/sa1.c" "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/ram_code_track.c" \
     -lm -o "$OUT/signal_wait_chips_test"
 "$OUT/signal_wait_chips_test"
 
