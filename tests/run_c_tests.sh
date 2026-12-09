@@ -1688,6 +1688,18 @@ echo "=== Cx4 shape table (generated from the core, per timing reference) ==="
     -lm -o "$OUT/cx4_shapes_test"
 "$OUT/cx4_shapes_test"
 
+
+echo "=== Cx4 mesence table (rules of MesenCE's Cx4::Exec) vs an independent model of its Step/bus machine, and vs the bsnes and fpga tables ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O2 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/shapes/cx4_mesence_test.c" \
+    "$ROOT/runner/src/snes/shapes/cx4_mesence.c" \
+    "$ROOT/runner/src/snes/shapes/cx4_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/shape_registry.c" \
+    "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
+    "$ROOT/runner/src/snes/cx4.c" \
+    -lm -o "$OUT/cx4_mesence_test"
+"$OUT/cx4_mesence_test"
 echo "=== DSP-1 shape table (generated from the LLE core, per timing reference) ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
