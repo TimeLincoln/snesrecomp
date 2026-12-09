@@ -34,7 +34,10 @@ static uint64_t fnv(uint64_t h, const void *p, size_t n) { const uint8_t *b = p;
 static void drain(CoreCursor *cur, CoreLog *log, CoreRunResult *r, unsigned want_head, FILE *dump) {
   QmEntry e;
   while (core_cursor_next(cur, &e)) {
-    if (r->nhead < want_head) r->head[r->nhead++] = e;
+    if (r->nhead < want_head) {   /* field by field: the padding of a copied entry is whatever the producer's stack held (the head is compared with memcmp) */
+      QmEntry *h = &r->head[r->nhead++]; memset(h, 0, sizeof *h);
+      h->start = e.start; h->length = e.length; h->unit_offset = e.unit_offset; h->pos = e.pos; h->arg = e.arg; h->kind = e.kind; h->producer = e.producer; h->reserved = e.reserved;
+    }
     if (dump) fprintf(dump, "E %llu %llu %02x %06x %u\n", (unsigned long long)e.start, (unsigned long long)e.length, (unsigned)e.kind, (unsigned)e.arg, (unsigned)e.reserved);
     const uint64_t f[5] = { e.start, e.length, e.kind, e.arg, e.reserved };
     r->log_hash = fnv(r->log_hash, f, sizeof f);
@@ -312,6 +315,16 @@ CoreRunSession *core_run_open(const uint8_t *rom, size_t len, const CoreRunOpts 
     Cart *cart = ss->b->cart; const int sa1 = cart && cart_has_sa1(cart);
     core_reftrace_poweron(ss->rt, ss->b->wram, sizeof ss->b->wram, cart ? cart->ram : NULL, cart ? cart->ramSize : 0,
                           sa1 ? sa1_cpu_memory_ptr(cart->sa1, 0, 0x3000) : NULL, sa1 ? 0x800 : 0, sa1);
+  }
+  /* the S-CPU's reset entry (the execution model's), after the power-on images: the first instruction follows it, in either tier. A state load
+   * (core_run_load_state) replaces everything it did. The reference trace starts at its end (the references' anchor). */
+  if (!core_scpu_reset_entry(ss->s, &ss->s->member[0], ss->c) || s_failed) {
+    snprintf(r->fail, sizeof r->fail, "the reset entry failed%s%s", s_failed ? ": " : "", s_fail); session_free(ss); return NULL;
+  }
+  step_end(&ss->k);
+  if (ss->rt) {
+    CoreBeam bm; core_ppu_beam_at(ss->p, core_log_clock(&ss->c->log), &bm);
+    core_reftrace_anchor(ss->rt, ss->c->cpu, bm.v, (unsigned)(core_log_clock(&ss->c->log) - bm.line_start));
   }
   return ss;
 }

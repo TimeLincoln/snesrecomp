@@ -82,14 +82,17 @@ static uint8_t *make_rom(uint16_t poll) {
   sta(&a, 0xa5, 0x3000); sta(&a, 0x5a, 0x6000);
   /* multiply: $1234 * $0056 */
   e3(&a, 0x9c, 0x2250); sta(&a, 0x34, 0x2251); sta(&a, 0x12, 0x2252); sta(&a, 0x56, 0x2253); e3(&a, 0x9c, 0x2254);
+  e1(&a, 0xea); e1(&a, 0xea);   /* NOP NOP: past the unit's latency (mesence 5 SA-1 cycles) whatever the bus phase; the reads test the path, not the latency */
   for (unsigned i = 0; i < 4; i++) copy(&a, (uint16_t)(0x2306 + i), (uint16_t)(0x3010 + i));
   /* divide: 1000 / 7 */
   sta(&a, 0x01, 0x2250); sta(&a, 0xe8, 0x2251); sta(&a, 0x03, 0x2252); sta(&a, 0x07, 0x2253); e3(&a, 0x9c, 0x2254);
+  e1(&a, 0xea); e1(&a, 0xea);
   for (unsigned i = 0; i < 4; i++) copy(&a, (uint16_t)(0x2306 + i), (uint16_t)(0x3014 + i));
   /* cumulative sum: 3*4 + 10*10 */
   sta(&a, 0x02, 0x2250);
   sta(&a, 0x03, 0x2251); e3(&a, 0x9c, 0x2252); sta(&a, 0x04, 0x2253); e3(&a, 0x9c, 0x2254);
   sta(&a, 0x0a, 0x2251); e3(&a, 0x9c, 0x2252); sta(&a, 0x0a, 0x2253); e3(&a, 0x9c, 0x2254);
+  e1(&a, 0xea); e1(&a, 0xea);
   copy(&a, 0x2306, 0x3018);
   /* DMA ROM ($00:9000) -> I-RAM $0100, 16 bytes; writing DDA's high byte starts it */
   sta(&a, 0x80, 0x2230);

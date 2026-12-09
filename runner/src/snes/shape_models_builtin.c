@@ -63,8 +63,17 @@ static const S65Override k_fpga_insn[] = {
     S65_OV_BEHAVIOR, S65_OVK_REPLACE, 0x1f, 0, k_fpga_ov_wai, sizeof k_fpga_ov_wai, "FIII", NULL },
 };
 
+/* The reset entries (execution model; behavior references only, nothing copied). */
+static const ShapeResetEntry k_bsnes_reset = { 22, 0, 1, 0, 0, 0x01ff, 0x34,
+  "bsnes sfc/cpu/cpu.cpp main() resetPending: 22 x step<6,0>() (no bus cycle, no DMA edge), then interrupt() (processor/wdc65816/instruction.cpp:1-14) from "
+  "power() (wdc65816.cpp:17-35: PC 000000, S 01FF, P 34, E 1): read(PC), idle(), push PC.h, PC.l, P & ~0x10 (memory.cpp:39-42: written; E: S.l--), read 00FFFC/D" };
+static const ShapeResetEntry k_fpga_reset = { 1, 150, 1, 1, 3, 0x0100, 0x34,
+  "facts/fpga-reset-points.md (MiSTer 3ac236a, GHDL whole-console bench): CPU.vhd:268-305 holds the 65C816 150 clocks after RST_N; a partial 3-clock fetch of "
+  "00:0000 (the 8-clock divider runs from the release), an internal cycle, three pushes as reads with the write suppressed (P65C816.vhd:467-472) from SP 0100 "
+  "(:267), the vector reads (:588-590): the first opcode after 199 clocks, S 01FD, P 34 (:366)" };
+
 static ShapeModel k_bsnes = { "bsnes", k_scpu_bus, sizeof k_scpu_bus / sizeof k_scpu_bus[0], 6, k_bsnes_rules, sizeof k_bsnes_rules / sizeof k_bsnes_rules[0],
-                              "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0, 0, 0 };   /* stopped: bsnes instructionStop `L idle()`: internal cycles */
+                              "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0, 0, 0, &k_bsnes_reset };   /* stopped: bsnes instructionStop `L idle()`: internal cycles */
 static ShapeModel k_fpga = { "fpga", k_scpu_bus, sizeof k_scpu_bus / sizeof k_scpu_bus[0], 6, k_fpga_rules, sizeof k_fpga_rules / sizeof k_fpga_rules[0],
                              "MiSTer FPGA core (timing axis). Differs from bsnes in: a refresh takes the bus at cycle ends only (request 526 + (line_start & 7)); HDMA is seen at one point, "
                              "cycle start + 3 clocks, and the line request is the HBLANK rise at 1092; DMA set-up 2, body at t = 7 mod 8, HDMA fixed part 9, refresh counted in the "
@@ -73,7 +82,7 @@ static ShapeModel k_fpga = { "fpga", k_scpu_bus, sizeof k_scpu_bus / sizeof k_sc
                              "measured: the HDMA init edge and HDMA arriving while a general DMA is pending (taken to use the same mid-cycle sampling). A start-relative check of the "
                              "previous unit's last cycle needs that cycle's length (QmUnit.prev_cycle_len): known after an interpreted/compiled instruction, unknown (0) after a "
                              "block or a load, where such a request lands one cycle late. 65816 cycle list: WAI is the fetch and three internal cycles (FPGA_WAI_THREE_INTERNALS, measured)",
-                             0, 0, NULL, k_fpga_insn, sizeof k_fpga_insn / sizeof k_fpga_insn[0], 0, 0, 0 };   /* stopped: 6-clock internal cycles (facts/wai-fpga-sim.md) */
+                             0, 0, NULL, k_fpga_insn, sizeof k_fpga_insn / sizeof k_fpga_insn[0], 0, 0, 0, &k_fpga_reset };   /* stopped: 6-clock internal cycles (facts/wai-fpga-sim.md) */
 
 #include "mesence_model.inc"   /* k_mesence */
 

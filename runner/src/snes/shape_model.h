@@ -57,6 +57,20 @@ typedef struct ShapeCutRule {
   const char *source;        /* "observed" (from interp816) or the citation of the evidence */
 } ShapeCutRule;
 
+/* The S-CPU's reset entry (power-on), execution-model data (spec 6.2: the sequence, the latency out of reset, the register state): the run starts with it
+ * (core_scpu_reset_entry). A hold of `hold_steps` steps, each one internal cycle of the COST model (hold_step_clocks 0) or a step of `hold_step_clocks`
+ * master clocks (a latency of the model: no bus cycle); then, with `entry`, the 65816 reset sequence: read of PC (000000), an internal cycle, three
+ * pushes at S in emulation mode (S.l--) written (push_reads 0) or made as reads with the write suppressed (push_reads 1), the vector reads 00FFFC/00FFFD.
+ * Every bus and internal cycle's length is the cost model's, except a partial first cycle (`first_clocks`, a divider phase of the model; 0 = full).
+ * Without `entry` the PC comes from the vector without a bus cycle. After it: S as the pushes leave it (s_reset - 3, or s_reset), P = p_reset, E = 1,
+ * D = DB = PB = 0. */
+typedef struct ShapeResetEntry {
+  uint16_t hold_steps; uint8_t hold_step_clocks;
+  uint8_t entry, push_reads, first_clocks;
+  uint16_t s_reset; uint8_t p_reset;
+  const char *source;
+} ShapeResetEntry;
+
 typedef struct ShapeModel {
   const char *name;
   const ShapeBusRule *bus; unsigned nbus; uint8_t internal_clocks;
@@ -70,6 +84,7 @@ typedef struct ShapeModel {
   /* The stopped CPU (after STP; the 65816 table's STP_IDLE entry, one step per publication), timing data: */
   uint8_t stop_clocks;          /* the clocks of one stopped step when it is not an internal cycle (MesenCE: 4); 0 = one internal cycle (internal_clocks) */
   uint64_t stop_blocked;        /* QM_EVENT_BIT()s of the event kinds that never land while stopped (MesenCE: HDMA and DMA); 0 = the internal cycle's rows */
+  const ShapeResetEntry *reset; /* the S-CPU reset entry (execution model); NULL: none (the run starts at the vector at clock 0) */
 } ShapeModel;
 /* The model is experimental: built from a third-party emulator's source (user, 2026-12-08), referee = that emulator, not verified against hardware. */
 #define SHM_F_EXPERIMENTAL 0x1u

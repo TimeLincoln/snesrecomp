@@ -78,9 +78,12 @@ static void check_pair(const char *what, const char *model, const Doc *d, const 
   CHECK(wram[0x1fd] == d->w1fd && wram[0x1fe] == 0 && wram[0x1ff] == 0);
   CHECK(core_run_field(s));
   /* the log from clock 0: the entry's cycles, then the first instruction (SEI's fetch at $008000) at the documented clock */
-  unsigned bad = 0, i = 0; uint64_t t = 0;
-  for (; i < d->nseq && i < r->nhead; i++) {
-    const QmEntry *e = &r->head[i];
+  unsigned bad = 0, i = 0, j = 0; uint64_t t = 0;
+  for (; i < d->nseq && j < r->nhead; i++, j++) {
+    QmEntry m = r->head[j];   /* a long hold under another model's cut rules may be published in pieces (core_scpu.c reset_hold): one hold */
+    while (d->seq[i].k == 'I' && kind_of(&m) == 'I' && m.length < d->seq[i].len && j + 1 < r->nhead && kind_of(&r->head[j + 1]) == 'I'
+           && r->head[j + 1].start == m.start + m.length) m.length += r->head[++j].length;
+    const QmEntry *e = &m;
     if (kind_of(e) != d->seq[i].k || (d->seq[i].k != 'I' && e->arg != d->seq[i].a) || e->length != d->seq[i].len || e->start != t) {
       if (!bad++) fprintf(stderr, "  [%s] log entry %u: %c %06x len %llu at %llu, documented %c %06x len %u at %llu\n", what, i, kind_of(e), (unsigned)e->arg,
                           (unsigned long long)e->length, (unsigned long long)e->start, d->seq[i].k, (unsigned)d->seq[i].a, d->seq[i].len, (unsigned long long)t);
@@ -89,7 +92,7 @@ static void check_pair(const char *what, const char *model, const Doc *d, const 
   }
   CHECK(i == d->nseq && !bad);
   if (d->nseq < 32 || d == &k_fpga || d == &k_bsnes) {   /* the whole entry is in the head: the next entry is the first instruction's fetch */
-    const QmEntry *e = i < r->nhead ? &r->head[i] : NULL;
+    const QmEntry *e = j < r->nhead ? &r->head[j] : NULL;
     CHECK(e && kind_of(e) == 'R' && e->arg == 0x008000 && e->start == d->clock);
   }
   core_run_close(s);

@@ -19,7 +19,7 @@
  *   F n x=H:N c=H:N v=H:N wram= vram= cgram= oam= sram= iram= pic= beam=v,h input=   at each field end of the runner (the first step end whose beam
  *                             line is below the previous one), into DIGEST_FILE; pic: FNV over 256x224 16-bit r<<10|g<<5|b (5-bit, brightness
  *                             applied) of the field the host video last drew.
- * The anchor: the first step after interp816_reset (the references: the end of the reset entry). Interpreted runs only (a module is refused). */
+ * The anchor: the end of the S-CPU's reset entry (core_reftrace_anchor; the references': the same point). Interpreted runs only (a module is refused). */
 #ifndef CORE_REFTRACE_H
 #define CORE_REFTRACE_H
 #include <stdint.h>
@@ -37,6 +37,8 @@ void core_reftrace_free(CoreRefTrace *t);
 void core_reftrace_wrap_bus(CoreRefTrace *t, CoreBus *bus);
 /* Power-on images into the memories given (NULL / 0: none on this board); the "H image" lines. */
 void core_reftrace_poweron(CoreRefTrace *t, uint8_t *wram, size_t wram_size, uint8_t *sram, size_t sram_size, uint8_t *iram, size_t iram_size, int sa1);
+/* The anchor (the end of the S-CPU's reset entry): records before it are dropped (the references' records start there); the "H anchor" line. */
+void core_reftrace_anchor(CoreRefTrace *t, struct Interp816 *cpu, unsigned v, unsigned h);
 /* An H line into the digest file. */
 void core_reftrace_note(CoreRefTrace *t, const char *line);
 /* X: the CPU's registers at an instruction or interrupt edge (the cycles published up to it first: C records). */

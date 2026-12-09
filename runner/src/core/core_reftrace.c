@@ -27,9 +27,11 @@ struct CoreRefTrace {
   int read_mark; unsigned gframes;
   RefStep *steps; size_t nsteps, next; uint16_t held[4]; int have_input, port2_none;
   const char *wram, *sram, *iram;
+  int anchored;                            /* records start at the anchor */
 };
 
 static void line(CoreRefTrace *t, int s, const char *b, int n) {
+  if (!t->anchored) return;
   t->h[s] = fnv(t->h[s], b, (size_t)n); t->n[s]++;
   if (t->str && t->field + 1 >= t->from && t->field + 1 < t->from + t->count) fwrite(b, 1, (size_t)n, t->str);
 }
@@ -105,6 +107,13 @@ void core_reftrace_free(CoreRefTrace *t) {
   if (t->dig) fclose(t->dig);
   if (t->str) fclose(t->str);
   free(t->steps); free(t);
+}
+static void drain(CoreRefTrace *t);
+void core_reftrace_anchor(CoreRefTrace *t, Interp816 *cpu, unsigned v, unsigned h) {
+  drain(t);   /* the entry's cycles: dropped (line() is off until here) */
+  t->pend = 0; t->first = 1; t->anchored = 1;
+  fprintf(t->dig, "H anchor pc=%06x beam=%u,%u\n", ((unsigned)cpu->k << 16) | cpu->pc, v, h);
+  fflush(t->dig);
 }
 void core_reftrace_note(CoreRefTrace *t, const char *l) { fprintf(t->dig, "H %s\n", l); fflush(t->dig); }
 

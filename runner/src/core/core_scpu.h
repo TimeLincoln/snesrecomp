@@ -129,6 +129,9 @@ int core_scpu_samples_i_before(unsigned op);   /* SEI CLI PLP REP SEP: the five 
 uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c);
 /* One instruction (or interrupt entry) published through the scheduler; returns the clock after it. */
 uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c);
+/* The reset entry of the run's execution model (ShapeModel.reset): published before the first instruction (core_run_open), its cycles' lengths the cost
+ * model's; leaves the registers as the model's reset does (S, P, E, D, DB, PB, PC). A model without one: nothing (the run starts at clock 0). 0: failed. */
+int core_scpu_reset_entry(CoreSched *s, CoreMember *m, CoreScpu *c);
 /* Step until the clock reaches `until`; returns the clock. The one compare per step is against the scheduler's next value. */
 uint64_t core_scpu_run(CoreSched *s, CoreMember *m, CoreScpu *c, uint64_t until);
 /* bsnes's idleIRQ (spec 5.3 cut rules; shape65.h S65_X_IRQ). Arm the unit made last (core_scpu_make_unit, nominal entry `key`/`extras`) when the instruction is one of the
