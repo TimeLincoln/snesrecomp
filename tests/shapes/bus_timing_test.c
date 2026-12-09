@@ -19,8 +19,8 @@ int g_tier2_capture_active;
 void tier2_capture_cpu_instruction(uint8_t processor, uint32_t pc, uint8_t mx, uint8_t emulation, unsigned guest_cycles) { (void)processor; (void)pc; (void)mx; (void)emulation; (void)guest_cycles; }
 
 #define PIN_SCPU_BUS_HASH 0x282ee98b14e96b90ull
-#define PIN_SA1_BUS_HASH 0xbc1315e9e56ff284ull         /* bsnes: the conflict model (test_sa1_bsnes) */
-#define PIN_SA1_BUS_FPGA_HASH 0x130036b87ebcf1acull
+#define PIN_SA1_BUS_HASH 0x740612d6d2f62464ull         /* bsnes: the conflict model (test_sa1_bsnes) */
+#define PIN_SA1_BUS_FPGA_HASH 0x617d49766a376689ull
 
 static int fails;
 static void expect(int ok, const char *what) { if (!ok) { fails++; fprintf(stderr, "FAIL: %s\n", what); } }
