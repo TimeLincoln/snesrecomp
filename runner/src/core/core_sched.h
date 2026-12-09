@@ -27,6 +27,7 @@ typedef struct CoreSched {
   QmEvent *pend[CORE_MAX_EVENTS];   /* pending events sorted by due time, equal due times in schedule order */
   unsigned npend;
   uint64_t next;                    /* THE next-event value: min(member next events, pend[0]->due); ANNOUNCE_NEVER when none */
+  uint64_t services, services_idle; /* statistics (not state): core_sched_service calls, and those where no member was due and no event was pending by now */
 } CoreSched;
 
 void core_sched_init(CoreSched *s);

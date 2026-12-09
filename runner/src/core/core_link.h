@@ -21,7 +21,8 @@
  * Calls: the S-CPU calls a chip only when it could have changed something. The chip's quiet horizon (the new horizon of its last ack,
  * lowered to the time of the first unconsumed entry it watches, CORE_LINK_WAKES) says when; core_link_catch_up skips the call when the
  * target is before it. A call ends in an ack entry (where the callee ended, diverted or not, one output word, the new horizon); a callee
- * that publishes none is a bug. The scheduler takes the link's horizon in its next-event value (core_sched_add_linked).
+ * that publishes none is a bug. The scheduler takes the link's horizon in its next-event value (core_sched_add_linked) when the chip can raise
+ * something the S-CPU sees without an access (a RAISES row); otherwise the link adds nothing there.
  *
  * A cut that lands pops the unconsumed entries it leaves behind (core_link_cut); the horizon is derived from what remains, so there is
  * nothing to restore. Save and load go through the scheduler's generic walk (core_link_saveload: the unconsumed entries and the
@@ -35,8 +36,11 @@
 enum { CORE_LINK_TO_CHIP = 0, CORE_LINK_TO_CPU = 1, CORE_LINK_DIRS = 2, CORE_LINK_ACKS = 2, CORE_LINK_QUEUES = 3 };   /* ACKS: the third stream, see below */
 enum { CORE_LINK_LINE = 1, CORE_LINK_PORT = 2, CORE_LINK_RESOURCE = 3, CORE_LINK_ACK = 15 };
 /* Row flags. LEVEL: a repeat of the route's level (the latest unconsumed value, else the consumed one) is not an entry.
- * WAKES (TO_CHIP rows): the chip must be run by the entry's time: it lowers the horizon to it. */
-enum { CORE_LINK_LEVEL = 1, CORE_LINK_WAKES = 2 };
+ * WAKES (TO_CHIP rows): the chip must be run by the entry's time: it lowers the horizon to it.
+ * RAISES (TO_CPU rows): the S-CPU sees the route without accessing the chip (an interrupt line). Only a link with such a row takes part in the
+ * scheduler's next-event value (spec 3.2: the S-CPU leads; a chip it sees only through its own accesses is caught up by those accesses,
+ * core_link_catch_up, and its quiet horizon bounds only how far the chip may run on its own catch-up). */
+enum { CORE_LINK_LEVEL = 1, CORE_LINK_WAKES = 2, CORE_LINK_RAISES = 4 };
 enum { CORE_LINK_REFUSED = -1, CORE_LINK_SAME = 0, CORE_LINK_POSTED = 1 };   /* core_link_post */
 enum { CORE_LINK_SKIPPED = 0, CORE_LINK_CALLED = 1 };                        /* core_link_catch_up */
 #define CORE_LINK_MAX_ROUTES 32
@@ -82,6 +86,7 @@ typedef struct CoreLink {
   const CoreLinkDecl *decl; unsigned ndecl;
   void *ctx[CORE_LINK_DIRS];          /* the `ctx` of an apply: [TO_CHIP] the chip's side, [TO_CPU] the S-CPU's side */
   QmKind chip_kind;
+  uint8_t raises;                     /* the table has a TO_CPU row flagged RAISES */
   uint32_t latched[CORE_LINK_MAX_ROUTES];   /* per route: the value of the last entry consumed */
   uint64_t horizon;                   /* the chip's horizon as of its last ack: 0 unknown, ANNOUNCE_NEVER none */
   CoreLinkAck ack;                    /* the latest ack consumed and not yet taken (a newer one supersedes it) */
@@ -112,7 +117,8 @@ int core_link_take_ack(CoreLink *l, CoreLinkAck *out);
 
 /* Quiet horizon: the time before which the chip cannot change anything the S-CPU observes unless written to; 0 unknown. */
 uint64_t core_link_horizon(const CoreLink *l);
-/* What the scheduler adds to its next-event value for this chip: min(horizon, the first entry due for the S-CPU); 0 when the chip must be run. */
+/* What the scheduler adds to its next-event value for this chip: min(horizon, the first entry due for the S-CPU); 0 when the chip must be run.
+ * ANNOUNCE_NEVER for a link that declares no RAISES row: nothing the chip does reaches the S-CPU before the S-CPU's next access to it. */
 uint64_t core_link_next_event(const CoreLink *l, uint16_t what, uint64_t now);
 int core_link_call_needed(const CoreLink *l, uint64_t target);   /* the horizon is not after the target (or unknown) */
 /* The S-CPU's call: skipped (SKIPPED, `out` says the chip is where the target is, quiet) or made through the chip's catch_up (CALLED, `out` is its ack). */

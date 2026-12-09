@@ -219,7 +219,7 @@ static void idle_choose(void *ctx, QmUnit *u, QmEvent *const *held, unsigned nhe
  * end, so an unarmed-by-time unit is never the variant); otherwise the segment driver, with the variant chosen after the halts before the last cycle are placed. */
 uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c) {
   QmUnit *u = &c->unit.insn.unit;
-  if (qm_unit_end(u) <= s->next) {
+  if (qm_unit_end(u) < s->next) {   /* an event due at the end itself may be served by the unit's end row: core_publish_unit decides */
     QmSink sink = core_log_sink(m->log);
     qm_unit_resume(u, &sink);
     core_part_sync(m->p, m->log);

@@ -30,6 +30,7 @@ int core_link_init(CoreLink *l, QmKind chip_kind, const CoreLinkDecl *rows, unsi
     if (rows[i].dir >= CORE_LINK_DIRS || rows[i].cls == CORE_LINK_ACK || rows[i].cls == 0) { core_fail("link: bad declaration row"); return 0; }
     for (unsigned j = 0; j < i; j++) if (rows[j].cls == rows[i].cls && rows[j].id == rows[i].id) { core_fail("link: a route is declared twice"); return 0; }
   }
+  for (unsigned i = 0; i < n; i++) if (rows[i].dir == CORE_LINK_TO_CPU && (rows[i].flags & CORE_LINK_RAISES)) l->raises = 1;
   l->decl = rows; l->ndecl = n; l->ctx[CORE_LINK_TO_CHIP] = chip_ctx; l->ctx[CORE_LINK_TO_CPU] = cpu_ctx; l->chip_kind = chip_kind;
   for (unsigned d = 0; d < CORE_LINK_QUEUES; d++) {
     CoreLinkQueue *q = &l->q[d];
@@ -144,6 +145,7 @@ uint64_t core_link_horizon(const CoreLink *l) {
 }
 uint64_t core_link_next_event(const CoreLink *l, uint16_t what, uint64_t now) {
   (void)what; (void)now;
+  if (!l->raises) return ANNOUNCE_NEVER;
   const uint64_t h = core_link_horizon(l);
   if (!h) return 0;
   const uint64_t d = core_link_due(l, CORE_LINK_TO_CPU);
