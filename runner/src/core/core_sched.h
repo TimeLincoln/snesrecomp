@@ -11,6 +11,7 @@
 #ifndef CORE_SCHED_H
 #define CORE_SCHED_H
 #include "core_log.h"
+#include "core_link.h"
 #include "qm_participant.h"
 #include "qm_event.h"
 
@@ -18,7 +19,7 @@
 #define CORE_MAX_EVENTS 64
 #define CORE_WHAT_ANY 0xFFFFu   /* the `what` of a participant's next_event meaning "any observable change" */
 
-typedef struct CoreMember { QmParticipant *p; CoreLog *log; } CoreMember;
+typedef struct CoreMember { QmParticipant *p; CoreLog *log; CoreLink *link; } CoreMember;   /* link: the chip's link to the leader (NULL: none) */
 
 typedef struct CoreSched {
   CoreMember member[CORE_MAX_PARTS];
@@ -31,6 +32,9 @@ typedef struct CoreSched {
 void core_sched_init(CoreSched *s);
 /* Register a participant with its log; the first is the leader. Returns 0 when full. */
 int core_sched_add(CoreSched *s, QmParticipant *p, CoreLog *log);
+/* The same for a chip with a link (core_link.h): its quiet horizon and the entries due for the S-CPU join the next-event value, and the
+ * generic save walk saves the link with the member. */
+int core_sched_add_linked(CoreSched *s, QmParticipant *p, CoreLog *log, CoreLink *link);
 /* Schedule an event at its due time (ev->due; base.start is set to it: where it is wanted). Returns 0 when the queue is full. */
 int core_sched_schedule(CoreSched *s, QmEvent *ev);
 /* Recompute `next` from the members and the pending events; a member that cannot say (next_event returns 0) counts as "now". */

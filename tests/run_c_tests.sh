@@ -974,11 +974,14 @@ CORE_CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -Wno-unused-parameter -DSNESRECO
 # the members of the core that need no 65816 tables
 "$CC" $CORE_CFLAGS "$ROOT/tests/core/log_test.c" "$CORE_SRC/core_log.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_log_test"
 "$OUT/core_log_test"
-"$CC" $CORE_CFLAGS "$ROOT/tests/core/sched_test.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_log.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_sched_test"
+"$CC" $CORE_CFLAGS "$ROOT/tests/core/sched_test.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_link.c" "$CORE_SRC/core_log.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_sched_test"
 "$OUT/core_sched_test"
-"$CC" $CORE_CFLAGS "$ROOT/tests/core/segment_test.c" "$CORE_SRC/core_segment.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_log.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_segment_test"
+"$CC" $CORE_CFLAGS "$ROOT/tests/core/segment_test.c" "$CORE_SRC/core_segment.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_link.c" "$CORE_SRC/core_log.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_segment_test"
 "$OUT/core_segment_test"
-"$CC" $CORE_CFLAGS "$ROOT/tests/core/events_test.c" "$CORE_SRC/core_events.c" "$CORE_SRC/core_segment.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_log.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_events_test"
+"$CC" $CORE_CFLAGS "$ROOT/tests/core/events_test.c" "$CORE_SRC/core_events.c" "$CORE_SRC/core_segment.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_link.c" "$CORE_SRC/core_log.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_events_test"
+# the generic link (spec 7.4a): two synthetic participants, no device
+"$CC" $CORE_CFLAGS "$ROOT/tests/core/link_test.c" "$CORE_SRC/core_link.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_save.c" "$CORE_SRC/core_log.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_link_test"
+"$OUT/core_link_test"
 "$OUT/core_events_test"
 # the S-CPU wrapper, bridge and save framework: every core file plus the 65816 tables and interp816
 for t in scpu bridge save; do

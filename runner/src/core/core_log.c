@@ -39,6 +39,11 @@ int core_log_append(CoreLog *l, const QmEntry *e) {
   return 1;
 }
 
+void core_log_restart(CoreLog *l, uint64_t end) {
+  l->count = 0; l->first_seq = 0; l->acct.end = end; l->acct.inflight = NULL;
+  for (unsigned i = 0; i < l->ncursor; i++) l->cursor[i]->seq = 0;
+}
+
 size_t core_log_pop_from(CoreLog *l, uint64_t t) {
   size_t keep = l->count;
   while (keep && l->e[keep - 1].start >= t) keep--;

@@ -6,12 +6,13 @@
 
 void core_sched_init(CoreSched *s) { memset(s, 0, sizeof *s); s->next = ANNOUNCE_NEVER; }
 
-int core_sched_add(CoreSched *s, QmParticipant *p, CoreLog *log) {
+int core_sched_add_linked(CoreSched *s, QmParticipant *p, CoreLog *log, CoreLink *link) {
   if (s->nmember == CORE_MAX_PARTS) return 0;
-  s->member[s->nmember++] = (CoreMember){ p, log };
+  s->member[s->nmember++] = (CoreMember){ p, log, link };
   core_part_sync(p, log);
   return 1;
 }
+int core_sched_add(CoreSched *s, QmParticipant *p, CoreLog *log) { return core_sched_add_linked(s, p, log, NULL); }
 
 uint64_t core_sched_now(const CoreSched *s) { return s->nmember ? core_log_clock(s->member[0].log) : 0; }
 
@@ -22,6 +23,11 @@ uint64_t core_sched_recompute(CoreSched *s) {
     uint64_t t = qm_part_next_event(s->member[i].p, CORE_WHAT_ANY, now);
     if (t == 0) t = now;   /* "unknown, the chip must be run": due now */
     if (t < v) v = t;
+    if (s->member[i].link) {   /* the link's quiet horizon and the entries due for the S-CPU */
+      uint64_t u = core_link_next_event(s->member[i].link, CORE_WHAT_ANY, now);
+      if (u == 0) u = now;
+      if (u < v) v = u;
+    }
   }
   if (s->npend && s->pend[0]->due < v) v = s->pend[0]->due;
   return s->next = v;

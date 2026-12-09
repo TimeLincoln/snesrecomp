@@ -4,11 +4,6 @@
 #include <stdio.h>
 #include "core_save.h"
 
-void core_log_restart(CoreLog *l, uint64_t end) {
-  l->count = 0; l->first_seq = 0; l->acct.end = end; l->acct.inflight = NULL;
-  for (unsigned i = 0; i < l->ncursor; i++) l->cursor[i]->seq = 0;
-}
-
 int core_sched_saveload(CoreSched *s, SaveLoadInfo *sli) {
   uint32_t n = s->nmember;
   sli->func(sli, &n, sizeof n);
@@ -23,6 +18,7 @@ int core_sched_saveload(CoreSched *s, SaveLoadInfo *sli) {
     if (kind != m->p->base.kind) { core_fail("save state: member kind differs"); return 0; }
     if (sli->loading) core_log_restart(m->log, end);
     qm_part_saveload(m->p, sli);
+    if (m->link && !core_link_saveload(m->link, sli)) return 0;
     core_part_sync(m->p, m->log);
   }
   core_sched_recompute(s);
@@ -36,6 +32,11 @@ int core_sched_describe(const CoreSched *s, char *buf, size_t n) {
   for (unsigned i = 0; i < s->nmember && w + 1 < n; i++) {
     const int k = qm_describe(&s->member[i].p->base, buf + w, n - w);
     w += (size_t)(k > 0 ? k : 0);
+    if (s->member[i].link) for (unsigned d = 0; d < CORE_LINK_QUEUES && w + 1 < n; d++) {   /* the link's queues, one line each */
+      if (w + 1 < n) { buf[w++] = '\n'; buf[w] = 0; }
+      const int k2 = qm_describe(&s->member[i].link->q[d].base, buf + w, n - w);
+      w += (size_t)(k2 > 0 ? k2 : 0);
+    }
     if (w + 1 < n) { buf[w++] = '\n'; buf[w] = 0; }
   }
   return (int)w;

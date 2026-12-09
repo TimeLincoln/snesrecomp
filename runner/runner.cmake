@@ -393,6 +393,7 @@ if(SNESRECOMP_NEW_CORE)
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_sched.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_segment.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_events.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/core/core_link.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_bus.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_scpu.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_bridge.c
