@@ -1060,6 +1060,9 @@ for t in board ppu irq apu state halt_predict run; do
         "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_${t}_test" $GC_SECTIONS_LINKER $STUB_WINS "$RLIB_CORE" -lm
     "$OUT/core_${t}_test"
 done
+# the compiled tier's glue (core_compiled.c) comes from the runner library alone: no core source on the command line
+"$CC" -ffunction-sections -fdata-sections $CORE_CFLAGS "$ROOT/tests/core/compiled_link_test.c" -o "$OUT/core_compiled_link_test" $GC_SECTIONS_LINKER "$RLIB_CORE" -lm
+"$OUT/core_compiled_link_test"
 
 echo "=== interp harness: conformance of the S-CPU (core_scpu on interp816) against the bsnes reference, every behavior x timing pair ==="
 IH_SRC="$ROOT/runner/src/core"; IH_SHP="$ROOT/runner/src/snes/shapes"
