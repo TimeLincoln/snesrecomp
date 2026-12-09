@@ -266,9 +266,24 @@ def test_transfer_a_to_x():
 
 
 def test_call_long_emits_function_call():
-    op = Call(target=0x7E8034, long=True)
+    # A JSL into work RAM is an unproven call closed by the ack (818735cf,
+    # 2026-12-08); the ack's continuation is computed from the call site.
+    op = Call(target=0x7E8034, long=True, source_pc24=0x008000)
     s = _joined(emit_op(op))
     assert "bank_7E_8034" in s
+    assert "/* ack:" in s
+    assert "cpu_dispatch_pc_matches(_ack_pc, " in s
+
+
+def test_call_into_low_ram_mirror_is_emitted_with_ack():
+    """Below $2000 of banks $00-$3F/$80-$BF is the work-RAM mirror: code built
+    at run time, not a decoder artifact (818735cf)."""
+    from v2.codegen import set_name_resolver
+    set_name_resolver({})
+    op = Call(target=0x030E8C, long=True, source_pc24=0x008000)
+    s = _joined(emit_op(op))
+    assert "not a valid LoROM" not in s
+    assert "/* ack:" in s
 
 
 def test_terminal_jsr_pushes_inline_frame_but_inherits_outer_context():
@@ -309,11 +324,13 @@ def test_call_rejects_sub_8000_lorom_target():
     need a hand-written stub. Regression for chore/cleanup A1."""
     from v2.codegen import set_name_resolver
     set_name_resolver({})  # ensure no exemption
-    op = Call(target=0x030E8C, long=True)
+    # $03:4000 is below $8000 and not work RAM (the RAM mirror ends at $2000,
+    # and calls into it are emitted with an ack since 818735cf).
+    op = Call(target=0x034000, long=True)
     s = _joined(emit_op(op))
     assert "not a valid LoROM" in s
-    assert "bank_03_0E8C" not in s
-    assert "sub_03_0e8c" not in s
+    assert "bank_03_4000" not in s
+    assert "sub_03_4000" not in s
 
 
 def test_call_rejects_out_of_rom_target():
