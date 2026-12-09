@@ -93,12 +93,27 @@ static int build_edges(SpcEdgeList *out, const SpcShape *s, int bsnes, const cha
 
 static int same(const SpcShape *a, const SpcShape *b) { return !memcmp(a, b, sizeof *a); }
 
-static uint64_t hash_entries(const SpcShapeTable *t) {
+/* The bsnes view of one entry: each access, in the core's order, moves to the first step of its kind (W for a write, R for a read) that is at or after its
+ * hardware cycle and not taken by an earlier access; the steps are bsnes' bus calls (spc_bsnes_steps.inc). Returns 0 if an access finds no step. */
+static int place_bsnes(SpcShape *out, const SpcShape *hw, const char *steps) {
+  *out = *hw;
+  const unsigned len = (unsigned)strlen(steps);
+  unsigned taken = 0;
+  for (unsigned i = 0; i < hw->n_acc; i++) {
+    unsigned c = hw->acc[i].cycle;
+    while (c < len && (steps[c] != (hw->acc[i].write ? 'W' : 'R') || (taken >> c & 1))) c++;
+    if (c >= len) return 0;
+    out->acc[i].cycle = (uint8_t)c; taken |= 1u << c;
+  }
+  return 1;
+}
+
+static uint64_t hash_entries(const SpcShape (*shape)[2], const uint8_t *mask) {
   uint64_t h = CHIP_FNV_INIT;
   for (unsigned op = 0; op < 256; op++) {
-    h = chip_fnv(h, op, 1); h = chip_fnv(h, t->mask[op], 1);
+    h = chip_fnv(h, op, 1); h = chip_fnv(h, mask[op], 1);
     for (unsigned k = 0; k < 2; k++) {
-      const SpcShape *s = &t->shape[op][k];
+      const SpcShape *s = &shape[op][k];
       h = chip_fnv(h, s->cycles, 1); h = chip_fnv(h, s->len, 1); h = chip_fnv(h, s->n_acc, 1);
       for (unsigned i = 0; i < SPC_SHAPE_MAX_ACC; i++) { h = chip_fnv(h, s->acc[i].cycle, 1); h = chip_fnv(h, s->acc[i].write, 1); h = chip_fnv(h, s->acc[i].cls, 1); }
     }
@@ -107,7 +122,7 @@ static uint64_t hash_entries(const SpcShapeTable *t) {
 }
 
 uint64_t spc_shape_table_hash(const SpcShapeTable *t, SnesTimingRef ref) {
-  uint64_t h = hash_entries(t);
+  uint64_t h = hash_entries(ref == SNES_TIMING_REF_BSNES ? t->shape_bsnes : t->shape, t->mask);
   h = chip_fnv(h, (uint8_t)t->ref[ref].timer_phase, 1);
   h = chip_fnv(h, t->ref[ref].stopped_cycles, 1);
   for (unsigned op = 0; op < 256; op++)   /* the reference's step rows (spec 5.3 STEP EDGES) */
@@ -160,6 +175,7 @@ SpcShapeTable *spc_shape_table_build(void) {
     if (!ok) break;
     t->shape[op][0] = v[0]; t->shape[op][1] = v[nv == 2 ? 1 : 0];
     t->mask[op] = nv == 2 ? SPC_X_TAKEN : 0;
+    for (unsigned k = 0; k < 2 && ok; k++) ok = place_bsnes(&t->shape_bsnes[op][k], &t->shape[op][k], kBsnesSteps[op][(k && t->mask[op]) ? 1 : 0]);
   }
   apu_free(apu);
   for (unsigned op = 0; op < 256 && ok; op++)
@@ -171,7 +187,7 @@ SpcShapeTable *spc_shape_table_build(void) {
   if (!ok) { free(t); return NULL; }
   probe_ref(SNES_TIMING_REF_BSNES, &t->ref[SNES_TIMING_REF_BSNES]);
   probe_ref(SNES_TIMING_REF_FPGA, &t->ref[SNES_TIMING_REF_FPGA]);
-  t->hash_entries = hash_entries(t);
+  t->hash_entries = hash_entries(t->shape, t->mask);
   return t;
 }
 
@@ -187,6 +203,10 @@ const SpcShape *spc_shape_lookup(const SpcShapeTable *t, uint8_t opcode, unsigne
   return &t->shape[opcode][(extras & t->mask[opcode]) ? 1 : 0];
 }
 
+const SpcShape *spc_shape_lookup_ref(const SpcShapeTable *t, SnesTimingRef ref, uint8_t opcode, unsigned extras) {
+  return &(ref == SNES_TIMING_REF_BSNES ? t->shape_bsnes : t->shape)[opcode][(extras & t->mask[opcode]) ? 1 : 0];
+}
+
 const SpcRefParams *spc_shape_ref_params(const SpcShapeTable *t, SnesTimingRef ref) { return &t->ref[ref]; }
 
 const QmEdge *spc_shape_edges(const void *table, uint32_t key, unsigned extras, unsigned *n) {
@@ -198,7 +218,8 @@ const QmEdge *spc_shape_edges(const void *table, uint32_t key, unsigned extras, 
 }
 
 static const void *desc_lookup(const void *table, uint32_t key, unsigned extras) {
-  return key > 255 ? NULL : spc_shape_lookup(((const SpcRefView *)table)->t, (uint8_t)key, extras);
+  const SpcRefView *v = table;
+  return key > 255 ? NULL : spc_shape_lookup_ref(v->t, v->ref, (uint8_t)key, extras);
 }
 static uint32_t desc_length(const void *table, uint32_t key, unsigned extras) {
   const SpcShape *s = desc_lookup(table, key, extras);

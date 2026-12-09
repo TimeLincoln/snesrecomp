@@ -73,7 +73,7 @@ int main(void) {
   for (unsigned op = 0; op < 256; op++)
     for (unsigned k = 0; k < 2; k++) {
       if (k && !mt->mask[op]) continue;   /* both outcomes equal: one entry */
-      const SpcShape *b = &bt->shape[op][k], *m = &mt->shape[op][k];
+      const SpcShape *b = &bt->shape_bsnes[op][k], *m = &mt->shape[op][k];
       /* 1. cycles */
       /* STOP/SLEEP (EF, FF): bsnes' first execution takes 3 cycles; MesenCE's STOP is the opcode fetch alone, repeated with PC-- (2179-2193): 1 cycle (timing) */
       if (op == 0xEF || op == 0xFF) { CHECK(m->cycles == 1 && b->cycles == 3, "op %02X STOP cycles bsnes %u mesence %u", op, b->cycles, m->cycles); nstop++; continue; }

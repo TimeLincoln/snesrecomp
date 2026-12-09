@@ -26,7 +26,10 @@
  * apu_drainPortQueueTo: an observation point, spec 4); every kind that would need the chip to stop there has an empty mask. The half-step rows are
  * runtime rows with an empty mask.
  *
- * Timing references: the entries are identical for bsnes and fpga (storage shared). What differs is chip data: the power-on
+ * Timing references: the shared entries (shape) follow the hardware cycle numbering and are the fpga's (facts/smp-fpga-sim.md: the MiSTer microcode's accesses
+ * fall on fixed cycles of the opcode, bench-pinned by spc_bus_expected.inc). The bsnes view (shape_bsnes) takes bsnes' values: the same accesses in the same order,
+ * each on the step where bsnes' call order makes it (spc_bsnes_steps.inc); 23 opcodes (03 13 23 2E 33 3F 43 53 63 6F 73 7F 83 93 A3 B3 C3 CE D3 DE E3 EE F3)
+ * place accesses differently, the rest are equal. A descriptor reads the view of its reference (SpcRefView). What also differs is chip data: the power-on
  * timer prescaler phase (apu.c apu_reset: bsnes -1, fpga +1), kept in SpcRefParams and covered by each descriptor's hash.
  * The TEST register's wait states re-price the cycles of an opcode (apu_cycleCost); that is bus timing data, not shape.
  */
@@ -58,11 +61,12 @@ typedef struct SpcRefParams {
 typedef struct SpcEdgeList { uint8_t n; QmEdge e[SPC_MAX_EDGES]; } SpcEdgeList;
 
 typedef struct SpcShapeTable {
-  SpcShape shape[256][2];    /* [opcode][taken]; both equal when the branch outcome does not matter */
+  SpcShape shape[256][2];    /* [opcode][taken]; both equal when the branch outcome does not matter; hardware cycle numbering (fpga) */
+  SpcShape shape_bsnes[256][2];   /* the same, accesses on the steps of bsnes' call order */
   SpcEdgeList edge[2][256][2];   /* step rows [SnesTimingRef][opcode][taken] (spec 5.3 STEP EDGES), see the Edges note above */
   uint8_t  mask[256];        /* extras that matter (SPC_X_TAKEN or 0) */
   SpcRefParams ref[2];       /* by SnesTimingRef: bsnes, fpga */
-  uint64_t hash_entries;     /* FNV-1a over the entries (shared by both references) */
+  uint64_t hash_entries;     /* FNV-1a over the hardware entries (shape; the fpga's) */
 } SpcShapeTable;
 
 /* Build by probing the core; NULL if the core's behavior is not a pure function of (opcode, taken) on the probe (a bug). */
@@ -72,7 +76,8 @@ uint64_t spc_shape_table_hash(const SpcShapeTable *t, SnesTimingRef ref);   /* e
 
 /* The process-wide table, built on first use. */
 const SpcShapeTable *spc_shape_table(void);
-const SpcShape *spc_shape_lookup(const SpcShapeTable *t, uint8_t opcode, unsigned extras);   /* extras not in mask are ignored */
+const SpcShape *spc_shape_lookup(const SpcShapeTable *t, uint8_t opcode, unsigned extras);   /* hardware numbering; extras not in mask are ignored */
+const SpcShape *spc_shape_lookup_ref(const SpcShapeTable *t, SnesTimingRef ref, uint8_t opcode, unsigned extras);   /* the entry of that reference */
 
 /* The probe the generator and the test share. A probe APU comes from apu_init; spc_shape_probe_setup puts the core at a random state for
  * `opcode` (code at $0200, memory bytes chosen so no access can reach $F0-$FF, SP in $C0-$EF, P flag clear), spc_shape_probe_run runs
