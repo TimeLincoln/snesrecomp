@@ -18,8 +18,8 @@
 #endif
 #include <assert.h>
 #include "shapes/scpu_timing.h"
-#define PIN_SCPU_EV_BSNES 0ull   /* re-pinned in the pin commit: the bsnes auto-joypad entries changed */
-#define PIN_SCPU_UN_BSNES 0ull
+#define PIN_SCPU_EV_BSNES 0xb2657350db8e7d8dull   /* auto-joypad busy 4224 */
+#define PIN_SCPU_UN_BSNES 0xbe9af192680d6362ull
 
 static uint64_t s_now;
 static int s_exact_cycles;
