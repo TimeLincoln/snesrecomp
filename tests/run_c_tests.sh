@@ -1510,6 +1510,16 @@ echo "=== APU port word writes on the master-clock timeline ==="
     -Wl,--gc-sections -lm -o "$OUT/audio_apu_word_write_test"
 "$OUT/audio_apu_word_write_test"
 
+echo "=== device shape tables: APU (timers, DSP sample clock, port visibility) at both timing references ==="
+for REF in bsnes fpga; do
+"$CC" $RTL_UNIT_FLAGS -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/apu_timing_test.c" \
+    "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
+    "$ROOT/runner/src/snes/apu.c" "$ROOT/runner/src/snes/spc.c" \
+    "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/apu_timing.c" \
+    -Wl,--gc-sections -lm -o "$OUT/apu_timing_shapes_test"
+"$OUT/apu_timing_shapes_test" $REF
+done
+
 echo "=== master-clock APU timeline default and opt-out ==="
 "$CC" $RTL_UNIT_FLAGS "$ROOT/tests/apu_master_clock_default_test.c" \
     "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
