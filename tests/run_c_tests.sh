@@ -801,6 +801,17 @@ echo "=== announce channel ==="
     -o "$OUT/announce_test"
 "$OUT/announce_test"
 
+echo "=== queue members (Rules 9-11 interface) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 -DQM_CHECK=1 \
+    -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" \
+    "$ROOT/tests/queue/qm_test.c" \
+    "$ROOT/runner/src/snes/queue/qm_base.c" \
+    "$ROOT/runner/src/snes/announce.c" \
+    -o "$OUT/qm_test"
+"$OUT/qm_test"
+"$CC" -std=c11 -Wall -Wextra -Werror -O2 -DNDEBUG -c -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" \
+    "$ROOT/runner/src/snes/queue/qm_base.c" -o "$OUT/qm_base_release.o"
+
 echo "=== port wait (SPC700 port announcements, poll-loop plan) ==="
 for APU_NATIVE in 0 1; do
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_APU_NATIVE=$APU_NATIVE \

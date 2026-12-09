@@ -1,0 +1,260 @@
+/* qm_base.c: the generic functions that use only the queue-member interface (qm_base.h, qm_event.h, qm_unit.h, qm_participant.h):
+ * base defaults, describe/trace helpers, the shared segment behavior of units, the segmented-publication driver (Rule 9), the
+ * generic min over participants. Nothing here names a chip or tests a device kind. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "qm_base.h"
+#include "qm_event.h"
+#include "qm_unit.h"
+#include "qm_participant.h"
+
+/* ---- base ---- */
+uint64_t qm_default_when(const QmBase *m) { return m->start; }
+uint64_t qm_default_end(const QmBase *m) { return m->start + m->length; }
+void qm_default_place(QmBase *m, uint64_t start, uint64_t length) { m->start = start; m->length = length; }
+const QmBaseOps qm_base_default_ops = { qm_default_when, qm_default_end, qm_default_place, NULL };
+
+void qm_init(QmBase *m, const QmBaseOps *ops, QmKind kind, QmKind producer, uint64_t start, uint64_t length) {
+  m->ops = ops; m->kind = (uint8_t)kind; m->producer = (uint8_t)producer; m->flags = 0;
+  m->start = start; m->length = length;
+}
+
+const char *qm_kind_name(QmKind k) {
+  switch (k) {
+    case QM_PART_SCPU: return "scpu";        case QM_PART_SA1: return "sa1";          case QM_PART_SUPERFX: return "superfx";
+    case QM_PART_CX4: return "cx4";          case QM_PART_DSP1: return "dsp1";        case QM_PART_SDD1: return "sdd1";
+    case QM_PART_APU: return "apu";          case QM_UNIT_INSN: return "insn";        case QM_UNIT_BLOCK: return "block";
+    case QM_UNIT_DMA: return "dma";          case QM_UNIT_DMA_GENERAL: return "dma-general"; case QM_UNIT_DMA_HDMA: return "dma-hdma";
+    case QM_UNIT_DMA_SA1: return "dma-sa1";  case QM_UNIT_DMA_SA1_CC: return "dma-sa1-cc";   case QM_UNIT_DMA_SDD1: return "dma-sdd1";
+    case QM_UNIT_DMA_CX4: return "dma-cx4";  case QM_EVENT_HALT_HDMA: return "halt-hdma";    case QM_EVENT_HALT_REFRESH: return "halt-refresh";
+    case QM_EVENT_HALT_DMA: return "halt-dma"; case QM_EVENT_IRQ: return "irq";      case QM_EVENT_NMI: return "nmi";
+    case QM_EVENT_ANNOUNCE: return "announce"; case QM_EVENT_WAIT: return "wait";    case QM_KIND_NONE: return "none";
+    default: return "?";
+  }
+}
+
+int qm_describe(const QmBase *m, char *buf, size_t n) {
+  if (!n) return 0;
+  int w = snprintf(buf, n, "kind=%s producer=%s start=%llu length=%llu", qm_kind_name(qm_kind(m)), qm_kind_name(qm_producer(m)),
+                   (unsigned long long)m->start, (unsigned long long)m->length);
+  if (w < 0) { buf[0] = 0; return 0; }
+  if ((size_t)w >= n) return (int)(n - 1);
+  if (m->ops->describe) { int x = m->ops->describe(m, buf + w, n - (size_t)w); if (x > 0) w += x; }
+  return w < (int)n ? w : (int)(n - 1);
+}
+
+static void default_fail(const char *msg) { fprintf(stderr, "[queue member] %s\n", msg); abort(); }
+static QmFailFn s_fail = default_fail;
+void qm_set_fail_handler(QmFailFn fn) { s_fail = fn ? fn : default_fail; }
+#if QM_CHECK
+static void fail_msg(const char *fmt, const char *a, unsigned b) {
+  char msg[200]; snprintf(msg, sizeof msg, fmt, a, b); s_fail(msg);
+}
+#endif
+int qm_kind_fail(const QmBase *m, QmKind lo, QmKind hi, const char *type, const char *file, int line) {
+  char msg[200];
+  snprintf(msg, sizeof msg, "downcast to %s: member kind %s (0x%02x) outside [0x%02x, 0x%02x] at %s:%d", type, qm_kind_name(qm_kind(m)),
+           (unsigned)m->kind, (unsigned)lo, (unsigned)hi, file, line);
+  s_fail(msg);
+  return 0;
+}
+
+/* ---- events ---- */
+uint64_t qm_event_length_field(const QmEvent *ev) { return ev->base.length; }
+void qm_event_apply_marker(QmEvent *ev, QmSink *sink) {
+  QmEntry e = { ev->base.start, qm_event_length(ev), 0, 0, 0, ev->base.kind, ev->base.producer, 0 };
+  qm_sink_append(sink, &e);
+}
+const QmEventOps qm_event_default_ops = { { qm_default_when, qm_default_end, qm_default_place, NULL }, qm_event_apply_marker, qm_event_length_field };
+void qm_event_init(QmEvent *ev, const QmEventOps *ops, QmKind kind, QmKind producer, uint64_t start, uint64_t length) {
+  qm_init(&ev->base, &ops->base, kind, producer, start, length);
+  ev->due = start; ev->shape = NULL;
+}
+
+/* ---- units ---- */
+void qm_unit_place(QmBase *m, uint64_t start, uint64_t length) {
+  qm_default_place(m, start, length);
+  QmUnit *u = QM_CONTAINER_OF(m, QmUnit, base);
+  u->published = 0; u->inserted = 0; u->resume_pos = 0;
+}
+
+const QmEdge *qm_unit_edges_default(const QmUnit *u, unsigned *n) {
+  *n = 0;
+  if (!u->shape || !u->shape->edges) return NULL;
+  return u->shape->edges(u->shape->table, u->shape_key, u->shape_extras, n);
+}
+static const QmEdge *unit_edges(const QmUnit *u, unsigned *n) { return qm_unit_ops(u)->edges(u, n); }
+
+uint64_t qm_unit_find_edge_default(const QmUnit *u, uint64_t P, QmKind event_kind) {
+  const uint64_t cur = qm_unit_cursor(u), end = qm_unit_end(u), q = P > cur ? P : cur;
+  if (q >= end) return QM_NO_EDGE;
+  unsigned n; const QmEdge *ed = unit_edges(u, &n);
+  if (!ed) return q;   /* no edge list yet (TODO(inventory)): any clock, any kind */
+  const uint64_t base = u->base.start + u->inserted, bit = QM_EVENT_BIT(event_kind);
+  for (unsigned i = 0; i < n; i++) {
+    const uint64_t at = base + ed[i].offset;
+    if (at >= q && at < end && (ed[i].cut_mask & bit)) return at;
+  }
+  return QM_NO_EDGE;
+}
+
+int qm_unit_is_edge(const QmUnit *u, uint64_t P) {
+  if (P <= qm_unit_cursor(u) || P >= qm_unit_end(u)) return 1;
+  unsigned n; const QmEdge *ed = unit_edges(u, &n);
+  if (!ed) return 1;
+  for (unsigned i = 0; i < n; i++) if (u->base.start + u->inserted + ed[i].offset == P) return 1;
+  return 0;
+}
+
+uint64_t qm_unit_publish_upto_default(QmUnit *u, QmSink *sink, uint64_t P) {
+  const uint64_t cur = qm_unit_cursor(u);
+  if (P <= cur || qm_unit_done(u)) return u->published;
+#if QM_CHECK
+  if (!qm_unit_is_edge(u, P)) fail_msg("publish_upto(%s): P=%u is not an edge of the unit's shape", qm_kind_name(qm_kind(&u->base)), (unsigned)P);
+#endif
+  uint64_t to = P - u->base.start - u->inserted;
+  if (to > u->base.length) to = u->base.length;
+  qm_unit_ops(u)->piece(u, sink, u->published, to, cur);
+  u->published = to;
+  return u->published;
+}
+
+uint64_t qm_unit_insert_default(QmUnit *u, QmSink *sink, QmEvent *ev) {
+  const uint64_t cur = qm_unit_cursor(u);
+  if (ev->base.start != cur) qm_place(&ev->base, cur, ev->base.length);   /* it lands where the unit has been published to */
+  qm_event_apply(ev, sink);
+  const uint64_t len = qm_event_length(ev);
+  u->inserted += len;
+  return len;
+}
+
+void qm_unit_resume_default(QmUnit *u, QmSink *sink) {
+  if (qm_unit_done(u)) return;
+  qm_unit_ops(u)->piece(u, sink, u->published, u->base.length, qm_unit_cursor(u));
+  u->published = u->base.length;
+}
+
+void qm_unit_piece_marker(QmUnit *u, QmSink *sink, uint64_t from, uint64_t to, uint64_t at) {
+  QmEntry e = { at, to - from, from, u->resume_pos, 0, u->base.kind, u->base.producer, 0 };
+  qm_sink_append(sink, &e);
+  u->resume_pos = (uint32_t)to;
+}
+
+const QmUnitOps qm_unit_default_ops = {
+  { qm_default_when, qm_default_end, qm_unit_place, NULL },
+  qm_unit_piece_marker, qm_unit_edges_default, qm_unit_find_edge_default, qm_unit_publish_upto_default, qm_unit_insert_default, qm_unit_resume_default
+};
+
+void qm_unit_init(QmUnit *u, const QmUnitOps *ops, QmKind kind, QmKind producer, uint64_t start, uint64_t length) {
+  memset(u, 0, sizeof *u);
+  qm_init(&u->base, &ops->base, kind, producer, start, length);
+}
+
+void qm_unit_bind_device(QmUnit *u, const QmParticipant *device, QmShapeClass cls, uint32_t key) {
+  u->shape = qm_shape_of(device, cls);
+  u->shape_key = key;
+  u->base.producer = device->base.kind;
+}
+
+/* The segmented-publication driver. Written once against the ops; kind-free. */
+uint64_t qm_publish_segmented(QmUnit *u, QmSink *sink, QmEventSource *src) {
+  QmEvent *ev;
+  while ((ev = src->peek(src->ctx, qm_unit_end(u))) != NULL) {
+    const uint64_t edge = qm_unit_find_edge(u, ev->base.start, qm_kind(&ev->base));
+    if (edge == QM_NO_EDGE) break;   /* no allowed edge before the end: the event follows the unit (the scheduler applies it) */
+    qm_unit_publish_upto(u, sink, edge);
+    src->take(src->ctx);
+    qm_unit_insert(u, sink, ev);
+  }
+  qm_unit_resume(u, sink);
+  return qm_unit_end(u);
+}
+
+/* ---- DMA: shared unit behavior with a slot-based piece ---- */
+void qm_dma_piece(QmUnit *u, QmSink *sink, uint64_t from, uint64_t to, uint64_t at) {
+  QmDmaUnit *d = (QmDmaUnit *)u;   /* the unit is the first member */
+  QmEntry e = { at, to - from, from, d->byte_index, 0, u->base.kind, u->base.producer, 0 };
+  qm_sink_append(sink, &e);
+  uint64_t slot = to > d->setup_cycles && d->slot_cycles ? (to - d->setup_cycles) / d->slot_cycles : 0;
+  if (slot > d->byte_count) slot = d->byte_count;
+  d->byte_index = (uint32_t)slot;
+  u->resume_pos = (uint32_t)slot;
+}
+
+const QmUnitOps qm_dma_default_ops = {
+  { qm_default_when, qm_default_end, qm_unit_place, NULL },
+  qm_dma_piece, qm_unit_edges_default, qm_unit_find_edge_default, qm_unit_publish_upto_default, qm_unit_insert_default, qm_unit_resume_default
+};
+
+void qm_dma_init(QmDmaUnit *d, const QmUnitOps *ops, QmKind kind, QmKind producer, uint64_t start, uint8_t channel,
+                 uint32_t byte_count, uint32_t setup_cycles, uint32_t slot_cycles) {
+  memset(d, 0, sizeof *d);
+  qm_unit_init(&d->unit, ops, kind, producer, start, (uint64_t)setup_cycles + (uint64_t)byte_count * slot_cycles);
+  d->channel = channel; d->byte_count = byte_count; d->setup_cycles = setup_cycles; d->slot_cycles = slot_cycles;
+}
+
+/* ---- participants ---- */
+void qm_part_init(QmParticipant *p, const QmParticipantOps *ops, QmKind kind) {
+  memset(p, 0, sizeof *p);
+  qm_init(&p->base, &ops->base, kind, kind, 0, 0);
+  p->announce.dev = p;
+}
+
+uint64_t qm_part_catch_up(QmParticipant *p, uint64_t target) {
+  p->target = target;
+  const uint64_t reached = qm_part_ops(p)->catch_up(p, target);
+  p->base.length = reached - p->base.start;
+  return reached;
+}
+
+uint64_t qm_min_next_event(QmParticipant *const *parts, unsigned n, uint16_t what, uint64_t now) {
+  uint64_t v = ANNOUNCE_NEVER;
+  for (unsigned i = 0; i < n; i++) {
+    const uint64_t t = qm_part_next_event(parts[i], what, now);
+    if (t == 0) return 0;   /* one participant cannot say: the minimum is unknown */
+    if (t < v) v = t;
+  }
+  return v;
+}
+
+/* ---- merged blocks: edges composed from the members' shapes ---- */
+unsigned qm_block_compose_edges(const QmShapeTable *t, const QmBlockMember *m, unsigned n, QmEdge *out, unsigned cap, uint64_t *length) {
+  uint64_t off = 0; unsigned k = 0;
+  for (unsigned i = 0; i < n; i++) {
+    if (!t || !t->length || !qm_shape_lookup(t, m[i].shape_id, 0)) return QM_COMPOSE_FAIL;
+    unsigned ne = 0; const QmEdge *e = t->edges ? t->edges(t->table, m[i].shape_id, 0, &ne) : NULL;
+    if (!e) { if (k >= cap) return QM_COMPOSE_FAIL; out[k].offset = (uint32_t)off; out[k++].cut_mask = QM_ANY_EVENT; }
+    for (unsigned j = 0; e && j < ne; j++) {
+      if (k >= cap) return QM_COMPOSE_FAIL;
+      out[k].offset = (uint32_t)(off + e[j].offset); out[k++].cut_mask = e[j].cut_mask;
+    }
+    off += t->length(t->table, m[i].shape_id, 0);
+  }
+  *length = off;
+  return k;
+}
+
+const QmEdge *qm_block_edges(const QmUnit *u, unsigned *n) {
+  const QmBlockUnit *b = (const QmBlockUnit *)u;
+  *n = b->edge_count;
+  return b->edge;
+}
+
+const QmUnitOps qm_block_default_ops = {
+  { qm_default_when, qm_default_end, qm_unit_place, NULL },
+  qm_unit_piece_marker, qm_block_edges, qm_unit_find_edge_default, qm_unit_publish_upto_default, qm_unit_insert_default, qm_unit_resume_default
+};
+
+int qm_block_init(QmBlockUnit *b, const QmUnitOps *ops, const QmParticipant *device, uint64_t start, const QmBlockMember *members,
+                  unsigned n, QmEdge *edge_buf, unsigned edge_cap) {
+  memset(b, 0, sizeof *b);
+  qm_unit_init(&b->unit, ops, QM_UNIT_BLOCK, device->base.kind, start, 0);
+  qm_unit_bind_device(&b->unit, device, QM_SHAPE_INSN, 0);
+  uint64_t len;
+  const unsigned ne = qm_block_compose_edges(b->unit.shape, members, n, edge_buf, edge_cap, &len);
+  if (ne == QM_COMPOSE_FAIL) return 0;
+  b->member = members; b->member_count = (uint16_t)n; b->edge = edge_buf; b->edge_count = ne; b->edge_cap = edge_cap;
+  b->unit.base.length = len;
+  return 1;
+}
