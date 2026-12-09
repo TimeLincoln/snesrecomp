@@ -28,9 +28,10 @@ class IKey(NamedTuple):
     e: int
     m: int
     x: int
+    ctx: Tuple[Tuple[int, int], ...] = ()    # the analyzer's PHP/PLP stack context of the decode key (keys differing only here are distinct)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, order=True)
 class Insn:
     key: IKey
     opcode: int

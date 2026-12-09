@@ -50,3 +50,12 @@ def analyze(tmp, rom: bytes, bank00: str = "", files: Optional[Dict[str, str]] =
     subprocess.run(cmd, check=True, capture_output=True, text=True)
     with open(os.path.join(d, "m.json")) as fh:
         return json.load(fh)
+
+
+def analyze_with_graph(tmp, rom: bytes, **kw):
+    """(manifest, decode graph) of one analyzer run (--decode-graph)."""
+    g = os.path.join(str(tmp), "graph.json")
+    args = list(kw.pop("args", ())) + ["--decode-graph", g]
+    man = analyze(tmp, rom, args=args, **kw)
+    with open(g) as fh:
+        return man, json.load(fh)
