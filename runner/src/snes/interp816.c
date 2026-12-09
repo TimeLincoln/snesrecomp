@@ -594,9 +594,19 @@ static void interp816_setZN(Interp816* cpu, uint16_t value, bool byte) {
   }
 }
 
+/* A taken short branch in emulation mode that lands on another page spends one more internal cycle (bsnes idle6; the
+ * 6502 behavior). BRL has none. */
+static void interp816_branchPageCross(Interp816* cpu, uint8_t value) {
+  if(cpu->e && (uint8_t)(cpu->pc >> 8) != (uint8_t)((uint16_t)(cpu->pc + (int8_t) value) >> 8)) {
+    cpu->cyclesUsed++;
+    interp816_idle(cpu);
+  }
+}
+
 static void interp816_doBranch(Interp816* cpu, uint8_t value, bool check) {
   if(check) {
     cpu->cyclesUsed++; // taken branch: 1 extra cycle
+    interp816_branchPageCross(cpu, value);
     interp816_idle(cpu);
     cpu->pc += (int8_t) value;
   }
@@ -928,7 +938,12 @@ bool interp816_decodeStart(const Interp816 *c, Interp816PeekFn peek, void *ctx, 
       case 0xd0: take = !c->z; break; case 0xf0: take = c->z; break;
       default: take = true; break;
     }
-    if (take) d->extras |= INTERP816_X_TAKEN;
+    if (take) {
+      d->extras |= INTERP816_X_TAKEN;
+      /* emulation mode: a taken branch onto another page costs one more cycle (INTERP816_X_CROSS) */
+      NEED(1);
+      if (c->e && (uint8_t)((uint16_t)(c->pc + 2u) >> 8) != (uint8_t)((uint16_t)(c->pc + 2u + (int8_t)b0) >> 8)) d->extras |= INTERP816_X_CROSS;
+    }
     break;
   }
   case D_MV: NEED(2); d->data[0].lo = ((uint32_t)b1 << 16) | c->x; d->data[1].lo = ((uint32_t)b0 << 16) | c->y; np = 2; break;
@@ -2281,6 +2296,7 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
     }
     case 0x80: { // bra rel
       uint8_t offset = interp816_readOpcode(cpu);
+      interp816_branchPageCross(cpu, offset);
       cpu->pc += (int8_t) offset;
       break;
     }
