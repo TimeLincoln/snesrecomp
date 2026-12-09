@@ -72,6 +72,7 @@ uint64_t core_publish_unit_choosing(CoreSched *s, CoreMember *m, QmUnit *u, cons
     if (qm_is_interrupt_kind(ek) ? !qm_unit_interrupt_taken(u, ek, ev->due)
                                  : (!core_unit_end_row(u, ek, &back) || !core_event_served_at_end(ev, back, end)) && !qm_unit_interrupt_taken(u, ek, ev->due)) break;
     core_sched_take(s);
+    if (ev->base.flags & QM_F_LOCKS_START) qm_unit_note_lock(u, (uint32_t)u->base.length);   /* it runs at the next cycle's start (the unit's end): noted as the insert path does */
     qm_place(&ev->base, core_log_frontier(m->log), ev->base.length);
     qm_event_apply(ev, &sink);
   }
