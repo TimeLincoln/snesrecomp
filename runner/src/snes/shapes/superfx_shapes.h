@@ -9,8 +9,9 @@
  * so lengths are master clocks and the ratio is 1:1 (sfx_shape_ratio).
  *
  * Key (static): opcode | alt << 8 | clsr << 10 | cfgr_ms0 << 11 | scmr_md << 12  (ALT1/ALT2 prefix state, CLSR bit 0, CFGR bit 5, SCMR
- * mode, i.e. bits per pixel). Extras (runtime): fetch source of the next opcode (cache hit, line fill, ROM, RAM) | pixel-cache state
- * << 2 (no flush, flush full cache, flush partial, pixel cache fills) | DREG==14 << 4. The ROM and RAM buffers' remaining busy time is a runtime
+ * mode, i.e. bits per pixel). Extras (runtime, 11 bits, see SFX_EXTRAS below): the fetch source of the next program byte, the pixel-cache
+ * state, DREG == R14, the WITH flag B, how the later program reads cross a cache line / leave the cache window / fill from RAM, and R14.modified
+ * at the start (the first instruction after an S-CPU write of R14). The ROM and RAM buffers' remaining busy time is a runtime
  * input of the evaluator, not part of the key: the entry holds SYNC items where the core waits for a buffer, and how much of the
  * buffer the instruction's own steps drain before it.
  *
@@ -51,9 +52,36 @@ typedef struct SfxShape {
 enum { SFX_FETCH_HIT = 0, SFX_FETCH_FILL, SFX_FETCH_ROM, SFX_FETCH_RAM, SFX_FETCHES };
 enum { SFX_PIX_NONE = 0, SFX_PIX_FLUSH_FULL, SFX_PIX_FLUSH_PARTIAL, SFX_PIX_FILLS, SFX_PIXES };
 #define SFX_KEYS (1u << 14)
-#define SFX_EXTRAS (SFX_FETCHES * SFX_PIXES * 2)   /* fetch | pix << 2 | dreg14 << 4: the destination register is R14 (a write starts a ROM-buffer load) */
+/* Extras (runtime), 11 bits:
+ *   bits 0-1  fetch  source of the next opcode byte (the first of the instruction's program-stream reads, r1): SFX_FETCH_*
+ *   bits 2-3  pix    pixel-cache state (PLOT/RPIX)
+ *   bit  4    dreg14 the destination register is R14 (a write starts a ROM-buffer load)
+ *   bit  5    with_b the WITH flag: opcode $1N is MOVE Rn,Rs and $BN is MOVES, which write Rn / DREG (bsnes instructions.cpp:63-70, 327-337)
+ *   bits 6-9  ext    how the reads after r1 differ from r1 (SFX_EXT_*): a read crossing a 16-byte cache line (a second line fill, memory.cpp:46-53),
+ *                    the opcode at offset 511 whose next byte is uncached (memory.cpp:44-45, 60-70), or a fill whose source is RAM (PBR >= $60,
+ *                    memory.cpp:51 -> :20-27)
+ *   bit  10   r14mod R14.modified is set when the instruction starts (an S-CPU write of R14 leaves it set, io.cpp:64-68): the instruction
+ *                    re-arms the ROM buffer after it (superfx.cpp:30-33)
+ * An instruction reads the program stream up to 3 times (the next byte, then each operand byte): r1, r2, r3. */
+enum { SFX_EXT_NONE = 0, SFX_EXT_RAMFILL,                                     /* no crossing; line fills (and uncached reads) come from RAM */
+       SFX_EXT_X2_FILL, SFX_EXT_X2_UNCACHED, SFX_EXT_X3_FILL, SFX_EXT_X3_UNCACHED,       /* r2 / r3 crosses into an invalid line / past the cache window; ROM */
+       SFX_EXT_X2_FILL_RAM, SFX_EXT_X2_UNCACHED_RAM, SFX_EXT_X3_FILL_RAM, SFX_EXT_X3_UNCACHED_RAM, SFX_EXTS };
+#define SFX_EXTRAS (SFX_FETCHES * SFX_PIXES * 2 * 2 * 16 * 2)
+#define SFX_X_WITH_B (1u << 5)
+#define SFX_X_R14MOD (1u << 10)
 static inline uint32_t sfx_key(unsigned op, unsigned alt, unsigned clsr, unsigned ms0, unsigned md) { return op | alt << 8 | clsr << 10 | ms0 << 11 | md << 12; }
 static inline unsigned sfx_extras(unsigned fetch, unsigned pix, unsigned dreg14) { return fetch | pix << 2 | dreg14 << 4; }
+static inline unsigned sfx_extras_with(unsigned fetch, unsigned pix, unsigned dreg14, unsigned with_b) { return sfx_extras(fetch, pix, dreg14) | with_b << 5; }
+static inline unsigned sfx_extras_full(unsigned fetch, unsigned pix, unsigned dreg14, unsigned with_b, unsigned ext, unsigned r14mod) { return sfx_extras_with(fetch, pix, dreg14, with_b) | ext << 6 | r14mod << 10; }
+/* What an ext value means: at = the read (2 or 3) that moves to another line, 0 = none; uncached = it goes past the cache window (else into an invalid line); ram = fills/uncached reads are RAM. */
+static inline void sfx_ext_decode(unsigned ext, unsigned *at, unsigned *uncached, unsigned *ram) {
+  *at = 0; *uncached = 0; *ram = 0;
+  if (ext == SFX_EXT_RAMFILL) { *ram = 1; return; }
+  if (ext >= SFX_EXT_X2_FILL && ext < SFX_EXTS) {
+    const unsigned e = ext - SFX_EXT_X2_FILL;
+    *ram = e >= 4; *at = 2 + ((e >> 1) & 1); *uncached = e & 1;
+  }
+}
 
 #define SFX_POOL_MAX 400000u
 typedef struct SfxShapeTable {

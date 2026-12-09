@@ -40,8 +40,12 @@ static void check_ref(SnesTimingRef ref, unsigned long long golden) {
   unsigned mism_buf = 0;
   for (unsigned trial = 0; trial < 60000; trial++) {
     const uint32_t key = sfx_key(rnd() & 255, rnd() & 3, rnd() & 1, rnd() & 1, rnd() & 3);
-    const unsigned extras = sfx_extras(rnd() % SFX_FETCHES, rnd() % SFX_PIXES, rnd() & 1);
-    const unsigned rr = rnd() % 3 ? 0 : 1 + rnd() % 14, ar = rnd() % 3 ? 0 : 1 + rnd() % 14;
+    const unsigned extras = sfx_extras_full(rnd() % SFX_FETCHES, rnd() % SFX_PIXES, rnd() & 1, rnd() & 1, rnd() % SFX_EXTS, rnd() & 1);
+    unsigned rr = rnd() % 3 ? 0 : 1 + rnd() % 14, ar = rnd() % 3 ? 0 : 1 + rnd() % 14;
+    /* fpga, an operand fetched uncached in mid-instruction (ext X2/X3_UNCACHED[_RAM]): the core restores the RAM unit's busy time after an operand
+     * fetch (pipe_ram_operand) and starts uncached ROM fetches one clock-enable early while the ROM buffer loads, so a busy buffer is waited for twice /
+     * costs a different step; a shape holds one wait per buffer. Exact for idle buffers only (the bsnes table is exact at every state). */
+    { const unsigned e = (extras >> 6) & 15; if (ref == SNES_TIMING_REF_FPGA && (e == SFX_EXT_X2_UNCACHED || e == SFX_EXT_X3_UNCACHED || e == SFX_EXT_X2_UNCACHED_RAM || e == SFX_EXT_X3_UNCACHED_RAM)) rr = ar = 0; }
     uint64_t seed = rng; (void)seed;
     sfx_probe_setup(p, key, extras, rr, ar, &rng);
     SfxItem got[256]; unsigned n = 0, cost = 0, ra = 0, aa = 0;
@@ -83,10 +87,11 @@ static void check_ref(SnesTimingRef ref, unsigned long long golden) {
   CHECK(set->tables[QM_SHAPE_INSN] == d && set->ref == ref, "%s set", nm);
 
   /* a mutated step changes the hash */
-  SfxShapeTable m = *t; SfxItem *pool = malloc(sizeof(SfxItem) * t->npool); memcpy(pool, t->pool, sizeof(SfxItem) * t->npool); m.pool = pool;
-  for (unsigned i = 0; i < m.npool; i++) if (pool[i].kind == SFX_I_STEP) { pool[i].clocks++; break; }
-  CHECK(sfx_shape_table_hash(&m) != t->hash, "%s mutation changes hash", nm);
-  free(pool);
+  SfxShapeTable *m = malloc(sizeof *m); *m = *t;   /* the index is 64 MB: not a stack object */
+  SfxItem *pool = malloc(sizeof(SfxItem) * t->npool); memcpy(pool, t->pool, sizeof(SfxItem) * t->npool); m->pool = pool;
+  for (unsigned i = 0; i < m->npool; i++) if (pool[i].kind == SFX_I_STEP) { pool[i].clocks++; break; }
+  CHECK(sfx_shape_table_hash(m) != t->hash, "%s mutation changes hash", nm);
+  free(pool); free(m);
 }
 
 /* bsnes vs fpga: classify the entries that differ */

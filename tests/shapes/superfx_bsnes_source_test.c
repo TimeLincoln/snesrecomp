@@ -23,12 +23,13 @@ static unsigned g_fail, g_checks;
 
 /* ---- the model ---- */
 typedef struct { uint8_t kind; unsigned clocks; uint8_t completion; } MItem;   /* completion: an access a buffer's busy time ends inside a step */
+enum { MSRC_HIT, MSRC_FILL_ROM, MSRC_FILL_RAM, MSRC_ROM, MSRC_RAM };
 typedef struct { uint8_t bitpend; int same_offset; } MPix;
 typedef struct {
   MItem it[640]; unsigned n;
   unsigned romcl, ramcl; int ram_own;       /* ram_own: ramcl was armed by this instruction (its completion access belongs to the shape) */
   unsigned clsr, ms0, md, alt1, alt2;
-  unsigned fetch; int line_valid;
+  unsigned src[3], rd, with_b, r14mod;   /* the source of each program-stream read r1..r3 (MSRC_*), the read being made */
   MPix pc[2];
 } M;
 
@@ -53,15 +54,15 @@ static void readROMBuffer(M *m) { syncROMBuffer(m); }                  /* timing
 static void readRAMBuffer(M *m) { syncRAMBuffer(m); add(m, SFX_I_MEM_RAM_READ, 0, 0); }   /* timing.cpp:39-42 */
 static void writeRAMBuffer(M *m) { syncRAMBuffer(m); m->ramcl = csel(m); m->ram_own = 1; } /* timing.cpp:44-49 */
 
-/* SuperFX::readOpcode (memory.cpp:43-71): one byte of the program stream, source given by the context */
+/* SuperFX::readOpcode (memory.cpp:43-71): one byte of the program stream, source given by the context (a line fill reads 16 bytes of ROM or, with PBR >= $60, RAM) */
 static void readOpcode(M *m) {
-  switch (m->fetch) {
-  case SFX_FETCH_HIT: step(m, m->clsr ? 1 : 2); break;
-  case SFX_FETCH_FILL:
-    if (!m->line_valid) { for (unsigned n = 0; n < 16; n++) { step(m, csel(m)); add(m, SFX_I_MEM_ROM_READ, 0, 0); } m->line_valid = 1; }
-    else step(m, m->clsr ? 1 : 2);
+  const unsigned src = m->src[m->rd < 2 ? m->rd : 2]; m->rd++;
+  switch (src) {
+  case MSRC_HIT: step(m, m->clsr ? 1 : 2); break;
+  case MSRC_FILL_ROM: case MSRC_FILL_RAM:
+    for (unsigned n = 0; n < 16; n++) { step(m, csel(m)); add(m, src == MSRC_FILL_RAM ? SFX_I_MEM_RAM_READ : SFX_I_MEM_ROM_READ, 0, 0); }
     break;
-  case SFX_FETCH_ROM: syncROMBuffer(m); step(m, csel(m)); add(m, SFX_I_MEM_ROM_READ, 0, 0); break;
+  case MSRC_ROM: syncROMBuffer(m); step(m, csel(m)); add(m, SFX_I_MEM_ROM_READ, 0, 0); break;
   default: syncRAMBuffer(m); step(m, csel(m)); add(m, SFX_I_MEM_RAM_READ, 0, 0); break;
   }
 }
@@ -93,7 +94,8 @@ static void rpix(M *m, unsigned bpp) {
 
 /* does the instruction assign DREG (dr()) or R14 (n == 14)? Then GSU::main updates the ROM buffer after it (superfx.cpp:30-33).
  * instructions.cpp: dr() assignments per opcode; rN assignments with N = opcode & 15. */
-static int assigns_dreg(unsigned op, unsigned alt1, unsigned alt2) {
+static int assigns_dreg(unsigned op, unsigned alt1, unsigned alt2, unsigned with_b) {
+  if (op >= 0xb0 && op <= 0xbf) return with_b;                     /* MOVES (WITH flag set): instructions.cpp:327-337; without it FROM sets SREG only */
   if (op == 0x03 || op == 0x04) return 1;
   if (op >= 0x40 && op <= 0x4b) return 1;
   if (op == 0x4c) return alt1;
@@ -106,7 +108,8 @@ static int assigns_dreg(unsigned op, unsigned alt1, unsigned alt2) {
   if (op == 0xef) return 1;
   return 0;
 }
-static int assigns_rn(unsigned op, unsigned alt1, unsigned alt2) {   /* writes r[op & 15] */
+static int assigns_rn(unsigned op, unsigned alt1, unsigned alt2, unsigned with_b) {   /* writes r[op & 15] */
+  if (op >= 0x10 && op <= 0x1f) return with_b;                     /* MOVE Rn,Rs (WITH flag set): instructions.cpp:63-70; without it TO sets DREG only */
   if (op >= 0xa0 && op <= 0xaf) return alt1 || !alt2;              /* LMS, IBT write rN; SMS does not */
   if (op >= 0xf0) return alt1 || !alt2;                            /* LM, IWT write rN; SM does not */
   if ((op >= 0xd0 && op <= 0xde) || (op >= 0xe0 && op <= 0xee)) return 1;   /* INC, DEC */
@@ -137,15 +140,30 @@ static void model_run(M *m, unsigned op, unsigned d14, unsigned bpp) {
     else if (alt2) { writeRAMBuffer(m); writeRAMBuffer(m); }                                  /* SM */
   }
   /* everything else (STOP, NOP, CACHE, ALU, TO/FROM/WITH, LOOP, ALT, LINK, JMP/LJMP, ...): the fetch only */
-  if ((d14 && assigns_dreg(op, alt1, alt2)) || (assigns_rn(op, alt1, alt2) && (op & 15) == 14))
-    m->romcl = csel(m);                                                                       /* updateROMBuffer: timing.cpp:30-33 */
+  if ((d14 && assigns_dreg(op, alt1, alt2, m->with_b)) || (assigns_rn(op, alt1, alt2, m->with_b) && (op & 15) == 14) || m->r14mod)
+    m->romcl = csel(m);                                                                       /* updateROMBuffer: timing.cpp:30-33 (r14mod: R14.modified left set by an S-CPU write, io.cpp:64-68) */
 }
 
 static void model_init(M *m, uint32_t key, unsigned extras, unsigned rr, unsigned ar, unsigned *bpp) {
   memset(m, 0, sizeof *m);
   m->alt1 = (key >> 8) & 1; m->alt2 = (key >> 9) & 1; m->clsr = (key >> 10) & 1; m->ms0 = (key >> 11) & 1; m->md = (key >> 12) & 3;
   *bpp = (unsigned[]){ 2, 4, 4, 8 }[m->md];
-  m->fetch = extras & 3;
+  m->with_b = (extras >> 5) & 1; m->r14mod = (extras >> 10) & 1;
+  {
+    /* r1 = the source of the byte after the opcode; ext (bits 6-9) = how r2/r3 differ: written from memory.cpp:44-70, not from the header */
+    const unsigned fetch = extras & 3, ext = (extras >> 6) & 15;
+    unsigned at = 0, unc = 0, ram = 0;
+    if (ext == 1) ram = 1;
+    else if (ext >= 2 && ext <= 9) { ram = ext >= 6; at = 2 + (((ext - 2) & 3) >> 1); unc = (ext - 2) & 1; }
+    if (fetch >= 2) at = 0;                                            /* uncached from the start: every read is uncached */
+    const unsigned fill = ram ? MSRC_FILL_RAM : MSRC_FILL_ROM, unca = ram ? MSRC_RAM : MSRC_ROM;
+    unsigned r[3];
+    r[0] = fetch == 0 ? MSRC_HIT : fetch == 1 ? fill : fetch == 2 ? MSRC_ROM : MSRC_RAM;
+    r[1] = r[2] = fetch == 2 ? MSRC_ROM : fetch == 3 ? MSRC_RAM : MSRC_HIT;
+    if (at == 2) { r[1] = unc ? unca : fill; r[2] = unc ? unca : MSRC_HIT; }
+    if (at == 3) r[2] = unc ? unca : fill;
+    for (unsigned i = 0; i < 3; i++) m->src[i] = r[i];
+  }
   const unsigned pix = (extras >> 2) & 3;
   m->romcl = rr; m->ramcl = ar; m->ram_own = 0;
   /* pixel caches of the context: [0] holds the pixel's own character unless the context moves it (then a flush of [1] happens) */
@@ -166,7 +184,11 @@ static void check_instruction_table(void) {
       const SfxShape *s = sfx_shape_lookup(t, key, x);
       const unsigned d14 = (x >> 4) & 1;
       int entry_bad = 0;
+      /* every pair of buffer busy times for the base extras (fetch, pix, dreg14, with_b: x < 64); the entries with the crossing / R14-modified
+       * extras (x >= 64, 32M of them) at the pairs where a buffer is idle, both are busy longest, or they differ */
+      const int full = x < 64;
       for (unsigned rr = 0; rr <= 6 && !entry_bad; rr++) for (unsigned ar = 0; ar <= 6; ar++) {
+        if (!full && !((rr == 0 && ar == 0) || (rr == 6 && ar == 6) || (rr == 4 && ar == 1) || (rr == 1 && ar == 5))) continue;
         M m; unsigned bpp;
         model_init(&m, key, x, rr, ar, &bpp);
         model_run(&m, op, d14, bpp);
@@ -326,22 +348,40 @@ static void check_core_behavior(void) {
   superfx_destroy(f);
 }
 
-/* ---- (D) bsnes rules the table's key space cannot express (GAP: reported, not fixed; the format, not a value, is missing) ---- */
-static void report_gaps(void) {
+/* ---- (D) the bsnes rules the old key space could not express (G1-G5, now keys/extras), anchored on named entries; the model check above covers all ---- */
+static unsigned total_of(const SfxShapeTable *t, uint32_t key, unsigned x, unsigned *mem_ram, unsigned *mem_rom) {
+  SfxItem it[400]; unsigned total = 0, ra, aa;
+  const unsigned n = sfx_shape_eval(t, sfx_shape_lookup(t, key, x), 0, 0, it, 400, &total, &ra, &aa);
+  *mem_ram = *mem_rom = 0;
+  for (unsigned i = 0; i < n; i++) { if (it[i].kind == SFX_I_MEM_RAM_READ) (*mem_ram)++; if (it[i].kind == SFX_I_MEM_ROM_READ) (*mem_rom)++; }
+  return total;
+}
+static void check_gap_entries(void) {
   const SfxShapeTable *t = sfx_shape_table(SNES_TIMING_REF_BSNES);
-  /* G1: the WITH flag B is not in the key. MOVE Rn,Rs (opcode $1N with B set) assigns Rn (instructions.cpp:63-70), so MOVE R14,Rs arms the ROM
-   * buffer after the instruction (superfx.cpp:30-33); MOVES (FROM with B set) assigns DREG (instructions.cpp:327-337). The table's $1E is the
-   * TO form (B clear), which assigns nothing. */
+  unsigned r, o;
   for (unsigned c = 0; c < 2; c++) {
-    const SfxShape *to14 = sfx_shape_lookup(t, sfx_key(0x1e, 0, c, 0, 0), sfx_extras(SFX_FETCH_HIT, 0, 0));
-    const unsigned want = c ? 5 : 6;
-    printf("GAP G1 WITH flag B not keyed: MOVE R14,Rs (clsr %u): bsnes arms the ROM buffer (%u clocks); the table's $1E (TO, B clear) leaves %u\n", c, want, to14->rom_after);
-    CHECK(to14->rom_after == 0, "G1 pin: the table's $1E leaves no ROM buffer (a key with B would change this knowingly)");
+    const unsigned lat = c ? 5 : 6, hit = c ? 1 : 2, fill = 16 * lat, unc = lat;
+    /* G1: MOVE R14,Rs ($1E with B) and MOVES with DREG = R14 ($BN with B) arm the ROM buffer (instructions.cpp:63-70, 327-337; superfx.cpp:30-33) */
+    CHECK(sfx_shape_lookup(t, sfx_key(0x1e, 0, c, 0, 0), sfx_extras_with(SFX_FETCH_HIT, 0, 0, 1))->rom_after == lat, "G1 MOVE R14 arms the ROM buffer (clsr %u)", c);
+    CHECK(sfx_shape_lookup(t, sfx_key(0x1e, 0, c, 0, 0), sfx_extras_with(SFX_FETCH_HIT, 0, 0, 0))->rom_after == 0, "G1 TO R14 does not (clsr %u)", c);
+    CHECK(sfx_shape_lookup(t, sfx_key(0xb3, 0, c, 0, 0), sfx_extras_with(SFX_FETCH_HIT, 0, 1, 1))->rom_after == lat, "G1 MOVES with DREG=R14 arms it (clsr %u)", c);
+    CHECK(sfx_shape_lookup(t, sfx_key(0xb3, 0, c, 0, 0), sfx_extras_with(SFX_FETCH_HIT, 0, 1, 0))->rom_after == 0, "G1 FROM does not (clsr %u)", c);
+    /* G2: IWT ($F1) whose second operand byte crosses into an invalid line: a second fill (memory.cpp:46-53) */
+    CHECK(total_of(t, sfx_key(0xf1, 0, c, 0, 0), sfx_extras_full(SFX_FETCH_HIT, 0, 0, 0, SFX_EXT_X3_FILL, 0), &r, &o) == hit + hit + fill && o == 16, "G2 operand crossing a line fills again (clsr %u)", c);
+    CHECK(total_of(t, sfx_key(0xf1, 0, c, 0, 0), sfx_extras_full(SFX_FETCH_FILL, 0, 0, 0, SFX_EXT_X2_FILL, 0), &r, &o) == fill + fill + hit && o == 32, "G2 first read fills, the next crosses and fills (clsr %u)", c);
+    /* G3: the opcode's next byte is the last cached one (offset 511): the operands are uncached (memory.cpp:44-45, 60-70) */
+    CHECK(total_of(t, sfx_key(0xf1, 0, c, 0, 0), sfx_extras_full(SFX_FETCH_HIT, 0, 0, 0, SFX_EXT_X2_UNCACHED, 0), &r, &o) == hit + 2 * unc && o == 2, "G3 mixed fetch at offset 511 (clsr %u)", c);
+    /* G4: a fill with PBR >= $60 reads RAM (memory.cpp:51 -> :20-27) */
+    CHECK(total_of(t, sfx_key(0x01, 0, c, 0, 0), sfx_extras_full(SFX_FETCH_FILL, 0, 0, 0, SFX_EXT_RAMFILL, 0), &r, &o) == fill && r == 16 && o == 0, "G4 RAM fill (clsr %u)", c);
+    CHECK(total_of(t, sfx_key(0x01, 0, c, 0, 0), sfx_extras(SFX_FETCH_FILL, 0, 0), &r, &o) == fill && r == 0 && o == 16, "G4 ROM fill (clsr %u)", c);
+    /* G5: R14.modified left set by an S-CPU write: the next instruction (any) re-arms the ROM buffer (superfx.cpp:30-33; io.cpp:64-68) */
+    CHECK(sfx_shape_lookup(t, sfx_key(0x01, 0, c, 0, 0), sfx_extras_full(SFX_FETCH_HIT, 0, 0, 0, 0, 1))->rom_after == lat, "G5 first instruction after an S-CPU R14 write re-arms (clsr %u)", c);
+    CHECK(sfx_shape_lookup(t, sfx_key(0x01, 0, c, 0, 0), sfx_extras_full(SFX_FETCH_HIT, 0, 0, 0, 0, 0))->rom_after == 0, "G5 and not otherwise (clsr %u)", c);
   }
-  printf("GAP G2 an operand fetch that crosses a 16-byte cache line is a second line fill (memory.cpp:46-53); the key has one fetch source per instruction\n");
-  printf("GAP G3 an instruction whose opcode is the last cached byte (offset 511) and whose operands are fetched uncached (memory.cpp:44-45, 60-70) mixes sources; one source per instruction here\n");
-  printf("GAP G4 a line fill with PBR >= $60 reads RAM (memory.cpp:51 read(sp++) -> :20-27); the fill context is ROM only (steps are equal, the access kind differs)\n");
-  printf("GAP G5 an S-CPU write of R14 leaves R14.modified set (io.cpp:64-68), so the first instruction after it re-arms the ROM buffer (superfx.cpp:30-33); no extras bit says so\n");
+  printf("G1-G5 entries checked\n");
+}
+static void report_gaps(void) {
+  check_gap_entries();
   printf("GAP G6 RON/RAN clear: the GSU waits in read()/write() until the S-CPU sets them (memory.cpp:3-8, 12-17, 21-26, 34-39): a wait for an S-CPU write, not a length\n");
   printf("GAP G7 edges: bsnes lets the S-CPU run after every SuperFX::step (timing.cpp:17-18), i.e. at every STEP item boundary; the table's only edge is the instruction end (the core runs whole instructions)\n");
 }
