@@ -27,6 +27,7 @@ enum {
   SHP_CHK_WRITE_ONLY = 4,    /* only a write cycle can raise the event (a general DMA is started by a register write) */
   SHP_CHK_UNIT_END = 8,      /* taken only at the end of the unit, seen by the start of the last cycle (interrupts) */
   SHP_LAND_BEFORE_WRITE = 16, /* a landing at the end of a write cycle precedes that write's bus access */
+  SHP_CHK_ANY2 = 128,        /* the event takes effect at its own clock, at every 2-clock step inside every cycle (MesenCE: the refresh runs from the master-clock step that reaches its point) */
   SHP_IDLE_READS_PC = 64,    /* with SHP_CHK_UNIT_END: an interrupt of this kind pending at the sample point turns the internal last cycle of a 2-cycle implied opcode into a read of PC (idleIRQ) */
   SHP_CHK_START_BIT = 32      /* the event is seen at ONE point of every cycle: N clocks after the cycle's START (any kind and length); see SHP_CHK_START_PLUS */
 };

@@ -58,7 +58,7 @@ int shape_model_idle_reads_pc(const ShapeModel *m, QmKind kind) {
   return 0;
 }
 
-#define MAXROWS 512
+#define MAXROWS 2048
 static int row_cmp(const void *a, const void *b) {
   const QmEdge *x = a, *y = b;
   if (x->offset != y->offset) return x->offset < y->offset ? -1 : 1;
@@ -89,6 +89,15 @@ unsigned shape_policy_edges(const ShapeModel *m, const ShapeCyc *cyc, unsigned n
      * published alone lands such an event one cycle later than the same cycles composed into a block, where the member boundary has the row. Whether
      * the previous cycle could raise the event (a write for a DMA) is the scheduler's business: it only schedules events that were raised. */
     if (cr->lag >= 1 && cr->lag <= n && (cr->checks & SHP_CHK_END)) ADD(end[cr->lag - 1], bit, end[cr->lag - 1], 0);
+    if (cr->checks & SHP_CHK_ANY2) {
+      /* every 2-clock step end of every cycle serves a due time up to itself (lag 0, back 0): the event lands at its own clock. A landing at the end of a write cycle precedes that write's access. */
+      for (unsigned j = 0; j < n; j++) {
+        const uint32_t start = j ? end[j - 1] : 0;
+        for (uint32_t o = start + 2; o <= end[j]; o += 2)
+          ADD(o, bit, 0, (o == end[j] && (cr->checks & SHP_LAND_BEFORE_WRITE) && cyc[j].is_write) ? QM_EDGE_BEFORE_ACCESS : 0);
+      }
+      continue;
+    }
     if (cr->checks & SHP_CHK_START_BIT) {
       /* one check per cycle at start + N: a request at clock 0..N-1 is seen in that cycle and lands `lag` whole cycles after its end (so the halt starts
        * at the end of cycle j + lag), a request at N.. is left to the next cycle's check. The requests before this unit's first cycle that the previous unit

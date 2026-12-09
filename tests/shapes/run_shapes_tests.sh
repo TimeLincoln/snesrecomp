@@ -105,6 +105,11 @@ echo "=== shapes: the mesence 65816 cycle lists vs an independent model of Mesen
     "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" -o "$OUT/mesence_scpu_shapes_test"
 "$OUT/mesence_scpu_shapes_test"
 
+echo "=== shapes: the mesence cut rules (HDMA, DMA, refresh, IRQ/NMI) vs a simulation of MesenCE's mechanism ==="
+"$CC" -std=gnu11 -Wall -Wextra -O1 "${INC[@]}" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/mesence_cut_rules_test.c" "$ROOT/runner/src/snes/shape65.c" \
+    "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" -o "$OUT/mesence_cut_rules_test"
+"$OUT/mesence_cut_rules_test"
+
 echo "=== shapes: device set metadata (parent, model source, experimental flag) ==="
 "$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/device_flags_test.c" "$SH/shape_registry.c" -o "$OUT/device_flags_test"
 "$OUT/device_flags_test"

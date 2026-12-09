@@ -480,8 +480,8 @@ static unsigned d_compose(const void *tb, const QmBlockMember *m, unsigned n, Qm
     nc += s->sh.n;
   }
   uint32_t total;
-  QmEdge tmp[1024];
-  const unsigned ne = shape_policy_edges(t->model, cy, nc, tmp, 1024, &total);
+  QmEdge tmp[2048];
+  const unsigned ne = shape_policy_edges(t->model, cy, nc, tmp, 2048, &total);
   if (ne == ~0u || ne > cap) return QM_COMPOSE_FAIL;
   for (unsigned i = 0; i < ne; i++) { out[i] = tmp[i]; if (first_rt != ~0u && out[i].offset > first_rt) out[i].flags |= QM_EDGE_RUNTIME; }
   *length = total;
