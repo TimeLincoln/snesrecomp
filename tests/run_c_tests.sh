@@ -497,6 +497,19 @@ echo "=== interp816 vs bsnes: bus sequence, addresses, values, registers (every 
     -o "$OUT/interp_bsnes_conformance_test" "$RLIB" -lm
 "$OUT/interp_bsnes_conformance_test"
 
+echo "=== interp816 behavior variants: bsnes base and mesence include (RMW dummy write, IRQ/NMI P, E-mode (dp,X); selection; pinned builds) ==="
+"$CC" -std=gnu11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -Wno-unused-parameter -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/interp816/interp_mesence_test.c" \
+    -o "$OUT/interp_mesence_test" "$RLIB" -lm
+"$OUT/interp_mesence_test"
+for pin in BSNES MESENCE; do   # a pinned build compiles only its variant (spec 6.2g)
+    "$CC" -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -O1 -DSNESRECOMP_PIN_BEHAVIOR_$pin \
+        -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -c "$ROOT/runner/src/snes/interp816.c" -o "$OUT/interp816_pin_$pin.o"
+done
+nm "$OUT/interp816_pin_BSNES.o" | grep -q interp816_runOpcode_bsnes && ! nm "$OUT/interp816_pin_BSNES.o" | grep -q mesence && echo "pinned bsnes build: no mesence function"
+nm "$OUT/interp816_pin_MESENCE.o" | grep -q interp816_runOpcode_mesence && ! nm "$OUT/interp816_pin_MESENCE.o" | grep -q bsnes && echo "pinned mesence build: no bsnes function"
+
 echo "=== DSP-1 bus/core shell ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
