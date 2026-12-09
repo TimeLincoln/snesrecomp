@@ -1050,8 +1050,8 @@ for t in scpu scpu_wait bridge bridge_irq bridge_cycles block_fastrom idle_varia
         "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_${t}_test" "$RLIB_CORE" -lm
     "$OUT/core_${t}_test"
 done
-# the plain board (core_board): the S-CPU wrapper on WRAM, the cart leaf and the I/O registers; the leaves come from the runner library; video: the host video (core_video)
-for t in board ppu irq apu state halt_predict run video; do
+# the plain board (core_board): the S-CPU wrapper on WRAM, the cart leaf and the I/O registers; the leaves come from the runner library; video: the host video (core_video); input: the host's controllers (core_run_set_input)
+for t in board ppu irq apu state halt_predict run video input; do
     "$CC" -ffunction-sections -fdata-sections $CORE_CFLAGS -I "$ROOT/runner/src" -I "$ROOT/tests/dma" "$ROOT/tests/core/${t}_test.c" "$CORE_SRC"/core_*.c \
         "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
         "$SHP/shape_registry.c" "$SHP/dma_shape.c" "$SHP/scpu_dma_shapes.c" "$SHP/halt_shapes.c" "$SHP/bus_timing.c" "$SHP/dev_shape.c" "$SHP/scpu_timing.c" "$SHP/apu_timing.c" \
@@ -1121,7 +1121,7 @@ else
 fi
 
 echo "=== host video: the new core's session in the desktop host (SDL offscreen; designs/host-video.md step B) ==="
-# host_main.c's NewCoreSessionMain on the synthetic ROM of tests/core/video_test.c: the field picture, rendering on vs off, headless capture.
+# host_main.c's NewCoreSessionMain on the synthetic ROM of tests/core/video_test.c: the field picture, rendering on vs off, headless capture; input_rom.h's ROM with --input-script.
 # Needs SDL and OpenGL (the host links its GL presenter); skipped where they are absent. No window on screen, no audio device.
 NCS_CORE="$ROOT/runner/src/core"
 NCS_SHP="$ROOT/runner/src/snes/shapes"

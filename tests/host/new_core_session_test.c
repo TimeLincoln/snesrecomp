@@ -3,27 +3,66 @@
  *   1. a session of N host frames (--exit-at-frame N): N fields; g_my_pixels holds field N's picture, equal to core_run_rom_video's;
  *   2. rendering on vs off: the session's frame checksum, log hash, clock and steps equal a core_run_rom run of N fields without host video;
  *   3. headless capture (--capture-out, --capture-size 256x224) through the session: one PNG per host frame, each the presented picture,
- *      the same field's (a field's picture arrives inside the core_run_field that runs it), equal to core_run_rom_video's pictures. */
+ *      the same field's (a field's picture arrives inside the core_run_field that runs it), equal to core_run_rom_video's pictures;
+ *   4. input: tests/core/input_rom.h's ROM (both pads read every field, by the auto-joypad read and by $4016/$4017) driven by --input-script
+ *      (pads 1 and 2): every field's record equals what the script's word for that host frame gives; the keyboard's controller keys reach the
+ *      guest's input word in the session (HandleCommand no longer drops them). */
 #include "desktop/host_main.c"
 #define CORE_VIDEO_TEST_SCENES_ONLY
 #define CORE_VIDEO_TEST_NO_STUBS
 #define g_fail g_test_fail   /* host_main.c has its own g_fail */
 #include "../core/video_test.c"
+#include "../core/input_rom.h"
 
 static const SnesDesktopHostGame kTestGame = { .display_name = "new core session test" };
 static uint64_t pixels_hash(const void *p) { const uint8_t *b = p; uint64_t h = 0xcbf29ce484222325ull; for (size_t i = 0; i < (size_t)W * H * 4; i++) h = (h ^ b[i]) * 0x100000001b3ull; return h; }
 
-static int run_session(const char *rom_path, unsigned frames, const char *capture_dir) {
+static int run_session_with(const char *rom_path, unsigned frames, const char *capture_dir, const char *input_script) {
   static SnesrecompHostArgs args;
   memset(&args, 0, sizeof args);
   args.rom = rom_path; args.exit_at_frame = frames; args.capture_from = -1; args.capture_to = -1;
-  args.capture_out = capture_dir;
+  args.capture_out = capture_dir; args.input_script = input_script;
   if (capture_dir) { args.capture_width = W; args.capture_height = H; }
   const bool capture = HeadlessCapture_Configure(&args);
   g_new_core_session = true;
   memset(&g_new_core_args, 0, sizeof g_new_core_args);
   g_new_core_args.model = "bsnes";
   return NewCoreSessionMain(&args, capture, "new_core_session_test");
+}
+static int run_session(const char *rom_path, unsigned frames, const char *capture_dir) { return run_session_with(rom_path, frames, capture_dir, NULL); }
+
+/* 4. input through the session: the script's word per host frame (pads 1 and 2) */
+enum { NIN = 8 };
+static void test_input(void) {
+  static const char *const script = "1 none\n2 START\n2 2:A\n3 RIGHT+A\n3 2:none\n4 B+Y+L+R\n4 2:SELECT+UP\n5 none\n6 LEFT+X\n6 2:DOWN+B\n7 UP\n8 none\n";
+  char rpath[] = "/tmp/new_core_input_rom_XXXXXX", spath[] = "/tmp/new_core_input_script_XXXXXX";
+  uint8_t *irom = input_rom_make();
+  int fd = mkstemp(rpath);
+  CHECK(fd >= 0 && write(fd, irom, INPUT_ROM_SIZE) == INPUT_ROM_SIZE); close(fd);
+  fd = mkstemp(spath);
+  CHECK(fd >= 0 && write(fd, script, strlen(script)) == (ssize_t)strlen(script)); close(fd);
+  CHECK(run_session_with(rpath, NIN, NULL, spath) == 0);
+  const CoreRunResult *r = &g_new_core_result;
+  CHECK(r->ok && r->frames == NIN);
+  /* the words the script gives per host frame (HeadlessCapture_InputWord's layout: pad 1 bits 0-11, pad 2 bits 12-23) */
+  static const uint32_t want[NIN] = { 0, 0x008 | 0x100 << 12, 0x180, 0xc03 | 0x014 << 12, 0x014 << 12, 0x240 | 0x021 << 12, 0x010 | 0x021 << 12, 0x021 << 12 };
+  unsigned bad = 0;
+  for (unsigned k = 0; k + 1 < NIN; k++) {
+    char why[160] = "";
+    const unsigned b = input_rom_expect(r->wram, k, want[k], k ? want[k - 1] : 0, why);
+    if (b && !bad) fprintf(stderr, "  session input: %s\n", why);
+    bad += b;
+  }
+  CHECK(bad == 0);
+  unlink(rpath); unlink(spath); free(irom);
+  /* the controller keys in the session: HandleCommand passes them to the input word */
+  g_new_core_session = true;
+  g_input_state = 0;
+  HandleCommand(kKeys_Controls + 0, true);
+  CHECK(g_input_state == 0x10);   /* kKbdRemap: the first control is Up (bit 4) */
+  HandleCommand(kKeys_Controls + 0, false);
+  CHECK(g_input_state == 0);
+  printf("new core session: input script, %u fields, %u records checked\n", r->frames, NIN - 1);
 }
 
 int main(void) {
@@ -69,6 +108,7 @@ int main(void) {
     unlink(png);
   }
   rmdir(dir);
+  test_input();
   unlink(path);
   unlink("keybinds.ini");
   CHECK(chdir("/") == 0 && rmdir(cwd) == 0);
