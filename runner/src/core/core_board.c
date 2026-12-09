@@ -854,9 +854,11 @@ int core_board_init(CoreBoard *b, int cart_type, const uint8_t *rom, uint32_t ro
   if (!s_refresh_ops.apply) { s_refresh_ops = core_halt_ops; s_refresh_ops.apply = refresh_apply; }
   return 1;
 }
+static void attach_cycle_readers(CoreBoard *b);
 void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
   b->scpu = c;
   if (c) { c->fast = b->memsel; b->ev = scpu_event_table_model(shape_ref_parse(c->model->name, SHAPE_REF_BSNES)); }
+  attach_cycle_readers(b);
 }
 void core_board_attach_ppu(CoreBoard *b, CorePpu *p) { b->ppu = p; if (p) p->ctx->ppuLatch = (b->wrio & 0x80) != 0; }
 static void board_saveload(void *ctx, struct SaveLoadInfo *sli);
@@ -880,7 +882,20 @@ static void sa1_irq(void *ctx, int level) {
   if (level) b->scpu->cpu->irqWanted = 1;
   else if (!((b->nmitimen & 0x30) && irq_up(b, core_log_clock(&b->scpu->log)))) b->scpu->cpu->irqWanted = 0;
 }
-void core_board_attach_sa1(CoreBoard *b, struct CoreSa1 *w) { b->sa1 = w; if (w) { w->on_irq = sa1_irq; w->on_irq_ctx = b; } }
+void core_board_attach_sa1(CoreBoard *b, struct CoreSa1 *w) {
+  b->sa1 = w;
+  if (w) { w->on_irq = sa1_irq; w->on_irq_ctx = b; }
+  attach_cycle_readers(b);
+}
+/* the S-CPU's cycles another device's interaction rules read (spec 6.15): an SA-1's contention reads them (CoreScpu.cycles_read), and an access of
+ * the SA-1's space needs the S-CPU's step (its clock, and option A's prefix): a merged block is cut before it (CoreScpu.access_cut). Set whichever
+ * is attached last. */
+static int sa1_access_cut(void *ctx, uint32_t a24) { (void)ctx; return core_sa1_space(a24) && core_sa1_timed(a24); }
+static void attach_cycle_readers(CoreBoard *b) {
+  if (!b->scpu) return;
+  b->scpu->cycles_read = b->sa1 != NULL;
+  b->scpu->access_cut = b->sa1 ? sa1_access_cut : NULL; b->scpu->access_cut_ctx = b;
+}
 
 /* ---- the board's save block (step 7; bus-wrapper.md save layout), after the S-CPU's own. Its pending events are its state: each is saved as
  * its own descriptor (pending, due, what) and rescheduled on a load with the constructor that made it (core_save.h: the owner re-derives them) ---- */

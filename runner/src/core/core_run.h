@@ -84,6 +84,11 @@ typedef struct CoreRunResult {
   uint64_t compiled_steps, interp_steps;   /* steps = their sum; a compiled step is a member published (or merged) by the module */
   uint64_t exits[CE_EXIT_COUNT];           /* the module's exits by code */
   uint64_t blocks, block_members, demoted, refused;   /* merged publication (CeStats) */
+  uint64_t block_cuts, block_resumes;                 /* the current-block record's (spec 6.15; boards with cycles_read): cuts, resumes, and the last cut: */
+  unsigned cut_member, cut_cycle, resume_member;      /* the member and access cycle that cut, the member it resumed from (the cut one, from its edge) */
+  uint64_t cut_published;                             /* the clock offset from the block's head the prefix was published to */
+  uint64_t cut_member_start;                          /* the offset of the cut member's start (cut_published beyond it: a mid-instruction edge) */
+  uint64_t cuts_inside;                               /* cuts whose prefix ended inside the cut member */
   uint64_t sa1_instructions, sa1_clock, sa1_catch_ups, sa1_accesses, sa1_writes_early;   /* the SA-1 board: the leaf's instructions and frontier, the participant's calls, S-CPU writes applied before the SA-1 reached their clock */
   QmEntry head[CORE_RUN_MAX_HEAD]; unsigned nhead;
   /* host video (zero when off) */

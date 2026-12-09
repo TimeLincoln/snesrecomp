@@ -22,6 +22,7 @@
 #include <stdint.h>
 #include "core_bridge.h"
 #include "core_block_table.h"
+#include "core_block_record.h"
 
 #define CE_ABI 3u
 
@@ -96,6 +97,12 @@ typedef struct CeCtx {
   void (*hook)(void *ctx, int phase, uint32_t pc24); void *hook_ctx; int stop;
   unsigned fails_at_entry;
   CeStats st;
+  /* the S-CPU's current-block record (spec 6.15; only when another device's rules read its cycles, CoreScpu.cycles_read): the merged members' cycles,
+   * published through it, and the last cut and resume */
+  CoreBlockRecord brec;
+  uint64_t mhead;                     /* the clock the merged block (or its first part before a cut) started at */
+  unsigned mtotal;                    /* the block's members */
+  int mresume;                        /* a cut made the member in progress a step: merged mode resumes after it */
 } CeCtx;
 
 /* Bind a module to the S-CPU `c` on scheduler `s` (member `m`): the bridge, the behavior model (by the interpreter's variant name), the bus

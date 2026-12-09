@@ -405,6 +405,7 @@ if(SNESRECOMP_NEW_CORE)
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_bridge.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_compiled.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_block_table.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/core/core_block_record.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_save.c
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shape65.c
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shape_model.c

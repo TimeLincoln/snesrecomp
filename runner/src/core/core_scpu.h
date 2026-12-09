@@ -82,6 +82,12 @@ typedef struct CoreScpu {
   /* optional (a board): around the access clock's walk, begin (1) saves the owner's state and the scheduler and turns bus effects off, end (0)
    * puts them back; the walk then applies the halts it places, so their lengths are publication's */
   void (*dry_hook)(void *ctx, int begin); void *dry_ctx;   /* after an interrupt entry unit is published (cls: S65_CLS_IRQ / _NMI): a level line still up re-raises */
+  /* the board: another device's interaction rules read the S-CPU's cycles (an SA-1: its contention reads the S-CPU's addresses). Blocks the compiled
+   * tier runs merged then keep a current-block record and publish its cycles (spec 6.15, core_block_record.h), and an access for which
+   * access_cut says so (the SA-1's space) cuts the block there: the members before are published, the member in progress becomes a step (published
+   * up to its last edge at or before the access, core_scpu_publish_to_access), and merged mode resumes after it. */
+  uint8_t cycles_read;
+  int (*access_cut)(void *ctx, uint32_t a24); void *access_cut_ctx;
 } CoreScpu;
 
 /* The index of the S-CPU cycle running now: inside a step the access being made (its place in the unit), else the next cycle. */
@@ -97,6 +103,9 @@ int core_scpu_make_unit(CoreScpu *c, uint32_t key, unsigned extras, const uint8_
 /* The same with MEMSEL per cycle (`fast[i]`, as the access started): a $420D write inside an instruction changes the speed of the accesses after
  * it only (bsnes sfc/cpu/memory.cpp: a cycle's speed is decided before its bus write). The interpreter step records it per access. */
 int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, const uint8_t *fast, unsigned n);
+/* The clocks of one recorded cycle of the entry key/extras (CORE_ACC_* type, address, MEMSEL as it started), from the cost model's rows: what a unit
+ * charges it (core_scpu_make_unit_speeds) and a block record records (core_block_record.h). */
+uint8_t core_scpu_cycle_len(const CoreScpu *c, uint32_t key, unsigned extras, uint8_t type, uint32_t addr, int fast);
 /* The access type (CORE_ACC_*) of a shape cycle kind (AOT_CY_*). */
 static inline uint8_t core_scpu_kind_type(unsigned kind) {
   return kind == AOT_CY_INTERNAL ? CORE_ACC_IDLE : (kind == AOT_CY_DATA_WRITE || kind == AOT_CY_STACK_WRITE) ? CORE_ACC_WRITE : CORE_ACC_READ;

@@ -172,6 +172,12 @@ void core_scpu_set_pc(CoreScpu *c, uint32_t pc24) { c->cpu->k = (uint8_t)(pc24 >
 int core_scpu_make_unit(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, unsigned n) {
   return core_scpu_make_unit_speeds(c, key, extras, type, addr, NULL, n);
 }
+/* an internal cycle: the timing model's; a wait cycle (WAI_IDLE) or a stopped step (STP_IDLE) takes the table entry's (ShapeModel.stop_clocks: MesenCE 4) */
+uint8_t core_scpu_cycle_len(const CoreScpu *c, uint32_t key, unsigned extras, uint8_t type, uint32_t addr, int fast) {
+  if (type != CORE_ACC_IDLE) return (uint8_t)shape_bus_clocks(c->model, addr, fast);
+  const unsigned kcls = (key >> 11) & 7;
+  return (uint8_t)(kcls == S65_CLS_STP_IDLE || kcls == S65_CLS_WAI_IDLE ? shape65_internal_clocks(c->table, key, extras) : c->model->internal_clocks);
+}
 int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, const uint8_t *fast, unsigned n) {
   CoreInsnUnit *u = &c->unit;
   /* a prefix of this unit is published already (a halt with bus effects landed before one of its accesses): its segment state is kept, and the
@@ -184,11 +190,8 @@ int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const
   memset(u, 0, sizeof *u);
   if (n > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: too many cycles for a unit"); return 0; }
   uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
-  /* an internal cycle: the timing model's; a wait cycle (WAI_IDLE) or a stopped step (STP_IDLE) takes the table entry's (ShapeModel.stop_clocks: MesenCE 4) */
-  const unsigned kcls = (key >> 11) & 7;
-  const unsigned ic = kcls == S65_CLS_STP_IDLE || kcls == S65_CLS_WAI_IDLE ? shape65_internal_clocks(c->table, key, extras) : c->model->internal_clocks;
   for (unsigned i = 0; i < n; i++) {
-    len[i] = (uint8_t)(type[i] == CORE_ACC_IDLE ? ic : shape_bus_clocks(c->model, addr[i], fast ? fast[i] : c->fast));
+    len[i] = core_scpu_cycle_len(c, key, extras, type[i], addr[i], fast ? fast[i] : c->fast);
     u->cyc[i].type = type[i]; u->cyc[i].addr = addr[i]; u->cyc[i].len = len[i]; u->cyc[i].fast = (uint8_t)((fast ? fast[i] : c->fast) != 0); total += len[i];
   }
   u->ncyc = n; u->owner = c;
