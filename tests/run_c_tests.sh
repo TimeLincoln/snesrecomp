@@ -1521,3 +1521,13 @@ echo "=== SPC700 shape table (generated from the core, per timing reference) ===
     "$ROOT/runner/src/snes/dsp_clock.c" \
     -o "$OUT/spc_shapes_test"
 "$OUT/spc_shapes_test"
+
+echo "=== Cx4 shape table (generated from the core, per timing reference) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O2 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/shapes/cx4_shapes_test.c" \
+    "$ROOT/runner/src/snes/shapes/cx4_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
+    "$ROOT/runner/src/snes/cx4.c" \
+    -lm -o "$OUT/cx4_shapes_test"
+"$OUT/cx4_shapes_test"

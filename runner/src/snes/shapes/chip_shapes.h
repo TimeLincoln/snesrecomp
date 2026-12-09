@@ -36,6 +36,12 @@ static inline int chip_shape_set_register(ChipShapeSet *s, const QmShapeTable *t
   return 1;
 }
 
+/* Generators build one table per reference by creating the chip under that reference (the chips read SNESRECOMP_TIMING_REF at
+ * creation); push selects it in the environment and pop restores what was there. */
+typedef struct ChipRefEnv { int had; char *value; } ChipRefEnv;
+void chip_ref_env_push(SnesTimingRef ref, ChipRefEnv *save);
+void chip_ref_env_pop(ChipRefEnv *save);
+
 /* FNV-1a, the hash of aot_shape_table_hash. */
 #define CHIP_FNV_INIT 0xcbf29ce484222325ull
 static inline uint64_t chip_fnv(uint64_t h, uint64_t v, unsigned bytes) {
