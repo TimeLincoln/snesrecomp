@@ -1010,7 +1010,7 @@ for t in scpu bridge bridge_irq save idle_irq startup_log access_clock scpu_eval
     "$OUT/core_${t}_test"
 done
 # the plain board (core_board): the S-CPU wrapper on WRAM, the cart leaf and the I/O registers; the leaves come from the runner library
-for t in board ppu; do
+for t in board ppu irq; do
     "$CC" -ffunction-sections -fdata-sections $CORE_CFLAGS -I "$ROOT/runner/src" -I "$ROOT/tests/dma" "$ROOT/tests/core/${t}_test.c" "$CORE_SRC"/core_*.c \
         "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
         "$SHP/shape_registry.c" "$SHP/dma_shape.c" "$SHP/scpu_dma_shapes.c" "$SHP/halt_shapes.c" "$SHP/bus_timing.c" "$SHP/dev_shape.c" "$SHP/scpu_timing.c" \

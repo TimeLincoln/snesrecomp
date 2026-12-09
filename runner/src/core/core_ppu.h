@@ -24,7 +24,8 @@
 
 typedef struct CoreBeam { uint64_t line_start; uint32_t v, line_len; uint8_t field, interlace; } CoreBeam;
 
-typedef struct CorePpu {
+typedef struct CorePpu CorePpu;
+struct CorePpu {
   QmParticipant part;
   CoreLog log;
   Ppu *ppu;
@@ -40,7 +41,9 @@ typedef struct CorePpu {
   uint64_t prev_vbl_start, field_start;   /* the previous field's, and the clock the current field started */
   uint32_t render_point;     /* the model's line render point (SCPU_E_LINE_RENDER), clocks from the line start */
   uint8_t rendered;          /* the line `at` has had its state taken */
-} CorePpu;
+  void (*on_line)(void *ctx, CorePpu *p); void *on_line_ctx;   /* called when the frontier enters a line (p->at): the board plans the next line's events.
+                                                                 * With it set, next_event is the next line start (the scheduler's compare brings the catch-up). */
+};
 
 int core_ppu_init(CorePpu *p, const ShapeModel *model);
 void core_ppu_free(CorePpu *p);

@@ -42,6 +42,12 @@ uint64_t core_sched_recompute(CoreSched *s);
 static inline uint64_t core_sched_next(const CoreSched *s) { return s->next; }
 static inline const uint64_t *core_sched_next_ptr(const CoreSched *s) { return &s->next; }   /* what compiled code compares against */
 void core_sched_pull(CoreSched *s, uint64_t now);   /* next = min(next, now): the next compare fires */
+/* Remove a pending event (its owner withdrew it: a register write changed what it predicted). 1 when it was pending. */
+int core_sched_cancel(CoreSched *s, QmEvent *ev);
+/* What the leader runs when its compare fires (its clock reached `next`): every other member without a link whose next_event is due by
+ * now is caught up to now (a participant that plans events ahead, e.g. the PPU's line hook, schedules them there), then `next` is
+ * recomputed. Linked chips are called through their link (core_link_catch_up), not here. */
+void core_sched_service(CoreSched *s);
 uint64_t core_sched_now(const CoreSched *s);        /* the leader's clock */
 
 /* Mirror the participant header from its account: clock and base.length are written ONLY here, from the log's one record. */

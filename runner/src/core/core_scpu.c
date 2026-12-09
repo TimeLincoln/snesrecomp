@@ -275,6 +275,7 @@ static void check_access_clocks(CoreScpu *c, size_t first) {
 /* ---- one step ---- */
 uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   Interp816 *cpu = c->cpu;
+  if (core_log_clock(&c->log) >= s->next) core_sched_service(s);   /* the one compare: members whose next event has come plan theirs */
   if (cpu->waiting || cpu->stopped) { core_fail("S-CPU WAI/STP: not in the skeleton (TODO: wait/idle entries as events)"); return core_log_clock(&c->log); }
 
   /* 1. which shape entry: an interrupt entry when one is pending and not masked, else the decoded instruction (interp816's own decode) */
@@ -307,6 +308,7 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   const uint64_t end = core_scpu_publish(s, m, c);
   if (CORE_CHECK && c->nacc) check_access_clocks(c, first);
   if (c->variant) c->bus.read(c->bus.ctx, c->unit.cyc[c->unit.ncyc - 1].addr);
+  if (c->entry_hook && ((key >> 11) & 7) != S65_CLS_INSN) c->entry_hook(c->entry_ctx, (key >> 11) & 7);
   return end;
 }
 

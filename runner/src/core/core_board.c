@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "core_board.h"
+#include "core_sched.h"
 
 static int is_system_bank(uint8_t bank) { return bank < 0x40 || (bank >= 0x80 && bank < 0xc0); }
 /* WRAM offset of a 24-bit address, -1 when it is not WRAM */
@@ -54,6 +55,146 @@ static uint8_t read_hvbjoy(CoreBoard *b, uint64_t t) {
   return (uint8_t)(vb << 7 | hb << 6 | (b->mdr & 0x3e));
 }
 
+/* ---- interrupts (step 2b) ---- */
+static DevRef dref(const CoreBoard *b) { return (DevRef)b->ppu->ref; }
+static void tap(CoreBoard *b, QmKind k, uint64_t due) { if (b->tap) b->tap(b->tap_ctx, k, due); }
+static int model_has_rule(const ShapeModel *m, QmKind k) { for (unsigned i = 0; i < m->nrules; i++) if (m->rules[i].event_kind == k) return 1; return 0; }
+static int irq_up(const CoreBoard *b, uint64_t t) {   /* the $4211 flag (bsnes irqLine) at t */
+  for (unsigned i = 0; i < b->nrise && i < 8; i++) if (b->rise[i] > b->timeup_cleared && b->rise[i] <= t) return 1;
+  return 0;
+}
+static void irq_take(void *ctx, const QmInterruptEvent *ie) {
+  CoreBoard *b = ctx;
+  for (unsigned i = 0; i < 4; i++) if (&b->irq[i].e.irq == ie) b->irq[i].busy = 0;
+  for (unsigned i = 0; i < 2; i++) if (&b->nmi[i].e.irq == ie) b->nmi[i].busy = 0;
+  if (qm_kind(&ie->ev.base) == QM_EVENT_IRQ) b->scpu->cpu->irqWanted = 1; else b->scpu->cpu->nmiWanted = 1;
+}
+/* after an IRQ entry: the line is a level (bsnes irqPoll re-raises the transition while irqLine): still up, it is wanted again */
+static void entry_hook(void *ctx, unsigned cls) {
+  CoreBoard *b = ctx;
+  if (cls == S65_CLS_IRQ && (b->nmitimen & 0x30) && irq_up(b, core_log_clock(&b->scpu->log))) b->scpu->cpu->irqWanted = 1;
+}
+static void sched_nmi(CoreBoard *b, QmKind kind, uint64_t due) {
+  for (unsigned i = 0; i < 2; i++) if (!b->nmi[i].busy) {
+    core_irq_init(&b->nmi[i].e, kind, QM_PART_SCPU, due, 0, 1, irq_take, b);
+    b->nmi[i].busy = 1; b->nmi[i].rise = due;
+    if (!core_sched_schedule(b->sched, &b->nmi[i].e.irq.ev)) core_fail("board: the scheduler is full");
+    tap(b, kind, due);
+    return;
+  }
+  core_fail("board: no free NMI event");
+}
+static void sched_irq(CoreBoard *b, uint64_t match) {
+  const uint64_t due = scpu_irq_seen_clock(dref(b), match), rise = scpu_irq_line_clock(dref(b), match);
+  for (unsigned i = 0; i < 4; i++) if (!b->irq[i].busy) {
+    core_irq_init(&b->irq[i].e, QM_EVENT_IRQ, QM_PART_SCPU, due, 0, 1, irq_take, b);
+    b->irq[i].busy = 1; b->irq[i].rise = rise;
+    b->rise[b->nrise++ % 8] = rise;
+    if (!core_sched_schedule(b->sched, &b->irq[i].e.irq.ev)) core_fail("board: the scheduler is full");
+    tap(b, QM_EVENT_IRQ, due);
+    return;
+  }
+  core_fail("board: no free IRQ event");
+}
+/* withdraw the pending events of a kind whose time is after `after` (IRQ: by its flag's rise) */
+static void cancel_nmi(CoreBoard *b, uint64_t after) {
+  for (unsigned i = 0; i < 2; i++) if (b->nmi[i].busy && b->nmi[i].e.irq.ev.due > after && core_sched_cancel(b->sched, &b->nmi[i].e.irq.ev)) b->nmi[i].busy = 0;
+}
+static void cancel_irq_range(CoreBoard *b, uint64_t after, uint64_t upto) {
+  for (unsigned i = 0; i < 4; i++) if (b->irq[i].busy && b->irq[i].rise > after && b->irq[i].rise <= upto && core_sched_cancel(b->sched, &b->irq[i].e.irq.ev)) {
+    b->irq[i].busy = 0;
+    for (unsigned k = 0; k < 8; k++) if (b->rise[k] == b->irq[i].rise) b->rise[k] = 0;
+  }
+}
+static void cancel_irq(CoreBoard *b, uint64_t after) { cancel_irq_range(b, after, UINT64_MAX); }
+/* the comparator's match on line `ln` (the line the match is counted on), or UINT64_MAX: the rows decide (no number here) */
+static uint64_t irq_match_on(const CoreBoard *b, const CoreBeam *ln) {
+  const int h_en = (b->nmitimen & 0x10) != 0, v_en = (b->nmitimen & 0x20) != 0;
+  if (!h_en && !v_en) return UINT64_MAX;
+  const DevTable *ev = b->ev;
+  const DevEntry *se = dev_entry(ev, SCPU_E_IRQ_SHORT_END), *blk = dev_entry(ev, SCPU_E_IRQ_BLOCK_LAST_DOT);
+  const uint64_t off = scpu_irq_match_clock(dref(b), 0, h_en, b->htime);
+  if (h_en && se->due >= 0 && ln->v == se->count && ln->line_start && (!v_en || b->vtime == ln->v - 1)) {   /* the short line's end-of-line match */
+    CoreBeam pv; core_ppu_beam_at(b->ppu, ln->line_start - 1, &pv);
+    if (pv.line_len == off) return ln->line_start + (uint64_t)se->due;
+  }
+  if (v_en && ln->v != b->vtime) return UINT64_MAX;
+  if (h_en && off >= ln->line_len) return UINT64_MAX;
+  if (h_en && ln->v == blk->count && off == (uint64_t)blk->due) return UINT64_MAX;
+  return ln->line_start + off;
+}
+/* plan line `ln`'s events due after `from` */
+static void plan_line(CoreBoard *b, const CoreBeam *ln, uint64_t from) {
+  if ((b->nmitimen & 0x80) && ln->v == core_ppu_vdisp(b->ppu)) {
+    const uint64_t due = ln->line_start + ev_due(b, SCPU_E_NMI_SEEN);
+    if (due > from) sched_nmi(b, QM_EVENT_NMI, due);
+  }
+  const uint64_t m = irq_match_on(b, ln);
+  if (m != UINT64_MAX && m >= from) sched_irq(b, m);
+}
+/* the PPU entered line p->at: plan the line after it */
+static void on_line(void *ctx, CorePpu *p) {
+  CoreBoard *b = ctx;
+  CoreBeam nx; core_ppu_beam_at(p, p->at.line_start + p->at.line_len, &nx);
+  if (nx.line_start < b->planned_next) return;
+  plan_line(b, &nx, 0);
+  b->planned_next = nx.line_start + nx.line_len;
+}
+/* re-plan the lines from the one holding `w` through the last planned one (their events after `w`) */
+static void replan(CoreBoard *b, uint64_t w, int nmi, int irq) {
+  if (nmi) cancel_nmi(b, w);
+  if (irq) cancel_irq(b, w);
+  const uint8_t keep = b->nmitimen;
+  if (!nmi) b->nmitimen &= (uint8_t)~0x80u;
+  if (!irq) b->nmitimen &= (uint8_t)~0x30u;
+  CoreBeam ln; core_ppu_beam_at(b->ppu, w, &ln);
+  while (ln.line_start < b->planned_next) { plan_line(b, &ln, w); core_ppu_beam_at(b->ppu, ln.line_start + ln.line_len, &ln); }
+  b->nmitimen = keep;
+}
+/* the H/V condition at clock `at` (bsnes irqPoll's irqValid; the counters read SCPU_E_IRQ_LINE behind): V-only holds the whole line VTIME */
+static int irq_condition(const CoreBoard *b, uint8_t nmitimen, uint16_t htime, uint16_t vtime, uint64_t at) {
+  const int h_en = (nmitimen & 0x10) != 0, v_en = (nmitimen & 0x20) != 0;
+  if (!h_en && !v_en) return 0;
+  const uint64_t m = at - ev_due(b, SCPU_E_IRQ_LINE);
+  CoreBeam bm; core_ppu_beam_at(b->ppu, m, &bm);
+  if (v_en && bm.v != vtime) return 0;
+  if (h_en && m - bm.line_start != scpu_irq_match_clock(dref(b), 0, 1, htime)) return 0;
+  return 1;
+}
+/* a write to $4200 or $4207-$420A at clock w changed the settings from (o_nmitimen, o_htime, o_vtime) */
+static void irq_write(CoreBoard *b, uint16_t adr, uint64_t w, uint8_t o_nmitimen, uint16_t o_htime, uint16_t o_vtime) {
+  if (!b->sched || !b->ppu) return;
+  if (adr == 0x4200) {
+    const int was = (o_nmitimen & 0x80) != 0, is = (b->nmitimen & 0x80) != 0;
+    if (!was && is) {   /* enabled while the RDNMI flag (bsnes nmiLine) is up: raised at the write */
+      CorePpu *p = b->ppu;
+      const uint64_t set = p->vbl_start != UINT64_MAX ? p->vbl_start + ev_due(b, SCPU_E_RDNMI_SET) : UINT64_MAX;
+      if (set != UINT64_MAX && w >= set && b->rdnmi_cleared < set) sched_nmi(b, model_has_rule(b->scpu->model, QM_EVENT_NMI_ENABLE) ? QM_EVENT_NMI_ENABLE : QM_EVENT_NMI, w);
+    }
+    if (was != is) replan(b, w, 1, 0);
+  }
+  if (!(b->nmitimen & 0x30)) {   /* IRQ disabled: the line goes down (bsnes nmitimenUpdate) */
+    cancel_irq(b, 0);
+    if (irq_up(b, w)) b->timeup_cleared = w;
+    b->scpu->cpu->irqWanted = 0;
+    return;
+  }
+  if ((o_nmitimen & 0x30) == (b->nmitimen & 0x30) && o_htime == b->htime && o_vtime == b->vtime) return;
+  replan(b, w, 0, 1);
+  CoreBeam bm; core_ppu_beam_at(b->ppu, w, &bm);
+  const uint64_t at = w + (adr == 0x4200 ? scpu_irq_poll_wait(dref(b), (unsigned)(w - bm.line_start)) : ev_due(b, SCPU_E_IRQ_WRITE_EVAL));
+  if (!irq_condition(b, o_nmitimen, o_htime, o_vtime, at) && irq_condition(b, b->nmitimen, b->htime, b->vtime, at)) sched_irq(b, at - ev_due(b, SCPU_E_IRQ_LINE));
+}
+static uint8_t read_timeup(CoreBoard *b, uint64_t t) {
+  const int up = irq_up(b, t);
+  if (up) {   /* the read returns the flag and clears it (SCPU_E_TIMEUP_CLEAR_READ): the line goes down, a pending event is withdrawn */
+    b->timeup_cleared = t + ev_due(b, SCPU_E_TIMEUP_CLEAR_READ);
+    cancel_irq_range(b, 0, b->timeup_cleared);   /* the events whose flag is up; later matches stay */
+    b->scpu->cpu->irqWanted = 0;
+  }
+  return (uint8_t)(up << 7 | (b->mdr & 0x7f));
+}
+
 static uint8_t io_read(CoreBoard *b, uint16_t adr) {
   if (adr >= 0x2100 && adr < 0x2140) {
     if (!b->ppu) return b->mdr;
@@ -63,12 +204,31 @@ static uint8_t io_read(CoreBoard *b, uint16_t adr) {
   switch (adr) {
     case 0x4210: return b->ppu ? read_rdnmi(b, read_clock(b)) : b->mdr;
     case 0x4212: return b->ppu ? read_hvbjoy(b, read_clock(b)) : b->mdr;
+    case 0x4211: return b->ppu && b->sched ? read_timeup(b, read_clock(b)) : b->mdr;
     case 0x2180: { const uint8_t v = b->wram[b->wram_adr]; b->wram_adr = (b->wram_adr + 1) & 0x1ffffu; return v; }
     default: return b->mdr;   /* no device attached here (yet): open bus */
   }
 }
 static void io_write(CoreBoard *b, uint16_t adr, uint8_t v) {
-  if (adr >= 0x2100 && adr < 0x2140) { if (b->ppu) core_ppu_write(b->ppu, (uint8_t)adr, v, write_clock(b, adr)); return; }
+  if (adr >= 0x2100 && adr < 0x2140) {
+    if (!b->ppu) return;
+    const uint64_t w = write_clock(b, adr);
+    core_ppu_write(b->ppu, (uint8_t)adr, v, w);
+    if (adr == 0x2133 && b->sched) replan(b, w, 1, 0);   /* overscan: the predicted V-blank line may move */
+    return;
+  }
+  if (adr == 0x4200 || (adr >= 0x4207 && adr <= 0x420a)) {
+    const uint8_t on = b->nmitimen; const uint16_t oh = b->htime, ov = b->vtime;
+    switch (adr) {
+      case 0x4200: b->nmitimen = v; break;
+      case 0x4207: b->htime = (uint16_t)((b->htime & 0x100) | v); break;
+      case 0x4208: b->htime = (uint16_t)((b->htime & 0xff) | (v & 1) << 8); break;
+      case 0x4209: b->vtime = (uint16_t)((b->vtime & 0x100) | v); break;
+      default: b->vtime = (uint16_t)((b->vtime & 0xff) | (v & 1) << 8); break;
+    }
+    irq_write(b, adr, write_clock(b, adr), on, oh, ov);
+    return;
+  }
   switch (adr) {
     case 0x4201: b->wrio = v; if (b->ppu) b->ppu->ctx->ppuLatch = (v & 0x80) != 0; break;   /* bit 7 drives the PPU's latch line */
     case 0x2180: b->wram[b->wram_adr] = v; b->wram_adr = (b->wram_adr + 1) & 0x1ffffu; break;
@@ -127,6 +287,16 @@ void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
   if (c) { c->fast = b->memsel; b->ev = scpu_event_table_model(shape_ref_parse(c->model->name, SHAPE_REF_BSNES)); }
 }
 void core_board_attach_ppu(CoreBoard *b, CorePpu *p) { b->ppu = p; if (p) p->ctx->ppuLatch = (b->wrio & 0x80) != 0; }
+void core_board_attach_sched(CoreBoard *b, struct CoreSched *s) {
+  b->sched = s;
+  if (!s || !b->ppu || !b->scpu) { core_fail("board: attach the S-CPU and the PPU before the scheduler"); return; }
+  b->scpu->entry_hook = entry_hook; b->scpu->entry_ctx = b;
+  b->ppu->on_line = on_line; b->ppu->on_line_ctx = b;
+  b->planned_next = b->ppu->at.line_start;
+  CoreBeam ln = b->ppu->at;
+  for (int i = 0; i < 2; i++) { plan_line(b, &ln, 0); b->planned_next = ln.line_start + ln.line_len; core_ppu_beam_at(b->ppu, b->planned_next, &ln); }
+  core_sched_recompute(s);
+}
 void core_board_free(CoreBoard *b) { if (b->cart) cart_free(b->cart); b->cart = NULL; }
 #else
 typedef int core_board_disabled;

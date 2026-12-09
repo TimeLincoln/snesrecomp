@@ -1,0 +1,195 @@
+#define _POSIX_C_SOURCE 200809L
+/* NMI and H/V IRQ on the plain board as scheduler events (bus-wrapper.md step 2b): the board plans each line's interrupt events one line
+ * ahead from the PPU's line hook, driven by the scheduler's next-event value (the PPU's next_event = its next line start; the S-CPU step's
+ * one compare runs core_sched_service). Synthetic programs (assembled here); bsnes, fpga, mesence. Every due time is checked against the
+ * tables (scpu_event_table_model rows, scpu_irq_* evaluators) over the PPU's beam:
+ *   - NMI enabled: one NMI event per field at the V-blank line start + SCPU_E_NMI_SEEN; the handler runs once per field, after it;
+ *   - enabling NMI while the RDNMI flag is up raises an NMI at the $4200 write's clock;
+ *   - H+V IRQ (HTIME, VTIME): one event per field at scpu_irq_seen_clock(scpu_irq_match_clock(line VTIME)); the handler's $4211 read
+ *     returns bit 7 and clears it (a second read returns 0); V-only: at the line start + the V-only row; H-only: one per line;
+ *   - a $4200 write that enables V-only IRQ while the beam is on line VTIME raises it at the write + the poll wait (scpu_irq_poll_wait),
+ *     line up there (match = that - SCPU_E_IRQ_LINE);
+ *   - disabling IRQ ($4200 = 0) cancels a pending IRQ event. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "core_board.h"
+#include "core_ppu.h"
+
+int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
+void RtlApuLock(void) {}
+void RtlApuUnlock(void) {}
+static int g_fail;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
+
+typedef struct Asm { uint8_t b[0x200]; unsigned n; } Asm;
+static void e1(Asm *a, uint8_t x) { a->b[a->n++] = x; }
+static void e2(Asm *a, uint8_t op, uint8_t x) { e1(a, op); e1(a, x); }
+static void e3(Asm *a, uint8_t op, uint16_t x) { e1(a, op); e1(a, (uint8_t)x); e1(a, (uint8_t)(x >> 8)); }
+
+enum { EV_MAX = 4096 };
+typedef struct Rec { QmKind kind; uint64_t due; } Rec;
+typedef struct Rig {
+  const ShapeModel *m; ShapeRef ref; const DevTable *ev;
+  CoreBoard *b; CoreScpu *c; CorePpu *p; CoreSched s;
+  uint8_t *rom;
+  Rec rec[EV_MAX]; unsigned nrec;
+} Rig;
+static void tap(void *ctx, QmKind kind, uint64_t due) { Rig *r = ctx; if (r->nrec < EV_MAX) r->rec[r->nrec++] = (Rec){ kind, due }; }
+
+/* ROM: main at $8000, NMI handler at $9000 (native vector $FFEA), IRQ handler at $9100 ($FFEE) */
+static void rig_init(Rig *r, const char *model, const Asm *main_code, const Asm *nmi, const Asm *irq) {
+  memset(r, 0, sizeof *r);
+  r->m = shape_model_find(model); r->ref = shape_ref_parse(r->m->name, SHAPE_REF_BSNES); r->ev = scpu_event_table_model(r->ref);
+  r->rom = calloc(0x10000, 1);
+  memcpy(r->rom, main_code->b, main_code->n);
+  if (nmi) memcpy(r->rom + 0x1000, nmi->b, nmi->n);
+  if (irq) memcpy(r->rom + 0x1100, irq->b, irq->n);
+  r->rom[0x7fea] = 0x00; r->rom[0x7feb] = 0x90; r->rom[0x7fee] = 0x00; r->rom[0x7fef] = 0x91;
+  r->b = calloc(1, sizeof *r->b); r->c = calloc(1, sizeof *r->c); r->p = calloc(1, sizeof *r->p);
+  CHECK(core_board_init(r->b, CART_LOROM, r->rom, 0x10000, 0));
+  CHECK(core_scpu_init(r->c, &r->b->bus, r->m)); CHECK(core_ppu_init(r->p, r->m));
+  core_sched_init(&r->s); core_sched_add(&r->s, &r->c->part, &r->c->log); core_sched_add(&r->s, &r->p->part, &r->p->log);
+  core_board_attach_scpu(r->b, r->c); core_board_attach_ppu(r->b, r->p);
+  r->b->tap = tap; r->b->tap_ctx = r;
+  core_board_attach_sched(r->b, &r->s);
+  core_scpu_set_pc(r->c, 0x008000); r->c->cpu->sp = 0x1ff;
+}
+static void rig_run(Rig *r, uint64_t until) { while (core_log_clock(&r->c->log) < until) core_scpu_step(&r->s, &r->s.member[0], r->c); }
+static void rig_free(Rig *r) {
+  core_scpu_free(r->c); core_ppu_free(r->p); core_board_free(r->b); free(r->c); free(r->p); free(r->b); free(r->rom);
+}
+/* the start of line v of the field the clock t is in (or the next field when t is past it) */
+static uint64_t line_start(const Rig *r, uint64_t from, uint32_t v) {
+  CoreBeam b; uint64_t t = from;
+  for (;;) { core_ppu_beam_at(r->p, t, &b); if (b.v == v && b.line_start >= from) return b.line_start; t = b.line_start + b.line_len; }
+}
+static unsigned count_kind(const Rig *r, QmKind k) { unsigned n = 0; for (unsigned i = 0; i < r->nrec; i++) n += r->rec[i].kind == k; return n; }
+/* clock after the first write cycle to `reg` (the write's clock) at or after `from` */
+static uint64_t write_clock(const Rig *r, uint16_t reg, uint64_t from) {
+  for (size_t i = 0; i < r->c->log.count; i++) {
+    const QmEntry *e = &r->c->log.e[i];
+    if (e->kind == QM_UNIT_INSN && e->reserved == CORE_ACC_WRITE && (e->arg & 0xffff) == reg && e->start >= from) return e->start + e->length;
+  }
+  return 0;
+}
+
+/* NMI every field */
+static void test_nmi(const char *model) {
+  Asm a = { { 0 }, 0 }, n = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb); e2(&a, 0xa9, 0x80); e3(&a, 0x8d, 0x4200);   /* CLC XCE LDA #$80 STA $4200 */
+  e2(&a, 0x80, 0xfe);                                                      /* BRA * */
+  e3(&n, 0xee, 0x0010); e3(&n, 0xad, 0x4210); e1(&n, 0x40);               /* INC $0010 LDA $4210 RTI */
+  Rig *r = calloc(1, sizeof *r); rig_init(r, model, &a, &n, NULL);
+  const uint64_t field = 262ull * 1364;   /* run length only */
+  rig_run(r, 2 * field + 2000);
+  const uint32_t vdisp = core_ppu_vdisp(r->p);
+  const uint64_t v1 = line_start(r, 0, vdisp), v2 = line_start(r, v1 + 1, vdisp), seen = (uint64_t)dev_entry(r->ev, SCPU_E_NMI_SEEN)->due;
+  CHECK(r->b->wram[0x10] == 2);
+  unsigned k = 0; uint64_t want[2] = { v1 + seen, v2 + seen };
+  for (unsigned i = 0; i < r->nrec; i++) if (r->rec[i].kind == QM_EVENT_NMI) { if (k < 2 && r->rec[i].due != want[k]) fprintf(stderr, "  [%s] NMI #%u due %llu want %llu\n", model, k, (unsigned long long)r->rec[i].due, (unsigned long long)want[k]); CHECK(k >= 2 || r->rec[i].due == want[k]); k++; }
+  CHECK(k == 2);
+  rig_free(r); free(r);
+}
+
+/* NMI enabled inside V-blank while the RDNMI flag is up: an NMI at the write */
+static void test_nmi_enable(const char *model) {
+  Asm a = { { 0 }, 0 }, n = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb);
+  const uint16_t w = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4212); e2(&a, 0x10, (uint8_t)(w - (0x8000 + a.n + 2)));   /* wait: LDA $4212 BPL wait */
+  e2(&a, 0xa9, 0x80); e3(&a, 0x8d, 0x4200); e2(&a, 0x80, 0xfe);            /* LDA #$80 STA $4200 BRA * */
+  e3(&n, 0xee, 0x0010); e1(&n, 0x40);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, model, &a, &n, NULL);
+  rig_run(r, 262ull * 1364 - 1364);
+  const uint64_t wr = write_clock(r, 0x4200, 0);
+  CHECK(wr != 0 && r->b->wram[0x10] == 1);
+  const QmKind k = r->nrec ? r->rec[0].kind : 0;
+  CHECK(r->nrec >= 1 && (k == QM_EVENT_NMI || k == QM_EVENT_NMI_ENABLE) && r->rec[0].due == wr);
+  if (r->nrec) if (r->rec[0].due != wr) fprintf(stderr, "  [%s] NMI enable due %llu want %llu\n", model, (unsigned long long)r->rec[0].due, (unsigned long long)wr);
+  rig_free(r); free(r);
+}
+
+/* H/V IRQ: hv = 0x30 (H and V), 0x20 (V only), 0x10 (H only) */
+static void test_irq(const char *model, uint8_t hv, uint16_t htime, uint16_t vtime) {
+  Asm a = { { 0 }, 0 }, q = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb);
+  e2(&a, 0xa9, (uint8_t)htime); e3(&a, 0x8d, 0x4207); e2(&a, 0xa9, (uint8_t)(htime >> 8)); e3(&a, 0x8d, 0x4208);
+  e2(&a, 0xa9, (uint8_t)vtime); e3(&a, 0x8d, 0x4209); e2(&a, 0xa9, (uint8_t)(vtime >> 8)); e3(&a, 0x8d, 0x420a);
+  e2(&a, 0xa9, hv); e3(&a, 0x8d, 0x4200); e1(&a, 0x58); e2(&a, 0x80, 0xfe);   /* STA $4200 CLI BRA * */
+  /* handler: X = $4211, store it and a second read at $7E:1000+n, $7E:1800+n; INC n (at $0010, 8-bit index) */
+  e2(&q, 0xa6, 0x10); e3(&q, 0xad, 0x4211); e3(&q, 0x9d, 0x1000); e3(&q, 0xad, 0x4211); e3(&q, 0x9d, 0x1800);
+  e2(&q, 0xe6, 0x10); e1(&q, 0x40);   /* LDX $10 LDA $4211 STA $1000,X LDA $4211 STA $1800,X INC $10 RTI */
+  Rig *r = calloc(1, sizeof *r); rig_init(r, model, &a, NULL, &q);
+  const uint64_t until = hv == 0x10 ? 3000ull * 1364 / 100 : 2ull * 262 * 1364;
+  rig_run(r, until);
+  const uint64_t en = write_clock(r, 0x4200, 0);
+  CHECK(en != 0);
+  unsigned k = 0, bad = 0;
+  for (unsigned i = 0; i < r->nrec; i++) {
+    if (r->rec[i].kind != QM_EVENT_IRQ) continue;
+    /* the k-th matching line after the enable */
+    CoreBeam bm; core_ppu_beam_at(r->p, r->rec[i].due, &bm);
+    uint64_t ls = bm.line_start;
+    CoreBeam bl; core_ppu_beam_at(r->p, ls, &bl);
+    /* the match is in the line holding it or the one before (the seen delay can cross a line end) */
+    uint64_t want = scpu_irq_seen_clock((DevRef)r->ref, scpu_irq_match_clock((DevRef)r->ref, ls, hv & 0x10, htime));
+    if (want != r->rec[i].due) {
+      CoreBeam pb; core_ppu_beam_at(r->p, ls - 1, &pb);
+      ls = pb.line_start; bl = pb;
+      want = scpu_irq_seen_clock((DevRef)r->ref, scpu_irq_match_clock((DevRef)r->ref, ls, hv & 0x10, htime));
+    }
+    const int line_ok = !(hv & 0x20) || bl.v == vtime;
+    if (want != r->rec[i].due || !line_ok || r->rec[i].due < en) if (bad++ < 3) fprintf(stderr, "  [%s hv %02x] IRQ #%u due %llu (line %u) want %llu\n", model, hv, k, (unsigned long long)r->rec[i].due, bl.v, (unsigned long long)want);
+    k++;
+  }
+  CHECK(bad == 0);
+  const unsigned taken = r->b->wram[0x10];
+  if (hv & 0x20) CHECK(k == 2 && taken == 2); else { if (!(k >= 25 && taken + 1 >= k)) fprintf(stderr, "  [%s hv %02x] events %u taken %u\n", model, hv, k, taken); CHECK(k >= 25 && taken + 1 >= k); }
+  for (unsigned i = 0; i < taken && i < 64; i++) { CHECK((r->b->wram[0x1000 + i] & 0x80) != 0); CHECK((r->b->wram[0x1800 + i] & 0x80) == 0); }
+  rig_free(r); free(r);
+}
+
+/* V-only IRQ enabled while on line VTIME: raised at the write's clock + the poll wait; then disabling cancels a pending one */
+static void test_irq_reeval(const char *model) {
+  Asm a = { { 0 }, 0 }, q = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb); e1(&a, 0x78);                                /* CLC XCE SEI */
+  e2(&a, 0xa9, 20); e3(&a, 0x8d, 0x4209); e2(&a, 0xa9, 0); e3(&a, 0x8d, 0x420a);   /* VTIME 20 */
+  const uint16_t w = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x2137); e3(&a, 0xad, 0x213d); e3(&a, 0xae, 0x213d); e2(&a, 0xc9, 20);   /* latch, V low (A), V high (X) CMP #20 */
+  e2(&a, 0xd0, (uint8_t)(w - (0x8000 + a.n + 2)));                         /* BNE wait */
+  e2(&a, 0xa9, 0x20); e3(&a, 0x8d, 0x4200);                                /* V-only IRQ on line 20 (I set: stays pending) */
+  e1(&a, 0xea); e1(&a, 0xea);
+  e2(&a, 0xa9, 0x00); e3(&a, 0x8d, 0x4200); e1(&a, 0x58); e2(&a, 0x80, 0xfe);   /* disable, CLI, BRA * */
+  e3(&q, 0xee, 0x0010); e1(&q, 0x40);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, model, &a, NULL, &q);
+  rig_run(r, 40ull * 1364);
+  const uint64_t wr = write_clock(r, 0x4200, 0);
+  CHECK(wr != 0);
+  CoreBeam bm; core_ppu_beam_at(r->p, wr, &bm);
+  const uint64_t at = wr + scpu_irq_poll_wait((DevRef)r->ref, (unsigned)(wr - bm.line_start));
+  const uint64_t match = at - (uint64_t)dev_entry(r->ev, SCPU_E_IRQ_LINE)->due;
+  CHECK(bm.v == 20);
+  CHECK(count_kind(r, QM_EVENT_IRQ) == 1);
+  for (unsigned i = 0; i < r->nrec; i++) if (r->rec[i].kind == QM_EVENT_IRQ) {
+    if (r->rec[i].due != scpu_irq_seen_clock((DevRef)r->ref, match)) fprintf(stderr, "  [%s] re-evaluated IRQ due %llu want %llu\n", model, (unsigned long long)r->rec[i].due, (unsigned long long)scpu_irq_seen_clock((DevRef)r->ref, match));
+    CHECK(r->rec[i].due == scpu_irq_seen_clock((DevRef)r->ref, match));
+  }
+  CHECK(r->b->wram[0x10] == 0);   /* disabled before CLI: the line went down, nothing taken */
+  rig_free(r); free(r);
+}
+
+int main(void) {
+  shape_models_register_builtins();
+  static const char *models[] = { "bsnes", "fpga", "mesence" };
+  for (unsigned i = 0; i < 3; i++) {
+    test_nmi(models[i]);
+    test_nmi_enable(models[i]);
+    test_irq(models[i], 0x30, 100, 50);
+    test_irq(models[i], 0x20, 0, 10);
+    test_irq(models[i], 0x10, 200, 0);
+    test_irq_reeval(models[i]);
+  }
+  if (g_fail) { fprintf(stderr, "core irq: %d failures\n", g_fail); return 1; }
+  printf("core irq: ok\n"); return 0;
+}

@@ -65,6 +65,7 @@ static void end_line(CorePpu *p) {
     p->vdisp = halt_shape_vdisp_for(p->lines, live_overscan(p), p->ov_line0, p->ov_start); p->vdisp_known = 1;
   }
   if (p->vdisp_known && v == p->vdisp) { p->vbl_start = p->at.line_start; if (p->ppu) ppu_handleVblank(p->ppu); }
+  if (p->on_line) p->on_line(p->on_line_ctx, p);
 }
 
 /* A write at the render point itself still reaches the line (SCPU_E_LINE_RENDER: writes at clocks <= line start + due): the state is taken once
@@ -110,8 +111,13 @@ static int op_describe(const QmBase *m, char *buf, size_t n) {
 static uint64_t op_catch_up(QmParticipant *qp, uint64_t target) { return core_ppu_catch_up((CorePpu *)qp, target); }
 static uint8_t op_read(QmParticipant *qp, uint32_t a, uint64_t at) { return core_ppu_read((CorePpu *)qp, (uint8_t)a, at); }
 static void op_write(QmParticipant *qp, uint32_t a, uint8_t v, uint64_t at) { core_ppu_write((CorePpu *)qp, (uint8_t)a, v, at); }
-/* Nothing the S-CPU observes changes on its own: reads catch the PPU up; the beam's events are the S-CPU's scheduled events. */
-static uint64_t op_next_event(const QmParticipant *qp, uint16_t what, uint64_t now) { (void)qp; (void)what; (void)now; return ANNOUNCE_NEVER; }
+/* Reads catch the PPU up; the beam's events are the S-CPU's scheduled events, planned a line ahead by the line hook: with a hook, the next line
+ * start is when the PPU must be caught up (the scheduler's compare), else nothing. */
+static uint64_t op_next_event(const QmParticipant *qp, uint16_t what, uint64_t now) {
+  (void)what; (void)now;
+  const CorePpu *p = (const CorePpu *)qp;
+  return p->on_line ? p->at.line_start + p->at.line_len : ANNOUNCE_NEVER;
+}
 const QmParticipantOps core_ppu_ops = { { qm_default_when, qm_default_end, qm_default_place, op_describe },
   op_reset, op_saveload, op_catch_up, op_read, op_write, op_next_event, NULL };
 
