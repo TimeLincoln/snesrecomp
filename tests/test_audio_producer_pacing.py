@@ -56,6 +56,8 @@ static unsigned locked;
 static void SDL_LockMutex(void *mutex) { (void)mutex; ++locked; }
 static void SDL_UnlockMutex(void *mutex) { (void)mutex; assert(locked); --locked; }
 static uint32_t dsp_available(Dsp *d) { return d->sampleWrite - d->sampleRead; }
+/* common_rtl.c's RtlAudioSource with no host-set ring (RtlSetAudioSource unset): the machine's S-DSP */
+static Dsp *RtlAudioSource(void) { return g_snes && g_snes->apu ? g_snes->apu->dsp : 0; }
 static uint32_t SDL_GetTicks(void) { return ticks; }
 static void SDL_Delay(unsigned ms) {
   assert(!locked && "pacing must leave the consumer mutex unlocked");
