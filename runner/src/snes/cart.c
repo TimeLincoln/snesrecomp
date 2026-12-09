@@ -336,6 +336,7 @@ static inline void cart_sync_access(Cart *cart, uint8_t bank, uint16_t adr, int 
 typedef struct CartWaitEntry { const ChipWaitHook *hook; size_t chip_off; } CartWaitEntry;
 static const CartWaitEntry s_wait_table[] = {
   { &superfx_wait_hook, offsetof(Cart, superfx) },
+  { &cx4_wait_hook, offsetof(Cart, cx4) },
 };
 #define CART_WAIT_N (sizeof s_wait_table / sizeof s_wait_table[0])
 /* SNESRECOMP_ANNOUNCE_OFF=name,name,... (or "all") turns hookups off at run time; nothing else changes (the behavior is then the stepwise one). */
