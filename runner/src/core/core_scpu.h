@@ -61,6 +61,9 @@ typedef struct CoreScpu {
   struct { const QmEvent *ev; uint64_t due, edge, len; uint8_t placed; } pred[8];
   unsigned npred;
   uint64_t halts_checked[QM_EVENT_HALT_LAST - QM_EVENT_HALT_HDMA + 1];   /* predictions confirmed at placement, per halt kind (statistic) */
+  /* check builds (statistic): the access clock's predictions through the owner's dry hook, [0] taking no event, [1] taking one or more; the
+   * snapshots (dry_hook begin) they took; an FNV hash over the clocks the ones taking events handed out */
+  uint64_t dry_calls[2], dry_snaps[2], dry_event_hash;
   CoreInsnUnit prov;                         /* scratch: the provisional unit of core_scpu_access_clock */
   uint64_t cycles;                           /* S-CPU cycles of the units published (the math unit steps once per cycle) */
   void (*save_hook)(void *ctx, struct SaveLoadInfo *sli); void *save_ctx;   /* the board's block, after the S-CPU's own (bus-wrapper.md save layout) */

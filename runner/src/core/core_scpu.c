@@ -305,7 +305,8 @@ uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
   CoreSched *s = c->step_sched;
   QmUnit *q = &u->insn.unit;
   const int dry = c->dry_hook != NULL;
-  if (dry) c->dry_hook(c->dry_ctx, 1);
+  unsigned snaps = 0, taken = 0;
+  if (dry) { c->dry_hook(c->dry_ctx, 1); snaps++; }
   for (unsigned i = 0; i < s->npend;) {
     QmEvent *ev = s->pend[i];
     if (ev->due >= qm_unit_end(q)) break;
@@ -319,6 +320,7 @@ uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
     const int halt = qm_is_halt(&ev->base);
     uint64_t len;
     if (dry) {
+      taken++;
       core_sched_cancel(s, ev);
       qm_place(&ev->base, edge, ev->base.length);
       QmSink sink = { NULL, discard_entry };
@@ -336,6 +338,10 @@ uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
   }
   if (dry) c->dry_hook(c->dry_ctx, 0);
   const uint64_t clock = c->step_start + q->inserted + at + point;
+  if (CORE_CHECK && dry) {
+    c->dry_calls[taken != 0]++; c->dry_snaps[taken != 0] += snaps;
+    if (taken) { c->dry_event_hash = (c->dry_event_hash ? c->dry_event_hash : 0xcbf29ce484222325ull); for (unsigned i = 0; i < 8; i++) c->dry_event_hash = (c->dry_event_hash ^ (uint8_t)(clock >> (8 * i))) * 0x100000001b3ull; }
+  }
   if (CORE_CHECK && c->nacc < CORE_SCPU_MAX_CYCLES) { c->acc[c->nacc].cycle = k; c->acc[c->nacc].point = point; c->acc[c->nacc].clock = clock; c->nacc++; }
   return clock;
 }
