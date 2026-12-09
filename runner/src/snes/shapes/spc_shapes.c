@@ -110,6 +110,12 @@ uint64_t spc_shape_table_hash(const SpcShapeTable *t, SnesTimingRef ref) {
   uint64_t h = hash_entries(t);
   h = chip_fnv(h, (uint8_t)t->ref[ref].timer_phase, 1);
   h = chip_fnv(h, t->ref[ref].stopped_cycles, 1);
+  for (unsigned op = 0; op < 256; op++)   /* the reference's step rows (spec 5.3 STEP EDGES) */
+    for (unsigned k = 0; k < 2; k++) {
+      const SpcEdgeList *l = &t->edge[ref][op][k];
+      h = chip_fnv(h, l->n, 1);
+      for (unsigned i = 0; i < l->n; i++) { h = chip_fnv(h, l->e[i].offset, 4); h = chip_fnv(h, l->e[i].cut_mask, 8); h = chip_fnv(h, l->e[i].back, 4); h = chip_fnv(h, l->e[i].flags, 4); }
+    }
   return h;
 }
 

@@ -20,8 +20,8 @@
 #include "snes/queue/qm_unit.h"
 #include "spc_host_stubs.h"
 
-#define GOLDEN_BSNES 0x3655c7dbb169ab65ull   /* pinned below once generated; update only when the core's cycle sequences change on purpose */
-#define GOLDEN_FPGA  0x371ae3dbb21122afull
+#define GOLDEN_BSNES 0xbe0d21ae72f0c3a9ull   /* pinned below once generated; update only when the core's cycle sequences change on purpose */
+#define GOLDEN_FPGA  0x47e551d4ae0100b3ull
 
 static unsigned g_fail, g_checks;
 #define CHECK(c, ...) do { g_checks++; if (!(c)) { g_fail++; if (g_fail <= 25) { printf("FAIL: "); printf(__VA_ARGS__); printf("\n"); } } } while (0)
@@ -219,6 +219,17 @@ int main(void) {
   memcpy(m, t, sizeof *m); m->shape[0x00][0].cycles++;
   CHECK(spc_shape_table_hash(m, SNES_TIMING_REF_BSNES) != db->hash, "cycle mutation changes hash");
   CHECK(!same_shape(&m->shape[0][0], &t->shape[0][0]), "same_shape sees a cycle change");
+  memcpy(m, t, sizeof *m); m->edge[SNES_TIMING_REF_BSNES][0x8f][0].e[1].offset++;
+  CHECK(spc_shape_table_hash(m, SNES_TIMING_REF_BSNES) != db->hash, "edge offset mutation changes the bsnes hash");
+  memcpy(m, t, sizeof *m); m->edge[SNES_TIMING_REF_FPGA][0x8f][0].e[1].cut_mask = 0;
+  CHECK(spc_shape_table_hash(m, SNES_TIMING_REF_FPGA) != df->hash, "edge cut_mask mutation changes the fpga hash");
+  memcpy(m, t, sizeof *m); m->edge[SNES_TIMING_REF_FPGA][0x8f][0].e[1].flags ^= 1;
+  CHECK(spc_shape_table_hash(m, SNES_TIMING_REF_FPGA) != df->hash, "edge flags mutation changes the fpga hash");
+  memcpy(m, t, sizeof *m); m->edge[SNES_TIMING_REF_BSNES][0x8f][0].n--;
+  CHECK(spc_shape_table_hash(m, SNES_TIMING_REF_BSNES) != db->hash, "row count mutation changes the bsnes hash");
+  memcpy(m, t, sizeof *m); m->edge[SNES_TIMING_REF_BSNES][0x8f][0].e[1].offset++;   /* the other reference's rows do not enter this hash */
+  CHECK(spc_shape_table_hash(m, SNES_TIMING_REF_FPGA) == df->hash, "bsnes rows do not enter the fpga hash");
+  memcpy(m, t, sizeof *m);
   free(m);
 
   /* 7. a rebuilt table is identical (deterministic) */
