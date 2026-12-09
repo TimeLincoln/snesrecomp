@@ -1,0 +1,57 @@
+/* core_scpu.h: the S-CPU participant on interp816 through a wrapper (spec.md section 9.1: interp816 is unchanged; the core adapts).
+ *
+ * An S-CPU step: decode the next instruction's shape key and extras from interp816 itself (interp816_decodeStart: the cycles known
+ * before it runs) or take an interrupt entry key when one is pending and not masked; run the opcode on a recording bus, which gives
+ * the access list in bus order; give each cycle its clocks from the timing model's bus rows (shape_model.h, data) and expand the
+ * unit's edges from the device's 65816 shape table (shape65_edges_at: the model's cut rules over these cycles); publish the unit
+ * through the scheduler (core_publish_unit) so events due inside it cut it at its edges. Effects of the instruction on machine state
+ * happen when it is decoded and run; a halt landing inside it changes only WHEN its cycles are published. (Option C's guard, an
+ * instruction observing the order of a halt's writes, is not modeled: TODO(chips/DMA agents), see core_scpu.c.)
+ *
+ * The S-CPU's one time account is its log's (core_log.h); the participant header's clock and frontier mirror it (core_part_sync). */
+#ifndef CORE_SCPU_H
+#define CORE_SCPU_H
+#include "core_bus.h"
+#include "core_events.h"
+#include "core_segment.h"
+#include "interp816.h"
+#include "shape65.h"
+
+#define CORE_SCPU_MAX_CYCLES 24
+#define CORE_SCPU_MAX_EDGES 64
+
+typedef struct CoreInsnUnit {
+  QmInsnUnit insn;                           /* the unit base; unit.shape = the device's table, unit.shape_key/extras the entry */
+  struct { uint8_t type; uint32_t addr; uint8_t len; } cyc[CORE_SCPU_MAX_CYCLES];   /* the unit's body cycles: access, address, clocks */
+  uint32_t ncyc;
+  QmEdge edge[CORE_SCPU_MAX_EDGES];          /* exact edges of this execution (shape65_edges_at over the real cycle lengths) */
+  unsigned nedge;
+} CoreInsnUnit;
+
+typedef struct CoreScpu {
+  QmParticipant part;
+  CoreLog log;
+  Interp816 *cpu;
+  CoreBus bus;
+  const ShapeModel *model;
+  const Shape65Table *table;
+  int fast;                                  /* MEMSEL: fast banks run at their fast speed */
+  uint32_t last_pc24;                        /* PB:PC of the last instruction run (debug/trace) */
+  struct { uint8_t type; uint32_t addr; } rec[CORE_SCPU_MAX_CYCLES + 8];   /* recording of the opcode being run */
+  unsigned nrec;
+  CoreInsnUnit unit;                         /* the unit of the step in progress (one at a time per S-CPU) */
+} CoreScpu;
+
+/* Create the S-CPU on `bus` under `model` (NULL: the selected model). Registers nothing. 0 on failure. */
+int core_scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *model);
+void core_scpu_free(CoreScpu *c);
+/* Set registers for a test or a reset: PB:PC. */
+void core_scpu_set_pc(CoreScpu *c, uint32_t pc24);
+/* One instruction (or interrupt entry) published through the scheduler; returns the clock after it. */
+uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c);
+/* Step until the clock reaches `until`; returns the clock. The one compare per step is against the scheduler's next value. */
+uint64_t core_scpu_run(CoreSched *s, CoreMember *m, CoreScpu *c, uint64_t until);
+/* Interrupt events whose take callback raises the line in interp816 (taken at the next instruction edge by the entry unit). */
+void core_scpu_irq_init(CoreInterruptEvent *e, CoreScpu *c, QmKind kind, uint64_t due, uint8_t level);
+extern const QmParticipantOps core_scpu_ops;
+#endif

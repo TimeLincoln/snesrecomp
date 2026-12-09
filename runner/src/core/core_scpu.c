@@ -1,0 +1,158 @@
+/* core_scpu.c: see core_scpu.h. Compiled only with SNESRECOMP_NEW_CORE. */
+#include "core_build.h"
+#ifdef SNESRECOMP_NEW_CORE
+#include <stdlib.h>
+#include <string.h>
+#include "core_scpu.h"
+
+/* ---- the recording bus interp816 runs on ---- */
+static void rec_add(CoreScpu *c, uint8_t type, uint32_t addr) {
+  if (c->nrec < CORE_SCPU_MAX_CYCLES + 8) { c->rec[c->nrec].type = type; c->rec[c->nrec].addr = addr; c->nrec++; }
+}
+static uint8_t rec_read(void *mem, uint32_t a) {
+  CoreScpu *c = mem;
+  rec_add(c, CORE_ACC_READ, a & 0xffffffu);
+  return c->bus.read(c->bus.ctx, a & 0xffffffu);
+}
+static void rec_write(void *mem, uint32_t a, uint8_t v) {
+  CoreScpu *c = mem;
+  rec_add(c, CORE_ACC_WRITE, a & 0xffffffu);
+  c->bus.write(c->bus.ctx, a & 0xffffffu, v);
+}
+static void rec_idle(void *mem) {
+  CoreScpu *c = mem;
+  rec_add(c, CORE_ACC_IDLE, 0);
+}
+static bool rec_peek(void *ctx, uint32_t a, uint8_t *out) { const CoreScpu *c = ctx; return c->bus.peek(c->bus.ctx, a & 0xffffffu, out); }
+
+/* ---- the instruction unit: kind data is the cycle list; its edges are the exact ones of this execution ---- */
+static void insn_piece(QmUnit *u, QmSink *sink, uint64_t from, uint64_t to, uint64_t at) {
+  const CoreInsnUnit *iu = (const CoreInsnUnit *)u;
+  uint64_t b = 0;
+  for (uint32_t k = 0; k < iu->ncyc; k++) {
+    const uint64_t e = b + iu->cyc[k].len, lo = from > b ? from : b, hi = to < e ? to : e;
+    if (lo < hi) {   /* a cycle cut by an event appears as two entries, one per side */
+      QmEntry en = { at + (lo - from), hi - lo, lo, k, iu->cyc[k].addr, u->base.kind, u->base.producer, iu->cyc[k].type };
+      qm_sink_append(sink, &en);
+    }
+    b = e;
+  }
+  u->resume_pos = (uint32_t)to;
+}
+static const QmEdge *insn_edges(const QmUnit *u, unsigned *n) {
+  const CoreInsnUnit *iu = (const CoreInsnUnit *)u;
+  *n = iu->nedge;
+  return iu->edge;
+}
+static QmUnitOps s_insn_ops;   /* the shared defaults with piece and edges overridden: the only behavior that differs */
+static void insn_ops_init(void) {
+  if (s_insn_ops.piece) return;
+  s_insn_ops = qm_unit_default_ops;
+  s_insn_ops.piece = insn_piece;
+  s_insn_ops.edges = insn_edges;
+}
+
+/* ---- participant ops ---- */
+static CoreScpu *scpu_of(QmParticipant *p) { return (CoreScpu *)p; }
+static void op_reset(QmParticipant *p) { interp816_reset(scpu_of(p)->cpu); }
+static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) { (void)p; (void)sli; }   /* replaced by core_save (save-state piece) */
+/* The leader is not caught up: the scheduler runs it; asking for a target reports where it is. */
+static uint64_t op_catch_up(QmParticipant *p, uint64_t target) { (void)target; return p->clock; }
+static uint8_t op_read(QmParticipant *p, uint32_t a, uint64_t at) { (void)at; CoreScpu *c = scpu_of(p); return c->bus.read(c->bus.ctx, a); }
+static void op_write(QmParticipant *p, uint32_t a, uint8_t v, uint64_t at) { (void)at; CoreScpu *c = scpu_of(p); c->bus.write(c->bus.ctx, a, v); }
+/* The S-CPU's own events are the scheduler's pending events: it has no horizon of its own. */
+static uint64_t op_next_event(const QmParticipant *p, uint16_t what, uint64_t now) { (void)p; (void)what; (void)now; return ANNOUNCE_NEVER; }
+const QmParticipantOps core_scpu_ops = { { qm_default_when, qm_default_end, qm_default_place, NULL },
+  op_reset, op_saveload, op_catch_up, op_read, op_write, op_next_event, NULL };
+
+int core_scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *model) {
+  memset(c, 0, sizeof *c);
+  insn_ops_init();
+  c->bus = *bus;
+  c->model = model ? model : shape_model_current();
+  if (!c->model) return 0;
+  c->table = shape65_for(c->model);
+  if (!c->table) return 0;
+  c->cpu = interp816_init(c, rec_read, rec_write);
+  if (!c->cpu) return 0;
+  interp816_set_idle_handler(c->cpu, rec_idle);
+  interp816_set_brk_hook_enabled(c->cpu, false);
+  interp816_reset(c->cpu);
+  qm_part_init(&c->part, &core_scpu_ops, QM_PART_SCPU);
+  c->part.shapes[QM_SHAPE_INSN] = shape65_desc(c->table);   /* the 65816 table of this model, reached through the device */
+  c->part.shapes[QM_SHAPE_DMA] = &core_halt_shape_stub;     /* TODO(shape tables): the S-CPU's general DMA/HDMA tables (feat/shapes-dma) */
+  c->part.shapes[QM_SHAPE_HALT] = &core_halt_shape_stub;    /* TODO(shape tables): refresh and HDMA halt tables (feat/shapes-dma) */
+  core_log_init(&c->log, 0);
+  return 1;
+}
+void core_scpu_free(CoreScpu *c) { interp816_free(c->cpu); core_log_free(&c->log); c->cpu = NULL; }
+void core_scpu_set_pc(CoreScpu *c, uint32_t pc24) { c->cpu->k = (uint8_t)(pc24 >> 16); c->cpu->pc = (uint16_t)pc24; }
+
+/* ---- one step ---- */
+uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
+  Interp816 *cpu = c->cpu;
+  if (cpu->waiting || cpu->stopped) { core_fail("S-CPU WAI/STP: not in the skeleton (TODO: wait/idle entries as events)"); return core_log_clock(&c->log); }
+
+  /* 1. which shape entry: an interrupt entry when one is pending and not masked, else the decoded instruction (interp816's own decode) */
+  const unsigned mode = aot_shape_mode(cpu->e, cpu->mf, cpu->xf);
+  uint32_t key; unsigned extras = 0;
+  if (cpu->nmiWanted) key = S65_KEY(0, mode, S65_CLS_NMI, 0);
+  else if (cpu->irqWanted && !cpu->i) key = S65_KEY(0, mode, S65_CLS_IRQ, 0);
+  else {
+    uint8_t op; Interp816Decode d;
+    if (!interp816_decodeStart(cpu, rec_peek, c, &op, &d)) { core_fail("S-CPU: instruction cycles not known at its start (skeleton)"); return core_log_clock(&c->log); }
+    key = S65_KEY(op, mode, S65_CLS_INSN, 0); extras = d.extras;
+  }
+  c->last_pc24 = ((uint32_t)cpu->k << 16) | cpu->pc;
+
+  /* 2. run it on the recording bus: the access list in bus order */
+  c->nrec = 0;
+  interp816_runOpcode(cpu);
+  const S65Shape *sh = shape65_lookup(c->table, key, extras);
+  if (!sh || sh->sh.n != c->nrec || c->nrec > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: the recorded cycles do not match the shape table entry"); return core_log_clock(&c->log); }
+
+  /* 3. the unit: cycle lengths from the timing model's bus rows, edges from the 65816 table's cut rules over these cycles */
+  CoreInsnUnit *u = &c->unit;
+  memset(u, 0, sizeof *u);
+  uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
+  for (unsigned i = 0; i < c->nrec; i++) {
+    len[i] = (uint8_t)(c->rec[i].type == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, c->rec[i].addr, c->fast));
+    u->cyc[i].type = c->rec[i].type; u->cyc[i].addr = c->rec[i].addr; u->cyc[i].len = len[i]; total += len[i];
+  }
+  u->ncyc = c->nrec;
+  uint32_t shape_len = 0;
+  u->nedge = shape65_edges_at(c->table, key, extras, len, u->edge, CORE_SCPU_MAX_EDGES, &shape_len);
+  if (u->nedge == ~0u || shape_len != total) { core_fail("S-CPU: edge expansion failed"); return core_log_clock(&c->log); }
+  qm_unit_init(&u->insn.unit, &s_insn_ops, QM_UNIT_INSN, QM_PART_SCPU, core_log_clock(&c->log), total);
+  qm_unit_bind_device(&u->insn.unit, &c->part, QM_SHAPE_INSN, key);
+  u->insn.unit.shape_extras = extras;
+  u->insn.reps = 1;
+
+  /* 4. publish: the one compare. Nothing scheduled before the unit's end: publish whole; otherwise the segment driver. */
+  if (qm_unit_end(&u->insn.unit) <= s->next) {
+    QmSink sink = core_log_sink(m->log);
+    qm_unit_resume(&u->insn.unit, &sink);
+    core_part_sync(m->p, m->log);
+  } else {
+    core_publish_unit(s, m, &u->insn.unit);
+  }
+  return core_log_clock(&c->log);
+}
+
+uint64_t core_scpu_run(CoreSched *s, CoreMember *m, CoreScpu *c, uint64_t until) {
+  while (core_log_clock(&c->log) < until) core_scpu_step(s, m, c);
+  return core_log_clock(&c->log);
+}
+
+/* ---- interrupts ---- */
+static void irq_take(void *ctx, const QmInterruptEvent *irq) {
+  CoreScpu *c = ctx;
+  const int on = irq->level != 0;
+  if (qm_kind(&irq->ev.base) == QM_EVENT_NMI) c->cpu->nmiWanted = on; else c->cpu->irqWanted = on;
+}
+void core_scpu_irq_init(CoreInterruptEvent *e, CoreScpu *c, QmKind kind, uint64_t due, uint8_t level) {
+  core_irq_init(e, kind, QM_PART_SCPU, due, 0, level, irq_take, c);
+}
+#else
+typedef int core_scpu_disabled;
+#endif

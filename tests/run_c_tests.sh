@@ -947,6 +947,11 @@ CORE_CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_NEW_CORE -I $ROOT/r
 "$CC" $CORE_CFLAGS "$ROOT/tests/core/events_test.c" "$CORE_SRC/core_events.c" "$CORE_SRC/core_segment.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_log.c" \
     "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_events_test"
 "$OUT/core_events_test"
+"$CC" $CORE_CFLAGS -Wno-unused-parameter "$ROOT/tests/core/scpu_test.c" "$CORE_SRC"/core_*.c \
+    "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
+    "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" "$OUT/cpu_region_speed_copy.c" \
+    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_scpu_test"
+"$OUT/core_scpu_test"
 # core-tests-end
 
 echo "=== port wait (SPC700 port announcements, poll-loop plan) ==="
