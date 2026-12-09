@@ -850,7 +850,7 @@ echo "=== RAM-code write tracking: SA-1 I-RAM/BW-RAM (S-CPU port, SA-1 stores, S
 "$CC" -std=c11 -Wall -Wextra -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/ram_code/ram_code_sa1_write_test.c" \
-    "$ROOT/runner/src/sha256.c" "$RMOD_SHA256_C" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
     "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/ram_code_sa1_write_test"
 "$OUT/ram_code_sa1_write_test"
