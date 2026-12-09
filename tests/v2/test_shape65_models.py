@@ -45,8 +45,8 @@ def _mode(e, m, x):
     return 0 if e else 1 + (0 if m else 2) + (0 if x else 1)
 
 
-# the conditional-branch opcodes and BRA: the Python model adds a cycle for a taken branch that crosses a page in emulation mode;
-# interp816 (so the table) charges none. This is the whole list of disagreements with snes_cycles.py.
+# the conditional-branch opcodes and BRA: bsnes (and so interp816 since fix/interp-bsnes, and the table) adds an internal cycle for a taken
+# branch that crosses a page in emulation mode (the table's CROSS key bit); snes_cycles.py takes it as branch_page_cross.
 BRANCH_PAGE_CROSS_E = {0x10, 0x30, 0x50, 0x70, 0x80, 0x90, 0xB0, 0xD0, 0xF0}
 
 
@@ -56,14 +56,13 @@ def test_python_model_agrees_with_the_table_except_the_listed(table):
         if op in (0x44, 0x54):
             continue   # block moves: the model's cost is per byte moved, the table's one iteration
         e, m, xx = int(mode == 0), int(mode <= 2), int(mode in (0, 1, 3))
-        h = snes_cycles.instr_cpu_cycles(op, m=m, x=xx, e=e, dp_low_nonzero=bool(x & 1), index_page_cross=bool(x & 2),
-                                         branch_taken=bool(x & 4))
+        branch = op in BRANCH_PAGE_CROSS_E
+        h = snes_cycles.instr_cpu_cycles(op, m=m, x=xx, e=e, dp_low_nonzero=bool(x & 1), index_page_cross=bool(x & 2) and not branch,
+                                         branch_taken=bool(x & 4), branch_page_cross=bool(x & 2) and branch)
         if h != n:
             bad.append((op, mode, x, h, n))
-        if e and op in BRANCH_PAGE_CROSS_E and (x & 4 or op == 0x80):
-            hp = snes_cycles.instr_cpu_cycles(op, m=m, x=xx, e=e, branch_taken=True, branch_page_cross=True)
-            if hp != n:
-                listed.append(op)
+        if e and branch and (x & 2):
+            listed.append(op)   # the table has the CROSS key bit on exactly these opcodes in emulation mode
     assert not bad, bad[:10]
     assert set(listed) == BRANCH_PAGE_CROSS_E
 
@@ -153,6 +152,9 @@ def test_e_is_missing_from_the_member_key(table):
 def test_interrupt_entry_is_an_entry_of_its_own(table):
     for mode in range(5):
         n, used = table["I"][(1, mode)]
-        assert n == 6 and used == 8        # 4 pushes + 2 vector reads on the bus; interp816 reports 8 cycles
+        # bsnes interrupt(): read(PC), idle, the pushes (3 in emulation mode: PB only when native; 4 native), 2 vector reads = 7 / 8 cycles,
+        # all of them on the bus; interp816 reports the same count
+        want = 7 if mode == 0 else 8
+        assert n == want and used == want
         assert table["I"][(3, mode)] == (0, 1) and table["I"][(4, mode)] == (0, 1)
     assert set(table["H"]) >= {"bsnes", "fpga"} and table["H"]["bsnes"] != table["H"]["fpga"]
