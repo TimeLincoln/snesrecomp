@@ -1,0 +1,177 @@
+#version 450
+// ppu_pass_a.comp: the GPU PPU's pass A (designs/vulkan-ppu.md; runner/src/gpu/gpu_ppu.h). One invocation per pixel of a GPU line.
+// A transliteration of the software span renderer (runner/src/snes/ppu.c: PpuDrawWholeLine, PpuDrawBackgrounds for modes 0 and 1,
+// PpuDrawBackground_2bpp/_4bpp/Big, PpuDrawSprites, PpuWindows_Calc), not of the hardware: the software is the reference and its
+// quirks are kept. Integer arithmetic only. The OBJ line comes from the CPU walk (ppu_evaluateSprites' own output).
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(std430, set = 0, binding = 0) readonly buffer Lines { uint L[]; };   // 16 uint per line (gpu_ppu.c pack_line)
+layout(std430, set = 0, binding = 1) readonly buffer Vram { uint V[]; };    // VRAM epochs, 16384 uint each
+layout(std430, set = 0, binding = 2) readonly buffer Cgram { uint C[]; };   // CGRAM epochs, 128 uint each
+layout(std430, set = 0, binding = 3) readonly buffer Obj { uint O[]; };     // OBJ lines, 128 uint each (256 z|index, 16 bit)
+layout(std430, set = 0, binding = 4) writeonly buffer Out { uint P[]; };    // 256 x rows, 0x00RRGGBB
+layout(push_constant) uniform Push { uint layer_mask; uint rows; } pc;
+
+uint g_vbase, g_cbase;
+uint g_inidisp, g_bgmode, g_mosaic, g_bgxsc, g_tileadr, g_fixed, g_windowsel, g_win, g_logic, g_se0, g_se1, g_sw0, g_sw1, g_cgadsub, g_cgwsel;
+uint g_scroll[4];
+
+uint vr(uint a) { a &= 0x7fffu; uint w = V[g_vbase + (a >> 1)]; return (a & 1u) != 0u ? (w >> 16) : (w & 0xffffu); }
+uint cg(uint i) { i &= 0xffu; uint w = C[g_cbase + (i >> 1)]; return (i & 1u) != 0u ? (w >> 16) : (w & 0xffffu); }
+
+// PpuWindows_Calc's span bit at x (1 = the window covers x, the layer is cut there when windowed)
+uint winbit(uint layer, uint x) {
+  uint f = (g_windowsel >> (layer * 4u)) & 15u;
+  uint w1l = g_win & 0xffu, w1r = (g_win >> 8) & 0xffu, w2l = (g_win >> 16) & 0xffu, w2r = g_win >> 24;
+  uint b1 = ((f & 2u) != 0u && w1l <= w1r && x >= w1l && x <= w1r) ? 1u : 0u;
+  if ((f & 3u) == 3u) b1 ^= 1u;
+  uint b2 = ((f & 8u) != 0u && w2l <= w2r && x >= w2l && x <= w2r) ? 1u : 0u;
+  if ((f & 12u) == 12u) b2 ^= 1u;
+  if ((f & 10u) == 10u) {
+    uint lg = (g_logic >> (layer * 2u)) & 3u;
+    if (lg == 0u) return b1 | b2;
+    if (lg == 1u) return b1 & b2;
+    if (lg == 2u) return b1 ^ b2;
+    return (b1 ^ b2) ^ 1u;
+  }
+  return b1 | b2;
+}
+
+bool enabled(bool sub, uint layer) { return (((sub ? g_se1 : g_se0) & pc.layer_mask) & (1u << layer)) != 0u; }
+bool cut(bool sub, uint layer, uint x) { return (((sub ? g_sw1 : g_sw0) >> layer) & 1u) != 0u && winbit(layer, x) != 0u; }
+
+// one BG layer at x: PpuDrawBackground_2bpp / _4bpp (8x8) and PpuDrawBackgroundBig (16x16), no mosaic
+uint bg(bool sub, uint layer, bool bpp4, uint zhi, uint zlo, uint line, uint x, uint z) {
+  if (!enabled(sub, layer) || cut(sub, layer, x)) return z;
+  uint xsc = (g_bgxsc >> (layer * 8u)) & 0xffu;
+  bool wider = (xsc & 1u) != 0u, higher = (xsc & 2u) != 0u;
+  uint mapadr = (xsc & 0xfcu) << 8;
+  uint hs = g_scroll[layer] & 0xffffu, vs = g_scroll[layer] >> 16;
+  uint tileadr = ((g_tileadr >> (layer * 4u)) & 0xfu) << 12;
+  uint pixel, zz;
+  if ((((g_bgmode >> layer) & 0x10u)) != 0u) {   // 16x16 tiles
+    uint sy = line + vs, sx = x + hs;
+    uint sc = mapadr + (((sy >> 4) & 31u) << 5);
+    if (((sy >> 9) & 1u) != 0u && higher) sc += wider ? 0x800u : 0x400u;
+    if (((sx >> 9) & 1u) != 0u && wider) sc += 0x400u;
+    sc += (sx >> 4) & 31u;
+    uint tile = vr(sc);
+    uint px = sx & 15u, py = sy & 15u;
+    if ((tile & 0x4000u) != 0u) px = 15u - px;
+    if ((tile & 0x8000u) != 0u) py = 15u - py;
+    uint character = ((tile & 0x3ffu) + (px >> 3) + ((py >> 3) << 4)) & 0x3ffu;
+    uint adr = (tileadr + character * (bpp4 ? 16u : 8u) + (py & 7u)) & 0x7fffu;
+    uint bit = 7u - (px & 7u);
+    uint p01 = vr(adr);
+    pixel = ((p01 >> bit) & 1u) | (((p01 >> (8u + bit)) & 1u) << 1);
+    if (bpp4) { uint p23 = vr(adr + 8u); pixel |= (((p23 >> bit) & 1u) << 2) | (((p23 >> (8u + bit)) & 1u) << 3); }
+    zz = (((tile & 0x2000u) != 0u) ? zhi : zlo) + ((tile & 0x1c00u) >> (bpp4 ? 6u : 8u));
+  } else {
+    uint Y = line + vs;
+    uint scoffs = mapadr + (((Y >> 3) & 0x1fu) << 5);
+    if ((Y & 0x100u) != 0u && higher) scoffs += wider ? 0x800u : 0x400u;
+    uint X = x + hs;
+    uint base = ((X >> 8) & 1u) == 0u ? (scoffs & 0x7fffu) : ((scoffs + (wider ? 0x400u : 0u)) & 0x7fffu);
+    uint tile = vr(base + ((X >> 3) & 0x1fu));
+    uint ta = ((tile & 0x8000u) != 0u) ? tileadr + 7u - (Y & 7u) : tileadr + (Y & 7u);
+    uint f = X & 7u;
+    uint bit = ((tile & 0x4000u) != 0u) ? f : 7u - f;
+    if (bpp4) {
+      uint adr = (ta + (tile & 0x3ffu) * 16u) & 0x7fffu;
+      uint p01 = vr(adr), p23 = vr(adr + 8u);
+      pixel = ((p01 >> bit) & 1u) | (((p01 >> (8u + bit)) & 1u) << 1) | (((p23 >> bit) & 1u) << 2) | (((p23 >> (8u + bit)) & 1u) << 3);
+      zz = (((tile & 0x2000u) != 0u) ? zhi : zlo) + ((tile & 0x1c00u) >> 6);
+    } else {
+      uint adr = (ta + (tile & 0x3ffu) * 8u) & 0x7fffu;
+      uint p01 = vr(adr);
+      pixel = ((p01 >> bit) & 1u) | (((p01 >> (8u + bit)) & 1u) << 1);
+      zz = (((tile & 0x2000u) != 0u) ? zhi : zlo) + ((tile & 0x1c00u) >> 8);
+    }
+  }
+  if (pixel != 0u && zz > z) z = zz + pixel;
+  return z;
+}
+
+// one screen at x: backdrop, the OBJ line copied (PpuDrawSprites, clear_backdrop), the BG layers in the software's order
+uint screen(bool sub, uint x, uint line, uint mode, bool spr, uint objz) {
+  uint z = 0x0500u;
+  if (spr && enabled(sub, 4u) && !cut(sub, 4u, x)) z = objz;
+  if (mode == 0u) {
+    z = bg(sub, 0u, false, 0xc000u, 0x8000u, line, x, z);
+    z = bg(sub, 1u, false, 0xb100u + 32u, 0x7100u + 32u, line, x, z);
+    z = bg(sub, 2u, false, 0x3200u + 64u, 0x1200u + 64u, line, x, z);
+    z = bg(sub, 3u, false, 0x3100u + 96u, 0x1100u + 96u, line, x, z);
+  } else {
+    z = bg(sub, 0u, true, 0xc000u, 0x8000u, line, x, z);
+    z = bg(sub, 1u, true, 0xb100u, 0x7100u, line, x, z);
+    z = bg(sub, 2u, false, (g_bgmode & 8u) != 0u ? 0xf200u : 0x3200u, 0x1200u, line, x, z);
+  }
+  return z;
+}
+
+// ppu_brightness_level (ppu_brightness.h); the tables: brightnessMult[i] = level(min(i, 31)), brightnessMultHalf[i] = level(i >> 1)
+uint bm(uint i, uint l) { uint c = min(i, 31u); uint v = (2u * c * l + 15u) / 30u; return (v << 3) | (v >> 2); }
+uint mapc(uint i, uint l, bool halved) { return halved ? bm(i >> 1, l) : bm(i, l); }
+// kCwBitsMod: (bit & mod[m]) ^ mod[m + 4]
+uint cwmod(uint b, uint m) { return m == 0u ? 1u : m == 1u ? b : m == 2u ? (b ^ 1u) : 0u; }
+
+void main() {
+  uint x = gl_GlobalInvocationID.x, row = gl_GlobalInvocationID.y;
+  if (row >= pc.rows || x >= 256u) return;
+  uint r = row * 16u;
+  uint flags = L[r + 11u];
+  if ((flags & 1u) == 0u) return;
+  uint idx = row * 256u + x;
+#ifdef STUB
+  P[idx] = 0u; return;
+#endif
+  uint w0 = L[r];
+  g_inidisp = w0 & 0xffu; g_bgmode = (w0 >> 8) & 0xffu; g_mosaic = (w0 >> 16) & 0xffu;
+  if ((g_inidisp & 0x80u) != 0u) { P[idx] = 0u; return; }
+  g_bgxsc = L[r + 1u];
+  g_tileadr = L[r + 2u] & 0xffffu; g_fixed = L[r + 2u] >> 16;
+  for (uint l = 0u; l < 4u; l++) g_scroll[l] = L[r + 3u + l];
+  g_windowsel = L[r + 7u]; g_win = L[r + 8u];
+  uint w9 = L[r + 9u], w10 = L[r + 10u];
+  g_logic = w9 & 0xffffu; g_se0 = (w9 >> 16) & 0xffu; g_se1 = w9 >> 24;
+  g_sw0 = w10 & 0xffu; g_sw1 = (w10 >> 8) & 0xffu; g_cgadsub = (w10 >> 16) & 0xffu; g_cgwsel = w10 >> 24;
+  g_vbase = L[r + 12u] * 16384u; g_cbase = L[r + 13u] * 128u;
+  uint line = L[r + 15u];
+  bool spr = (flags & 2u) != 0u;
+  uint objz = 0x0500u;
+  if (spr) { uint w = O[L[r + 14u] * 128u + (x >> 1)]; objz = (x & 1u) != 0u ? (w >> 16) : (w & 0xffffu); }
+  uint mode = g_bgmode & 7u;
+  uint mainz = screen(false, x, line, mode, spr, objz);
+  uint mathEn = g_cgadsub & 0x3fu;
+  bool addSub = (g_cgwsel & 2u) != 0u;
+  uint prevent = (g_cgwsel >> 4) & 3u, clipm = (g_cgwsel >> 6) & 3u;
+  bool subRendered = false;
+  uint subz = 0x0500u;
+  if (prevent != 3u && addSub && mathEn != 0u && g_se1 != 0u) { subz = screen(true, x, line, mode, spr, objz); subRendered = true; }
+  uint cw = winbit(5u, x);
+  uint mask = cwmod(cw, clipm) != 0u ? 0x1fu : 0u;
+  uint mcur = cwmod(cw, prevent) != 0u ? mathEn : 0u;
+  uint lv = g_inidisp & 15u;
+  uint color = cg(mainz & 0xffu);
+  bool halved = (g_cgadsub & 0x40u) != 0u, subtract = (g_cgadsub & 0x80u) != 0u;
+  uint outp;
+  if (mcur == 0u || (g_fixed == 0u && !halved && !subRendered)) {
+    outp = bm(color & mask, lv) << 16 | bm((color >> 5) & mask, lv) << 8 | bm((color >> 10) & mask, lv);
+  } else {
+    bool halfmap = halved && mask != 0u, useHalf = false;
+    mcur |= (addSub ? 1u : 0u) << 8 | (subtract ? 1u : 0u) << 9;
+    uint cr = color & mask, cgn = (color >> 5) & mask, cb = (color >> 10) & mask;
+    uint mainLayer = (mainz >> 8) & 15u;
+    if ((mcur & (1u << mainLayer)) != 0u) {
+      uint c2;
+      if ((mcur & 0x100u) != 0u) {
+        if ((subz & 0xffu) != 0u) { c2 = cg(subz & 0xffu); useHalf = halfmap; } else c2 = g_fixed;
+      } else { c2 = g_fixed; useHalf = halfmap; }
+      uint r2 = c2 & 0x1fu, g2 = (c2 >> 5) & 0x1fu, b2 = (c2 >> 10) & 0x1fu;
+      if ((mcur & 0x200u) != 0u) {
+        cr = cr >= r2 ? cr - r2 : 0u; cgn = cgn >= g2 ? cgn - g2 : 0u; cb = cb >= b2 ? cb - b2 : 0u;
+      } else { cr += r2; cgn += g2; cb += b2; }
+    }
+    outp = mapc(cb, lv, useHalf) | mapc(cgn, lv, useHalf) << 8 | mapc(cr, lv, useHalf) << 16;
+  }
+  P[idx] = outp;
+}

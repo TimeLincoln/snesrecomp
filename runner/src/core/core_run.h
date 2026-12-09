@@ -11,7 +11,11 @@
  * A core_fail ends the run at the next instruction edge with its message (CoreRunResult.fail).
  *
  * CLI (core_run_main; also reached from the desktop host with --new-core-run, host_main.c):
- *   [--new-core-run] [--frames N] [--log-head K] [--model bsnes|fpga|mesence] [--dump-frame N --dump-out PATH.png] ROM
+ *   [--new-core-run] [--frames N] [--log-head K] [--model bsnes|fpga|mesence] [--dump-frame N --dump-out PATH.png] [--gpu-ppu off|on|verify] ROM
+ *   --gpu-ppu (builds with SNESRECOMP_GPU_PPU only; also SNESRECOMP_GPU_PPU=off|on|verify): draw every field with the GPU PPU (gpu/gpu_ppu.h);
+ *   verify: draw it with both and compare byte for byte. Adds "gpu ppu: ..." lines (device, lines on the GPU and software lines by reason,
+ *   timing) and "gpu verify: fields F failed X lines L mismatching M" (+ the first differing pixel); a mismatch makes the exit status 1.
+ *   No Vulkan device: "gpu ppu: unavailable: <reason>" and the software drawer draws.
  *   environment, when the argument is absent: SNESRECOMP_NEW_CORE_ROM (the path), SNESRECOMP_NEW_CORE_FRAMES (N, default 60),
  *   SNESRECOMP_NEW_CORE_LOG_HEAD (K, default 16), SNESRECOMP_NEW_CORE_DUMP_FRAME and SNESRECOMP_NEW_CORE_DUMP_OUT (the dump: field N's picture
  *   as a 256x224 RGB PNG; the first field is 1).
@@ -41,6 +45,7 @@ typedef struct CoreRunVideo {
   const char *dump_path;
   int verify;             /* draw the per-line reference too and compare (tests) */
   CoreVideoOnField *on_field; void *on_field_ctx;   /* each drawn field, as it ends */
+  const CoreVideoDrawer *drawer;   /* NULL: the software drawer; else every field is drawn by it (verify: and compared, core_video.h) */
 } CoreRunVideo;
 
 typedef struct CoreRunResult {
@@ -56,6 +61,8 @@ typedef struct CoreRunResult {
   /* host video (zero when off) */
   unsigned fields_drawn; uint64_t picture_hash; int dumped;
   uint64_t verify_lines, verify_mismatch_lines; unsigned verify_first_field, verify_first_line;
+  unsigned drawer_fields, drawer_failed; uint64_t drawer_verify_lines, drawer_mismatch_lines;
+  unsigned drawer_first_field, drawer_first_line, drawer_first_x; uint32_t drawer_first_software, drawer_first_drawer;
   uint8_t wram[0x20000];
   uint16_t cgram[0x100];
 } CoreRunResult;
