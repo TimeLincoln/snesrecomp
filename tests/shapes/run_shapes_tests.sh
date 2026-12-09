@@ -96,6 +96,10 @@ echo "=== shapes: the mesence model in the registry; device sets for a subset of
     "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" -o "$OUT/model_registry_test"
 "$OUT/model_registry_test"
 
+echo "=== shapes: the mesence S-CPU bus rows vs MesenCE's master-clock table ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/mesence_bus_test.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" -o "$OUT/mesence_bus_test"
+"$OUT/mesence_bus_test"
+
 echo "=== shapes: device set metadata (parent, model source, experimental flag) ==="
 "$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/device_flags_test.c" "$SH/shape_registry.c" -o "$OUT/device_flags_test"
 "$OUT/device_flags_test"

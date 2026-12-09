@@ -53,6 +53,7 @@ typedef struct ShapeModel {
   const void *built;         /* owned by the table generator (shape65.c): the model's tables, built on first use */
   uint32_t flags;            /* SHM_F_*: data about the model, read by tools and the options list */
   const char *referee;       /* the source the model is checked against ("MesenCE"); NULL: the model's own reference (bsnes / the fpga core) */
+  const struct S65Override *insn_overrides; unsigned n_insn_overrides;   /* the model's named differences in the 65816 cycle lists (shape65.h); none: the shared lists */
 } ShapeModel;
 /* The model is experimental: built from a third-party emulator's source (user, 2026-12-08), referee = that emulator, not verified against hardware. */
 #define SHM_F_EXPERIMENTAL 0x1u
