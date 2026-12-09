@@ -916,6 +916,16 @@ echo "=== queue members (Rules 9-11 interface) ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O2 -DNDEBUG -c -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" \
     "$ROOT/runner/src/snes/queue/qm_base.c" -o "$OUT/qm_base_release.o"
 
+echo "=== device shape tables: S-CPU (math unit, H/V IRQ, NMI, beam flags, auto-joypad, latch) at both timing references ==="
+"$CC" -std=gnu11 -O1 -Wall -Wextra -DSNESRECOMP_REVERSE_DEBUG=0 -ffunction-sections -fdata-sections \
+    -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" -I "$ROOT/runner/src/snes/shapes" \
+    "$ROOT/tests/shapes/scpu_timing_test.c" "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/scpu_timing.c" \
+    "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" "$ROOT/runner/src/snes/sdd1.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
+    $GC_SECTIONS_LINKER -lm -o "$OUT/scpu_timing_test"
+"$OUT/scpu_timing_test" bsnes
+"$OUT/scpu_timing_test" fpga
+
 echo "=== port wait (SPC700 port announcements, poll-loop plan) ==="
 for APU_NATIVE in 0 1; do
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_APU_NATIVE=$APU_NATIVE \
