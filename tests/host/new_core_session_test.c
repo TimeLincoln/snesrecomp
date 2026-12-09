@@ -6,22 +6,26 @@
  *      the same field's (a field's picture arrives inside the core_run_field that runs it), equal to core_run_rom_video's pictures;
  *   4. input: tests/core/input_rom.h's ROM (both pads read every field, by the auto-joypad read and by $4016/$4017) driven by --input-script
  *      (pads 1 and 2): every field's record equals what the script's word for that host frame gives; the keyboard's controller keys reach the
- *      guest's input word in the session (HandleCommand no longer drops them). */
+ *      guest's input word in the session (HandleCommand no longer drops them);
+ *   5. sound: tests/core/tone_rom.h's ROM (a 1001.25 Hz square wave through the S-DSP) with --capture-wav: the WAV holds the capture's
+ *      frames for N host frames (HeadlessCapture_AudioFramesFor), it is not silent, and its tone is the ROM's (sign changes per second);
+ *      with the audio device on (SDL's dummy driver: nothing reaches the speakers), the device consumed the session's samples. */
 #include "desktop/host_main.c"
 #define CORE_VIDEO_TEST_SCENES_ONLY
 #define CORE_VIDEO_TEST_NO_STUBS
 #define g_fail g_test_fail   /* host_main.c has its own g_fail */
 #include "../core/video_test.c"
 #include "../core/input_rom.h"
+#include "../core/tone_rom.h"
 
 static const SnesDesktopHostGame kTestGame = { .display_name = "new core session test" };
 static uint64_t pixels_hash(const void *p) { const uint8_t *b = p; uint64_t h = 0xcbf29ce484222325ull; for (size_t i = 0; i < (size_t)W * H * 4; i++) h = (h ^ b[i]) * 0x100000001b3ull; return h; }
 
-static int run_session_with(const char *rom_path, unsigned frames, const char *capture_dir, const char *input_script) {
+static int run_session_full(const char *rom_path, unsigned frames, const char *capture_dir, const char *input_script, const char *wav) {
   static SnesrecompHostArgs args;
   memset(&args, 0, sizeof args);
   args.rom = rom_path; args.exit_at_frame = frames; args.capture_from = -1; args.capture_to = -1;
-  args.capture_out = capture_dir; args.input_script = input_script;
+  args.capture_out = capture_dir; args.input_script = input_script; args.capture_wav = wav;
   if (capture_dir) { args.capture_width = W; args.capture_height = H; }
   const bool capture = HeadlessCapture_Configure(&args);
   g_new_core_session = true;
@@ -29,7 +33,46 @@ static int run_session_with(const char *rom_path, unsigned frames, const char *c
   g_new_core_args.model = "bsnes";
   return NewCoreSessionMain(&args, capture, "new_core_session_test");
 }
+static int run_session_with(const char *rom_path, unsigned frames, const char *capture_dir, const char *input_script) {
+  return run_session_full(rom_path, frames, capture_dir, input_script, NULL);
+}
 static int run_session(const char *rom_path, unsigned frames, const char *capture_dir) { return run_session_with(rom_path, frames, capture_dir, NULL); }
+
+/* 5. sound */
+enum { NSND = 40 };
+static void test_sound(void) {
+  char rpath[] = "/tmp/new_core_tone_rom_XXXXXX", wpath[] = "/tmp/new_core_tone_wav_XXXXXX";
+  uint8_t *trom = tone_rom_make();
+  int fd = mkstemp(rpath);
+  CHECK(fd >= 0 && write(fd, trom, TONE_ROM_SIZE) == TONE_ROM_SIZE); close(fd);
+  fd = mkstemp(wpath); close(fd);
+  CHECK(run_session_full(rpath, NSND, NULL, NULL, wpath) == 0);
+  CHECK(g_new_core_result.ok && g_new_core_result.frames == NSND);
+  FILE *f = fopen(wpath, "rb");
+  static int16_t pcm[NSND * 2000 * 2];
+  uint8_t hdr[44] = { 0 };
+  size_t got = 0;
+  CHECK(f && fread(hdr, 1, 44, f) == 44);
+  if (f) { got = fread(pcm, 4, NSND * 2000, f); fclose(f); }
+  unsigned want = 0;
+  for (unsigned fr = 1; fr <= NSND; fr++) want += (unsigned)HeadlessCapture_AudioFramesFor(fr);
+  const uint32_t rate = (uint32_t)hdr[24] | (uint32_t)hdr[25] << 8 | (uint32_t)hdr[26] << 16 | (uint32_t)hdr[27] << 24;
+  CHECK(!memcmp(hdr, "RIFF", 4) && got == want && rate == (uint32_t)HeadlessCapture_AudioRate());
+  /* the tone over the last half (the consumer has primed and the servo settled): sign changes per second = 2 x 1001.25 */
+  unsigned flips = 0, loud = 0;
+  for (size_t i = got / 2; i + 1 < got; i++) { flips += (pcm[2 * i] >= 0) != (pcm[2 * (i + 1)] >= 0); loud += pcm[2 * i] > 500 || pcm[2 * i] < -500; }
+  const double hz = got > 2 ? flips / 2.0 * rate / (double)(got - got / 2 - 1) : 0;
+  printf("new core session: sound: %zu frames at %u Hz in the WAV, tone %.1f Hz, %u loud samples in the last half\n", got, rate, hz, loud);
+  CHECK(loud > (got - got / 2) / 2);
+  CHECK(hz > 1001.25 * 0.97 && hz < 1001.25 * 1.03);
+  /* the device: SDL's dummy driver (silent) pulls the samples through FillAudioBuffer */
+  g_config.enable_audio = 1; g_config.audio_freq = 48000; g_config.audio_samples = 512;
+  CHECK(run_session_full(rpath, 30, NULL, NULL, NULL) == 0);
+  g_config.enable_audio = 0;
+  CHECK(g_new_core_result.ok && g_new_core_audio_consumed > 0);
+  printf("new core session: sound: the device consumed %llu native samples in 30 fields\n", (unsigned long long)g_new_core_audio_consumed);
+  unlink(rpath); unlink(wpath); free(trom);
+}
 
 /* 4. input through the session: the script's word per host frame (pads 1 and 2) */
 enum { NIN = 8 };
@@ -109,6 +152,7 @@ int main(void) {
   }
   rmdir(dir);
   test_input();
+  test_sound();
   unlink(path);
   unlink("keybinds.ini");
   CHECK(chdir("/") == 0 && rmdir(cwd) == 0);
