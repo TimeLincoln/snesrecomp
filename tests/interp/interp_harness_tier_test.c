@@ -320,6 +320,15 @@ static int merged_groups(const IhTierBackend *ref, const IhTierBackend *cmp) {
   }
   IhCount cnt = { 0, 0 };
   bridge_block_refusals(&cnt);
+  {   /* merged publication is the default of a bound module */
+    Ih *h = ih_new("bsnes", "bsnes"); ih_reset(h); ih_mem_background(h, IH_BG_FILL, 0xea); ih_load(h, 0x808000, k_hand, sizeof k_hand);
+    IhRegs r = start_regs(); ih_set_regs(h, &r);
+    const CeModule *mod = ih_compiled_module(h, 0x808000, 1, 1, 1);
+    CeCtx *x = calloc(1, sizeof *x);
+    IH_EXPECT(&cnt, mod && ce_bind(x, mod, ih_sched(h), ih_member(h), ih_scpu(h)) && x->publish_blocks == 1, "a bound module does not publish blocks merged by default");
+    if (mod) ce_unbind(x);
+    free(x); ih_free(h);
+  }
   ih_report("tier merged blocks: bridge refusals", "bsnes", "bsnes", &cnt);
   return rc | (cnt.departures != 0);
 }
