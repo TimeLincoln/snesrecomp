@@ -34,6 +34,7 @@ struct CoreBoard;
 typedef struct CoreDmaHalt { CoreHaltEvent h; struct CoreBoard *b; uint64_t len, inner; uint8_t channels, applied; } CoreDmaHalt;   /* inner: the refreshes inside it */   /* HDMA: channels = 0 init, 1 line; before it is applied its length is predicted (the S-CPU's access clock asks it placed at its edge) */
 
 struct CoreApu;
+typedef struct CoreRefreshHalt { CoreHaltEvent h; struct CoreBoard *b; } CoreRefreshHalt;   /* the event first: a QmEvent * is one */
 typedef struct CoreBoard {
   uint8_t wram[0x20000];
   uint32_t wram_adr;        /* $2181-$2183: 17 bits */
@@ -68,12 +69,14 @@ typedef struct CoreBoard {
   CoreDmaHalt dma_ev;        /* the general DMA pending or running */
   CoreDmaHalt hdma_init_ev, hdma_line_ev[2];   /* two line halts: a line halt plans the next one while it is being applied */
   struct BoardDmaUnit *dma_run;   /* the general DMA running (an HDMA inside it is charged by its nested rule) */
-  CoreHaltEvent refresh[4];  /* DRAM refresh halts planned (step 3): one per line, at the refresh row's point */
+  CoreRefreshHalt refresh[4];  /* DRAM refresh halts planned (step 3): one per line, at the refresh row's point; applying one plans the next line */
   uint64_t rise[8]; unsigned nrise;   /* the flag rises planned (ring): TIMEUP at t = a rise in (timeup_cleared, t] */
   uint64_t timeup_cleared;  /* the clock the flag was last cleared ($4211 read, IRQ disabled) */
   uint64_t planned_next;    /* the start of the first line not planned yet */
   void (*tap)(void *ctx, QmKind kind, uint64_t due); void *tap_ctx;   /* optional: every interrupt event the board schedules (tests, traces); not state */
   CoreBus bus;              /* the bus the S-CPU wrapper is created on */
+  uint8_t dry;              /* a prediction is running (a halt's apply under a snapshot): no bus effects */
+  struct CoreBoard *snap;   /* the snapshot buffer of predictions (allocated on first use) */
 } CoreBoard;
 
 /* A board with a plain cartridge of `cart_type` (CART_LOROM, CART_HIROM, CART_EXHIROM, CART_EXLOROM); the ROM bytes are copied. 0 on failure. */

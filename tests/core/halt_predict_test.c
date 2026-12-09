@@ -1,0 +1,80 @@
+#define _POSIX_C_SOURCE 200809L
+/* Predicted halt lengths (bus-wrapper.md Q1; main's ruling 2026-12-09 on 942c51e1): the S-CPU's access clock (core_scpu_access_clock) adds the
+ * halts publication will place before the access, each asked its length placed at its edge before it runs. The check build compares every
+ * such prediction with the halt publication then places (same event, same edge, same length: CoreScpu.halts_checked counts the ones confirmed;
+ * a difference or a predicted halt that is not placed is a core_fail, counted here) and every clock handed out with the published log.
+ *
+ * Synthetic program (assembled here), bsnes, fpga, mesence: HDMA channel 1 writes $2122 on every displayed line; the main loop starts a general
+ * DMA (ROM to the WRAM port) of a size that changes every pass (1..1023 bytes, so refreshes and HDMA line halts fall inside it at every offset),
+ * then polls $4212, $2137, $213C, $4210, $4212 at once (the DMA lands inside the first poll, after its opcode fetch and before its read) and
+ * waits a pass-dependent number of loops, so the HDMA line halts and the refreshes also sweep across the polls themselves. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "core_board.h"
+#include "core_ppu.h"
+
+int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
+void RtlApuLock(void) {}
+void RtlApuUnlock(void) {}
+static int g_fail, g_core_fail;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
+static void on_fail(const char *m) { if (g_core_fail++ < 4) fprintf(stderr, "  core_fail: %s\n", m); }
+
+typedef struct Asm { uint8_t b[0x200]; unsigned n; } Asm;
+static void e1(Asm *a, uint8_t x) { a->b[a->n++] = x; }
+static void e2(Asm *a, uint8_t op, uint8_t x) { e1(a, op); e1(a, x); }
+static void e3(Asm *a, uint8_t op, uint16_t x) { e1(a, op); e1(a, (uint8_t)x); e1(a, (uint8_t)(x >> 8)); }
+static void sta(Asm *a, uint8_t v, uint16_t reg) { e2(a, 0xa9, v); e3(a, 0x8d, reg); }
+
+static void run(const char *model) {
+  Asm a = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb);                                          /* CLC XCE */
+  sta(&a, 0x00, 0x4310); sta(&a, 0x22, 0x4311); sta(&a, 0x00, 0x4312); sta(&a, 0x88, 0x4313); sta(&a, 0x00, 0x4314);   /* HDMA: table $00:8800 */
+  sta(&a, 0x02, 0x420c);
+  sta(&a, 0x00, 0x4300); sta(&a, 0x80, 0x4301); sta(&a, 0x00, 0x4304);   /* DMA: ROM to $2180 */
+  e2(&a, 0x64, 0x10);                                                  /* STZ $10: the pass counter */
+  const uint16_t loop = (uint16_t)(0x8000 + a.n);
+  e2(&a, 0xe6, 0x10);                                                  /* INC $10 */
+  sta(&a, 0x00, 0x2181); sta(&a, 0x20, 0x2182); sta(&a, 0x00, 0x2183);
+  e2(&a, 0xa5, 0x10); e2(&a, 0x09, 0x01); e3(&a, 0x8d, 0x4305);        /* DAS = (n | 1) + ((n & 3) << 8) */
+  e2(&a, 0xa5, 0x10); e2(&a, 0x29, 0x03); e3(&a, 0x8d, 0x4306);
+  sta(&a, 0x00, 0x4302); sta(&a, 0x90, 0x4303);                        /* A1T = $9000 */
+  sta(&a, 0x01, 0x420b);                                               /* the DMA */
+  e3(&a, 0xad, 0x4212); e3(&a, 0xad, 0x2137); e3(&a, 0xad, 0x213c); e3(&a, 0xad, 0x4210); e3(&a, 0xad, 0x4212);   /* the polls */
+  e2(&a, 0xa5, 0x10); e2(&a, 0x29, 0x1f); e1(&a, 0xaa);                /* X = n & 31 */
+  e1(&a, 0xca); e2(&a, 0x10, 0xfd);                                    /* DEX BPL */
+  e3(&a, 0x4c, loop);
+  uint8_t *rom = calloc(0x10000, 1);
+  memcpy(rom, a.b, a.n);
+  for (unsigned k = 0; k < 2; k++) { rom[0x800 + k * 128] = 0xff; for (unsigned i = 1; i < 128; i++) rom[0x800 + k * 128 + i] = (uint8_t)(i * 3 + k); }   /* $FF: 127 lines, one byte each */
+  for (unsigned i = 0; i < 1024; i++) rom[0x1000 + i] = (uint8_t)(i * 7 + 1);
+  const ShapeModel *m = shape_model_find(model);
+  CoreBoard *b = calloc(1, sizeof *b); CoreScpu *c = calloc(1, sizeof *c); CorePpu *p = calloc(1, sizeof *p); CoreSched s;
+  CHECK(m && core_board_init(b, CART_LOROM, rom, 0x10000, 0));
+  CHECK(core_scpu_init(c, &b->bus, m)); CHECK(core_ppu_init(p, m));
+  core_sched_init(&s); core_sched_add(&s, &c->part, &c->log); core_sched_add(&s, &p->part, &p->log);
+  core_board_attach_scpu(b, c); core_board_attach_ppu(b, p); core_board_attach_sched(b, &s);
+  core_scpu_set_pc(c, 0x008000); c->cpu->sp = 0x1ff;
+  g_core_fail = 0;
+  core_set_fail_handler(on_fail);
+  while (core_log_clock(&c->log) < 1800000 && g_core_fail < 50) core_scpu_step(&s, &s.member[0], c);
+  core_set_fail_handler(NULL);
+  const uint64_t *k = c->halts_checked;   /* [kind - QM_EVENT_HALT_HDMA]: HDMA, refresh, DMA */
+  const unsigned pass = b->wram[0x10];
+  if (g_core_fail || k[2] < 100 || k[0] < 20 || k[1] < 20)
+    fprintf(stderr, "  [%s] %d core failures; predictions confirmed: DMA %llu, HDMA %llu, refresh %llu; pass %u\n", model, g_core_fail,
+            (unsigned long long)k[2], (unsigned long long)k[0], (unsigned long long)k[1], pass);
+  else printf("  [%s] predictions confirmed: DMA %llu, HDMA %llu, refresh %llu (%u passes)\n", model, (unsigned long long)k[2], (unsigned long long)k[0], (unsigned long long)k[1], pass);
+  CHECK(g_core_fail == 0);
+  CHECK(k[2] >= 100 && k[0] >= 20 && k[1] >= 20);
+  core_scpu_free(c); core_ppu_free(p); core_board_free(b); free(c); free(p); free(b); free(rom);
+}
+
+int main(void) {
+  static const char *const models[] = { "bsnes", "fpga", "mesence" };
+  for (unsigned i = 0; i < 3; i++) run(models[i]);
+  if (g_fail) { fprintf(stderr, "core halt prediction: %d failures\n", g_fail); return 1; }
+  printf("core halt prediction: ok\n");
+  return 0;
+}
