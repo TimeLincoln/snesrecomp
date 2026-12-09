@@ -16,6 +16,7 @@
 #include "sdd1.h"
 #include "chip_wait.h"
 
+static int cart_wait_off(const char *name);
 extern uint32_t g_interp816_cur_pc;
 #include "sdd1.h"
 
@@ -183,6 +184,7 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
   }
   cart->coprocIrq = cart->superfx ? (const volatile uint8_t *)&cart->superfx->irq_pending
                   : cart->cx4 ? cx4_irq_line_ptr(cart->cx4) : NULL;
+  cart->horizonIrqOnly = !cart->sa1 && !cart_wait_off("horizon");
   (void)cart_rom_pages_rebuild(cart);
 }
 
@@ -449,7 +451,18 @@ uint64_t cart_coproc_quiet_until(const Cart *cart_in, uint64_t now) {
  * The other chips are as they are there; the SA-1's line is low while neither of its enables is set, whatever it runs. */
 uint64_t cart_coproc_irq_quiet_until(const Cart *cart_in, uint64_t now) {
   if (!cart_in) return UINT64_MAX;
-  if (!cart_in->sa1) return cart_coproc_quiet_until(cart_in, now);
+  if (!cart_in->sa1 && !cart_in->horizonIrqOnly) return cart_coproc_quiet_until(cart_in, now);   /* switched off: the full horizon */
+  if (!cart_in->sa1) {
+    /* Only the Super FX and the Cx4 have an IRQ line toward the S-CPU (cart_load sets coprocIrq for those two only: the DSP-1 and the S-DD1
+     * have no interrupt output at all, so their IRQ horizon is "never"). A chip that cannot raise its line from the state it was last caught
+     * up to cannot raise it later either: what makes it possible (the GSU's G, the Cx4's run / lock / suspend, an IRQ enable) is set only by
+     * an S-CPU write, which catches the chip up first. The stale state therefore answers "never" without a catch-up (reason 9); a chip that
+     * may raise it gets the exact horizon after one. */
+    const int gsu = cart_in->superfx && superfx_irq_possible(cart_in->superfx);
+    const int cx4 = cart_in->cx4 && cx4_irq_possible(cart_in->cx4);
+    if (!gsu && !cx4 && !(cart_in->superfx && cart_in->superfx->irq_pending) && !(cart_in->cx4 && cx4_irq_pending(cart_in->cx4))) return UINT64_MAX;
+    return cart_coproc_quiet_until(cart_in, now);
+  }
   Cart *cart = (Cart *)cart_in;
   uint64_t q = UINT64_MAX, t;
   if (cart->superfx && (t = superfx_quiet_until(cart->superfx, now)) < q) q = t;

@@ -2071,7 +2071,12 @@ static uint64_t idle_loop_limit_ex(const CpuState *cpu, uint64_t deadline, int i
     return limit;
 }
 
-static uint64_t idle_loop_limit_to(const CpuState *cpu, uint64_t deadline) { return idle_loop_limit_ex(cpu, deadline, 0); }
+/* A table loop reads only WRAM and ROM (idle_loop_cost refuses every other read that is not a declared port), so a coprocessor can only
+ * interrupt it: on a board without an SA-1 the chips' IRQ-line horizon is the bound (irq_only). The SA-1 boards keep the full horizon. */
+static uint64_t idle_loop_limit_to(const CpuState *cpu, uint64_t deadline) {
+    const Snes *snes = g_snes;
+    return idle_loop_limit_ex(cpu, deadline, snes && snes->cart && snes->cart->horizonIrqOnly ? 1 : 0);
+}
 
 static uint64_t idle_loop_limit(const CpuState *cpu) { return idle_loop_limit_to(cpu, s_lle_master_deadline); }
 

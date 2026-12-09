@@ -41,6 +41,8 @@ struct Cart {
   uint64_t lazyClock;
   /* The clock a signal wait (chip_wait.h) ran the chip ahead to, 0 = not ahead. While the S-CPU is before it an earlier boundary sync changes
    * nothing (it is not the chips' reset path); the first sync at or past it ends the state. */
+  /* The idle table loops of this board are bound by the chips' IRQ horizon alone: no SA-1, and SNESRECOMP_ANNOUNCE_OFF does not name "horizon". */
+  uint8_t horizonIrqOnly;
   uint64_t waitAhead;
   /* The chip's IRQ-line byte (SuperFx.irq_pending / Cx4 irq_line), or NULL (then the slow path decides). */
   const volatile uint8_t *coprocIrq;
