@@ -58,6 +58,9 @@ typedef struct CoreCursor {
 typedef void (*CoreFailFn)(const char *message);
 void core_set_fail_handler(CoreFailFn fn);   /* NULL restores the default (print and abort) */
 void core_fail(const char *message);
+typedef void (*CoreInfoFn)(const char *message);
+void core_set_info_handler(CoreInfoFn fn);   /* NULL restores the default (one "[core] ..." line on stderr) */
+void core_info(const char *message);         /* the run log: startup facts, not errors */
 
 void core_log_init(CoreLog *l, uint64_t start);
 void core_log_free(CoreLog *l);

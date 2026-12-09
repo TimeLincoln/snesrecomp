@@ -408,6 +408,10 @@ if(SNESRECOMP_NEW_CORE)
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/bus_timing.c
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/dev_shape.c
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/scpu_timing.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/source_summary.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/device_use.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/fx3_shapes.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/fx3_dev_timing.c
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/queue/qm_base.c
     )
     include_directories(${SNESRECOMP_RUNNER_ROOT}/src/core ${SNESRECOMP_RUNNER_ROOT}/src/snes/queue)

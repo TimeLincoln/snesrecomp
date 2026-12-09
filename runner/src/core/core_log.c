@@ -10,6 +10,10 @@ static void default_fail(const char *msg) { fprintf(stderr, "[core] %s\n", msg);
 static CoreFailFn s_fail = default_fail;
 void core_set_fail_handler(CoreFailFn fn) { s_fail = fn ? fn : default_fail; }
 void core_fail(const char *message) { s_fail(message); }
+static void default_info(const char *msg) { fprintf(stderr, "[core] %s\n", msg); }
+static CoreInfoFn s_info = default_info;
+void core_set_info_handler(CoreInfoFn fn) { s_info = fn ? fn : default_info; }
+void core_info(const char *message) { s_info(message); }
 
 void core_log_init(CoreLog *l, uint64_t start) {
   memset(l, 0, sizeof *l);

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "core_scpu.h"
+#include "shapes/source_summary.h"
 
 /* ---- the recording bus interp816 runs on ---- */
 static void rec_add(CoreScpu *c, uint8_t type, uint32_t addr) {
@@ -87,6 +88,10 @@ int core_scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *model) {
   if (!c->model) return 0;
   c->table = model ? shape65_for(model) : shape65_for_pair(shape_behavior_current(), c->model);   /* spec 6.2f: the behavior model's sequences timed by the timing model */
   if (!c->table) return 0;
+  if (!model) {   /* the resolved pair (the runner's path): the source attribution summary into the run log, once per process (spec 6.2h) */
+    static int logged;
+    if (!logged) { char line[512]; logged = 1; shape_source_summary(shape_behavior_current(), c->model, line, sizeof line); core_info(line); }
+  }
   c->cpu = interp816_init(c, rec_read, rec_write);
   if (!c->cpu) return 0;
   interp816_set_idle_handler(c->cpu, rec_idle);
