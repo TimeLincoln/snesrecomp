@@ -44,6 +44,8 @@ enum { SCPU_VERSION = 2 };   /* $4210 bits 0-3: the S-CPU's version number (bsne
 static uint32_t ev_due(const CoreBoard *b, unsigned id) { return (uint32_t)dev_entry(b->ev, id)->due; }
 /* the clock of the access being made: a read at the table's sample point, a write at its cycle's end (the bus row's length) */
 static uint64_t read_clock(const CoreBoard *b) { return b->scpu ? core_scpu_access_clock(b->scpu, ev_due(b, SCPU_E_ACCESS_SAMPLE)) : 0; }
+/* a read of SA-1 space: the S-CPU's step published up to the read's sample point first, so the SA-1 can run to it (core_scpu_publish_to_access) */
+static uint64_t sa1_read_clock(const CoreBoard *b) { return b->scpu ? core_scpu_publish_to_access(b->scpu, ev_due(b, SCPU_E_ACCESS_SAMPLE)) : 0; }
 static uint64_t write_clock(const CoreBoard *b, uint32_t a24) {
   return b->scpu ? core_scpu_access_clock(b->scpu, shape_bus_clocks(b->scpu->model, a24, b->scpu->fast)) : 0;
 }
@@ -809,7 +811,7 @@ static uint8_t board_read(void *ctx, uint32_t a) {
     uint8_t v = b->mdr;
     if (b->dry) { if (!core_sa1_cpu_peek(b->sa1, a, &v)) v = b->mdr; return b->mdr = v; }
     if (!core_sa1_timed(a)) return b->mdr = core_sa1_rom_read(b->sa1, a, b->mdr);
-    return b->mdr = core_sa1_cpu_read(b->sa1, a, b->mdr, b->bus_at ? b->bus_at : read_clock(b));
+    return b->mdr = core_sa1_cpu_read(b->sa1, a, b->mdr, b->bus_at ? b->bus_at : sa1_read_clock(b));
   }
   if (is_io(a)) return b->mdr = io_read(b, (uint16_t)a);
   const uint8_t bank = (uint8_t)(a >> 16); const uint16_t adr = (uint16_t)a;

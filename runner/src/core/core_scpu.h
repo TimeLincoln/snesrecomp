@@ -133,6 +133,10 @@ void core_scpu_idle_arm(CoreScpu *c, uint32_t key, unsigned extras, int irq_open
  * publication at the predicted edge with the predicted length (core_fail otherwise; CoreScpu.halts_checked counts the confirmations). The caller says which point matters (a read's sample
  * point from its event table, 0 for a cycle start); no timing number lives here. */
 uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point);
+/* The same, and the step is published up to the access's point (spec 4.2's prefix: the events landing before it placed as publication places them, the
+ * unit's cycles up to the point; the rest at the step's end, resumed from it). For a read another participant answers as of that clock (an S-CPU read of
+ * SA-1 space, option A of spec 4.6, user 2026-12-09): the participant may then run to it. Outside a step: core_scpu_access_clock. */
+uint64_t core_scpu_publish_to_access(CoreScpu *c, uint32_t point);
 /* Before access nrec-1 of a step (interpreted: the recording bus; compiled: ce_fetch/ce_rd/ce_wr) is made: every pending halt with bus effects
  * (general DMA, HDMA; a refresh has none) that publication lands at an edge at or before the access's cycle start is published there for real, in
  * time order with the events before it (spec 4.2). The guard is one compare against the scheduler's next value; the slow path finds nothing to do
