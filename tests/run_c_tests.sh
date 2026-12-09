@@ -1652,6 +1652,7 @@ echo "=== SPC700 shape table (generated from the core, per timing reference) ===
     "$ROOT/tests/shapes/spc_shapes_test.c" \
     "$ROOT/runner/src/snes/shapes/spc_shapes.c" \
     "$ROOT/runner/src/snes/shapes/shape_registry.c" \
+    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" \
     "$ROOT/runner/src/snes/apu.c" \
     "$ROOT/runner/src/snes/spc.c" \
     "$ROOT/runner/src/snes/dsp.c" \

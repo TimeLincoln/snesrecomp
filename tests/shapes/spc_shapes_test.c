@@ -17,6 +17,7 @@
 #include "snes/snes.h"
 #include "snes/spc.h"
 #include "snes/shapes/spc_shapes.h"
+#include "snes/queue/qm_unit.h"
 #include "spc_host_stubs.h"
 
 #define GOLDEN_BSNES 0x3655c7dbb169ab65ull   /* pinned below once generated; update only when the core's cycle sequences change on purpose */
@@ -30,6 +31,26 @@ static int same_shape(const SpcShape *a, const SpcShape *b) {
   for (unsigned i = 0; i < a->n_acc; i++)
     if (a->acc[i].cycle != b->acc[i].cycle || a->acc[i].write != b->acc[i].write || a->acc[i].cls != b->acc[i].cls) return 0;
   return 1;
+}
+
+/* The bus calls of every opcode as bsnes' SPC700 makes them (R read, W write, I idle; one SMP step each, a read at $F4-$F7 two half steps):
+ * the step list of sfc/smp/memory.cpp:12-35 over processor/spc700, produced by tools/shapes/spc_bsnes_steps.cpp from a run of that code. */
+static const char *const kSteps[256][2] = {
+#include "snes/shapes/spc_bsnes_steps.inc"
+};
+#define ANN QM_EVENT_BIT(QM_EVENT_ANNOUNCE)
+
+/* Expected step rows from the step list alone (not from the table's own edge code): a row at the start of every step (SPC cycle: floor(k * ratio));
+ * bsnes adds a runtime row at the middle of every read step (the half step of a $F4-$F7 read: step(wait >> 1), access, step(wait >> 1)).
+ * Row 0 is the instruction boundary where the core stops (every event kind); the inner rows are cut only by what publication serves (an announcement,
+ * observed at the access through the port queue, apu.c apu_drainPortQueueTo); the half rows are runtime rows, empty. */
+static unsigned expect_rows(int bsnes, const char *steps, QmEdge *out) {
+  unsigned n = 0; const unsigned len = (unsigned)strlen(steps);
+  for (unsigned c = 0; c < len; c++) {
+    out[n++] = (QmEdge){ (uint32_t)(c * 44671ull / 2136ull), c == 0 ? QM_ANY_EVENT : ANN, 0, c == 0 ? QM_EDGE_MEMBER_END : 0u };
+    if (bsnes && steps[c] == 'R') out[n++] = (QmEdge){ (uint32_t)((2ull * c + 1) * 44671ull / (2ull * 2136ull)), 0, 0, QM_EDGE_RUNTIME };
+  }
+  return n;
 }
 
 typedef struct { uint8_t op; char var; uint8_t cycles; const char *acc; } BusCase;
@@ -109,7 +130,7 @@ int main(void) {
 
   /* 4. references: shared entries, own parameters, own pinned hash */
   const QmShapeTable *db = spc_shape_descriptor(SNES_TIMING_REF_BSNES), *df = spc_shape_descriptor(SNES_TIMING_REF_FPGA);
-  CHECK(db && df && db != df && db->table == df->table, "descriptors share storage");
+  CHECK(db && df && db != df && ((const SpcRefView *)db->table)->t == t && ((const SpcRefView *)df->table)->t == t, "descriptors share storage");
   CHECK(db->hash != df->hash, "references hash differently (timer phase)");
   CHECK(db->hash == GOLDEN_BSNES, "bsnes hash %#llx", (unsigned long long)db->hash);
   CHECK(df->hash == GOLDEN_FPGA, "fpga hash %#llx", (unsigned long long)df->hash);
@@ -121,12 +142,73 @@ int main(void) {
   for (unsigned op = 0; op < 256; op++) {
     const SpcShape *s = db->lookup(db->table, op, SPC_X_TAKEN);
     CHECK(s && s == spc_shape_lookup(t, (uint8_t)op, SPC_X_TAKEN), "lookup %02X", op);
-    unsigned n = 9; const QmEdge *e = db->edges(db->table, op, 0, &n);
-    CHECK(e && n == 1 && e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT && e[0].back == 0 && e[0].flags == QM_EDGE_MEMBER_END, "edges %02X", op);
     const uint32_t len = db->length(db->table, op, 0);
     CHECK(len == chip_to_master_floor(&spc_shape_ratio, t->shape[op][0].cycles), "length %02X", op);
   }
   CHECK(db->lookup(db->table, 256, 0) == NULL, "lookup out of range");
+  CHECK(db->edges(db->table, 256, 0, &(unsigned){ 0 }) == NULL, "edges out of range");
+
+  /* 5b. step rows (spec 5.3 STEP EDGES): an edge row at every step boundary of every opcode and outcome, per reference, against the step list */
+  static const uint8_t kOrderDiffers[] = { 0x03, 0x13, 0x23, 0x2e, 0x33, 0x3f, 0x43, 0x53, 0x63, 0x6f, 0x73, 0x7f, 0x83, 0x93, 0xa3, 0xb3, 0xc3, 0xce, 0xd3, 0xde, 0xe3, 0xee, 0xf3 };
+  uint8_t differs[256]; memset(differs, 0, sizeof differs);
+  unsigned rows_total[2] = { 0, 0 }, inner_cut[2] = { 0, 0 }, runtime_rows = 0;
+  for (unsigned r = 0; r < 2; r++) {
+    const QmShapeTable *d = r ? df : db;
+    for (unsigned op = 0; op < 256; op++)
+      for (unsigned k = 0; k < 2; k++) {
+        const unsigned extras = k ? SPC_X_TAKEN : 0, outcome = (k && t->mask[op]) ? 1u : 0u;
+        const SpcShape *s = spc_shape_lookup(t, (uint8_t)op, extras);
+        const char *steps = kSteps[op][outcome];
+        CHECK(strlen(steps) == s->cycles, "op %02X outcome %u: %zu bsnes steps, table %u cycles", op, outcome, strlen(steps), s->cycles);
+        /* the core's accesses against bsnes' bus calls: same number of writes, no more reads than bsnes makes; the step an access falls on can differ
+         * where the hardware's cycle numbering (FPGA microcode, which the table follows) orders an opcode's internal cycles differently from bsnes' call
+         * order (CALL: writes on cycles 3,4 vs idle then 4,5): those opcodes are listed in kOrderDiffers and must be exactly the ones that differ */
+        unsigned tw = 0, tr = 0, sw = 0, sr = 0, onsteps = 1;
+        for (unsigned a = 0; a < s->n_acc; a++) {
+          tw += s->acc[a].write; tr += !s->acc[a].write;
+          onsteps &= s->acc[a].cycle < strlen(steps) && steps[s->acc[a].cycle] == (s->acc[a].write ? 'W' : 'R');
+        }
+        for (unsigned c = 0; c < strlen(steps); c++) { sw += steps[c] == 'W'; sr += steps[c] == 'R'; }
+        CHECK(tw == sw && tr <= sr, "op %02X outcome %u: table %u writes %u reads, bsnes %u writes %u reads", op, outcome, tw, tr, sw, sr);
+        if (!onsteps) differs[op] = 1;
+        QmEdge want[40]; const unsigned nw = expect_rows(r == SNES_TIMING_REF_BSNES, steps, want);
+        unsigned n = 0; const QmEdge *e = d->edges(d->table, op, extras, &n);
+        CHECK(e && n == nw, "op %02X %s outcome %u: %u rows, expected %u", op, r ? "fpga" : "bsnes", outcome, n, nw);
+        for (unsigned i = 0; e && i < n && i < nw; i++) {
+          CHECK(e[i].offset == want[i].offset && e[i].cut_mask == want[i].cut_mask && e[i].back == want[i].back && e[i].flags == want[i].flags,
+                "op %02X %s outcome %u row %u: {%u,%llx,%u,%u} expected {%u,%llx,%u,%u}", op, r ? "fpga" : "bsnes", outcome, i, e[i].offset,
+                (unsigned long long)e[i].cut_mask, e[i].back, e[i].flags, want[i].offset, (unsigned long long)want[i].cut_mask, want[i].back, want[i].flags);
+          if (i && e[i].offset <= e[i - 1].offset) CHECK(0, "op %02X rows not ascending", op);
+        }
+        rows_total[r] += n; for (unsigned i = 1; i < n; i++) inner_cut[r] += e[i].cut_mask != 0;
+        if (r == 0) for (unsigned i = 0; i < n; i++) runtime_rows += (e[i].flags & QM_EDGE_RUNTIME) != 0;
+      }
+  }
+  { uint8_t listed[256]; memset(listed, 0, sizeof listed); for (unsigned i = 0; i < sizeof kOrderDiffers; i++) listed[kOrderDiffers[i]] = 1;
+    for (unsigned op = 0; op < 256; op++) CHECK(listed[op] == differs[op], "op %02X: access placement vs bsnes' call order %s, list says %s", op, differs[op] ? "differs" : "agrees", listed[op] ? "differs" : "agrees"); }
+  printf("spc step rows (opcode x outcome): bsnes %u (%u runtime half-step rows), fpga %u; inner rows with a cut_mask: bsnes %u, fpga %u\n",
+         rows_total[0], runtime_rows, rows_total[1], inner_cut[0], inner_cut[1]);
+
+  /* 5c. blocks compose from the rows: a block's rows equal its members' rows concatenated (offsets shifted by the lengths of the members before) */
+  {
+    static const uint8_t kBlock[] = { 0x8f, 0x2d, 0xe8, 0x10, 0xc4, 0x3f, 0x00, 0xd0, 0x1d, 0xbb };   /* mixed: mov, push, branches, call, nop, inc, address modes */
+    QmBlockMember mem[sizeof kBlock]; for (unsigned i = 0; i < sizeof kBlock; i++) mem[i] = (QmBlockMember){ kBlock[i], 0x200u + i, 0 };
+    const QmBlockDef def = { QM_BLK_AOT_ROM, QM_BLKV_NONE, 0, mem, (uint16_t)sizeof kBlock };
+    for (unsigned r = 0; r < 2; r++) {
+      const QmShapeTable *d = r ? df : db;
+      QmEdge out[256]; uint64_t blen = 0;
+      const unsigned nc = qm_block_compose_edges(d, &def, out, 256, &blen, NULL);
+      QmEdge cat[256]; unsigned k = 0; uint64_t off = 0;
+      for (unsigned i = 0; i < sizeof kBlock; i++) {
+        unsigned n = 0; const QmEdge *e = d->edges(d->table, kBlock[i], 0, &n);
+        for (unsigned j = 0; j < n; j++) { cat[k] = e[j]; cat[k].offset = (uint32_t)(off + e[j].offset); k++; }
+        off += d->length(d->table, kBlock[i], 0);
+      }
+      CHECK(nc == k && blen == off, "block (%s): %u composed rows, %u concatenated; length %llu vs %llu", r ? "fpga" : "bsnes", nc, k, (unsigned long long)blen, (unsigned long long)off);
+      for (unsigned i = 0; i < nc && i < k; i++) CHECK(!memcmp(&out[i], &cat[i], sizeof out[i]), "block (%s) row %u differs", r ? "fpga" : "bsnes", i);
+      CHECK(k > sizeof kBlock, "block has step rows beyond member starts");
+    }
+  }
   const DeviceShapeSet *set = spc_shape_set(SNES_TIMING_REF_FPGA);
   CHECK(set->tables[QM_SHAPE_INSN] == df && !set->tables[QM_SHAPE_DMA] && !set->tables[QM_SHAPE_HALT] && set->ref == SNES_TIMING_REF_FPGA, "set");
 
