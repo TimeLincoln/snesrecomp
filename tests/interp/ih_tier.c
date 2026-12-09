@@ -74,6 +74,11 @@ int ih_tier_compare(const IhTrace *a, const IhTrace *b, IhDiff *d) {
   return 0;
 }
 
+/* field by field: IhRegs has padding (bool members), whose bytes are whatever the stack held where a point was recorded */
+static int regs_equal(const IhRegs *p, const IhRegs *q) {
+  return p->a == q->a && p->x == q->x && p->y == q->y && p->sp == q->sp && p->pc == q->pc && p->dp == q->dp && p->k == q->k && p->db == q->db &&
+         p->c == q->c && p->z == q->z && p->v == q->v && p->n == q->n && p->i == q->i && p->d == q->d && p->xf == q->xf && p->mf == q->mf && p->e == q->e;
+}
 int ih_tier_compare_spans(const IhTrace *a, const IhTrace *b, IhDiff *d) {
   memset(d, 0, sizeof *d);
 #define DIFF(...) do { d->differs = 1; snprintf(d->what, sizeof d->what, __VA_ARGS__); return 1; } while (0)
@@ -89,7 +94,7 @@ int ih_tier_compare_spans(const IhTrace *a, const IhTrace *b, IhDiff *d) {
   for (unsigned i = 0; i < np; i++) {
     const IhPoint *x = &a->point[i], *y = &b->point[i];
     d->point = i;
-    if (memcmp(&x->regs, &y->regs, sizeof x->regs)) DIFF("edge %u registers differ (pc %04x vs %04x, a %04x vs %04x)", i, x->regs.pc, y->regs.pc, x->regs.a, y->regs.a);
+    if (!regs_equal(&x->regs, &y->regs)) DIFF("edge %u registers differ (pc %04x vs %04x, a %04x vs %04x)", i, x->regs.pc, y->regs.pc, x->regs.a, y->regs.a);
     if (x->pc24 != y->pc24 || x->irq_wanted != y->irq_wanted || x->nmi_wanted != y->nmi_wanted) DIFF("edge %u instruction at %06x lines %u%u vs %06x lines %u%u", i, x->pc24, x->irq_wanted, x->nmi_wanted, y->pc24, y->irq_wanted, y->nmi_wanted);
     if (!y->partial && x->clock != y->clock) DIFF("edge %u (published) clock %llu vs %llu", i, (unsigned long long)x->clock, (unsigned long long)y->clock);
   }
