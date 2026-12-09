@@ -1073,6 +1073,15 @@ done
     "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" "$OUT/cpu_region_speed_copy.c" \
     "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_run_compiled_test" $GC_SECTIONS_LINKER $STUB_WINS "$RLIB_CORE" -lm -ldl
 "$OUT/core_run_compiled_test"
+# a model is a (behavior, timing) pair: a named model runs its own behavior variant (interpreter, table, compiled module); an emulation-mode RMW tells them apart
+"$CC" -ffunction-sections -fdata-sections $CORE_CFLAGS -Wno-unused-function -Wl,--export-dynamic-symbol='ce_*' -DIH_ROOT="\"$ROOT\"" -DRC_WORK="\"$OUT/model_pair\"" -I "$ROOT/runner/src" -I "$ROOT/tests/dma" \
+    "$ROOT/tests/core/model_pair_test.c" "$CORE_SRC"/core_*.c \
+    "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
+    "$SHP/shape_registry.c" "$SHP/dma_shape.c" "$SHP/scpu_dma_shapes.c" "$SHP/halt_shapes.c" "$SHP/bus_timing.c" "$SHP/dev_shape.c" "$SHP/scpu_timing.c" "$SHP/apu_timing.c" \
+    "$SHP/source_summary.c" "$SHP/device_use.c" "$SHP/fx3_shapes.c" "$SHP/fx3_dev_timing.c" \
+    "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" "$OUT/cpu_region_speed_copy.c" \
+    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_model_pair_test" $GC_SECTIONS_LINKER $STUB_WINS "$RLIB_CORE" -lm -ldl
+"$OUT/core_model_pair_test"
 
 echo "=== gpu ppu (raw Vulkan, pass A): extension rule, fuzz against the software drawer, scenes, the new core's video, with the compiled tier ==="
 # designs/vulkan-ppu.md. Needs glslc, the Vulkan headers and loader at build time (optional: without them the section says SKIP and why),

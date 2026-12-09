@@ -536,6 +536,8 @@ const Shape65Table *shape65_for_pair(const ShapeModel *bm, const ShapeModel *tm)
   for (unsigned i = 0; i < 8; i++) if (!cache[i].tab) { cache[i].b = bm; cache[i].t = tm; return cache[i].tab = shape65_build_pair(bm, tm); }
   return NULL;
 }
+const ShapeModel *shape65_behavior(const Shape65Table *t) { return t->behavior; }
+const ShapeModel *shape65_timing(const Shape65Table *t) { return t->model; }
 const char *shape65_timing_borrowed(const Shape65Table *t, uint32_t key, unsigned extras) {
   const int s = sid_of(t, key, extras);
   return s >= 0 && t->base->shapes[s].borrowed ? t->behavior->name : NULL;

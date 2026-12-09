@@ -110,6 +110,9 @@ int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, con
     snprintf(r->fail, sizeof r->fail, "the board could not be built%s%s", s_failed ? ": " : "", s_fail);
   else {
     ran = 1;
+    snprintf(r->behavior, sizeof r->behavior, "%s", shape65_behavior(c->table)->name);
+    snprintf(r->timing, sizeof r->timing, "%s", shape65_timing(c->table)->name);
+    snprintf(r->interp, sizeof r->interp, "%s", c->cpu->ops ? c->cpu->ops->name : "(none)");
     /* the S-CPU came out of reset on the board's bus (interp816_reset read the vector) */
     core_sched_init(s);
     core_sched_add(s, &c->part, &c->log); core_sched_add(s, &p->part, &p->log); core_sched_add_linked(s, &a->part, &a->log, &a->link);
@@ -270,7 +273,7 @@ int core_run_main(int argc, char **argv, FILE *out) {
   int status = 2;
   if (!ran) fprintf(out, "core run: refused: %s\n", r->fail);
   else {
-    fprintf(out, "core run: %ld bytes, %s, SRAM %u, model %s\n", n, map_name(r->cart_type), (unsigned)r->ram_size, o.model ? o.model : shape_model_current()->name);
+    fprintf(out, "core run: %ld bytes, %s, SRAM %u, behavior %s timing %s interpreter %s\n", n, map_name(r->cart_type), (unsigned)r->ram_size, r->behavior, r->timing, r->interp);
     fprintf(out, "frames %u clock %llu steps %llu\n", r->frames, (unsigned long long)r->clock, (unsigned long long)r->steps);
     fprintf(out, "frame %016llx wram %016llx ppu %016llx log %016llx entries %llu\n", (unsigned long long)r->frame_hash, (unsigned long long)r->wram_hash,
             (unsigned long long)r->ppu_hash, (unsigned long long)r->log_hash, (unsigned long long)r->log_entries);

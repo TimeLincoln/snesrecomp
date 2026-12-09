@@ -73,6 +73,9 @@ Shape65Table *shape65_build(const ShapeModel *m);
 const Shape65Table *shape65_for_pair(const ShapeModel *bm, const ShapeModel *tm);
 Shape65Table *shape65_build_pair(const ShapeModel *bm, const ShapeModel *tm);
 /* The behavior model's name when the entry has a cycle whose timing is borrowed from it, else NULL; and the entry as one line for describe/log output. */
+/* The table's pair: the behavior model (its access sequences) and the timing model (bus rows, cut rules); the same model for a pure pair. */
+const ShapeModel *shape65_behavior(const Shape65Table *t);
+const ShapeModel *shape65_timing(const Shape65Table *t);
 const char *shape65_timing_borrowed(const Shape65Table *t, uint32_t key, unsigned extras);
 /* The attribution of an entry (spec 6.2h): behavior = the behavior model; timing = the timing model, or the behavior model for an entry with a borrowed cycle (kind cycle-borrowed). */
 ShapeSource shape65_entry_source(const Shape65Table *t, uint32_t key, unsigned extras);

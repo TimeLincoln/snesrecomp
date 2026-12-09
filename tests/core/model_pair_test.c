@@ -1,0 +1,151 @@
+#define _POSIX_C_SOURCE 200809L
+/* A model is a (behavior, timing) pair (spec 6.2a, 6.2b, 6.2f): a model named to the core (core_scpu_init's model, CoreRunOpts.model, --model) sets both
+ * axes, so the interpreter runs that model's behavior variant, the compiled module binds that variant, and the S-CPU table is
+ * shape65_for_pair(behavior, timing). The program is an emulation-mode read-modify-write (INC dp, INC abs): bsnes runs an internal cycle before the
+ * write, MesenCE a dummy write of the old value (mesence_model.inc MESENCE_E_RMW8_DUMMY_WRITE), so the cycle types tell the two behaviors apart.
+ * Per model (bsnes, fpga, mesence):
+ *   - core_scpu_init with the model: the interpreter's variant is the one the table's behavior model runs (bsnes for bsnes and fpga, mesence for mesence);
+ *   - each step of the program: the recorded cycle types equal the table entry's, cycle by cycle;
+ *   - core_run_rom (CoreRunOpts.model) interpreted and with a compiled module (per instruction and merged): the frame checksum, the log hash, the clock
+ *     and the steps are equal, and most steps ran compiled;
+ *   - the result and the CLI's "core run:" line name the pair that ran (behavior, timing, interpreter variant);
+ *   - a named model is both axes whatever the axis switches say; without one the switches select the pair, mixed pairs included;
+ *   - the process's behavior switch is the same after the runs.
+ * IH_ROOT (the tree) and RC_WORK (a work directory) come from the build, as for run_compiled_test.c (its module build is reused). */
+#define RUN_COMPILED_TEST_PARTS_ONLY
+#include "run_compiled_test.c"
+#include "core_scpu.h"
+
+static const uint8_t k_rig[] = { 0xe6, 0x10, 0xee, 0x00, 0x03, 0x4c, 0x00, 0x80 };   /* 8000: INC $10  INC $0300  JMP $8000 (emulation mode: reset leaves E=1) */
+
+static const char *variant_of(ShapeRef r) { return r == SHAPE_REF_MESENCE ? "mesence" : "bsnes"; }   /* fpga runs the bsnes variant (behavior_variant.h) */
+
+static void test_rig(const char *model) {
+  const ShapeModel *m = shape_model_find(model);
+  CHECK(m != NULL); if (!m) return;
+  CorePlainBus pb; CoreBus bus; CoreScpu c; CoreSched s;
+  CHECK(core_plain_bus_init(&pb, &bus));
+  memcpy(pb.mem + 0x8000, k_rig, sizeof k_rig); pb.mem[0xfffc] = 0x00; pb.mem[0xfffd] = 0x80;
+  if (!core_scpu_init(&c, &bus, m)) { CHECK(0); core_plain_bus_free(&pb); return; }
+  core_sched_init(&s); core_sched_add(&s, &c.part, &c.log);
+  core_scpu_set_pc(&c, 0x008000); c.cpu->sp = 0x1ff;
+  /* the pair: the table's behavior model is the named one, and the interpreter runs its variant */
+  const ShapeSource src = shape65_entry_source(c.table, S65_KEY(0xe6, 0, S65_CLS_INSN, 0), 0);
+  CHECK(src.behavior == shape_model_ref(m) && src.timing == shape_model_ref(m));
+  const char *ops = c.cpu->ops ? c.cpu->ops->name : "(none)";
+  if (strcmp(ops, variant_of(src.behavior))) fprintf(stderr, "  [%s] the interpreter runs the %s variant, the table's behavior is %s\n", model, ops, variant_of(src.behavior));
+  CHECK(!strcmp(ops, variant_of(shape_model_ref(m))));
+  /* every step: the recorded cycle types are the table entry's */
+  unsigned bad = 0, writes = 0;
+  for (unsigned i = 0; i < 12; i++) {
+    const uint8_t op = pb.mem[((uint32_t)c.cpu->k << 16) | c.cpu->pc];
+    const unsigned mode = aot_shape_mode(c.cpu->e, c.cpu->mf, c.cpu->xf);
+    uint32_t extras = 0;
+    if (op == 0xe6 && c.cpu->dp & 0xff) extras |= S65_X_DL;
+    core_scpu_step(&s, &s.member[0], &c);
+    const S65Shape *sh = shape65_lookup(c.table, S65_KEY(op, mode, S65_CLS_INSN, 0), extras);
+    CHECK(sh != NULL); if (!sh) break;
+    int same = sh->sh.n == c.nrec;
+    for (unsigned k = 0; same && k < c.nrec; k++) same = c.rec[k].type == core_scpu_kind_type(sh->sh.c[k].kind);
+    for (unsigned k = 0; k < c.nrec; k++) writes += c.rec[k].type == CORE_ACC_WRITE;
+    if (!same && bad++ < 2) {
+      fprintf(stderr, "  [%s] opcode %02x mode %u: recorded", model, op, mode);
+      for (unsigned k = 0; k < c.nrec; k++) fprintf(stderr, " %u", c.rec[k].type);
+      fprintf(stderr, "; table");
+      for (unsigned k = 0; k < sh->sh.n; k++) fprintf(stderr, " %u", core_scpu_kind_type(sh->sh.c[k].kind));
+      fprintf(stderr, "\n");
+    }
+  }
+  CHECK(bad == 0);
+  CHECK(c.cpu->e && pb.mem[0x10] == 4 && pb.mem[0x300] == 4);   /* four laps, still in emulation mode */
+  CHECK(writes == (!strcmp(model, "mesence") ? 16u : 8u));          /* a dummy write before each of the eight writes under mesence only */
+  printf("  [%s] rig: interpreter %s, table behavior %s, %u writes in 12 steps, types %s\n", model, ops, variant_of(src.behavior), writes, bad ? "DIFFER" : "equal");
+  core_scpu_free(&c); core_plain_bus_free(&pb);
+}
+
+enum { PNMI = 0x9000 };
+static uint8_t *make_pair_rom(void) {
+  uint8_t *rom = calloc(ROM_SIZE, 1);
+  Asm a = { rom, 0x8000, 0 };
+  e1(&a, 0x78); sta(&a, 0x80, 0x4200);                                 /* SEI, NMI on; emulation mode throughout */
+  const uint16_t loop = here(&a);
+  e2(&a, 0xe6, 0x10); e3(&a, 0xee, 0x0300);                           /* INC $10 INC $0300 */
+  e3(&a, 0x4c, loop);
+  a.n = PNMI - 0x8000;
+  e2(&a, 0xe6, 0x11); e3(&a, 0xad, 0x4210); e1(&a, 0x40);              /* NMI: INC $11 LDA $4210 RTI */
+  uint8_t *h = rom + 0x7fc0;
+  memcpy(h, "CORE MODEL PAIR      ", 21);
+  h[0x15] = 0x20; h[0x16] = 0x00; h[0x17] = 0x06; h[0x18] = 0x00; h[0x19] = 0x01; h[0x1a] = 0x00; h[0x1b] = 0x00;
+  rom[0x7ffc] = 0x00; rom[0x7ffd] = 0x80;                              /* reset $8000 */
+  rom[0x7ffa] = (uint8_t)PNMI; rom[0x7ffb] = (uint8_t)(PNMI >> 8);     /* emulation NMI */
+  h[0x1c] = 0xff; h[0x1d] = 0xff; h[0x1e] = 0; h[0x1f] = 0;
+  uint32_t sum = 0; for (unsigned i = 0; i < ROM_SIZE; i++) sum += rom[i];
+  h[0x1e] = (uint8_t)sum; h[0x1f] = (uint8_t)(sum >> 8); h[0x1c] = (uint8_t)~sum; h[0x1d] = (uint8_t)(~sum >> 8);
+  return rom;
+}
+
+/* model NULL: the pair the switches select (behavior, timing: set here and restored by the caller) */
+static void test_run(const char *model, const char *behavior, const char *timing, const uint8_t *rom, const CeModule *mod, const char *rom_path) {
+  enum { N = 4 };
+  const char *name = model ? model : behavior;
+  CoreRunResult *ri = calloc(1, sizeof *ri), *rc = calloc(1, sizeof *rc), *rm = calloc(1, sizeof *rm);
+  CoreRunOpts oi = { .frames = N, .model = model }, oc = oi, om = oi;
+  oc.module = mod; oc.merged = 0; om.module = mod; om.merged = 1;
+  CHECK(core_run_rom(rom, ROM_SIZE, &oi, ri) == 1 && ri->ok && ri->frames == N && ri->wram[0x11] >= N - 2);
+  if (!ri->ok) fprintf(stderr, "  [%s] interpreted run failed: %s\n", model, ri->fail);
+  CHECK(core_run_rom(rom, ROM_SIZE, &oc, rc) == 1 && rc->ok);
+  if (!rc->ok) fprintf(stderr, "  [%s] compiled run failed: %s\n", model, rc->fail);
+  CHECK(core_run_rom(rom, ROM_SIZE, &om, rm) == 1 && rm->ok);
+  if (!rm->ok) fprintf(stderr, "  [%s] merged run failed: %s\n", model, rm->fail);
+  CHECK(rc->frame_hash == ri->frame_hash && rc->wram_hash == ri->wram_hash && rc->log_hash == ri->log_hash && rc->clock == ri->clock && rc->steps == ri->steps);
+  CHECK(rm->frame_hash == ri->frame_hash && rm->clock == ri->clock && rm->steps == ri->steps);
+  CHECK(rc->compiled_steps * 10 > rc->steps * 9 && rc->exits[CE_EXIT_FAIL] == 0);
+  /* the pair that ran, as the result and the CLI say it */
+  const char *variant = !strcmp(behavior, "mesence") ? "mesence" : "bsnes";
+  const CoreRunResult *const rs[3] = { ri, rc, rm };
+  for (unsigned k = 0; k < 3; k++) CHECK(!strcmp(rs[k]->behavior, behavior) && !strcmp(rs[k]->timing, timing) && !strcmp(rs[k]->interp, variant));
+  char want[160]; snprintf(want, sizeof want, "behavior %s timing %s interpreter %s\n", behavior, timing, variant);
+  char so[700]; snprintf(so, sizeof so, "%s/pair/ce_module.so", RC_WORK);
+  char *argm[] = { "core_run", "--frames", "2", "--model", (char *)model, "--module", so, (char *)rom_path, NULL };
+  char *arge[] = { "core_run", "--frames", "2", "--module", so, (char *)rom_path, NULL };
+  FILE *out = tmpfile();
+  CHECK(out && core_run_main(model ? 8 : 6, model ? argm : arge, out) == 0);
+  char *o = out ? slurp(out) : NULL;
+  if (!o || !strstr(o, want)) fprintf(stderr, "  [%s] the CLI line does not say \"%s\": %s", name, want, o ? o : "(none)\n");
+  CHECK(o && strstr(o, want));
+  free(o); if (out) fclose(out);
+  printf("  [%s] behavior %s timing %s interpreter %s; run: %llu steps (%llu compiled), frame %016llx log %016llx clock %llu, interpreted = compiled = merged\n", name, ri->behavior, ri->timing, ri->interp,
+         (unsigned long long)ri->steps, (unsigned long long)rc->compiled_steps, (unsigned long long)ri->frame_hash, (unsigned long long)ri->log_hash,
+         (unsigned long long)ri->clock);
+  free(ri); free(rc); free(rm);
+}
+
+int main(void) {
+  static const char *const models[] = { "bsnes", "fpga", "mesence" };
+  const char *before = getenv("SNESRECOMP_BEHAVIOR");
+  char *keep = before ? strdup(before) : NULL;
+  for (unsigned i = 0; i < 3; i++) test_rig(models[i]);
+  uint8_t *rom = make_pair_rom();
+  char rom_path[600];
+  const CeModule *mod = build_module(rom, rom_path, sizeof rom_path, "pair", NULL);
+  CHECK(mod != NULL);
+  if (mod) {
+    for (unsigned i = 0; i < 3; i++) test_run(models[i], models[i], models[i], rom, mod, rom_path);
+    const char *after = getenv("SNESRECOMP_BEHAVIOR");
+    CHECK((!keep && !after) || (keep && after && !strcmp(keep, after)));   /* the named models left the process's switch as it was */
+    /* a named model is both axes, whatever the axis switches say */
+    setenv("SNESRECOMP_BEHAVIOR", "bsnes", 1); setenv("SNESRECOMP_TIMING", "fpga", 1);
+    test_run("mesence", "mesence", "mesence", rom, mod, rom_path);
+    /* no model: the pair the switches select, mixed pairs included */
+    setenv("SNESRECOMP_BEHAVIOR", "mesence", 1); setenv("SNESRECOMP_TIMING", "bsnes", 1);
+    test_run(NULL, "mesence", "bsnes", rom, mod, rom_path);
+    setenv("SNESRECOMP_BEHAVIOR", "bsnes", 1); setenv("SNESRECOMP_TIMING", "mesence", 1);
+    test_run(NULL, "bsnes", "mesence", rom, mod, rom_path);
+    if (keep) setenv("SNESRECOMP_BEHAVIOR", keep, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
+    unsetenv("SNESRECOMP_TIMING");
+  }
+  free(keep); free(rom);
+  if (g_fail) { fprintf(stderr, "core model pair: %d failures\n", g_fail); return 1; }
+  printf("core model pair: ok\n");
+  return 0;
+}
