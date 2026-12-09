@@ -1051,7 +1051,7 @@ for t in scpu scpu_wait bridge bridge_irq bridge_cycles block_fastrom idle_varia
     "$OUT/core_${t}_test"
 done
 # the plain board (core_board): the S-CPU wrapper on WRAM, the cart leaf and the I/O registers; the leaves come from the runner library; video: the host video (core_video)
-for t in board ppu irq apu state halt_predict run video; do
+for t in board ppu irq apu state halt_predict halt_effects run video; do
     "$CC" -ffunction-sections -fdata-sections $CORE_CFLAGS -I "$ROOT/runner/src" -I "$ROOT/tests/dma" "$ROOT/tests/core/${t}_test.c" "$CORE_SRC"/core_*.c \
         "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
         "$SHP/shape_registry.c" "$SHP/dma_shape.c" "$SHP/scpu_dma_shapes.c" "$SHP/halt_shapes.c" "$SHP/bus_timing.c" "$SHP/dev_shape.c" "$SHP/scpu_timing.c" "$SHP/apu_timing.c" \
@@ -1082,6 +1082,15 @@ done
     "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" "$OUT/cpu_region_speed_copy.c" \
     "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_model_pair_test" $GC_SECTIONS_LINKER $STUB_WINS "$RLIB_CORE" -lm -ldl
 "$OUT/core_model_pair_test"
+# a halt's bus effects before the accesses after its edge in both tiers (spec 4.2, I6): the same build path, its own work directory
+"$CC" -ffunction-sections -fdata-sections $CORE_CFLAGS -Wl,--export-dynamic-symbol='ce_*' -DIH_ROOT="\"$ROOT\"" -DRC_WORK="\"$OUT/halt_effects_compiled\"" -I "$ROOT/runner/src" -I "$ROOT/tests/dma" -I "$ROOT/tests/core" \
+    "$ROOT/tests/core/halt_effects_compiled_test.c" "$CORE_SRC"/core_*.c \
+    "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
+    "$SHP/shape_registry.c" "$SHP/dma_shape.c" "$SHP/scpu_dma_shapes.c" "$SHP/halt_shapes.c" "$SHP/bus_timing.c" "$SHP/dev_shape.c" "$SHP/scpu_timing.c" "$SHP/apu_timing.c" \
+    "$SHP/source_summary.c" "$SHP/device_use.c" "$SHP/fx3_shapes.c" "$SHP/fx3_dev_timing.c" \
+    "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" "$OUT/cpu_region_speed_copy.c" \
+    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_halt_effects_compiled_test" $GC_SECTIONS_LINKER $STUB_WINS "$RLIB_CORE" -lm -ldl
+"$OUT/core_halt_effects_compiled_test"
 
 echo "=== gpu ppu (raw Vulkan, pass A): extension rule, fuzz against the software drawer, scenes, the new core's video, with the compiled tier ==="
 # designs/vulkan-ppu.md. Needs glslc, the Vulkan headers and loader at build time (optional: without them the section says SKIP and why),

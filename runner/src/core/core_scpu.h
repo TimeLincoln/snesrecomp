@@ -5,8 +5,10 @@
  * the access list in bus order; give each cycle its clocks from the timing model's bus rows (shape_model.h, data) and expand the
  * unit's edges from the device's 65816 shape table (shape65_edges_at: the model's cut rules over these cycles); publish the unit
  * through the scheduler (core_publish_unit) so events due inside it cut it at its edges. Effects of the instruction on machine state
- * happen when it is decoded and run; a halt landing inside it changes only WHEN its cycles are published. (Option C's guard, an
- * instruction observing the order of a halt's writes, is not modeled: TODO(chips/DMA agents), see core_scpu.c.)
+ * happen when it is decoded and run. A halt with bus effects (general DMA, HDMA) whose edge comes before one of the instruction's accesses is
+ * published for real before that access is made (spec 4.2: publish_upto(edge), insert(event), then the access; the rest of the unit is
+ * published at its end, resumed from that prefix), so every access after a halt's edge sees what the halt did, in both tiers. (Option C of
+ * spec 4.6, an SA-1 board's beam points inside an instruction, is not modeled here: TODO(chips/DMA agents).)
  *
  * The S-CPU's one time account is its log's (core_log.h); the participant header's clock and frontier mirror it (core_part_sync). */
 #ifndef CORE_SCPU_H
@@ -62,6 +64,12 @@ typedef struct CoreScpu {
   unsigned npred;
   uint64_t halts_checked[QM_EVENT_HALT_LAST - QM_EVENT_HALT_HDMA + 1];   /* predictions confirmed at placement, per halt kind (statistic) */
   CoreInsnUnit prov;                         /* scratch: the provisional unit of core_scpu_access_clock */
+  /* the prefix of the step in progress published before an access (a halt with bus effects landed before it): `unit` holds it (its cycles up to
+   * the access exact, the later ones placeholders until core_scpu_make_unit_speeds fills them and the publication resumes it) */
+  uint8_t prefix;
+  size_t step_first;                         /* the log's entry count at the step's start (the access-clock check reads the prefix too) */
+  uint64_t effects_until;                    /* the guard of core_scpu_before_access: an event due at or before it may land before an access of the step */
+  uint32_t unit_bound;                       /* the most clocks one instruction unit can take under the model: CORE_SCPU_MAX_CYCLES of its slowest bus row */
   uint64_t cycles;                           /* S-CPU cycles of the units published (the math unit steps once per cycle) */
   void (*save_hook)(void *ctx, struct SaveLoadInfo *sli); void *save_ctx;   /* the board's block, after the S-CPU's own (bus-wrapper.md save layout) */
   void (*entry_hook)(void *ctx, unsigned cls); void *entry_ctx;
@@ -119,6 +127,21 @@ void core_scpu_idle_arm(CoreScpu *c, uint32_t key, unsigned extras, int irq_open
  * publication at the predicted edge with the predicted length (core_fail otherwise; CoreScpu.halts_checked counts the confirmations). The caller says which point matters (a read's sample
  * point from its event table, 0 for a cycle start); no timing number lives here. */
 uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point);
+/* Before access nrec-1 of a step (interpreted: the recording bus; compiled: ce_fetch/ce_rd/ce_wr) is made: every pending halt with bus effects
+ * (general DMA, HDMA; a refresh has none) that publication lands at an edge at or before the access's cycle start is published there for real, in
+ * time order with the events before it (spec 4.2). The guard is one compare against the scheduler's next value; the slow path finds nothing to do
+ * unless such a halt is due by the access's cycle start. core_scpu_access_clock does the same at its sample point. */
+void core_scpu_effects_slow(CoreScpu *c);
+static inline void core_scpu_before_access(CoreScpu *c) {
+  if (__builtin_expect(c->stepping && c->step_sched->next <= c->effects_until, 0)) core_scpu_effects_slow(c);
+}
+/* The step's start for the access clock and the access hooks (core_scpu_step and the compiled tier's ce_begin/ce_demote; inline: a module links only ce_* glue).
+ * A prefix left unpublished by the step before is caught where the next unit is made (another shape entry or other cycles: core_fail). */
+static inline void core_scpu_step_begin(CoreScpu *c, CoreSched *s, uint32_t key, unsigned extras) {
+  c->step_sched = s; c->step_start = core_log_clock(&c->log); c->step_key = key; c->step_extras = extras; c->stepping = 1;
+  c->step_first = c->log.first_seq + c->log.count;
+  c->effects_until = c->step_start + c->unit_bound;
+}
 /* Interrupt events whose take callback raises the line in interp816 (taken at the next instruction edge by the entry unit). */
 void core_scpu_irq_init(CoreInterruptEvent *e, CoreScpu *c, QmKind kind, uint64_t due, uint8_t level);
 extern const QmParticipantOps core_scpu_ops;

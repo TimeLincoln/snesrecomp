@@ -26,7 +26,7 @@ int core_event_served_at_end(const QmEvent *ev, uint32_t back, uint64_t end);
 /* The first pending interrupt event (IRQ, NMI or the NMI raised by enabling it; line high; an IRQ only when `irq_open`) that the end row of its kind of a unit ending at `end` serves; NULL when none.
  * back[] / has_row[]: the end row per kind, indexed IRQ 0, NMI 1, NMI_ENABLE 2. */
 const QmEvent *core_sched_interrupt_at_end(const CoreSched *s, QmKind *kind_out, const uint32_t back[3], const int has_row[3], uint64_t end, int irq_open);
-/* Publish `u` (its start must be at or after the member log's end) and return the clock after it (the unit end, shifted by what was inserted). */
+/* Publish `u` (its cursor must be at or after the member log's end: its start, or where a prefix published before left it) and return the clock after it (the unit end, shifted by what was inserted). */
 uint64_t core_publish_unit(CoreSched *s, CoreMember *m, QmUnit *u);
 /* The same, with a choice that needs the halts placed first (the idleIRQ variant: the interrupt is sampled at the last cycle's START, which halts landing
  * before it move, and a locking halt landing at it cancels the sample). Every pending halt with an edge at or before body offset `last_start` (the start of

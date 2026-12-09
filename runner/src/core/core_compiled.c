@@ -176,7 +176,7 @@ void ce_demote(CeCtx *x) {
   CoreScpu *c = x->c;
   publish_merged(x, x->mcount);
   x->merged = 0;
-  c->step_sched = x->s; c->step_start = core_log_clock(&c->log); c->step_key = x->key; c->step_extras = x->extras; c->stepping = 1;
+  core_scpu_step_begin(c, x->s, x->key, x->extras);
   x->st.demoted++;
   limit_refresh(x);
 }
@@ -184,14 +184,18 @@ uint8_t ce_rd_slow(CeCtx *x, uint32_t a) {
   CoreScpu *c = x->c;
   if (shape_bus_clocks(c->model, a, c->fast) != x->nominal) ce_demote(x);
   ce_rec(x, CORE_ACC_READ, a);
+  core_scpu_before_access(c);   /* merged: stepping is off (nothing is due within the block's bound); demoted: the member's step */
   return c->bus.read(c->bus.ctx, a);
 }
 void ce_wr_slow(CeCtx *x, uint32_t a, uint8_t v) {
   CoreScpu *c = x->c;
   if (shape_bus_clocks(c->model, a, c->fast) != x->nominal) ce_demote(x);
   ce_rec(x, CORE_ACC_WRITE, a);
+  core_scpu_before_access(c);
   c->bus.write(c->bus.ctx, a, v);
 }
+
+void ce_effects_slow(CeCtx *x) { core_scpu_effects_slow(x->c); }
 
 void ce_end_slow(CeCtx *x) {
   CoreScpu *c = x->c;
