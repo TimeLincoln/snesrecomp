@@ -338,7 +338,8 @@ void core_run_close(CoreRunSession *ss) {
   if (ss->cap) {
     const CoreRunOpts *o = ss->o;
     FILE *cf = fopen(o->capture, "w");
-    if (!cf || !core_capture_write(ss->cap, cf, ss->cap_rom, ss->cap_len, o->module ? o->module->name : NULL, ss->m->name, r->frames, r->compiled_steps, r->interp_steps))
+    CoreStatePair sp; pair_of(ss, &sp);   /* what the capture is valid for (spec 6.14) */
+    if (!cf || !core_capture_write(ss->cap, cf, ss->cap_rom, ss->cap_len, o->module ? o->module->name : NULL, &sp, k->x != NULL, r->frames, r->compiled_steps, r->interp_steps))
       on_fail("capture: the file could not be written");
     if (cf) fclose(cf);
     r->capture_classes[0] = 0;

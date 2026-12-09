@@ -11,7 +11,8 @@ and WRAM hashes, the frame, clock and step counts, the log head), and merge what
   ram_images.cfg   ram_routine v2 lines (and exec=<bank> for code run at a bank-$00 mirror): WRAM code ranges that ran interpreted, were not
                    changed while they ran, and were entered (native mode; an E=1 entry is reported, not imaged)
   report.txt       per round: compiled share, interpreted steps per class, what was added, what was left out and why
-  rounds.json      the same, as data
+  rounds.json      the same, as data; each row records its capture's (behavior, timing) pair and table hashes, and a round whose pair (or
+                   tables) differs from the rows' is refused: rounds of different pairs are never mixed (spec 6.14)
 The loop stops when a round adds nothing (or after --max-iter rounds). With --final-models the final module is compared with the interpreter
 under each model (the core's --model is a (behavior, timing) pair: the run's interpreter behavior is the model's). Everything is written under DIR: the files hold addresses, RAM bytes and counts from the ROM, so DIR is the caller's
 (never a repo path). Exit 0: converged and every comparison equal; 1: a comparison differed or the build or a run failed; 3: not converged.
@@ -41,6 +42,28 @@ def fnv64(b: bytes) -> int:
 
 def wram_base(woff: int) -> int:
     return (0x7E0000 | woff) if woff < 0x10000 else (0x7F0000 | (woff & 0xFFFF))
+
+
+def pair_text(p) -> str:
+    return f"({p['behavior']}, {p['timing']})" if p else "no pair"
+
+
+def pair_conflict(rounds, pair):
+    """Why a capture of `pair` cannot join `rounds` (None: it can). Rounds of different (behavior, timing) pairs, or of the same pair under other
+    tables, are never mixed (spec 6.14): what a capture finds depends on the pair (reached code, RAM contents)."""
+    if not pair:
+        return "the capture records no pair (a core from before format 2): its rounds cannot be checked"
+    for r in rounds:
+        q = r.get("pair")
+        if q is None:
+            return f"round {r.get('round')} has no pair (an older capture): rounds of different pairs are not mixed; use a new work dir"
+        if (q["behavior"], q["timing"]) != (pair["behavior"], pair["timing"]):
+            return (f"this round's capture is {pair_text(pair)}, round {r.get('round')} was {pair_text(q)}: rounds of different pairs are not mixed; "
+                    f"use a work dir per pair")
+        if (q["insn_hash"], q["tables_hash"]) != (pair["insn_hash"], pair["tables_hash"]):
+            return (f"this round's capture is {pair_text(pair)} with tables {pair['insn_hash']}/{pair['tables_hash']}, round {r.get('round')} had tables "
+                    f"{q['insn_hash']}/{q['tables_hash']}: rounds of other tables are not mixed")
+    return None
 
 
 # ---- the merged inputs ----
@@ -287,6 +310,10 @@ def main(argv=None) -> int:
         equal = compared(out) == compared(interpreted(a.model))
         ok &= equal
         cap = json.load(open(capf))
+        why = pair_conflict(rounds, cap.get("pair"))
+        if why:
+            say(f"round {it}: refused: {why}")
+            return 1
         st = stat(out)
         n = st.get("compiled", 0) + st.get("interpreted", 0)
         share = 100.0 * st.get("compiled", 0) / n if n else 0.0
@@ -296,7 +323,7 @@ def main(argv=None) -> int:
                "classes": cap["classes"], "equal": equal, "roots_in": len(inp.roots) - len(got["roots"]),
                "images_in": len(inp.images) - len(got["images"]), "new_roots": len(got["roots"]), "new_images": len(got["images"]),
                "grown_images": len(got["grown"]), "left_out": len(got["left"]), "exits": st.get("exits", {}), "overflow": cap["overflow"],
-               "build_seconds": round(bsecs, 1), "run_seconds": round(rsecs, 1)}
+               "build_seconds": round(bsecs, 1), "run_seconds": round(rsecs, 1), "pair": cap["pair"]}
         rounds.append(row)
         with open(rp, "w") as fh:
             json.dump(rounds, fh, indent=1, sort_keys=True)

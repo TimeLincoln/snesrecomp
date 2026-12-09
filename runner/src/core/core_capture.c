@@ -202,16 +202,17 @@ static int by_place(const void *a, const void *b) {
 }
 static int by_key(const void *a, const void *b) { const uint32_t p = *(const uint32_t *)a, q = *(const uint32_t *)b; return p < q ? -1 : p > q; }
 
-int core_capture_write(const CoreCapture *k, FILE *f, const uint8_t *rom, size_t rom_len, const char *module, const char *model, unsigned frames,
-                       uint64_t compiled_steps, uint64_t interp_steps) {
+int core_capture_write(const CoreCapture *k, FILE *f, const uint8_t *rom, size_t rom_len, const char *module, const CoreStatePair *pair, int module_bound,
+                       unsigned frames, uint64_t compiled_steps, uint64_t interp_steps) {
   static const char *const cn[CAP_C_COUNT] = { "interrupt", "wait", "ram", "no_entry", "entry_miss", "interp_reason", "other" };
   static const unsigned corder[CAP_C_COUNT] = { CAP_C_ENTRY_MISS, CAP_C_INTERP_REASON, CAP_C_INTERRUPT, CAP_C_NO_ENTRY, CAP_C_OTHER, CAP_C_RAM, CAP_C_WAIT };
   fprintf(f, "{\"classes\": {");
   for (unsigned i = 0; i < CAP_C_COUNT; i++) fprintf(f, "%s\"%s\": %llu", i ? ", " : "", cn[corder[i]], (unsigned long long)k->cls[corder[i]]);
-  fprintf(f, "}, \"compiled_steps\": %llu, \"format\": 1, \"frames\": %u, \"interp_steps\": %llu, \"model\": \"%s\", \"module\": \"%s\", "
-          "\"overflow\": {\"ram\": %llu, \"roots\": %llu, \"steps\": %llu},\n \"ram_code\": [", (unsigned long long)compiled_steps, frames,
-          (unsigned long long)interp_steps, model ? model : "", module ? module : "", (unsigned long long)k->ram_over, (unsigned long long)k->root_over,
-          (unsigned long long)k->step_over);
+  fprintf(f, "}, \"compiled_steps\": %llu, \"format\": 2, \"frames\": %u, \"interp_steps\": %llu, \"model\": \"%s\", \"module\": \"%s\", \"module_bound\": %s, "
+          "\"overflow\": {\"ram\": %llu, \"roots\": %llu, \"steps\": %llu},\n \"pair\": {\"behavior\": \"%s\", \"insn_hash\": \"%016llx\", \"tables_hash\": \"%016llx\", "
+          "\"timing\": \"%s\"},\n \"ram_code\": [", (unsigned long long)compiled_steps, frames, (unsigned long long)interp_steps, pair->timing, module ? module : "",
+          module_bound ? "true" : "false", (unsigned long long)k->ram_over, (unsigned long long)k->root_over, (unsigned long long)k->step_over, pair->behavior,
+          (unsigned long long)pair->insn_hash, (unsigned long long)pair->tables_hash, pair->timing);
   /* RAM code: instructions merged into ranges (same execution bank, gaps of at most 8 bytes); gap bytes are WRAM's at the end of the run */
   const RamRec **v = malloc(CORE_CAPTURE_RAM_CAP * sizeof *v); unsigned n = 0;
   if (!v) return 0;
