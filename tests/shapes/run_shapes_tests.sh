@@ -51,3 +51,21 @@ echo "=== shapes: the 4-clock question (refresh publication and HDMA placement) 
     "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp_handback_stats.c" "$ROOT/runner/src/snes/cx4.c" "$ROOT/runner/src/ram_code_track.c" \
     "$ROOT/runner/src/snes/ram_code_capture.c" -lm -o "$OUT/halt_edge_test"
 "$OUT/halt_edge_test" 2>&1 | grep "halt_edge_test:\|FAIL"
+
+echo "=== shapes: bus timing (S-CPU region speeds, SA-1 memories and hold windows) ==="
+awk '/^uint32_t cpu_region_speed\(uint32_t adr\) \{/{p=1} p{print} p&&/^}/{exit}' "$ROOT/runner/src/cpu_state.c" > "$OUT/cpu_region_speed.inc"
+"$CC" -std=gnu11 -Wall -Wextra -O1 -I "$OUT" "${INC[@]}" "$ROOT/tests/shapes/bus_timing_test.c" "$SH/bus_timing.c" "$SH/shape_registry.c" \
+    "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/ram_code_track.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" -lm -o "$OUT/bus_timing_test" 2> "$OUT/bus_timing_test.cc.log" || { cat "$OUT/bus_timing_test.cc.log"; exit 1; }
+for m in accurate fast hybrid; do SNESRECOMP_SA1_TIMING=$m "$OUT/bus_timing_test" 2>&1 | grep -v "bus hashes\|first fetch"; done
+SNESRECOMP_TIMING_REF=fpga "$OUT/bus_timing_test" 2>&1 | grep -v "bus hashes\|first fetch"
+# the Python copy (recompiler/snes_cycles.py region_speed) over the same pages
+"$OUT/bus_timing_test" dump | python3 -I -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from snes_cycles import region_speed
+bad = 0
+for line in sys.stdin:
+    ms, a, v = line.split()
+    if region_speed(int(a, 16), int(ms)) != int(v): bad += 1; print("FAIL: snes_cycles.py region_speed differs at", ms, a, v)
+print("bus_timing python copy: " + ("FAIL" if bad else "PASS"))
+sys.exit(1 if bad else 0)' "$ROOT/recompiler"
