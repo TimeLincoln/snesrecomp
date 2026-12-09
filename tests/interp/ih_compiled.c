@@ -38,6 +38,8 @@ static IhCompiledStats g_stats;
 static char g_last_err[300];
 
 void ih_compiled_set_mix(IhMix m) { g_mix = m; }
+static char g_ram[1024];
+void ih_compiled_set_ram(const char *cfg) { snprintf(g_ram, sizeof g_ram, "%s", cfg ? cfg : ""); }
 const IhCompiledStats *ih_compiled_stats(void) { return &g_stats; }
 void ih_compiled_reset_stats(void) { memset(&g_stats, 0, sizeof g_stats); }
 const char *ih_compiled_error(void) { return g_last_err; }
@@ -48,7 +50,7 @@ const CeModule *ih_compiled_module(Ih *h, uint32_t pc24, int e, int m, int x) {
   uint8_t *win = malloc(WIN_LEN);
   for (uint32_t i = 0; i < WIN_LEN; i++) win[i] = ih_peek(h, WIN_BASE + i);
   const uint32_t ent = (pc24 << 3) | (uint32_t)(e << 2 | m << 1 | x);
-  const uint64_t hash = fnv(win, WIN_LEN, 1469598103934665603ull ^ ent);
+  const uint64_t hash = fnv((const uint8_t *)g_ram, strlen(g_ram), fnv(win, WIN_LEN, 1469598103934665603ull ^ ent));
   for (unsigned i = 0; i < g_ncache; i++) if (g_cache[i].hash == hash && g_cache[i].entry == ent) { free(win); return g_cache[i].mod; }
   if (g_ncache == sizeof g_cache / sizeof *g_cache) { free(win); snprintf(g_last_err, sizeof g_last_err, "module cache full"); return NULL; }
   char dir[512], path[700], cmd[2400], name[40];
@@ -60,7 +62,15 @@ const CeModule *ih_compiled_module(Ih *h, uint32_t pc24, int e, int m, int x) {
   FILE *f = fopen(path, "wb");
   if (!f || fwrite(win, 1, WIN_LEN, f) != WIN_LEN) { if (f) fclose(f); free(win); snprintf(g_last_err, sizeof g_last_err, "cannot write %s", path); return NULL; }
   fclose(f); free(win);
-  snprintf(cmd, sizeof cmd, "python3 -I %s/tests/interp/ih_compile.py %s %s %s %06X %d %d %d > %s/compile.log 2>&1", IH_ROOT, IH_ROOT, dir, name, pc24, e, m, x, dir);
+  char ramarg[600] = "";
+  if (g_ram[0]) {
+    snprintf(path, sizeof path, "%s/ram_images.cfg", dir);
+    FILE *rf = fopen(path, "w");
+    if (!rf) { snprintf(g_last_err, sizeof g_last_err, "cannot write %s", path); return NULL; }
+    fputs(g_ram, rf); fclose(rf);
+    snprintf(ramarg, sizeof ramarg, " %s", path);
+  }
+  snprintf(cmd, sizeof cmd, "python3 -I %s/tests/interp/ih_compile.py %s %s %s %06X %d %d %d%s > %s/compile.log 2>&1", IH_ROOT, IH_ROOT, dir, name, pc24, e, m, x, ramarg, dir);
   if (system(cmd) != 0) { snprintf(g_last_err, sizeof g_last_err, "compile failed: see %s/compile.log", dir); return NULL; }
   snprintf(cmd, sizeof cmd, "${CC:-gcc} -std=c11 -O1 -fPIC -shared -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-label -DSNESRECOMP_NEW_CORE -DCE_EDGE_HOOK "
            "-I %s/runner/src/snes -I %s/runner/src/snes/queue -I %s/runner/src/core %s/%s.c -o %s/%s.so >> %s/compile.log 2>&1",

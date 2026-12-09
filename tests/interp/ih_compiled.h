@@ -9,6 +9,8 @@ typedef enum IhMixKind { IH_MIX_NONE = 0, IH_MIX_COMPILED_FIRST, IH_MIX_INTERP_F
 typedef struct IhMix { IhMixKind kind; unsigned at; int blocks; } IhMix;   /* the first `at` steps on one tier, the rest on the other; blocks: merged
                                                                          * publication of blocks entered at their head (else instruction by instruction) */
 void ih_compiled_set_mix(IhMix m);
+/* RAM images the next programs declare (ram_routine lines of a ram_images.cfg, NULL none): compiled into the module and tracked by generation. */
+void ih_compiled_set_ram(const char *cfg);
 
 typedef struct IhCompiledStats { uint64_t compiled_steps, interp_steps, no_entry, exits[CE_EXIT_COUNT], blocks, block_members, refused, demoted; } IhCompiledStats;
 const IhCompiledStats *ih_compiled_stats(void);

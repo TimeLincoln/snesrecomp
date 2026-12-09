@@ -57,6 +57,13 @@ static const uint8_t k_plp[] = { 0xa9, 0x00, 0x48, 0x28, 0xea, 0xa9, 0x30, 0x48,
 /* a mode guard: PHP, the pushed byte overwritten on the stack (STA $01,S), PLP: the analyzer's PHP/PLP context predicts the pushed widths, the run has M=X=0 */
 static const uint8_t k_guard[] = { 0x08, 0xa9, 0x00, 0x83, 0x01, 0x28, 0xea, 0xea, 0x80, 0xfe };
 
+/* a RAM image (spec 8): the program writes NOP; RTL to $7E:2000 (the image the cfg declares, compiled) and calls it, then writes INX over the NOP and
+ * calls again: the generation check must keep the changed image interpreted (and the store, made while compiled code runs, ends the run at the next edge) */
+static const uint8_t k_ram[] = { 0xa9, 0xea, 0x8f, 0x00, 0x20, 0x7e, 0xea, 0xa9, 0x6b, 0x8f, 0x01, 0x20, 0x7e, 0xea, 0x22, 0x00, 0x20, 0x7e,
+                                 0xa9, 0xe8, 0x8f, 0x00, 0x20, 0x7e, 0xea, 0x22, 0x00, 0x20, 0x7e, 0x80, 0xe1 };   /* a NOP after each store: the
+                                 store ends the compiled run at the next edge, the JSL after the NOP runs compiled again */
+static const char k_ram_cfg[] = "ram_routine wram:7E2000 M1X1 0a745d07b6d673a2 ea6b\n";
+
 static IhProgram exit_program(int which, const char *beh, const char *tim) {
   IhProgram p; memset(&p, 0, sizeof p);
   p.behavior = beh; p.timing = tim; p.regs = start_regs(); p.load_addr = 0x808000; p.nsteps = 120; p.bg_fill = 1; p.bg = 0xea;
@@ -71,6 +78,7 @@ static IhProgram exit_program(int which, const char *beh, const char *tim) {
   }
   case 1: p.name = "store onto tracked code"; p.code = k_write; p.ncode = sizeof k_write; break;
   case 2: p.name = "interpreter-reason code"; p.code = k_lle; p.ncode = sizeof k_lle; break;
+  case 5: p.name = "RAM image changed after it was compiled"; p.code = k_ram; p.ncode = sizeof k_ram; break;
   case 4: p.name = "mode guard after PLP"; p.code = k_guard; p.ncode = sizeof k_guard; p.regs.e = false; p.regs.mf = p.regs.xf = true; break;
   default: p.name = "PLP of an unknown byte"; p.code = k_plp; p.ncode = sizeof k_plp; p.regs.e = false; p.regs.mf = p.regs.xf = true; break;
   }
@@ -155,11 +163,13 @@ static int hand_back(const IhTierBackend *ref, const IhTierBackend *cmp) {
   for (unsigned pi = 0; pi < sizeof hp / sizeof *hp; pi++) {
     if (!strcmp(hp[pi][0], "mesence") && !ih_have_mesence_behavior()) continue;
     IhCount cnt = { 0, 0 };
-    static const int want[5] = { CE_EXIT_NO_ENTRY, CE_EXIT_CODE_WRITE, CE_EXIT_INTERP, -1, CE_EXIT_MODE };
-    for (int w = 0; w < 5; w++) {
+    static const int want[6] = { CE_EXIT_NO_ENTRY, CE_EXIT_CODE_WRITE, CE_EXIT_INTERP, -1, CE_EXIT_MODE, CE_EXIT_GENERATION };
+    for (int w = 0; w < 6; w++) {
       IhProgram p = exit_program(w, hp[pi][0], hp[pi][1]);
       ih_compiled_reset_stats();
+      ih_compiled_set_ram(w == 5 ? k_ram_cfg : NULL);
       compare_runs(&cnt, ref, cmp, &p, "exit path");
+      ih_compiled_set_ram(NULL);
       const IhCompiledStats *st = ih_compiled_stats();
       IH_EXPECT(&cnt, st->compiled_steps > 0, "%s: nothing ran compiled", p.name);
       if (want[w] >= 0) IH_EXPECT(&cnt, st->exits[want[w]] > 0, "%s: no \"%s\" exit", p.name, ce_exit_name(want[w]));
