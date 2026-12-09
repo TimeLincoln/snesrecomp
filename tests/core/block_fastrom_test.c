@@ -72,10 +72,6 @@ static void one_case(const char *model, uint32_t pc24, const uint8_t *prog, unsi
   /* halts: a refresh and an HDMA line due at every clock across the block and past it */
   for (unsigned kind = 0; kind < 2; kind++)
     for (uint64_t due = 0; due <= blen_one + 12; due++) {
-      /* A halt due exactly at a member end is landed there by a block, and one by one only with fix/refresh-at-member-end (the unit-end rule of
-       * core_scpu_publish); that is that branch's test (tests/core/refresh_member_end_test.c), so it is left out here. */
-      int at_end = 0; for (unsigned i = 0; i < nmem; i++) at_end |= due == mend[i];
-      if (at_end) continue;
       uint64_t end[3], start[3]; int pend[3];
       for (unsigned p = 0; p < 3; p++) {
         Rig g; rig_init(&g, m, pc24, prog, plen, emu, fast, 1);
