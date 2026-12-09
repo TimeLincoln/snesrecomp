@@ -932,6 +932,13 @@ echo "=== queue members (Rules 9-11 interface) ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O2 -DNDEBUG -c -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" \
     "$ROOT/runner/src/snes/queue/qm_base.c" -o "$OUT/qm_base_release.o"
 
+echo "=== new timing core (SNESRECOMP_NEW_CORE): log, scheduler, segments, events, S-CPU, bridge, save ==="
+CORE_SRC="$ROOT/runner/src/core"
+CORE_CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_NEW_CORE -I $ROOT/runner/src/snes -I $ROOT/runner/src/snes/queue -I $CORE_SRC"
+"$CC" $CORE_CFLAGS "$ROOT/tests/core/log_test.c" "$CORE_SRC/core_log.c" \
+    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_log_test"
+"$OUT/core_log_test"
+
 echo "=== port wait (SPC700 port announcements, poll-loop plan) ==="
 for APU_NATIVE in 0 1; do
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_APU_NATIVE=$APU_NATIVE \
