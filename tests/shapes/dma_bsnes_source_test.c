@@ -589,6 +589,46 @@ static void test_cx4_dma(void) {
   CHECK(b->clock_num == 21477272 && b->clock_den == 20000000 && (b->overrides & DMA_OV_BUS_LOCK) && !(b->flags & DMA_F_HALTS_CPU) && b->edge_granularity == DMA_EDGE_NONE, "own clock, bus lock, no halt of the S-CPU, no cuts");
 }
 
+/* ------------------------------------------------------------------------------------------------------------------------------------------------
+ * (H) the PPU counter and what the CPU does with it (sfc/ppu/counter/counter-inline.hpp tickScanline, sfc/cpu/timing.cpp:63-78,100-130, sfc/ppu/io.cpp:643-654):
+ * line lengths, the short line, interlace, vdisp, the HDMA line bound, init and line only when HDMA is enabled / active at the trigger. */
+static void test_ppu_counter(void) {
+  const HaltShape *ln = H(HALT_ROLE_HDMA_LINE), *in = H(HALT_ROLE_HDMA_INIT), *rf = H(HALT_ROLE_REFRESH);
+  unsigned short_seen = 0, long_frames = 0;
+  for (unsigned frame = 0; frame < 40; frame++) {
+    /* model of PPUcounter: time.vperiod 262, interlace captured at V=128 (a per-frame constant here), field toggles at the wrap */
+    const int interlace = rnd(2), start_field = rnd(2);
+    int field = start_field; unsigned vperiod = 262, vcounter = 0;
+    unsigned lines = 0;
+    for (;;) {
+      unsigned hperiod = 1364;
+      if (!interlace && field == 1 && vcounter == 240) hperiod -= 4;   /* NTSC */
+      CHECK(halt_shape_native_line_clocks(ln, vcounter, field, interlace) == hperiod, "line %u field %d interlace %d: bsnes %u, table %u", vcounter, field, interlace, hperiod, halt_shape_native_line_clocks(ln, vcounter, field, interlace));
+      short_seen += hperiod == 1360;
+      lines++;
+      if (++vcounter == 128) vperiod += interlace && !field;
+      if (vcounter == vperiod) { vperiod = 262; vcounter = 0; field ^= 1; break; }
+    }
+    CHECK(lines == halt_shape_native_field_lines(ln, start_field, interlace), "frame lines (field %d interlace %d): bsnes %u, table %u", start_field, interlace, lines, halt_shape_native_field_lines(ln, start_field, interlace));
+    long_frames += lines == 263;
+  }
+  CHECK(short_seen > 3 && long_frames > 3, "short lines and 263-line frames reached (%u, %u)", short_seen, long_frames);
+  /* vdisp (ppu/io.cpp:654: display.vdisp = !io.overscan ? 225 : 240, updated by the $2133 write itself) */
+  CHECK(halt_shape_vdisp(ln, 0) == 225 && halt_shape_vdisp(ln, 1) == 240 && ln->native.vdisp_live == 1, "vdisp 225 / 240, taken from the register as written (not latched at line 225)");
+  /* HDMA triggers: CPU::scanline sets hdmaPosition only when vcounter < vdisp (timing.cpp:116-119) and step() sets the request only if hdmaActive() (timing.cpp:72-75); the init
+   * only if hdmaEnable() when the setup position is reached, once per frame at V=0 (timing.cpp:64-69, 104-107) */
+  unsigned on = 0, off = 0;
+  for (unsigned it = 0; it < 3000; it++) {
+    const unsigned v = rnd(263), vdisp = rnd(2) ? 225 : 240; const int active = rnd(2), enabled = rnd(2);
+    const int want_line = v < vdisp && active;                       /* hdmaTriggered stays true on lines >= vdisp: no request */
+    CHECK(halt_shape_hdma_line_on(ln, v, vdisp == 240, active) == want_line, "HDMA line at V=%u vdisp %u active %d: bsnes %d, table %d", v, vdisp, active, want_line, halt_shape_hdma_line_on(ln, v, vdisp == 240, active));
+    CHECK(halt_shape_hdma_init_on(in, v, enabled) == (v == 0 && enabled), "HDMA init at V=%u enabled %d", v, enabled);
+    on += want_line; off += !want_line;
+  }
+  CHECK(on > 300 && off > 300, "trigger cases reached");
+  CHECK(ln->native.hdma_below_vdisp && ln->native.needs_active && in->native.needs_enabled && !rf->native.hdma_below_vdisp, "native flags by role");
+}
+
 int main(void) {
   test_formulas();
   test_landing();
@@ -598,6 +638,7 @@ int main(void) {
   test_joypad();
   test_sa1_dma();
   test_cx4_dma();
+  test_ppu_counter();
   if (fails) { fprintf(stderr, "dma_bsnes_source_test: %d of %d checks FAILED\n", fails, checks); return 1; }
   printf("dma_bsnes_source_test: %d checks PASS\n", checks);
   return 0;
