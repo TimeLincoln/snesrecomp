@@ -4439,3 +4439,33 @@ void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
     sa1c_restart(sa1);     /* rule 5: nothing compiled-specific is saved; on a load what the compiled tier keeps between runs starts over (never on a save) */
   }
 }
+
+#ifdef SNESRECOMP_NEW_CORE
+/* ---- the device interface of the new core (sa1_dev.h): thin wrappers over the functions above; compiled only with the new core ---- */
+#include "sa1_dev.h"
+_Static_assert((int)SA1_DEV_DMA_ROM_IRAM == (int)SA1_DMA_ROM_IRAM && (int)SA1_DEV_DMA_ROM_BWRAM == (int)SA1_DMA_ROM_BWRAM && (int)SA1_DEV_DMA_IRAM_BWRAM == (int)SA1_DMA_IRAM_BWRAM && (int)SA1_DEV_DMA_BWRAM_IRAM == (int)SA1_DMA_BWRAM_IRAM, "sa1_dev.h DMA kinds");
+struct Interp816 *sa1_dev_cpu(Sa1 *sa1) { return sa1->cpu; }
+uint8_t sa1_dev_read(Sa1 *sa1, uint32_t a24) { return sa1_bus_read_raw(sa1, a24 & 0xffffffu); }
+void sa1_dev_write(Sa1 *sa1, uint32_t a24, uint8_t v) { sa1->writes++; sa1_bus_write_raw(sa1, a24 & 0xffffffu, v); }
+uint64_t sa1_dev_clock(const Sa1 *sa1) { return sa1->master_clock; }
+void sa1_dev_set_clock(Sa1 *sa1, uint64_t clock) { sa1->master_clock = clock; sa1->sync_clock = clock; }   /* sa1_now: the sync clock while no leaf step runs */
+uint64_t sa1_dev_instructions(const Sa1 *sa1) { return sa1->instructions; }
+void sa1_dev_count_instruction(Sa1 *sa1, uint32_t pc24) {
+  sa1->instructions++;
+  if (__builtin_expect(g_sa1_edge_trace != NULL, 0)) sa1_edge_trace_line(sa1, pc24);
+}
+bool sa1_dev_held(const Sa1 *sa1) { return sa1->io.sa1_reset || sa1->io.sa1_ready; }
+void sa1_dev_raise_lines(Sa1 *sa1) { sa1_request_interrupt(sa1); }
+uint8_t sa1_dev_poll(const Sa1 *sa1, bool i) { return poll_interrupt(sa1, i); }
+void sa1_dev_set_vector_kind(Sa1 *sa1, uint8_t kind) { sa1->interrupt_vector_kind = kind; }
+bool sa1_dev_dma_active(const Sa1 *sa1) { return sa1->dma.active; }
+unsigned sa1_dev_dma_kind(const Sa1 *sa1) { return sa1->dma.kind; }
+uint32_t sa1_dev_dma_left(const Sa1 *sa1) { return sa1->dma.active ? sa1->dma.left : 0; }
+void sa1_dev_dma_byte(Sa1 *sa1, uint64_t end) {
+  if (!sa1->dma.active) return;
+  const Sa1DmaSlot s = { sa1->dma.clock, end, 0, 0, false };   /* the ROM word bookkeeping is the old model's timing: not kept */
+  dma_byte(sa1, &s);
+}
+void sa1_dev_timer_advance(Sa1 *sa1, uint32_t clocks) { timer_advance(sa1, clocks); }
+uint64_t sa1_dev_timer_to_match(const Sa1 *sa1) { return timer_clocks_to_match(sa1); }
+#endif
