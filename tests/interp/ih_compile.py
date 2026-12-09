@@ -20,7 +20,12 @@ import synth                                                    # noqa: E402
 WINDOW = 0x808000
 fdir = os.path.join(os.path.dirname(os.path.abspath(out)), "facts")
 ftxt = os.path.join(fdir, "shape65_facts.txt")
-facts = sf.parse(open(ftxt).read()) if os.path.isfile(ftxt) else sf.build(out_dir=fdir, root=root)
+try:
+    facts = sf.parse(open(ftxt).read()) if os.path.isfile(ftxt) else None
+except ValueError:      # facts from an older tool (no PAIR rows): built again
+    facts = None
+if facts is None:
+    facts = sf.build(out_dir=fdir, root=root)
 with open(os.path.join(out, "rom.bin"), "rb") as fh:
     win = fh.read()
 rom = synth.lorom({0x8000: win}, reset=pc24 & 0xFFFF if (pc24 >> 16) == 0 else 0x8000)

@@ -12,6 +12,7 @@ facts. Output: one C translation unit, a module for runner/src/core/core_compile
     entry table   (pc24, E, M, X) -> label for every member edge (resume rows), sorted
     block table   block_table.write_c (QmBlockDefs), with per block its first label and member count, per label its pc and tracked range
     model list    the facts' behavior models; a member whose behavior differs between models has one body per group and a switch on x->bm
+    pair list     every (behavior, timing) pair of the facts with its 65816 table hash: the runner binds the module only under one of them
 
 What a member does: CE_EDGE (the one compare), ce_begin (key + runtime extras), the accesses in interp816's order through ce_fetch / ce_rd /
 ce_wr / ce_idle, the register effects, ce_end (publication through the bridge), then its successor. The bodies mirror interp816 (the I6
@@ -584,6 +585,14 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
     w(bt.write_c(tbl, f"{name}_block_table"))
     w(f"static const char *const {name}_models[{len(models)}] = {{ {', '.join(chr(34) + m + chr(34) for m in models)} }};")
     w(f"static const char *const {name}_variants[{len(models)}] = {{ {', '.join(chr(34) + str(BEHAVIOR_TRAITS[m]['interp']) + chr(34) for m in models)} }};")
+    # the (behavior, timing) pairs the module was compiled for, each with the hash of its 65816 table (spec 6.9, 6.14): the runner binds the module
+    # only under a listed pair whose table has that hash; anything else runs interpreted (core_compiled.h ce_module_match)
+    pairs = [(p.behavior, p.timing, p.table_hash) for p in getattr(facts, "pairs", ()) if p.behavior in models]
+    if not pairs:
+        raise ValueError("the facts list no (behavior, timing) pair for the module's models: the module could not be bound")
+    w(f"static const CePair {name}_pairs[{len(pairs)}] = {{")
+    out.extend(f'  {{ "{b}", "{t}", 0x{h:016x}ull }},' for b, t, h in pairs)
+    w("};")
     flagged = trait_only = 0
     part_groups: List[List[str]] = [[] for _ in range(nparts)]
     part_body: List[List[str]] = [[] for _ in range(nparts)]
@@ -779,7 +788,7 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
     w("#define CE_PIN_VALUE (-1)")
     w("#endif")
     w(f"const CeModule {name} = {{ CE_ABI, \"{name}\", {name}_run, {name}_entry, {len(entries)}u, {name}_label, {len(labels)}u, &{name}_block_table, "
-      f"{name}_block, {name}_range, {len(ranges)}u, {name}_models, {name}_variants, {len(models)}u, CE_PIN_VALUE }};")
+      f"{name}_block, {name}_range, {len(ranges)}u, {name}_models, {name}_variants, {len(models)}u, CE_PIN_VALUE, {name}_pairs, {len(pairs)}u }};")
     single = "\n".join(pre + head[2:] + protos + [ln for t in part_text for ln in t] + tbl_out) + "\n"
     files: List[Tuple[str, str]] = []
     ns = min(max(1, opts.shards), max(1, nparts))

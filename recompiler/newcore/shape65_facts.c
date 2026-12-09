@@ -2,6 +2,9 @@
  *
  * Game-independent and generated from the tables only (never written by hand, never derived from an addressing-mode rule in the compiler):
  *   MODEL <name> <hash16>               every registered model, in registry order (the hash names the table the facts came from)
+ *   PAIR <behavior> <timing> <hash16>   every (behavior, timing) pair of the registered models, behavior-major in registry order: the hash of
+ *                                       the pair's 65816 table (shape65_for_pair; a pure pair's is its MODEL hash). The module records them: the
+ *                                       runner binds it only under a pair it lists, with the same hash (spec 6.9, 6.14)
  *   OP <op> <mode> <mask> <cycles>      per opcode and aot_shape_mode: the runtime extras that change the entry under ANY model (OR of
  *                                       shape65_extras_mask), and the most bus cycles of any of its entries (any model, any extras: a count
  *                                       of accesses, behavior not timing; for the block caps of core_bridge / d_compose)
@@ -23,6 +26,13 @@ int main(void) {
     t[i] = shape65_for(m);
     printf("MODEL %s %016llx\n", m->name, (unsigned long long)shape65_hash(t[i]));
   }
+  for (unsigned i = 0; i < n; i++)
+    for (unsigned j = 0; j < n; j++) {
+      const ShapeModel *bm = shape_model_at(i), *tm = shape_model_at(j);
+      const Shape65Table *p = shape65_for_pair(bm, tm);
+      if (!p) return 1;
+      printf("PAIR %s %s %016llx\n", bm->name, tm->name, (unsigned long long)shape65_hash(p));
+    }
   for (unsigned op = 0; op < 256; op++)
     for (unsigned mode = 0; mode < AOT_MODES; mode++) {
       unsigned mask = 0, cyc = 0;

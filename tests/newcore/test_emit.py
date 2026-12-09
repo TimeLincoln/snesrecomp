@@ -87,6 +87,21 @@ def test_deterministic_and_compiles(tmp_path, facts):
                     "-c", str(src), "-o", str(tmp_path / "m.o")], check=True)
 
 
+@pytest.mark.skipif(synth.analyzer_path() is None, reason="needs the analyzer binary")
+@pytest.mark.skipif(shutil.which("gcc") is None, reason="needs gcc")
+def test_module_records_its_pairs_and_table_hashes(tmp_path, facts):
+    # spec 6.9, 6.14 (fix/module-pair-bind): the module records every (behavior, timing) pair it was compiled for and the hash of that pair's
+    # 65816 table (the facts' PAIR rows), so the runner can refuse it under another pair or under tables that changed since
+    _, mod = _module(tmp_path / "a", facts)
+    tab = re.search(r"static const CePair ce_t_pairs\[(\d+)\] = \{(.*?)\n\};", mod.c, re.S)
+    assert tab, "no pair table in the module"
+    rows = re.findall(r'\{ "(\w+)", "(\w+)", 0x([0-9a-f]{16})ull \}', tab.group(2))
+    assert [(b, t, int(h, 16)) for b, t, h in rows] == [(p.behavior, p.timing, p.table_hash) for p in facts.pairs]
+    assert int(tab.group(1)) == len(facts.pairs) == len(facts.models) ** 2
+    init = mod.c[mod.c.index("const CeModule ce_t = {"):]
+    assert f"ce_t_pairs, {len(facts.pairs)}u }};" in init.split("\n")[0]
+
+
 def test_unknown_behavior_model_is_an_error():
     class F:
         models = [type("M", (), {"name": "nosuch"})()]

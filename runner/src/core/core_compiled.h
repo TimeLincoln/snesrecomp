@@ -23,7 +23,7 @@
 #include "core_bridge.h"
 #include "core_block_table.h"
 
-#define CE_ABI 3u
+#define CE_ABI 4u
 
 enum {
   CE_EXIT_NONE = 0,
@@ -47,6 +47,10 @@ typedef struct CeBlock { uint32_t first_label; uint16_t members; int16_t range; 
 typedef struct CeRange { uint32_t base; uint32_t length; const uint8_t *bytes; const uint8_t *live; } CeRange;
 typedef struct CeLabel { uint32_t pc24; int16_t range; uint16_t block_member; } CeLabel;   /* per label */
 
+/* A (behavior, timing) pair the module was compiled for (spec 6.9, 6.14): the models' names and the hash of the pair's 65816 table (shape65_hash of
+ * shape65_for_pair; today's table hash, the shape facts' PAIR rows). */
+typedef struct CePair { const char *behavior, *timing; uint64_t hash; } CePair;
+
 struct CeCtx;
 typedef struct CeModule {
   uint32_t abi;                       /* CE_ABI */
@@ -61,6 +65,7 @@ typedef struct CeModule {
   const char *const *variant;         /* per model: the interpreter variant it runs (Interp816Ops name); models with the same one share bodies */
   uint32_t nmodel;
   int32_t pin;                        /* built with -DCE_PIN_BEHAVIOR: the index of the one model whose bodies it holds; -1 not pinned */
+  const CePair *pair; uint32_t npair; /* every pair it was compiled for: it binds only under one of them, with the same table hash */
 } CeModule;
 
 #define CE_MAX_BLOCK_MEMBERS CORE_BRIDGE_MAX_MEMBERS
