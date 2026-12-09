@@ -20,7 +20,7 @@
 #include "snes/queue/qm_unit.h"
 #include "spc_host_stubs.h"
 
-#define GOLDEN_BSNES 0xbe0d21ae72f0c3a9ull   /* pinned below once generated; update only when the core's cycle sequences change on purpose */
+#define GOLDEN_BSNES 0xa83cb5d9a5d2c64full   /* re-pinned when the bsnes entries took bsnes' step order; update only when the entries or step rows change on purpose */
 #define GOLDEN_FPGA  0x47e551d4ae0100b3ull
 
 static unsigned g_fail, g_checks;
@@ -141,7 +141,7 @@ int main(void) {
   /* 5. descriptor ops: lookup, length, edges */
   for (unsigned op = 0; op < 256; op++) {
     const SpcShape *s = db->lookup(db->table, op, SPC_X_TAKEN);
-    CHECK(s && s == spc_shape_lookup(t, (uint8_t)op, SPC_X_TAKEN), "lookup %02X", op);
+    CHECK(s && s == spc_shape_lookup_ref(t, SNES_TIMING_REF_BSNES, (uint8_t)op, SPC_X_TAKEN) && df->lookup(df->table, op, SPC_X_TAKEN) == spc_shape_lookup(t, (uint8_t)op, SPC_X_TAKEN), "lookup %02X", op);
     const uint32_t len = db->length(db->table, op, 0);
     CHECK(len == chip_to_master_floor(&spc_shape_ratio, t->shape[op][0].cycles), "length %02X", op);
   }
@@ -149,28 +149,40 @@ int main(void) {
   CHECK(db->edges(db->table, 256, 0, &(unsigned){ 0 }) == NULL, "edges out of range");
 
   /* 5b. step rows (spec 5.3 STEP EDGES): an edge row at every step boundary of every opcode and outcome, per reference, against the step list */
+  /* The table of each reference against bsnes' bus calls (the step list):
+   *  bsnes: the table takes bsnes' values (a user decision), so every access sits on the step of its kind in bsnes' call order, and the writes are exactly
+   *    the W steps (a read may fall on any R step: bsnes' dummy reads make no access in the core);
+   *  fpga: the hardware cycle numbering of the MiSTer microcode (facts/smp-fpga-sim.md: "each opcode's accesses fall on fixed cycles of the opcode", bench-pinned
+   *    by spc_bus_expected.inc), which orders the internal cycles of kOrderDiffers' opcodes differently from bsnes' call order (CALL: writes on cycles 3,4 vs
+   *    idle then 4,5); those are exactly the opcodes that differ. */
   static const uint8_t kOrderDiffers[] = { 0x03, 0x13, 0x23, 0x2e, 0x33, 0x3f, 0x43, 0x53, 0x63, 0x6f, 0x73, 0x7f, 0x83, 0x93, 0xa3, 0xb3, 0xc3, 0xce, 0xd3, 0xde, 0xe3, 0xee, 0xf3 };
-  uint8_t differs[256]; memset(differs, 0, sizeof differs);
+  uint8_t differs[256], moved[256]; memset(differs, 0, sizeof differs); memset(moved, 0, sizeof moved);
   unsigned rows_total[2] = { 0, 0 }, inner_cut[2] = { 0, 0 }, runtime_rows = 0;
   for (unsigned r = 0; r < 2; r++) {
     const QmShapeTable *d = r ? df : db;
     for (unsigned op = 0; op < 256; op++)
       for (unsigned k = 0; k < 2; k++) {
         const unsigned extras = k ? SPC_X_TAKEN : 0, outcome = (k && t->mask[op]) ? 1u : 0u;
-        const SpcShape *s = spc_shape_lookup(t, (uint8_t)op, extras);
+        const SpcShape *s = d->lookup(d->table, op, extras);
         const char *steps = kSteps[op][outcome];
         CHECK(strlen(steps) == s->cycles, "op %02X outcome %u: %zu bsnes steps, table %u cycles", op, outcome, strlen(steps), s->cycles);
-        /* the core's accesses against bsnes' bus calls: same number of writes, no more reads than bsnes makes; the step an access falls on can differ
-         * where the hardware's cycle numbering (FPGA microcode, which the table follows) orders an opcode's internal cycles differently from bsnes' call
-         * order (CALL: writes on cycles 3,4 vs idle then 4,5): those opcodes are listed in kOrderDiffers and must be exactly the ones that differ */
-        unsigned tw = 0, tr = 0, sw = 0, sr = 0, onsteps = 1;
+        unsigned tw = 0, tr = 0, sw = 0, sr = 0, onsteps = 1, used[16] = { 0 }, twice = 0;
         for (unsigned a = 0; a < s->n_acc; a++) {
           tw += s->acc[a].write; tr += !s->acc[a].write;
           onsteps &= s->acc[a].cycle < strlen(steps) && steps[s->acc[a].cycle] == (s->acc[a].write ? 'W' : 'R');
+          twice += s->acc[a].cycle < 16 && used[s->acc[a].cycle]++;
         }
         for (unsigned c = 0; c < strlen(steps); c++) { sw += steps[c] == 'W'; sr += steps[c] == 'R'; }
-        CHECK(tw == sw && tr <= sr, "op %02X outcome %u: table %u writes %u reads, bsnes %u writes %u reads", op, outcome, tw, tr, sw, sr);
-        if (!onsteps) differs[op] = 1;
+        CHECK(tw == sw && tr <= sr && !twice, "op %02X outcome %u: table %u writes %u reads, bsnes %u writes %u reads", op, outcome, tw, tr, sw, sr);
+        if (r == SNES_TIMING_REF_BSNES) {   /* the same accesses in the same order as the hardware entry; only the steps differ, and only for kOrderDiffers' opcodes */
+          const SpcShape *hw = spc_shape_lookup(t, (uint8_t)op, extras);
+          int same_acc = s->n_acc == hw->n_acc && s->cycles == hw->cycles && s->len == hw->len;
+          for (unsigned a = 0; same_acc && a < s->n_acc; a++) same_acc = s->acc[a].write == hw->acc[a].write && s->acc[a].cls == hw->acc[a].cls;
+          CHECK(same_acc, "op %02X outcome %u: bsnes entry has other accesses than the hardware entry", op, outcome);
+          if (!same_shape(s, hw)) moved[op] = 1;
+        }
+        if (r == SNES_TIMING_REF_BSNES) CHECK(onsteps, "op %02X outcome %u: bsnes table access not on the step of its kind in bsnes' call order \"%s\"", op, outcome, steps);
+        else if (!onsteps) differs[op] = 1;
         QmEdge want[40]; const unsigned nw = expect_rows(r == SNES_TIMING_REF_BSNES, steps, want);
         unsigned n = 0; const QmEdge *e = d->edges(d->table, op, extras, &n);
         CHECK(e && n == nw, "op %02X %s outcome %u: %u rows, expected %u", op, r ? "fpga" : "bsnes", outcome, n, nw);
@@ -185,7 +197,8 @@ int main(void) {
       }
   }
   { uint8_t listed[256]; memset(listed, 0, sizeof listed); for (unsigned i = 0; i < sizeof kOrderDiffers; i++) listed[kOrderDiffers[i]] = 1;
-    for (unsigned op = 0; op < 256; op++) CHECK(listed[op] == differs[op], "op %02X: access placement vs bsnes' call order %s, list says %s", op, differs[op] ? "differs" : "agrees", listed[op] ? "differs" : "agrees"); }
+    for (unsigned op = 0; op < 256; op++) CHECK(listed[op] == differs[op], "op %02X: fpga access placement vs bsnes' call order %s, list says %s", op, differs[op] ? "differs" : "agrees", listed[op] ? "differs" : "agrees");
+    for (unsigned op = 0; op < 256; op++) CHECK(listed[op] == moved[op], "op %02X: bsnes entry %s the hardware entry, list says %s", op, moved[op] ? "differs from" : "equals", listed[op] ? "differs" : "equals"); }
   printf("spc step rows (opcode x outcome): bsnes %u (%u runtime half-step rows), fpga %u; inner rows with a cut_mask: bsnes %u, fpga %u\n",
          rows_total[0], runtime_rows, rows_total[1], inner_cut[0], inner_cut[1]);
 
@@ -214,9 +227,11 @@ int main(void) {
 
   /* 6. mutations are caught (the checks above compare every field) */
   SpcShapeTable *m = malloc(sizeof *m); memcpy(m, t, sizeof *m);
-  m->shape[0x8f][0].acc[1].cycle ^= 1;
-  CHECK(spc_shape_table_hash(m, SNES_TIMING_REF_BSNES) != db->hash, "access cycle mutation changes hash");
-  memcpy(m, t, sizeof *m); m->shape[0x00][0].cycles++;
+  m->shape_bsnes[0x8f][0].acc[1].cycle ^= 1;
+  CHECK(spc_shape_table_hash(m, SNES_TIMING_REF_BSNES) != db->hash && spc_shape_table_hash(m, SNES_TIMING_REF_FPGA) == df->hash, "bsnes access cycle mutation changes the bsnes hash only");
+  memcpy(m, t, sizeof *m); m->shape[0x8f][0].acc[1].cycle ^= 1;
+  CHECK(spc_shape_table_hash(m, SNES_TIMING_REF_FPGA) != df->hash && spc_shape_table_hash(m, SNES_TIMING_REF_BSNES) == db->hash, "hardware access cycle mutation changes the fpga hash only");
+  memcpy(m, t, sizeof *m); m->shape[0x00][0].cycles++; m->shape_bsnes[0x00][0].cycles++;
   CHECK(spc_shape_table_hash(m, SNES_TIMING_REF_BSNES) != db->hash, "cycle mutation changes hash");
   CHECK(!same_shape(&m->shape[0][0], &t->shape[0][0]), "same_shape sees a cycle change");
   memcpy(m, t, sizeof *m); m->edge[SNES_TIMING_REF_BSNES][0x8f][0].e[1].offset++;
