@@ -265,14 +265,18 @@ static void departs(const char *id, unsigned bsnes, unsigned ours, unsigned pinn
   CHECK(ours == pinned_ours, "%s: our core now gives %u (pinned %u): the pin must be updated knowingly", id, ours, pinned_ours);
   printf("%s %s: bsnes %u, ours %u (%s)\n", bsnes == ours ? "agree  " : "DEPARTS", id, bsnes, ours, cite);
 }
+static void agrees(const char *id, unsigned bsnes, unsigned ours, const char *cite) {
+  CHECK(ours == bsnes, "%s: bsnes %u, ours %u (%s)", id, bsnes, ours, cite);
+  printf("%s %s: bsnes %u, ours %u (%s)\n", bsnes == ours ? "agree  " : "DEPARTS", id, bsnes, ours, cite);
+}
 static void check_core_behavior(void) {
   SuperFx *f;
   /* C1: $3030/$3031 read the SFR through its mask 0x9f7e (registers.hpp SFR::operator uint), so bits 0, 7 (low) and 13, 14 (high) read 0 */
   f = mk_core();
   superfx_cpu_write_io(f, 0x3030, 0x81);
-  departs("C1 SFR low byte reserved bits 0,7 read back", 0x00, superfx_cpu_read_io(f, 0x3030), 0x81, "io.cpp:15 `return regs.sfr >> 0`, registers.hpp SFR::operator uint = data & 0x9f7e");
+  agrees("C1 SFR low byte reserved bits 0,7 read back", 0x00, superfx_cpu_read_io(f, 0x3030), "io.cpp:15 `return regs.sfr >> 0`, registers.hpp SFR::operator uint = data & 0x9f7e");
   superfx_cpu_write_io(f, 0x3031, 0x60);
-  departs("C1 SFR high byte bits 13,14 read back", 0x00, superfx_cpu_read_io(f, 0x3031), 0x60, "io.cpp:19 `regs.sfr >> 8`, same mask");
+  agrees("C1 SFR high byte bits 13,14 read back", 0x00, superfx_cpu_read_io(f, 0x3031), "io.cpp:19 `regs.sfr >> 8`, same mask");
   superfx_destroy(f);
   /* C2: GSU program in the RAM banks $60-$6F, $72-$7F: bsnes maps all of $60-$7F to RAM (memory.cpp:20-27, :65-69); ours only $70-$71 */
   for (unsigned pass = 0; pass < 2; pass++) {

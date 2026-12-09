@@ -813,8 +813,8 @@ uint8_t superfx_cpu_read_io(SuperFx *f, uint16_t a) {
   if(a>=0x3100) return read_cache(f,a-0x3100);
   if(a<=0x301f) return (uint8_t)(rv(f,(a>>1)&15)>>((a&1)*8));
   switch(a){
-    case 0x3030:return (uint8_t)f->sfr;
-    case 0x3031:{uint8_t v=(uint8_t)(f->sfr>>8);f->sfr&=~SFR_IRQ;f->irq_pending=false;if(f->link)announce_publish_level(f->link,ANN_DEV_SFX,ANN_IRQ,0u,f->master_clock);return v;}
+    case 0x3030:return (uint8_t)(f->sfr&0x9f7eu);   /* bsnes SFR::operator uint: data & 0x9f7e (io.cpp:15) */
+    case 0x3031:{uint8_t v=(uint8_t)((f->sfr&0x9f7eu)>>8);f->sfr&=~SFR_IRQ;f->irq_pending=false;if(f->link)announce_publish_level(f->link,ANN_DEV_SFX,ANN_IRQ,0u,f->master_clock);return v;}
     case 0x3034:return f->pbr; case 0x3036:return f->rombr; case 0x303b:return f->vcr;
     case 0x303c:return f->rambr; case 0x303e:return (uint8_t)f->cbr; case 0x303f:return (uint8_t)(f->cbr>>8);
     default:return 0;
