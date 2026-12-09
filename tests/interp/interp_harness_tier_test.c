@@ -347,7 +347,8 @@ static int merged_groups(const IhTierBackend *ref, const IhTierBackend *cmp) {
   return rc | (cnt.departures != 0);
 }
 
-/* ---- pinned builds (-DCE_PIN_BEHAVIOR): a module built for one behavior model runs it (equal on the coverage programs) and refuses to bind under another ---- */
+/* ---- pinned builds (-DCE_PIN_BEHAVIOR): a module built for one behavior model runs it (equal on the coverage programs) and refuses to bind under a model
+ * of another interpreter variant ---- */
 static int pinned_builds(const IhTierBackend *ref, const IhTierBackend *cmp) {
   static const char *const models[3] = { "bsnes", "fpga", "mesence" };   /* the facts' order: the module's model list */
   IhCount cnt = { 0, 0 };
@@ -361,7 +362,8 @@ static int pinned_builds(const IhTierBackend *ref, const IhTierBackend *cmp) {
       ref->run(ref, &p, &a); cmp->run(cmp, &p, &b);
       ih_compiled_set_pin(-1);
       ih_tier_compare(&a, &b, &d);
-      if (pin == run) IH_EXPECT(&cnt, !d.differs, "a module pinned to %s, run as %s: tiers differ: %s", models[pin], models[run], d.what);
+      /* bsnes and fpga run the same interpreter variant (interp816: fpga has no S-CPU behavior of its own), so their pins are interchangeable */
+      if ((pin == 2) == (run == 2)) IH_EXPECT(&cnt, !d.differs, "a module pinned to %s, run as %s: tiers differ: %s", models[pin], models[run], d.what);
       else IH_EXPECT(&cnt, strstr(b.err, "bind") != NULL, "a module pinned to %s bound under %s (err \"%s\")", models[pin], models[run], b.err);
       ih_trace_free(&a); ih_trace_free(&b);
     }

@@ -22,7 +22,7 @@
 #include "core_bridge.h"
 #include "core_block_table.h"
 
-#define CE_ABI 1u
+#define CE_ABI 2u
 
 enum {
   CE_EXIT_NONE = 0,
@@ -54,7 +54,10 @@ typedef struct CeModule {
   const QmBlockTable *table;
   const CeBlock *block;               /* table->block_count of them */
   const CeRange *range; uint32_t nrange;
-  const char *const *model; uint32_t nmodel;   /* the behavior models of the facts, in their order (flagged members' group vectors index it) */
+  const char *const *model;           /* the behavior models of the facts, in their order (flagged members' group vectors index it) */
+  const char *const *variant;         /* per model: the interpreter variant it runs (Interp816Ops name); models with the same one share bodies */
+  uint32_t nmodel;
+  int32_t pin;                        /* built with -DCE_PIN_BEHAVIOR: the index of the one model whose bodies it holds; -1 not pinned */
 } CeModule;
 
 #define CE_MAX_BLOCK_MEMBERS CORE_BRIDGE_MAX_MEMBERS
@@ -67,7 +70,7 @@ typedef struct CeCtx {
   CoreBridge br;
   CoreSched *s; CoreMember *mem; CoreScpu *c; Interp816 *cpu;
   const CeModule *mod;
-  int bm;                             /* the active behavior model's index in mod->model */
+  int bm;                             /* the index in mod->model of the first model whose interpreter variant the S-CPU runs */
   uint64_t limit;                     /* what the one compare reads: the scheduler's next value, or 0 when the next edge must look */
   int publish_blocks;                 /* 1 (default): blocks entered at their head may run merged; 0: every member is published as an instruction */
   /* the member in progress */

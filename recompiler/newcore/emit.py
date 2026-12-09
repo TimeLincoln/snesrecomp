@@ -29,10 +29,11 @@ from newcore.blocks import IKey, Insn, BlockInfo
 #   rmw_e_write  the internal cycle of an 8-bit read-modify-write in emulation mode is a write of the old value (rmwInternal)
 #   idx_e        the (dp,X) pointer address in emulation mode with D.l != 0 (adrIdx): "bsnes" (page wrap of the high byte, sum not cut to
 #                16 bits) or "mesence" (16-bit sums, a page-straddling high byte read from the previous page)
+#   interp       the interpreter variant the model runs (interp816's Interp816Ops name): the bind matches the S-CPU's by it
 BEHAVIOR_TRAITS: Dict[str, Dict[str, object]] = {
-    "bsnes": {"rmw_e_write": False, "idx_e": "bsnes"},
-    "fpga": {"rmw_e_write": False, "idx_e": "bsnes"},
-    "mesence": {"rmw_e_write": True, "idx_e": "mesence"},
+    "bsnes": {"rmw_e_write": False, "idx_e": "bsnes", "interp": "bsnes"},
+    "fpga": {"rmw_e_write": False, "idx_e": "bsnes", "interp": "bsnes"},
+    "mesence": {"rmw_e_write": True, "idx_e": "mesence", "interp": "mesence"},
 }
 
 # interp816.c's tables of where its internal cycles fall (behavior: the access order), mirrored; tests/newcore/test_emit.py checks them against
@@ -524,6 +525,7 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
     tbl = prog.table()
     w(bt.write_c(tbl, f"{name}_block_table"))
     w(f"static const char *const {name}_models[{len(models)}] = {{ {', '.join(chr(34) + m + chr(34) for m in models)} }};")
+    w(f"static const char *const {name}_variants[{len(models)}] = {{ {', '.join(chr(34) + str(BEHAVIOR_TRAITS[m]['interp']) + chr(34) for m in models)} }};")
     w("#ifdef CE_PIN_BEHAVIOR")
     w("#define CE_BM CE_PIN_BEHAVIOR")
     w("#else")
@@ -689,8 +691,13 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
     w("  }")
     out += body
     w("}")
+    w("#ifdef CE_PIN_BEHAVIOR")
+    w("#define CE_PIN_VALUE CE_PIN_BEHAVIOR")
+    w("#else")
+    w("#define CE_PIN_VALUE (-1)")
+    w("#endif")
     w(f"const CeModule {name} = {{ CE_ABI, \"{name}\", {name}_run, {name}_entry, {len(entries)}u, {name}_label, {len(labels)}u, &{name}_block_table, "
-      f"{name}_block, {name}_range, {len(ranges)}u, {name}_models, {len(models)}u }};")
+      f"{name}_block, {name}_range, {len(ranges)}u, {name}_models, {name}_variants, {len(models)}u, CE_PIN_VALUE }};")
     return Module("\n".join(out) + "\n", len(labels), len(entries), len(blocks_c), flagged, trait_only)
 
 

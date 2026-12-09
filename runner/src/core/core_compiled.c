@@ -1,6 +1,7 @@
 /* core_compiled.c: see core_compiled.h. Compiled only with SNESRECOMP_NEW_CORE. */
 #include "core_build.h"
 #ifdef SNESRECOMP_NEW_CORE
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "core_compiled.h"
@@ -50,9 +51,16 @@ int ce_bind(CeCtx *x, const CeModule *mod, CoreSched *s, CoreMember *m, CoreScpu
   core_bridge_init(&x->br, s, m, c);
   const char *beh = c->cpu->ops ? c->cpu->ops->name : "bsnes";
   x->bm = -1;
-  for (uint32_t i = 0; i < mod->nmodel; i++) if (!strcmp(mod->model[i], beh)) x->bm = (int)i;
+  for (uint32_t i = 0; i < mod->nmodel && x->bm < 0; i++) if (!strcmp(mod->variant[i], beh)) x->bm = (int)i;
   if (mod->nmodel == 0) x->bm = 0;
   if (x->bm < 0) { core_fail("compiled: the module has no code for the active behavior model"); return 0; }
+  if (mod->pin >= 0 && ((uint32_t)mod->pin >= mod->nmodel || strcmp(mod->variant[mod->pin], beh))) {   /* a pinned build holds one variant's bodies */
+    char msg[160];
+    snprintf(msg, sizeof msg, "compiled: bind refused: the module is pinned to behavior model %s, the S-CPU runs the %s variant",
+             (uint32_t)mod->pin < mod->nmodel ? mod->model[mod->pin] : "?", beh);   /* beh: the interpreter variant */
+    core_fail(msg);
+    return 0;
+  }
   x->gen = calloc(mod->nrange + 1, sizeof *x->gen); x->gen_ok = calloc(mod->nrange + 1, sizeof *x->gen_ok);
   x->mrec = calloc(CE_MAX_BLOCK_MEMBERS, sizeof *x->mrec); x->mdef_member = calloc(CE_MAX_BLOCK_MEMBERS, sizeof *x->mdef_member);
   x->edge = calloc(CE_EDGE_CAP, sizeof *x->edge); x->edge_cap = CE_EDGE_CAP;
