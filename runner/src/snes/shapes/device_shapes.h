@@ -20,7 +20,14 @@ typedef struct DeviceShapeSet {
   ShapeRef ref;
   ChipClockRatio ratio;                     /* device clock to master clock (0/0: not set, the device runs on master clocks) */
   const QmShapeTable *tables[QM_SHAPE_CLASSES];   /* NULL: the device has no table of that class (yet) */
+  uint32_t flags;                           /* DSS_F_*: data about the model, read by tools and the options list (never a device test in shared code) */
+  const char *source;                       /* where the model's values come from ("mesence"); NULL: the reference's own source (bsnes / fpga core) */
+  const char *parent;                       /* the device whose tables this set overrides (spec 3.6), e.g. "gsu" for "fx3"; NULL: none */
 } DeviceShapeSet;
+
+/* The model is experimental: its source is a third-party implementation, not bsnes or the fpga core, and it is not verified against hardware or
+ * against the bsnes/fpga models (user, 2026-12-08). */
+#define DSS_F_EXPERIMENTAL 0x1u
 
 /* The set of (device, reference), created empty on first use. Not thread safe; filled once at startup. */
 DeviceShapeSet *device_shape_set(const char *device, ShapeRef ref);
@@ -28,6 +35,12 @@ DeviceShapeSet *device_shape_set(const char *device, ShapeRef ref);
 int device_shape_register(const char *device, ShapeRef ref, const QmShapeTable *t);
 const QmShapeTable *device_shape_find(const char *device, ShapeRef ref, QmShapeClass cls);
 unsigned device_shape_sets(void);
+const DeviceShapeSet *device_shape_set_at(unsigned i);   /* the registry in creation order; NULL past the end */
+/* Set the metadata of (device, reference): 0, or -1 for a NULL device or when the set is already marked with other data (idempotent for the same). */
+int device_shape_mark(const char *device, ShapeRef ref, uint32_t flags, const char *source, const char *parent);
+int device_shape_experimental(const char *device, ShapeRef ref);   /* 1 when the set exists and carries DSS_F_EXPERIMENTAL */
+/* "fx3/bsnes parent=gsu source=mesence experimental tables=insn,event": one line for tools and the options list. Returns the length written. */
+int device_shape_describe(const DeviceShapeSet *s, char *buf, size_t n);
 void device_shape_registry_clear(void);   /* tests */
 
 #endif

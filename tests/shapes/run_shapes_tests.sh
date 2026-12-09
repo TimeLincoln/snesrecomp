@@ -85,3 +85,7 @@ echo "=== shapes: the fpga tables take the fpga core's values (set-up, refresh a
 "$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/fpga_values_test.c" "${COMMON[@]}" "$SH/scpu_dma_shapes.c" "$SH/halt_shapes.c" \
     "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" -o "$OUT/fpga_values_test"
 "$OUT/fpga_values_test"
+
+echo "=== shapes: device set metadata (parent, model source, experimental flag) ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/device_flags_test.c" "$SH/shape_registry.c" -o "$OUT/device_flags_test"
+"$OUT/device_flags_test"
