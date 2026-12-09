@@ -91,3 +91,9 @@ void dma_shape_table(QmShapeTable *out, const char *name, const DmaShape *s, uns
   out->name = name; out->cls = QM_SHAPE_DMA; out->count = n; out->hash = hash;
   if (used < 16) { view[used].s = s; view[used].n = n; out->table = &view[used++]; out->lookup = dma_lookup; }
 }
+
+void dma_shape_compose(const DmaShape *behavior, const DmaShape *timing, DmaShape *out) {
+  *out = *timing;
+  out->flags = behavior->flags;
+  out->overrides = behavior->overrides;
+}

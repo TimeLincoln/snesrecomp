@@ -73,6 +73,22 @@ typedef struct DmaShape {
   uint64_t cut_setup, cut_slot, cut_end;
 } DmaShape;
 
+/* Behavior and timing are separate axes (spec 6.2a/6.2b). In a DmaShape the BEHAVIOR fields are `flags` and `overrides` (what accesses happen and
+ * with what effects: named override ops); every other field is TIMING (lengths, landing, edge cuts). A preset is a pair {behavior ref, timing ref};
+ * dma_shape_compose builds the shape of any pair from the two references' shapes, so a mixed preset is data (one more preset entry), not code. */
+void dma_shape_compose(const DmaShape *behavior, const DmaShape *timing, DmaShape *out);
+
+/* Every difference between the references, labeled by axis, with the evidence. One list per device file; the test checks that the list covers
+ * exactly the fields in which the reference sets differ. */
+typedef enum RefDiffAxis { REF_DIFF_TIMING = 0, REF_DIFF_BEHAVIOR = 1 } RefDiffAxis;
+typedef struct RefDiff {
+  const char *device, *table, *field;   /* e.g. "cx4", "cx4.dma", "src_adjust_dst_ram" */
+  uint8_t axis;                         /* RefDiffAxis */
+  uint8_t in_old_core;                  /* 1: the old core models it (the tables differ); 0: reported, the old core does not model it (tables equal) */
+  const char *bsnes, *fpga, *evidence;
+} RefDiff;
+unsigned ref_diffs(const RefDiff **out);   /* every device's list, concatenated */
+
 /* The hash of one shape and of a set (field by field, FNV-1a). */
 uint64_t dma_shape_hash(uint64_t h, const DmaShape *s);
 uint64_t dma_shape_set_hash(const DmaShape *s, unsigned n);

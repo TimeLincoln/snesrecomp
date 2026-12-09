@@ -69,3 +69,8 @@ for line in sys.stdin:
     if region_speed(int(a, 16), int(ms)) != int(v): bad += 1; print("FAIL: snes_cycles.py region_speed differs at", ms, a, v)
 print("bus_timing python copy: " + ("FAIL" if bad else "PASS"))
 sys.exit(1 if bad else 0)' "$ROOT/recompiler"
+
+echo "=== shapes: behavior and timing axes (compose, difference list, per-axis switches) ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/axes_test.c" "${COMMON[@]}" "$SH/ref_diffs.c" "$SH/scpu_dma_shapes.c" "$SH/sa1_dma_shapes.c" \
+    "$SH/sdd1_dma_shapes.c" "$SH/cx4_dma_shapes.c" "$SH/halt_shapes.c" -o "$OUT/axes_test"
+"$OUT/axes_test"

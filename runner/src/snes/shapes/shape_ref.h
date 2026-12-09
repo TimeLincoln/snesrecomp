@@ -14,6 +14,11 @@
 
 typedef enum ShapeRef { SHAPE_REF_BSNES = 0, SHAPE_REF_FPGA = 1, SHAPE_REF_COUNT } ShapeRef;
 static inline const char *shape_ref_name(ShapeRef r) { return r == SHAPE_REF_FPGA ? "fpga" : "bsnes"; }
+/* The preset pair (spec 6.2b): SNESRECOMP_TIMING_REF is the combined switch; SNESRECOMP_BEHAVIOR and SNESRECOMP_TIMING override it per axis.
+ * A value other than "fpga" (or none) is bsnes. The tables of a pair: behavior fields from `behavior`, the rest from `timing`. */
+typedef struct ShapePreset { ShapeRef behavior, timing; } ShapePreset;
+static inline ShapeRef shape_ref_parse(const char *v, ShapeRef dflt) { return !v || !*v ? dflt : (v[0] == 'f' && v[1] == 'p' && v[2] == 'g' && v[3] == 'a' && !v[4]) ? SHAPE_REF_FPGA : SHAPE_REF_BSNES; }
+ShapePreset shape_preset_from_env(void);
 
 /* Table kinds beyond QmShapeClass (insn, DMA, halt): bus timing is data the instruction shapes read through the device. */
 typedef enum ShapeTableKind { SHAPE_TBL_DMA = 0, SHAPE_TBL_HALT, SHAPE_TBL_BUS, SHAPE_TBL_KINDS } ShapeTableKind;

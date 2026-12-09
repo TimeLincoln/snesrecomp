@@ -15,3 +15,10 @@ const ShapeSetDesc *shape_find(const char *device, ShapeRef ref, ShapeTableKind 
 }
 unsigned shape_registered(void) { return s_n; }
 void shape_registry_clear(void) { s_n = 0; }
+
+#include <stdlib.h>
+ShapePreset shape_preset_from_env(void) {
+  const ShapeRef both = shape_ref_parse(getenv("SNESRECOMP_TIMING_REF"), SHAPE_REF_BSNES);
+  ShapePreset p = { shape_ref_parse(getenv("SNESRECOMP_BEHAVIOR"), both), shape_ref_parse(getenv("SNESRECOMP_TIMING"), both) };
+  return p;
+}
