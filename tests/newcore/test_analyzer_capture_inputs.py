@@ -79,3 +79,30 @@ def test_flag_value_form(tmp_path):
     keys = {(r["pc24"], r["m"], r["x"]) for r in man["roots"]}
     assert (0x8040, 1, 1) in keys and (0x8050, 1, 1) in keys
 
+
+
+def test_rom_addresses_past_the_end_never_reach_an_image(tmp_path):
+    """Images sit at a file offset no ROM map produces (16 MiB and up): a call to a bank past the ROM's end ($01:8000 of a 32 KiB LoROM, file
+    offset $8000 = the ROM's size) is not decoded from the image's bytes, by the decoder or by the dispatch-helper classifier."""
+    # reset: SEI; JSL $018000 (past the end); JSL $7F8000; BRA *. The image reads as a stack-argument dispatch helper if decoded at $01:8000.
+    main = {0x8000: bytes([0x78, 0x22, 0x00, 0x80, 0x01, 0x22, 0x00, 0x80, 0x7F, 0x80, 0xFE])}
+    helper = bytes([0x68, 0x85, 0x00, 0x68, 0x85, 0x01, 0x6B])                    # PLA; STA $00; PLA; STA $01; RTL
+    man, graph = synth.analyze_with_graph(tmp_path, synth.lorom(main), files={"ram_images.cfg": line(0x7F8000, helper, "7F8000:M1X1")})
+    got = pcs(graph)
+    assert 0x7F8000 in got and got[0x7F8000]["bytes"] == "68"
+    assert not any(0x018000 <= p < 0x018010 for p in got)
+    assert not any(k.startswith("018000") for k in man["nodes"])
+
+
+def test_images_do_not_change_the_map(tmp_path):
+    """A 4 MiB LoROM with an image: the map is the ROM's own (LoROM), not the one its length plus the images would suggest (S-DD1
+    ExLoROM above 4 MiB, where $C0-$FF:0000-$7FFF is ROM). A call to $C1:4E2C (open bus on LoROM) is not decoded."""
+    main = {0x8000: bytes([0x78, 0x22, 0x2C, 0x4E, 0xC1, 0x22, 0x00, 0x80, 0x7F, 0x80, 0xFE])}
+    rom = bytearray(0x400000)
+    rom[:0x8000] = synth.lorom(main)
+    rom[0x7FD7] = 0x0C
+    man, graph = synth.analyze_with_graph(tmp_path, bytes(rom), files={"ram_images.cfg": line(0x7F8000, IMAGE, "7F8000:M1X1")})
+    got = pcs(graph)
+    assert 0x7F8000 in got
+    assert not any(0xC14E2C <= p < 0xC14E40 for p in got)
+

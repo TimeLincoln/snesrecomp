@@ -313,6 +313,9 @@ fn apply_vector_entries(inputs: &mut Inputs, rom: &[u8], mapping: RomMapping) ->
     ignored
 }
 
+/// The file offset RAM images are placed at (or past): above every offset a ROM map produces (24-bit addresses).
+const IMAGE_FILE_BASE: usize = 0x0100_0000;
+
 fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool, ram_images: bool) -> Result<Inputs, String> {
     let rom_image_size = rom.len();
     let mapping = detect_rom_mapping(rom);
@@ -593,10 +596,12 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool, ram_image
     for rr in accepted_images.iter().filter(|rr| rr.space == 0) {   // SA-1 I-RAM/BW-RAM images are tracked, not decoded
         // The image runs at its execution address (its WRAM address, or its mirror in a system bank: exec=<bank>). Its bytes are
         // appended past the ROM (16-byte aligned, an 8-byte guard after each so a decoder tail over-read stays inside the vec) and
-        // named by their file offset, not by a ROM bank: any map and any ROM size can hold them (designs/core-capture.md G5).
+        // named by their file offset, not by a ROM bank: any map and any ROM size can hold them (designs/core-capture.md G5). They start
+        // at 16 MiB or later: no map's (bank, address) -> offset reaches there, so a ROM address past the ROM's end (a 4 MiB LoROM's
+        // $40-$7D:0000-$7FFF, an unmapped bank) never decodes an image's bytes; the vec's gap is zeros.
         let exec = rr.exec_base();
-        let at = (rom.len() + 0xF) & !0xFusize;
-        if at + rr.bytes.len() + 8 > 0x0100_0000 + 0x0040_0000 {
+        let at = (rom.len().max(IMAGE_FILE_BASE) + 0xF) & !0xFusize;
+        if at + rr.bytes.len() + 8 > IMAGE_FILE_BASE + 0x0040_0000 {
             return Err(format!("ram_routine {:06X}: the images do not fit past the ROM", rr.pc24));
         }
         rom.resize(at, 0);
@@ -1428,7 +1433,9 @@ fn analyze(
     ),
     String,
 > {
-    let mapping = detect_rom_mapping(rom);
+    // the map of the ROM's own bytes: RAM images appended past them must not change it (a 4 MiB LoROM is not an S-DD1 ExLoROM)
+    let own = if inputs.rom_image_size == 0 { rom.len() } else { inputs.rom_image_size.min(rom.len()) };
+    let mapping = detect_rom_mapping(&rom[..own]);
     let mut active_exact = inputs.declared_exit_modes.clone();
     let mut active_sets: HashMap<(u32, u8, u8), Vec<(u8, u8)>> = inputs.declared_exit_sets.clone();
     let mut unstable_exact = HashSet::new();
@@ -2259,7 +2266,8 @@ fn main() {
         }
     }
     if has_arg(&args, "--vector-entries") {
-        let ignored = apply_vector_entries(&mut inputs, &rom, mapping);
+        let image_size = inputs.rom_image_size;   // the ROM's own bytes: the vectors' header, not the RAM images past it
+        let ignored = apply_vector_entries(&mut inputs, &rom[..image_size], mapping);
         for pc in &ignored {
             println!("analysis: force_lle ignored on vector entry ${pc:06X}");
         }
