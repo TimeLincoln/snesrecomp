@@ -50,7 +50,9 @@ static int load_cart(const uint8_t *rom, size_t len, CoreRunResult *r, uint8_t *
   return ok;
 }
 
-int core_run_rom(const uint8_t *rom, size_t len, const CoreRunOpts *o, CoreRunResult *r) {
+int core_run_rom(const uint8_t *rom, size_t len, const CoreRunOpts *o, CoreRunResult *r) { return core_run_rom_video(rom, len, o, NULL, r); }
+
+int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, const CoreRunVideo *vo, CoreRunResult *r) {
   memset(r, 0, sizeof *r);
   const ShapeModel *m = o->model ? shape_model_find(o->model) : shape_model_current();
   if (!m) { snprintf(r->fail, sizeof r->fail, "unknown timing model"); return 0; }
@@ -58,6 +60,8 @@ int core_run_rom(const uint8_t *rom, size_t len, const CoreRunOpts *o, CoreRunRe
   if (!load_cart(rom, len, r, &img, &img_size)) return 0;
   CoreBoard *b = calloc(1, sizeof *b); CoreScpu *c = calloc(1, sizeof *c); CorePpu *p = calloc(1, sizeof *p); CoreApu *a = calloc(1, sizeof *a);
   CoreSched *s = calloc(1, sizeof *s);
+  /* host video: only when something wants pictures */
+  CoreVideo *video = vo && (vo->dump_frame || vo->verify || vo->on_field) ? core_video_create(vo->verify) : NULL;
   int ran = 0;
   s_failed = 0; s_fail[0] = 0;
   core_set_fail_handler(on_fail);
@@ -71,6 +75,11 @@ int core_run_rom(const uint8_t *rom, size_t len, const CoreRunOpts *o, CoreRunRe
     core_sched_init(s);
     core_sched_add(s, &c->part, &c->log); core_sched_add(s, &p->part, &p->log); core_sched_add_linked(s, &a->part, &a->log, &a->link);
     core_board_attach_scpu(b, c); core_board_attach_ppu(b, p); core_board_attach_apu(b, a); core_board_attach_sched(b, s);
+    if (video) {
+      core_video_on_field(video, vo->on_field, vo->on_field_ctx);
+      if (vo->dump_frame && vo->dump_path) core_video_dump_at(video, vo->dump_frame, vo->dump_path);
+      p->video = core_video_sink(video);
+    }
     CoreCursor cc, pc, ac; core_cursor_attach(&cc, &c->log); core_cursor_attach(&pc, &p->log); core_cursor_attach(&ac, &a->log);
     r->log_hash = FNV0;
     const unsigned want_head = o->log_head < CORE_RUN_MAX_HEAD ? o->log_head : CORE_RUN_MAX_HEAD;
@@ -101,6 +110,12 @@ int core_run_rom(const uint8_t *rom, size_t len, const CoreRunOpts *o, CoreRunRe
     h = fnv(h, p->ppu->cgram, sizeof p->ppu->cgram); h = fnv(h, p->ppu->oam, sizeof p->ppu->oam); h = fnv(h, p->ppu->highOam, sizeof p->ppu->highOam);
     r->ppu_hash = h;
     r->frame_hash = fnv(r->wram_hash, &r->ppu_hash, sizeof r->ppu_hash);
+    if (video) {
+      CoreVideoStats vs; core_video_stats(video, &vs);
+      r->fields_drawn = vs.drawn; r->picture_hash = vs.picture_hash; r->dumped = vs.dumped;
+      r->verify_lines = vs.verify_lines; r->verify_mismatch_lines = vs.verify_mismatch_lines;
+      r->verify_first_field = vs.verify_first_field; r->verify_first_line = vs.verify_first_line;
+    }
     r->ok = !s_failed && r->frames == o->frames;
     if (s_failed) snprintf(r->fail, sizeof r->fail, "%s", s_fail);
   }
@@ -110,6 +125,7 @@ int core_run_rom(const uint8_t *rom, size_t len, const CoreRunOpts *o, CoreRunRe
   if (c && c->cpu) core_scpu_free(c);
   if (b) core_board_free(b);
   free(a); free(p); free(c); free(b); free(s); free(img);
+  core_video_destroy(video);
   return ran;
 }
 
@@ -120,14 +136,18 @@ int core_run_main(int argc, char **argv, FILE *out) {
   if (!out) out = stdout;
   CoreRunOpts o = { env_uint("SNESRECOMP_NEW_CORE_FRAMES", 60), env_uint("SNESRECOMP_NEW_CORE_LOG_HEAD", 16), NULL };
   const char *path = getenv("SNESRECOMP_NEW_CORE_ROM");
+  CoreRunVideo vo = { env_uint("SNESRECOMP_NEW_CORE_DUMP_FRAME", 0), getenv("SNESRECOMP_NEW_CORE_DUMP_OUT"), 0, NULL, NULL };
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--new-core-run")) continue;
     if (!strcmp(argv[i], "--frames") && i + 1 < argc) o.frames = (unsigned)strtoul(argv[++i], NULL, 10);
     else if (!strcmp(argv[i], "--log-head") && i + 1 < argc) o.log_head = (unsigned)strtoul(argv[++i], NULL, 10);
     else if (!strcmp(argv[i], "--model") && i + 1 < argc) o.model = argv[++i];
+    else if (!strcmp(argv[i], "--dump-frame") && i + 1 < argc) vo.dump_frame = (unsigned)strtoul(argv[++i], NULL, 10);
+    else if (!strcmp(argv[i], "--dump-out") && i + 1 < argc) vo.dump_path = argv[++i];
     else if (argv[i][0] != '-') path = argv[i];
     else { fprintf(out, "core run: unknown argument %s\n", argv[i]); return 2; }
   }
+  if (vo.dump_frame && (!vo.dump_path || !*vo.dump_path)) { fprintf(out, "core run: --dump-frame needs --dump-out PATH\n"); return 2; }
   if (!path || !*path) { fprintf(out, "core run: no ROM (give a path or SNESRECOMP_NEW_CORE_ROM)\n"); return 2; }
   FILE *f = fopen(path, "rb");
   if (!f) { fprintf(out, "core run: cannot open the ROM\n"); return 2; }
@@ -138,7 +158,7 @@ int core_run_main(int argc, char **argv, FILE *out) {
   if (!got) { free(rom); fprintf(out, "core run: cannot read the ROM\n"); return 2; }
   CoreRunResult *r = calloc(1, sizeof *r);
   if (!r) { free(rom); return 2; }
-  const int ran = core_run_rom(rom, (size_t)n, &o, r);
+  const int ran = core_run_rom_video(rom, (size_t)n, &o, &vo, r);
   free(rom);
   int status = 2;
   if (!ran) fprintf(out, "core run: refused: %s\n", r->fail);
@@ -151,6 +171,9 @@ int core_run_main(int argc, char **argv, FILE *out) {
       const QmEntry *e = &r->head[i];
       fprintf(out, "head %u: %llu %llu %02x %06x %u\n", i, (unsigned long long)e->start, (unsigned long long)e->length, (unsigned)e->kind, (unsigned)e->arg, (unsigned)e->reserved);
     }
+    if (vo.dump_frame)
+      fprintf(out, "dump %u %s: %s picture %016llx\n", vo.dump_frame, vo.dump_path, r->dumped > 0 ? "written" : r->dumped < 0 ? "failed" : "not reached",
+              (unsigned long long)r->picture_hash);
     if (!r->ok) fprintf(out, "failed: %s at clock %llu pc %06x\n", r->fail[0] ? r->fail : "frames not reached", (unsigned long long)r->clock, (unsigned)r->pc);
     status = r->ok ? 0 : 1;
   }

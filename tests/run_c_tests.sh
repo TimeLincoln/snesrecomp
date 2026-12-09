@@ -1040,7 +1040,7 @@ CORE_CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -Wno-unused-parameter -DSNESRECO
 "$OUT/core_events_test"
 # the S-CPU wrapper, bridge and save framework: every core file plus the 65816 tables and interp816
 # the core without the board (core_board.c, core_ppu.c, core_apu.c link the cart, PPU and APU leaves, which only the board harnesses pull from the runner library; core_run.c builds the board)
-CORE_NO_BOARD=$(ls "$CORE_SRC"/core_*.c | grep -v -e "/core_board\.c$" -e "/core_ppu\.c$" -e "/core_apu\.c$" -e "/core_run\.c$")
+CORE_NO_BOARD=$(ls "$CORE_SRC"/core_*.c | grep -v -e "/core_board\.c$" -e "/core_ppu\.c$" -e "/core_apu\.c$" -e "/core_run\.c$" -e "/core_video\.c$")
 for t in scpu scpu_wait bridge bridge_irq bridge_cycles block_fastrom idle_variant save idle_irq startup_log refresh_member_end block_table access_clock scpu_eval; do
     "$CC" $CORE_CFLAGS "$ROOT/tests/core/${t}_test.c" $CORE_NO_BOARD \
         "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
@@ -1050,8 +1050,8 @@ for t in scpu scpu_wait bridge bridge_irq bridge_cycles block_fastrom idle_varia
         "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_${t}_test" "$RLIB_CORE" -lm
     "$OUT/core_${t}_test"
 done
-# the plain board (core_board): the S-CPU wrapper on WRAM, the cart leaf and the I/O registers; the leaves come from the runner library
-for t in board ppu irq apu state halt_predict run; do
+# the plain board (core_board): the S-CPU wrapper on WRAM, the cart leaf and the I/O registers; the leaves come from the runner library; video: the host video (core_video)
+for t in board ppu irq apu state halt_predict run video; do
     "$CC" -ffunction-sections -fdata-sections $CORE_CFLAGS -I "$ROOT/runner/src" -I "$ROOT/tests/dma" "$ROOT/tests/core/${t}_test.c" "$CORE_SRC"/core_*.c \
         "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
         "$SHP/shape_registry.c" "$SHP/dma_shape.c" "$SHP/scpu_dma_shapes.c" "$SHP/halt_shapes.c" "$SHP/bus_timing.c" "$SHP/dev_shape.c" "$SHP/scpu_timing.c" "$SHP/apu_timing.c" \
@@ -1064,7 +1064,7 @@ done
 echo "=== interp harness: conformance of the S-CPU (core_scpu on interp816) against the bsnes reference, every behavior x timing pair ==="
 IH_SRC="$ROOT/runner/src/core"; IH_SHP="$ROOT/runner/src/snes/shapes"
 # the S-CPU core without the board (core_board/core_ppu/core_apu link the cart, PPU and APU leaves; core_run builds the board): the harness drives core_scpu on synthetic memory
-IH_CORE=$(ls "$IH_SRC"/core_*.c | grep -v -e "/core_board\.c$" -e "/core_ppu\.c$" -e "/core_apu\.c$" -e "/core_run\.c$")
+IH_CORE=$(ls "$IH_SRC"/core_*.c | grep -v -e "/core_board\.c$" -e "/core_ppu\.c$" -e "/core_apu\.c$" -e "/core_run\.c$" -e "/core_video\.c$")
 sed -n '/^uint32_t cpu_region_speed/,/^}/p' "$ROOT/runner/src/cpu_state.c" | sed '1i #include <stdint.h>\nint g_memsel;' > "$OUT/interp_harness_region_speed.c"
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 -Wno-unused-parameter -DSNESRECOMP_NEW_CORE \
     -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" -I "$IH_SRC" -I "$ROOT/tests/interp" \
@@ -1079,7 +1079,7 @@ sed -n '/^uint32_t cpu_region_speed/,/^}/p' "$ROOT/runner/src/cpu_state.c" | sed
 echo "=== interp harness: per-model checks (fpga and bsnes sample points, halt landings, mesence behavior placeholder) ==="
 IH_SRC="$ROOT/runner/src/core"; IH_SHP="$ROOT/runner/src/snes/shapes"
 # the S-CPU core without the board (core_board/core_ppu/core_apu link the cart, PPU and APU leaves; core_run builds the board): the harness drives core_scpu on synthetic memory
-IH_CORE=$(ls "$IH_SRC"/core_*.c | grep -v -e "/core_board\.c$" -e "/core_ppu\.c$" -e "/core_apu\.c$" -e "/core_run\.c$")
+IH_CORE=$(ls "$IH_SRC"/core_*.c | grep -v -e "/core_board\.c$" -e "/core_ppu\.c$" -e "/core_apu\.c$" -e "/core_run\.c$" -e "/core_video\.c$")
 sed -n '/^uint32_t cpu_region_speed/,/^}/p' "$ROOT/runner/src/cpu_state.c" | sed '1i #include <stdint.h>\nint g_memsel;' > "$OUT/interp_harness_region_speed.c"
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 -Wno-unused-parameter -DSNESRECOMP_NEW_CORE \
     -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" -I "$IH_SRC" -I "$ROOT/tests/interp" \
@@ -1094,7 +1094,7 @@ sed -n '/^uint32_t cpu_region_speed/,/^}/p' "$ROOT/runner/src/cpu_state.c" | sed
 echo "=== interp harness: tier equality (I6; the compiled tier is the new emitter's), tier hand-back, opcode coverage ==="
 IH_SRC="$ROOT/runner/src/core"; IH_SHP="$ROOT/runner/src/snes/shapes"
 # the S-CPU core without the board (core_board/core_ppu/core_apu link the cart, PPU and APU leaves; core_run builds the board): the harness drives core_scpu on synthetic memory
-IH_CORE=$(ls "$IH_SRC"/core_*.c | grep -v -e "/core_board\.c$" -e "/core_ppu\.c$" -e "/core_apu\.c$" -e "/core_run\.c$")
+IH_CORE=$(ls "$IH_SRC"/core_*.c | grep -v -e "/core_board\.c$" -e "/core_ppu\.c$" -e "/core_apu\.c$" -e "/core_run\.c$" -e "/core_video\.c$")
 sed -n '/^uint32_t cpu_region_speed/,/^}/p' "$ROOT/runner/src/cpu_state.c" | sed '1i #include <stdint.h>\nint g_memsel;' > "$OUT/interp_harness_region_speed.c"
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 -Wno-unused-parameter -DSNESRECOMP_NEW_CORE -rdynamic -DIH_ROOT="\"$ROOT\"" -DIH_WORK="\"$OUT/ih_compiled\"" \
     -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" -I "$IH_SRC" -I "$ROOT/tests/interp" \

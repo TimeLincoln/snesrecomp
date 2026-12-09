@@ -44,6 +44,7 @@ static void render_line(CorePpu *p) {
   if (b.v < 1 || b.v >= core_ppu_vdisp(p) || !p->ppu) return;
   set_ctx_beam(p, &b, b.line_start + p->render_point);
   ppu_runLineState(p->ppu, (int)b.v);
+  if (p->video && p->video->line) p->video->line(p->video->ctx, p->ppu, b.v);
 }
 /* line 0 starts (the frontier enters it, or the PPU comes out of reset at clock 0): the leaf's line-0 work (field flag flip, range/time-over clear,
  * mosaic start). bsnes sfc/ppu-fast: PPU::main calls scanline() at hcounter 0 of every line, and at vcounter 0 it clears io.obj.rangeOver/timeOver;
@@ -67,7 +68,9 @@ static void end_line(CorePpu *p) {
   p->rendered = 0;
   const uint32_t v = p->at.v;
   set_ctx_beam(p, &p->at, p->at.line_start);
-  if (v == 0) { p->vdisp_known = 0; p->prev_vbl_start = p->vbl_start; p->vbl_start = UINT64_MAX; p->field_start = p->at.line_start; start_line0(p); }
+  if (v == 0) { p->vdisp_known = 0; p->prev_vbl_start = p->vbl_start; p->vbl_start = UINT64_MAX; p->field_start = p->at.line_start;
+                if (p->video && p->video->field_end) p->video->field_end(p->video->ctx);
+                start_line0(p); }
   if (v == p->lines->native.vdisp_normal) {   /* the first possible V-blank line: the field's vdisp is decided here */
     p->ov_start = (uint8_t)live_overscan(p);
     if (p->ppu) ppu_checkOverscan(p->ppu);
