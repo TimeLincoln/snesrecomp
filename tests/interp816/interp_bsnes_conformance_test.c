@@ -419,7 +419,7 @@ enum { CAT_OTHER, CAT_BRANCH_XPAGE, CAT_IDX_E_QUIRK, CAT_INTERRUPT, CAT_IDLEIRQ,
 static const char *cat_name[CAT_COUNT] = {"unclassified", "E-mode taken branch across a page", "E-mode (dp,X) pointer carry out of the page",
                                           "IRQ/NMI entry", "pending interrupt turns the last internal cycle into a read"};
 static const bool cat_known[CAT_COUNT] = {
-    [CAT_IDX_E_QUIRK] = true, [CAT_INTERRUPT] = true, [CAT_IDLEIRQ] = true,
+    [CAT_INTERRUPT] = true, [CAT_IDLEIRQ] = true,
 };
 static unsigned g_cat_n[CAT_COUNT];
 static int g_ctx_idleirq;

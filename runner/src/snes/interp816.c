@@ -764,8 +764,9 @@ static uint32_t interp816_adrIdx(Interp816* cpu, uint32_t* low) {
   if(cpu->dp & 0xff) { cpu->cyclesUsed++; interp816_idle(cpu); } // dpr not 0: 1 extra cycle
   interp816_idle(cpu); // indexing
   uint32_t pl = interp816_dpAdr(cpu, adr + cpu->x), ph = interp816_dpAdr(cpu, adr + cpu->x + 1u);
-  /* Emulation mode, DL != 0: the pointer's high byte still wraps inside the page of the low byte. */
-  if(cpu->e && (cpu->dp & 0xff)) { pl = (cpu->dp + adr + cpu->x) & 0xffff; ph = (pl & 0xff00) | ((pl + 1) & 0xff); }
+  /* Emulation mode, DL != 0: the pointer's high byte still wraps inside the page of the low byte. As bsnes does it, the
+   * sum D + dp + X is not cut to 16 bits before the page is taken, so a sum past 0xffff addresses bank 1. */
+  if(cpu->e && (cpu->dp & 0xff)) { const uint32_t sum = (uint32_t)cpu->dp + adr + cpu->x; pl = sum & 0xffffffu; ph = (sum & 0xffff00u) | ((sum + 1) & 0xff); }
   uint16_t pointer = interp816_readWord(cpu, pl, ph);
   *low = (cpu->db << 16) + pointer;
   return ((cpu->db << 16) + pointer + 1) & 0xffffff;
@@ -969,7 +970,7 @@ bool interp816_decodeStart(const Interp816 *c, Interp816PeekFn peek, void *ctx, 
   case D_IDX: {
     NEED(1); if (dl) d->extras |= INTERP816_X_DL;
     uint32_t pl = interp816_dpAdr(c, b0 + c->x), ph = interp816_dpAdr(c, b0 + c->x + 1u);
-    if (c->e && dl) { pl = (c->dp + b0 + c->x) & 0xffff; ph = (pl & 0xff00) | ((pl + 1) & 0xff); }
+    if (c->e && dl) { const uint32_t sum = (uint32_t)c->dp + b0 + c->x; pl = sum & 0xffffffu; ph = (sum & 0xffff00u) | ((sum + 1) & 0xff); }
     uint16_t p;
     d->data[0].lo = pl; d->data[0].hi = ph;
     if (!decode_peek16(&x, pl, ph, &p)) return false;
