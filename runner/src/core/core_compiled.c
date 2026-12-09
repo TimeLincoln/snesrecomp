@@ -14,16 +14,51 @@
 static const char *const k_exit_names[CE_EXIT_COUNT] = { "none", "interrupt", "interpreter", "no entry", "mode", "code write", "generation", "steps", "fail" };
 const char *ce_exit_name(int code) { return code >= 0 && code < CE_EXIT_COUNT ? k_exit_names[code] : "?"; }
 
-/* ---- the bus wrapper: every write (both tiers) into a tracked range bumps its generation; during a module run it asks for an exit ---- */
+/* ---- tracked code (designs/core-capture.md §3.3): ranges in WRAM are tracked by WRAM offset through a per-byte code bitmap (one load and one
+ * test per write, G3); a write onto a tracked byte bumps the range's generation; it asks the running module for an exit at the next edge only
+ * when it hits the range of the member in progress (G2: a write into another image does not stop the code running here). WRAM writes come
+ * from the S-CPU's bus wrapper, or, once the board notifies them (ce_track_wram_externally: DMA, HDMA, the $2180 port, state load, G1),
+ * from the board only. Ranges outside WRAM (tests: a writable synthetic "ROM") are scanned by the wrapper. ---- */
+static int wram_off(uint32_t a) {
+  const uint8_t bank = (uint8_t)(a >> 16); const uint16_t adr = (uint16_t)a;
+  if (bank == 0x7e || bank == 0x7f) return (int)(a & 0x1ffffu);
+  if ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) && adr < 0x2000) return adr;
+  return -1;
+}
+static int in_range(const CeCtx *x, uint32_t r, uint32_t pc24) {
+  const CeRange *g = &x->mod->range[r];
+  if (x->woff[r] >= 0) { const int w = wram_off(pc24); return w >= 0 && (uint32_t)w - (uint32_t)x->woff[r] < g->length; }
+  return ((pc24 - g->base) & 0xffffffu) < g->length;
+}
+static void hit(CeCtx *x, uint32_t r) {
+  x->gen[r]++;
+  if (x->running && in_range(x, r, x->pc24)) { x->exit_req = 1; x->limit = 0; }
+}
+const uint8_t *ce_wram_code_bits(const CeCtx *x) { return x->code_bits; }
+void ce_wram_written(CeCtx *x, uint32_t off) {
+  for (uint32_t r = 0; r < x->mod->nrange; r++) {
+    if (x->woff[r] < 0) continue;
+    const CeRange *g = &x->mod->range[r];
+    if (off == 0xffffffffu) { hit(x, r); continue; }
+    const uint32_t i = off - (uint32_t)x->woff[r];
+    if (i < g->length && !(g->live && g->live[i])) hit(x, r);
+  }
+}
 static uint8_t trk_read(void *ctx, uint32_t a) { CeCtx *x = ctx; return x->inner.read(x->inner.ctx, a); }
 static bool trk_peek(void *ctx, uint32_t a, uint8_t *o) { CeCtx *x = ctx; return x->inner.peek(x->inner.ctx, a, o); }
 static void trk_write(void *ctx, uint32_t a, uint8_t v) {
   CeCtx *x = ctx;
-  for (uint32_t r = 0; r < x->mod->nrange; r++) {
-    const CeRange *g = &x->mod->range[r];
-    if (a - g->base < g->length && !(g->live && g->live[a - g->base])) { x->gen[r]++; if (x->running) { x->exit_req = 1; x->limit = 0; } }
-  }
   x->inner.write(x->inner.ctx, a, v);
+  const int w = wram_off(a & 0xffffffu);
+  if (w >= 0) { if (!x->wram_ext && (x->code_bits[w >> 3] >> (w & 7) & 1)) ce_wram_written(x, (uint32_t)w); return; }
+  for (uint32_t r = 0; r < x->mod->nrange && x->nrom_ranges; r++) {
+    const CeRange *g = &x->mod->range[r];
+    if (x->woff[r] < 0 && a - g->base < g->length && !(g->live && g->live[a - g->base])) hit(x, r);
+  }
+}
+void ce_track_wram_externally(CeCtx *x) {
+  x->wram_ext = 1;
+  if (!x->nrom_ranges && x->c && x->c->bus.ctx == x) x->c->bus = x->inner;   /* nothing left for the wrapper: the board's bus as it was */
 }
 
 static int range_ok(CeCtx *x, int r) {
@@ -63,12 +98,21 @@ int ce_bind(CeCtx *x, const CeModule *mod, CoreSched *s, CoreMember *m, CoreScpu
     return 0;
   }
   x->gen = calloc(mod->nrange + 1, sizeof *x->gen); x->gen_ok = calloc(mod->nrange + 1, sizeof *x->gen_ok);
+  x->woff = calloc(mod->nrange + 1, sizeof *x->woff); x->code_bits = calloc(0x20000 / 8, 1);
   x->mrec = calloc(CE_MAX_BLOCK_MEMBERS, sizeof *x->mrec); x->mdef_member = calloc(CE_MAX_BLOCK_MEMBERS, sizeof *x->mdef_member);
   x->edge = calloc(CE_EDGE_CAP, sizeof *x->edge); x->edge_cap = CE_EDGE_CAP;
   const uint32_t nb = mod->table ? mod->table->block_count : 0;
   x->bound = calloc(2 * (size_t)nb + 1, sizeof *x->bound);
-  if (!x->gen || !x->gen_ok || !x->mrec || !x->mdef_member || !x->edge || !x->bound) { ce_unbind(x); return 0; }
-  for (uint32_t r = 0; r < mod->nrange; r++) x->gen_ok[r] = ~0u;   /* not verified yet */
+  if (!x->gen || !x->gen_ok || !x->woff || !x->code_bits || !x->mrec || !x->mdef_member || !x->edge || !x->bound) { ce_unbind(x); return 0; }
+  for (uint32_t r = 0; r < mod->nrange; r++) {
+    x->gen_ok[r] = ~0u;   /* not verified yet */
+    const CeRange *g = &mod->range[r];
+    const int w = wram_off(g->base);
+    /* a range wholly inside one WRAM window (bank $7E/$7F, or the low 8 KiB at a system bank) is tracked by WRAM offset */
+    x->woff[r] = w >= 0 && wram_off((g->base + (g->length ? g->length - 1 : 0)) & 0xffffffu) == w + (int)(g->length ? g->length - 1 : 0) ? w : -1;
+    if (x->woff[r] < 0) { x->nrom_ranges++; continue; }
+    for (uint32_t i = 0; i < g->length; i++) if (!(g->live && g->live[i])) { const uint32_t o = (uint32_t)w + i; x->code_bits[o >> 3] |= (uint8_t)(1u << (o & 7)); }
+  }
   /* block bounds: the composition at every member's full runtime extras (the most cycles it can take), per MEMSEL; 0 when it cannot be composed */
   const QmShapeTable *t = qm_shape_of(&c->part, QM_SHAPE_INSN);
   for (uint32_t b = 0; b < nb; b++) {
@@ -89,8 +133,8 @@ int ce_bind(CeCtx *x, const CeModule *mod, CoreSched *s, CoreMember *m, CoreScpu
 
 void ce_unbind(CeCtx *x) {
   if (x->c && x->inner.read) x->c->bus = x->inner;
-  free(x->gen); free(x->gen_ok); free(x->mrec); free(x->mdef_member); free(x->edge); free(x->bound);
-  x->gen = x->gen_ok = NULL; x->mrec = NULL; x->mdef_member = NULL; x->edge = NULL; x->bound = NULL; x->inner.read = NULL;
+  free(x->gen); free(x->gen_ok); free(x->woff); free(x->code_bits); free(x->mrec); free(x->mdef_member); free(x->edge); free(x->bound);
+  x->gen = x->gen_ok = NULL; x->woff = NULL; x->code_bits = NULL; x->mrec = NULL; x->mdef_member = NULL; x->edge = NULL; x->bound = NULL; x->inner.read = NULL;
 }
 
 int ce_lookup(const CeCtx *x, uint32_t pc24, int e, int m, int xf) {
@@ -115,6 +159,7 @@ int ce_enter(CeCtx *x) {
   if (l < 0) { x->st.exits[CE_EXIT_NO_ENTRY]++; return CE_EXIT_NO_ENTRY; }
   if (!range_ok(x, x->mod->label[l].range)) { x->st.exits[CE_EXIT_GENERATION]++; return CE_EXIT_GENERATION; }
   x->limit = 0;   /* the first member's compare fires: its start is an instruction start like any other (service, interrupts) */
+  x->exit_req = 0;   /* a request left by an exit through another path: its write was before this entry's range check */
   x->running = 1;
   const int r = x->mod->run(x, (uint32_t)l);
   x->running = 0;

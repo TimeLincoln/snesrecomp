@@ -486,7 +486,7 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
         for n, im in enumerate(prog.ram.images):
             if im.compiled:
                 img_range[n] = len(ranges)
-                ranges.append((im.base, bytes(im.data)))
+                ranges.append((im.addr, bytes(im.data)))
 
     def range_of(pc24: int, image: Optional[int]) -> int:
         if image is not None:

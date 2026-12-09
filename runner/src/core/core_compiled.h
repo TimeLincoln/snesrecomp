@@ -86,6 +86,10 @@ typedef struct CeCtx {
   /* tracked code */
   CoreBus inner;                      /* the S-CPU's bus before ce_bind wrapped it */
   uint32_t *gen, *gen_ok;             /* per range: write generation, and the generation the bytes were last verified at */
+  int32_t *woff;                      /* per range: its WRAM offset (tracked through code_bits), or -1 (scanned by the bus wrapper) */
+  uint8_t *code_bits;                 /* one bit per WRAM byte of a tracked range (live operand bytes excluded) */
+  uint32_t nrom_ranges;               /* ranges outside WRAM */
+  int wram_ext;                       /* WRAM writes are notified by the board (ce_track_wram_externally), not seen by the wrapper */
   int running;                        /* the module is running (a store onto tracked code requests an exit) */
   int exit_req;
   /* hooks (tests): called at every member's begin and end when the module is built with CE_EDGE_HOOK; stop = exit at the next edge */
@@ -98,6 +102,13 @@ typedef struct CeCtx {
  * wrapper that tracks writes into the module's ranges, the block bounds. 0 on failure (ABI, unknown behavior model, no memory). */
 int ce_bind(CeCtx *x, const CeModule *mod, CoreSched *s, CoreMember *m, CoreScpu *c);
 void ce_unbind(CeCtx *x);
+/* Tracked code in WRAM (designs/core-capture.md §3.3): the bitmap of tracked WRAM bytes, and the notify for a write onto one (off: the WRAM
+ * offset, or 0xffffffff: every range, a state load). A write bumps the hit ranges' generations; while the module runs it asks for an exit at the
+ * next edge only when it hits the range of the member in progress. ce_track_wram_externally: the board calls ce_wram_written for every WRAM
+ * write path (core_board_watch_wram); the bus wrapper stops looking at WRAM (and is removed when no range lies outside WRAM). */
+const uint8_t *ce_wram_code_bits(const CeCtx *x);
+void ce_wram_written(CeCtx *x, uint32_t off);
+void ce_track_wram_externally(CeCtx *x);
 /* The label of (pc24, e, m, x), or -1. */
 int ce_lookup(const CeCtx *x, uint32_t pc24, int e, int m, int xf);
 /* Whether the machine's state has an entry (and its range's bytes are the compiled ones: verified on demand). */

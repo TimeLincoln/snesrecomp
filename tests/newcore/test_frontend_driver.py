@@ -77,7 +77,7 @@ def test_reasons_ram_images_and_hle(tmp_path):
     code = {0x8000: CLC_XCE + bytes([0x22, 0x00, 0x20, 0x7E, 0x20, 0x30, 0x80, STP]), 0x8030: bytes([NOP, RTS])}
     rom, cfg = write_inputs(tmp_path, code, bank00="hle_func 8030 helper\n", files={"ram_images.cfg": line + "\n"})
     rep = fe.run(rom, cfg, str(tmp_path / "out"))
-    assert rep["ram_images"] == [{"space": "wram", "base": 0x7E2000, "length": 2, "fnv1a64": f"{bt.fnv1a64(data):016x}", "compiled": True,
+    assert rep["ram_images"] == [{"space": "wram", "base": 0x7E2000, "exec_bank": None, "length": 2, "fnv1a64": f"{bt.fnv1a64(data):016x}", "compiled": True,
                                   "entries": 1}]
     assert rep["ram_overlays"] == 0
     assert rep["reasons"]["instructions"].get("hle_no_time_model", 0) >= 1

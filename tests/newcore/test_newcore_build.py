@@ -141,10 +141,58 @@ def test_force_lle_ignored_on_vector_entries(tmp_path):
     assert rep["frontend"]["reasons"]["instructions"] == {} and rep["frontend"]["variants"]["interpreted"] == 0
 
 
-def test_force_lle_elsewhere_stays(tmp_path):
-    """force_lle on code no vector points at (the JSR target $8020) is honored: interpreted, nothing reported."""
-    r, out, _ = build(tmp_path, "--no-so", cfg="force_lle 008020\n")
+def test_force_lle_elsewhere_ignored(tmp_path):
+    """Every cfg force_lle is ignored by the new pipeline (user decision 2026-12-09, designs/core-capture.md G8): the JSR target $8020 is
+    compiled; each one is printed and listed in build.json "force_lle" (vector targets stay under "vector_entries")."""
+    r, out, _ = build(tmp_path, "--no-so", cfg="force_lle 008020\nforce_lle 008000\n")
     assert r.returncode == 0, r.stderr + r.stdout
     rep = json.load(open(os.path.join(out, "build.json")))
-    assert rep["vector_entries"] == {"force_lle_ignored": 0, "pc24": []} and "force_lle ignored" not in r.stdout
-    assert rep["frontend"]["reasons"]["instructions"].get("lle_only", 0) > 0 and "008020" not in module_c(out)
+    assert rep["vector_entries"] == {"force_lle_ignored": 1, "pc24": [0x8000]}
+    assert rep["force_lle"] == {"ignored": 1, "pc24": [0x8020]} and rep["frontend"]["force_lle"] == rep["force_lle"]
+    assert "force_lle ignored at $008020" in r.stdout
+    assert rep["frontend"]["reasons"]["instructions"].get("lle_only", 0) == 0 and "008020" in module_c(out)
+
+
+def test_roots_with_e(tmp_path):
+    """--roots FILE (PC24:M:X:E per line, the capture's roots.txt, G6): each root is analyzed (the analyzer gets PC24:M:X) and compiled
+    with its E; a root given with both E values gets both."""
+    code = dict(CODE)
+    code[0x8060] = bytes([0xE8, 0xE8, 0x6B])                      # INX INX RTL: reached by nothing static
+    roots = os.path.join(str(tmp_path), "roots.txt")
+    os.makedirs(str(tmp_path), exist_ok=True)
+    with open(roots, "w") as fh:
+        fh.write("008060:1:1:1\n008060:1:1:0\n# comment\n\n")
+    rom = os.path.join(str(tmp_path), "rom.sfc")
+    with open(rom, "wb") as fh:
+        fh.write(synth.lorom(code, nmi=0x8040))
+    out = os.path.join(str(tmp_path), "out")
+    r = subprocess.run([sys.executable, "-I", SCRIPT, "--rom", rom, "--out-dir", out, "--no-so", "--roots", roots], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr + r.stdout
+    c = module_c(out)
+    lines = [ln for ln in c.splitlines() if "/* 008060 " in ln]
+    assert any("E1 M1 X1" in ln for ln in lines) and any("E0 M1 X1" in ln for ln in lines)
+    rep = json.load(open(os.path.join(out, "build.json")))
+    assert rep["roots"] == {"file": roots, "roots": 2}
+    bad = os.path.join(str(tmp_path), "bad.txt")
+    with open(bad, "w") as fh:
+        fh.write("008060:1:1\n")
+    r = subprocess.run([sys.executable, "-I", SCRIPT, "--rom", rom, "--out-dir", out, "--no-so", "--roots", bad], capture_output=True, text=True)
+    assert r.returncode != 0 and "PC24:M:X:E" in r.stderr
+
+
+def test_ram_image_at_a_mirror_bank(tmp_path):
+    """A RAM image with exec=00 compiles at bank $00: its labels and its tracked range are at the execution address."""
+    data = bytes([0xE8, 0x6B])
+    h = 0xCBF29CE484222325
+    for x in data:
+        h = ((h ^ x) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    d = os.path.join(str(tmp_path), "cfg")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "ram_images.cfg"), "w") as fh:
+        fh.write(f"ram_routine wram:7E0100 M1X1 {h:016x} {data.hex()} entries=000100:M1X1 exec=00\n")
+    r, out, _ = build(tmp_path, "--no-so", cfg="")
+    assert r.returncode == 0, r.stderr + r.stdout
+    c = module_c(out)
+    assert "/* 000100 E8" in c and "{ 0x000100u, 2u," in c and "7E0100" not in c
+    rep = json.load(open(os.path.join(out, "build.json")))
+    assert [(i["base"], i["exec_bank"]) for i in rep["frontend"]["ram_images"]] == [(0x7E0100, 0)]

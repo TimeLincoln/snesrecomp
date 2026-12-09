@@ -22,6 +22,30 @@ def test_parse_v2_and_v1():
     assert (r.base, r.entries, r.hash64) == (0x7E3000, ((0x7E3000, 0, 1),), bt.fnv1a64(bytes.fromhex("a9018510")))
 
 
+def test_exec_bank():
+    """exec=<bank> (designs/core-capture.md G4): the image runs at its WRAM mirror in that bank; entries are execution addresses there,
+    the image's address (block table, tracked range) is the execution address, its identity stays the WRAM base."""
+    r = ri.parse_line(f"ram_routine wram:7E0100 M1X1 {H} {BYTES} entries=000100:M1X1,000104:M1X0 exec=00")
+    assert (r.base, r.exec_bank, r.entries) == (0x7E0100, 0x00, ((0x000100, 1, 1), (0x000104, 1, 0)))
+    r2 = ri.parse_line(f"ram_routine wram:7E0100 M1X1 {H} {BYTES} exec=80")
+    assert r2.entries == ((0x800100, 1, 1),)
+    sel = ri.select([r])
+    assert sel.images[0].addr == 0x000100 and sel.image_at(0x000104) == 0 and sel.image_at(0x7E0104) is None
+    assert ri.select([r, r2]).overlays == [r2]                                   # the same WRAM bytes at another bank: an overlay
+
+
+@pytest.mark.parametrize("line", [
+    f"ram_routine wram:7E3000 M1X1 {H} {BYTES} exec=00",                          # not in the low 8 KiB of bank $7E
+    f"ram_routine wram:7F0100 M1X1 {H} {BYTES} exec=80",                          # bank $7F has no mirror
+    f"ram_routine wram:7E0100 M1X1 {H} {BYTES} exec=40",                          # not a system bank
+    f"ram_routine wram:7E0100 M1X1 {H} {BYTES} entries=7E0100:M1X1 exec=00",      # entry not at the execution bank
+    f"ram_routine wram:7E0100 M1X1 {H} {BYTES} exec=00 exec=00",                  # twice
+])
+def test_exec_refusals(line):
+    with pytest.raises(ValueError):
+        ri.parse_line(line)
+
+
 @pytest.mark.parametrize("line", [
     f"ram_routine wram:7E2000 M1X1 00112233445566ff {BYTES}",                     # hash does not match the bytes
     f"ram_routine wram:002000 M1X1 {H} {BYTES}",                                  # WRAM base not in $7E/$7F

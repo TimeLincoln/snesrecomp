@@ -261,6 +261,9 @@ pub struct RelocRegion {
     pub rom_bank: u8,
     pub rom_off: u16,
     pub length: u32,
+    /// Some(off): the source bytes are at this byte offset of the (extended) ROM image, outside every ROM bank: how RAM images are
+    /// placed (designs/core-capture.md G5; a 4 MiB LoROM has no bank left past its ROM). None: (rom_bank, rom_off) through the map.
+    pub file_off: Option<u32>,
 }
 
 impl RelocRegion {
@@ -271,7 +274,12 @@ impl RelocRegion {
             rom_bank: (rom_bank & 0xFF) as u8,
             rom_off: (rom_off & 0xFFFF) as u16,
             length,
+            file_off: None,
         }
+    }
+    /// A region whose bytes sit at `file_off` of the ROM image (appended past the ROM; no ROM bank names them).
+    pub fn at_file_offset(ram_bank: u32, ram_addr: u32, file_off: u32, length: u32) -> Self {
+        RelocRegion { file_off: Some(file_off), ..RelocRegion::new(ram_bank, ram_addr, 0, 0, length) }
     }
 }
 
@@ -306,6 +314,9 @@ pub fn addr_to_rom_offset(
 ) -> usize {
     if let Some(r) = addr_in_reloc_region(bank, addr, regions) {
         let delta = (addr & 0xFFFF) - (r.ram_addr as u32);
+        if let Some(off) = r.file_off {
+            return off as usize + delta as usize;
+        }
         return rom_offset(mapping, r.rom_bank as u32, r.rom_off as u32) + delta as usize;
     }
     rom_offset(mapping, bank, addr)
@@ -350,6 +361,15 @@ mod tests {
         );
         // Outside the region (different bank) falls back to lorom_offset.
         assert!(addr_in_reloc_region(0x00, 0x8000, &regions).is_none());
+    }
+
+    #[test]
+    fn reloc_at_file_offset() {
+        // a RAM image appended past a 4 MiB LoROM: its bytes are named by file offset, not by a ROM bank
+        let regions = vec![RelocRegion::at_file_offset(0x00, 0x0100, 0x40_0010, 6)];
+        assert_eq!(addr_to_rom_offset(RomMapping::LoRom, 0x00, 0x0103, &regions), 0x40_0013);
+        assert_eq!(addr_to_rom_offset(RomMapping::HiRom, 0x00, 0x0100, &regions), 0x40_0010);
+        assert!(addr_in_reloc_region(0x7E, 0x0100, &regions).is_none());
     }
 
     #[test]

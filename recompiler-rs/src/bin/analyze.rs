@@ -110,6 +110,8 @@ struct Inputs {
     unproven_calls: bool,
     /// `--vector-entries`: the CPU vector targets whose cfg force_lle was dropped (bank-$00 PCs, sorted); None without the flag.
     vector_force_lle_ignored: Option<Vec<u32>>,
+    /// `--ignore-cfg-force-lle`: every cfg force_lle PC dropped (sorted); None without the flag.
+    cfg_force_lle_ignored: Option<Vec<u32>>,
     rom_image_size: usize,
     cfgs: Vec<BankCfg>,
     roots: BTreeSet<VariantKey>,
@@ -310,6 +312,9 @@ fn apply_vector_entries(inputs: &mut Inputs, rom: &[u8], mapping: RomMapping) ->
     }
     ignored
 }
+
+/// The file offset RAM images are placed at (or past): above every offset a ROM map produces (24-bit addresses).
+const IMAGE_FILE_BASE: usize = 0x0100_0000;
 
 fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool, ram_images: bool) -> Result<Inputs, String> {
     let rom_image_size = rom.len();
@@ -589,32 +594,23 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool, ram_image
     let all_images: Vec<_> = cfgs.iter().flat_map(|cfg| cfg.ram_routines.iter().cloned()).collect();
     let (accepted_images, _overlay_images) = select_ram_images(&all_images);
     for rr in accepted_images.iter().filter(|rr| rr.space == 0) {   // SA-1 I-RAM/BW-RAM images are tracked, not decoded
-        let ram_bank = (rr.pc24 >> 16) & 0xFF;
-        let ram_addr = rr.pc24 & 0xFFFF;
-        // Images are packed (16-byte aligned) into synthetic banks; one never crosses a bank end, so the decoder's linear read of
-        // (synth_bank, rom_off + i) stays inside it. A fresh image starts at the next $8000 boundary only when it does not fit.
-        let mut at = (rom.len() + 0xF) & !0xFusize;
-        if at % 0x8000 + rr.bytes.len() + 8 > 0x8000 {
-            at = (at + 0x7FFF) & !0x7FFFusize;
+        // The image runs at its execution address (its WRAM address, or its mirror in a system bank: exec=<bank>). Its bytes are
+        // appended past the ROM (16-byte aligned, an 8-byte guard after each so a decoder tail over-read stays inside the vec) and
+        // named by their file offset, not by a ROM bank: any map and any ROM size can hold them (designs/core-capture.md G5). They start
+        // at 16 MiB or later: no map's (bank, address) -> offset reaches there, so a ROM address past the ROM's end (a 4 MiB LoROM's
+        // $40-$7D:0000-$7FFF, an unmapped bank) never decodes an image's bytes; the vec's gap is zeros.
+        let exec = rr.exec_base();
+        let at = (rom.len().max(IMAGE_FILE_BASE) + 0xF) & !0xFusize;
+        if at + rr.bytes.len() + 8 > IMAGE_FILE_BASE + 0x0040_0000 {
+            return Err(format!("ram_routine {:06X}: the images do not fit past the ROM", rr.pc24));
         }
         rom.resize(at, 0);
-        let synth_bank = (at / 0x8000) as u32;
-        let synth_off = 0x8000 + (at % 0x8000) as u32;
-        if synth_bank >= 0x80 {
-            return Err(format!(
-                "ram_routine {:06X}: synthetic ROM bank ${synth_bank:02X} exceeds LoROM range",
-                rr.pc24
-            ));
-        }
         rom.extend_from_slice(&rr.bytes);
-        // Guard pad (outside the reloc region) so a decoder tail over-read
-        // near the terminator can't index past the ROM vec.
         rom.extend_from_slice(&[0u8; 8]);
-        reloc_regions.push(RelocRegion::new(
-            ram_bank,
-            ram_addr,
-            synth_bank,
-            synth_off,
+        reloc_regions.push(RelocRegion::at_file_offset(
+            exec >> 16,
+            exec & 0xFFFF,
+            at as u32,
             rr.bytes.len() as u32,
         ));
         for (e_pc24, e_m, e_x) in rr.entry_variants() {
@@ -631,6 +627,7 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool, ram_image
         hle_entries,
         unproven_calls: false,
         vector_force_lle_ignored: None,
+        cfg_force_lle_ignored: None,
         cfg_index,
         authority_bytes,
         authority_data,
@@ -1436,7 +1433,9 @@ fn analyze(
     ),
     String,
 > {
-    let mapping = detect_rom_mapping(rom);
+    // the map of the ROM's own bytes: RAM images appended past them must not change it (a 4 MiB LoROM is not an S-DD1 ExLoROM)
+    let own = if inputs.rom_image_size == 0 { rom.len() } else { inputs.rom_image_size.min(rom.len()) };
+    let mapping = detect_rom_mapping(&rom[..own]);
     let mut active_exact = inputs.declared_exit_modes.clone();
     let mut active_sets: HashMap<(u32, u8, u8), Vec<(u8, u8)>> = inputs.declared_exit_sets.clone();
     let mut unstable_exact = HashSet::new();
@@ -2099,6 +2098,9 @@ fn manifest_json(
     if let Some(ignored) = &inputs.vector_force_lle_ignored {
         out["vector_entries"] = json!({"force_lle_ignored": ignored});
     }
+    if let Some(ignored) = &inputs.cfg_force_lle_ignored {
+        out["force_lle_ignored"] = json!(ignored);
+    }
     out
 }
 
@@ -2188,8 +2190,24 @@ fn parse_pc24(value: &str, flag: &str) -> Result<u32, String> {
         .map_err(|_| format!("invalid {flag} PC {value:?}"))
 }
 
+/// The argument list with every `--flag=value` split into `--flag` `value` (the two forms are the same; the `=` form of a value
+/// option used to be ignored without an error).
+fn split_flag_values(raw: impl Iterator<Item = String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for a in raw {
+        match a.split_once('=') {
+            Some((f, v)) if f.starts_with("--") && f.len() > 2 => {
+                out.push(f.to_string());
+                out.push(v.to_string());
+            }
+            _ => out.push(a),
+        }
+    }
+    out
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = split_flag_values(std::env::args());
     let rom_path = arg_value(&args, "--rom").expect("--rom required");
     let cfg_dir = arg_value(&args, "--cfg-dir").expect("--cfg-dir required");
     let manifest_path = arg_value(&args, "--manifest").expect("--manifest required");
@@ -2224,6 +2242,7 @@ fn main() {
         !has_arg(&args, "--no-ram-images"),
     )
     .expect("load cfgs");
+    let cfg_force_lle = inputs.force_lle.clone();
     inputs.unproven_calls = has_arg(&args, "--unproven-calls");
     for value in arg_values(&args, "--root")
         .into_iter()
@@ -2233,22 +2252,46 @@ fn main() {
             .roots
             .insert(parse_root(&value).expect("parse --root"));
     }
+    let mut cli_force_lle = BTreeSet::new();
     for value in arg_values(&args, "--force-lle")
         .into_iter()
         .chain(arg_file_values(&args, "--force-lle-file"))
     {
         let pc24 = parse_pc24(&value, "--force-lle").expect("parse --force-lle");
         inputs.force_lle.insert(pc24);
+        cli_force_lle.insert(pc24);
         if let Some(mirror) = mirror_pc24(mapping, pc24) {
             inputs.force_lle.insert(mirror);
+            cli_force_lle.insert(mirror);
         }
     }
     if has_arg(&args, "--vector-entries") {
-        let ignored = apply_vector_entries(&mut inputs, &rom, mapping);
+        let image_size = inputs.rom_image_size;   // the ROM's own bytes: the vectors' header, not the RAM images past it
+        let ignored = apply_vector_entries(&mut inputs, &rom[..image_size], mapping);
         for pc in &ignored {
             println!("analysis: force_lle ignored on vector entry ${pc:06X}");
         }
         inputs.vector_force_lle_ignored = Some(ignored);
+    }
+    if has_arg(&args, "--ignore-cfg-force-lle") {
+        // the new pipeline (designs/core-capture.md G8): every force_lle of the cfgs is dropped (one given on the command line stays);
+        // each cfg line is listed (its execution mirror goes with it)
+        let declared: BTreeSet<u32> = inputs.cfgs.iter().flat_map(|c| c.force_lle.iter().map(|p| p & 0xFFFFFF)).collect();
+        let mut ignored = Vec::new();
+        for pc in declared {
+            let mirror = mirror_pc24(mapping, pc);
+            let mut hit = false;
+            for p in std::iter::once(pc).chain(mirror) {
+                if cfg_force_lle.contains(&p) && !cli_force_lle.contains(&p) {
+                    hit |= inputs.force_lle.remove(&p);
+                }
+            }
+            if hit {
+                println!("analysis: cfg force_lle ignored at ${pc:06X}");
+                ignored.push(pc);
+            }
+        }
+        inputs.cfg_force_lle_ignored = Some(ignored);
     }
     inputs
         .roots

@@ -34,6 +34,14 @@
 #include "cart.h"
 
 struct CoreBoard;
+/* WRAM write notification (designs/core-capture.md §3.3, G1): every path that writes a WRAM byte (a CPU store through the bus, a CPU write to
+ * the $2180 port, general DMA A->B to $2180 and B->A into WRAM, HDMA both ways) tests the byte's bit in `bits` (one bit per WRAM byte) and
+ * calls `fn` when it is set, after the byte is written; a state load calls it once with off = CORE_WRAM_ALL. kind: CORE_WK_*; src: the
+ * A-bus address a DMA/HDMA byte came from (A->B), the B-bus register ($21xx) it was read from (B->A), 0 for the CPU (the writer is the
+ * S-CPU's last_pc24). One load and one test per write when nothing is watched (the bitmap is all zero). */
+enum { CORE_WK_NONE = 0, CORE_WK_CPU, CORE_WK_CPU_PORT, CORE_WK_DMA_PORT, CORE_WK_DMA_A, CORE_WK_HDMA_PORT, CORE_WK_HDMA_A, CORE_WK_LOAD, CORE_WK_COUNT };
+#define CORE_WRAM_ALL 0xffffffffu
+typedef void CoreWramNotify(void *ctx, uint32_t off, unsigned kind, uint32_t src);
 /* A general DMA ($420B) as a halt of the S-CPU (spec 3.4, 4.7): its apply publishes the DMA as a nested unit through the segment driver, so a
  * refresh (or HDMA) due inside cuts it at the DMA shape's landing edges; its length is known after that (the stretch). */
 typedef struct CoreDmaHalt { CoreHaltEvent h; struct CoreBoard *b; uint64_t len, inner; uint8_t channels, applied; } CoreDmaHalt;   /* inner: the refreshes inside it */   /* HDMA: channels = 0 init, 1 line; before it is applied its length is predicted (the S-CPU's access clock asks it placed at its edge) */
@@ -86,6 +94,8 @@ typedef struct CoreBoard {
   void (*tap)(void *ctx, QmKind kind, uint64_t due); void *tap_ctx;   /* optional: every interrupt event the board schedules (tests, traces); not state */
   CoreBus bus;              /* the bus the S-CPU wrapper is created on */
   uint8_t dry;              /* a prediction is running (a halt's apply under a snapshot): no bus effects */
+  const uint8_t *wbits;     /* WRAM bytes watched (0x20000 bits; never NULL: a zero bitmap when nothing is) */
+  CoreWramNotify *wfn; void *wctx;
   struct CoreBoard *snap;   /* the snapshot buffer of predictions (allocated on first use) */
 } CoreBoard;
 
@@ -104,4 +114,6 @@ void core_board_attach_sched(CoreBoard *b, struct CoreSched *s);
  * were; later ones take these. */
 void core_board_set_pads(CoreBoard *b, const uint16_t word[2], uint64_t t);
 void core_board_free(CoreBoard *b);
+/* Watch WRAM writes (above): bits NULL = none. Not state (a load keeps it). */
+void core_board_watch_wram(CoreBoard *b, const uint8_t *bits, CoreWramNotify *fn, void *ctx);
 #endif
