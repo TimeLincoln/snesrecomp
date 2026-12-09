@@ -1,5 +1,7 @@
 /* The SA-1 instruction tables of the bsnes and fpga models (shapes/sa1_insn_shapes.c):
- *  1. every instruction key (opcode x mode x extras) is the shared 65816 cycle list (shape65), under both models;
+ *  1. every instruction key (opcode x mode x extras) is the shared 65816 cycle list (shape65) except where the behavior model's own sequences differ (user decision
+ *     2026-12-09: each SA-1 table is built from its behavior's sequences): every differing key is listed with the override that makes it, and the set equals the
+ *     keys where that behavior's S-CPU table differs from bsnes's (an independent build); bsnes none, fpga WAI, mesence its four groups;
  *  2. the interrupt entries: fpga = the shared entry (its two vector reads are cycles); bsnes = the shared entry without its two vector reads (bsnes
  *     SA1::interrupt takes the vector from r.vector: no bus cycle); mesence answers from the mesence table (sa1_mesence.c);
  *  3. the step edges: row 0 at the start, any event, a member end; one empty row per later cycle start; the length 2 master clocks per cycle;
@@ -11,6 +13,7 @@
 #include "snes/shapes/sa1_insn_shapes.h"
 #include "snes/shapes/sa1_mesence.h"
 #include "snes/shapes/device_shapes.h"
+#include "snes/shape_model.h"
 
 #define PIN_BSNES 0x8d86c318b4992120ull
 #define PIN_FPGA 0xa119bbe4c7e78e95ull
@@ -27,14 +30,35 @@ int main(void) {
   static ShapeModel ref = { .name = "sa1.insn.test", .bus = bus, .nbus = 1, .internal_clocks = 2 };
   const Shape65Table *base = shape65_for(&ref);
   EXPECT(base != NULL, "the shared lists");
-  unsigned insn_diff = 0, keys = 0;
-  for (unsigned op = 0; op < 256; op++) for (unsigned mode = 0; mode < AOT_MODES; mode++) for (unsigned x = 0; x < 8; x++) {
-    const uint32_t key = S65_KEY(op, mode, S65_CLS_INSN, 0);
-    const S65Shape *s = shape65_lookup(base, key, x), *b = sa1_insn_lookup(SHAPE_REF_BSNES, key, x), *f = sa1_insn_lookup(SHAPE_REF_FPGA, key, x);
-    keys++;
-    if (!s || !b || !f || !same(&s->sh, &b->sh) || !same(&s->sh, &f->sh)) insn_diff++;
+  unsigned keys = 0;
+  static const char *const names[3] = { "bsnes", "fpga", "mesence" };
+  const Shape65Table *scpu_bsnes = shape65_for(shape_model_find("bsnes"));
+  for (int r = 0; r < 3; r++) {
+    const ShapeRef ref = r == 0 ? SHAPE_REF_BSNES : r == 1 ? SHAPE_REF_FPGA : SHAPE_REF_MESENCE;
+    const Shape65Table *scpu = shape65_for(shape_model_find(names[r]));
+    S65Override ov[16]; const unsigned nov = sa1_insn_behavior_overrides(names[r], ov, 16);
+    unsigned diff = 0, unexplained = 0, mismatch_scpu = 0;
+    for (unsigned op = 0; op < 256; op++) for (unsigned mode = 0; mode < AOT_MODES; mode++) for (unsigned x = 0; x < 8; x++) {
+      const uint32_t key = S65_KEY(op, mode, S65_CLS_INSN, 0);
+      const S65Shape *sh = shape65_lookup(base, key, x), *t = sa1_insn_lookup(ref, key, x);
+      if (r == 0) keys++;
+      if (!sh || !t) { if (sh != t) unexplained++; continue; }
+      const int d = !same(&sh->sh, &t->sh);
+      const S65Shape *a = shape65_lookup(scpu_bsnes, key, x), *b = shape65_lookup(scpu, key, x);
+      const int ds = a && b && !same(&a->sh, &b->sh);
+      if (d != ds) mismatch_scpu++;
+      if (!d) continue;
+      diff++;
+      const char *why = NULL;
+      for (unsigned k = 0; k < nov && !why; k++) if ((ov[k].modes >> mode) & 1u) for (unsigned q = 0; q < ov[k].nops; q++) if (ov[k].ops[q] == op) why = ov[k].name;
+      if (!why) unexplained++;
+      if (x == 0) printf("  [%s] op %02x mode %u: %u -> %u cycles (%s)\n", names[r], op, mode, sh->sh.n, t->sh.n, why ? why : "UNEXPLAINED");
+    }
+    printf("  [%s] %u keys differ from the shared lists (%u overrides of the behavior axis)\n", names[r], diff, nov);
+    EXPECT(unexplained == 0, "every differing key is the behavior's named override");
+    EXPECT(mismatch_scpu == 0, "the same keys differ as in the behavior's S-CPU table");
+    EXPECT(r == 0 ? diff == 0 : diff > 0, "bsnes: none; fpga and mesence: their overrides");
   }
-  EXPECT(insn_diff == 0, "every instruction key is the shared cycle list under bsnes and fpga");
   for (unsigned cls = S65_CLS_IRQ; cls <= S65_CLS_NMI; cls++) for (unsigned mode = 0; mode < AOT_MODES; mode++) {
     const uint32_t key = S65_KEY(0, mode, cls, 0);
     const S65Shape *s = shape65_lookup(base, key, 0), *b = sa1_insn_lookup(SHAPE_REF_BSNES, key, 0), *f = sa1_insn_lookup(SHAPE_REF_FPGA, key, 0);

@@ -18,4 +18,7 @@ unsigned sa1_insn_extras_mask(uint8_t op, unsigned mode);                       
 const QmShapeTable *sa1_insn_descriptor(ShapeRef ref);                               /* bsnes / fpga: "65816.sa1.bsnes" / ".fpga"; mesence: sa1_mesence_insn_descriptor */
 uint64_t sa1_insn_hash(ShapeRef ref);
 int sa1_insn_register(void);                                                         /* ("sa1", bsnes and fpga, QM_SHAPE_INSN): 0 on success */
+/* The behavior-axis 65816 overrides of the registered model `model` (shape_models_builtin.c, mesence_model.inc), copied into buf: the cycle lists each SA-1
+ * table is built with (its behavior's own sequences). Returns the count. */
+unsigned sa1_insn_behavior_overrides(const char *model, S65Override *buf, unsigned cap);
 #endif
