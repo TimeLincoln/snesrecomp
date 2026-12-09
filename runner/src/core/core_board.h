@@ -64,10 +64,11 @@ typedef struct CoreBoard {
     uint64_t start_cycle, start_clock; unsigned done;   /* the starting write's cycle and clock; steps applied */
   } alu;
   uint16_t joy_in[4];        /* the controllers' buttons now, as the host set them (bit 15 = B ... bit 4 = R, the serial order; core_board_set_pads) */
-  uint16_t joy_read[4];      /* the buttons this frame's auto-joypad read shifts in: joy_in at its latch */
+  uint16_t joy_read[4];      /* the buttons this frame's auto-joypad read shifts in: joy_in at its sample point (scpu_autojoy_sample) */
   uint16_t joy_reg[4];       /* $4218-$421F as of joy_at */
   uint64_t joy_start, joy_vbl;   /* this frame's auto-joypad read start (scpu_autojoy_start) and its V-blank line's start; 0 none planned */
   uint8_t joy_en;            /* 1: the read at joy_start runs ($4200 bit 0 as of joy_start), 2: not yet decided */
+  uint8_t joy_taken;         /* the running read has taken the pads (its sample point is past) */
   uint8_t joy_strobe;        /* $4016 bit 0 as written (the controllers' latch line, bsnes status.cpuLatch) */
   uint8_t joy_count[2];      /* per port: the pad's shift counter (bsnes Gamepad::counter; 16 and up: the pad returns 1) */
   uint16_t joy_latched[2];   /* per port: the buttons the pad took when its latch fell (bsnes Gamepad::latch), the serial order */

@@ -79,6 +79,9 @@ static DevEntry s_events[SCPU_E_COUNT] = {
   E(SCPU_E_LINE_RENDER, "line_render", DEV_A_LINE_START, DEV_U_MASTER, 0, DEV_F_APPROX, 75, 0, 0, 0, 0, 0,
     "fpga: not in facts/*fpga-sim*.md (no PPU render measurement). MiSTer rtl/PPU_PKG.vhd:67-79, PPU.vhd:901-935: the PPU works per dot (BG fetch from dot 0, first pixel out at "
     "BG_OUT_START dot 19); the whole-line leaf takes the line at the first pixel out: dot 19 = clock 76, a write at 75 precedes it. H_CNT's alignment to the line clock is not measured"),
+  E(SCPU_E_AUTOJOY_SAMPLE, "autojoy_sample", DEV_A_AUTOJOY_START, DEV_U_MASTER, 0, DEV_F_EXACT_ONLY, 128, 0, 0, 0, 0, 0,
+    "fpga: not in facts/dma-fpga-sim.md (it gives the busy window, not the pad sample). MiSTer rtl/CPU.vhd:1263-1316: AUTO_JOY_STRB rises with JOYRD_BUSY and falls at the next "
+    "128-clock slot (JOY_POLL_CLK, 32 x 4 clocks); the pad holds its buttons from that falling edge. = bsnes"),
 };
 
 #define U(i, nm, un, fl, due_, len_, vis_, cnt_, ed, ned, src) \
@@ -138,6 +141,8 @@ static void scpu_init(void) {
   for (unsigned i = 1; i < 17; i++) { s_joy_edges_bsnes[i].offset = 128u * (3u + 2u * (i - 1u)); s_joy_edges_bsnes[i].cut_mask = ALL; }
   s_units_bsnes[SCPU_U_AUTOJOY_READ].length = 4224; s_units_bsnes[SCPU_U_AUTOJOY_READ].edges = s_joy_edges_bsnes;
   s_units_bsnes[SCPU_U_AUTOJOY_READ].source = "bsnes cpu/timing.cpp:231-264: cleared at counter 0, a bit shifted in at each odd counter 3..33 (every 256 clocks)";
+  s_events_bsnes[SCPU_E_AUTOJOY_SAMPLE].source = "bsnes cpu/timing.cpp:228-240 (joypadEdge: counter 0 latches 1 at the read's start, counter 1, 128 clocks later, latches 0), "
+                                                 "controller/gamepad/gamepad.cpp Gamepad::latch (the buttons are sampled on the falling edge)";
   DevEntry *lr = &s_events_bsnes[SCPU_E_LINE_RENDER];
   lr->due = 512; lr->flags = 0;
   lr->source = "bsnes sfc/ppu-fast/ppu.cpp:81-99 (the default PPU, configuration.hpp:38 hacks.ppu.fast = true): main() runs scanline() at the line start, step(renderCycle()), then "
@@ -175,6 +180,8 @@ static void scpu_init(void) {
   for (unsigned i = 0; i < SCPU_E_COUNT; i++) if (!strncmp(s_events_mesence[i].source, "measured", 8) || !strncmp(s_events_mesence[i].source, "constant", 8) || !strncmp(s_events_mesence[i].source, "bsnes", 5))
     if (i != SCPU_E_AUTOJOY_BUSY) s_events_mesence[i].source = "not re-derived: the bsnes row's value kept (not read from MesenCE; no known difference)";
 #define MSRC(id, src_) s_events_mesence[id].source = (src_)
+  MSRC(SCPU_E_AUTOJOY_SAMPLE, "MesenCE InternalRegisters.cpp:82-108: strobe up at step 0, busy at step 1 (the read's start), strobe down at step 2 (start + 128); "
+       "BaseControlDevice.cpp:67-75: the pad refreshes its state on the falling edge (= bsnes)");
   MSRC(SCPU_E_ACCESS_SAMPLE, "MesenCE SnesMemoryManager.cpp:267-288 Read: speed - 4 clocks run, then the handler reads, then 4 more: a 6-clock register read samples 2 clocks into its cycle (the joypad ports, 12 clocks: 8); = the old core's value");
   MSRC(SCPU_E_SLHV_LATCH, "MesenCE SnesPpu.cpp:1833-1840,1769-1774: a $2137 read latches the beam at the access's own sample clock (only when $4201 bit 7 is set); $213C/$213D read the latched counters (:1905-1935)");
   MSRC(SCPU_E_LATCH_DOT_LONG1, "MesenCE SnesPpu.cpp:93-104 GetCycle: hClock <= 1292 -> hClock >> 2; shift 2 above (= the bsnes thresholds, transcribed in tests/shapes/mesence_events_test.c)");
@@ -234,6 +241,7 @@ uint64_t scpu_autojoy_start(DevRef r, uint64_t vbl) {
   const uint64_t from = vbl + (uint64_t)e->due;
   return from + (e->phase + e->period - from % e->period) % e->period;
 }
+uint64_t scpu_autojoy_sample(DevRef r, uint64_t vbl) { return scpu_autojoy_start(r, vbl) + (uint64_t)dev_entry(scpu_event_table(r), SCPU_E_AUTOJOY_SAMPLE)->due; }
 uint64_t scpu_autojoy_end(DevRef r, uint64_t vbl) { return scpu_autojoy_start(r, vbl) + dev_entry(scpu_event_table(r), SCPU_E_AUTOJOY_BUSY)->length; }
 int scpu_hblank(DevRef r, unsigned h) {
   const DevTable *t = scpu_event_table(r);

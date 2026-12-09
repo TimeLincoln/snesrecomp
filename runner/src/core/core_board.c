@@ -674,19 +674,20 @@ static uint8_t alu_read(CoreBoard *b, uint16_t adr, uint64_t t) {
 
 /* ---- auto-joypad (step 5): the read starts at scpu_autojoy_start of the V-blank line when $4200 bit 0 is set there (bsnes cpu/timing.cpp:212-264);
  * the unit row's edges: the first clears $4218-$421F, each later one shifts a bit in (the serial order, bit 15 first) ---- */
-static void joy_decide(CoreBoard *b, uint64_t t) {   /* $4200 bit 0 as of the start, the first time it is consulted at or after it */
-  if (b->joy_en == 2 && b->joy_start && t >= b->joy_start) {
-    b->joy_en = b->nmitimen & 1;
-    if (b->joy_en == 1) {   /* the read latches the pads (bsnes joypadEdge: latch 1, then 0) and clocks 16 bits out of each */
-      for (unsigned p = 0; p < 4; p++) b->joy_read[p] = b->joy_in[p];
-      for (unsigned p = 0; p < 2; p++) { b->joy_latched[p] = b->joy_in[p]; b->joy_count[p] = 16; }
-    }
+static void joy_decide(CoreBoard *b, uint64_t t) {   /* $4200 bit 0 as of the start, the first time it is consulted at or after it; the pads as of the sample point */
+  if (b->joy_en == 2 && b->joy_start && t >= b->joy_start) { b->joy_en = b->nmitimen & 1; b->joy_taken = 0; }
+  if (b->joy_en == 1 && !b->joy_taken && t >= scpu_autojoy_sample(dref(b), b->joy_vbl)) {
+    /* the read takes the pads when its latch falls (the model's SCPU_E_AUTOJOY_SAMPLE row) and clocks 16 bits out of each. A pad change goes through
+     * core_board_set_pads, which decides first: joy_in here is the buttons as of the sample point */
+    b->joy_taken = 1;
+    for (unsigned p = 0; p < 4; p++) b->joy_read[p] = b->joy_in[p];
+    for (unsigned p = 0; p < 2; p++) { b->joy_latched[p] = b->joy_in[p]; b->joy_count[p] = 16; }
   }
 }
 static void joy_plan(CoreBoard *b, const CoreBeam *ln) {
   if (ln->v != core_ppu_vdisp(b->ppu)) return;
   if (b->joy_start) {   /* the previous frame's read: its result stays in the registers */
-    joy_decide(b, b->joy_start);
+    joy_decide(b, scpu_autojoy_end(dref(b), b->joy_vbl));
     if (b->joy_en == 1) for (unsigned p = 0; p < 4; p++) b->joy_reg[p] = b->joy_read[p];
   }
   b->joy_vbl = ln->line_start; b->joy_start = scpu_autojoy_start(dref(b), ln->line_start); b->joy_en = 2;
@@ -881,7 +882,7 @@ static void board_saveload(void *ctx, struct SaveLoadInfo *sli) {
   SL(b->mdr); SL(b->memsel); SL(b->wrio); SL(b->nmitimen); SL(b->htime); SL(b->vtime);
   SL(b->rdnmi_cleared); SL(b->timeup_cleared); sli->func(sli, b->rise, sizeof b->rise); SL(b->nrise); SL(b->planned_next);
   SL(b->alu); sli->func(sli, b->joy_reg, sizeof b->joy_reg); SL(b->joy_start); SL(b->joy_vbl); SL(b->joy_en);
-  sli->func(sli, b->joy_in, sizeof b->joy_in); sli->func(sli, b->joy_read, sizeof b->joy_read); SL(b->joy_strobe); SL(b->joy_count); SL(b->joy_latched);
+  sli->func(sli, b->joy_in, sizeof b->joy_in); sli->func(sli, b->joy_read, sizeof b->joy_read); SL(b->joy_strobe); SL(b->joy_count); SL(b->joy_latched); SL(b->joy_taken);
   sli->func(sli, b->dma, sizeof b->dma); SL(b->hdmaen); SL(b->hdma_done); SL(b->hdma_xfer); SL(b->hdma_reset_at);
   for (unsigned i = 0; i < 2; i++) sl_irq(b, sli, &b->nmi[i].e, &b->nmi[i].rise, &b->nmi[i].busy);
   for (unsigned i = 0; i < 4; i++) sl_irq(b, sli, &b->irq[i].e, &b->irq[i].rise, &b->irq[i].busy);

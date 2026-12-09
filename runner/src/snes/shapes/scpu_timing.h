@@ -38,6 +38,7 @@ enum ScpuEvent {
   SCPU_E_LINE_CLOCKS,           /* a line lasts 1364 clocks */
   SCPU_E_LINE_CLOCKS_SHORT,     /* line 240 of every other field (non-interlace): 1360 */
   SCPU_E_LINE_RENDER,           /* the PPU takes a displayed line's state here: a register write at a clock <= the line's start + due reaches that line, later ones the next */
+  SCPU_E_AUTOJOY_SAMPLE,        /* the auto read takes the controllers' buttons (its strobe falls) at the read's start + due: a pad change before it is read, a later one is not */
   SCPU_E_COUNT,
   /* rows only the mesence table has (its count is SCPU_E_M_COUNT; the bsnes and fpga tables stop at SCPU_E_COUNT, so their hash is unchanged): MesenCE's edge cases */
   SCPU_E_M_IRQ_TARGET_H0 = SCPU_E_COUNT, /* HTIME 0: the comparator matches at clock 6 of the line (the H counter resets there), three ticks before the flag */
@@ -72,6 +73,7 @@ uint64_t scpu_irq_seen_clock(DevRef ref, uint64_t match);          /* when the C
 unsigned scpu_irq_poll_wait(DevRef ref, unsigned h);               /* clocks from a $4200 write at beam H to the poll that sees it */
 uint64_t scpu_autojoy_start(DevRef ref, uint64_t vblank_line_start);
 uint64_t scpu_autojoy_end(DevRef ref, uint64_t vblank_line_start);
+uint64_t scpu_autojoy_sample(DevRef ref, uint64_t vblank_line_start);   /* the clock the read takes the pads at (SCPU_E_AUTOJOY_SAMPLE) */
 int scpu_hblank(DevRef ref, unsigned h);
 unsigned scpu_latch_dot(DevRef ref, unsigned h, int short_line);
 unsigned scpu_math_steps(DevRef ref, int divide);                  /* steps (one per S-CPU cycle) */
