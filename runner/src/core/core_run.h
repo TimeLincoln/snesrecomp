@@ -130,6 +130,8 @@ void core_run_set_input(CoreRunSession *s, uint32_t inputs);
  * APU runs; each field end brings the APU to the S-CPU's clock, so after core_run_field the ring holds the field's samples (when drained: it
  * keeps the newest 8192 pairs' room and drops what does not fit). The old host's consumer (RtlRenderAudio) reads it. */
 struct Dsp *core_run_audio(CoreRunSession *s);
+/* The session's APU participant (tests: what the run's pair built; rebuilt by a state load that switches the pair). */
+struct CoreApu *core_run_apu(CoreRunSession *s);
 /* lock(1) before and lock(0) after each run of the APU leaf: the ring's producer side, as the old host's RtlApuLock/RtlApuUnlock (NULL: none). */
 void core_run_set_audio_lock(CoreRunSession *s, void (*lock)(int enter));
 /* End the run: the PPU and the APU caught up to the end clock, the hashes and host video stats into r; r->ok when no core_fail stopped it
