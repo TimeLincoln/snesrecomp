@@ -15,7 +15,8 @@
  *      give the same picture hash;
  *   3. the frame dump: core_run_main --dump-frame N --dump-out PATH writes a PNG (256x224, RGB) whose pixels equal field N's;
  *   4. the session (core_run_open / core_run_field / core_run_close; designs/host-video.md step B): each core_run_field completes one field;
- *      the previous field's picture reaches the callback during it (the last one at close); the pictures and every result hash equal core_run_rom_video's; a session run past
+ *      that field's picture reaches the callback during it (no field of latency: the field is closed when its last displayed line is captured,
+ *      at the start of V-blank) and equals the batch run's; close draws no more; the pictures and every result hash equal core_run_rom_video's; a session run past
  *      CoreRunOpts.frames is ok and equals a batch run of that many fields; the host switches: --new-core-run --headless is the CLI,
  *      --new-core-run alone is a session whose options (--model, --module, --blocks) are taken out of argv. */
 #include <stdio.h>
@@ -207,11 +208,13 @@ static void test_session(const char *model, const uint8_t *rom) {
   if (!s) { free(batch); free(sess); free(rb); free(rs); free(rl); free(rbl); return; }
   for (unsigned f = 1; f <= NF; f++) {
     CHECK(core_run_field(s) == 1 && rs->frames == f);
-    /* a field's picture is drawn when the PPU reaches the next field's line 0: during the next core_run_field */
-    CHECK(sess->last == f - 1);
+    /* the latency, pinned: a field's picture is drawn when its last displayed line has been captured (the PPU enters V-blank), inside the
+     * core_run_field that runs the field; when it returns, field f's picture is there and equals the batch run's */
+    CHECK(sess->last == f);
+    CHECK(sess->got[f] && batch->got[f] && !memcmp(sess->px[f], batch->px[f], sizeof sess->px[0]));
   }
   core_run_close(s);
-  CHECK(sess->last == NF);
+  CHECK(sess->last == NF);   /* close draws nothing more: the next field's lines were not all captured */
   CHECK(rs->ok && rs->frames == NF);
   CHECK(rs->frame_hash == rb->frame_hash && rs->log_hash == rb->log_hash && rs->log_entries == rb->log_entries && rs->clock == rb->clock && rs->steps == rb->steps);
   CHECK(rs->picture_hash == rb->picture_hash && rs->fields_drawn == rb->fields_drawn && rs->nhead == rb->nhead && !memcmp(rs->head, rb->head, sizeof rs->head));

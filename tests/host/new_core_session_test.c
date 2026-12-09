@@ -3,7 +3,7 @@
  *   1. a session of N host frames (--exit-at-frame N): N fields; g_my_pixels holds field N's picture, equal to core_run_rom_video's;
  *   2. rendering on vs off: the session's frame checksum, log hash, clock and steps equal a core_run_rom run of N fields without host video;
  *   3. headless capture (--capture-out, --capture-size 256x224) through the session: one PNG per host frame, each the presented picture,
- *      the previous field's (a field's picture arrives during the next field), equal to core_run_rom_video's pictures. */
+ *      the same field's (a field's picture arrives inside the core_run_field that runs it), equal to core_run_rom_video's pictures. */
 #include "desktop/host_main.c"
 #define CORE_VIDEO_TEST_SCENES_ONLY
 #define CORE_VIDEO_TEST_NO_STUBS
@@ -46,7 +46,7 @@ int main(void) {
   /* 1. the windowed session (offscreen) */
   CHECK(run_session(path, NF, NULL) == 0);
   const CoreRunResult *r = &g_new_core_result;
-  CHECK(r->ok && r->frames == NF && g_new_core_picture == NF);
+  CHECK(r->ok && r->frames == NF && g_new_core_picture == NF);   /* field NF's picture, presented in host frame NF (not at close) */
   CHECK(ref->got[NF] && pixels_hash(g_my_pixels) == pixels_hash(ref->px[NF]));
   /* 2. rendering on vs off */
   CHECK(r->frame_hash == roff->frame_hash && r->log_hash == roff->log_hash && r->log_entries == roff->log_entries);
@@ -64,8 +64,8 @@ int main(void) {
     static uint32_t px[W * H];
     const int got = read_png(png, px);
     CHECK(got);
-    /* host frame f presents field f-1's picture (frame 1: none yet, black) */
-    if (got && f >= 3) { CHECK(!memcmp(px, ref->px[f - 1], sizeof px)); matched++; }
+    /* host frame f presents field f's picture (no field of latency) */
+    if (got && f >= 2) { CHECK(!memcmp(px, ref->px[f], sizeof px)); matched++; }
     unlink(png);
   }
   rmdir(dir);
