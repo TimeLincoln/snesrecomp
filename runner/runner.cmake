@@ -384,8 +384,8 @@ set(SNESRECOMP_RUNNER_SOURCES
 )
 
 # New timing core (designs/spec.md 9.4): compiled only with this option; the default build is the old core, unchanged. Every
-# runner/src/core/*.c is an empty translation unit without the define. The old core is the referee until the board classes move over.
-option(SNESRECOMP_NEW_CORE "Build the new timing core (runner/src/core) beside the old one" OFF)
+# core .c file is an empty translation unit without the define. The old core is the referee until the board classes move over.
+option(SNESRECOMP_NEW_CORE "Build the new timing core beside the old one" OFF)
 if(SNESRECOMP_NEW_CORE)
     add_compile_definitions(SNESRECOMP_NEW_CORE=1)
     list(APPEND SNESRECOMP_RUNNER_SOURCES
