@@ -47,6 +47,8 @@ typedef struct DmaShape {
   uint32_t overrides;                 /* DMA_OV_* */
   uint32_t clock_num, clock_den;      /* master clocks per device clock = num / den */
   /* set-up */
+  uint32_t align_offset;              /* the grid is anchored at (start + align_offset): bsnes 0 (body at t = 0 mod grid), fpga 1 (first t = grid-1 strictly after the start) */
+  uint32_t refresh_in_resume_rounding;/* 1: a refresh inside the stretch counts in the CPU resume-grid rounding of the halt (fpga), 0: it is excluded (bsnes) */
   uint32_t align_grid;                /* the start waits for the next multiple of this many master clocks: 1..grid (a boundary already reached costs the whole grid); 0 none */
   uint32_t setup_clocks;              /* after the alignment */
   uint32_t setup_unplaced;            /* total set-up when the start edge is unknown (alignment included) */

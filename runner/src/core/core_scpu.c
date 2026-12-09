@@ -127,6 +127,8 @@ int core_scpu_make_unit(CoreScpu *c, uint32_t key, unsigned extras, const uint8_
   qm_unit_bind_device(&u->insn.unit, &c->part, QM_SHAPE_INSN, key);
   u->insn.unit.shape_extras = extras;
   u->insn.reps = 1;
+  u->insn.unit.prev_cycle_len = c->prev_cycle_len;   /* the previous unit's last bus cycle (0 after a block or a load: unknown) */
+  c->prev_cycle_len = n ? len[n - 1] : 0;
   c->last_key = key; c->last_extras = extras;
   return 1;
 }

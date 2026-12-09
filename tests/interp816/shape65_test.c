@@ -25,7 +25,7 @@
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 
 #define GOLDEN_BSNES 0xdd097bf11af2327cull   /* pinned below: update only when interp816's cycle sequences or the model's rules change on purpose */
-#define GOLDEN_FPGA  0x5c710d3ec60d95b1ull
+#define GOLDEN_FPGA  0xc4c7ee2d08689c34ull
 
 static unsigned g_fail;
 #define CHECK(c) do { if (!(c)) { g_fail++; if (g_fail <= 40) printf("    FAIL line %d: %s\n", __LINE__, #c); } } while (0)
@@ -153,7 +153,10 @@ static void check_edges(const Shape65Table *tb, const Shape65Table *tf) {
     CHECK(row_find(eb, nb, 16, BIT_HDMA, 8) && row_find(eb, nb, 24, BIT_HDMA, 8) && row_find(eb, nb, 32, BIT_HDMA, 8));
     /* an event seen before the unit's first cycle (in the previous unit's last cycle, at offset 0) takes the bus at the end of this unit's first cycle:
      * the row {8, back 8} serves due times up to offset 0. Without it a unit published alone lands the halt one cycle later than a composed block. */
-    CHECK(row_find(eb, nb, 8, BIT_HDMA, 8) && row_find(ef, nf, 8, BIT_HDMA, 8));
+    CHECK(row_find(eb, nb, 8, BIT_HDMA, 8));
+    /* fpga: HDMA is seen at cycle start + 3 only: one row per cycle with a successor, serving requests up to the cycle's clock 2 (back = distance - 2) */
+    CHECK(row_find(ef, nf, 16, BIT_HDMA, 14) && row_find(ef, nf, 24, BIT_HDMA, 14) && row_find(ef, nf, 32, BIT_HDMA, 14) && !row_find(ef, nf, 24, BIT_HDMA, 8));
+    { unsigned prev = 0; for (unsigned i = 0; i < nf; i++) if ((ef[i].cut_mask & BIT_HDMA) && ef[i].offset == 8) { prev += (ef[i].flags & QM_EDGE_PREV_CYCLE) && (ef[i].flags >> 8) == 2 && ef[i].back == 8; } CHECK(prev == 1); }   /* the previous unit's last cycle: needs its length */
     /* DMA: only a write cycle starts one; the write is the last cycle (lands in the next unit): the one row is the carried one at the first cycle's end */
     CHECK(row_find(eb, nb, 8, BIT_DMA, 8) && row_find(ef, nf, 8, BIT_DMA, 8));
     { unsigned dma_rows = 0; for (unsigned i = 0; i < nb; i++) dma_rows += (eb[i].cut_mask & BIT_DMA) != 0; CHECK(dma_rows == 1); }
@@ -163,7 +166,6 @@ static void check_edges(const Shape65Table *tb, const Shape65Table *tf) {
     /* fpga: cycle ends only */
     CHECK(!row_find(ef, nf, 4, BIT_REF, 0) && row_find(ef, nf, 8, BIT_REF, 0) && row_find(ef, nf, 32, BIT_REF, 0));
     /* both: HDMA rows equal; interrupts only at the end, seen by the start of the last cycle */
-    CHECK(row_find(ef, nf, 24, BIT_HDMA, 8));
     CHECK(row_find(eb, nb, 32, BIT_IRQ, 8) && row_find(eb, nb, 32, BIT_NMI, 8) && row_find(ef, nf, 32, BIT_IRQ, 8));
     for (unsigned i = 0; i < nb; i++) if ((eb[i].cut_mask & (BIT_IRQ | BIT_NMI)) && eb[i].offset != 32) CHECK(!"interrupt row inside");
     /* a write cycle: STA dp is F F W (+ DL extra): DMA rows land after the write's successor */

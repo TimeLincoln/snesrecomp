@@ -80,3 +80,8 @@ echo "=== shapes: one table set per device keyed by class (S-CPU, S-DD1) ==="
 "$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/device_sets_test.c" "${COMMON[@]}" "$SH/scpu_dma_shapes.c" "$SH/sdd1_dma_shapes.c" \
     "$SH/halt_shapes.c" "$SH/bus_timing.c" "$SH/dev_shape.c" "$SH/scpu_timing.c" "$SH/sdd1_timing.c" -I "$OUT" -o "$OUT/device_sets_test"
 "$OUT/device_sets_test"
+
+echo "=== shapes: the fpga tables take the fpga core's values (set-up, refresh and HDMA points, HDMA seen at cycle start + 3) ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/fpga_values_test.c" "${COMMON[@]}" "$SH/scpu_dma_shapes.c" "$SH/halt_shapes.c" \
+    "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" -o "$OUT/fpga_values_test"
+"$OUT/fpga_values_test"

@@ -98,7 +98,8 @@ static void general(uint64_t begin, unsigned n0, unsigned n1, uint64_t *halt_sta
 #include "snes/shapes/shape_ref.h"
 #include <inttypes.h>
 
-#define PIN_SCPU_DMA_HASH 0x17a3c464b2b338e8ull
+#define PIN_SCPU_DMA_HASH 0x7ead9ef4ea0f68a8ull
+#define PIN_SCPU_DMA_FPGA_HASH 0xb85eff6218a0d1a9ull
 
 static SnesDmaEdge s_e2;
 static bool edge_hook2(uint16_t adr, SnesDmaEdge *edge) { (void)adr; *edge = s_e2; return true; }
@@ -294,10 +295,12 @@ static void test_descriptors(void) {
   device_shape_registry_clear();
   expect(scpu_dma_shapes_register() == 0, "register scpu");
   const QmShapeTable *b = device_shape_find("scpu", SHAPE_REF_BSNES, QM_SHAPE_DMA), *f = device_shape_find("scpu", SHAPE_REF_FPGA, QM_SHAPE_DMA);
-  expect(b && f && b != f && b->hash == f->hash && scpu_dma_shapes(SHAPE_REF_BSNES, NULL) == scpu_dma_shapes(SHAPE_REF_FPGA, NULL) && strcmp(b->name, f->name), "own descriptor per reference, shared storage, equal hash");
+  expect(b && f && b != f && b->hash != f->hash && scpu_dma_shapes(SHAPE_REF_BSNES, NULL) != scpu_dma_shapes(SHAPE_REF_FPGA, NULL) && strcmp(b->name, f->name), "own descriptor, storage and hash per reference (the fpga set has the fpga core's values)");
+  expect(f && f->hash == scpu_dma_shapes_hash(SHAPE_REF_FPGA), "fpga descriptor hash = table hash");
   expect(b && b->hash == scpu_dma_shapes_hash(SHAPE_REF_BSNES), "descriptor hash = table hash");
   fprintf(stderr, "scpu dma hash %016" PRIx64 "\n", scpu_dma_shapes_hash(SHAPE_REF_BSNES));
-  expect(scpu_dma_shapes_hash(SHAPE_REF_BSNES) == PIN_SCPU_DMA_HASH, "the S-CPU DMA table hash is pinned");
+  fprintf(stderr, "scpu dma fpga hash %016" PRIx64 "\n", scpu_dma_shapes_hash(SHAPE_REF_FPGA));
+  expect(scpu_dma_shapes_hash(SHAPE_REF_BSNES) == PIN_SCPU_DMA_HASH && scpu_dma_shapes_hash(SHAPE_REF_FPGA) == PIN_SCPU_DMA_FPGA_HASH, "the S-CPU DMA table hashes are pinned");
 }
 
 int main(int argc, char **argv) {

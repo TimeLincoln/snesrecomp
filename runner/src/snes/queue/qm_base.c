@@ -94,7 +94,13 @@ uint64_t qm_unit_find_edge_default(const QmUnit *u, uint64_t P, QmKind event_kin
   const uint64_t base = u->base.start + u->inserted, bit = QM_EVENT_BIT(event_kind);
   for (unsigned i = 0; i < n; i++) {
     const uint64_t at = base + ed[i].offset;
-    if (at < end && at >= q + ed[i].back && (ed[i].cut_mask & bit)) return at;
+    uint64_t back = ed[i].back, qq = q;
+    if (ed[i].flags & (QM_EDGE_PREV_CYCLE | QM_EDGE_UNCLAMPED)) qq = P;
+    if (ed[i].flags & QM_EDGE_PREV_CYCLE) {   /* serves due times up to start - prev_cycle_len + (flags >> 8): back = offset + prev_cycle_len - (flags >> 8) */
+      if (!u->prev_cycle_len || u->prev_cycle_len < (ed[i].flags >> 8)) continue;
+      back = (uint64_t)ed[i].back + u->prev_cycle_len - (ed[i].flags >> 8);
+    }
+    if (at < end && at >= cur && at >= qq + back && (ed[i].cut_mask & bit)) return at;
   }
   return QM_NO_EDGE;
 }
@@ -222,15 +228,24 @@ uint64_t qm_min_next_event(QmParticipant *const *parts, unsigned n, uint16_t wha
 unsigned qm_block_compose_edges(const QmShapeTable *t, const QmBlockDef *def, QmEdge *out, unsigned cap, uint64_t *length, QmBlockLayout *lay) {
   const QmBlockMember *m = def->member; const unsigned n = def->member_count;
   if (t && t->compose) return t->compose(t->table, m, n, out, cap, length, lay);
-  uint64_t off = 0; unsigned k = 0;
+  uint64_t off = 0; unsigned k = 0; uint32_t prev_last = 0;
   for (unsigned i = 0; i < n; i++) {
     if (!t || !t->length || !qm_shape_lookup(t, m[i].shape_id, 0)) return QM_COMPOSE_FAIL;
     unsigned ne = 0; const QmEdge *e = t->edges ? t->edges(t->table, m[i].shape_id, 0, &ne) : NULL;
     if (!e) { if (k >= cap) return QM_COMPOSE_FAIL; out[k] = (QmEdge){ (uint32_t)off, QM_ANY_EVENT, 0, 0 }; k++; }
+    uint32_t last = 0;
     for (unsigned j = 0; e && j < ne; j++) {
+      if (e[j].flags & QM_EDGE_LAST_CYCLE) { last = e[j].back; if (i + 1 < n) continue; }   /* kept only at the block's end */
       if (k >= cap) return QM_COMPOSE_FAIL;
-      out[k] = e[j]; out[k].offset = (uint32_t)(off + e[j].offset); k++;
+      out[k] = e[j]; out[k].offset = (uint32_t)(off + e[j].offset);
+      if (i && (e[j].flags & QM_EDGE_PREV_CYCLE)) {   /* resolve against the previous member's last cycle */
+        const unsigned nm1 = e[j].flags >> 8;
+        if (!prev_last || prev_last < nm1) continue;
+        out[k].back = e[j].back + prev_last - nm1; out[k].flags = (out[k].flags & 0xffu & ~QM_EDGE_PREV_CYCLE) | QM_EDGE_UNCLAMPED;
+      }
+      k++;
     }
+    prev_last = last;
     if (lay) { lay[i].first_cycle = 0; lay[i].clock_offset = (uint32_t)off; lay[i].ncycles = 0; lay[i].runtime = m[i].rt_extras != 0; }
     off += t->length(t->table, m[i].shape_id, 0);
   }

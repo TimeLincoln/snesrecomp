@@ -40,6 +40,7 @@ typedef struct CoreScpu {
   CoreBus bus;
   const ShapeModel *model;
   const Shape65Table *table;
+  uint32_t prev_cycle_len;                   /* clocks of the last bus cycle published (0 unknown): edge rows of start-relative checks use it */
   int fast;                                  /* MEMSEL: fast banks run at their fast speed */
   uint32_t last_pc24;                        /* PB:PC of the last instruction run (debug/trace) */
   struct { uint8_t type; uint32_t addr; } rec[CORE_SCPU_MAX_CYCLES + 8];   /* recording of the opcode being run */

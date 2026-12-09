@@ -99,7 +99,7 @@ static void test_equals_interp(const char *model, unsigned nsteps) {
 }
 
 /* Halts (an HDMA-like and a refresh-like) cut instructions at their shape edges: take the halt entries out and every other entry is the
- * reference's, shifted by the halts' lengths before it; the halts' lengths are the device's own halt table (refresh 40; an HDMA line with 8 clocks of work: 8 + 18). */
+ * reference's, shifted by the halts' lengths before it; the halts' lengths are the device's own halt table (refresh 40; an HDMA line with 8 clocks of work: 8 + 18 under bsnes, 8 + 19 under fpga: the fpga fixed part is 9). */
 
 static void test_halts(const char *model) {
   const ShapeModel *m = shape_model_find(model);
@@ -124,7 +124,7 @@ static void test_halts(const char *model) {
     if (covered == ref.e[bi].len) { bi++; covered = 0; } else if (covered > ref.e[bi].len) bad++;
   }
   CHECK(taken == 6 && bad == 0 && bi == ref.n && covered == 0);
-  CHECK(core_log_clock(&r.c.log) == ref.t + shift && shift == 26 * 3 + 40 * 3);
+  CHECK(core_log_clock(&r.c.log) == ref.t + shift && shift == (strcmp(model, "fpga") ? 26u : 27u) * 3 + 40 * 3);
   rig_free(&r); interp816_free(rc); core_plain_bus_free(&ref.pb); free(ref.e);
 }
 

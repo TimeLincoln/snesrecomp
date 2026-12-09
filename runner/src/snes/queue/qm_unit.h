@@ -20,6 +20,7 @@ typedef struct QmUnit {
   unsigned shape_extras; /* extras for lookup (65816: AOT_X_*) */
   uint32_t shape_key;    /* lookup key into shape (65816: opcode | mode << 8; DMA: table-defined). TODO(inventory): extras (AOT_X_*) come from the access record */
   uint32_t resume_pos;   /* resume point: kind-defined index into the body (insn: replay position; block: member index; DMA: slot/byte) */
+  uint32_t prev_cycle_len;/* clocks of the last bus cycle of the unit published just before (0 = unknown): edge rows with QM_EDGE_PREV_CYCLE need it */
   uint32_t cut_mask;     /* TODO(inventory): bit per event class the unit may be cut by (what can cut a DMA); not read by shared code yet */
 } QmUnit;
 

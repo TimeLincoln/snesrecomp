@@ -76,6 +76,24 @@ unsigned shape_policy_edges(const ShapeModel *m, const ShapeCyc *cyc, unsigned n
      * published alone lands such an event one cycle later than the same cycles composed into a block, where the member boundary has the row. Whether
      * the previous cycle could raise the event (a write for a DMA) is the scheduler's business: it only schedules events that were raised. */
     if (cr->lag >= 1 && cr->lag <= n && (cr->checks & SHP_CHK_END)) ADD(end[cr->lag - 1], bit, end[cr->lag - 1], 0);
+    if (cr->checks & SHP_CHK_START_BIT) {
+      /* one check per cycle at start + N: a request at clock 0..N-1 is seen in that cycle and lands `lag` whole cycles after its end (so the halt starts
+       * at the end of cycle j + lag), a request at N.. is left to the next cycle's check. The requests before this unit's first cycle that the previous unit
+       * could not place are served by cycle 0's row (back reaches to clock N-1 of cycle 0 and everything earlier); only a request in the first N clocks of the
+       * previous unit's LAST cycle would land one cycle earlier, which needs that cycle's length: not known to a unit alone, documented in the model notes. */
+      const unsigned nn = SHP_START_N(cr->checks);
+      /* the check of the previous unit's last cycle (clock N-1 of it is before this unit's start): lands at the end of this unit's lag-th cycle; its row needs
+       * that cycle's length, which the unit gets from its creator (QmUnit.prev_cycle_len) */
+      if (cr->lag >= 1 && cr->lag <= n) ADD(end[cr->lag - 1], bit, end[cr->lag - 1], QM_EDGE_PREV_CYCLE | ((nn - 1) << 8));
+      for (unsigned j = 0; j < n; j++) {
+        if ((cr->checks & SHP_CHK_WRITE_ONLY) && !cyc[j].is_write) continue;
+        const unsigned jl = j + cr->lag + 0u;
+        if (jl >= n) continue;
+        const uint32_t start = j ? end[j - 1] : 0;
+        ADD(end[jl], bit, end[jl] - (start + nn - 1), 0);
+      }
+      continue;
+    }
     for (unsigned j = 0; j < n; j++) {
       if ((cr->checks & SHP_CHK_WRITE_ONLY) && !cyc[j].is_write) continue;
       const uint32_t chk_end = end[j];
@@ -91,6 +109,7 @@ unsigned shape_policy_edges(const ShapeModel *m, const ShapeCyc *cyc, unsigned n
       }
     }
   }
+  for (unsigned r = 0; r < m->nrules && n; r++) if (m->rules[r].checks & SHP_CHK_START_BIT) { ADD(end[n - 1], 0, cyc[n - 1].len, QM_EDGE_LAST_CYCLE); break; }
   for (unsigned j = 0; j < n; j++) if (cyc[j].member_end) ADD(end[j], 0, 0, QM_EDGE_MEMBER_END);
   qsort(rows, k, sizeof rows[0], row_cmp);
   unsigned o = 0;

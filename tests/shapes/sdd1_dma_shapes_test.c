@@ -8,7 +8,7 @@
 #include "snes/shapes/device_shapes.h"
 #include "snes/shapes/dma_shape.h"
 
-#define PIN_SDD1_DMA_HASH 0xf070840fd6ff8c7bull
+#define PIN_SDD1_DMA_HASH 0xbaec69461114e7fbull
 static int fails;
 static void expect(int ok, const char *what) { if (!ok) { fprintf(stderr, "FAIL: %s\n", what); fails++; } }
 

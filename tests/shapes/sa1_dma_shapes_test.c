@@ -13,7 +13,7 @@
 int g_tier2_capture_active;
 void tier2_capture_cpu_instruction(uint8_t processor, uint32_t pc, uint8_t mx, uint8_t emulation, unsigned guest_cycles) { (void)processor; (void)pc; (void)mx; (void)emulation; (void)guest_cycles; }
 
-#define PIN_SA1_DMA_HASH 0x7c6d60f8e75291ebull
+#define PIN_SA1_DMA_HASH 0x56f71c27d5ab4febull
 
 static const DmaShape *shape(uint8_t kind) { unsigned n; const DmaShape *t = sa1_dma_shapes(SHAPE_REF_BSNES, &n); return dma_shape_find(t, n, kind); }
 

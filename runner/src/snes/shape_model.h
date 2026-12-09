@@ -26,11 +26,16 @@ enum {
   SHP_CHK_READ_PRE = 2,      /* ... and, for a read cycle, 4 clocks before its end */
   SHP_CHK_WRITE_ONLY = 4,    /* only a write cycle can raise the event (a general DMA is started by a register write) */
   SHP_CHK_UNIT_END = 8,      /* taken only at the end of the unit, seen by the start of the last cycle (interrupts) */
-  SHP_LAND_BEFORE_WRITE = 16 /* a landing at the end of a write cycle precedes that write's bus access */
+  SHP_LAND_BEFORE_WRITE = 16, /* a landing at the end of a write cycle precedes that write's bus access */
+  SHP_CHK_START_BIT = 32      /* the event is seen at ONE point of every cycle: N clocks after the cycle's START (any kind and length); see SHP_CHK_START_PLUS */
 };
+/* A request visible at clock 0..N-1 of a cycle (clock 0 = the cycle's first) is seen in that cycle; at clock N or later it is seen by the next cycle's
+ * check. The row serves due times up to cycle start + N - 1. N rides in the high byte of `checks`. */
+#define SHP_CHK_START_PLUS(n) ((uint16_t)(SHP_CHK_START_BIT | ((unsigned)(n) << 8)))
+#define SHP_START_N(checks) (((unsigned)(checks) >> 8) & 0xffu)
 typedef struct ShapeCutRule {
   uint8_t event_kind;        /* QmKind */
-  uint8_t checks;            /* SHP_CHK_* */
+  uint16_t checks;           /* SHP_CHK_* (SHP_CHK_START_PLUS(n) carries n in the high byte) */
   uint8_t lag;               /* whole cycles that run before the event takes the bus after the cycle that saw it */
   const char *source;        /* "observed" (from interp816) or the citation of the evidence */
 } ShapeCutRule;

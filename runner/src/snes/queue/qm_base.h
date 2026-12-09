@@ -109,6 +109,11 @@ typedef enum QmShapeClass { QM_SHAPE_INSN = 0, QM_SHAPE_DMA, QM_SHAPE_HALT, QM_S
  * allowed for the kind whose offset - back >= P. `flags`: QM_EDGE_*. */
 #define QM_EDGE_MEMBER_END   1u   /* the end of a member of a merged block (an instruction boundary) */
 #define QM_EDGE_RUNTIME      2u   /* offset assumes the runtime extras of earlier members resolve to none; exact only after resolution */
+#define QM_EDGE_PREV_CYCLE   8u   /* a start-relative check (SHP_CHK_START_PLUS) of the PREVIOUS unit's last cycle: the row serves due times up to
+                                   * unit start - prev_cycle_len + (flags >> 8); `back` = offset. Needs the unit's prev_cycle_len; skipped when it is 0 (unknown). */
+#define QM_EDGE_LAST_CYCLE   16u  /* marker row (cut_mask 0, offset = unit end, back = the clocks of the unit's last bus cycle): lets a composer resolve the next member's
+                                   * QM_EDGE_PREV_CYCLE rows; emitted only by models with start-relative checks; dropped from a composed list except its last one */
+#define QM_EDGE_UNCLAMPED    32u  /* the row is tested against the due time P itself, not max(P, cursor) (a start-relative row serves due times far behind the cursor) */
 #define QM_EDGE_BEFORE_ACCESS 4u  /* the event lands before the bus access of the cycle ending here (write cycles under bsnes' step order) */
 typedef struct QmEdge { uint32_t offset; uint64_t cut_mask; uint32_t back; uint32_t flags; } QmEdge;
 

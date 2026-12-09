@@ -33,7 +33,7 @@ static void same_behavior(const char *dev, const DmaShape *(*f)(ShapeRef, unsign
 static unsigned differing_fields(const DmaShape *a, const DmaShape *b, const char **names, unsigned max) {
   unsigned n = 0;
 #define F(x) if (memcmp(&a->x, &b->x, sizeof a->x) && n < max) names[n++] = #x
-  F(clock_num); F(clock_den); F(align_grid); F(setup_clocks); F(setup_unplaced); F(edge_write_end); F(edge_next); F(edge_preempted); F(channel_clocks); F(slot_clocks);
+  F(clock_num); F(clock_den); F(align_offset); F(refresh_in_resume_rounding); F(align_grid); F(setup_clocks); F(setup_unplaced); F(edge_write_end); F(edge_next); F(edge_preempted); F(channel_clocks); F(slot_clocks);
   F(slot_by_kind); F(lead_by_kind); F(access_base); F(src_adjust_dst_ram); F(src_adjust_min_wait); F(reload_indirect_clocks); F(terminated_reads_alone);
   F(terminated_reads_later); F(halt_overhead_unplaced); F(unit_bytes); F(b_offset); F(end_grid_preempted); F(end_clocks); F(cut_setup); F(cut_slot); F(cut_end); F(edge_granularity);
 #undef F
@@ -64,7 +64,7 @@ int main(void) {
       if (hb[i].native_seen_read_lead != hf[i].native_seen_read_lead) halt_seen |= 1;
       if (hb[i].native_publish_rule != hf[i].native_publish_rule) halt_seen |= 2;
       /* the old-core columns are equal across references */
-      expect(hb[i].seen_check_read_lead == hf[i].seen_check_read_lead && hb[i].publish_rule == hf[i].publish_rule && hb[i].length_clocks == hf[i].length_clocks && hb[i].pos_base == hf[i].pos_base, "halt old-core columns equal across references");
+      expect(hb[i].seen_check_read_lead == hf[i].seen_check_read_lead && hb[i].publish_rule == hf[i].publish_rule && hb[i].length_clocks == hf[i].length_clocks, "halt old-core columns equal across references (the positions differ by design: listed)");
     }
     unsigned n; const DmaShape *cb = cx4_dma_shapes(SHAPE_REF_BSNES, &n), *cf = cx4_dma_shapes(SHAPE_REF_FPGA, &n);
     dma_seen = cb[0].src_adjust_dst_ram != cf[0].src_adjust_dst_ram;

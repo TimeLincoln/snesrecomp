@@ -6,7 +6,7 @@ uint64_t dma_shape_hash(uint64_t h, const DmaShape *s) {
   h = shape_hash_mix(h, s->unit_kind); h = shape_hash_mix(h, s->edge_granularity);
   h = shape_hash_mix(h, s->flags); h = shape_hash_mix(h, s->overrides);
   h = shape_hash_mix(h, s->clock_num); h = shape_hash_mix(h, s->clock_den);
-  h = shape_hash_mix(h, s->align_grid); h = shape_hash_mix(h, s->setup_clocks); h = shape_hash_mix(h, s->setup_unplaced);
+  h = shape_hash_mix(h, s->align_offset); h = shape_hash_mix(h, s->refresh_in_resume_rounding); h = shape_hash_mix(h, s->align_grid); h = shape_hash_mix(h, s->setup_clocks); h = shape_hash_mix(h, s->setup_unplaced);
   h = shape_hash_mix(h, s->edge_write_end); h = shape_hash_mix(h, s->edge_next); h = shape_hash_mix(h, s->edge_preempted);
   h = shape_hash_mix(h, s->channel_clocks); h = shape_hash_mix(h, s->slot_clocks);
   for (unsigned i = 0; i < 5; i++) { h = shape_hash_mix(h, s->slot_by_kind[i]); h = shape_hash_mix(h, s->lead_by_kind[i]); }
@@ -34,7 +34,7 @@ uint64_t dma_shape_body_clocks(const DmaShape *s, unsigned channels, const uint3
   return t;
 }
 uint64_t dma_shape_halt_clocks(const DmaShape *s, uint64_t start, uint64_t body, uint32_t preempted, uint64_t *setup_out, uint64_t *tail_out) {
-  const uint64_t align = s->align_grid ? s->align_grid - (start & (s->align_grid - 1u)) : 0u;
+  const uint64_t align = s->align_grid ? s->align_grid - ((start + s->align_offset) & (s->align_grid - 1u)) : 0u;
   const uint64_t setup = align + s->setup_clocks;
   const uint64_t t = setup + body;
   const uint64_t tail = s->end_grid_preempted ? (preempted ? preempted - t % preempted : 0u) : s->end_clocks;

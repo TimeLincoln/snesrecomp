@@ -1,7 +1,7 @@
-/* Every bsnes/fpga difference in the DMA, halt and bus tables, labeled by axis (spec 6.2a): TIMING = the same accesses with different lengths or
- * landing (table data); BEHAVIOR = a different access sequence or effect (a named override owned by the model). in_old_core: the old core
- * models it (the two reference sets differ in that field); 0: the reference differs but the old core does not read snes_timing_ref() there,
- * so the table columns are equal and the difference is reported only (halt_shapes.h "native" columns carry the reference value where known). */
+/* Every bsnes/fpga difference in the DMA, halt and bus tables and in the model's cut rules, labeled by axis (spec 6.2a): TIMING = the same accesses with
+ * different lengths or landing (table data); BEHAVIOR = a different access sequence or effect (a named override owned by the model). in_old_core 1: the
+ * two reference sets (or the model rules) differ in that field, the fpga set carrying the fpga core's value and the old core charging the bsnes one;
+ * 0: reported only (the reference differs, the tables are equal). */
 #include "dma_shape.h"
 static const RefDiff s_diffs[] = {
   /* in the tables */
@@ -11,12 +11,19 @@ static const RefDiff s_diffs[] = {
     "bsnes step<speed-4>+step<4>: an HDMA/refresh is seen 4 clocks before a read's end; fpga only at cycle ends (spec 5.3)" },
   { "scpu", "scpu.halt", "native_publish_rule", REF_DIFF_TIMING, 1, "MID_READ", "CYCLE_END",
     "bsnes lands the refresh stall 4 before a read's end; fpga at the end of the cycle holding the point" },
-  /* reported, not modeled by the old core (it never reads the reference for these) */
-  { "scpu", "scpu.general", "setup_clocks", REF_DIFF_TIMING, 0, "8", "2", "docs/TIMING_REFERENCE.md: fpga DMA set-up 2 vs bsnes 8 (simulation)" },
-  { "scpu", "scpu.halt", "pos_base (refresh)", REF_DIFF_TIMING, 0, "538 - (line&7)", "521..537, slot quantized", "MiSTer simulation, docs/TIMING_REFERENCE.md" },
-  { "scpu", "scpu.hdma", "channel_clocks (fixed part)", REF_DIFF_TIMING, 0, "8", "9", "MiSTer simulation, facts/dma-fpga-sim.md" },
-  { "scpu", "scpu.halt", "pos_base (HDMA init)", REF_DIFF_TIMING, 0, "12 + (line0&7)", "differs (measured position)", "facts/dma-fpga-sim.md" },
-  { "scpu", "scpu.halt", "refresh in CPU resume rounding", REF_DIFF_TIMING, 0, "separate", "counted in the rounding", "facts/dma-halt-refresh.md" },
+  /* the fpga set takes the fpga core's values where the old core never modeled them (spec 1.3a, D6): the tables differ, the old core charges the bsnes value */
+  { "scpu", "scpu.general", "setup_clocks", REF_DIFF_TIMING, 1, "8", "2", "facts/dma-fpga-sim.md 'General DMA' (112 microtests, exact fit): D = 2 + 8 nch + 8 N" },
+  { "scpu", "scpu.general", "setup_unplaced", REF_DIFF_TIMING, 1, "12", "6", "derived: the old core's stand-in is the set-up plus 4 (alignment average); not measured" },
+  { "scpu", "scpu.general", "align_offset", REF_DIFF_TIMING, 1, "0", "1", "facts/dma-fpga-sim.md: the body starts at the first t = 7 mod 8 strictly after the preempted cycle's start (bsnes: t = 0 mod 8)" },
+  { "scpu", "scpu.general", "refresh_in_resume_rounding", REF_DIFF_TIMING, 1, "0 (excluded)", "1 (counted)", "facts/dma-fpga-sim.md 'Refresh': the 40 clocks count in the CPU resume-grid rounding (halt +36/+42, not +40)" },
+  { "scpu", "scpu.hdma", "setup_clocks", REF_DIFF_TIMING, 1, "8", "9", "facts/dma-fpga-sim.md 'HDMA': fixed part 9 (init 9 + 8 nch direct, line 9 + sum(8 + 8 bytes))" },
+  { "scpu", "scpu.hdma", "setup_unplaced", REF_DIFF_TIMING, 1, "18", "19", "derived with the fixed part; not measured" },
+  { "scpu", "scpu.hdma", "halt_overhead_unplaced", REF_DIFF_TIMING, 1, "18", "19", "derived with the fixed part; not measured" },
+  { "scpu", "scpu.halt", "pos_base (refresh)", REF_DIFF_TIMING, 1, "538 - (line_start & 7)", "526 + (line_start & 7)", "facts/dma-fpga-sim.md 'Within-instruction landing' (14823 halts): REFRESH_EN3 rises at line clock 526 + (line_start & 7); the halt starts at the first cycle end at or after it" },
+  { "scpu", "scpu.halt", "pos_base (HDMA line)", REF_DIFF_TIMING, 1, "1104", "1092", "facts/dma-fpga-sim.md: the request is the HBLANK rise at line clock 1092 (the halt starts 1104..1118 through the start + 3 rule)" },
+  { "scpu", "scpu.halt", "pos_base (HDMA init)", REF_DIFF_TIMING, 1, "12 + (line_start & 7)", "24 + (line_start & 7), assumed", "facts/dma-fpga-sim.md 'HDMA': init around hclk 24-32; the init edge itself was not measured" },
+  { "scpu", "model scpu cut rules", "HDMA seen point", REF_DIFF_TIMING, 1, "every cycle end and a read's end - 4, lag 1", "one point: cycle start + 3 (SHP_CHK_START_PLUS(3)), lag 1, no end check", "facts/dma-fpga-sim.md 'Within-instruction landing' (5130 + 1215 halts, every cycle kind and length)" },
+  { "scpu", "model scpu cut rules", "refresh publication (D7)", REF_DIFF_TIMING, 1, "mid-read: 4 clocks before a read's end (step<speed-4>)", "at the cycle end", "bsnes cpu/timing.cpp step(); facts/dma-fpga-sim.md (the new core's bsnes rows are 4 clocks earlier than the old core's published entry)" },
   /* behavior differences that live in the chips agent's tables (listed so one place has all of them) */
   { "cx4", "cx4 page load", "reads per page load", REF_DIFF_BEHAVIOR, 0, "256", "512", "cx4.c / MiSTer (chips table, feat/shapes-chips; not in this branch)" },
   { "cx4", "cx4 bus", "$2E/$2F read cost", REF_DIFF_TIMING, 0, "1 + wait", "wait", "cx4.c (chips table; not in this branch)" },

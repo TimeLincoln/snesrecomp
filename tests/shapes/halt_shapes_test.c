@@ -96,7 +96,7 @@ static void general(uint64_t begin, unsigned n0, unsigned n1, uint64_t *halt_sta
 #include <inttypes.h>
 
 #define PIN_HALT_BSNES_HASH 0x44a1c69a00849942ull
-#define PIN_HALT_FPGA_HASH 0x6f388e9a2939e1e6ull
+#define PIN_HALT_FPGA_HASH 0x30c673a81c38b1a3ull
 
 static const HaltShape *H(ShapeRef ref, HaltRole role) { unsigned n; const HaltShape *t = scpu_halt_shapes(ref, &n); return halt_shape_find(t, n, role); }
 static const DmaShape *D(uint8_t kind) { unsigned n; const DmaShape *t = scpu_dma_shapes(SHAPE_REF_BSNES, &n); return dma_shape_find(t, n, kind); }
@@ -243,7 +243,9 @@ static void test_descriptors(void) {
 
 int main(int argc, char **argv) {
   const char *mode = argc > 1 ? argv[1] : "";
-  const ShapeRef ref = getenv("SNESRECOMP_TIMING_REF") && !strcmp(getenv("SNESRECOMP_TIMING_REF"), "fpga") ? SHAPE_REF_FPGA : SHAPE_REF_BSNES;
+  /* the old core is the reference of the BSNES table whatever the environment says (it never reads the reference for the S-CPU halts); the fpga table
+   * takes the fpga core's values and is checked in fpga_values_test.c */
+  const ShapeRef ref = SHAPE_REF_BSNES;
   setenv("SNESRECOMP_SHORT_LINE", "1", 1);   /* read once by snes.c: the short line is on for the whole run */
   snes_set_master_clock_charge_hook(charge);
   if (!strcmp(mode, "refresh")) {
