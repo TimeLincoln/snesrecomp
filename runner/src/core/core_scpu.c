@@ -46,12 +46,28 @@ static const QmEdge *insn_edges(const QmUnit *u, unsigned *n) {
   *n = iu->nedge;
   return iu->edge;
 }
-static QmUnitOps s_insn_ops;   /* the shared defaults with piece and edges overridden: the only behavior that differs */
+/* The shared insert; check builds compare a halt the step's access clock predicted with what is placed here (the same edge, the same length). */
+static uint64_t insn_insert(QmUnit *u, QmSink *sink, QmEvent *ev) {
+  const uint64_t due = ev->due, at = qm_unit_cursor(u);   /* applying it may plan the object again for a later line */
+  const QmKind kind = qm_kind(&ev->base);
+  const uint64_t len = qm_unit_insert_default(u, sink, ev);
+  struct CoreScpu *c = ((CoreInsnUnit *)u)->owner;
+  if (CORE_CHECK && c && u == &c->unit.insn.unit)
+    for (unsigned i = 0; i < c->npred; i++) {
+      if (c->pred[i].ev != ev || c->pred[i].due != due || c->pred[i].placed) continue;   /* an event object can be planned again for a later line in the same unit */
+      if (at != c->pred[i].edge || len != c->pred[i].len) core_fail("S-CPU: a halt is placed at another edge or with another length than its access clock predicted");
+      else c->halts_checked[kind - QM_EVENT_HALT_HDMA]++;
+      c->pred[i].placed = 1;
+    }
+  return len;
+}
+static QmUnitOps s_insn_ops;   /* the shared defaults with piece, edges and insert overridden: the only behavior that differs */
 static void insn_ops_init(void) {
   if (s_insn_ops.piece) return;
   s_insn_ops = qm_unit_default_ops;
   s_insn_ops.piece = insn_piece;
   s_insn_ops.edges = insn_edges;
+  s_insn_ops.insert = insn_insert;
 }
 
 /* ---- participant ops ---- */
@@ -130,7 +146,7 @@ int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const
     len[i] = (uint8_t)(type[i] == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, addr[i], fast ? fast[i] : c->fast));
     u->cyc[i].type = type[i]; u->cyc[i].addr = addr[i]; u->cyc[i].len = len[i]; total += len[i];
   }
-  u->ncyc = n;
+  u->ncyc = n; u->owner = c;
   uint32_t shape_len = 0;
   u->nedge = shape65_edges_at(c->table, key, extras, len, u->edge, CORE_SCPU_MAX_EDGES, &shape_len);
   if (u->nedge == ~0u || shape_len != total) { core_fail("S-CPU: edge expansion failed"); return 0; }
@@ -226,7 +242,7 @@ static void idle_choose(void *ctx, QmUnit *u, QmEvent *const *held, unsigned nhe
  * takes the slow path's end rule, the same landing as a member end inside a block. */
 uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c) {
   QmUnit *u = &c->unit.insn.unit;
-  if (qm_unit_end(u) < s->next) {
+  if (qm_unit_end(u) < s->next) {   /* an event due at the end itself may be served by the unit's end row: core_publish_unit decides */
     QmSink sink = core_log_sink(m->log);
     qm_unit_resume(u, &sink);
     core_part_sync(m->p, m->log);
@@ -243,6 +259,14 @@ uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c) {
 }
 
 /* ---- the clock of an access inside the step (Q1) ---- */
+static void discard_entry(void *ctx, const QmEntry *e) { (void)ctx; (void)e; }
+/* check builds: a halt predicted for an access, compared when publication places it (insn_insert); two accesses predict it alike */
+static void note_prediction(CoreScpu *c, const QmEvent *ev, uint64_t due, uint64_t edge, uint64_t len) {
+  for (unsigned i = 0; i < c->npred; i++)
+    if (c->pred[i].ev == ev && c->pred[i].due == due) { if (c->pred[i].edge != edge || c->pred[i].len != len) core_fail("S-CPU: two accesses predict one halt differently"); return; }
+  if (c->npred == sizeof c->pred / sizeof c->pred[0]) { core_fail("S-CPU: too many predicted halts in one step"); return; }
+  c->pred[c->npred].ev = ev; c->pred[c->npred].due = due; c->pred[c->npred].edge = edge; c->pred[c->npred].len = len; c->pred[c->npred].placed = 0; c->npred++;
+}
 uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
   if (!c->stepping || !c->nrec || !c->step_sched) return core_log_clock(&c->log) + point;
   const unsigned k = c->nrec - 1;   /* the access being made is the last one recorded */
@@ -267,25 +291,44 @@ uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
   qm_unit_bind_device(&u->insn.unit, &c->part, QM_SHAPE_INSN, c->step_key);
   u->insn.unit.shape_extras = c->step_extras;
   u->insn.unit.prev_cycle_len = c->prev_cycle_len;
-  /* the walk of the segment driver over the pending events, without publishing or applying: interrupts without an edge are held aside
-   * (core_publish_unit), the first other event without an edge ends it, an edge after the point ends it */
-  const CoreSched *s = c->step_sched;
+  /* the walk of the segment driver over the pending events, without publishing: interrupts without an edge are held aside
+   * (core_publish_unit), the first other event without an edge ends it, an edge after the point ends it. With the owner's dry hook (a board)
+   * each halt is taken and applied as publication will (no bus effects; the owner snapshots its state and the scheduler and puts them back):
+   * its length is then the one publication gives it (alignment, the preempted cycle: the provisional unit's u->cyc there, the halts it
+   * takes inside it), and the events it takes are not seen again. Without one the length is asked placed at its edge. */
+  CoreSched *s = c->step_sched;
   QmUnit *q = &u->insn.unit;
-  for (unsigned i = 0; i < s->npend; i++) {
+  const int dry = c->dry_hook != NULL;
+  if (dry) c->dry_hook(c->dry_ctx, 1);
+  for (unsigned i = 0; i < s->npend;) {
     QmEvent *ev = s->pend[i];
     if (ev->due >= qm_unit_end(q)) break;
     const QmKind kind = qm_kind(&ev->base);
     const uint64_t edge = qm_unit_find_edge(q, ev->base.start, kind);
-    if (edge == QM_NO_EDGE) { if (qm_is_interrupt_kind(kind)) continue; break; }
-    if (edge > c->step_start + q->inserted + at + point) break;
+    if (edge == QM_NO_EDGE) { if (qm_is_interrupt_kind(kind)) { i++; continue; } break; }
+    const uint64_t pt = c->step_start + q->inserted + at + point;
+    if (edge > pt || (edge == pt && point > 0 && point >= len[k])) break;   /* an edge at the access cycle's end comes after the access (a write's clock) */
     q->published = edge - (c->step_start + q->inserted);
-    /* the length publication will give it: a halt whose length depends on where it lands (a DMA's alignment, the cycle it preempts) is asked
-     * placed at its edge, with the provisional unit's cycles (u->cyc) for the cycle there; its own start is kept */
-    const uint64_t s0 = ev->base.start, l0 = ev->base.length;
-    qm_place(&ev->base, edge, l0);
-    q->inserted += qm_event_length(ev);
-    qm_place(&ev->base, s0, l0);
+    const uint64_t due = ev->due;   /* applying it may plan the object again for a later line */
+    const int halt = qm_is_halt(&ev->base);
+    uint64_t len;
+    if (dry) {
+      core_sched_cancel(s, ev);
+      qm_place(&ev->base, edge, ev->base.length);
+      QmSink sink = { NULL, discard_entry };
+      qm_event_apply(ev, &sink);
+      len = qm_event_length(ev);
+    } else {
+      const uint64_t s0 = ev->base.start, l0 = ev->base.length;
+      qm_place(&ev->base, edge, l0);
+      len = qm_event_length(ev);
+      qm_place(&ev->base, s0, l0);
+      i++;
+    }
+    q->inserted += len;
+    if (CORE_CHECK && halt) note_prediction(c, ev, due, edge, len);
   }
+  if (dry) c->dry_hook(c->dry_ctx, 0);
   const uint64_t clock = c->step_start + q->inserted + at + point;
   if (CORE_CHECK && c->nacc < CORE_SCPU_MAX_CYCLES) { c->acc[c->nacc].cycle = k; c->acc[c->nacc].point = point; c->acc[c->nacc].clock = clock; c->nacc++; }
   return clock;
@@ -324,7 +367,7 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   c->last_pc24 = ((uint32_t)cpu->k << 16) | cpu->pc;
 
   /* 2. run it on the recording bus: the access list in bus order */
-  c->nrec = 0; c->nacc = 0;
+  c->nrec = 0; c->nacc = 0; c->npred = 0;
   const int irq_open = !cpu->i;   /* the I flag the instruction starts with decides (SEI/CLI: bsnes samples before the flag changes) */
   c->step_sched = s; c->step_start = core_log_clock(&c->log); c->step_key = key; c->step_extras = extras; c->stepping = 1;
   interp816_runOpcode(cpu);
@@ -342,6 +385,8 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   core_scpu_irq_sample_start(c, key, irq_open, ((uint32_t)cpu->k << 16) | cpu->pc);   /* an IRQ the publication raised at the unit's end: decided by the I flag the instruction started with */
   c->cycles += c->nrec;
   if (CORE_CHECK && c->nacc) check_access_clocks(c, first);
+  if (CORE_CHECK) for (unsigned i = 0; i < c->npred; i++) if (!c->pred[i].placed) core_fail("S-CPU: a halt predicted for an access is not placed in its unit");
+  c->npred = 0;
   if (c->variant) c->bus.read(c->bus.ctx, c->unit.cyc[c->unit.ncyc - 1].addr);
   if (c->entry_hook && ((key >> 11) & 7) != S65_CLS_INSN) c->entry_hook(c->entry_ctx, (key >> 11) & 7);
   return end;

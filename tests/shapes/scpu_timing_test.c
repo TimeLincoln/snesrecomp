@@ -74,7 +74,9 @@ static void probe_irq_line(DevRef ref, unsigned v) {
     if (!first && rd(&s, 0x4211, T0 + i) & 0x80) first = i;
   }
   CHECK(latched && first && T0 + first == scpu_irq_line_clock(ref, m));
-  CHECK(scpu_irq_seen_clock(ref, m) == m + SNES_IRQ_SEEN_DELAY && scpu_irq_line_clock(ref, m) == m + SNES_IRQ_LINE_DELAY);
+  /* the CPU's sight of the line: bsnes, the old core's literal; fpga, the flag's rise (facts/dma-fpga-sim.md "IRQ": flag at 4*(HTIME+1)+10 on lines >= 1, i.e.
+   * the match + 10; "idleIRQ": the cut rule samples the flag's rise, taken when rise <= the last cycle's start + 4: the model's SHP_SAMPLE(4)) */
+  CHECK(scpu_irq_seen_clock(ref, m) == m + (ref == DEV_REF_FPGA ? 10u : SNES_IRQ_SEEN_DELAY) && scpu_irq_line_clock(ref, m) == m + SNES_IRQ_LINE_DELAY);
   CHECK(m - ls == SNES_IRQ_TARGET_H(&s));
   s_now = T0 + first - 1u; CHECK(snes_readReg(&s, 0x4211) == 0 && s.inIrq);   /* before the line is up: 0, flag kept */
   s_now = T0 + first;      CHECK(snes_readReg(&s, 0x4211) == 0x80 && !s.inIrq);   /* up: returned and cleared */
@@ -94,6 +96,9 @@ static void probe_flags(DevRef ref, bool parity) {
   const DevTable *ev = scpu_event_table(ref);
   CHECK(!(v10[vbl - 1u - T0] & 0x80) && (v10[vbl - T0] & 0x80));
   CHECK(dev_entry(ev, SCPU_E_RDNMI_SET)->due == 0);
+  /* NMI: fpga, the flag's rise 5 clocks after the V-blank line starts (facts/dma-fpga-sim.md "NMI / $4212 / joypad"; "idleIRQ": sampled at rise <= the last
+   * cycle's start - 1, the model's SHP_SAMPLE(-1)); bsnes, the old core's literal (beam_frame_driver.c BFD_NMI_SEEN_CLOCKS) */
+  CHECK(dev_entry(ev, SCPU_E_NMI_SEEN)->due == (ref == DEV_REF_FPGA ? 5 : 12));
   const uint64_t f0 = line_start(262u, parity);
   if (f0 - T0 < span) CHECK((v10[f0 - 1u - T0] & 0x80) && !(v10[f0 - T0] & 0x80) && dev_entry(ev, SCPU_E_RDNMI_CLEAR_FIELD)->due == 0);
   /* $4212: H-blank edges per line, V-blank, the auto-read window. The read samples LEAD clocks after `start`. */
@@ -233,7 +238,7 @@ int main(int argc, char **argv) {
   CHECK(scpu_unit_shapes(DEV_REF_BSNES)->hash != scpu_unit_shapes(DEV_REF_FPGA)->hash);
   CHECK(strcmp(scpu_event_shapes(DEV_REF_BSNES)->name, scpu_event_shapes(DEV_REF_FPGA)->name) != 0);
   printf("scpu events hash %016llx units hash %016llx\n", (unsigned long long)e->hash, (unsigned long long)u->hash);
-  CHECK(scpu_event_shapes(DEV_REF_FPGA)->hash == 0xacea9c9574fc146full && scpu_unit_shapes(DEV_REF_FPGA)->hash == 0xa182b70dca1c66d2ull);   /* the pinned content hashes (the old core's values; + SCPU_E_LINE_RENDER from the MiSTer RTL) */
+  CHECK(scpu_event_shapes(DEV_REF_FPGA)->hash == 0xa2c83648f438e5eeull && scpu_unit_shapes(DEV_REF_FPGA)->hash == 0xa182b70dca1c66d2ull);   /* the pinned content hashes (the old core's values; + SCPU_E_LINE_RENDER from the MiSTer RTL; IRQ_SEEN 10, NMI_SEEN 5 from the fpga sim facts) */
   CHECK(scpu_event_shapes(DEV_REF_BSNES)->hash == PIN_SCPU_EV_BSNES && scpu_unit_shapes(DEV_REF_BSNES)->hash == PIN_SCPU_UN_BSNES);
   printf("scpu timing [%s]: %d checks PASS\n", name, g_checks);
   return 0;

@@ -128,13 +128,18 @@ static uint64_t irq_match_on(const CoreBoard *b, const CoreBeam *ln) {
 }
 static int is_pending(const CoreBoard *b, const QmEvent *ev) { for (unsigned i = 0; i < b->sched->npend; i++) if (b->sched->pend[i] == ev) return 1; return 0; }
 /* the line's DRAM refresh: a halt of the S-CPU at the refresh row's point, its length from the halt table (the segment driver lands it at the model's edge) */
+static QmEventOps s_refresh_ops;
+static void refresh_init(CoreBoard *b, unsigned i, uint64_t pt, uint32_t v) {
+  core_halt_init(&b->refresh[i].h, QM_EVENT_HALT_REFRESH, &b->scpu->part, pt, v, HALT_ROLE_REFRESH, 0);
+  b->refresh[i].h.h.ev.base.ops = &s_refresh_ops.base; b->refresh[i].b = b;
+  core_halt_lock_from_model(&b->refresh[i].h, b->scpu->model);
+}
 static void plan_refresh(CoreBoard *b, const CoreBeam *ln) {
   const uint64_t pt = halt_shape_point_on_line(b->ppu->lines, ln->line_start);
   if (pt == UINT64_MAX) return;
-  for (unsigned i = 0; i < 4; i++) if (!is_pending(b, &b->refresh[i].h.ev)) {
-    core_halt_init(&b->refresh[i], QM_EVENT_HALT_REFRESH, &b->scpu->part, pt, ln->v, HALT_ROLE_REFRESH, 0);
-    core_halt_lock_from_model(&b->refresh[i], b->scpu->model);
-    if (!core_sched_schedule(b->sched, &b->refresh[i].h.ev)) core_fail("board: the scheduler is full");
+  for (unsigned i = 0; i < 4; i++) if (!is_pending(b, &b->refresh[i].h.h.ev)) {
+    refresh_init(b, i, pt, ln->v);
+    if (!core_sched_schedule(b->sched, &b->refresh[i].h.h.ev)) core_fail("board: the scheduler is full");
     tap(b, QM_EVENT_HALT_REFRESH, pt);
     return;
   }
@@ -153,13 +158,29 @@ static void plan_line(CoreBoard *b, const CoreBeam *ln, uint64_t from, unsigned 
   const uint64_t m = (what & PLAN_IRQ) ? irq_match_on(b, ln) : UINT64_MAX;
   if (m != UINT64_MAX && m >= from) sched_irq(b, m);
 }
-/* the PPU entered line p->at: plan the line after it */
+/* plan the lines from the first not planned through the one holding `t` */
+static void plan_through(CoreBoard *b, uint64_t t) {
+  while (b->planned_next <= t) {
+    CoreBeam ln; core_ppu_beam_at(b->ppu, b->planned_next, &ln);
+    plan_line(b, &ln, 0, PLAN_ALL);
+    b->planned_next = ln.line_start + ln.line_len;
+  }
+}
+/* The PPU entered line p->at: plan the line after it, unless the PPU runs ahead of the S-CPU (a register access whose clock lies past a long
+ * halt not yet published catches it up there): then the lines are planned as the S-CPU reaches them (each line's refresh plans the next one,
+ * a halt plans the lines it spans), so no more than a line or two of events is ever pending. */
 static void on_line(void *ctx, CorePpu *p) {
   CoreBoard *b = ctx;
   CoreBeam nx; core_ppu_beam_at(p, p->at.line_start + p->at.line_len, &nx);
-  if (nx.line_start < b->planned_next) return;
-  plan_line(b, &nx, 0, PLAN_ALL);
-  b->planned_next = nx.line_start + nx.line_len;
+  if (nx.line_start > core_log_clock(&b->scpu->log) + nx.line_len) return;
+  plan_through(b, nx.line_start);
+}
+/* a line's refresh is applied (the S-CPU's publication reached it): the next line is planned */
+static void refresh_apply(QmEvent *ev, QmSink *sink) {
+  CoreBoard *b = ((CoreRefreshHalt *)ev)->b;
+  core_halt_ops.apply(ev, sink);
+  CoreBeam ln; core_ppu_beam_at(b->ppu, ev->base.start, &ln);
+  plan_through(b, ln.line_start + ln.line_len);
 }
 /* re-plan the lines from the one holding `w` through the last planned one (their events after `w`) */
 static void replan(CoreBoard *b, uint64_t w, int nmi, int irq) {
@@ -282,7 +303,7 @@ static void dma_unit_piece(QmUnit *qu, QmSink *sink, uint64_t from, uint64_t to,
   const uint32_t rd = u->s->native.landing.slot_step ? u->s->native.landing.slot_step : u->s->slot_clocks;
   while (u->next_end <= to && u->k < u->nch) {
     const uint64_t tw = at + (u->next_end - from);
-    dma_byte(u->b, u->s, u->ch[u->k], u->idx, tw - (u->s->slot_clocks - rd), tw);
+    if (!u->b->dry) dma_byte(u->b, u->s, u->ch[u->k], u->idx, tw - (u->s->slot_clocks - rd), tw);
     u->idx++;
     if (--u->left) u->next_end += u->s->slot_clocks;
     else { const uint64_t pos = u->next_end; u->k++; dma_seek(u, pos); }
@@ -320,16 +341,17 @@ static QmEvent *halt_first(const CoreSched *s, uint64_t before) {
   return NULL;
 }
 /* the lines a halt spans are planned as it reaches them (the PPU, behind the halt, does not enter them until it is done): a line at a time,
- * until a halt is due before `before` or the planned lines cover it */
+ * until the first halt due before `before` lies before the first line not planned (a line's halts are due at or after its start, so no halt
+ * of an unplanned line can come before it), or the planned lines cover `before` */
 static QmEvent *halts_peek(void *ctx, uint64_t before) {
   CoreBoard *b = ctx;
-  QmEvent *ev;
-  while (!(ev = halt_first(b->sched, before)) && b->planned_next < before) {
+  for (;;) {
+    QmEvent *ev = halt_first(b->sched, before);
+    if (ev ? ev->due < b->planned_next : b->planned_next >= before) return ev;
     CoreBeam ln; core_ppu_beam_at(b->ppu, b->planned_next, &ln);
     plan_line(b, &ln, 0, PLAN_ALL);
     b->planned_next = ln.line_start + ln.line_len;
   }
-  return ev;
 }
 static void halts_take(void *ctx) { CoreBoard *b = ctx; QmEvent *ev = halt_first(b->sched, UINT64_MAX); if (ev) core_sched_cancel(b->sched, ev); }
 /* the S-CPU cycle the DMA preempts: the one starting where it landed (the unit's next cycle, or the next instruction's opcode fetch) */
@@ -364,16 +386,43 @@ static void dma_apply(QmEvent *ev, QmSink *sink) {
   d->len = qm_unit_end(&u->dma.unit) - start; d->applied = 1;
   free(u);
 }
-static uint64_t dma_length(const QmEvent *ev) {
-  const CoreDmaHalt *d = (const CoreDmaHalt *)ev;
-  if (d->applied) return d->len;
-  /* predicted at its landing (ev->base.start): the shape's halt over the channels' counts; refreshes inside are not in it */
-  const CoreBoard *b = d->b; const DmaShape *s = general_shape(b);
-  if (!s) return 0;
-  uint32_t bytes[8]; unsigned nch = 0;
-  for (unsigned c = 0; c < 8; c++) if (d->channels & (1u << c)) bytes[nch++] = (uint32_t)(b->dma[c][6] << 8 | b->dma[c][5]);
-  return dma_shape_halt_clocks(s, ev->base.start, dma_shape_body_clocks(s, nch, bytes), preempted_len(b), NULL, NULL);
+/* A prediction (the S-CPU's access clock walk applies the halts it places, core_scpu.h dry_hook): begin snapshots the board and the scheduler
+ * and turns bus effects off (no byte moves, no taps); end puts everything back. The halts' own applies run unchanged, so a length predicted is
+ * the one publication computes (alignment, the preempted cycle, the refreshes and nested HDMAs inside, the fpga tail rounding). */
+static CoreSched s_sched_snap;
+static void board_dry(void *ctx, int begin) {
+  CoreBoard *b = ctx;
+  if (begin) {
+    if (b->dry) { core_fail("board: a prediction inside a prediction"); return; }
+    if (!b->snap && !(b->snap = malloc(sizeof *b))) { core_fail("board: out of memory"); return; }
+    memcpy(b->snap, b, sizeof *b); s_sched_snap = *b->sched;
+    b->dry = 1; b->tap = NULL;
+  } else if (b->dry) {
+    memcpy(b, b->snap, sizeof *b); *b->sched = s_sched_snap;
+  }
 }
+static void discard(void *ctx, const QmEntry *e) { (void)ctx; (void)e; }
+/* A DMA or HDMA halt's length before it runs, asked outside a walk: its apply in a prediction (taking the halts before it and itself, as
+ * publication does). */
+static uint64_t predict_length(const QmEvent *cev) {
+  QmEvent *ev = (QmEvent *)cev;
+  CoreDmaHalt *d = (CoreDmaHalt *)ev;
+  CoreBoard *b = d->b;
+  if (d->applied || b->dry || !b->sched) return d->len;
+  board_dry(b, 1);
+  for (unsigned i = 0; i < b->sched->npend;) {
+    QmEvent *p = b->sched->pend[i];
+    if (qm_is_interrupt_kind(qm_kind(&p->base))) { i++; continue; }
+    core_sched_cancel(b->sched, p);
+    if (p == ev) break;
+  }
+  QmSink sink = { NULL, discard };
+  qm_event_apply(ev, &sink);
+  const uint64_t len = d->len;
+  board_dry(b, 0);
+  return len;
+}
+static uint64_t dma_length(const QmEvent *ev) { return predict_length(ev); }
 static const QmEventOps s_dma_halt_ops = { { qm_default_when, qm_default_end, qm_default_place, NULL }, dma_apply, dma_length };
 static void dma_start(CoreBoard *b, uint8_t channels, uint64_t w) {
   if (!channels || !b->sched || !b->ppu) return;
@@ -485,7 +534,7 @@ static void hdma_apply(QmEvent *ev, QmSink *sink) {
   const DmaShape *s = hdma_shape(b);
   BoardDmaUnit *u = calloc(1, sizeof *u);
   if (!s || !u) { core_fail("board: no HDMA shape"); free(u); d->len = 0; return; }
-  u->b = b; u->s = s;
+  u->b = b; u->s = s; u->dry = b->dry;
   const uint64_t start = ev->base.start;
   if (!line) { b->hdma_done = 0; b->hdma_xfer = 0; b->hdma_reset_at = 0; }   /* bsnes hdmaReset at the setup position */
   u->dma.unit.base.start = start;
@@ -515,22 +564,7 @@ static void hdma_apply(QmEvent *ev, QmSink *sink) {
   free(u);
   hdma_plan_line(b, start);
 }
-/* before it is applied: a dry run of the channel walk on a copy of the state (A-bus reads of ROM/WRAM have no effects; the state is put back) */
-static uint64_t hdma_length(const QmEvent *ev) {
-  const CoreDmaHalt *d = (const CoreDmaHalt *)ev;
-  if (d->applied) return d->len;
-  CoreBoard *b = d->b; const DmaShape *s = hdma_shape(b);
-  if (!s) return 0;
-  uint8_t regs[8][16]; memcpy(regs, b->dma, sizeof regs);
-  const uint8_t done = b->hdma_done, xfer = b->hdma_xfer, mdr = b->mdr;
-  BoardDmaUnit u; memset(&u, 0, sizeof u); u.b = b; u.s = s; u.dry = 1;
-  if (!d->channels) { b->hdma_done = 0; b->hdma_xfer = 0; }
-  const uint64_t start = ev->base.start;
-  const uint64_t align = s->align_grid ? s->align_grid - ((start + s->align_offset) & (s->align_grid - 1u)) : 0;
-  const uint64_t work = hdma_work(b, &u, d->channels != 0, align + s->setup_clocks);
-  memcpy(b->dma, regs, sizeof regs); b->hdma_done = done; b->hdma_xfer = xfer; b->mdr = mdr;
-  return dma_shape_halt_clocks(s, start, work, preempted_len(b), NULL, NULL);
-}
+static uint64_t hdma_length(const QmEvent *ev) { return predict_length(ev); }
 static const QmEventOps s_hdma_halt_ops = { { qm_default_when, qm_default_end, qm_default_place, NULL }, hdma_apply, hdma_length };
 static void hdma_schedule(CoreBoard *b, CoreDmaHalt *d, int line, uint64_t pt, HaltRole role) {
   core_halt_init(&d->h, QM_EVENT_HALT_HDMA, &b->scpu->part, pt, 0, role, 0);
@@ -765,6 +799,7 @@ int core_board_init(CoreBoard *b, int cart_type, const uint8_t *rom, uint32_t ro
   b->cart->cpuOpenBus = &b->mdr;
   b->wrio = 0xff;   /* WRIO after reset (bsnes cpu.cpp power: io.wrio = 0xff) */
   b->bus = (CoreBus){ b, board_read, board_write, board_peek };
+  if (!s_refresh_ops.apply) { s_refresh_ops = core_halt_ops; s_refresh_ops.apply = refresh_apply; }
   return 1;
 }
 void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
@@ -777,6 +812,7 @@ void core_board_attach_sched(CoreBoard *b, struct CoreSched *s) {
   b->sched = s;
   if (!s || !b->ppu || !b->scpu) { core_fail("board: attach the S-CPU and the PPU before the scheduler"); return; }
   b->scpu->entry_hook = entry_hook; b->scpu->entry_ctx = b;
+  b->scpu->dry_hook = board_dry; b->scpu->dry_ctx = b;
   b->ppu->on_line = on_line; b->ppu->on_line_ctx = b;
   b->scpu->save_hook = board_saveload; b->scpu->save_ctx = b;
   b->planned_next = b->ppu->at.line_start;
@@ -820,7 +856,7 @@ static void board_saveload(void *ctx, struct SaveLoadInfo *sli) {
   sli->func(sli, b->dma, sizeof b->dma); SL(b->hdmaen); SL(b->hdma_done); SL(b->hdma_xfer); SL(b->hdma_reset_at);
   for (unsigned i = 0; i < 2; i++) sl_irq(b, sli, &b->nmi[i].e, &b->nmi[i].rise, &b->nmi[i].busy);
   for (unsigned i = 0; i < 4; i++) sl_irq(b, sli, &b->irq[i].e, &b->irq[i].rise, &b->irq[i].busy);
-  for (unsigned i = 0; i < 4; i++) sl_halt(b, sli, &b->refresh[i], QM_EVENT_HALT_REFRESH, HALT_ROLE_REFRESH, NULL);
+  for (unsigned i = 0; i < 4; i++) { sl_halt(b, sli, &b->refresh[i].h, QM_EVENT_HALT_REFRESH, HALT_ROLE_REFRESH, &s_refresh_ops); if (sli->loading) b->refresh[i].b = b; }
   SL(b->dma_ev.channels); sl_halt(b, sli, &b->dma_ev.h, QM_EVENT_HALT_DMA, HALT_ROLE_DMA_START, &s_dma_halt_ops);
   if (sli->loading) b->dma_ev.b = b;
   sl_halt(b, sli, &b->hdma_init_ev.h, QM_EVENT_HALT_HDMA, HALT_ROLE_HDMA_INIT, &s_hdma_halt_ops);
@@ -833,7 +869,7 @@ static void board_saveload(void *ctx, struct SaveLoadInfo *sli) {
   }
 }
 #undef SL
-void core_board_free(CoreBoard *b) { if (b->cart) cart_free(b->cart); b->cart = NULL; }
+void core_board_free(CoreBoard *b) { if (b->cart) cart_free(b->cart); b->cart = NULL; free(b->snap); b->snap = NULL; }
 #else
 typedef int core_board_disabled;
 #endif
