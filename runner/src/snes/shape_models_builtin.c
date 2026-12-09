@@ -39,7 +39,7 @@ static const char *const k_fpga_hdma_src = "facts/dma-fpga-sim.md 'Within-instru
                                            "at clock 3.. after 3; same for every cycle kind (F O D W I) and length (6 8 12), read, write and internal; no end-of-cycle check and no 4-before-read-end point";
 static const char *const k_fpga_irq_src = "facts/dma-fpga-sim.md 'idleIRQ, 2026-12-08' (GHDL, fpga-sim/dma idleirq.* tests, 16 M clocks): the due time is the IRQ flag's rise (the pin follows 1 clock later); "
                                           "an IRQ whose flag rose at or before the last cycle's start + 4 clocks (measured: taken <= +3, not taken >= +5; +4 not reachable) is taken at this "
-                                          "instruction's end, and in the idleIRQ opcodes that last cycle is then a read of PC at its region's speed (100% of 2175 H, 718 V, 181 HV samples)";
+                                          "instruction's end, and in the idleIRQ opcodes that last cycle is then a read of PC at its region's speed (100% of 14477 samples)";
 static const char *const k_fpga_nmi_src = "facts/dma-fpga-sim.md 'idleIRQ, 2026-12-08': the due time is the NMI flag's rise (pin 1 clock later); taken at this instruction's end iff the flag rose "
                                           "before the last cycle's start (measured: taken <= -2, not taken >= 0; -1 not reachable); the idleIRQ opcodes then read PC in that cycle (931 samples)";
 static const ShapeCutRule k_fpga_rules[] = {
