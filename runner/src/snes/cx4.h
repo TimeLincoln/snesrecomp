@@ -169,4 +169,7 @@ void cx4_saveload_clock(Cx4 *cx4, struct SaveLoadInfo *sli);
 void cx4_buslog_access(Cx4 *cx4, uint64_t master, uint8_t bank, uint16_t addr,
                        uint8_t val, int is_write);
 
+/* The signal wait's hookup of the status byte $7F5E (chip_wait.h). */
+extern const struct ChipWaitHook cx4_wait_hook;
+
 #endif /* SNES_CX4_H */

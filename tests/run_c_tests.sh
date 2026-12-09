@@ -1303,6 +1303,23 @@ echo "=== Super FX overclock ==="
     -o "$OUT/superfx_overclock_test"
 "$OUT/superfx_overclock_test"
 
+echo "=== Super FX signal wait hookup ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 -D_GNU_SOURCE \
+    -I "$ROOT/runner/src" \
+    "$ROOT/tests/superfx/signal_wait_test.c" \
+    "$ROOT/runner/src/snes/superfx.c" \
+    -o "$OUT/superfx_signal_wait_test"
+"$OUT/superfx_signal_wait_test"
+
+echo "=== Cx4 signal wait hookup ==="
+"$CC" -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-type-limits -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/cart/signal_wait_chips_test.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" "$ROOT/runner/src/snes/snes_other.c" \
+    "$ROOT/runner/src/snes/sa1.c" "$ROOT/runner/src/snes/interp816.c" \
+    -lm -o "$OUT/signal_wait_chips_test"
+"$OUT/signal_wait_chips_test"
+
 echo "=== Super FX PC hooks ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" \

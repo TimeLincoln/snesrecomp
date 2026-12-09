@@ -98,6 +98,32 @@ typedef struct DesyncPoll {
   DesyncSite site[DESYNC_SITES];
 } DesyncPoll;
 __attribute__((weak)) DesyncPoll g_desync_poll[DESYNC_CHIPS];
+
+/* ---- Unconverted wait loops (designs/central-queue.md, gsu-irq-announce): a recognized pure wait loop (the idle table) whose volatile read no
+ * hookup covers. Noted at each pass of the loop's back edge with the head and the uncovered address, classed by where the code runs:
+ * "rom-compiled", "rom-interp", "ram-interp" (RAM code the interpreter runs: the candidates for ahead-of-time compile by hash), "ram-compiled".
+ * Printed in the exit line as "unconverted", most passes first. This is how later loops are found; check and probe builds only. */
+enum { DESYNC_UNC_SITES = 256 };
+typedef struct DesyncUnc { uint32_t pc, adr; uint8_t tier; uint64_t n; } DesyncUnc;   /* tier: 0 compiled, 1 interpreted */
+__attribute__((weak)) DesyncUnc g_desync_unc[DESYNC_UNC_SITES];
+static inline void desync_unc_note(uint32_t pc24, uint32_t adr, int tier) {
+#if DESYNC_POLL
+  unsigned h = (unsigned)((pc24 * 2654435761u) ^ (adr * 40503u) ^ (unsigned)tier) % DESYNC_UNC_SITES;
+  for (unsigned i = 0; i < DESYNC_UNC_SITES; i++, h = (h + 1) % DESYNC_UNC_SITES) {
+    DesyncUnc *t = &g_desync_unc[h];
+    if (t->n && (t->pc != pc24 || t->adr != adr || t->tier != tier)) continue;
+    t->pc = pc24; t->adr = adr; t->tier = (uint8_t)tier; t->n++;
+    return;
+  }
+#else
+  (void)pc24; (void)adr; (void)tier;
+#endif
+}
+static inline const char *desync_unc_class(uint32_t pc24, int tier) {
+  const unsigned bank = (pc24 >> 16) & 0xff;
+  const int ram = bank == 0x7e || bank == 0x7f || ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) && (pc24 & 0xffff) < 0x2000);
+  return ram ? (tier ? "ram-interp" : "ram-compiled") : (tier ? "rom-interp" : "rom-compiled");
+}
 extern void rtl_poll_site(uint32_t *pc, const char **fn) __attribute__((weak));
 static inline void desync_poll_catchup(int chip, uint32_t adr24, int write) {
 #if !DESYNC_POLL

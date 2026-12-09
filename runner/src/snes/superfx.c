@@ -8,6 +8,7 @@
  * not include ares framework code.
  */
 #include "superfx.h"
+#include "chip_wait.h"
 #include "saveload.h"
 #include "announce.h"
 static uint64_t superfx_now(const SuperFx *f);
@@ -764,6 +765,33 @@ void superfx_sync(SuperFx *f, uint64_t master) {
   f->clock_credit += span; f->master_clock=master;
   if (f->fpga) sync_loop(f, true); else sync_loop(f, false);
 }
+
+/* ---- The signal wait (chip_wait.h): status byte $3030 bit 5 (SFR.G), stable until the GSU executes STOP ----
+ * The GSU executes an instruction when it holds 6 clocks of credit, so a sync to t executes STOP iff t - position >= 6, position being
+ * master_clock - clock_credit (the clock the previous instruction ended at). The hold runs the plain loop up to the instruction before STOP
+ * (the next opcode, f->pipeline, is 0) and leaves the chip at that position with no credit: every later sync composes from there, and the
+ * first read that sees G clear is the first one at or after position + 6. The hot loop is untouched: this is its own loop, entered only here. */
+static const ChipWaitRange s_sfx_wait_ranges[] = { { 0x3030, 0x3031, 0x20u } };
+static int sfx_wait_present(const void *chip) {
+  const SuperFx *f = (const SuperFx *)chip;
+  return f && (f->sfr & SFR_G) && superfx_lazy_ok(f) && f->oc_pct <= 100;
+}
+SFX_INLINE void hold_loop(SuperFx *f, const bool fpga) {
+  while (f->clock_credit >= 6 && f->pipeline != 0) {
+    if (fpga) run_one_plain_fpga(f); else run_one_plain_bsnes(f);
+  }
+}
+static uint64_t sfx_wait_hold(void *chip, uint64_t from, uint64_t limit) {
+  SuperFx *f = (SuperFx *)chip;
+  if (!(f->sfr & SFR_G)) return from;   /* the GSU has stopped already: the change is behind the S-CPU */
+  if (limit > f->master_clock) { f->clock_credit += (int64_t)(limit - f->master_clock); f->master_clock = limit; }
+  if (f->fpga) hold_loop(f, true); else hold_loop(f, false);
+  if (!(f->sfr & SFR_G) || f->pipeline != 0 || f->clock_credit < 6) return CW_NEVER;
+  const uint64_t at = f->master_clock - (uint64_t)f->clock_credit;   /* where the instruction before STOP ended */
+  f->master_clock = at; f->clock_credit = 0;
+  return at + 6u;
+}
+const ChipWaitHook superfx_wait_hook = { "gsu", s_sfx_wait_ranges, 1, sfx_wait_present, sfx_wait_hold };
 
 uint8_t superfx_cpu_read_io(SuperFx *f, uint16_t a) {
   a=0x3000|(a&0x3ff);

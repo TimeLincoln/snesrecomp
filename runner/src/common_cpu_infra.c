@@ -141,6 +141,20 @@ static void rtl_desync_exit_keys(char *buf, size_t size) {
     if (n < size) n += (size_t)snprintf(buf + n, size - n, "]}");
   }
   if (n < size) n += (size_t)snprintf(buf + n, size - n, "}");
+  /* recognized wait loops no hookup covers: head pc, address read, passes, where the code runs (snes/desync.h) */
+  if (n < size) n += (size_t)snprintf(buf + n, size - n, ",\"unconverted\":[");
+  { bool used[DESYNC_UNC_SITES] = {false};
+    for (int t = 0; t < 16 && n < size; t++) {
+      int best = -1;
+      for (int i = 0; i < DESYNC_UNC_SITES; i++) if (!used[i] && g_desync_unc[i].n && (best < 0 || g_desync_unc[i].n > g_desync_unc[best].n)) best = i;
+      if (best < 0) break;
+      used[best] = true;
+      const DesyncUnc *u = &g_desync_unc[best];
+      n += (size_t)snprintf(buf + n, size - n, "%s{\"pc\":\"%06X\",\"adr\":\"%06X\",\"n\":%llu,\"where\":\"%s\"}", t ? "," : "", (unsigned)u->pc, (unsigned)u->adr,
+                            (unsigned long long)u->n, desync_unc_class(u->pc, u->tier));
+    }
+  }
+  if (n < size) n += (size_t)snprintf(buf + n, size - n, "]");
 #endif
   buf[size - 1] = 0;
 }
@@ -231,6 +245,16 @@ static void rtl_report_execution_at_exit(void) {
         "\"refused_board\":%llu,\"refused_shape\":%llu,\"refused_limit\":%llu,\"refused_prepare\":%llu,\"refused_zero\":%llu,\"interp_seen\":%llu,\"interp_board\":%llu,\"interp_costed\":%llu}}\n",
         (unsigned long long)sp[0], (unsigned long long)sp[1], (unsigned long long)sp[2], (unsigned long long)sp[3], (unsigned long long)sp[4],
         (unsigned long long)sp[5], (unsigned long long)sp[6], (unsigned long long)sp[7], (unsigned long long)sp[8], (unsigned long long)sp[9], (unsigned long long)sp[10], (unsigned long long)sp[11], (unsigned long long)sp[12]);
+  }
+  /* The signal wait of a lazy coprocessor (snes/signal_wait_bridge.inc): calls, waits made, laps skipped, holds that found a change, refusals. */
+  extern void interp_bridge_signal_wait_stats(void *out) __attribute__((weak));
+  if (interp_bridge_signal_wait_stats) {
+    uint64_t sw[11] = {0};
+    interp_bridge_signal_wait_stats(sw);
+    if (sw[0] || sw[4] || sw[10]) fprintf(stderr, "{\"snesrecomp_signal_wait\":{\"calls\":%llu,\"waits\":%llu,\"laps\":%llu,\"held\":%llu,\"refused_board\":%llu,\"refused_shape\":%llu,\"refused_lap\":%llu,"
+        "\"refused_limit\":%llu,\"refused_line\":%llu,\"refused_zero\":%llu,\"interp_seen\":%llu}}\n",
+        (unsigned long long)sw[0], (unsigned long long)sw[1], (unsigned long long)sw[2], (unsigned long long)sw[3], (unsigned long long)sw[4], (unsigned long long)sw[5],
+        (unsigned long long)sw[6], (unsigned long long)sw[7], (unsigned long long)sw[8], (unsigned long long)sw[9], (unsigned long long)sw[10]);
   }
 }
 

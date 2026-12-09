@@ -14,7 +14,9 @@
 #include "dsp1.h"
 #include "sa1.h"
 #include "sdd1.h"
+#include "chip_wait.h"
 
+static int cart_wait_off(const char *name);
 extern uint32_t g_interp816_cur_pc;
 #include "sdd1.h"
 
@@ -73,6 +75,7 @@ void cart_reset(Cart* cart) {
   if (cart->sdd1) sdd1_reset(cart->sdd1);
   cart_rom_pages_refresh(cart);   /* the chips' mapping registers are back at their reset values */
   cart->lazyTarget = 0;
+  cart->waitAhead = 0;
   cart->lazyClock = cart_chip_clock(cart);
 }
 
@@ -98,6 +101,7 @@ void cart_saveload(Cart *cart, SaveLoadInfo *sli) {
   if (sli->loading) cart_link_restart(cart);   /* the chips' state is the loaded one: the line level is derived from it */
   cart_rom_pages_refresh(cart);   /* a load may have restored other mapping registers (a save leaves them as they are) */
   cart->lazyTarget = 0;
+  cart->waitAhead = 0;
   cart->lazyClock = cart_chip_clock(cart);
 }
 
@@ -164,6 +168,7 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
   s_log_hash_on = cart_log_hash_enabled();
   cart->logLean = !cart->sa1 && !s_log_hash_on;
   cart->lazyTarget = 0;
+  cart->waitAhead = 0;
   cart->lazyClock = 0;   /* fresh chips are at clock 0 */
   {   /* the chip -> S-CPU link (SNESRECOMP_TWO_WAY: 0 off, 1 publish and consume with polling deciding, 2 the consumed line decides (default)) */
     const char *e = getenv("SNESRECOMP_TWO_WAY");
@@ -179,6 +184,7 @@ void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
   }
   cart->coprocIrq = cart->superfx ? (const volatile uint8_t *)&cart->superfx->irq_pending
                   : cart->cx4 ? cx4_irq_line_ptr(cart->cx4) : NULL;
+  cart->horizonIrqOnly = !cart->sa1 && !cart_wait_off("horizon");
   (void)cart_rom_pages_rebuild(cart);
 }
 
@@ -249,6 +255,8 @@ static void cart_catch_up_why(Cart *cart, unsigned why) {
   cart_link_ack_chip(cart);
 }
 
+
+
 /* The ack of a lazy chip's catch-up (Super FX, Cx4, DSP-1): its clock and quiet horizon. */
 static void cart_link_ack_chip(Cart *cart) {
   if (!cart->twoWay) return;
@@ -274,6 +282,9 @@ static void cart_sync_to(Cart *cart, uint64_t master_clock) {
     if (cart_lazy_enabled() && cart_lazy_chip_ok(cart)) {
       if (master_clock > cart->lazyClock) {
         cart->lazyClock = cart->lazyTarget = master_clock;   /* the common case: just note it */
+        cart->waitAhead = 0;
+      } else if (master_clock < cart->lazyClock && cart->waitAhead) {
+        /* a signal wait ran the chip ahead of the S-CPU: this boundary is before the chip's clock, which is no reset */
       } else if (master_clock < cart->lazyClock) {
         /* The chips' reset path (clock set back, credit dropped): it must see
          * the chip at the recorded clock first, then applies at once. */
@@ -323,6 +334,56 @@ static inline void cart_sync_access(Cart *cart, uint8_t bank, uint16_t adr, int 
   cart_catch_up_why(cart, 6);
 }
 
+/* ---- The signal wait's hookups (chip_wait.h): one table entry per chip ---- */
+typedef struct CartWaitEntry { const ChipWaitHook *hook; size_t chip_off; } CartWaitEntry;
+static const CartWaitEntry s_wait_table[] = {
+  { &superfx_wait_hook, offsetof(Cart, superfx) },
+  { &cx4_wait_hook, offsetof(Cart, cx4) },
+};
+#define CART_WAIT_N (sizeof s_wait_table / sizeof s_wait_table[0])
+/* SNESRECOMP_ANNOUNCE_OFF=name,name,... (or "all") turns hookups off at run time; nothing else changes (the behavior is then the stepwise one). */
+static int cart_wait_off(const char *name) {
+  static const char *list; static int init;
+  if (!init) { init = 1; list = getenv("SNESRECOMP_ANNOUNCE_OFF"); }
+  if (!list || !*list) return 0;
+  if (!strcmp(list, "all")) return 1;
+  const size_t n = strlen(name);
+  for (const char *p = list; *p;) {
+    const char *e = strchr(p, ',');
+    const size_t len = e ? (size_t)(e - p) : strlen(p);
+    if (len == n && !strncmp(p, name, n)) return 1;
+    if (!e) break;
+    p = e + 1;
+  }
+  return 0;
+}
+static void *cart_wait_chip(const Cart *cart, const CartWaitEntry *w) { return *(void *const *)((const char *)cart + w->chip_off); }
+const ChipWaitHook *cart_wait_find(const Cart *cart, uint32_t adr, uint8_t *mask) {
+  const uint8_t bank = (uint8_t)(adr >> 16);
+  if (!(bank < 0x40u || (bank >= 0x80u && bank < 0xC0u))) return NULL;
+  const uint16_t a = (uint16_t)adr;
+  for (size_t i = 0; i < CART_WAIT_N; i++) {
+    const ChipWaitHook *h = s_wait_table[i].hook;
+    void *chip = cart_wait_chip(cart, &s_wait_table[i]);
+    if (!chip || cart_wait_off(h->name) || !h->present(chip)) continue;
+    for (unsigned r = 0; r < h->nranges; r++)
+      if (a >= h->ranges[r].lo && a < h->ranges[r].hi) { if (mask) *mask = h->ranges[r].mask; return h; }
+  }
+  return NULL;
+}
+uint64_t cart_wait_hold(Cart *cart, const ChipWaitHook *h, uint64_t from, uint64_t limit) {
+  void *chip = NULL;
+  for (size_t i = 0; i < CART_WAIT_N; i++) if (s_wait_table[i].hook == h) chip = cart_wait_chip(cart, &s_wait_table[i]);
+  cart_sync_coprocessors(cart, from);   /* the chip is where stepwise syncing would have left it ... */
+  cart_catch_up_why(cart, 11);          /* ... then run once to the hold */
+  const uint64_t v = h->hold(chip, from, limit);
+  const uint64_t clk = cart_chip_clock(cart);
+  cart->lazyTarget = 0;
+  if (clk > from) { cart->waitAhead = clk; cart->lazyClock = clk; }
+  else if (clk < from) cart->lazyTarget = from;   /* the hold left the chip behind the S-CPU: the next catch-up runs it on, as stepwise syncing would */
+  return v;
+}
+
 int cart_coproc_irq_slow(Cart *cart) {
   if (!cart) return 0;
   if (cart->superfx) {
@@ -352,6 +413,7 @@ void cart_saveload_clocks(Cart *cart, SaveLoadInfo *sli) {
   cx4_saveload_clock(cart->cx4, sli);
   dsp1_saveload_clock(cart->dsp1, sli);
   cart->lazyTarget = 0;
+  cart->waitAhead = 0;
   cart->lazyClock = cart_chip_clock(cart);
 }
 
@@ -389,7 +451,18 @@ uint64_t cart_coproc_quiet_until(const Cart *cart_in, uint64_t now) {
  * The other chips are as they are there; the SA-1's line is low while neither of its enables is set, whatever it runs. */
 uint64_t cart_coproc_irq_quiet_until(const Cart *cart_in, uint64_t now) {
   if (!cart_in) return UINT64_MAX;
-  if (!cart_in->sa1) return cart_coproc_quiet_until(cart_in, now);
+  if (!cart_in->sa1 && !cart_in->horizonIrqOnly) return cart_coproc_quiet_until(cart_in, now);   /* switched off: the full horizon */
+  if (!cart_in->sa1) {
+    /* Only the Super FX and the Cx4 have an IRQ line toward the S-CPU (cart_load sets coprocIrq for those two only: the DSP-1 and the S-DD1
+     * have no interrupt output at all, so their IRQ horizon is "never"). A chip that cannot raise its line from the state it was last caught
+     * up to cannot raise it later either: what makes it possible (the GSU's G, the Cx4's run / lock / suspend, an IRQ enable) is set only by
+     * an S-CPU write, which catches the chip up first. The stale state therefore answers "never" without a catch-up (reason 9); a chip that
+     * may raise it gets the exact horizon after one. */
+    const int gsu = cart_in->superfx && superfx_irq_possible(cart_in->superfx);
+    const int cx4 = cart_in->cx4 && cx4_irq_possible(cart_in->cx4);
+    if (!gsu && !cx4 && !(cart_in->superfx && cart_in->superfx->irq_pending) && !(cart_in->cx4 && cx4_irq_pending(cart_in->cx4))) return UINT64_MAX;
+    return cart_coproc_quiet_until(cart_in, now);
+  }
   Cart *cart = (Cart *)cart_in;
   uint64_t q = UINT64_MAX, t;
   if (cart->superfx && (t = superfx_quiet_until(cart->superfx, now)) < q) q = t;
@@ -1252,3 +1325,4 @@ static void cart_writeExhirom(Cart* cart, uint8_t bank, uint16_t adr, uint8_t va
   if (cart->ramSize > 0 && cart_is_exhirom_sram_window(bank, adr))
     cart->ram[cart_exhirom_sram_index(bank, adr) & (cart->ramSize - 1)] = val;
 }
+

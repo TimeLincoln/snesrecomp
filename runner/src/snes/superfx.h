@@ -177,6 +177,8 @@ bool superfx_lazy_ok(const SuperFx *fx);
  * in between? False while stopped with nothing in flight or with IRQ masked
  * (CFGR.IRQ): then a stale state still answers the line exactly. */
 bool superfx_irq_possible(const SuperFx *fx);
+/* The signal wait's hookup of the status byte $3030 (chip_wait.h). */
+extern const struct ChipWaitHook superfx_wait_hook;
 
 /* GSU PC hooks: title policy run immediately before the GSU executes the
  * instruction at `pc24` (PBR<<16 | address, as in the disassembly). The GSU is

@@ -28,6 +28,7 @@
  * directly — see cx4_execute_opcode.
  */
 #include "cx4.h"
+#include "chip_wait.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -1257,6 +1258,67 @@ uint8_t cx4_read_vector_override(Cx4 *c, uint16_t addr) {
   if (c->fpga) return c->io.vector[addr & 0x1fu];
   return cx4_io_read(c, 0x7f40u | (addr & 0x3fu));
 }
+
+/* ---- The signal wait (chip_wait.h): status byte $7F5E bit 6 (running), stable until the core halts ----
+ * bsnes mode only (the fpga status byte has other sources). The hold runs the core as cx4_sync does, but a step that could end the run (any step but a
+ * plain instruction: cache load, DMA, halted states; the PC wrap; an unloaded page; HALT) is taken on a snapshot, with the link muted: when the
+ * step drops "running" the snapshot is restored (the halt, its IRQ entry and every effect are undone) and V, the first clock at which a sync
+ * would execute that step, is returned. The core is left as a sync to V - 1 leaves it: the same steps, no budget, the remainder carried. */
+static const ChipWaitRange s_cx4_wait_ranges[] = { { 0x7f5e, 0x7f5f, 0x40u } };
+static int cx4_wait_present(const void *chip) {
+  const Cx4 *c = (const Cx4 *)chip;
+  return c && !c->fpga && !c->buslog && !c->ram_observer && !c->in_dsp && cx4_running(c);
+}
+static int cx4_step_may_drop(const Cx4 *c) {
+  if (c->io.lock || c->io.suspend.enable || c->io.cache.enable || c->io.dma.enable || c->io.halt) return 1;
+  if (c->r.pc == 0xFF) return 1;
+  const uint32_t address = (c->io.cache.base + (uint32_t)c->r.pb * 512u) & M24;
+  if (c->io.cache.address[c->io.cache.page] != address && c->io.cache.address[c->io.cache.page ^ 1] != address) return 1;
+  return (c->programRAM[c->io.cache.page][c->r.pc] >> 10) == 0x3F;   /* HALT */
+}
+static uint64_t cx4_wait_hold(void *chip, uint64_t from, uint64_t limit) {
+  Cx4 *c = (Cx4 *)chip;
+  if (!cx4_running(c)) return from;                 /* halted already: the change is behind the S-CPU */
+  if (limit <= c->last_master) return CW_NEVER;
+  static Cx4 snap;
+  const uint64_t delta = limit - c->last_master;
+  c->ev_prev = c->last_master; c->ev_cons0 = c->consumed; c->ev_budget_in = c->budget; c->ev_frac_in = c->frac;
+  c->last_master = limit;
+  const uint64_t num = delta * (uint64_t)kCx4Hz + c->frac;
+  c->budget += (int64_t)(num / (uint64_t)kSnesMasterHz);
+  c->frac = (uint32_t)(num % (uint64_t)kSnesMasterHz);
+  if (c->budget <= 0) return CW_NEVER;
+  c->in_dsp = 1;
+  int64_t guard = c->budget + 4096;
+  uint64_t v = CW_NEVER;
+  while (c->budget > 0 && guard-- > 0) {
+    if (cx4_step_may_drop(c)) {
+      snap = *c;
+      struct AnnounceChannel *const link = c->link;
+      c->link = NULL;
+      cx4_main(c);
+      if (!cx4_running(c)) {                        /* this step ends the run: undo it, report when a sync would take it */
+        const uint64_t ev_prev = snap.ev_prev, frac_in = snap.ev_frac_in;
+        const int64_t m = (int64_t)(snap.consumed - snap.ev_cons0) + 1 - snap.ev_budget_in;   /* cycles a sync must have earned for the step to start */
+        *c = snap;
+        c->in_dsp = 0;
+        if (m < 1) return from;
+        v = ev_prev + ((uint64_t)m * (uint64_t)kSnesMasterHz - frac_in + kCx4Hz - 1) / (uint64_t)kCx4Hz;
+        const uint64_t x = (v - 1 - ev_prev) * (uint64_t)kCx4Hz + frac_in;
+        c->last_master = v - 1; c->budget = 0; c->frac = (uint32_t)(x % (uint64_t)kSnesMasterHz);
+        return v;
+      }
+      c->link = link;
+    } else {
+      cx4_main(c);
+    }
+    if (c->budget > 0 && cx4_idle(c)) { c->budget = 0; break; }
+  }
+  if (guard <= 0) c->budget = 0;
+  c->in_dsp = 0;
+  return v;
+}
+const ChipWaitHook cx4_wait_hook = { "cx4", s_cx4_wait_ranges, 1, cx4_wait_present, cx4_wait_hold };
 
 int cx4_irq_pending(const Cx4 *c) { return c ? c->irq_line : 0; }
 const volatile uint8_t *cx4_irq_line_ptr(const Cx4 *c) { return c ? &c->irq_line : NULL; }
