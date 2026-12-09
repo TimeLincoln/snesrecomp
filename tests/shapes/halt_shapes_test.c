@@ -186,11 +186,13 @@ static void test_hdma_halts(ShapeRef ref) {
   g_snes_hdma_edge_hook = NULL;
 }
 
-/* The HDMA init event delays a pending general DMA start (snes.c $420B handler). */
+/* The HDMA init event delays a pending general DMA start in the OLD core (snes.c $420B handler, a MesenCE measurement). bsnes has no such rule: its
+ * dmaEdge() serves a pending HDMA and a pending DMA together, HDMA first (cpu/timing.cpp:179-202), so the bsnes row carries no delay (the fpga row keeps the
+ * old core's). The old core's own values are checked here against the fpga row as the model of that rule; the departure is counted. */
 static void test_dma_start_delay(ShapeRef ref) {
-  const HaltShape *in = H(ref, HALT_ROLE_HDMA_INIT);
+  const HaltShape *in = H(ref, HALT_ROLE_HDMA_INIT), *old = H(SHAPE_REF_FPGA, HALT_ROLE_HDMA_INIT);
   g_snes_dma_edge_hook = edge_hook;
-  unsigned seen[3] = {0, 0, 0};
+  unsigned seen[3] = {0, 0, 0}, departs = 0;
   for (unsigned phase = 0; phase < 8; phase += 2)
     for (int off = -100; off < 90; off += 2) {   /* before line 0 (V=261) and after it (V=0) */
       const uint64_t line0 = 7000000u + phase, begin = line0 + (uint64_t)(int64_t)off;
@@ -199,15 +201,18 @@ static void test_dma_start_delay(ShapeRef ref) {
       snes_writeReg(&s, 0x420b, 1);
       const uint64_t start0 = begin + 24 + 6;
       const uint64_t ev = halt_shape_point_on_line(in, line0);
+      const uint32_t delay_old = halt_shape_dma_start_delay(old, ev, start0 - 6 - 6, start0 - 6, start0);
       const uint32_t delay = halt_shape_dma_start_delay(in, ev, start0 - 6 - 6, start0 - 6, start0);
-      seen[delay == 0 ? 0 : delay == 6 ? 1 : 2]++;
-      if (!(nrec && rec[0].kind == SA1_CPU_CYCLE_HALT && rec[0].start == start0 + delay)) {
-        fprintf(stderr, "phase %u off %d: old start %llu table %llu\n", phase, off, nrec ? (unsigned long long)rec[0].start : 0ull, (unsigned long long)(start0 + delay));
-        expect(0, "DMA start = write + edge + the table's init-event delay");
+      seen[delay_old == 0 ? 0 : delay_old == 6 ? 1 : 2]++;
+      if (!(nrec && rec[0].kind == SA1_CPU_CYCLE_HALT && rec[0].start == start0 + delay_old)) {
+        fprintf(stderr, "phase %u off %d: old start %llu model %llu\n", phase, off, nrec ? (unsigned long long)rec[0].start : 0ull, (unsigned long long)(start0 + delay_old));
+        expect(0, "the old core's DMA start = write + edge + its init-event delay");
       }
+      expect(delay == 0, "the bsnes table has no init-event delay");
+      if (delay != delay_old) departs++;
       dma_free(s.dma);
     }
-  fprintf(stderr, "delay grid: none %u, 6: %u, 12: %u\n", seen[0], seen[1], seen[2]);
+  fprintf(stderr, "delay grid (old core): none %u, 6: %u, 12: %u; the bsnes table differs at %u points\n", seen[0], seen[1], seen[2], departs);
   expect(seen[0] && seen[1] && seen[2], "the probe grid hits no delay, 6 and 12");
   g_snes_dma_edge_hook = NULL;
 }

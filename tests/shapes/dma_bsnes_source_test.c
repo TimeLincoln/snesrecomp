@@ -283,6 +283,9 @@ static void test_fields(void) {
       CHECK(halt_shape_publish_at(r, e, len, 0, pt) == e, "refresh published at the end of a non-read cycle: len %u point %u", len, p);
     }
   }
+  /* bsnes has no delay of a DMA start by an HDMA init event: HDMA pending and DMA pending are both served by one dmaEdge, HDMA first (timing.cpp:181-202) */
+  CHECK(in->init_event_cycles == 0 && in->init_event_cycle_clocks == 0, "no HDMA-init delay of a DMA start in bsnes");
+  for (int ev = -40; ev < 60; ev += 2) CHECK(halt_shape_dma_start_delay(in, 1000 + (uint64_t)(int64_t)ev, 1000, 1006, 1012) == 0, "start delay 0 (event %d)", ev);
 }
 
 /* ------------------------------------------------------------------------------------------------------------------------------------------------
