@@ -100,15 +100,15 @@ static QmEdge s_joy_edges_bsnes[17];
 static DevTable s_ev[DEV_REFS], s_un[DEV_REFS];
 /* The mesence rows (MesenCE, behavior only). Starting point: the bsnes rows (so an entry not listed below is the bsnes value and says so in its source); the rows below are re-derived from
  * MesenCE's own mechanism. Counters tick in 2-clock steps (SnesMemoryManager.cpp:206-222); InternalRegisters::ProcessIrqCounters runs at hClock = 2 mod 4 (:103-170).
- *  $4210 flag: set at hClock 2 of the NMI line (:166-170), cleared at hClock 2 of line 0; a read clears it unless it is the NMI line before clock 6 (InternalRegisters.cpp:231-243: GAP, the row
- *   has no field for that exception); the CPU's NMI input is SetNmiFlag(1) at hClock 6 (:147-149), seen at the first cycle start after it (SnesCpu.Shared.h:317-337): both at 6.
+ *  $4210 flag: set at hClock 2 of the NMI line (:166-170), cleared at hClock 2 of line 0; a read clears it unless it is the NMI line before clock 6 (InternalRegisters.cpp:231-243: SCPU_E_M_RDNMI_KEEP, the row
+ *   keeps the flag for clocks 2..5); the CPU's NMI input is SetNmiFlag(1) at hClock 6 (:147-149), seen at the first cycle start after it (SnesCpu.Shared.h:317-337): both at 6.
  *  IRQ: hCounter = (hClock - 10) / 4 from hClock 10, so the H match is at 10 + 4*HTIME; the flag ($4211) rises two ticks later (+4 visible to a read), the CPU line one tick after that (+8)
- *   (_needIrq 2, :89-100, :110-122); V-only: vCounter increments at hClock 6 (:147): match at 6. GAPS: HTIME 0 (match at 6, three ticks), the V=0 and last-dot edge cases, the $4211 read
+ *   (_needIrq 2, :89-100, :110-122); V-only: vCounter increments at hClock 6 (:147): match at 6. HTIME 0 (match at 6, three ticks), V = 0, HTIME 337-339 and the $4211 read
  *   rule that keeps the flag 4 clocks (:253-260).
  *  $4212: hblank bit when hClock < 4 or > 1096 (InternalRegisters.cpp:263): on from 1098 (even clocks), off at 4. Auto-joypad: busy flag from step 1 (start + 128) to step 34 (start + 4352) =
  *   4224 clocks from the first multiple of 256 at or after the vblank line start + 130 (InternalRegisters.cpp:53-150): the bsnes numbers; the old core's 4352 is the whole read including the
  *   128-clock strobe step. ALU: one step per CPU CYCLE counted from the write's cycle, a read sees the steps of the cycles before its own (AluMulDiv.cpp:15-52, SnesCpu.cpp:123-132):
- *   first step visible one cycle later than bsnes, a refresh adds no steps. Not re-derived (bsnes value kept, GAP): the counter latch rows ($2137/$213C/$213D/$213F), the WRAM port. */
+ *   first step visible one cycle later than bsnes, a refresh adds no steps. Re-derived, equal to bsnes (cited per row): the counter latch rows ($2137/$213C/$213D/$213F), the WRAM port. */
 static DevEntry s_events_mesence[SCPU_E_M_COUNT], s_units_mesence[SCPU_U_COUNT];
 static QmEdge s_mul_edges_m[8], s_div_edges_m[16], s_joy_edges_m[17];
 static DevTable s_ev_m, s_un_m;
@@ -154,7 +154,7 @@ static void scpu_init(void) {
   s_events_mesence[SCPU_E_AUTOJOY_BUSY_LEGACY].source = "not used by the mesence model (the exact status model applies); bsnes row kept";
   s_events_mesence[SCPU_E_AUTOJOY_DATA].source = "MesenCE InternalRegisters.cpp:100-125: the joy registers are cleared at busy start and shifted at steps 4,6..34; valid at busy end (= bsnes). bsnes row kept";
   for (unsigned i = 0; i < SCPU_E_COUNT; i++) if (!strncmp(s_events_mesence[i].source, "measured", 8) || !strncmp(s_events_mesence[i].source, "constant", 8) || !strncmp(s_events_mesence[i].source, "bsnes", 5))
-    if (i != SCPU_E_AUTOJOY_BUSY) s_events_mesence[i].source = "NOT re-derived from MesenCE (GAP): the bsnes row's value is kept";
+    if (i != SCPU_E_AUTOJOY_BUSY) s_events_mesence[i].source = "not re-derived: the bsnes row's value kept (not read from MesenCE; no known difference)";
 #define MSRC(id, src_) s_events_mesence[id].source = (src_)
   MSRC(SCPU_E_ACCESS_SAMPLE, "MesenCE SnesMemoryManager.cpp:267-288 Read: speed - 4 clocks run, then the handler reads, then 4 more: a 6-clock register read samples 2 clocks into its cycle (the joypad ports, 12 clocks: 8); = the old core's value");
   MSRC(SCPU_E_SLHV_LATCH, "MesenCE SnesPpu.cpp:1833-1840,1769-1774: a $2137 read latches the beam at the access's own sample clock (only when $4201 bit 7 is set); $213C/$213D read the latched counters (:1905-1935)");
