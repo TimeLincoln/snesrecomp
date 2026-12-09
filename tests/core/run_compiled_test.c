@@ -3,7 +3,8 @@
  * through the new pipeline's build script (tools/newcore_build.py: analyzer --decode-graph, front end, emitter, gcc -shared), the module is loaded
  * (dlopen) and core_run_rom runs it bound to the plain board's S-CPU: compiled where the module has an entry, interpreted elsewhere (interrupt
  * entries, hand-backs). The program: native mode, NMI on, a JSR/RTS subroutine with 16-bit arithmetic and a loop, a JSL/RTL routine in bank $01 that
- * reads ROM data through DB, a wait on a WRAM counter the NMI handler bumps (an interrupt taken while compiled code polls), a DMA to CGRAM and an
+ * reads ROM data through DB, 4096 $4212 reads (each one's access clock predicts the halts before it: many between two interrupt entries), a wait on a WRAM counter
+ * the NMI handler bumps (an interrupt taken while compiled code polls), a DMA to CGRAM and an
  * APU port write per frame. Checks, bsnes, fpga and mesence:
  *   - per-instruction publication: the frame checksum, the S-CPU log hash and head, the clock and the step count equal the interpreted run's;
  *   - most steps run compiled, and the interrupt entries are interpreted (exits "interrupt");
@@ -53,6 +54,8 @@ static uint8_t *make_rom(void) {
   const uint16_t loop = here(&a);
   e3(&a, 0x20, SUB);                                                   /* JSR sub */
   e4(&a, 0x22, 0x010000u | FAR);                                       /* JSL far */
+  { const uint16_t o = here(&a); e2(&a, 0xa0, 0x10); const uint16_t l = here(&a); e2(&a, 0xa2, 0x00); const uint16_t i = here(&a);   /* LDY #$10 LDX #0 */
+    e3(&a, 0xad, 0x4212); e1(&a, 0xca); br(&a, 0xd0, i); e1(&a, 0x88); br(&a, 0xd0, l); (void)o; }                   /* LDA $4212 DEX BNE, DEY BNE */
   const uint16_t wait = here(&a);
   e2(&a, 0xa5, 0x11); e2(&a, 0xc5, 0x12); br(&a, 0xf0, wait);          /* LDA $11 CMP $12 BEQ wait: the NMI handler bumps $11 */
   e2(&a, 0x85, 0x12); e2(&a, 0xe6, 0x10);                              /* STA $12 INC $10 */
