@@ -20,6 +20,11 @@ static int bridge_irq_open(const CoreBridge *b, int may_change_i) {
 }
 
 static uint64_t publish_made(CoreBridge *b, uint32_t key, unsigned extras);
+static int irq_pending(const CoreBridge *b) {   /* an IRQ event with the line up is scheduled */
+  for (unsigned i = 0; i < b->s->npend; i++)
+    if (qm_kind(&b->s->pend[i]->base) == QM_EVENT_IRQ && ((const QmInterruptEvent *)b->s->pend[i])->level) return 1;
+  return 0;
+}
 uint64_t core_bridge_publish_insn(CoreBridge *b, uint32_t key, unsigned extras, const uint32_t *addr, unsigned n) {
   const S65Shape *sh = shape65_lookup(b->c->table, key, extras);
   if (!sh || sh->sh.n != n) return 0;
@@ -37,12 +42,15 @@ uint64_t core_bridge_publish_insn_cycles(CoreBridge *b, uint32_t key, unsigned e
 static uint64_t publish_made(CoreBridge *b, uint32_t key, unsigned extras) {
   /* idleIRQ: the nominal entry, the variant decided at publication after the halts are placed (the same as the interpreter's step: core_scpu_idle_arm) */
   const int irq_open = bridge_irq_open(b, ((key >> 11) & 7) == S65_CLS_INSN && changes_i(key & 0xff));
-  if (irq_open < 0 && shape65_irq_idle_reads_pc(b->c->table, (uint8_t)(key & 0xff), (key >> 8) & 7) && ((key >> 11) & 7) == S65_CLS_INSN) {   /* SEI, CLI */
+  /* SEI and CLI need the flag for the idleIRQ variant; all five (SEI CLI PLP REP SEP) for the entry decision when an IRQ is up or pending */
+  if (irq_open < 0 && ((key >> 11) & 7) == S65_CLS_INSN && core_scpu_samples_i_before(key & 0xff) &&
+      (shape65_irq_idle_reads_pc(b->c->table, (uint8_t)(key & 0xff), (key >> 8) & 7) || b->c->cpu->irqWanted || irq_pending(b))) {
     core_fail("bridge: a compiled instruction that changes the I flag was published without the flag it started with (core_bridge_set_irq_mask)");
     return 0;
   }
   core_scpu_idle_arm(b->c, key, extras, irq_open != 0);
   const uint64_t end = core_scpu_publish(b->s, b->m, b->c);
+  if (end) core_scpu_irq_sample_start(b->c, key, irq_open, ((uint32_t)b->c->cpu->k << 16) | b->c->cpu->pc);   /* an IRQ raised at its end is decided by the I flag it started with, as in core_scpu_step */
   if (end) b->irq_masked = -1;   /* the handed flag was for this publication */
   return end;
 }
@@ -70,6 +78,7 @@ uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBloc
   }
   /* An interrupt event due inside the block: the first member end whose interrupt row serves it (the unit's own find_edge, the members' rows composed from
    * the table). The block is cut there and that member is the variant when it has one. */
+  uint32_t taking_key = 0, taking_next = 0; int taking_open = -1;   /* the member an IRQ is taken after, and the I flag it started with */
   for (unsigned i = 0; i < b->s->npend; i++) {
     const QmEvent *ev = b->s->pend[i];
     const QmKind k = qm_kind(&ev->base);
@@ -91,6 +100,8 @@ uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBloc
       for (unsigned j = 0; j < def->member_count; j++) may_change |= changes_i(def->member[j].shape_id & 0xff);
       if (bridge_irq_open(b, may_change) <= 0) return 0;   /* masked at the block start, or not known: the caller publishes the members one by one */
       for (unsigned j = 0; j < mk; j++) if (changes_i(def->member[j].shape_id & 0xff)) return 0;
+      taking_key = def->member[mk].shape_id; taking_open = 1;
+      taking_next = mk + 1 < def->member_count ? def->member[mk + 1].pc : ((uint32_t)b->c->cpu->k << 16) | b->c->cpu->pc;   /* the taking member starts with the block's (open) I flag */
     }
     memcpy(b->cut_member, def->member, (mk + 1) * sizeof def->member[0]);
     const uint32_t id = b->cut_member[mk].shape_id, op = id & 0xff, mode = (id >> 8) & 7;
@@ -103,6 +114,7 @@ uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBloc
   b->c->prev_cycle_len = 0;   /* the block's last cycle length comes from its composed list's marker row (models with start-relative checks) */
   for (unsigned i = 0; i < blk->edge_count; i++) if (blk->edge[i].flags & QM_EDGE_LAST_CYCLE) b->c->prev_cycle_len = blk->edge[i].back;
   const uint64_t end = core_publish_unit(b->s, b->m, &blk->unit);
+  if (end) core_scpu_irq_sample_start(b->c, taking_key, taking_open, taking_next);   /* tagged with the slot after the taking member: the caller resumes there */
   if (end) b->irq_masked = -1;
   return end;
 }

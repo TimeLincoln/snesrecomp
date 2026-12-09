@@ -19,7 +19,6 @@
 #include "ih_rules.h"
 #include "ih_util.h"
 
-static unsigned long g_known_i_before;   /* cases where the core takes a scripted IRQ by the I flag after SEI/CLI/PLP/REP/SEP, not before */
 static const char *k_mode_name[5] = { "E", "N11", "N10", "N01", "N00" };
 static const uint8_t k_idle31[] = { 0x18, 0x38, 0x58, 0x78, 0xb8, 0xd8, 0xf8, 0xaa, 0xa8, 0x8a, 0x9b, 0x98, 0xbb, 0x5b, 0x1b, 0x7b, 0x3b, 0xba, 0x9a,
                                     0x1a, 0x3a, 0xe8, 0xc8, 0xca, 0x88, 0x0a, 0x4a, 0x2a, 0x6a, 0xea, 0xfb };
@@ -237,29 +236,11 @@ static void sample_case(IhCount *cnt, Ih *h, const Pair *p, unsigned op, unsigne
       /* the instruction after which it is taken: the first whose last cycle starts at or after the due time less the offset, with an IRQ open there.
        * bsnes (facts/interp-bsnes-conformance.md "SEI/CLI/PLP/REP/SEP"): lastCycle() samples I before SEI, CLI, PLP, REP, SEP change it; every other instruction
        * (RTI included: its P is popped early) has its final I. */
-      int jstar = -1, jalt = -1;
-      int line_up = 0;   /* the event has been applied at an earlier instruction end (it is due by then): interp816 saw the IRQ pending when this instruction ran */
+      int jstar = -1;
       for (unsigned j = 0; j < 3; j++) {
-        const int up_here = line_up; line_up = line_up || (int64_t)due <= (int64_t)b.last_start[j] + off;
         if ((int64_t)due > (int64_t)b.last_start[j] + off) continue;
         const int five = b.op[j] == 0x78 || b.op[j] == 0x58 || b.op[j] == 0x28 || b.op[j] == 0xc2 || b.op[j] == 0xe2;
         if (jstar < 0 && (kind || !(five ? b.i_start[j] : b.i_start[j + 1]))) jstar = (int)j;
-        if (jalt < 0 && (kind || !(five && up_here ? b.i_start[j] : b.i_start[j + 1]))) jalt = (int)j;
-      }
-      if (jstar != jalt) {
-        /* A scripted IRQ reaches interp816 only when the event is applied at the instruction's end, after the opcode ran, so interp816 has no "I from before"
-         * sample for it and the wrapper decides the entry by the NEW I: a known departure of the core (reported to main), counted, and it must keep occurring
-         * (main() fails when it never does). Anything other than the two outcomes is a departure. */
-        setup_sample(h, &r, code, fast); ih_script_irq(h, due, 1);
-        if (!ih_run(h, 4)) { IH_DEPART(cnt, "%s op %02x %s due %llu: core failure: %s", group, op, k_mode_name[mode], (unsigned long long)due, ih_error(h)); return; }
-        int k_obs = -1;
-        for (unsigned st = 0; st < 4 && k_obs < 0; st++) {
-          const unsigned cls = (ih_point(h, st + 1)->key >> 11) & 7;   /* the shape entry's class: an interrupt entry */
-          if (cls == S65_CLS_IRQ || cls == S65_CLS_NMI) k_obs = (int)st;
-        }
-        if (k_obs == (jalt >= 0 ? jalt + 1 : -1) && jstar != jalt) { g_known_i_before++; ih_check_ok(cnt); continue; }
-        if (k_obs == (jstar >= 0 ? jstar + 1 : -1)) { /* the facts' outcome: checked in full below */ }
-        else { IH_DEPART(cnt, "%s op %02x %s due %llu: entry after step %d, bsnes after %d (core's known alternative %d)", group, op, k_mode_name[mode], (unsigned long long)due, k_obs, jstar, jalt); continue; }
       }
       setup_sample(h, &r, code, fast);
       if (kind) ih_script_nmi(h, due, 1); else ih_script_irq(h, due, 1);
@@ -358,8 +339,6 @@ int main(int argc, char **argv) {
     group_bcd(h, &list[i]);
     ih_free(h);
   }
-  printf("interp harness conformance: known departure (core_scpu_step decides an event's IRQ by the I flag after SEI/CLI/PLP/REP/SEP, bsnes before): %lu cases\n", g_known_i_before);
-  if (!g_known_i_before) { fprintf(stderr, "FAIL: the known I-flag departure no longer occurs: remove it from the harness\n"); return 1; }
   printf("interp harness conformance: %lu checks, %lu departures\n", ih_total.checks, ih_total.departures);
   return ih_total.departures ? 1 : 0;
 }

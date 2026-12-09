@@ -158,6 +158,14 @@ int core_scpu_cycles_valid(const CoreScpu *c, uint32_t key, unsigned extras, con
   return 1;
 }
 
+/* the opcodes whose IRQ decision bsnes takes with the I flag from before they change it (interp816 calls interp816_sampleIrq in the same five) */
+int core_scpu_samples_i_before(unsigned op) { return op == 0x78 || op == 0x58 || op == 0x28 || op == 0xc2 || op == 0xe2; }
+void core_scpu_irq_sample_start(CoreScpu *c, uint32_t key, int irq_open_start, uint32_t next_pc24) {
+  Interp816 *cpu = c->cpu;
+  if (irq_open_start < 0 || ((key >> 11) & 7) != S65_CLS_INSN || !core_scpu_samples_i_before(key & 0xff) || !cpu->irqWanted) return;
+  cpu->irqSample = ((uint32_t)(irq_open_start ? 1 : 2) << 24) | (next_pc24 & 0xffffffu);
+}
+
 /* ---- idleIRQ ---- */
 void core_scpu_idle_arm(CoreScpu *c, uint32_t key, unsigned extras, int irq_open) {
   c->idle_armed = 0;
@@ -331,6 +339,7 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   core_scpu_idle_arm(c, key, extras, irq_open);
   const size_t first = c->log.count;
   const uint64_t end = core_scpu_publish(s, m, c);
+  core_scpu_irq_sample_start(c, key, irq_open, ((uint32_t)cpu->k << 16) | cpu->pc);   /* an IRQ the publication raised at the unit's end: decided by the I flag the instruction started with */
   c->cycles += c->nrec;
   if (CORE_CHECK && c->nacc) check_access_clocks(c, first);
   if (c->variant) c->bus.read(c->bus.ctx, c->unit.cyc[c->unit.ncyc - 1].addr);

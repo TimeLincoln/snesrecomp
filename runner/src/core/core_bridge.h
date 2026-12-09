@@ -33,7 +33,8 @@ typedef struct CoreMachineState {   /* what crosses at an instruction edge */
 } CoreMachineState;
 
 /* The I flag the next published instruction STARTED with (the bsnes old-flag rule), handed over by the compiled code, which has already run it; valid for one publication.
- * Without it the interpreter state's flag is used only when the instruction changes no I flag; SEI and CLI published without it fail loudly, and a block with a member that
+ * Without it the interpreter state's flag is used only when the instruction changes no I flag; SEI and CLI published without it fail loudly, and so do PLP, REP and SEP
+ * while an IRQ is up or scheduled (an IRQ raised at their end is taken or held by the flag they started with: core_scpu_irq_sample_start); a block with a member that
  * changes I and a pending IRQ is refused (the members are published one by one). A pending IRQ makes the idleIRQ variant only when unmasked. */
 void core_bridge_set_irq_mask(CoreBridge *b, int masked);
 /* The MEMSEL the next published block STARTED with, handed over by the compiled code, which has already run it; valid for one publication. A block is composed at the

@@ -8,7 +8,8 @@
  *   - per instruction: core_scpu_step against the compiled effect (interp816_runOpcode, the IRQ line not yet seen) + core_bridge_publish_insn;
  *   - inside a composed block: the members stepped one by one against the whole block run, then core_bridge_publish_block.
  * Compared: the published units (the extent and every cycle of the log, so the idleIRQ variant), and the decision of the following steps (taken or held: the
- * vector read and the clocks of eight more steps). Both ways of giving the bridge the flag: the compiled code hands the I flag it started with (core_bridge_set_irq_mask), and the fallback (nothing handed). */
+ * vector read and the clocks of eight more steps). Both ways of giving the bridge the flag: the compiled code hands the I flag it started with (core_bridge_set_irq_mask), and the fallback (nothing handed:
+ * a loud refusal per instruction, as an IRQ is scheduled in every case; a refused block). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -88,8 +89,9 @@ static void per_insn(const char *model, unsigned mode, const Case *cs, int hand_
   core_scpu_step(&a.s, &a.s.member[0], &a.c);                    /* interpreter tier */
   interp816_runOpcode(b.c.cpu);                                  /* the compiled code's effect: the flag is already the new one */
   if (hand_mask) core_bridge_set_irq_mask(&b.br, cs->start_i != 0);   /* ... and it hands over the one it started with */
-  if (!hand_mask && (cs->code[0] == 0x78 || cs->code[0] == 0x58)) {
-    /* SEI and CLI choose the idleIRQ variant by the flag they started with; the interpreter state's flag is the new one, so without the handed flag the bridge refuses loudly */
+  if (!hand_mask) {
+    /* SEI and CLI choose the idleIRQ variant by the flag they started with, and all five the entry after them (an IRQ is scheduled in every case here); the
+     * interpreter state's flag is the new one, so without the handed flag the bridge refuses loudly */
     const int before = g_handler;
     CHECK(core_bridge_publish_insn(&b.br, nm->key, nm->extras, nm->addr, nm->n) == 0 && g_handler == before + 1 && b.c.log.count == 0);
     g_loud++; rig_free(&a); rig_free(&b); return;
@@ -123,8 +125,9 @@ static void in_block(const char *model, unsigned mode, const Case *cs, int hand_
   }
   const unsigned done = blk.def->member_count;
   CHECK(done >= 1 && done <= NM);
-  const bool qi = b.c.cpu->irqWanted, qn = b.c.cpu->nmiWanted;
+  const bool qi = b.c.cpu->irqWanted, qn = b.c.cpu->nmiWanted; const uint32_t qs = b.c.cpu->irqSample;
   *b.c.cpu = snap[done]; b.c.cpu->irqWanted = qi; b.c.cpu->nmiWanted = qn;   /* the members that were never published did not run */
+  if (qs && (qs & 0xffffffu) == (((uint32_t)b.c.cpu->k << 16) | b.c.cpu->pc)) b.c.cpu->irqSample = qs;   /* what the publication recorded for the next slot (the taking member's start flag) */
   for (unsigned i = 0; i < done; i++) core_scpu_step(&a.s, &a.s.member[0], &a.c);
   const unsigned ud = core_log_clock(&a.c.log) != core_log_clock(&b.c.log) || a.c.cpu->pc != b.c.cpu->pc || a.c.cpu->i != b.c.cpu->i;
   const unsigned dd = ud ? 0 : follow(&a, &b);

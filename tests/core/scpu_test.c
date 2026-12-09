@@ -147,11 +147,16 @@ static void test_irq_row(const char *model) {
       int armed = 0;
       /* a 2-cycle implied opcode with the interrupt pending at its last cycle: interp816 sees it from the last cycle (it reads PC there) */
       if (!raised && !rc->irqWanted && idle_op && !rc->i && (int64_t)(ref.t + shape_bus_clocks(m, pc24, 0)) + sample >= (int64_t)due) { ref.arm_n = n0 + 1; armed = 1; }
+      const int start_i = rc->i; const uint8_t op = ref.pb.mem[pc24];
       interp816_runOpcode(rc);
       ref.arm_n = 0;
       if (armed) { raised = 1; want_entry_start = ref.t; raised_at_n = ref.n; }
       else if (!raised && !rc->irqWanted) {
-        if ((int64_t)ref.e[ref.n - 1].start + sample >= (int64_t)due && ref.n > n0) { rc->irqWanted = true; raised = 1; want_entry_start = ref.t; raised_at_n = ref.n; }
+        if ((int64_t)ref.e[ref.n - 1].start + sample >= (int64_t)due && ref.n > n0) {
+          rc->irqWanted = true; raised = 1; want_entry_start = ref.t; raised_at_n = ref.n;
+          /* SEI CLI PLP REP SEP: bsnes decides by the I flag from before (interp816 records it when the line is up as the opcode runs: the same record) */
+          if (op == 0x78 || op == 0x58 || op == 0x28 || op == 0xc2 || op == 0xe2) rc->irqSample = ((uint32_t)(start_i ? 2 : 1) << 24) | ((uint32_t)rc->k << 16) | rc->pc;
+        }
       }
     }
     Rig r; CHECK(rig_init(&r, m));

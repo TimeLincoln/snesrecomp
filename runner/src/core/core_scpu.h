@@ -79,6 +79,14 @@ static inline uint8_t core_scpu_kind_type(unsigned kind) {
 /* Whether recorded accesses `type[0..n)` are the entry's cycles: each the entry's access type, or, at a cycle where the entry's idleIRQ variant
  * (S65_X_IRQ) has a read, a read (interp816 reads PC there when an interrupt is pending as it runs the opcode). */
 int core_scpu_cycles_valid(const CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, unsigned n);
+/* After an instruction unit is published (interpreted or compiled): bsnes decides an IRQ pending at the last cycle of SEI, CLI, PLP, REP and SEP by the I
+ * flag from BEFORE the instruction changes it (lastCycle() runs before the flag's step: instructionSetFlag/ClearFlag, PullP, ResetP, SetP). interp816
+ * records that flag for the next slot (Interp816.irqSample) only when the IRQ was already pending as it ran the opcode; an IRQ that is an event served
+ * at the unit's end raises the line after the opcode ran. When the line is up after the unit, this records the flag the instruction started with
+ * (`irq_open_start`: 1 open, 0 masked, -1 not known: nothing recorded) for the slot interp816 runs next (`next_pc24`, the instruction's successor), as
+ * interp816_irqOpen reads it. */
+void core_scpu_irq_sample_start(CoreScpu *c, uint32_t key, int irq_open_start, uint32_t next_pc24);
+int core_scpu_samples_i_before(unsigned op);   /* SEI CLI PLP REP SEP: the five opcodes of that rule */
 /* Publish the unit made last; returns the clock after it. */
 uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c);
 /* One instruction (or interrupt entry) published through the scheduler; returns the clock after it. */
