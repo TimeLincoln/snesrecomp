@@ -74,8 +74,27 @@ const HaltShape *halt_shape_find(const HaltShape *s, unsigned n, HaltRole role) 
 static const HaltShape s_bsnes[4] = { ROWS(4, HALT_PUBLISH_MID_READ, 538, -1, 12, 1104, 0, 0, 1) };
 static const HaltShape s_fpga[4] = { ROWS(0, HALT_PUBLISH_CYCLE_END, 526, 1, 24, 1092, 2, 6, 0) };
 
-const HaltShape *scpu_halt_shapes(ShapeRef ref, unsigned *n) { if (n) *n = 4; return ref == SHAPE_REF_FPGA ? s_fpga : s_bsnes; }
-uint64_t scpu_halt_shapes_hash(ShapeRef ref) { return halt_shape_set_hash(ref == SHAPE_REF_FPGA ? s_fpga : s_bsnes, 4); }
+/* mesence (MesenCE, behavior only). Old columns as bsnes (the old core's). Native columns:
+ *  refresh: point 538 - (clock & 7) (SnesMemoryManager.cpp:251-253), 40 clocks (IncMasterClock40, :233-242); fired by the 2-clock step reaching the point and stalling THERE, inside the access in
+ *   progress: seen at no lead (0), published at the point itself (HALT_PUBLISH_AT_POINT). bsnes: 4 before a read's end, mid-read.
+ *  HDMA line: event at 276*4 = 1104 on lines before vblank (:236-242, :261), only when a channel is active (BeginHdmaTransfer, SnesDmaController.cpp:364-371); seen at cycle starts (lead 0), taken one
+ *   cycle later (the start delay): cut rules. HDMA init: event at line 0, 12 + (clock & 7) (:252-256); BeginHdmaInit (:373-378) sets the start delay even with no channel, but the halt only runs when a
+ *   channel is enabled (InitHdmaChannels :109-178). The init event delays a pending general DMA start: it sets _dmaStartDelay, consumed by one ProcessPendingTransfers call: the old core's 2 x 6 rule
+ *   (measured from MesenCE per the old core's note) is kept: init_event_cycles 2 x 6.
+ *  PPU counter: 262 lines, 263 on the interlaced field whose odd-frame flag is 0 (SnesPpu.cpp:558-574, evaluated at line 0); line 240 of the odd frame is 1360 in non-interlace (:409); vdisp 225/240 from
+ *   $2133.2 as latched at the end of line 0 (:412-421, :587), not as written (bsnes) and not at 225 (the old core): vdisp_live 0 with the latch point a GAP. */
+static HaltShape s_mesence[4];
+static int s_mesence_built;
+static void build_mesence(void) {
+  if (s_mesence_built) return;
+  memcpy(s_mesence, s_bsnes, sizeof s_bsnes);
+  for (unsigned i = 0; i < 4; i++) { s_mesence[i].native_seen_read_lead = 0; s_mesence[i].native.vdisp_live = 0; }
+  s_mesence[0].native_publish_rule = HALT_PUBLISH_AT_POINT;
+  s_mesence[1].init_event_cycles = 2; s_mesence[1].init_event_cycle_clocks = 6;
+  s_mesence_built = 1;
+}
+const HaltShape *scpu_halt_shapes(ShapeRef ref, unsigned *n) { if (n) *n = 4; build_mesence(); return ref == SHAPE_REF_FPGA ? s_fpga : ref == SHAPE_REF_MESENCE ? s_mesence : s_bsnes; }
+uint64_t scpu_halt_shapes_hash(ShapeRef ref) { return halt_shape_set_hash(scpu_halt_shapes(ref, NULL), 4); }
 /* The QmShapeTable view of a halt set: key = HaltRole, lookup returns the HaltShape; length(key, extras) is the halt's length in master clocks:
  * a fixed one (refresh) from the row, or, for the roles that take their work from a DMA unit shape (HDMA init, HDMA line, a general DMA start),
  * the UNPLACED length of that unit: extras = the work in master clocks (HDMA: dma_shape_hdma_*_work; DMA: the body), the unit's own overhead on top.
@@ -109,6 +128,12 @@ int scpu_halt_shapes_register(void) {
     }
     bad |= device_shape_register("scpu", (ShapeRef)r, &tab[r]);
   }
+  static QmShapeTable mtab; static HaltView mview; static char mname[] = "scpu.halt.mesence";
+  if (!mtab.name) {
+    mview.s = scpu_halt_shapes(SHAPE_REF_MESENCE, &mview.n); mview.dma = scpu_dma_shapes(SHAPE_REF_MESENCE, &mview.ndma);
+    mtab = (QmShapeTable){ mname, QM_SHAPE_HALT, mview.n, scpu_halt_shapes_hash(SHAPE_REF_MESENCE), &mview, halt_lookup, NULL, halt_length, NULL };
+  }
+  bad |= device_shape_register("scpu", SHAPE_REF_MESENCE, &mtab);
   return bad;
 }
 

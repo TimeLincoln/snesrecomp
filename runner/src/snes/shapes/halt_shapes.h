@@ -14,7 +14,7 @@
 #include "dma_shape.h"
 
 typedef enum HaltRole { HALT_ROLE_REFRESH = 0, HALT_ROLE_HDMA_INIT, HALT_ROLE_HDMA_LINE, HALT_ROLE_DMA_START, HALT_ROLE_COUNT } HaltRole;
-enum { HALT_PUBLISH_CYCLE_END = 0, HALT_PUBLISH_MID_READ = 1 };   /* where a halt's stall starts relative to the bus cycle holding its point */
+enum { HALT_PUBLISH_CYCLE_END = 0, HALT_PUBLISH_MID_READ = 1, HALT_PUBLISH_AT_POINT = 2 };   /* where a halt's stall starts relative to the bus cycle holding its point */
 enum { HALT_LEN_FIXED = 0, HALT_LEN_FROM_DMA_UNIT = 1 };
 
 /* Native columns of the PPU counter and the HDMA triggers (spec 1.3a): what the timing model's source does; all zero = none. */

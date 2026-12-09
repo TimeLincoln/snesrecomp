@@ -80,7 +80,35 @@ static void build_fpga(void) {
                                        .source = "facts/dma-fpga-sim.md: nested H block 9 + work with no alignment measured; rounding, refresh-in-HDMA, same-edge assumed" };
   s_fpga_built = 1;
 }
-const DmaShape *scpu_dma_shapes(ShapeRef ref, unsigned *n) { if (n) *n = 2; build_fpga(); return ref == SHAPE_REF_FPGA ? s_scpu_fpga : s_scpu; }
+/* The mesence set (MesenCE, behavior only; each line cites SnesDmaController.cpp unless stated). Same costs as the old columns: align 8 - (clock & 7) (SyncStartDma :210-214), set-up 8 (:373 area:
+ * `SyncStartDma(); IncMasterClock8()`), a channel 8 + 8 per byte (RunDma :74-107), HDMA fixed 8 + 8 per counter read and unit byte, 16 for a new indirect address (:109-178, :249-350), the tail
+ * `speed - counter % speed` with the speed of the cycle being resumed (SyncEndDma :217-222) = end_grid_preempted. A refresh stall does not enter the counter (refresh_in_resume_rounding 0).
+ * NATIVE differences from bsnes (all TIMING): (1) HDMA seen at ProcessPendingTransfers calls only (after the set-up, after each channel's 8, after each byte: :380-417), and each request first
+ * costs one call (_dmaStartDelay, :364-371): it takes the bus at the SECOND call at or after the request: slots part, step 8, min_age 8; not in the set-up part (its only call is the set-up end,
+ * which consumes the delay), not in the tail. bsnes: age 16 in the byte loop, the set-up end at age 1. (2) A refresh fires from Exec's 2-clock step (SnesMemoryManager.cpp:206-222) wherever the
+ * clock is, align and tail included: ANY in all parts (bsnes: step ends). (3) An HDMA inside a DMA: no alignment, `8 + work` counted in the host counter, no tail (:258-263 needSync false) = the
+ * bsnes nested charge without its align step. GAP: an HDMA that runs first at a shared edge with a pending DMA is stand-alone in MesenCE (own align and own tail, needSync true); the nested rule
+ * cannot express both, the nested charge is used there. */
+static DmaShape s_scpu_mesence[2];
+static int s_mesence_built;
+static void build_mesence(void) {
+  if (s_mesence_built) return;
+  memcpy(s_scpu_mesence, s_scpu, sizeof s_scpu);
+  memset(&s_scpu_mesence[0].native, 0, sizeof s_scpu_mesence[0].native); memset(&s_scpu_mesence[1].native, 0, sizeof s_scpu_mesence[1].native);
+  s_scpu_mesence[0].native = (DmaNative){
+    .landing = { .land = { { DMA_LAND_NONE, DMA_LAND_STEP, DMA_LAND_NONE }, { DMA_LAND_ANY, DMA_LAND_ANY, DMA_LAND_ANY } }, .min_age = { { 0, 8, 0 }, { 0, 0, 0 } }, .slot_step = 8, .channel_step = 8 },
+    .same_edge = { 1, 1, 0, 1 }, .source = "MesenCE SnesDmaController.cpp:74-107,210-222,380-417, SnesMemoryManager.cpp:194-222" };
+  s_scpu_mesence[1].native = (DmaNative){
+    .landing = { .land = { { DMA_LAND_NONE, DMA_LAND_NONE, DMA_LAND_NONE }, { DMA_LAND_ANY, DMA_LAND_ANY, DMA_LAND_ANY } } },
+    .nested = { 1, 0, 0, 1, 0 }, .same_edge = { 1, 0, 1, 0 },
+    .source = "MesenCE SnesDmaController.cpp:249-350 (needSync false when a channel is active: no align, no tail), :380-417" };
+  s_mesence_built = 1;
+}
+const DmaShape *scpu_dma_shapes(ShapeRef ref, unsigned *n) {
+  if (n) *n = 2;
+  build_fpga(); build_mesence();
+  return ref == SHAPE_REF_FPGA ? s_scpu_fpga : ref == SHAPE_REF_MESENCE ? s_scpu_mesence : s_scpu;
+}
 uint64_t scpu_dma_shapes_hash(ShapeRef ref) { return dma_shape_set_hash(scpu_dma_shapes(ref, NULL), 2); }
 
 int scpu_dma_shapes_register(void) {
@@ -94,5 +122,9 @@ int scpu_dma_shapes_register(void) {
     }
     bad |= device_shape_register("scpu", (ShapeRef)r, &tab[r]);
   }
+  static QmShapeTable mtab;   /* the mesence set: SHAPE_REF_COUNT stays 2, so it is registered by name here */
+  if (!mtab.name) dma_shape_table(&mtab, "scpu.dma.mesence", scpu_dma_shapes(SHAPE_REF_MESENCE, NULL), 2, scpu_dma_shapes_hash(SHAPE_REF_MESENCE));
+  bad |= device_shape_register("scpu", SHAPE_REF_MESENCE, &mtab);
+  bad |= device_shape_mark("scpu", SHAPE_REF_MESENCE, DSS_F_EXPERIMENTAL, "mesence", NULL);   /* experimental; referee: MesenCE */
   return bad;
 }
