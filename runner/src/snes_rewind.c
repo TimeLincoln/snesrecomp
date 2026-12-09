@@ -93,9 +93,13 @@ void snes_rewind_configure(void) {
     if (s_configured) return;
     s_configured = 1;
 
-    if (s_host_enabled == 0) { s_enabled = 0; return; }
+    /* Off unless asked for: snapshots cost ~5% of every frame. The env
+     * variable wins over the host's setting either way; with neither set,
+     * rewind stays off. */
     off = getenv("SNESRECOMP_REWIND");
-    if (off && off[0] == '0') { s_enabled = 0; return; }
+    if (off && off[0]) {
+        if (off[0] == '0') { s_enabled = 0; return; }
+    } else if (s_host_enabled != 1) { s_enabled = 0; return; }
 
     s_depth = env_int("SNESRECOMP_REWIND_DEPTH", def_depth,
                       RW_DEPTH_MIN, RW_DEPTH_MAX);

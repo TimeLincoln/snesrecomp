@@ -283,9 +283,14 @@ static uint64_t test_next_refresh(uint64_t t) {
     const uint64_t k = t < FF_REFRESH_PHASE ? 0 : (t - FF_REFRESH_PHASE) / 1364u + 1u;
     return k * 1364u + FF_REFRESH_PHASE;
 }
+static uint64_t g_test_refresh_point = UINT64_MAX;
+static bool g_test_point_charged = true;   /* S34f arms it (false): the refresh point g_test_refresh_point then charges its 40 clocks at the first boundary after it */
 void snes_refresh_charge(void) {
     g_c.master_cycles += g_refresh_owed;
     g_refresh_owed = 0;
+    if (g_test_refresh_point != UINT64_MAX && !g_test_point_charged && g_c.master_cycles > g_test_refresh_point) {
+        g_c.master_cycles += 40u; g_test_point_charged = true;
+    }
     if (!g_test_refresh_lines) return;
     uint64_t m = g_c.master_cycles;
     if (!g_test_refresh_upto || m < g_test_refresh_upto) { g_test_refresh_upto = m; return; }
@@ -334,7 +339,6 @@ static uint64_t g_test_stall_then = UINT64_MAX;
 uint64_t snes_next_beam_point(const Snes *snes) { (void)snes; return g_test_stall_at; }
 uint64_t snes_next_beam_stall(const Snes *snes) { (void)snes; return g_test_stall_at; }
 /* DRAM refresh at the beam (snes.c): one refresh point, or none. */
-static uint64_t g_test_refresh_point = UINT64_MAX;
 bool snes_refresh_at_beam(void) { return g_test_refresh_point != UINT64_MAX; }
 uint64_t snes_next_refresh(const Snes *snes, uint64_t after) {
     (void)snes; return g_test_refresh_point > after ? g_test_refresh_point : UINT64_MAX;
@@ -2037,9 +2041,64 @@ static int native_yield_budget_test(void) {
     return g_fail ? 1 : 0;
 }
 
+/* S34f's due-time half: runs in a process of its own (SNESRECOMP_BRIDGE_TEST_NOCHK=1), since the record check the other cases run under makes
+ * every block due time 0. */
+static int s34f_due_test(void) {
+    static const uint8_t code[] = {0xEA, 0xEA, 0xEA, 0x60};
+    extern uint64_t interp_bridge_blk_due(const CpuState *), interp_bridge_blk_irq_due(const CpuState *), interp_bridge_blk_beam_due(const CpuState *);
+    extern bool interp_bridge_hdma_touches_ram(void);
+    Cart *const saved_cart = g_test_snes.cart;
+    Dma *const saved_dma = g_test_snes.dma;
+    const uint64_t base = 100000;
+    g_test_snes.cart = &g_test_cart;
+    g_test_cart_ptr = &g_test_cart;
+    g_test_cart.logPublishes = true; g_test_cart.logLean = true;
+    g_test_cart.noteCpuCycle = note_cpu_cycle;
+    g_test_cart.noteCpuPattern = note_cpu_pattern;
+      /* the due times: an HDMA point, a refresh point and an APU flush inside the block do not bound it; an interrupt deadline does */
+    memset(RAM, 0, MEMSZ); init_cpu(); load(0x8000, code, sizeof code);
+    g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; cpu_mirrors_to_p(&g_c); g_c.PB = 0; g_c.master_cycles = base;
+    (void)interp_bridge_run(&g_c, 0x008000);
+    g_c.master_cycles = base;
+    g_test_cart.sa1 = NULL;
+    g_test_stall_at = base + 20; g_test_stall_clocks = 0;
+    g_test_refresh_point = base + 25;
+    if (g_cpu_aot_master_credit_hook) g_cpu_aot_master_credit_hook(&g_c, 1000);   /* the APU's flush threshold (1024) is 24 clocks ahead */
+    {
+        CHECK(interp_bridge_blk_due(&g_c) > base + 1000 && interp_bridge_blk_irq_due(&g_c) > base + 1000,
+              "the block due is %llu: an HDMA point, a refresh point or an APU flush bounds the block", (unsigned long long)(interp_bridge_blk_due(&g_c) - base));
+        CHECK(interp_bridge_blk_beam_due(&g_c) == base + 20, "the beam due is +%llu, exp the HDMA point +20", (unsigned long long)(interp_bridge_blk_beam_due(&g_c) - base));
+        interp_bridge_set_master_deadline(base + 30);
+        CHECK(interp_bridge_blk_due(&g_c) == base + 30, "an interrupt deadline does not bound the block");
+        interp_bridge_set_master_deadline(0);
+        /* a B-to-A HDMA channel whose A-bus target is work RAM, and one that only writes the PPU */
+        static Dma dma;
+        memset(&dma, 0, sizeof dma);
+        g_test_snes.dma = &dma;
+        dma.channel[0].hdmaActive = true; dma.channel[0].fromB = true; dma.channel[0].bAdr = 0x18; dma.channel[0].aBank = 0x7E; dma.channel[0].aAdr = 0x0100;
+        CHECK(interp_bridge_hdma_touches_ram(), "a B-to-A HDMA channel into work RAM is not seen");
+        g_cpu_aot_blk_beam_due = interp_bridge_blk_beam_due(&g_c);
+        CHECK(CPU_AOT_BLK_RAM_HALT(&g_c, 40u), "a block that touches memory runs past a B-to-A HDMA into work RAM (the head must go per instruction)");
+        CHECK(!CPU_AOT_BLK_RAM_HALT(&g_c, 10u), "a block that ends before the HDMA point must not decline");
+        dma.channel[0].fromB = false; dma.channel[0].bAdr = 0x18; dma.channel[0].aBank = 0x80; dma.channel[0].aAdr = 0x8000;
+        CHECK(!interp_bridge_hdma_touches_ram() && !CPU_AOT_BLK_RAM_HALT(&g_c, 40u), "a ROM-table HDMA to the PPU must not make a memory block decline");
+        g_test_snes.dma = saved_dma;
+        /* the SA-1's board keeps every halt in the due time */
+        g_test_cart.sa1 = (Sa1 *)(void *)&g_test_cart_sa1_placeholder;
+        CHECK(interp_bridge_blk_due(&g_c) <= base + 20, "an SA-1 board's block due must still stop at the HDMA point");
+        g_test_cart.sa1 = NULL;
+    }
+    g_test_stall_at = UINT64_MAX; g_test_refresh_point = UINT64_MAX;
+    g_test_cart.noteCpuCycle = NULL; g_test_cart.noteCpuPattern = NULL;
+    g_test_cart.logPublishes = false; g_test_cart.logLean = false;
+    g_test_snes.cart = saved_cart;
+    printf("S34f due: %d/%d checks passed\n", g_check - g_fail, g_check);
+    return g_fail ? 1 : 0;
+}
+
 int main(int argc, char **argv) {
     setenv("SNESRECOMP_HANDBACK_INPLACE", "1", 1);
-    setenv("SNESRECOMP_AOT_LOG_CHECK", "1", 1);
+    if (!getenv("SNESRECOMP_BRIDGE_TEST_NOCHK")) setenv("SNESRECOMP_AOT_LOG_CHECK", "1", 1);
     const char *journal = "tier2_bridge_test.jsonl";
     remove(journal);
 #ifdef _WIN32
@@ -2051,6 +2110,7 @@ int main(int argc, char **argv) {
     RAM = malloc(MEMSZ);
     g_test_cart.type = CART_LOROM;
     g_test_snes.cart = &g_test_cart;
+    if (getenv("SNESRECOMP_BRIDGE_TEST_NOCHK")) return s34f_due_test();
     if (argc == 2 && !strcmp(argv[1], "--native-yield-budget")) {
 #ifdef _WIN32
         _putenv_s("SNESRECOMP_INTERP_STEP_CAP", "1000");
@@ -4255,6 +4315,146 @@ int main(int argc, char **argv) {
       g_test_cart.logPublishes = false;
       g_test_snes.cart = saved_cart; }
 
+    /* S34e: an HDMA request that falls inside a merged block (cpu_aot_blk_enter: three NOPs published whole, 42 clocks) on a board
+     * whose chip syncs to an access's time halts at its own cycle, the next bus cycle after the request, as it does inside the same
+     * instructions published one by one (S34d's rule): the halt's entry is at that cycle and the frontier and the access time end
+     * where the clock puts them, the block's last cycle republished after the halt. The head (CPU_AOT_BLK_FITS) keeps a halt out
+     * of a block it knows about; this is the log's rule for one that is nevertheless inside. */
+    { static const struct { uint64_t at; uint32_t halt; uint64_t halt_at; } cases[] = {
+        { 3, 120, 14 }, { 20, 120, 28 }, { 33, 77, 42 }, { 9, 77, 22 } };   /* NOP: fetch 8, internal 6: cycle ends at +8 +14 +22 +28 +36 +42; the request is seen by one cycle and the halt takes the bus at the end of the next */
+      printf("S34e HDMA inside a merged block on a chip board halts at its cycle\n");
+      Cart *const saved_cart = g_test_snes.cart;
+      g_test_snes.cart = &g_test_cart;
+      g_test_cart_ptr = &g_test_cart;
+      g_test_cart.logPublishes = true;
+      g_test_cart.noteCpuCycle = note_cpu_cycle;
+      g_test_cart.noteCpuPattern = note_cpu_pattern;
+      g_test_track_log = true;
+      for (unsigned k = 0; k < sizeof cases / sizeof *cases; k++) {
+          const uint64_t base = 1000;
+          static const uint8_t code[] = {0xEA, 0xEA, 0xEA, 0x60};
+          memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+          g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; cpu_mirrors_to_p(&g_c);
+          load(0x8000, code, sizeof code);
+          cpu_push_jsr_return_frame(&g_c);
+          (void)interp_bridge_run(&g_c, 0x008000);   /* installs the compiled-instruction hooks of this cart */
+          memset(RAM, 0, MEMSZ); init_cpu(); load(0x8000, code, sizeof code);
+          g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; cpu_mirrors_to_p(&g_c); g_c.PB = 0;
+          g_test_refresh_point = UINT64_MAX;
+          g_test_cart.logCount = g_test_cart.logLastStart = g_test_cart.logEnd = g_test_cart.logAccessStart = 0;
+          g_test_cart.logPred = false;
+          g_sync_n = 0; g_snap_n = 0;
+          g_c.master_cycles = base;
+          g_hdma_probe_halt = cases[k].halt; g_hdma_probe_ok[0] = false;
+          static const CpuAotBlkInsn in[3] = { {0x008000, 0xEA, 3, 1}, {0x008001, 0xEA, 3, 1}, {0x008002, 0xEA, 3, 1} };
+          CHECK(cpu_aot_blk_enter(&g_c, in, 3), "request +%llu: the block was not published", (unsigned long long)cases[k].at);
+          g_c.master_cycles = base + 42;
+          g_hdma_probe_n = 1; g_hdma_probe_at[0] = base + cases[k].at;
+          g_test_stall_at = g_c.master_cycles;
+          cpu_aot_instruction_boundary(&g_c);
+          g_test_stall_at = UINT64_MAX;
+          const bool ok = g_hdma_probe_ok[0];
+          const uint64_t h = g_hdma_probe_start[0];
+          CHECK(ok && h == base + cases[k].halt_at, "request +%llu: placed %d at +%llu, exp +%llu", (unsigned long long)cases[k].at, ok,
+                (unsigned long long)(h - base), (unsigned long long)cases[k].halt_at);
+          bool halted = false, ordered = true; uint64_t last = 0;
+          for (unsigned i = 0; i < g_snap_n; i++) {
+              if (g_snap[i].kind == SA1_CPU_CYCLE_HALT) continue;
+              if (g_snap[i].start < last) ordered = false;
+              last = g_snap[i].start;
+              if (g_snap[i].kind == SA1_CPU_CYCLE_DMA && g_snap[i].start == h) halted = true;
+          }
+          CHECK(halted && ordered, "request +%llu: the halt's entry at its cycle %d, log in start order %d", (unsigned long long)cases[k].at, halted, ordered);
+          /* a halt inside the block moves its last cycle (republished after the halt); one at the block's end leaves it where it was */
+          const uint64_t exp_access = base + 36 + (h < base + 42 ? cases[k].halt : 0);
+          CHECK(g_snap_n && g_test_cart.logEnd == base + 42 + cases[k].halt && g_snap_access == exp_access,
+                "request +%llu: frontier +%llu access +%llu, exp +%llu +%llu", (unsigned long long)cases[k].at,
+                (unsigned long long)(g_test_cart.logEnd - base), (unsigned long long)(g_snap_access - base),
+                (unsigned long long)(42 + cases[k].halt), (unsigned long long)(exp_access - base));
+          g_hdma_probe_n = -1; g_hdma_probe_halt = 0;
+      }
+      g_test_track_log = false;
+      g_test_cart.noteCpuCycle = NULL;
+      g_test_cart.noteCpuPattern = NULL;
+      g_test_cart.logPublishes = false;
+      g_test_snes.cart = saved_cart; }
+
+    /* S34f: halts and the APU flush no longer end a merged block on a board whose log can be cut (a chip board, a plain one): the block due
+     * time (the head's CPU_AOT_BLK_FITS) carries the interrupt terms only; an HDMA point is its own value (beam due, for the head's
+     * placement and its work-RAM test); a DRAM refresh inside the block is published in place, as the same instructions one by one publish it
+     * (the 40-clock entry after the cycle the point falls in, the cycles after it 40 clocks later). A board with an SA-1 keeps all of them. */
+    { typedef struct { uint64_t start; uint32_t length; int kind; } Ent;
+      static const uint8_t code[] = {0xEA, 0xEA, 0xEA, 0x60};
+      static const CpuAotBlkInsn in[3] = { {0x008000, 0xEA, 3, 1}, {0x008001, 0xEA, 3, 1}, {0x008002, 0xEA, 3, 1} };
+      extern uint64_t interp_bridge_blk_due(const CpuState *), interp_bridge_blk_irq_due(const CpuState *), interp_bridge_blk_beam_due(const CpuState *);
+      extern bool interp_bridge_hdma_touches_ram(void);
+      printf("S34f halts and the APU flush do not end a merged block on a chip or plain board\n");
+      Cart *const saved_cart = g_test_snes.cart;
+      Dma *const saved_dma = g_test_snes.dma;
+      const uint64_t base = 100000;
+      g_test_snes.cart = &g_test_cart;
+      g_test_cart_ptr = &g_test_cart;
+      g_test_cart.logPublishes = true; g_test_cart.logLean = true;
+      g_test_cart.noteCpuCycle = note_cpu_cycle;
+      g_test_cart.noteCpuPattern = note_cpu_pattern;
+      g_test_track_log = true;
+      for (int refresh = 0; refresh < 2; refresh++) {   /* the point at +10 (in the second cycle) or none */
+          Ent ref[32], got[32]; unsigned nref = 0, ngot = 0;
+          for (int path = 0; path < 2; path++) {   /* 0: one by one (the interpreter's per-cycle path); 1: the block */
+              memset(RAM, 0, MEMSZ); init_cpu(); g_aot_called = 0;
+              g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; cpu_mirrors_to_p(&g_c);
+              load(0x8000, code, sizeof code);
+              cpu_push_jsr_return_frame(&g_c);
+              if (path == 1) { memset(RAM, 0, MEMSZ); init_cpu(); load(0x8000, code, sizeof code);
+                  g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; cpu_mirrors_to_p(&g_c); g_c.PB = 0; }
+              g_test_cart.logCount = g_test_cart.logLastStart = g_test_cart.logEnd = g_test_cart.logAccessStart = 0;
+              g_test_cart.logPred = false;
+              g_sync_n = 0; g_c.master_cycles = base;
+              g_test_refresh_point = refresh ? base + 10 : UINT64_MAX;
+              g_test_point_charged = false;
+              if (path == 0) (void)interp_bridge_run(&g_c, 0x008000);
+              else {
+                  (void)interp_bridge_run(&g_c, 0x008000);   /* (installs the hooks; the run above is discarded) */
+                  memset(RAM, 0, MEMSZ); init_cpu(); load(0x8000, code, sizeof code);
+                  g_c.emulation = 0; g_c.m_flag = 1; g_c.x_flag = 1; cpu_mirrors_to_p(&g_c); g_c.PB = 0;
+                  g_test_cart.logCount = g_test_cart.logLastStart = g_test_cart.logEnd = g_test_cart.logAccessStart = 0;
+                  g_test_cart.logPred = false; g_sync_n = 0; g_c.master_cycles = base;
+                  CHECK(cpu_aot_blk_enter(&g_c, in, 3), "refresh %d: the block with a refresh inside was not published", refresh);
+                  g_c.master_cycles = base + 42;   /* the clock after the block; the boundary charges the refresh */
+                  cpu_aot_instruction_boundary(&g_c);
+              }
+              Ent *o = path ? got : ref; unsigned *no = path ? &ngot : &nref;
+              for (unsigned i = 0; i < g_sync_n && i < 64; i++)
+                  if ((g_sync_log[i].kind == SA1_CPU_CYCLE_BUS || g_sync_log[i].kind == SA1_CPU_CYCLE_REFRESH) && g_sync_log[i].start < base + 42 + (refresh ? 40 : 0) && *no < 32)
+                      o[(*no)++] = (Ent){g_sync_log[i].start, g_sync_log[i].length, g_sync_log[i].kind};
+          }
+          for (int w = 0; w < 2; w++) {   /* by start (the interpreter's anticipated fetches repeat a cycle), repeats dropped */
+              Ent *o = w ? got : ref; unsigned *no = w ? &ngot : &nref;
+              for (unsigned i = 1; i < *no; i++) for (unsigned j = i; j && o[j].start < o[j - 1].start; j--) { Ent t = o[j]; o[j] = o[j - 1]; o[j - 1] = t; }
+              unsigned m = 0;
+              for (unsigned i = 0; i < *no; i++) if (!m || o[i].start != o[m - 1].start || o[i].kind != o[m - 1].kind) o[m++] = o[i];
+              *no = m;
+          }
+          CHECK(nref >= 6 && nref == ngot, "refresh %d: %u entries one by one, %u in the block", refresh, nref, ngot);
+          for (unsigned i = 0; i < nref && i < ngot; i++)
+              CHECK(ref[i].start == got[i].start && ref[i].length == got[i].length && ref[i].kind == got[i].kind,
+                    "refresh %d: entry %u is %llu+%u kind %d, one by one %llu+%u kind %d", refresh, i, (unsigned long long)(got[i].start - base), got[i].length,
+                    got[i].kind, (unsigned long long)(ref[i].start - base), ref[i].length, ref[i].kind);
+          if (refresh) {
+              bool seen = false;
+              for (unsigned i = 0; i < ngot; i++) if (got[i].kind == SA1_CPU_CYCLE_REFRESH) seen = got[i].start == base + 14 && got[i].length == 40;
+              CHECK(seen, "the refresh entry is not at +14 for 40 clocks");
+              CHECK(got[ngot - 1].start == base + 36 + 40, "the last cycle is at +%llu, exp +76", (unsigned long long)(got[ngot - 1].start - base));
+          }
+      }
+      g_test_refresh_point = UINT64_MAX;
+      g_test_stall_at = UINT64_MAX; g_test_refresh_point = UINT64_MAX;
+      g_test_point_charged = true;
+      g_test_track_log = false;
+      g_test_cart.noteCpuCycle = NULL; g_test_cart.noteCpuPattern = NULL;
+      g_test_cart.logPublishes = false; g_test_cart.logLean = false;
+      g_test_snes.cart = saved_cart; }
+
     /* S33: a line's HDMA inside a compiled (region-paced) instruction takes
      * the bus where it would inside the same instruction interpreted. The
      * fake body does what generated code does: cpu_aot_insn_begin, the
@@ -4860,6 +5060,22 @@ int main(int argc, char **argv) {
             "S8e (%s): interpreter order %llu, compiled edge %llu, exp +78 both", ref ? "fpga" : "bsnes",
             (unsigned long long)(got[0] - base), (unsigned long long)(got[1] - base));
       g_cpu_aot_instruction_pc_hook = saved_pc_hook;
+      /* The block due times at the end of a slow edge: one still ahead of the clock is kept (nothing that moves it has happened: a
+       * register access or interpreter run resets it to 0), one at or behind the clock is recomputed. */
+      {
+        extern void interp_bridge_blk_dues_refresh(const CpuState *cpu);
+        extern uint64_t interp_bridge_blk_due(const CpuState *), interp_bridge_blk_irq_due(const CpuState *);
+        g_c.master_cycles = base;
+        g_cpu_aot_blk_due = base + 5000; g_cpu_aot_blk_irq_due = base + 7000;
+        interp_bridge_blk_dues_refresh(&g_c);
+        CHECK(g_cpu_aot_blk_due == base + 5000 && g_cpu_aot_blk_irq_due == base + 7000,
+              "S8e (%s): a block due time ahead of the clock was recomputed (%llu, %llu)", ref ? "fpga" : "bsnes",
+              (unsigned long long)(g_cpu_aot_blk_due - base), (unsigned long long)(g_cpu_aot_blk_irq_due - base));
+        g_cpu_aot_blk_due = base; g_cpu_aot_blk_irq_due = base - 1;   /* at and behind the clock: stale */
+        interp_bridge_blk_dues_refresh(&g_c);
+        CHECK(g_cpu_aot_blk_due == interp_bridge_blk_due(&g_c) && g_cpu_aot_blk_irq_due == interp_bridge_blk_irq_due(&g_c),
+              "S8e (%s): a stale block due time was kept", ref ? "fpga" : "bsnes");
+      }
     }
     g_test_refresh_point = UINT64_MAX;
     unsetenv("SNESRECOMP_TIMING_REF");

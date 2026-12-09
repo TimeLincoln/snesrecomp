@@ -31,3 +31,15 @@ for fused in 0 1; do
     ./build/bridge_test_$fused
     ./build/bridge_test_$fused --native-yield-budget
 done
+
+echo "=== Phase 1b: block due times (no record check: NDEBUG build, NOCHK run) ==="
+gcc $CFLAGS -DNDEBUG -DSNESRECOMP_TIER2_TEST=1 \
+    -DSNESRECOMP_INTERP_FUSED_ROM_READ=1 -I runner/src -I runner/src/snes \
+    -I external/shared-cores/recomp-mod-core/include \
+    tests/interp816/bridge_test.c \
+    runner/src/snes/interp816.c runner/src/snes/interp_bridge.c runner/src/snes/aot_cycle_shapes.c \
+    runner/src/snes/interp_handback_stats.c \
+    runner/src/snes/tier2_capture.c runner/src/sha256.c \
+    tests/support/rmod_sha256_shim.c \
+    runner/src/snes/cx4.c -lm -o build/bridge_test_nochk
+SNESRECOMP_BRIDGE_TEST_NOCHK=1 ./build/bridge_test_nochk

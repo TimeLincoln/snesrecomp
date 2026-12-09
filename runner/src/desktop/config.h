@@ -185,8 +185,8 @@ typedef struct Config {
   /* config.ini [Rewind], for a host whose descriptor sets rewind_settings.
    * The ring holds whole-machine snapshots on a frame cadence, so depth and
    * interval are memory decisions, not cosmetics. Seeded from snes_rewind.c's
-   * own defaults; a port that wants rewind off out of the box ships
-   * `Enabled = 0` in its default_config_ini rather than changing these. */
+   * own defaults (off); a port that wants rewind on out of the box ships
+   * `Enabled = 1` in its default_config_ini rather than changing these. */
   bool rewind_enabled;
   int rewind_depth;
   int rewind_interval;

@@ -25,9 +25,11 @@ extern "C" {
  * snes_netplay_active(), and open() refuses.
  *
  * Cost is honest about itself: a snapshot is the whole machine (~256 KB), and
- * the ring is depth x that. Defaults to 60 snapshots every 6 frames — six
- * seconds of history for ~16 MB. Env overrides:
- *   SNESRECOMP_REWIND=0        disable entirely
+ * the ring is depth x that. Off by default (captures cost ~5% of every
+ * frame); when enabled, 60 snapshots every 6 frames — six seconds of history
+ * for ~16 MB. Enabled by the host (snes_rewind_set_defaults, config.ini
+ * [Rewind] Enabled = 1) or the env, which wins either way:
+ *   SNESRECOMP_REWIND=1        enable; =0 disable
  *   SNESRECOMP_REWIND_DEPTH    snapshots kept (4..240, default 60)
  *   SNESRECOMP_REWIND_INTERVAL guest frames between captures (1..60, default 6)
  *

@@ -108,12 +108,17 @@ def _block_stats(cfg, block_order, runs, why, info):
             st["ends"]["next: " + (why.get(n, "member (join point / run cap)") if n not in in_run else "in another run")] += 1
 
 
-def _plan_block_runs(cfg, block_order, block_lines, block_per_insn_ir, bank, rom, mod_by_pc24, hook_by_pc24, live_sites, entry, plain=False):
+def _plan_block_runs(cfg, block_order, block_lines, block_per_insn_ir, bank, rom, mod_by_pc24, hook_by_pc24, live_sites, entry, plain=False, chip=False):
     """{first key: [member records]} of the runs that block mode merges (v2/block_runs.py): no-access instructions, and on plain boards
-    (`plain`) instructions with data or stack accesses too, whose runtime I/O guard sends them to their own per-instruction block."""
+    (`plain`) instructions with data or stack accesses too, whose runtime I/O guard sends them to their own per-instruction block.
+    On a board with a chip that reads the S-CPU's cycles (`chip`, no SA-1) the access members are those the chip cannot observe: work RAM,
+    direct page and stack; a run-time guard (region_pacing.chip_guard, evaluated at the head) sends a run with any other access to the
+    per-instruction path, so every chip-visible access keeps its own entry at its own cycle."""
     from v2 import block_runs
-    from v2.region_pacing import plan, data_bytes, mmio_guard, static_mmio
+    from v2.region_pacing import plan, data_bytes, mmio_guard, static_mmio, chip_guard, chip_static_visible, chip_extras
     from v2.region_pointers import MODES as _PTR_MODES
+    import snes65816 as _d
+    acc_ok = plain or chip
     info = {}
     why = {}   # key -> why it is not a member (SNESRECOMP_BLOCK_STATS)
 
@@ -132,14 +137,17 @@ def _plan_block_runs(cfg, block_order, block_lines, block_per_insn_ir, bank, rom
         pc24 = (bank << 16) | (key.pc & 0xFFFF)
         live = pc24 in live_sites
         nacc = data_bytes(insn)
-        if pc24 in mod_by_pc24 or pc24 in hook_by_pc24 or _irq_poll_sees_old_i(insn, live) or (nacc != 0 and not plain):
+        if pc24 in mod_by_pc24 or pc24 in hook_by_pc24 or _irq_poll_sees_old_i(insn, live) or (nacc != 0 and not acc_ok):
             why[key] = "hook/mod/irq-poll-sees-old-I" if (pc24 in mod_by_pc24 or pc24 in hook_by_pc24 or _irq_poll_sees_old_i(insn, live)) else "access (consumer board)"
             return None
         if nacc is None:
             why[key] = "flow/tiered/special (" + ("branch" if insn.mnem.startswith("B") or insn.mnem in ("JMP", "JSR", "JSL", "JML") else "return" if insn.mnem in ("RTS", "RTL", "RTI") else "other") + ")"
             return None
-        if nacc and static_mmio(insn):
+        if nacc and (chip_static_visible(insn) if chip else static_mmio(insn)):
             why[key] = "static I/O address"
+            return None
+        if nacc and chip and (chip_extras(insn) or chip_guard(insn) is None):
+            why[key] = "chip access shape"
             return None
         if nacc and insn.mode in _PTR_MODES:
             why[key] = "pointer mode"
@@ -156,18 +164,49 @@ def _plan_block_runs(cfg, block_order, block_lines, block_per_insn_ir, bank, rom
                 return None   # after a PLP the flags are checked at the head (the per-instruction path does)
         except AssertionError:
             pass
-        ml = block_runs.member_lines(insn, pl[1], access=plain)
+        ml = block_runs.member_lines(insn, pl[1], access=acc_ok)
         if ml is None:
             why[key] = "excluded mnemonic or body shape (%s)" % insn.mnem
             return None
-        info[key] = (insn, ml[0], ml[1], cyc, pl[0], mmio_guard(insn) if nacc else None, nacc)
+        if chip and nacc and insn.mode not in (_d.DP, _d.DP_X, _d.DP_Y) and any("cpu_add_aot_master_cycles" in l for l in ml[0]):
+            why[key] = "chip access charges an extra"
+            return None
+        info[key] = (insn, ml[0], ml[1], cyc, pl[0], (chip_guard(insn) if chip else mmio_guard(insn)) if nacc else None, nacc)
         return ml
 
     runs = block_runs.build_runs(block_order, member, _label_for, lambda k: info[k][0].length,
                                  lambda k: cfg.blocks[k].predecessors, entry)
     if os.environ.get("SNESRECOMP_BLOCK_STATS"):
         _block_stats(cfg, block_order, runs, why, info)
+    if chip:
+        runs = [part for run in runs for part in _split_chip_run(run, info)]
     return {run[0]: [(k,) + info[k] for k in run] for run in runs}
+
+
+# What a member may change of the registers a chip guard reads (the guards are all evaluated at the head, before the block's entries are
+# published, so a member whose guard reads a register an earlier member changed starts a new run).
+_CHIP_WRITES = {"X": {"LDX", "INX", "DEX", "TAX", "TSX", "TYX", "PLX", "REP", "SEP", "XBA"}, "Y": {"LDY", "INY", "DEY", "TAY", "TXY", "PLY", "REP", "SEP"},
+                "D": {"PLD", "TCD"}, "DB": {"PLB"}, "S": {"TCS", "TXS"}}
+_CHIP_REG = re.compile(r"cpu->(X|Y|D|DB|S)\b")
+
+
+def _split_chip_run(run, info):
+    """The parts of `run` (keys) in which no member's guard reads a register an earlier member of the part may change; parts of one
+    member are dropped (a lone instruction gains nothing)."""
+    from v2 import block_runs
+    parts, cur, dirty = [], [], set()
+    for k in run:
+        insn, guard = info[k][0], info[k][5]
+        need = set(_CHIP_REG.findall(guard)) if guard else set()
+        if need & dirty and cur:
+            parts.append(cur)
+            cur, dirty = [], set()
+        cur.append(k)
+        for reg, names in _CHIP_WRITES.items():
+            if insn.mnem in names:
+                dirty.add(reg)
+    parts.append(cur)
+    return [p for p in parts if len(p) >= block_runs.MIN_RUN]
 
 
 def _emit_block_head(src, key, run, bank, rom, block_lines, block_per_insn_ir):
@@ -179,21 +218,33 @@ def _emit_block_head(src, key, run, bank, rom, block_lines, block_per_insn_ir):
     pc24 = (bank << 16) | (key.pc & 0xFFFF)
     total_len = sum(r[1].length for r in run)
     total_cyc = sum(r[4] for r in run)
-    bound = sum(8 * r[1].length + 6 * (r[4] - r[1].length) for r in run)   # fetches at the slowest code region, internals at 6
+    acc = any(r[7] for r in run)
+    bound = 0
+    for r in run:   # fetches at the slowest code region, each data byte at the slowest speed, internals at 6, a margin for the access members
+        n = r[7] or 0
+        bound += 8 * r[1].length + 12 * n + 6 * max(0, r[4] - r[1].length - n) + (12 if n else 0)
     src.append(f"    if (!CPU_AOT_BLK_FITS(cpu, {bound}u)) goto {lab}_i;")
+    if acc:   # an HDMA transfer that reads or writes work RAM inside the block would see its stores / be seen by its loads: per instruction
+        src.append(f"    if (CPU_AOT_BLK_RAM_HALT(cpu, {bound}u)) goto {lab}_i;")
     if get_rom_mapping() == ROM_MAP_SA1:
         src.append(f"    if (!cpu_aot_rom_mapping_matches(0x{pc24:06X}u, 0x{rom_offset(bank, key.pc & 0xFFFF):X}u, {total_len}u)) goto {lab}_i;")
-    ents = ", ".join(f"{{0x{(bank << 16) | (r[0].pc & 0xFFFF):06X}u, 0x{r[1].opcode:02X}u, {(1 if r[1].m_flag else 0) << 1 | (1 if r[1].x_flag else 0)}u, {r[1].length}u}}"
+    for r in run:   # the chip's view: one test per access member, on the registers as they are at the head (no earlier member changes them)
+        if r[6]:
+            src.append(f"    if ({r[6]}) goto {lab}_i;   /* may be seen by the chip, or charges an extra: the per-instruction path */")
+    ents = ", ".join(f"{{0x{(bank << 16) | (r[0].pc & 0xFFFF):06X}u, 0x{r[1].opcode:02X}u, {(4 if r[7] else 0) | (1 if r[1].m_flag else 0) << 1 | (1 if r[1].x_flag else 0)}u, {r[1].length}u}}"
                      for r in run)
     src.append(f"    {{ static const CpuAotBlkInsn _bk[] = {{ {ents} }};")
     src.append(f"      if (!cpu_aot_blk_enter(cpu, _bk, {len(run)}u)) goto {lab}_i; }}")
     src.append(f"    cpu_trace_block(cpu, 0x{pc24:06X});")
     last = run[-1][1]
-    src.append(f"    cpu->open_bus = 0x{rom[rom_offset(bank, (last.addr + last.length - 1) & 0xFFFF)]:02X}u;")
+    if not acc:
+        src.append(f"    cpu->open_bus = 0x{rom[rom_offset(bank, (last.addr + last.length - 1) & 0xFFFF)]:02X}u;")
     src.append(f"    cpu->cycles += {total_cyc};")
     src.append("    cpu_add_aot_master_cycles(cpu, " + " + ".join(r[5] for r in run) + ");")
     src.append("    {   /* the members' bodies, in a scope of their own: the per-instruction path declares the same temporaries */")
     for r in run:
+        if acc:
+            src.append(f"    cpu->open_bus = 0x{rom[rom_offset(bank, (r[1].addr + r[1].length - 1) & 0xFFFF)]:02X}u;")
         for ln in r[2]:
             src.append(f"    {ln.strip()}")
     src.append("    }")
@@ -214,6 +265,14 @@ def _emit_block_head_plain(src, key, run, bank, rom):
         n = r[7] or 0
         bound += 8 * r[1].length + 12 * n + 6 * max(0, r[4] - r[1].length - n) + (12 if n else 0)
     src.append(f"    if (!CPU_AOT_BLK_FITS(cpu, {bound}u)) goto {lab}_i;")
+    if any(r[7] for r in run):
+        src.append(f"    if (CPU_AOT_BLK_RAM_HALT(cpu, {bound}u)) goto {lab}_i;")
+    if any(r[6] for r in run):
+        # a member's I/O guard can end the run early, and then the halt could not be placed against the whole run: an HDMA point inside goes per instruction
+        src.append(f"    if (CPU_AOT_BLK_BEAM(cpu, {bound}u)) goto {lab}_i;")
+    else:
+        ents = ", ".join(f"{{0x{(bank << 16) | (r[0].pc & 0xFFFF):06X}u, 0x{r[1].opcode:02X}u, {(1 if r[1].m_flag else 0) << 1 | (1 if r[1].x_flag else 0)}u, {r[1].length}u}}" for r in run)
+        src.append(f"    if (CPU_AOT_BLK_BEAM(cpu, {bound}u)) {{ static const CpuAotBlkInsn _bk[] = {{ {ents} }}; cpu_aot_blk_halt_prep(cpu, _bk, {len(run)}u); }}")
     src.append(f"    cpu_trace_block(cpu, 0x{pc24:06X});")
     src.append("    {   /* the members' bodies, in a scope of their own: the per-instruction path declares the same temporaries */")
     for i, r in enumerate(run):
@@ -2642,7 +2701,8 @@ def emit_function(rom: bytes, bank: int, start: int,
     if region_paced and bus_pattern.PUBLISH_GRANULARITY == "block":
         _run_by_head = _plan_block_runs(cfg, block_order, block_lines, block_per_insn_ir, bank, rom, mod_by_pc24, hook_by_pc24,
                                         set(live_operand_sites or ()) | set(mod_operand_sites or ()), cfg.entry,
-                                        plain=not _board_consumes)
+                                        plain=not _board_consumes,
+                                        chip=_board_consumes and get_rom_mapping() != ROM_MAP_SA1)
     for i, key in enumerate(block_order):
         src.append(f"  {_label_for(key)}:")
         if key in _run_by_head:
