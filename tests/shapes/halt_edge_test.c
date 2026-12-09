@@ -10,7 +10,7 @@
 /* runner/src/sha256.c wraps recomp-mod-core's C++ rmod_sha256_bytes, which this build does not link: the capture journal digest is not under test */
 #include <stddef.h>
 #include <stdint.h>
-int rmod_sha256_bytes(const void *data, size_t size, uint8_t out[32]) { (void)data; (void)size; for (int i = 0; i < 32; i++) out[i] = 0; return 0; }
+__attribute__((weak)) int rmod_sha256_bytes(const void *data, size_t size, uint8_t out[32]) { (void)data; (void)size; for (int i = 0; i < 32; i++) out[i] = 0; return 0; }
 #define main bridge_test_main
 #include "../interp816/bridge_test.c"
 #undef main
