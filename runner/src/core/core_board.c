@@ -5,6 +5,8 @@
 #include <string.h>
 #include "core_board.h"
 #include "core_sched.h"
+#include "core_apu.h"
+#include "shapes/apu_timing.h"
 
 static int is_system_bank(uint8_t bank) { return bank < 0x40 || (bank >= 0x80 && bank < 0xc0); }
 /* WRAM offset of a 24-bit address, -1 when it is not WRAM */
@@ -211,6 +213,12 @@ static uint8_t read_timeup(CoreBoard *b, uint64_t t) {
   return (uint8_t)(up << 7 | (b->mdr & 0x7f));
 }
 
+/* ---- the APU's ports (step 6): a write's sample point is its end less the APU row's write-end (apu_timing.h APU_E_PORT_CPU_WRITE_END) ---- */
+static uint64_t apu_write_sample(const CoreBoard *b, uint64_t end) {
+  const uint64_t d = (uint64_t)dev_entry(apu_event_table(dref(b)), APU_E_PORT_CPU_WRITE_END)->due;
+  return end > d ? end - d : 0;
+}
+
 /* ---- general DMA (step 4) ---- */
 static uint8_t board_read(void *ctx, uint32_t a);
 static void board_write(void *ctx, uint32_t a, uint8_t v);
@@ -225,11 +233,13 @@ static int valid_a(uint32_t a) {   /* bsnes cpu/dma.cpp validA: the A bus cannot
 static uint8_t b_read(CoreBoard *b, uint8_t adr, uint64_t t) {
   if (adr < 0x40) { if (!b->ppu) return b->mdr; const uint8_t v = core_ppu_read(b->ppu, adr, t); return ppu_reg_drives_bus(adr) ? v : b->mdr; }
   if (adr == 0x80) { const uint8_t v = b->wram[b->wram_adr]; b->wram_adr = (b->wram_adr + 1) & 0x1ffffu; return v; }
-  return b->mdr;   /* $2140-$217F: the APU link (step 6); the rest is open bus */
+  if (adr >= 0x40 && adr < 0x80 && b->apu) return core_apu_read_port(b->apu, adr & 3, t);
+  return b->mdr;
 }
 static void b_write(CoreBoard *b, uint8_t adr, uint8_t v, uint64_t t) {
   if (adr < 0x40) { if (b->ppu) core_ppu_write(b->ppu, adr, v, t); return; }
   if (adr == 0x80) { b->wram[b->wram_adr] = v; b->wram_adr = (b->wram_adr + 1) & 0x1ffffu; return; }
+  if (adr >= 0x40 && adr < 0x80) { if (b->apu) core_apu_write_port(b->apu, adr & 3, v, apu_write_sample(b, t)); return; }
   if (adr >= 0x81 && adr <= 0x83) { const uint32_t sh = (adr - 0x81u) * 8u; b->wram_adr = ((b->wram_adr & ~(0xffu << sh)) | (uint32_t)v << sh) & 0x1ffffu; return; }
 }
 /* one byte of channel `ch` (its `idx`-th of the run): the read at t_read, the write at t_write (bsnes cpu/dma.cpp transfer: readA/readB mid-slot, the write at the slot's end) */
@@ -637,6 +647,7 @@ static uint8_t io_read(CoreBoard *b, uint16_t adr) {
     return ppu_reg_drives_bus((uint8_t)adr) ? v : b->mdr;
   }
   if (adr >= 0x4300 && adr < 0x4380) return b->dma[(adr >> 4) & 7][adr & 15];
+  if (adr >= 0x2140 && adr < 0x2180) return b->apu && b->ppu ? core_apu_read_port(b->apu, adr & 3, read_clock(b)) : b->mdr;
   switch (adr) {
     case 0x4210: return b->ppu ? read_rdnmi(b, read_clock(b)) : b->mdr;
     case 0x4212: return b->ppu ? read_hvbjoy(b, read_clock(b)) : b->mdr;
@@ -661,6 +672,7 @@ static void io_write(CoreBoard *b, uint16_t adr, uint8_t v) {
     return;
   }
   if (adr >= 0x4300 && adr < 0x4380) { b->dma[(adr >> 4) & 7][adr & 15] = v; return; }
+  if (adr >= 0x2140 && adr < 0x2180) { if (b->apu && b->ppu) core_apu_write_port(b->apu, adr & 3, v, apu_write_sample(b, write_clock(b, adr))); return; }
   if (adr == 0x4200 || (adr >= 0x4207 && adr <= 0x420a)) {
     const uint8_t on = b->nmitimen; const uint16_t oh = b->htime, ov = b->vtime;
     switch (adr) {
@@ -744,6 +756,7 @@ void core_board_attach_sched(CoreBoard *b, struct CoreSched *s) {
   for (int i = 0; i < 2; i++) { plan_line(b, &ln, 0, PLAN_ALL); b->planned_next = ln.line_start + ln.line_len; core_ppu_beam_at(b->ppu, b->planned_next, &ln); }
   core_sched_recompute(s);
 }
+void core_board_attach_apu(CoreBoard *b, struct CoreApu *a) { b->apu = a; }
 void core_board_free(CoreBoard *b) { if (b->cart) cart_free(b->cart); b->cart = NULL; }
 #else
 typedef int core_board_disabled;

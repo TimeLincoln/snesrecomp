@@ -33,6 +33,7 @@ struct CoreBoard;
  * refresh (or HDMA) due inside cuts it at the DMA shape's landing edges; its length is known after that (the stretch). */
 typedef struct CoreDmaHalt { CoreHaltEvent h; struct CoreBoard *b; uint64_t len, inner; uint8_t channels; } CoreDmaHalt;   /* inner: the refreshes inside it */   /* HDMA: channels = 0 init, 1 line */
 
+struct CoreApu;
 typedef struct CoreBoard {
   uint8_t wram[0x20000];
   uint32_t wram_adr;        /* $2181-$2183: 17 bits */
@@ -60,6 +61,7 @@ typedef struct CoreBoard {
   uint16_t joy_reg[4];       /* $4218-$421F as of joy_at */
   uint64_t joy_start, joy_vbl;   /* this frame's auto-joypad read start (scpu_autojoy_start) and its V-blank line's start; 0 none planned */
   uint8_t joy_en;            /* 1: the read at joy_start runs ($4200 bit 0 as of joy_start), 2: not yet decided */
+  struct CoreApu *apu;       /* $2140-$217F: the APU's ports on its link (NULL: open bus) */
   uint8_t hdmaen;            /* $420C */
   uint8_t hdma_done, hdma_xfer;   /* per channel: bsnes hdmaCompleted, hdmaDoTransfer */
   uint64_t hdma_reset_at;    /* the line-0 init point of a frame with HDMA disabled there: its reset (bsnes hdmaReset) is applied when next consulted; 0 none */
@@ -82,6 +84,7 @@ void core_board_attach_ppu(CoreBoard *b, CorePpu *p);
  * with due times from the event table (SCPU_E_NMI_SEEN; scpu_irq_seen_clock over scpu_irq_match_clock), planned a line ahead from the PPU's line hook
  * (the PPU's next_event is its next line start: the step's compare runs core_sched_service), re-planned by the writes that change them ($4200,
  * $4207-$420A, $2133). */
+void core_board_attach_apu(CoreBoard *b, struct CoreApu *a);
 void core_board_attach_sched(CoreBoard *b, struct CoreSched *s);
 void core_board_free(CoreBoard *b);
 #endif
