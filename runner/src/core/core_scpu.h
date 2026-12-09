@@ -27,7 +27,7 @@
 
 typedef struct CoreInsnUnit {
   QmInsnUnit insn;                           /* the unit base; unit.shape = the device's table, unit.shape_key/extras the entry */
-  struct { uint8_t type; uint32_t addr; uint8_t len; } cyc[CORE_SCPU_MAX_CYCLES];   /* the unit's body cycles: access, address, clocks */
+  struct { uint8_t type; uint32_t addr; uint8_t len, fast; } cyc[CORE_SCPU_MAX_CYCLES];   /* the unit's body cycles: access, address, clocks, MEMSEL as it started */
   uint32_t ncyc;
   QmEdge edge[CORE_SCPU_MAX_EDGES];          /* exact edges of this execution (shape65_edges_at over the real cycle lengths) */
   unsigned nedge;
@@ -48,7 +48,8 @@ typedef struct CoreScpu {
   unsigned nrec;
   uint32_t last_key; unsigned last_extras;    /* shape entry of the last published unit (the compiled tier replays it by id) */
   uint8_t idle_armed, idle_irq_open;         /* the unit made last may become the idleIRQ variant at publication (core_scpu_idle_arm); an IRQ counts only when unmasked */
-  uint8_t variant;                           /* the unit published last was re-formed as the variant (its last cycle a read of PC) */
+  uint8_t variant;                           /* the unit published last was re-formed as the variant (its cycle variant_cycle a read of PC) */
+  uint8_t variant_cycle;                     /* the first cycle where the table's variant entry differs from the nominal one (the read of PC) */
   CoreInsnUnit unit;                         /* the unit of the step in progress (one at a time per S-CPU) */
   /* the step in progress, for core_scpu_access_clock: its scheduler, start clock and shape entry (stepping: inside interp816_runOpcode) */
   CoreSched *step_sched; uint64_t step_start; uint32_t step_key; unsigned step_extras; uint8_t stepping;

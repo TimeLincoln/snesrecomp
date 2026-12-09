@@ -144,7 +144,7 @@ int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const
   uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
   for (unsigned i = 0; i < n; i++) {
     len[i] = (uint8_t)(type[i] == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, addr[i], fast ? fast[i] : c->fast));
-    u->cyc[i].type = type[i]; u->cyc[i].addr = addr[i]; u->cyc[i].len = len[i]; total += len[i];
+    u->cyc[i].type = type[i]; u->cyc[i].addr = addr[i]; u->cyc[i].len = len[i]; u->cyc[i].fast = (uint8_t)((fast ? fast[i] : c->fast) != 0); total += len[i];
   }
   u->ncyc = n; u->owner = c;
   uint32_t shape_len = 0;
@@ -191,23 +191,28 @@ void core_scpu_idle_arm(CoreScpu *c, uint32_t key, unsigned extras, int irq_open
   if (!shape_model_idle_reads_pc(c->model, QM_EVENT_IRQ) && !shape_model_idle_reads_pc(c->model, QM_EVENT_NMI) && !shape_model_idle_reads_pc(c->model, QM_EVENT_NMI_ENABLE)) return;
   const S65Shape *nom = shape65_lookup(c->table, key, extras), *var = shape65_lookup(c->table, key, extras | S65_X_IRQ);
   if (!nom || !var || nom->sh.n != var->sh.n || nom->sh.n != c->unit.ncyc || c->unit.ncyc < 2) return;
-  c->idle_armed = 1; c->idle_irq_open = irq_open != 0;
+  unsigned first = ~0u;   /* the variant's rows: where its cycle list differs from the nominal one (bsnes/fpga: the last cycle; mesence XBA/STP: the first internal one) */
+  for (unsigned i = 0; i < nom->sh.n && first == ~0u; i++) if (nom->sh.c[i].kind != var->sh.c[i].kind || nom->sh.c[i].idx != var->sh.c[i].idx) first = i;
+  if (first == ~0u || first == 0) return;
+  c->idle_armed = 1; c->idle_irq_open = irq_open != 0; c->variant_cycle = (uint8_t)first;
 }
 
-/* The unit as the variant: the last cycle is the table's (a read of PC: the opcode's address plus the cycle's fetch index) at its region's speed, the edges are the
- * variant's over the new lengths. The cycles before it, and so everything published and inserted up to its start, are unchanged. 0: the table does not match. */
+/* The unit as the variant: every cycle where the table's variant entry differs from the nominal one becomes the variant's (a read of PC: the opcode's address plus
+ * the cycle's fetch index) at its region's speed and the MEMSEL in effect for that cycle; the edges are the variant's over the new lengths. The cycles before the first
+ * of them (variant_cycle), and so everything published and inserted up to its start, are unchanged. 0: the table does not match. */
 static int retarget_variant(CoreScpu *c) {
   CoreInsnUnit *u = &c->unit;
   const unsigned extras = u->insn.unit.shape_extras | S65_X_IRQ, n = u->ncyc;
-  const S65Shape *sh = shape65_lookup(c->table, c->last_key, extras);
-  if (!sh || sh->sh.n != n) return 0;
+  const S65Shape *sh = shape65_lookup(c->table, c->last_key, extras), *nom = shape65_lookup(c->table, c->last_key, u->insn.unit.shape_extras);
+  if (!sh || !nom || sh->sh.n != n || nom->sh.n != n) return 0;
   const uint32_t a0 = u->cyc[0].addr;
   uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
   for (unsigned i = 0; i < n; i++) {
-    if (i == n - 1) {
+    if (sh->sh.c[i].kind != nom->sh.c[i].kind || sh->sh.c[i].idx != nom->sh.c[i].idx) {
+      if (sh->sh.c[i].kind != AOT_CY_FETCH_OPERAND) return 0;   /* a variant cycle is a read of PC */
       u->cyc[i].type = CORE_ACC_READ;
-      u->cyc[i].addr = sh->sh.c[i].kind == AOT_CY_FETCH_OPERAND ? (a0 & 0xff0000u) | ((a0 + sh->sh.c[i].idx) & 0xffffu) : u->cyc[i].addr;
-      u->cyc[i].len = (uint8_t)shape_bus_clocks(c->model, u->cyc[i].addr, c->fast);
+      u->cyc[i].addr = (a0 & 0xff0000u) | ((a0 + sh->sh.c[i].idx) & 0xffffu);
+      u->cyc[i].len = (uint8_t)shape_bus_clocks(c->model, u->cyc[i].addr, u->cyc[i].fast);
     }
     len[i] = u->cyc[i].len; total += len[i];
   }
@@ -249,7 +254,7 @@ uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c) {
   } else if (c->idle_armed) {
     IdleCtx x = { s, c, 0 };
     uint64_t last = 0;
-    for (unsigned i = 0; i + 1 < c->unit.ncyc; i++) last += c->unit.cyc[i].len;
+    for (unsigned i = 0; i < c->variant_cycle && i < c->unit.ncyc; i++) last += c->unit.cyc[i].len;   /* the start of the variant's first differing cycle */
     CoreChoice ch = { last, idle_choose, &x };
     core_publish_unit_choosing(s, m, u, &ch);
   } else {
@@ -387,7 +392,7 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   if (CORE_CHECK && c->nacc) check_access_clocks(c, first);
   if (CORE_CHECK) for (unsigned i = 0; i < c->npred; i++) if (!c->pred[i].placed) core_fail("S-CPU: a halt predicted for an access is not placed in its unit");
   c->npred = 0;
-  if (c->variant) c->bus.read(c->bus.ctx, c->unit.cyc[c->unit.ncyc - 1].addr);
+  if (c->variant) c->bus.read(c->bus.ctx, c->unit.cyc[c->variant_cycle].addr);
   if (c->entry_hook && ((key >> 11) & 7) != S65_CLS_INSN) c->entry_hook(c->entry_ctx, (key >> 11) & 7);
   return end;
 }
