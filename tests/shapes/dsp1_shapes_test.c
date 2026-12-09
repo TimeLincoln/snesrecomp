@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "snes/shapes/dsp1_shapes.h"
+#include "snes/queue/qm_unit.h"
 
 #define GOLDEN_BSNES 0x4d67b9d0d3db49f3ull
 #define GOLDEN_FPGA  0x6f6202b6f92d1e48ull
@@ -50,13 +51,33 @@ static void check_ref(SnesTimingRef ref, unsigned long long golden) {
   const QmShapeTable *d = dsp1_shape_descriptor(ref);
   CHECK(d && d->hash == t->hash && d->cls == QM_SHAPE_INSN && !strcmp(d->name, "dsp1") && d->count == DSP1_CLASSES && d->table == t, "%s descriptor", nm);
   for (uint32_t w = 0; w < 0x1000000u; w += 0x3a001u) {
+    const unsigned extras = (w >> 3) & 7;   /* no extras matter to this table */
     const Dsp1Shape *s = d->lookup(d->table, w, 0);
     CHECK(s && s == &t->shape[w >> 22], "lookup %06X", w);
-    unsigned ne = 0; const QmEdge *e = d->edges(d->table, w, 0, &ne);
-    CHECK(e && ne == 1 && e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT && e[0].back == 0 && e[0].flags == QM_EDGE_MEMBER_END, "edges");
+    /* step rows (spec 5.3 STEP EDGES). Step list of both models, from their rules, not from the table: every instruction of every class is exactly one step.
+     * bsnes: NECDSP::main() is exec() then step(1) then synchronizeCPU() (sfc/coprocessor/necdsp/necdsp.cpp:20-24; processor/upd96050 has no other step call).
+     * fpga: one CE per instruction, always 1 cycle (facts/dsp1-fpga-sim.md "One instruction per CE ... JP/RT/LD all 1"). One step = one row, at its start, open to every
+     * event kind: the leaf core (dsp1_sync) runs whole instructions, so the step boundary is where it stops (no inner row exists to be empty). */
+    unsigned ne = 0; const QmEdge *e = d->edges(d->table, w, extras, &ne);
+    CHECK(e && ne == 1 && t->nedge[w >> 22] == 1 && e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT && e[0].back == 0 && e[0].flags == QM_EDGE_MEMBER_END, "%s step rows of %06X", nm, w);
     CHECK(d->length(d->table, w, 0) == chip_to_master_floor(&dsp1_shape_ratio, 1), "length");
   }
   CHECK(d->lookup(d->table, 0x1000000u, 0) == NULL, "out of range");
+  CHECK(d->edges(d->table, 0x1000000u, 0, &(unsigned){ 0 }) == NULL, "edges out of range");
+  /* a program's block: the rows of a block are its members' rows concatenated (one per instruction, a cycle apart) */
+  { static const uint32_t kBlock[] = { 0x000123, 0x400456, 0x800789, 0xc00abc, 0x000def, 0x400012, 0xc00345, 0x800678 };   /* OP, RT, JP, LD classes */
+    const unsigned nmem = (unsigned)(sizeof kBlock / sizeof kBlock[0]);
+    QmBlockMember mem[8]; for (unsigned i = 0; i < nmem; i++) mem[i] = (QmBlockMember){ kBlock[i], i, 0 };
+    const QmBlockDef def = { QM_BLK_AOT_ROM, QM_BLKV_NONE, 0, mem, (uint16_t)nmem };
+    QmEdge out[16], cat[16]; uint64_t blen = 0, off = 0; unsigned k = 0;
+    const unsigned nc = qm_block_compose_edges(d, &def, out, 16, &blen, NULL);
+    for (unsigned i = 0; i < nmem; i++) {
+      unsigned n = 0; const QmEdge *e = d->edges(d->table, kBlock[i], 0, &n);
+      for (unsigned j = 0; j < n; j++) { cat[k] = e[j]; cat[k].offset = (uint32_t)(off + e[j].offset); k++; }
+      off += d->length(d->table, kBlock[i], 0);
+    }
+    CHECK(nc == k && k == nmem && blen == off, "%s block: %u composed rows, %u concatenated, length %llu vs %llu", nm, nc, k, (unsigned long long)blen, (unsigned long long)off);
+    for (unsigned i = 0; i < nc && i < k; i++) CHECK(!memcmp(&out[i], &cat[i], sizeof out[i]), "%s block row %u differs", nm, i); }
   DeviceShapeSet *set = dsp1_shape_set(ref);
   CHECK(set->tables[QM_SHAPE_INSN] == d && set->ref == ref && !set->tables[QM_SHAPE_DMA], "set");
 }
