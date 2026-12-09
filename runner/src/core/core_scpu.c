@@ -1,6 +1,7 @@
 /* core_scpu.c: see core_scpu.h. Compiled only with SNESRECOMP_NEW_CORE. */
 #include "core_build.h"
 #ifdef SNESRECOMP_NEW_CORE
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "core_scpu.h"
@@ -55,14 +56,25 @@ static void insn_ops_init(void) {
 /* ---- participant ops ---- */
 static CoreScpu *scpu_of(QmParticipant *p) { return (CoreScpu *)p; }
 static void op_reset(QmParticipant *p) { interp816_reset(scpu_of(p)->cpu); }
-static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) { (void)p; (void)sli; }   /* replaced by core_save (save-state piece) */
+/* Architectural state only: the registers, flags and pending requests (the interp816 block) and MEMSEL. The clock is the walk's. */
+static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) {
+  CoreScpu *c = scpu_of(p);
+  interp816_saveload(c->cpu, sli);
+  int fast = c->fast;
+  sli->func(sli, &fast, sizeof fast);
+  c->fast = fast;
+}
+static int op_describe(const QmBase *m, char *buf, size_t n) {
+  const CoreScpu *c = (const CoreScpu *)m;
+  return snprintf(buf, n, " clock=%llu pc=%06x", (unsigned long long)core_log_clock(&c->log), ((unsigned)c->cpu->k << 16) | c->cpu->pc);
+}
 /* The leader is not caught up: the scheduler runs it; asking for a target reports where it is. */
 static uint64_t op_catch_up(QmParticipant *p, uint64_t target) { (void)target; return p->clock; }
 static uint8_t op_read(QmParticipant *p, uint32_t a, uint64_t at) { (void)at; CoreScpu *c = scpu_of(p); return c->bus.read(c->bus.ctx, a); }
 static void op_write(QmParticipant *p, uint32_t a, uint8_t v, uint64_t at) { (void)at; CoreScpu *c = scpu_of(p); c->bus.write(c->bus.ctx, a, v); }
 /* The S-CPU's own events are the scheduler's pending events: it has no horizon of its own. */
 static uint64_t op_next_event(const QmParticipant *p, uint16_t what, uint64_t now) { (void)p; (void)what; (void)now; return ANNOUNCE_NEVER; }
-const QmParticipantOps core_scpu_ops = { { qm_default_when, qm_default_end, qm_default_place, NULL },
+const QmParticipantOps core_scpu_ops = { { qm_default_when, qm_default_end, qm_default_place, op_describe },
   op_reset, op_saveload, op_catch_up, op_read, op_write, op_next_event, NULL };
 
 int core_scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *model) {
