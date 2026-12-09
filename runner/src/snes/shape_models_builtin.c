@@ -64,7 +64,7 @@ static const S65Override k_fpga_insn[] = {
 };
 
 static ShapeModel k_bsnes = { "bsnes", k_scpu_bus, sizeof k_scpu_bus / sizeof k_scpu_bus[0], 6, k_bsnes_rules, sizeof k_bsnes_rules / sizeof k_bsnes_rules[0],
-                              "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0 };
+                              "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0, 0, 0 };   /* stopped: bsnes instructionStop `L idle()`: internal cycles */
 static ShapeModel k_fpga = { "fpga", k_scpu_bus, sizeof k_scpu_bus / sizeof k_scpu_bus[0], 6, k_fpga_rules, sizeof k_fpga_rules / sizeof k_fpga_rules[0],
                              "MiSTer FPGA core (timing axis). Differs from bsnes in: a refresh takes the bus at cycle ends only (request 526 + (line_start & 7)); HDMA is seen at one point, "
                              "cycle start + 3 clocks, and the line request is the HBLANK rise at 1092; DMA set-up 2, body at t = 7 mod 8, HDMA fixed part 9, refresh counted in the "
@@ -73,7 +73,7 @@ static ShapeModel k_fpga = { "fpga", k_scpu_bus, sizeof k_scpu_bus / sizeof k_sc
                              "measured: the HDMA init edge and HDMA arriving while a general DMA is pending (taken to use the same mid-cycle sampling). A start-relative check of the "
                              "previous unit's last cycle needs that cycle's length (QmUnit.prev_cycle_len): known after an interpreted/compiled instruction, unknown (0) after a "
                              "block or a load, where such a request lands one cycle late. 65816 cycle list: WAI is the fetch and three internal cycles (FPGA_WAI_THREE_INTERNALS, measured)",
-                             0, 0, NULL, k_fpga_insn, sizeof k_fpga_insn / sizeof k_fpga_insn[0], 0 };
+                             0, 0, NULL, k_fpga_insn, sizeof k_fpga_insn / sizeof k_fpga_insn[0], 0, 0, 0 };   /* stopped: 6-clock internal cycles (facts/wai-fpga-sim.md) */
 
 #include "mesence_model.inc"   /* k_mesence */
 

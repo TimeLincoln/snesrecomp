@@ -8,7 +8,8 @@
  * The protocol of one member (instruction publication):
  *     CE_EDGE          the one compare: log clock >= x->limit -> ce_edge_slow (scheduler service, interrupt take = hand back, exit requests)
  *     ce_begin         the S-CPU wrapper's step context (so the board's core_scpu_access_clock serves compiled accesses as interpreted ones)
- *     ce_fetch/ce_rd/ce_wr/ce_idle   the accesses in interp816's order, recorded and made through CoreScpu.bus (the board's CoreBus)
+ *     ce_fetch/ce_rd/ce_wr/ce_idle   the accesses in interp816's order, recorded and made through CoreScpu.bus (the board's CoreBus); before each,
+ *                      a halt with bus effects landing before it is published first (core_scpu_before_access, as the interpreter's recording bus)
  *     ce_end           core_bridge_set_irq_mask (the I flag it started with) + core_bridge_publish_insn_cycles; the cycle count; the idleIRQ read
  * A block entered at its head may run merged instead (ce_block_try): no publication between its members, one core_bridge_publish_block at its
  * end; a data access at another bus speed than the composition assumes ends merged mode before it (ce_demote). Every exit is at an
@@ -113,6 +114,7 @@ void ce_demote(CeCtx *x);
 void ce_end_slow(CeCtx *x);
 uint8_t ce_rd_slow(CeCtx *x, uint32_t a);
 void ce_wr_slow(CeCtx *x, uint32_t a, uint8_t v);
+void ce_effects_slow(CeCtx *x);                            /* core_scpu_effects_slow for the module */
 
 #ifdef SNESRECOMP_NEW_CORE
 static inline uint64_t ce_clock(const CeCtx *x) { return core_log_clock(&x->c->log); }
@@ -121,17 +123,19 @@ static inline void ce_rec(CeCtx *x, uint8_t type, uint32_t a) {
   if (c->nrec < CORE_SCPU_MAX_CYCLES + 8) { c->rec[c->nrec].type = type; c->rec[c->nrec].fast = (uint8_t)(c->fast != 0); c->rec[c->nrec].addr = a; c->nrec++; }
 }
 /* An opcode or operand fetch: its address is the member's own (static), and the block composition charges it exactly. */
-static inline uint8_t ce_fetch(CeCtx *x, uint32_t a) { a &= 0xffffffu; ce_rec(x, CORE_ACC_READ, a); return x->c->bus.read(x->c->bus.ctx, a); }
+/* before an access: a halt with bus effects landing before it is published first (core_scpu_before_access; the module links only ce_* glue) */
+static inline void ce_before_access(CeCtx *x) { if (__builtin_expect(x->c->stepping && x->s->next <= x->c->effects_until, 0)) ce_effects_slow(x); }
+static inline uint8_t ce_fetch(CeCtx *x, uint32_t a) { a &= 0xffffffu; ce_rec(x, CORE_ACC_READ, a); ce_before_access(x); return x->c->bus.read(x->c->bus.ctx, a); }
 /* A data or stack access: in merged mode it must be at the nominal data speed the composition assumes, else merged mode ends before it. */
 static inline uint8_t ce_rd(CeCtx *x, uint32_t a) {
   a &= 0xffffffu;
   if (__builtin_expect(x->merged, 0)) return ce_rd_slow(x, a);
-  ce_rec(x, CORE_ACC_READ, a); return x->c->bus.read(x->c->bus.ctx, a);
+  ce_rec(x, CORE_ACC_READ, a); ce_before_access(x); return x->c->bus.read(x->c->bus.ctx, a);
 }
 static inline void ce_wr(CeCtx *x, uint32_t a, uint8_t v) {
   a &= 0xffffffu;
   if (__builtin_expect(x->merged, 0)) { ce_wr_slow(x, a, v); return; }
-  ce_rec(x, CORE_ACC_WRITE, a); x->c->bus.write(x->c->bus.ctx, a, v);
+  ce_rec(x, CORE_ACC_WRITE, a); ce_before_access(x); x->c->bus.write(x->c->bus.ctx, a, v);
 }
 static inline void ce_idle(CeCtx *x) { ce_rec(x, CORE_ACC_IDLE, 0); }
 
@@ -142,7 +146,7 @@ static inline void ce_begin(CeCtx *x, uint32_t key, unsigned extras, uint32_t pc
   CoreScpu *c = x->c;
   x->key = key; x->extras = (uint8_t)extras; x->pc24 = pc24; x->i_start = x->cpu->i;
   c->nrec = 0; c->nacc = 0; c->npred = 0; c->last_pc24 = pc24;   /* as core_scpu_step's step start: the access clocks' halt predictions are per step */
-  if (!x->merged) { c->step_sched = x->s; c->step_start = core_log_clock(&c->log); c->step_key = key; c->step_extras = extras; c->stepping = 1; }
+  if (!x->merged) core_scpu_step_begin(c, x->s, key, extras);
 }
 /* An extra known only after an access of the member (the (dp),Y page cross after its pointer read). */
 static inline void ce_extras_or(CeCtx *x, unsigned e) { x->extras |= (uint8_t)e; x->c->step_extras |= e; }

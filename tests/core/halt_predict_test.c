@@ -8,7 +8,11 @@
  * DMA (ROM to the WRAM port) of a size that changes every pass (1..1023 bytes, so refreshes and HDMA line halts fall inside it at every offset),
  * then polls $4212, $2137, $213C, $4210, $4212 at once (the DMA lands inside the first poll, after its opcode fetch and before its read) and
  * waits a pass-dependent number of loops, so the HDMA line halts and the refreshes also sweep across the polls themselves. Then two 16-bit writes
- * (the math unit, the VRAM address): a write's clock is its cycle's end, and a halt landing at that edge (between the two bytes) comes after it. */
+ * (the math unit, the VRAM address): a write's clock is its cycle's end, and a halt landing at that edge (between the two bytes) comes after it.
+ * Values too (spec 4.2: a halt's bus effects come before the accesses after its edge): the first poll is LDX $4305, the DMA's own byte count.
+ * The expected value comes from the published log of that instruction (the model's halt rows place the DMA): when the DMA's entries come before
+ * its read cycle, X is the count the DMA left (0); otherwise (fpga: an HDMA line halt landing there first moves the DMA to the next instruction)
+ * X is the count as written. (behavior, timing) pairs: (bsnes, bsnes), (fpga, fpga), (mesence, mesence). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +33,7 @@ static void e3(Asm *a, uint8_t op, uint16_t x) { e1(a, op); e1(a, (uint8_t)x); e
 static void sta(Asm *a, uint8_t v, uint16_t reg) { e2(a, 0xa9, v); e3(a, 0x8d, reg); }
 
 static void run(const char *model) {
+  setenv("SNESRECOMP_BEHAVIOR", model, 1);
   Asm a = { { 0 }, 0 };
   e1(&a, 0x18); e1(&a, 0xfb);                                          /* CLC XCE */
   sta(&a, 0x00, 0x4310); sta(&a, 0x22, 0x4311); sta(&a, 0x00, 0x4312); sta(&a, 0x88, 0x4313); sta(&a, 0x00, 0x4314);   /* HDMA: table $00:8800 */
@@ -42,7 +47,7 @@ static void run(const char *model) {
   e2(&a, 0xa5, 0x10); e2(&a, 0x29, 0x03); e3(&a, 0x8d, 0x4306);
   sta(&a, 0x00, 0x4302); sta(&a, 0x90, 0x4303);                        /* A1T = $9000 */
   sta(&a, 0x01, 0x420b);                                               /* the DMA */
-  e3(&a, 0xad, 0x4212); e3(&a, 0xad, 0x2137); e3(&a, 0xad, 0x213c); e3(&a, 0xad, 0x4210); e3(&a, 0xad, 0x4212);   /* the polls */
+  e3(&a, 0xae, 0x4305); e3(&a, 0xad, 0x2137); e3(&a, 0xad, 0x213c); e3(&a, 0xad, 0x4210); e3(&a, 0xad, 0x4212);   /* the polls (LDX $4305: the DAS) */
   e2(&a, 0xc2, 0x20); e3(&a, 0x8d, 0x4202); e3(&a, 0x8d, 0x2116); e2(&a, 0xe2, 0x20);   /* 16-bit writes (REP #$20, STA $4202, STA $2116, SEP #$20) */
   e2(&a, 0xa5, 0x10); e2(&a, 0x29, 0x1f); e1(&a, 0xaa);                /* X = n & 31 */
   e1(&a, 0xca); e2(&a, 0x10, 0xfd);                                    /* DEX BPL */
@@ -60,10 +65,26 @@ static void run(const char *model) {
   core_scpu_set_pc(c, 0x008000); c->cpu->sp = 0x1ff;
   g_core_fail = 0;
   core_set_fail_handler(on_fail);
-  while (core_log_clock(&c->log) < 1800000 && g_core_fail < 50) core_scpu_step(&s, &s.member[0], c);
+  unsigned ldx_after = 0, ldx_before = 0, ldx_bad = 0;
+  while (core_log_clock(&c->log) < 1800000 && g_core_fail < 50) {
+    const uint8_t das = b->dma[0][5];
+    const size_t first = c->log.count;
+    core_scpu_step(&s, &s.member[0], c);
+    if ((c->last_key & 0xff) != 0xae || ((c->last_key >> 11) & 7) != S65_CLS_INSN) continue;
+    int dma_first = 0;   /* a general DMA entry before the read cycle (cycle 3) */
+    for (size_t i = first; i < c->log.count; i++) {
+      if (c->log.e[i].kind == QM_UNIT_INSN && c->log.e[i].pos >= 3) break;
+      if (c->log.e[i].kind == QM_UNIT_DMA_GENERAL) dma_first = 1;
+    }
+    const uint8_t want = dma_first ? b->dma[0][5] : das;
+    if (dma_first) ldx_after++; else ldx_before++;
+    if ((uint8_t)c->cpu->x != want && ldx_bad++ < 3) fprintf(stderr, "  [%s] LDX $4305: read %02x, want %02x\n", model, (uint8_t)c->cpu->x, want);
+  }
   core_set_fail_handler(NULL);
   const uint64_t *k = c->halts_checked;   /* [kind - QM_EVENT_HALT_HDMA]: HDMA, refresh, DMA */
   const unsigned pass = b->wram[0x10];
+  printf("  [%s] LDX $4305: %u read after the DMA (0), %u before it (the count written), %u wrong\n", model, ldx_after, ldx_before, ldx_bad);
+  CHECK(ldx_bad == 0 && ldx_after >= 20);
   if (g_core_fail || k[2] < 100 || k[0] < 20 || k[1] < 20)
     fprintf(stderr, "  [%s] %d core failures; predictions confirmed: DMA %llu, HDMA %llu, refresh %llu; pass %u\n", model, g_core_fail,
             (unsigned long long)k[2], (unsigned long long)k[0], (unsigned long long)k[1], pass);

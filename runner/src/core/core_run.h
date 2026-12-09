@@ -19,7 +19,7 @@
  *   environment, when the argument is absent: SNESRECOMP_NEW_CORE_ROM (the path), SNESRECOMP_NEW_CORE_FRAMES (N, default 60),
  *   SNESRECOMP_NEW_CORE_LOG_HEAD (K, default 16), SNESRECOMP_NEW_CORE_DUMP_FRAME and SNESRECOMP_NEW_CORE_DUMP_OUT (the dump: field N's picture
  *   as a 256x224 RGB PNG; the first field is 1).
- * Output lines: "core run: ...", "frames N clock C steps S", "frame H wram H ppu H log H entries E", "head i: start length kind address acc", and
+ * Output lines: "core run: ... behavior B timing T interpreter V" (the pair that ran: the S-CPU table's models and the interpreter's variant), "frames N clock C steps S", "frame H wram H ppu H log H entries E", "head i: start length kind address acc", and
  * "dump N PATH: written|failed|not reached" when a dump was asked, "sa1 instructions I clock C catch-ups K accesses A" on an SA-1 board, and
  * "failed: <message> at clock C pc P" when a core_fail stopped it. Exit status 0 (N frames, no core_fail), 1 (stopped by a core_fail), 2 (bad
  * arguments, unreadable ROM, not a plain board, a module that cannot be loaded).
@@ -67,6 +67,7 @@ typedef struct CoreRunResult {
   int ok;                 /* the frames were reached without a core_fail */
   char fail[256];         /* the first core_fail's message, or the reason the ROM was refused */
   int cart_type;          /* CART_LOROM, CART_HIROM, CART_EXHIROM, CART_EXLOROM */
+  char behavior[24], timing[24], interp[24];   /* the pair that ran: the S-CPU table's behavior and timing models, and the interpreter's variant (Interp816Ops name) */
   uint32_t ram_size;
   unsigned frames;        /* fields completed */
   uint64_t clock, steps;  /* the S-CPU's end clock and the steps run */

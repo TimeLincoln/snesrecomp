@@ -36,7 +36,9 @@ extern const S65Extra s65_extras[3];
 
 /* One shape: the bus cycles in order as interp816 performs them, and what interp816 reports as its cycle count (differs from n for
  * the interrupt entries: the interpreter reports the entry's cycles but makes no bus access for the two internal ones). */
-typedef struct S65Shape { AotShape sh; uint8_t used; uint32_t borrowed; /* mixed pairs: cycles timed by the behavior model (bit per cycle); 0 in every pure table */ } S65Shape;
+typedef struct S65Shape { AotShape sh; uint8_t used;
+                          uint8_t stop;      /* the STP_IDLE entry under a timing model with a stopped-step row (ShapeModel.stop_clocks / stop_blocked); 0 elsewhere */
+                          uint32_t borrowed; /* mixed pairs: cycles timed by the behavior model (bit per cycle); 0 in every pure table */ } S65Shape;
 
 /* A model's named difference in the 65816 cycle lists (spec 6.2a: an access-sequence difference is a BEHAVIOR override owned by the model, small and explicit). The base
  * lists come from interp816 (bsnes behavior); shape65_build applies a model's overrides (ShapeModel.insn_overrides) to a private copy, in order, so the shared lists are never
@@ -71,6 +73,9 @@ Shape65Table *shape65_build(const ShapeModel *m);
 const Shape65Table *shape65_for_pair(const ShapeModel *bm, const ShapeModel *tm);
 Shape65Table *shape65_build_pair(const ShapeModel *bm, const ShapeModel *tm);
 /* The behavior model's name when the entry has a cycle whose timing is borrowed from it, else NULL; and the entry as one line for describe/log output. */
+/* The table's pair: the behavior model (its access sequences) and the timing model (bus rows, cut rules); the same model for a pure pair. */
+const ShapeModel *shape65_behavior(const Shape65Table *t);
+const ShapeModel *shape65_timing(const Shape65Table *t);
 const char *shape65_timing_borrowed(const Shape65Table *t, uint32_t key, unsigned extras);
 /* The attribution of an entry (spec 6.2h): behavior = the behavior model; timing = the timing model, or the behavior model for an entry with a borrowed cycle (kind cycle-borrowed). */
 ShapeSource shape65_entry_source(const Shape65Table *t, uint32_t key, unsigned extras);
@@ -103,4 +108,6 @@ const void *shape65_shared_storage(const Shape65Table *t);
 unsigned shape65_edges_at(const Shape65Table *t, uint32_t key, unsigned extras, const uint8_t *len, QmEdge *out, unsigned cap, uint32_t *length);
 /* The cycle count of the entry as the interpreter reports it. */
 unsigned shape65_used(const Shape65Table *t, uint32_t key, unsigned extras);
+/* The clocks of an internal cycle of the entry: the timing model's internal_clocks, or its stopped step (ShapeModel.stop_clocks) for STP_IDLE. */
+unsigned shape65_internal_clocks(const Shape65Table *t, uint32_t key, unsigned extras);
 #endif

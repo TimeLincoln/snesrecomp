@@ -32,7 +32,7 @@ const QmEvent *core_sched_interrupt_at_end(const CoreSched *s, QmKind *kind_out,
 uint64_t core_publish_unit(CoreSched *s, CoreMember *m, QmUnit *u) { return core_publish_unit_choosing(s, m, u, NULL); }
 uint64_t core_publish_unit_choosing(CoreSched *s, CoreMember *m, QmUnit *u, const CoreChoice *ch) {
   QmSink sink = core_log_sink(m->log);
-  if (u->base.start < core_log_frontier(m->log)) core_fail("publish: unit starts before the log end");
+  if (qm_unit_cursor(u) < core_log_frontier(m->log)) core_fail("publish: unit starts before the log end");   /* a unit resumed from a published prefix starts at its cursor */
   /* An interrupt this unit does not cut (no allowed edge before its end: it is taken at the end, below) must not stand in front of the halts that
    * land inside the unit: the segment driver stops at the first event without an edge. Held aside for the segmentation, put back for the end rule. */
   QmEvent *held[CORE_MAX_EVENTS]; unsigned nheld = 0;
@@ -72,6 +72,7 @@ uint64_t core_publish_unit_choosing(CoreSched *s, CoreMember *m, QmUnit *u, cons
     if (qm_is_interrupt_kind(ek) ? !qm_unit_interrupt_taken(u, ek, ev->due)
                                  : (!core_unit_end_row(u, ek, &back) || !core_event_served_at_end(ev, back, end)) && !qm_unit_interrupt_taken(u, ek, ev->due)) break;
     core_sched_take(s);
+    if (ev->base.flags & QM_F_LOCKS_START) qm_unit_note_lock(u, (uint32_t)u->base.length);   /* it runs at the next cycle's start (the unit's end): noted as the insert path does */
     qm_place(&ev->base, core_log_frontier(m->log), ev->base.length);
     qm_event_apply(ev, &sink);
   }

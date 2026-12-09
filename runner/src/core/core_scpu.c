@@ -1,4 +1,5 @@
 /* core_scpu.c: see core_scpu.h. Compiled only with SNESRECOMP_NEW_CORE. */
+#define _POSIX_C_SOURCE 200809L
 #include "core_build.h"
 #ifdef SNESRECOMP_NEW_CORE
 #include <stdio.h>
@@ -6,6 +7,7 @@
 #include <string.h>
 #include "core_scpu.h"
 #include "shapes/source_summary.h"
+#include "behavior_variant.h"
 
 /* ---- the recording bus interp816 runs on ---- */
 static void rec_add(CoreScpu *c, uint8_t type, uint32_t addr) {
@@ -14,11 +16,13 @@ static void rec_add(CoreScpu *c, uint8_t type, uint32_t addr) {
 static uint8_t rec_read(void *mem, uint32_t a) {
   CoreScpu *c = mem;
   rec_add(c, CORE_ACC_READ, a & 0xffffffu);
+  core_scpu_before_access(c);
   return c->bus.read(c->bus.ctx, a & 0xffffffu);
 }
 static void rec_write(void *mem, uint32_t a, uint8_t v) {
   CoreScpu *c = mem;
   rec_add(c, CORE_ACC_WRITE, a & 0xffffffu);
+  core_scpu_before_access(c);
   c->bus.write(c->bus.ctx, a & 0xffffffu, v);
 }
 static void rec_idle(void *mem) {
@@ -98,20 +102,45 @@ static uint64_t op_next_event(const QmParticipant *p, uint16_t what, uint64_t no
 const QmParticipantOps core_scpu_ops = { { qm_default_when, qm_default_end, qm_default_place, op_describe },
   op_reset, op_saveload, op_catch_up, op_read, op_write, op_next_event, NULL };
 
+/* The interpreter variant a behavior model runs (behavior_variant.h: fpga, and a model without a variant of its own, run the bsnes one). */
+static const char *variant_name(const ShapeModel *bm) { return bv_index((SnesBehaviorRef)shape_model_ref(bm)) ? "mesence" : "bsnes"; }
+/* interp816 takes its variant from the behavior axis when it is created (interp816_select_ops, timing_ref.h snes_behavior_ref) and keeps it per
+ * instance. The S-CPU's behavior model selects it the way the chip table generators select a chip's reference (chip_shapes.h chip_ref_env_push/pop):
+ * the axis switch set for the creation and restored after it, so the process's switches are what they were and each S-CPU holds its own variant. */
+static Interp816 *interp_for(CoreScpu *c, const ShapeModel *bm) {
+  const char *v = getenv("SNESRECOMP_BEHAVIOR");
+  char *keep = v ? strdup(v) : NULL;
+  if (v && !keep) return NULL;
+  setenv("SNESRECOMP_BEHAVIOR", bm->name, 1);
+  Interp816 *cpu = interp816_init(c, rec_read, rec_write);
+  if (keep) setenv("SNESRECOMP_BEHAVIOR", keep, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
+  free(keep);
+  return cpu;
+}
+
 int core_scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *model) {
   memset(c, 0, sizeof *c);
   insn_ops_init();
   c->bus = *bus;
+  /* A model is a (behavior, timing) pair (spec 6.2a, 6.2b, 6.2f): a named model is both axes; none: the pair the switches select (mixed pairs included). */
+  const ShapeModel *bm = model ? model : shape_behavior_current();
   c->model = model ? model : shape_model_current();
-  if (!c->model) return 0;
-  c->table = model ? shape65_for(model) : shape65_for_pair(shape_behavior_current(), c->model);   /* spec 6.2f: the behavior model's sequences timed by the timing model */
+  if (!c->model || !bm) return 0;
+  c->table = shape65_for_pair(bm, c->model);   /* spec 6.2f: the behavior model's sequences timed by the timing model; it carries no other behavior's rows */
   if (!c->table) return 0;
   if (!model) {   /* the resolved pair (the runner's path): the source attribution summary into the run log, once per process (spec 6.2h) */
     static int logged;
-    if (!logged) { char line[512]; logged = 1; shape_source_summary(shape_behavior_current(), c->model, line, sizeof line); core_info(line); }
+    if (!logged) { char line[512]; logged = 1; shape_source_summary(bm, c->model, line, sizeof line); core_info(line); }
   }
-  c->cpu = interp816_init(c, rec_read, rec_write);
+  c->cpu = interp_for(c, bm);
   if (!c->cpu) return 0;
+  /* the interpreter runs the table's behavior: a pinned interpreter build, or any other way the two could part, stops here */
+  const char *ops = c->cpu->ops ? c->cpu->ops->name : "(none)", *want = variant_name(shape65_behavior(c->table));
+  if (strcmp(ops, want)) {
+    char msg[200];
+    snprintf(msg, sizeof msg, "S-CPU: the interpreter runs the %s behavior variant, the table's behavior model %s runs the %s variant", ops, shape65_behavior(c->table)->name, want);
+    core_fail(msg); interp816_free(c->cpu); c->cpu = NULL; return 0;
+  }
   interp816_set_idle_handler(c->cpu, rec_idle);
   interp816_set_brk_hook_enabled(c->cpu, false);
   interp816_reset(c->cpu);
@@ -128,6 +157,10 @@ int core_scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *model) {
   c->part.shapes[QM_SHAPE_UNIT] = device_shape_find("scpu", ref, QM_SHAPE_UNIT);
   c->part.shapes[QM_SHAPE_BUS] = device_shape_find("scpu", ref, QM_SHAPE_BUS);
   core_log_init(&c->log, 0);
+  /* the access hooks' window (core_scpu_before_access): the slowest cycle the model's rows give, times the most cycles a unit has (a filter only: the slow path is exact) */
+  uint32_t slowest = c->model->internal_clocks;
+  for (unsigned i = 0; i < c->model->nbus; i++) { if (c->model->bus[i].slow > slowest) slowest = c->model->bus[i].slow; if (c->model->bus[i].fast > slowest) slowest = c->model->bus[i].fast; }
+  c->unit_bound = CORE_SCPU_MAX_CYCLES * slowest;
   return 1;
 }
 void core_scpu_free(CoreScpu *c) { interp816_free(c->cpu); core_log_free(&c->log); c->cpu = NULL; }
@@ -140,22 +173,41 @@ int core_scpu_make_unit(CoreScpu *c, uint32_t key, unsigned extras, const uint8_
 }
 int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, const uint8_t *fast, unsigned n) {
   CoreInsnUnit *u = &c->unit;
+  /* a prefix of this unit is published already (a halt with bus effects landed before one of its accesses): its segment state is kept, and the
+   * cycles it covers must be the ones recorded now */
+  const int prefix = c->prefix;
+  const QmUnit kept = u->insn.unit;
+  CoreInsnUnit pre;
+  if (prefix) pre = *u;
+  c->prefix = 0;
   memset(u, 0, sizeof *u);
   if (n > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: too many cycles for a unit"); return 0; }
   uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
+  /* an internal cycle: the timing model's; a wait cycle (WAI_IDLE) or a stopped step (STP_IDLE) takes the table entry's (ShapeModel.stop_clocks: MesenCE 4) */
+  const unsigned kcls = (key >> 11) & 7;
+  const unsigned ic = kcls == S65_CLS_STP_IDLE || kcls == S65_CLS_WAI_IDLE ? shape65_internal_clocks(c->table, key, extras) : c->model->internal_clocks;
   for (unsigned i = 0; i < n; i++) {
-    len[i] = (uint8_t)(type[i] == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, addr[i], fast ? fast[i] : c->fast));
+    len[i] = (uint8_t)(type[i] == CORE_ACC_IDLE ? ic : shape_bus_clocks(c->model, addr[i], fast ? fast[i] : c->fast));
     u->cyc[i].type = type[i]; u->cyc[i].addr = addr[i]; u->cyc[i].len = len[i]; u->cyc[i].fast = (uint8_t)((fast ? fast[i] : c->fast) != 0); total += len[i];
   }
   u->ncyc = n; u->owner = c;
   uint32_t shape_len = 0;
   u->nedge = shape65_edges_at(c->table, key, extras, len, u->edge, CORE_SCPU_MAX_EDGES, &shape_len);
   if (u->nedge == ~0u || shape_len != total) { core_fail("S-CPU: edge expansion failed"); return 0; }
-  qm_unit_init(&u->insn.unit, &s_insn_ops, QM_UNIT_INSN, QM_PART_SCPU, core_log_clock(&c->log), total);
+  qm_unit_init(&u->insn.unit, &s_insn_ops, QM_UNIT_INSN, QM_PART_SCPU, prefix ? kept.base.start : core_log_clock(&c->log), total);
   qm_unit_bind_device(&u->insn.unit, &c->part, QM_SHAPE_INSN, key);
   u->insn.unit.shape_extras = extras;
   u->insn.reps = 1;
   u->insn.unit.prev_cycle_len = c->prev_cycle_len;   /* the previous unit's last bus cycle (0 after a block or a load: unknown) */
+  if (prefix) {   /* resume from the prefix: the same cycles up to where it was published, then the rest with their lengths now known */
+    if (key != c->step_key || pre.insn.unit.shape_key != key) { core_fail("S-CPU: a published prefix belongs to another shape entry"); return 0; }
+    uint64_t b = 0;
+    for (unsigned i = 0; i < n && b < kept.published; b += len[i], i++)
+      if (i >= pre.ncyc || pre.cyc[i].type != type[i] || pre.cyc[i].addr != addr[i] || pre.cyc[i].len != len[i]) { core_fail("S-CPU: the cycles of a published prefix changed"); return 0; }
+    u->insn.unit.published = kept.published; u->insn.unit.inserted = kept.inserted; u->insn.unit.resume_pos = kept.resume_pos;
+    u->insn.unit.nlock = kept.nlock; memcpy(u->insn.unit.lock_at, kept.lock_at, sizeof kept.lock_at);
+    u->insn.unit.prev_cycle_len = kept.prev_cycle_len;
+  }
   c->prev_cycle_len = n ? len[n - 1] : 0;
   c->last_key = key; c->last_extras = extras;
   c->idle_armed = 0; c->variant = 0;
@@ -273,35 +325,54 @@ static void note_prediction(CoreScpu *c, const QmEvent *ev, uint64_t due, uint64
   if (c->npred == sizeof c->pred / sizeof c->pred[0]) { core_fail("S-CPU: too many predicted halts in one step"); return; }
   c->pred[c->npred].ev = ev; c->pred[c->npred].due = due; c->pred[c->npred].edge = edge; c->pred[c->npred].len = len; c->pred[c->npred].placed = 0; c->npred++;
 }
-uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
-  if (!c->stepping || !c->nrec || !c->step_sched) return core_log_clock(&c->log) + point;
-  const unsigned k = c->nrec - 1;   /* the access being made is the last one recorded */
+/* A halt that moves bytes on the bus (general DMA, HDMA); a refresh only takes time. */
+static int halt_moves_bytes(QmKind k) { return k == QM_EVENT_HALT_DMA || k == QM_EVENT_HALT_HDMA; }
+/* The unit of the step as far as its access k is known: cycles 0..k exact (their recorded access and MEMSEL), the later ones placeholders (no edge
+ * at or before access k depends on them); the segment state of the prefix published so far, when there is one. *at = the body offset of access k. */
+static int unit_upto(CoreScpu *c, CoreInsnUnit *u, unsigned k, uint64_t *at, uint8_t *lenk) {
   const S65Shape *sh = shape65_lookup(c->table, c->step_key, c->step_extras);
-  if (!sh || sh->sh.n > CORE_SCPU_MAX_CYCLES || k >= sh->sh.n) { core_fail("S-CPU: an access outside the shape entry"); return core_log_clock(&c->log) + point; }
+  if (!sh || sh->sh.n > CORE_SCPU_MAX_CYCLES || k >= sh->sh.n) { core_fail("S-CPU: an access outside the shape entry"); return 0; }
   const unsigned n = sh->sh.n;
-  uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0, at = 0;
+  uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
+  *at = 0;
   for (unsigned i = 0; i < n; i++) {
     if (i <= k) len[i] = (uint8_t)(c->rec[i].type == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, c->rec[i].addr, c->rec[i].fast));
     else len[i] = (uint8_t)c->model->internal_clocks;   /* placeholder: no edge at or before the access depends on it */
-    if (i < k) at += len[i];
+    if (i < k) *at += len[i];
     total += len[i];
   }
-  CoreInsnUnit *u = &c->prov;
+  *lenk = len[k];
+  const QmUnit kept = c->unit.insn.unit;   /* the prefix's segment state (u may be c->unit itself) */
   memset(u, 0, sizeof *u);
-  for (unsigned i = 0; i < n; i++) { u->cyc[i].type = i < c->nrec ? c->rec[i].type : 0; u->cyc[i].addr = i < c->nrec ? c->rec[i].addr : 0; u->cyc[i].len = len[i]; }
-  u->ncyc = n;
+  for (unsigned i = 0; i < n; i++) { u->cyc[i].type = i < c->nrec ? c->rec[i].type : 0; u->cyc[i].addr = i < c->nrec ? c->rec[i].addr : 0; u->cyc[i].len = len[i]; u->cyc[i].fast = i < c->nrec ? c->rec[i].fast : 0; }
+  u->ncyc = n; u->owner = c;
   uint32_t shape_len = 0;
   u->nedge = shape65_edges_at(c->table, c->step_key, c->step_extras, len, u->edge, CORE_SCPU_MAX_EDGES, &shape_len);
-  if (u->nedge == ~0u || shape_len != total) { core_fail("S-CPU: edge expansion failed (access clock)"); return c->step_start + at + point; }
+  if (u->nedge == ~0u || shape_len != total) { core_fail("S-CPU: edge expansion failed (access clock)"); return 0; }
   qm_unit_init(&u->insn.unit, &s_insn_ops, QM_UNIT_INSN, QM_PART_SCPU, c->step_start, total);
   qm_unit_bind_device(&u->insn.unit, &c->part, QM_SHAPE_INSN, c->step_key);
   u->insn.unit.shape_extras = c->step_extras;
   u->insn.unit.prev_cycle_len = c->prev_cycle_len;
-  /* the walk of the segment driver over the pending events, without publishing: interrupts without an edge are held aside
-   * (core_publish_unit), the first other event without an edge ends it, an edge after the point ends it. With the owner's dry hook (a board)
-   * each halt is taken and applied as publication will (no bus effects; the owner snapshots its state and the scheduler and puts them back):
-   * its length is then the one publication gives it (alignment, the preempted cycle: the provisional unit's u->cyc there, the halts it
-   * takes inside it), and the events it takes are not seen again. Without one the length is asked placed at its edge. */
+  u->insn.reps = 1;
+  if (c->prefix) {
+    u->insn.unit.published = kept.published; u->insn.unit.inserted = kept.inserted; u->insn.unit.resume_pos = kept.resume_pos;
+    u->insn.unit.nlock = kept.nlock; memcpy(u->insn.unit.lock_at, kept.lock_at, sizeof kept.lock_at);
+  }
+  return 1;
+}
+/* Does the pending event at the walk's front land before the access: its edge at or before the access point (an edge at a write's cycle end comes after it) */
+static int lands_before(uint64_t edge, uint64_t pt, uint32_t point, uint8_t lenk) { return edge < pt || (edge == pt && !(point > 0 && point >= lenk)); }
+/* The walk of the segment driver over the pending events up to access k at `point`, without publishing (see core_scpu_access_clock): returns the
+ * access's clock; *moving = the halts with bus effects among the ones it places. */
+static uint64_t walk(CoreScpu *c, unsigned k, uint32_t point, unsigned *moving) {
+  *moving = 0;
+  CoreInsnUnit *u = &c->prov;
+  uint64_t at; uint8_t lenk;
+  if (!unit_upto(c, u, k, &at, &lenk)) return c->step_start + point;
+  /* interrupts without an edge are held aside (core_publish_unit), the first other event without an edge ends it, an edge after the point ends it.
+   * With the owner's dry hook (a board) each halt is taken and applied as publication will (no bus effects; the owner snapshots its state and the
+   * scheduler and puts them back): its length is then the one publication gives it (alignment, the preempted cycle: the provisional unit's u->cyc
+   * there, the halts it takes inside it), and the events it takes are not seen again. Without one the length is asked placed at its edge. */
   CoreSched *s = c->step_sched;
   QmUnit *q = &u->insn.unit;
   const int dry = c->dry_hook != NULL;
@@ -313,7 +384,7 @@ uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
     const uint64_t edge = qm_unit_find_edge(q, ev->base.start, kind);
     if (edge == QM_NO_EDGE) { if (qm_is_interrupt_kind(kind)) { i++; continue; } break; }
     const uint64_t pt = c->step_start + q->inserted + at + point;
-    if (edge > pt || (edge == pt && point > 0 && point >= len[k])) break;   /* an edge at the access cycle's end comes after the access (a write's clock) */
+    if (!lands_before(edge, pt, point, lenk)) break;
     q->published = edge - (c->step_start + q->inserted);
     const uint64_t due = ev->due;   /* applying it may plan the object again for a later line */
     const int halt = qm_is_halt(&ev->base);
@@ -332,12 +403,76 @@ uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
       i++;
     }
     q->inserted += len;
+    if (halt_moves_bytes(kind)) (*moving)++;
     if (CORE_CHECK && halt) note_prediction(c, ev, due, edge, len);
   }
   if (dry) c->dry_hook(c->dry_ctx, 0);
-  const uint64_t clock = c->step_start + q->inserted + at + point;
+  return c->step_start + q->inserted + at + point;
+}
+/* spec 4.2 for the halts with bus effects before access k: the step's unit is published for real up to each event's edge and the event inserted
+ * there (it applies with its effects), in time order, through the last of the `moving` halts the walk found; the access is made after. The pass runs
+ * as publication does (stepping off: the halts see the unit itself, c->unit, as at the step's end). The rest of the unit is published at the step's
+ * end, resumed from this prefix (core_scpu_make_unit_speeds keeps its segment state). */
+static void publish_prefix(CoreScpu *c, unsigned k, uint32_t point, unsigned moving) {
+  CoreSched *s = c->step_sched;
+  CoreInsnUnit *u = &c->unit;
+  uint64_t at; uint8_t lenk;
+  if (!unit_upto(c, u, k, &at, &lenk)) return;
+  c->prefix = 1;
+  QmUnit *q = &u->insn.unit;
+  QmSink sink = core_log_sink(&c->log);
+  if (qm_unit_cursor(q) < core_log_frontier(&c->log)) { core_fail("S-CPU: a prefix would start before the log end"); return; }
+  c->stepping = 0;
+  core_log_set_inflight(&c->log, q);
+  for (unsigned i = 0; i < s->npend && moving;) {
+    QmEvent *ev = s->pend[i];
+    if (ev->due >= qm_unit_end(q)) break;
+    const QmKind kind = qm_kind(&ev->base);
+    const uint64_t edge = qm_unit_find_edge(q, ev->base.start, kind);
+    if (edge == QM_NO_EDGE) { if (qm_is_interrupt_kind(kind)) { i++; continue; } break; }
+    if (!lands_before(edge, c->step_start + q->inserted + at + point, point, lenk)) break;
+    qm_unit_publish_upto(q, &sink, edge);
+    core_sched_cancel(s, ev);
+    qm_unit_insert(q, &sink, ev);
+    if (halt_moves_bytes(kind)) moving--;
+  }
+  core_log_set_inflight(&c->log, NULL);
+  if (moving) core_fail("S-CPU: a halt with bus effects the walk placed before an access is not placed by its prefix");
+  c->stepping = 1;
+  core_part_sync(&c->part, &c->log);
+  core_sched_recompute(s);
+  c->effects_until = c->step_start + q->inserted + c->unit_bound;
+}
+uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
+  if (!c->stepping || !c->nrec || !c->step_sched) return core_log_clock(&c->log) + point;
+  const unsigned k = c->nrec - 1;   /* the access being made is the last one recorded */
+  unsigned moving = 0;
+  const uint64_t clock = walk(c, k, point, &moving);
+  if (moving) publish_prefix(c, k, point, moving);
   if (CORE_CHECK && c->nacc < CORE_SCPU_MAX_CYCLES) { c->acc[c->nacc].cycle = k; c->acc[c->nacc].point = point; c->acc[c->nacc].clock = clock; c->nacc++; }
   return clock;
+}
+void core_scpu_effects_slow(CoreScpu *c) {
+  if (!c->nrec) return;
+  const unsigned k = c->nrec - 1;
+  /* a halt lands at or after its due time: only one due by the access's cycle start can land before it */
+  uint64_t start = c->step_start + (c->prefix ? c->unit.insn.unit.inserted : 0);
+  for (unsigned i = 0; i < k; i++) start += c->rec[i].type == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, c->rec[i].addr, c->rec[i].fast);
+  /* nothing to do unless a halt is due by the cycle start (an interrupt never lands inside a unit; a halt landing before the access moves it, but is
+   * then due by its start itself) and one with bus effects is pending */
+  const CoreSched *s = c->step_sched;
+  int due = 0, moves = 0;
+  for (unsigned i = 0; i < s->npend; i++) {
+    const QmEvent *ev = s->pend[i];
+    const QmKind kind = qm_kind(&ev->base);
+    if (qm_is_interrupt_kind(kind)) continue;
+    due |= ev->due <= start;
+    moves |= halt_moves_bytes(kind);
+  }
+  if (!due || !moves) return;
+  unsigned moving = 0;
+  walk(c, k, 0, &moving);
+  if (moving) publish_prefix(c, k, 0, moving);
 }
 /* Check builds: each clock handed out equals the published log's clock of that point (the last piece of the cycle holding it). */
 static void check_access_clocks(CoreScpu *c, size_t first) {
@@ -365,7 +500,18 @@ static uint64_t wait_cycle(CoreSched *s, CoreMember *m, CoreScpu *c, unsigned cl
   if (!sh || sh->sh.n != 1 || sh->sh.c[0].kind != AOT_CY_INTERNAL) { core_fail("S-CPU: the wait entry is not one internal cycle"); return core_log_clock(&c->log); }
   const uint8_t type = CORE_ACC_IDLE; const uint32_t addr = 0;
   c->last_pc24 = ((uint32_t)c->cpu->k << 16) | c->cpu->pc;
+  /* A halt that locks the cycle start it runs at (QM_F_LOCKS_START, from the timing model's SHP_LOCKS_START: MesenCE IrqLock) and landed at the previous unit's end
+   * ran at THIS cycle's start: the wait cycle is one cycle, so its sample start is its own start (offset 0), which the unit's own lock notes never reach. */
+  const QmUnit *pu = &c->unit.insn.unit;
+  int locked = 0;
+  if (pu->nlock) {   /* the previous unit is the last S-CPU unit in the log (only halts after it) and a lock was noted at its end */
+    size_t i = c->log.count;
+    while (i && c->log.e[i - 1].kind >= QM_EVENT_HALT_HDMA && c->log.e[i - 1].kind <= QM_EVENT_HALT_LAST) i--;
+    if (i && c->log.e[i - 1].kind == QM_UNIT_INSN && c->log.e[i - 1].start + c->log.e[i - 1].length == qm_unit_end(pu))
+      for (unsigned k = 0; k < pu->nlock; k++) locked |= pu->lock_at[k] == pu->base.length;
+  }
   if (!core_scpu_make_unit(c, key, 0, &type, &addr, 1)) return core_log_clock(&c->log);
+  if (locked) qm_unit_note_lock(&c->unit.insn.unit, 0);
   const uint64_t end = core_scpu_publish(s, m, c);
   c->cycles += 1;
   return end;
@@ -407,8 +553,15 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   if (cpu->stopped) return wait_cycle(s, m, c, S65_CLS_STP_IDLE);
   if (cpu->waiting) {
     const uint64_t end = wait_cycle(s, m, c, S65_CLS_WAI_IDLE);
-    if (c->wake_left) { c->wake_left = 0; cpu->waiting = false; }   /* the idle after the one that saw the interrupt: awake (interp816 runPending clears it the same) */
-    else if (cpu->irqWanted || cpu->nmiWanted) c->wake_left = 1;
+    if (c->wake_left) {   /* the idle after the one that saw the interrupt: awake (interp816 runPending clears it the same) */
+      c->wake_left = 0; cpu->waiting = false;
+      /* The end-of-wait check takes the IRQ sampled at this last cycle's start (MesenCE ProcessHaltedState -> CheckForInterrupts: PrevIrqSource). A lock there (the
+       * IRQ row's SHP_LOCK_SUPPRESS: an HDMA ran at that start) cancels the sample: the instruction after WAI runs first and its own end samples the IRQ again
+       * (facts/mesence-wai-render.md D2). An NMI is not affected (NeedNmi survives the lock). Models without lock rows never get here with a lock. */
+      const QmUnit *u = &c->unit.insn.unit;
+      if (u->nlock && cpu->irqWanted && !cpu->nmiWanted && interp816_irqOpen(cpu) && !qm_unit_interrupt_taken(u, QM_EVENT_IRQ, 0))
+        cpu->irqSample = (2u << 24) | (((uint32_t)cpu->k << 16) | cpu->pc);
+    } else if (cpu->irqWanted || cpu->nmiWanted) c->wake_left = 1;
     return end;
   }
 
@@ -432,7 +585,8 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   c->nrec = 0; c->nacc = 0; c->npred = 0;
   const int wanted_before = cpu->irqWanted || cpu->nmiWanted;
   const int irq_open = !cpu->i;   /* the I flag the instruction starts with decides (SEI/CLI: bsnes samples before the flag changes) */
-  c->step_sched = s; c->step_start = core_log_clock(&c->log); c->step_key = key; c->step_extras = extras; c->stepping = 1;
+  if (c->prefix) { core_fail("S-CPU: a published prefix was left by the step before"); c->prefix = 0; }
+  core_scpu_step_begin(c, s, key, extras);
   interp816_runOpcode(cpu);
   c->stepping = 0;
   const S65Shape *sh = shape65_lookup(c->table, key, extras);
@@ -452,19 +606,34 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
 
   uint8_t type[CORE_SCPU_MAX_CYCLES], fast[CORE_SCPU_MAX_CYCLES]; uint32_t addr[CORE_SCPU_MAX_CYCLES];
   for (unsigned i = 0; i < c->nrec; i++) { type[i] = c->rec[i].type; addr[i] = c->rec[i].addr; fast[i] = c->rec[i].fast; }
+  /* check builds: the cycle types too, as the bridge checks them (the entry's, or its idleIRQ variant's read of PC) */
+  if (CORE_CHECK && !core_scpu_cycles_valid(c, key, extras, type, c->nrec)) { core_fail("S-CPU: the recorded cycle types do not match the shape table entry"); return core_log_clock(&c->log); }
   if (!core_scpu_make_unit_speeds(c, key, extras, type, addr, fast, c->nrec)) return core_log_clock(&c->log);
   /* idleIRQ (1b): armed here, decided at publication after the halts are placed; the variant's read of PC is the bus access interp816 made when it saw the interrupt */
   core_scpu_idle_arm(c, key, extras, irq_open);
-  const size_t first = c->log.count;
   const uint64_t end = core_scpu_publish(s, m, c);
+  const size_t first = c->step_first > c->log.first_seq ? (size_t)(c->step_first - c->log.first_seq) : 0;   /* the step's entries, its prefix's included */
   core_scpu_irq_sample_start(c, key, irq_open, ((uint32_t)cpu->k << 16) | cpu->pc);   /* an IRQ the publication raised at the unit's end: decided by the I flag the instruction started with */
   c->cycles += c->nrec;
   if (CORE_CHECK && c->nacc) check_access_clocks(c, first);
   if (CORE_CHECK) for (unsigned i = 0; i < c->npred; i++) if (!c->pred[i].placed) core_fail("S-CPU: a halt predicted for an access is not placed in its unit");
   c->npred = 0;
   if (c->variant) c->bus.read(c->bus.ctx, c->unit.cyc[c->variant_cycle].addr);
-  if (((key >> 11) & 7) == S65_CLS_INSN && kop == 0xcb && cpu->waiting) wai_after(c, wanted_before, first);
-  if (c->entry_hook && ((key >> 11) & 7) != S65_CLS_INSN) c->entry_hook(c->entry_ctx, (key >> 11) & 7);
+  const unsigned cls = (key >> 11) & 7;
+  if (cls == S65_CLS_INSN && kop == 0xcb && cpu->waiting) {
+    wai_after(c, wanted_before, first);
+    /* A behavior whose interrupt entry leaves the wait state (interp816_entry_ends_wait: mesence) has WAI's own end-of-instruction check: an interrupt WAI's
+     * end rows took (an NMI, an IRQ with I clear) is entered next, before any wait cycle, the CPU still waiting (facts/mesence-wai-render.md D1). wake_left 2
+     * marks that entry; the wait goes on after it (below). */
+    if (cpu->waiting && !interp816_entry_ends_wait(cpu) && (cpu->nmiWanted || (cpu->irqWanted && interp816_irqOpen(cpu)))) { cpu->waiting = false; c->wake_left = 2; }
+  } else if (c->wake_left == 2) {
+    /* the entry WAI's check took: the CPU is waiting again. An IRQ source is up during the entry's cycles (MesenCE DetectNmiSignalEdge sets _waiOver), so the wake
+     * is already sampled: one wait cycle, then the handler. After an NMI entry (NeedNmi consumed, _waiOver cleared by WAI) the CPU waits for the next interrupt,
+     * unless an IRQ is up too. */
+    c->wake_left = 0;
+    if (cls == S65_CLS_IRQ || cls == S65_CLS_NMI) { cpu->waiting = true; if (cls == S65_CLS_IRQ || cpu->irqWanted) c->wake_left = 1; }
+  }
+  if (c->entry_hook && cls != S65_CLS_INSN) c->entry_hook(c->entry_ctx, cls);
   return end;
 }
 
