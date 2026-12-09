@@ -33,7 +33,7 @@ static void ap_irq(void *c, const CoreLinkEntry *e) { Cpu *k = c; k->irq_seen = 
 static const CoreLinkDecl k_decl[] = {
   { CORE_LINK_TO_CHIP, CORE_LINK_PORT,     P_CTL,    CORE_LINK_WAKES, "ctl",    ap_ctl },
   { CORE_LINK_TO_CHIP, CORE_LINK_RESOURCE, R_SHARED, 0,               "shared", ap_shared },
-  { CORE_LINK_TO_CPU,  CORE_LINK_LINE,     L_IRQ,    CORE_LINK_LEVEL, "irq",    ap_irq },
+  { CORE_LINK_TO_CPU,  CORE_LINK_LINE,     L_IRQ,    CORE_LINK_LEVEL | CORE_LINK_RAISES, "irq", ap_irq },   /* the S-CPU sees it without an access */
   { CORE_LINK_TO_CPU,  CORE_LINK_PORT,     P_STATUS, 0,               "status", NULL },
   { CORE_LINK_TO_CPU,  CORE_LINK_RESOURCE, R_OUT,    0,               "out",    ap_out },
 };
@@ -183,6 +183,26 @@ static void test_horizon(void) {
   rig_free(&r);
 }
 
+/* ---- a chip the S-CPU sees only through its own accesses (no RAISES row, e.g. ports): the link adds nothing to the next-event value, whatever
+ * its horizon or its entries; the S-CPU's access calls it (main's ruling 2026-12-09: the S-CPU leads) ---- */
+static const CoreLinkDecl k_decl_ports[] = {
+  { CORE_LINK_TO_CHIP, CORE_LINK_PORT, P_CTL,    CORE_LINK_WAKES, "ctl",    ap_ctl },
+  { CORE_LINK_TO_CPU,  CORE_LINK_PORT, P_STATUS, CORE_LINK_LEVEL, "status", NULL },
+};
+static void test_ports_only(void) {
+  Rig r; rig_init(&r); CoreLinkAck a;
+  core_link_free(&r.link);
+  CHECK(core_link_init(&r.link, QM_PART_APU, k_decl_ports, 2, &r.chip, &r.cpu));
+  CHECK(core_link_next_event(&r.link, CORE_WHAT_ANY, 0) == ANNOUNCE_NEVER && core_sched_recompute(&r.s) == ANNOUNCE_NEVER);   /* horizon unknown: still nothing */
+  core_link_post(&r.link, CORE_LINK_PORT, P_CTL, 2, 0, 40);                   /* a watched write: the next access calls the chip */
+  CHECK(core_link_horizon(&r.link) == 0 && core_sched_recompute(&r.s) == ANNOUNCE_NEVER);
+  CHECK(core_link_catch_up(&r.link, &r.chip.p, 100, &a) == CORE_LINK_CALLED && r.chip.ctl == 2);
+  core_link_post(&r.link, CORE_LINK_PORT, P_STATUS, 7, 0, 90);                /* a port change for the S-CPU: read at its access */
+  CHECK(core_link_due(&r.link, CORE_LINK_TO_CPU) == 90 && core_sched_recompute(&r.s) == ANNOUNCE_NEVER);
+  CHECK(core_link_consume(&r.link, CORE_LINK_TO_CPU, 100) == 1 && core_link_value(&r.link, CORE_LINK_PORT, P_STATUS) == 7);
+  rig_free(&r);
+}
+
 /* ---- a cut lands: the unconsumed entries after it are popped ---- */
 static void test_cut(void) {
   Rig r; rig_init(&r); CoreLinkAck a;
@@ -264,7 +284,7 @@ static void test_saveload(void) {
 }
 
 int main(void) {
-  test_exchange(); test_level(); test_ack(); test_horizon(); test_cut(); test_saveload();
+  test_exchange(); test_level(); test_ack(); test_horizon(); test_ports_only(); test_cut(); test_saveload();
   if (g_fail) { fprintf(stderr, "core link: %d failures\n", g_fail); return 1; }
   printf("core link: ok\n"); return 0;
 }

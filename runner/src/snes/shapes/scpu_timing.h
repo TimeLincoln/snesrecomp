@@ -37,6 +37,7 @@ enum ScpuEvent {
   SCPU_E_WRAM_PORT,             /* $2180-$2183: no timing of its own in the old core */
   SCPU_E_LINE_CLOCKS,           /* a line lasts 1364 clocks */
   SCPU_E_LINE_CLOCKS_SHORT,     /* line 240 of every other field (non-interlace): 1360 */
+  SCPU_E_LINE_RENDER,           /* the PPU takes a displayed line's state here: a register write at a clock <= the line's start + due reaches that line, later ones the next */
   SCPU_E_COUNT,
   /* rows only the mesence table has (its count is SCPU_E_M_COUNT; the bsnes and fpga tables stop at SCPU_E_COUNT, so their hash is unchanged): MesenCE's edge cases */
   SCPU_E_M_IRQ_TARGET_H0 = SCPU_E_COUNT, /* HTIME 0: the comparator matches at clock 6 of the line (the H counter resets there), three ticks before the flag */

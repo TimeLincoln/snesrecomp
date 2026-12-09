@@ -1,0 +1,93 @@
+/* core_board.h: the plain-board bus of the new timing core (designs/bus-wrapper.md): what the S-CPU wrapper (core_scpu) reads and writes
+ * through its CoreBus on a cartridge without a coprocessor.
+ *
+ *   WRAM (128 KiB): banks $7E-$7F, the $0000-$1FFF mirror of the system banks, and the $2180-$2183 port (17-bit address, +1 per access).
+ *   Cartridge: the cart leaf (cart.h) in the plain maps (LoROM, HiROM, ExHiROM, ExLoROM): ROM and SRAM. Where the leaf maps nothing
+ *   (no ROM byte and no SRAM window) the read is open bus, as the old CPU bus substitutes it before the leaf (cpu_state.c).
+ *   I/O: $2100-$21FF (B bus), $4016/$4017, $4200-$43FF; the register devices are attached by later steps; until then such reads are open bus.
+ *   Open bus: the MDR, the last value on the data bus (every read and write sets it).
+ *   MEMSEL ($420D bit 0): written into the S-CPU wrapper (CoreScpu.fast).
+ *   General DMA: a $420B write schedules a QM_EVENT_HALT_DMA at the write's clock (the cut rules land it); its apply runs the channels as a nested
+ *   unit (layout, length and edges from the S-CPU's general DMA shape), each byte at its own clock: A-bus to/from WRAM and the cartridge, B-bus to the
+ *   PPU at that clock and the WRAM port ($2140-$217F: the APU link, step 6).
+ *   HDMA: the init halt at line 0 (when enabled at its point) and the line halt (when a channel is active at its point, lines below vdisp), points from
+ *   the halt rows; a line halt schedules the next line's. Channel semantics as bsnes cpu/dma.cpp; work per channel from the HDMA shape's table.
+ *   Refresh: one QM_EVENT_HALT_REFRESH per line at the refresh row's point (halt_shape_point_on_line), planned with the interrupts.
+ *   Interrupts: NMI ($4200 bit 7) and the H/V IRQ ($4200 bits 4-5, HTIME, VTIME, $4211 TIMEUP) as interrupt events of the scheduler (core_board_attach_sched).
+ *   PPU ($2100-$213F) through the PPU participant at the access's clock (core_scpu_access_clock: a read at its sample point from the event
+ *   table, a write at its cycle's end); $4210 RDNMI and $4212 V-blank/H-blank from the event table's rows over the PPU's beam; $4201 WRIO
+ *   drives the PPU's latch line.
+ *
+ * The board defines no timing (spec I1): every cycle's length is the timing model's bus row, charged by core_scpu (shape_bus_clocks). */
+#ifndef CORE_BOARD_H
+#define CORE_BOARD_H
+#include <stdint.h>
+#include "core_bus.h"
+#include "core_scpu.h"
+#include "core_ppu.h"
+#include "core_events.h"
+#include "cart.h"
+
+struct CoreBoard;
+/* A general DMA ($420B) as a halt of the S-CPU (spec 3.4, 4.7): its apply publishes the DMA as a nested unit through the segment driver, so a
+ * refresh (or HDMA) due inside cuts it at the DMA shape's landing edges; its length is known after that (the stretch). */
+typedef struct CoreDmaHalt { CoreHaltEvent h; struct CoreBoard *b; uint64_t len, inner; uint8_t channels, applied; } CoreDmaHalt;   /* inner: the refreshes inside it */   /* HDMA: channels = 0 init, 1 line; before it is applied its length is predicted (the S-CPU's access clock asks it placed at its edge) */
+
+struct CoreApu;
+typedef struct CoreRefreshHalt { CoreHaltEvent h; struct CoreBoard *b; } CoreRefreshHalt;   /* the event first: a QmEvent * is one */
+typedef struct CoreBoard {
+  uint8_t wram[0x20000];
+  uint32_t wram_adr;        /* $2181-$2183: 17 bits */
+  uint8_t mdr;              /* open bus */
+  uint8_t memsel;           /* $420D bit 0 */
+  Cart *cart;
+  CoreScpu *scpu;           /* MEMSEL goes here (NULL: none attached yet) */
+  CorePpu *ppu;             /* $2100-$213F and the beam flags (NULL: open bus) */
+  const DevTable *ev;       /* the S-CPU event table of the S-CPU's model (sample point, beam flags) */
+  uint8_t wrio;             /* $4201 */
+  uint64_t rdnmi_cleared;   /* the clock of the last $4210 read that returned the flag (0 none) */
+  /* interrupts (step 2b): NMITIMEN, HTIME/VTIME, and the events the board planned (a line ahead, from the PPU's line hook) */
+  struct CoreSched *sched;
+  uint8_t nmitimen;         /* $4200 */
+  uint16_t htime, vtime;    /* $4207-$420A (9 bits) */
+  struct { CoreInterruptEvent e; uint64_t rise; uint8_t busy; } nmi[2], irq[4];   /* pending events; irq rise = the $4211 flag's rise */
+  uint8_t dma[8][16];        /* $4300-$437F: per channel DMAP, BBAD, A1T (3), DAS (2), A2A (2), NLTR, unused $xB-$xF (read back) */
+  struct {                   /* the math unit (bsnes cpu/io.cpp $4202-$4206, timing.cpp aluEdge): run lazily up to the access that reads or writes it */
+    uint8_t wrmpya, wrmpyb, wrdivb, op;   /* op: 0 none, 1 multiply, 2 divide */
+    uint16_t wrdiva, rddiv, rdmpy;
+    uint32_t shift;
+    uint64_t start_cycle, start_clock; unsigned done;   /* the starting write's cycle and clock; steps applied */
+  } alu;
+  uint16_t joy_in[4];        /* the controllers' buttons as auto-joypad reads them (bit 15 = B ... bit 4 = R, the serial order) */
+  uint16_t joy_reg[4];       /* $4218-$421F as of joy_at */
+  uint64_t joy_start, joy_vbl;   /* this frame's auto-joypad read start (scpu_autojoy_start) and its V-blank line's start; 0 none planned */
+  uint8_t joy_en;            /* 1: the read at joy_start runs ($4200 bit 0 as of joy_start), 2: not yet decided */
+  struct CoreApu *apu;       /* $2140-$217F: the APU's ports on its link (NULL: open bus) */
+  uint8_t hdmaen;            /* $420C */
+  uint8_t hdma_done, hdma_xfer;   /* per channel: bsnes hdmaCompleted, hdmaDoTransfer */
+  uint64_t hdma_reset_at;    /* the line-0 init point of a frame with HDMA disabled there: its reset (bsnes hdmaReset) is applied when next consulted; 0 none */
+  CoreDmaHalt dma_ev;        /* the general DMA pending or running */
+  CoreDmaHalt hdma_init_ev, hdma_line_ev[2];   /* two line halts: a line halt plans the next one while it is being applied */
+  struct BoardDmaUnit *dma_run;   /* the general DMA running (an HDMA inside it is charged by its nested rule) */
+  CoreRefreshHalt refresh[4];  /* DRAM refresh halts planned (step 3): one per line, at the refresh row's point; applying one plans the next line */
+  uint64_t rise[8]; unsigned nrise;   /* the flag rises planned (ring): TIMEUP at t = a rise in (timeup_cleared, t] */
+  uint64_t timeup_cleared;  /* the clock the flag was last cleared ($4211 read, IRQ disabled) */
+  uint64_t planned_next;    /* the start of the first line not planned yet */
+  void (*tap)(void *ctx, QmKind kind, uint64_t due); void *tap_ctx;   /* optional: every interrupt event the board schedules (tests, traces); not state */
+  CoreBus bus;              /* the bus the S-CPU wrapper is created on */
+  uint8_t dry;              /* a prediction is running (a halt's apply under a snapshot): no bus effects */
+  struct CoreBoard *snap;   /* the snapshot buffer of predictions (allocated on first use) */
+} CoreBoard;
+
+/* A board with a plain cartridge of `cart_type` (CART_LOROM, CART_HIROM, CART_EXHIROM, CART_EXLOROM); the ROM bytes are copied. 0 on failure. */
+int core_board_init(CoreBoard *b, int cart_type, const uint8_t *rom, uint32_t rom_size, uint32_t ram_size);
+void core_board_attach_scpu(CoreBoard *b, CoreScpu *c);
+void core_board_attach_ppu(CoreBoard *b, CorePpu *p);
+/* The scheduler the board's events go to; plans the first two lines (needs the S-CPU and the PPU attached). NMI and the H/V IRQ are interrupt events
+ * with due times from the event table (SCPU_E_NMI_SEEN; scpu_irq_seen_clock over scpu_irq_match_clock), planned a line ahead from the PPU's line hook
+ * (the PPU's next_event is its next line start: the step's compare runs core_sched_service), re-planned by the writes that change them ($4200,
+ * $4207-$420A, $2133). */
+void core_board_attach_apu(CoreBoard *b, struct CoreApu *a);
+void core_board_attach_sched(CoreBoard *b, struct CoreSched *s);
+void core_board_free(CoreBoard *b);
+#endif

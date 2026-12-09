@@ -55,6 +55,7 @@ typedef enum DevUnit {
 #define DEV_F_NOT_MODELED 0x02u  /* the old core has no such timing: the entry records the value the old core uses (usually 0 or "instant") */
 #define DEV_F_EXACT_ONLY  0x04u  /* only in the old core's exact mode (master-clock APU timeline default; see source) */
 #define DEV_F_PER_REF     0x08u  /* the fpga table differs from bsnes in this entry (set in the fpga copy only) */
+#define DEV_F_APPROX      0x10u  /* the model has no single such point (it works per dot); the row is the model's nearest whole-unit point, named in `source` */
 
 typedef struct DevEntry {
   uint16_t id;           /* index in its table (the lookup key) */
