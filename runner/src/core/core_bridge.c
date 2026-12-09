@@ -19,19 +19,22 @@ static int bridge_irq_open(const CoreBridge *b, int may_change_i) {
   return may_change_i ? -1 : !b->c->cpu->i;
 }
 
+static uint64_t publish_made(CoreBridge *b, uint32_t key, unsigned extras);
 uint64_t core_bridge_publish_insn(CoreBridge *b, uint32_t key, unsigned extras, const uint32_t *addr, unsigned n) {
-  return core_bridge_publish_insn_speeds(b, key, extras, addr, NULL, n);
-}
-uint64_t core_bridge_publish_insn_speeds(CoreBridge *b, uint32_t key, unsigned extras, const uint32_t *addr, const uint8_t *fast, unsigned n) {
   const S65Shape *sh = shape65_lookup(b->c->table, key, extras);
   if (!sh || sh->sh.n != n) return 0;
   uint8_t type[CORE_SCPU_MAX_CYCLES];
   if (n > CORE_SCPU_MAX_CYCLES) return 0;
-  for (unsigned i = 0; i < n; i++) {
-    const unsigned k = sh->sh.c[i].kind;
-    type[i] = k == AOT_CY_INTERNAL ? CORE_ACC_IDLE : (k == AOT_CY_DATA_WRITE || k == AOT_CY_STACK_WRITE) ? CORE_ACC_WRITE : CORE_ACC_READ;
-  }
+  for (unsigned i = 0; i < n; i++) type[i] = core_scpu_kind_type(sh->sh.c[i].kind);
+  if (!core_scpu_make_unit(b->c, key, extras, type, addr, n)) return 0;
+  return publish_made(b, key, extras);
+}
+uint64_t core_bridge_publish_insn_cycles(CoreBridge *b, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, const uint8_t *fast, unsigned n) {
+  if (!core_scpu_cycles_valid(b->c, key, extras, type, n)) return 0;   /* the recorded accesses are the entry's, or its idleIRQ variant's (core_scpu_step checks the count only: its tests pair a mesence table with the bsnes interpreter) */
   if (!core_scpu_make_unit_speeds(b->c, key, extras, type, addr, fast, n)) return 0;   /* each access at the MEMSEL it ran under, as the interpreted step */
+  return publish_made(b, key, extras);
+}
+static uint64_t publish_made(CoreBridge *b, uint32_t key, unsigned extras) {
   /* idleIRQ: the nominal entry, the variant decided at publication after the halts are placed (the same as the interpreter's step: core_scpu_idle_arm) */
   const int irq_open = bridge_irq_open(b, ((key >> 11) & 7) == S65_CLS_INSN && changes_i(key & 0xff));
   if (irq_open < 0 && shape65_irq_idle_reads_pc(b->c->table, (uint8_t)(key & 0xff), (key >> 8) & 7) && ((key >> 11) & 7) == S65_CLS_INSN) {   /* SEI, CLI */

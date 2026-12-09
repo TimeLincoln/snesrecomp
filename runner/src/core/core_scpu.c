@@ -145,6 +145,19 @@ int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const
   return 1;
 }
 
+int core_scpu_cycles_valid(const CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, unsigned n) {
+  const S65Shape *sh = shape65_lookup(c->table, key, extras);
+  if (!sh || sh->sh.n != n || n > CORE_SCPU_MAX_CYCLES) return 0;
+  const S65Shape *var = ((key >> 11) & 7) == S65_CLS_INSN && !(extras & S65_X_IRQ) && shape65_irq_idle_reads_pc(c->table, (uint8_t)(key & 0xff), (key >> 8) & 7)
+                        ? shape65_lookup(c->table, key, extras | S65_X_IRQ) : NULL;
+  for (unsigned i = 0; i < n; i++) {
+    if (type[i] == core_scpu_kind_type(sh->sh.c[i].kind)) continue;
+    if (var && var->sh.n == n && type[i] == CORE_ACC_READ && core_scpu_kind_type(var->sh.c[i].kind) == CORE_ACC_READ) continue;
+    return 0;
+  }
+  return 1;
+}
+
 /* ---- idleIRQ ---- */
 void core_scpu_idle_arm(CoreScpu *c, uint32_t key, unsigned extras, int irq_open) {
   c->idle_armed = 0;

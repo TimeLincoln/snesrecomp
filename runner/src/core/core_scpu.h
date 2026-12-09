@@ -72,6 +72,13 @@ int core_scpu_make_unit(CoreScpu *c, uint32_t key, unsigned extras, const uint8_
 /* The same with MEMSEL per cycle (`fast[i]`, as the access started): a $420D write inside an instruction changes the speed of the accesses after
  * it only (bsnes sfc/cpu/memory.cpp: a cycle's speed is decided before its bus write). The interpreter step records it per access. */
 int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, const uint8_t *fast, unsigned n);
+/* The access type (CORE_ACC_*) of a shape cycle kind (AOT_CY_*). */
+static inline uint8_t core_scpu_kind_type(unsigned kind) {
+  return kind == AOT_CY_INTERNAL ? CORE_ACC_IDLE : (kind == AOT_CY_DATA_WRITE || kind == AOT_CY_STACK_WRITE) ? CORE_ACC_WRITE : CORE_ACC_READ;
+}
+/* Whether recorded accesses `type[0..n)` are the entry's cycles: each the entry's access type, or, at a cycle where the entry's idleIRQ variant
+ * (S65_X_IRQ) has a read, a read (interp816 reads PC there when an interrupt is pending as it runs the opcode). */
+int core_scpu_cycles_valid(const CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, unsigned n);
 /* Publish the unit made last; returns the clock after it. */
 uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c);
 /* One instruction (or interrupt entry) published through the scheduler; returns the clock after it. */
