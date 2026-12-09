@@ -39,6 +39,7 @@ typedef struct CoreScpu {
   uint32_t last_pc24;                        /* PB:PC of the last instruction run (debug/trace) */
   struct { uint8_t type; uint32_t addr; } rec[CORE_SCPU_MAX_CYCLES + 8];   /* recording of the opcode being run */
   unsigned nrec;
+  uint32_t last_key; unsigned last_extras;    /* shape entry of the last published unit (the compiled tier replays it by id) */
   CoreInsnUnit unit;                         /* the unit of the step in progress (one at a time per S-CPU) */
 } CoreScpu;
 
@@ -47,6 +48,10 @@ int core_scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *model);
 void core_scpu_free(CoreScpu *c);
 /* Set registers for a test or a reset: PB:PC. */
 void core_scpu_set_pc(CoreScpu *c, uint32_t pc24);
+/* Build the unit of one execution from its shape entry and per-cycle access types (CORE_ACC_*) and addresses; 0 on failure. */
+int core_scpu_make_unit(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, unsigned n);
+/* Publish the unit made last; returns the clock after it. */
+uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c);
 /* One instruction (or interrupt entry) published through the scheduler; returns the clock after it. */
 uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c);
 /* Step until the clock reaches `until`; returns the clock. The one compare per step is against the scheduler's next value. */

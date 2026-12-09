@@ -88,6 +88,42 @@ int core_scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *model) {
 void core_scpu_free(CoreScpu *c) { interp816_free(c->cpu); core_log_free(&c->log); c->cpu = NULL; }
 void core_scpu_set_pc(CoreScpu *c, uint32_t pc24) { c->cpu->k = (uint8_t)(pc24 >> 16); c->cpu->pc = (uint16_t)pc24; }
 
+/* The unit of one execution: cycle lengths from the timing model's bus rows, edges from the 65816 table's cut rules over these cycles.
+ * Shared by the interpreter step and the tier bridge (a compiled instruction is the same unit, by shape id). */
+int core_scpu_make_unit(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, unsigned n) {
+  CoreInsnUnit *u = &c->unit;
+  memset(u, 0, sizeof *u);
+  if (n > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: too many cycles for a unit"); return 0; }
+  uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
+  for (unsigned i = 0; i < n; i++) {
+    len[i] = (uint8_t)(type[i] == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, addr[i], c->fast));
+    u->cyc[i].type = type[i]; u->cyc[i].addr = addr[i]; u->cyc[i].len = len[i]; total += len[i];
+  }
+  u->ncyc = n;
+  uint32_t shape_len = 0;
+  u->nedge = shape65_edges_at(c->table, key, extras, len, u->edge, CORE_SCPU_MAX_EDGES, &shape_len);
+  if (u->nedge == ~0u || shape_len != total) { core_fail("S-CPU: edge expansion failed"); return 0; }
+  qm_unit_init(&u->insn.unit, &s_insn_ops, QM_UNIT_INSN, QM_PART_SCPU, core_log_clock(&c->log), total);
+  qm_unit_bind_device(&u->insn.unit, &c->part, QM_SHAPE_INSN, key);
+  u->insn.unit.shape_extras = extras;
+  u->insn.reps = 1;
+  c->last_key = key; c->last_extras = extras;
+  return 1;
+}
+
+/* Publish the prepared unit: the one compare. Nothing scheduled before its end: publish whole; otherwise the segment driver. */
+uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c) {
+  QmUnit *u = &c->unit.insn.unit;
+  if (qm_unit_end(u) <= s->next) {
+    QmSink sink = core_log_sink(m->log);
+    qm_unit_resume(u, &sink);
+    core_part_sync(m->p, m->log);
+  } else {
+    core_publish_unit(s, m, u);
+  }
+  return core_log_clock(&c->log);
+}
+
 /* ---- one step ---- */
 uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   Interp816 *cpu = c->cpu;
@@ -111,32 +147,10 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   const S65Shape *sh = shape65_lookup(c->table, key, extras);
   if (!sh || sh->sh.n != c->nrec || c->nrec > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: the recorded cycles do not match the shape table entry"); return core_log_clock(&c->log); }
 
-  /* 3. the unit: cycle lengths from the timing model's bus rows, edges from the 65816 table's cut rules over these cycles */
-  CoreInsnUnit *u = &c->unit;
-  memset(u, 0, sizeof *u);
-  uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
-  for (unsigned i = 0; i < c->nrec; i++) {
-    len[i] = (uint8_t)(c->rec[i].type == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, c->rec[i].addr, c->fast));
-    u->cyc[i].type = c->rec[i].type; u->cyc[i].addr = c->rec[i].addr; u->cyc[i].len = len[i]; total += len[i];
-  }
-  u->ncyc = c->nrec;
-  uint32_t shape_len = 0;
-  u->nedge = shape65_edges_at(c->table, key, extras, len, u->edge, CORE_SCPU_MAX_EDGES, &shape_len);
-  if (u->nedge == ~0u || shape_len != total) { core_fail("S-CPU: edge expansion failed"); return core_log_clock(&c->log); }
-  qm_unit_init(&u->insn.unit, &s_insn_ops, QM_UNIT_INSN, QM_PART_SCPU, core_log_clock(&c->log), total);
-  qm_unit_bind_device(&u->insn.unit, &c->part, QM_SHAPE_INSN, key);
-  u->insn.unit.shape_extras = extras;
-  u->insn.reps = 1;
-
-  /* 4. publish: the one compare. Nothing scheduled before the unit's end: publish whole; otherwise the segment driver. */
-  if (qm_unit_end(&u->insn.unit) <= s->next) {
-    QmSink sink = core_log_sink(m->log);
-    qm_unit_resume(&u->insn.unit, &sink);
-    core_part_sync(m->p, m->log);
-  } else {
-    core_publish_unit(s, m, &u->insn.unit);
-  }
-  return core_log_clock(&c->log);
+  uint8_t type[CORE_SCPU_MAX_CYCLES]; uint32_t addr[CORE_SCPU_MAX_CYCLES];
+  for (unsigned i = 0; i < c->nrec; i++) { type[i] = c->rec[i].type; addr[i] = c->rec[i].addr; }
+  if (!core_scpu_make_unit(c, key, extras, type, addr, c->nrec)) return core_log_clock(&c->log);
+  return core_scpu_publish(s, m, c);
 }
 
 uint64_t core_scpu_run(CoreSched *s, CoreMember *m, CoreScpu *c, uint64_t until) {

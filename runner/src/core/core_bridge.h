@@ -1,0 +1,41 @@
+/* core_bridge.h: the tier bridge API the compiled tier uses (spec.md 7.5; architecture.md Rules 2, 3, 6).
+ *
+ *   core_bridge_next(b)              the scheduler's next-event value: the ONE compare per instruction or block (Rule 6/I8)
+ *   core_bridge_publish_insn(...)    publish one compiled instruction by shape id: key + extras name the table entry, the compiled
+ *                                    code supplies the address of each cycle (it emits them); clocks and edges come from the table
+ *                                    and the timing model, so events due inside cut it at its shape's edges exactly as in the
+ *                                    interpreter (Both tiers identical, I6)
+ *   core_bridge_publish_block(...)   publish a merged block by its QmBlockDef (shape ids + pcs): its edges are its members' edges
+ *                                    in sequence (qm_block_compose_edges); one entry per piece (block start + length)
+ *   core_bridge_handback(...)        at an instruction edge, hand the machine state to the interpreter, which continues with
+ *                                    core_scpu_step; core_bridge_take_state is the reverse (compiled code resumes from interp state)
+ *
+ * The bridge names no chip: it works on a CoreMember's unit builder through its device's shape tables. Today it serves the S-CPU
+ * wrapper (core_scpu.h); a chip wrapper that publishes compiled units provides the same three calls on its own unit builder. */
+#ifndef CORE_BRIDGE_H
+#define CORE_BRIDGE_H
+#include "core_scpu.h"
+
+typedef struct CoreBridge { CoreSched *s; CoreMember *m; CoreScpu *c; } CoreBridge;
+
+typedef struct CoreMachineState {   /* what crosses at an instruction edge */
+  uint32_t pc24;
+  uint16_t a, x, y, sp, dp;
+  uint8_t db, flags;                /* flags: the P byte (interp816_getFlags) */
+  uint8_t e;                        /* emulation mode */
+} CoreMachineState;
+
+void core_bridge_init(CoreBridge *b, CoreSched *s, CoreMember *m, CoreScpu *c);
+static inline const uint64_t *core_bridge_next(const CoreBridge *b) { return core_sched_next_ptr(b->s); }
+static inline uint64_t core_bridge_clock(const CoreBridge *b) { return core_log_clock(b->m->log); }
+/* The compiled code's compare: nonzero when an event is due before the clock plus `len` clocks, so the slow (segmenting) path must run. */
+static inline int core_bridge_due(const CoreBridge *b, uint64_t len) { return core_bridge_clock(b) + len > *core_bridge_next(b); }
+
+/* addr[i]: the 24-bit address of cycle i (n = the entry's cycle count); returns the clock after the instruction, or 0 on a bad shape id. */
+uint64_t core_bridge_publish_insn(CoreBridge *b, uint32_t shape_key, unsigned extras, const uint32_t *addr, unsigned n);
+/* Returns the clock after the block, or 0 when a member's shape is unknown. `edge_buf`/`edge_cap`: storage for the composed edges; `blk`: the unit. */
+uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBlockDef *def, QmEdge *edge_buf, unsigned edge_cap);
+
+void core_bridge_handback(CoreBridge *b, const CoreMachineState *st);
+void core_bridge_take_state(const CoreBridge *b, CoreMachineState *st);
+#endif
