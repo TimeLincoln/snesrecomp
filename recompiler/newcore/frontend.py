@@ -10,11 +10,14 @@ analyzer's own inputs; the report holds counts, addresses and hashes only.
 The analyzer runs with --vector-entries: a cfg force_lle on a CPU vector target (the ROM's vector table, native and emulation) is ignored, the
 target analyzed and compiled as a root (entered with the E of the slots that point at it); force_lle elsewhere stays. The new core times that
 code; the cfgs of the old pipeline forced it interpreted because the old compiler could not.
+It also runs with --ignore-cfg-force-lle (user decision 2026-12-09, designs/core-capture.md G8): every other cfg force_lle is ignored too;
+each is listed in the report under force_lle {ignored, pc24} (the comparison of the tiers catches any problem). Extra roots with their
+E (the capture's roots.txt, G6) come through build(root_e_extra=...): the analyzer gets PC24:M:X, the program pass enters them with those E.
 
 Report (format_version 1, sorted keys, deterministic): rom {size, vector_table_offset}; manifest {roots, nodes, lle_only};
 variants {total, compiled, interpreted, by_e}; blocks {total, members, flagged, by_end}; reasons {instructions, variants} (interpreter
 reason -> count); vector_entries {force_lle_ignored: count, pc24: [the vector targets whose force_lle was ignored]}; ram_images [{space,
-base, length, fnv1a64, compiled, entries}], ram_overlays; wait_loops [{variant, head_pc24, close_pc24, members, reads}]; block_table {file,
+base, exec_bank, length, fnv1a64, compiled, entries}], ram_overlays; force_lle {ignored, pc24}; wait_loops [{variant, head_pc24, close_pc24, members, reads}]; block_table {file,
 symbol, blocks, ram_images}.
 """
 from __future__ import annotations
@@ -25,7 +28,7 @@ import os
 import subprocess
 import sys
 from collections import Counter
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional
 
 from newcore import block_table as bt
 from newcore import cfg_directives as cd
@@ -108,7 +111,8 @@ def run_analyzer(exe: str, rom: str, cfg_dir: str, out_dir: str, ram_images: boo
     adir = os.path.join(out_dir, "analysis")
     os.makedirs(adir, exist_ok=True)
     man, graph = os.path.join(adir, "manifest.json"), os.path.join(adir, "decode_graph.json")
-    cmd = [exe, "--rom", rom, "--cfg-dir", cfg_dir, "--manifest", man, "--decode-graph", graph, "--vector-entries", *(extra or [])]
+    cmd = [exe, "--rom", rom, "--cfg-dir", cfg_dir, "--manifest", man, "--decode-graph", graph, "--vector-entries", "--ignore-cfg-force-lle",
+           *(extra or [])]
     if not ram_images:
         cmd.append("--no-ram-images")
     r = subprocess.run(cmd, capture_output=True, text=True)
@@ -159,7 +163,7 @@ def _report(rom: bytes, off: int, manifest: dict, prog: fp.Program, table: bt.Bl
         "blocks": {"total": len(blocks), "members": sum(len(b.members) for b in blocks), "flagged": sum(1 for b in blocks if b.variant),
                    "by_end": dict(sorted(Counter(b.end for b in blocks).items()))},
         "reasons": {"instructions": dict(prog.reasons), "variants": dict(prog.variant_reasons)},
-        "ram_images": [{"space": _SPACE_NAMES[i.space], "base": i.base, "length": len(i.data), "fnv1a64": f"{i.hash64:016x}",
+        "ram_images": [{"space": _SPACE_NAMES[i.space], "base": i.base, "exec_bank": i.exec_bank, "length": len(i.data), "fnv1a64": f"{i.hash64:016x}",
                         "compiled": i.compiled, "entries": len(i.entries)} for i in sel.images],
         "ram_overlays": len(sel.overlays),
         "wait_loops": loops,
@@ -174,9 +178,10 @@ def run(rom_path: str, cfg_dir: str, out_dir: str, *, symbol: str = "g_block_tab
 
 
 def build(rom_path: str, cfg_dir: str, out_dir: str, *, symbol: str = "g_block_table", ram_images: bool = True, build_analyzer: bool = True,
-          analyzer: Optional[str] = None, analyzer_args: Optional[List[str]] = None):
+          analyzer: Optional[str] = None, analyzer_args: Optional[List[str]] = None, root_e_extra: Optional[Dict[int, Iterable[int]]] = None):
     """run(), returning (report, program, facts, directives): what the emitter needs (tools/newcore_build.py). analyzer_args: extra analyzer
-    options (e.g. --all-cfg-roots, --unproven-calls), passed through."""
+    options (e.g. --all-cfg-roots, --unproven-calls), passed through. root_e_extra: pc24 -> E values of roots the caller gave the analyzer
+    (--roots-file), added to the E the program pass derives."""
     with open(rom_path, "rb") as fh:
         rom = strip_copier_header(fh.read())
     os.makedirs(out_dir, exist_ok=True)
@@ -185,20 +190,22 @@ def build(rom_path: str, cfg_dir: str, out_dir: str, *, symbol: str = "g_block_t
     off = vector_table_offset(rom)
     if off + 0x20 > len(rom):
         raise ValueError(f"the ROM ends before its vector table at 0x{off:X}")
-    if "vector_entries" not in manifest:
-        raise RuntimeError(f"the analyzer {exe} does not take --vector-entries (rebuild it: tools/build_native_analyzer.py)")
+    if "vector_entries" not in manifest or "force_lle_ignored" not in manifest:
+        raise RuntimeError(f"the analyzer {exe} does not take --vector-entries or --ignore-cfg-force-lle (rebuild it: tools/build_native_analyzer.py)")
     ignored = sorted(manifest["vector_entries"]["force_lle_ignored"])
     ves = vector_entry_e(rom, off)
     d, routines = read_cfg_dir(cfg_dir, ram_images)
     sel = ri.select(routines)
     facts = sf.build(out_dir=os.path.join(out_dir, "facts"))
     prog = fp.build_program(manifest, graph, facts, vectors=cd.vectors_from_rom(rom, off), ram=sel, hle_pcs=d.hle_pcs, hook_pcs=d.hook_pcs,
-                            root_e={pc: ves[pc] for pc in ignored})
+                            root_e={pc: ves[pc] for pc in ignored}, root_e_extra=root_e_extra)
     table = prog.table()
     with open(os.path.join(out_dir, "block_table.c"), "w") as fh:
         fh.write(bt.write_c(table, symbol))
     rep = _report(rom, off, manifest, prog, table, sel, "block_table.c", symbol)
     rep["vector_entries"] = {"force_lle_ignored": len(ignored), "pc24": ignored}
+    fl = sorted(manifest["force_lle_ignored"])
+    rep["force_lle"] = {"ignored": len(fl), "pc24": fl}
     with open(os.path.join(out_dir, "report.json"), "w") as fh:
         json.dump(rep, fh, indent=1, sort_keys=True)
         fh.write("\n")

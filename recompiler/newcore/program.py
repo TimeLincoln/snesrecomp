@@ -65,7 +65,7 @@ class Program:
         return self.blocks[vk]
 
     def table(self) -> bt.BlockTable:
-        images = [(i.space, i.base, i.data) for i in self.ram.images] if self.ram else []
+        images = [(i.space, i.addr, i.data) for i in self.ram.images] if self.ram else []
         return fb.to_block_table([b for vk in sorted(self.blocks) for b in self.blocks[vk]], images)
 
 
@@ -106,8 +106,10 @@ def _join(a, b):
 
 
 def build_program(manifest: dict, graph: dict, facts: Facts, *, vectors: Vectors, ram: Optional[Selection] = None,
-                  hle_pcs: Iterable[int] = (), hook_pcs: Iterable[int] = (), root_e: Optional[Dict[int, Iterable[int]]] = None) -> Program:
-    """root_e: the E values a root (by pc24) is entered with, when declared (a root outside bank 0 is otherwise native only)."""
+                  hle_pcs: Iterable[int] = (), hook_pcs: Iterable[int] = (), root_e: Optional[Dict[int, Iterable[int]]] = None,
+                  root_e_extra: Optional[Dict[int, Iterable[int]]] = None) -> Program:
+    """root_e: the E values a root (by pc24) is entered with, when declared (a root outside bank 0 is otherwise native only).
+    root_e_extra: E values added to a root's own (the capture's roots, which were entered with them at run time)."""
     if manifest.get("format_version") != 3 or graph.get("format_version") != 1:
         raise ValueError("needs a format-3 manifest and a format-1 decode graph")
     if set(graph["nodes"]) != set(manifest["nodes"]):
@@ -129,6 +131,8 @@ def build_program(manifest: dict, graph: dict, facts: Facts, *, vectors: Vectors
             es.add(0)
         if root_e and r["pc24"] in root_e:
             es = set(root_e[r["pc24"]])
+        if root_e_extra and r["pc24"] in root_e_extra:
+            es |= set(root_e_extra[r["pc24"]])
         pending += [(name, e) for e in sorted(es)]
 
     prog = Program(ram=ram)
