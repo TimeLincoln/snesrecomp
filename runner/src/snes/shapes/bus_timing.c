@@ -56,6 +56,27 @@ static const Sa1BusTiming s_sa1_bsnes = {
   .conflict_checks = { 0, 1, 2, 2 },
 };
 
+/* mesence (MesenCE Core/SNES/Coprocessors/SA1/Sa1.cpp:44-86 mappings, Sa1Cpu.cpp:87-150): the SA-1's own classes are the same ROM / BW-RAM rows; the I-RAM class is 0000-0FFF and 3000-3FFF in banks
+ * $00-$3F/$80-$BF (the handler is registered over 4 KB, Sa1.cpp:54-56, though only 2 KB exist: the 0800-0FFF and 3800-3FFF halves read 0 and are still the I-RAM memory type for a conflict). The S-CPU's classes
+ * are its mappings (cpuMappings: I-RAM 3000-3FFF, BW-RAM 6000-7FFF and banks $40-$4F, ROM as the SA-1's). Conflicts are by memory TYPE, sampled once per SA-1 instruction from the S-CPU's last access
+ * (Sa1::GetSnesCpuMemoryType), and the SA-1's own class is that of its previous access (GetSa1MemoryType is set after the cycle is charged): lag 1. Charges (ProcessCpuCycle): every access 1 clock; after a
+ * BW-RAM access +1 (2 in all) and a conflict +2; otherwise a conflict +1, and after an I-RAM access with the S-CPU's cycle at 6 master clocks (FastROM speed, IsSnesCpuFastRomSpeed) +1 more. Internal cycles: 1,
+ * never delayed (Idle, 87-93). Jumps: IdleEndJump (98-111) +1 when the target is ROM, +1 more when the sampled S-CPU class is ROM; IdleTakeBranch (112-120) +1 for a taken branch to an odd ROM address. */
+static const Sa1BusTiming s_sa1_mesence = {
+  .name = "sa1.bus.mesence", .master_per_clock = 2,
+  .sa1_rom = { { 0x408000u, 0x008000u }, { 0xc00000u, 0xc00000u } },
+  .sa1_bwram = { { 0x40e000u, 0x006000u }, { 0xe00000u, 0x400000u }, { 0xf00000u, 0x600000u } },
+  .sa1_iram = { { 0x40f000u, 0x000000u }, { 0x40f000u, 0x003000u } },
+  .cpu_bwram = { { 0x40e000u, 0x006000u }, { 0xf00000u, 0x400000u } },
+  .cpu_iram = { { 0x40f000u, 0x003000u } },
+  .rom_data = 1, .rom_word_read = 1, .rom_fetch_hit = 1, .bwram = 1, .iram = 1, .other = 1,
+  .fast_bwram = 2, .fast_other = 1,
+  .conflict_model = BUS_CONFLICT_SAMPLED,
+  .sampled_lag = 1, .sampled_fast_clocks = 6, .sampled_internal = 1,
+  .sampled_base = { 1, 1, 2, 1 }, .sampled_conflict = { 0, 1, 2, 1 }, .sampled_fast_extra = { 0, 0, 0, 1 },
+  .jump_rom_extra = 1, .jump_rom_conflict_extra = 1, .branch_odd_rom_extra = 1,
+};
+
 uint64_t bus_scpu_hash(const ScpuBusTiming *t) {
   uint64_t h = shape_hash_str(SHAPE_HASH_INIT, t->name);
   h = shape_hash_mix(h, t->internal_clocks); h = shape_hash_mix(h, t->memsel_default); h = shape_hash_mix(h, t->n);
@@ -79,10 +100,15 @@ uint64_t bus_sa1_hash(const Sa1BusTiming *t) {
     h = shape_hash_mix(h, t->conflict_model); h = shape_hash_mix(h, t->conflict_step_clocks); h = shape_hash_mix(h, t->conflict_cpu_sync_read_lead);
     for (unsigned i = 0; i < 4; i++) h = shape_hash_mix(h, t->conflict_checks[i]);
   }
+  if (t->conflict_model == BUS_CONFLICT_SAMPLED) {   /* the sampled model's rules enter only for it: the other rows keep their hashes */
+    h = shape_hash_mix(h, t->sampled_lag); h = shape_hash_mix(h, t->sampled_fast_clocks); h = shape_hash_mix(h, t->sampled_internal);
+    for (unsigned i = 0; i < 4; i++) { h = shape_hash_mix(h, t->sampled_base[i]); h = shape_hash_mix(h, t->sampled_conflict[i]); h = shape_hash_mix(h, t->sampled_fast_extra[i]); }
+    h = shape_hash_mix(h, t->jump_rom_extra); h = shape_hash_mix(h, t->jump_rom_conflict_extra); h = shape_hash_mix(h, t->branch_odd_rom_extra);
+  }
   return h;
 }
 const ScpuBusTiming *scpu_bus_timing(ShapeRef ref) { (void)ref; return &s_scpu; }
-const Sa1BusTiming *sa1_bus_timing(ShapeRef ref) { return ref == SHAPE_REF_FPGA ? &s_sa1_fpga : &s_sa1_bsnes; }
+const Sa1BusTiming *sa1_bus_timing(ShapeRef ref) { return ref == SHAPE_REF_FPGA ? &s_sa1_fpga : ref == SHAPE_REF_MESENCE ? &s_sa1_mesence : &s_sa1_bsnes; }
 uint64_t scpu_bus_timing_hash(ShapeRef ref) { return bus_scpu_hash(scpu_bus_timing(ref)); }
 uint64_t sa1_bus_timing_hash(ShapeRef ref) { return bus_sa1_hash(sa1_bus_timing(ref)); }
 
@@ -91,13 +117,14 @@ static int reg(const char *dev, const char *base, ShapeRef r, const void *tbl, u
   static QmShapeTable tab[8];
   static char names[8][32];
   static unsigned used;
-  for (unsigned i = 0; i < used; i++) if (tab[i].table == tbl && !strncmp(names[i], base, strlen(base)) && !strcmp(names[i] + strlen(base), r == SHAPE_REF_FPGA ? ".fpga" : ".bsnes")) return device_shape_register(dev, r, &tab[i]);
+  for (unsigned i = 0; i < used; i++) if (tab[i].table == tbl && !strncmp(names[i], base, strlen(base)) && names[i][strlen(base)] == '.' && !strcmp(names[i] + strlen(base) + 1, shape_ref_name(r))) return device_shape_register(dev, r, &tab[i]);
   if (used >= 8) return -1;
-  strcpy(names[used], base); strcat(names[used], r == SHAPE_REF_FPGA ? ".fpga" : ".bsnes");
+  strcpy(names[used], base); strcat(names[used], "."); strcat(names[used], shape_ref_name(r));
   tab[used] = (QmShapeTable){ names[used], QM_SHAPE_BUS, 1, hash, tbl, bus_lookup, NULL, NULL, NULL };
   return device_shape_register(dev, r, &tab[used++]);
 }
 int scpu_bus_timing_register(void) { int b = 0; for (int r = 0; r < SHAPE_REF_COUNT; r++) b |= reg("scpu", "scpu.bus", (ShapeRef)r, scpu_bus_timing((ShapeRef)r), scpu_bus_timing_hash((ShapeRef)r)); return b; }
+int sa1_bus_timing_register_mesence(void) { return reg("sa1", "sa1.bus", SHAPE_REF_MESENCE, sa1_bus_timing(SHAPE_REF_MESENCE), sa1_bus_timing_hash(SHAPE_REF_MESENCE)); }
 int sa1_bus_timing_register(void) { int b = 0; for (int r = 0; r < SHAPE_REF_COUNT; r++) b |= reg("sa1", "sa1.bus", (ShapeRef)r, sa1_bus_timing((ShapeRef)r), sa1_bus_timing_hash((ShapeRef)r)); return b; }
 
 unsigned bus_scpu_clocks(const ScpuBusTiming *t, uint32_t addr24, int memsel) {
@@ -165,4 +192,20 @@ unsigned bus_sa1_access_clocks(const Sa1BusTiming *t, unsigned memory, int fetch
     if (memory != BUS_MEM_OTHER && bus_sa1_cpu_memory(t, bus_sa1_cpu_address_at(t, c, n, now, initial)) == memory) clocks += t->conflict_step_clocks;
   }
   return clocks;
+}
+
+unsigned bus_sa1_sampled_clocks(const Sa1BusTiming *t, unsigned prev, unsigned cpu, unsigned cpu_clocks) {
+  prev &= 3; cpu &= 3;
+  unsigned clocks = t->sampled_base[prev];
+  if (cpu == prev && prev != BUS_MEM_OTHER) {   /* a conflict: the same memory type; MesenCE's registers are a type of their own and never conflict */
+    clocks += t->sampled_conflict[prev];
+    if (cpu_clocks == t->sampled_fast_clocks) clocks += t->sampled_fast_extra[prev];
+  }
+  return clocks;
+}
+unsigned bus_sa1_jump_extra(const Sa1BusTiming *t, unsigned jump_class, int target_in_rom, int odd_target, unsigned cpu) {
+  if (!target_in_rom) return 0;
+  if (jump_class == 1) return t->jump_rom_extra + (cpu == BUS_MEM_ROM ? t->jump_rom_conflict_extra : 0u);
+  if (jump_class == 2 && odd_target) return t->branch_odd_rom_extra;
+  return 0;
 }

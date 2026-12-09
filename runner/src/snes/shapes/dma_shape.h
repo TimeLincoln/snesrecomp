@@ -223,6 +223,7 @@ int cx4_dma_shapes_register_mesence(void);   /* the mesence row under ("cx4", SH
 /* The pinned hashes (a changed table changes these; the owning test pins the same values). */
 uint64_t scpu_dma_shapes_hash(ShapeRef ref);
 uint64_t sa1_dma_shapes_hash(ShapeRef ref);
+int sa1_dma_shapes_register_mesence(void);   /* ("sa1", mesence, QM_SHAPE_DMA) */
 uint64_t sdd1_dma_shapes_hash(ShapeRef ref);
 uint64_t cx4_dma_shapes_hash(ShapeRef ref);
 #endif
