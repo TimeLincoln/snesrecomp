@@ -1763,6 +1763,22 @@ echo "=== FX3 table (MesenCE rules) vs its parent, the Super FX table: every dif
     "$ROOT/runner/src/snes/shapes/shape_registry.c" \
     "$ROOT/runner/src/snes/superfx.c" \
     -lm -o "$OUT/fx3_vs_superfx_test"
+
+echo "=== GSU mesence table (the FX3 derivation at ratio 1:1, step edges) vs the FX3 table and the Super FX tables ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O2 -DSNESRECOMP_SUPERFX_PROBE \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/shapes" \
+    "$ROOT/tests/shapes/gsu_mesence_test.c" \
+    "$ROOT/runner/src/snes/shapes/gsu_mesence.c" \
+    "$ROOT/runner/src/snes/shapes/fx3_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/fx3_dev_timing.c" \
+    "$ROOT/runner/src/snes/shapes/superfx_dev_timing.c" \
+    "$ROOT/runner/src/snes/shapes/dev_shape.c" \
+    "$ROOT/runner/src/snes/shapes/superfx_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/shape_registry.c" \
+    "$ROOT/runner/src/snes/superfx.c" \
+    -lm -o "$OUT/gsu_mesence_test"
+"$OUT/gsu_mesence_test"
 "$OUT/fx3_vs_superfx_test"
 
 echo "=== shape tables of the new timing core (DMA, halts, bus timing) vs the old core ==="
