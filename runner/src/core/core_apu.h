@@ -24,14 +24,21 @@ typedef struct CoreApu {
   CoreLog log;
   CoreLink link;
   Apu *apu;
-  DevRef ref;
+  DevRef ref;               /* the cost model's apu-events table: the SPC clock ratio and the port evaluators (apu_timing.h) */
+  DevRef exec;              /* the execution model's apu-events table: the power-on points below */
+  ApuExecModel model;       /* the leaf's power-on points (timer first ticks, reset cycles), from `exec`'s rows; every reset of the leaf takes them */
   uint64_t posted;          /* the time of the last TO_CPU entry (entries go in start order) */
   uint8_t shown[4];         /* the value last posted per port */
   void (*host_lock)(int enter);   /* host audio: called with 1 before and 0 after each run of the leaf (its S-DSP output ring is the host's
                                    * producer side: RtlApuLock's contract, apu.h); NULL: none. Host state, not saved. */
 } CoreApu;
 
-int core_apu_init(CoreApu *a, DevRef ref);   /* 0 on failure; the APU reset, its clock 0 */
+int core_apu_init(CoreApu *a, DevRef ref);   /* 0 on failure; the APU reset, its clock 0; both axes `ref` */
+/* The pair: `cost` the cost model's table, `exec` the execution model's (the power-on points: apu-events TIMER01/2_FIRST_TICK and, where the
+ * table has it, APU_ME_RESET_CYCLES; a table without that row resets with no cycles before the first opcode). 0 on failure. */
+int core_apu_init_pair(CoreApu *a, DevRef cost, DevRef exec);
+/* the power-on points of `exec`'s rows; 0 when a row is out of the leaf's range */
+int core_apu_exec_model(DevRef exec, ApuExecModel *out);
 void core_apu_free(CoreApu *a);
 /* the S-CPU's side: a port write sampled at `sample` (the access's sample point); a port read sampled at `sample` (the APU is called) */
 void core_apu_write_port(CoreApu *a, unsigned port, uint8_t v, uint64_t sample);
