@@ -151,7 +151,7 @@ static void check_ref(SnesTimingRef ref, unsigned long long golden) {
     for (unsigned i = 0; i < nm_; i++) mem[i] = (QmBlockMember){ kBlock[i], 0x8000u + i, 0 };
     const QmBlockDef def = { QM_BLK_AOT_ROM, QM_BLKV_NONE, 0, mem, (uint16_t)nm_ };
     QmEdge out[64], cat[64]; uint64_t blen = 0, off = 0; unsigned k = 0;
-    const unsigned nc = qm_block_compose_edges(d, &def, out, 64, &blen, NULL);
+    const unsigned nc = qm_block_compose_edges(d, &def, 0, out, 64, &blen, NULL);
     for (unsigned i = 0; i < nm_; i++) {
       unsigned n = 0; const QmEdge *e = d->edges(d->table, kBlock[i], 0, &n);
       for (unsigned j = 0; j < n; j++) { cat[k] = e[j]; cat[k].offset = (uint32_t)(off + e[j].offset); k++; }

@@ -85,8 +85,10 @@ void cart_saveload(Cart *cart, SaveLoadInfo *sli) {
    * drops the pending target, which was relative to the replaced state. */
   cart_catch_up_why(cart, 2);
   sli->func(sli, cart->ram, cart->ramSize);
-  if (cart->superfx && snes_saveload_get_version() >= 9)
+  if (cart->superfx && snes_saveload_get_version() >= 9) {
     superfx_saveload(cart->superfx, sli);
+    superfx_saveload_flight(cart->superfx, sli, snes_saveload_get_version() >= 17);
+  }
   /* Cx4 games have no battery RAM, so the block above streams nothing; the
    * coprocessor's own 8 KB of working RAM is the guest-visible state that a
    * mid-game state must carry. */

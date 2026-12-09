@@ -20,6 +20,7 @@
 typedef struct CoreBridge {
   CoreSched *s; CoreMember *m; CoreScpu *c;
   int irq_masked;                        /* -1: not handed; 0/1: the I flag the instruction started with (core_bridge_set_irq_mask) */
+  int memsel_start;                      /* -1: not handed; 0/1: the MEMSEL the block started with (core_bridge_set_memsel) */
   QmBlockDef cut;                        /* the prefix of a block that an interrupt cut (blk->def points here after a cut) */
   QmBlockMember cut_member[CORE_BRIDGE_MAX_MEMBERS];
 } CoreBridge;
@@ -35,11 +36,16 @@ typedef struct CoreMachineState {   /* what crosses at an instruction edge */
  * Without it the interpreter state's flag is used only when the instruction changes no I flag; SEI and CLI published without it fail loudly, and a block with a member that
  * changes I and a pending IRQ is refused (the members are published one by one). A pending IRQ makes the idleIRQ variant only when unmasked. */
 void core_bridge_set_irq_mask(CoreBridge *b, int masked);
+/* The MEMSEL the next published block STARTED with, handed over by the compiled code, which has already run it; valid for one publication. A block is composed at the
+ * S-CPU's MEMSEL (CoreScpu.fast), the same input per-instruction publication charges its bus rows at, and MEMSEL cannot change inside a block. If the handed value
+ * differs from the S-CPU's (a member wrote $420D), core_bridge_publish_block refuses (0, nothing published) and the caller publishes the members one by one. */
+void core_bridge_set_memsel(CoreBridge *b, int memsel);
 void core_bridge_init(CoreBridge *b, CoreSched *s, CoreMember *m, CoreScpu *c);
 static inline const uint64_t *core_bridge_next(const CoreBridge *b) { return core_sched_next_ptr(b->s); }
 static inline uint64_t core_bridge_clock(const CoreBridge *b) { return core_log_clock(b->m->log); }
-/* The compiled code's compare: nonzero when an event is due before the clock plus `len` clocks, so the slow (segmenting) path must run. */
-static inline int core_bridge_due(const CoreBridge *b, uint64_t len) { return core_bridge_clock(b) + len > *core_bridge_next(b); }
+/* The compiled code's compare: nonzero when an event is due at or before the clock plus `len` clocks, so the slow (segmenting) path must run. An event due
+ * exactly at the end is served by the unit's end row (core_scpu_publish), as at a member end inside a block. */
+static inline int core_bridge_due(const CoreBridge *b, uint64_t len) { return core_bridge_clock(b) + len >= *core_bridge_next(b); }
 
 /* addr[i]: the 24-bit address of cycle i (n = the entry's cycle count); returns the clock after the instruction, or 0 on a bad shape id. */
 uint64_t core_bridge_publish_insn(CoreBridge *b, uint32_t shape_key, unsigned extras, const uint32_t *addr, unsigned n);

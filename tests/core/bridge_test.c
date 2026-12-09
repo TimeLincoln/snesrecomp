@@ -103,7 +103,8 @@ static void test_next_compare(void) {
   Rig r; rig_init(&r, shape_model_find("bsnes"));
   CHECK(*core_bridge_next(&r.br) == ANNOUNCE_NEVER && !core_bridge_due(&r.br, 1000000));
   QmEvent e; qm_event_init(&e, &qm_event_default_ops, QM_EVENT_HALT_REFRESH, QM_PART_SCPU, 500, 40); core_sched_schedule(&r.s, &e);
-  CHECK(*core_bridge_next(&r.br) == 500 && !core_bridge_due(&r.br, 500) && core_bridge_due(&r.br, 501));
+  /* due at 500: a 499-clock unit ends before it; a 500-clock unit's end row serves it (a refresh due exactly at an instruction end lands there) */
+  CHECK(*core_bridge_next(&r.br) == 500 && !core_bridge_due(&r.br, 499) && core_bridge_due(&r.br, 500));
   rig_free(&r);
 }
 

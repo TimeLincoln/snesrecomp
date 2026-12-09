@@ -73,7 +73,7 @@ int main(void) {
   for (unsigned op = 0; op < 256; op++)
     for (unsigned k = 0; k < 2; k++) {
       if (k && !mt->mask[op]) continue;   /* both outcomes equal: one entry */
-      const SpcShape *b = &bt->shape[op][k], *m = &mt->shape[op][k];
+      const SpcShape *b = &bt->shape_bsnes[op][k], *m = &mt->shape[op][k];
       /* 1. cycles */
       /* STOP/SLEEP (EF, FF): bsnes' first execution takes 3 cycles; MesenCE's STOP is the opcode fetch alone, repeated with PC-- (2179-2193): 1 cycle (timing) */
       if (op == 0xEF || op == 0xFF) { CHECK(m->cycles == 1 && b->cycles == 3, "op %02X STOP cycles bsnes %u mesence %u", op, b->cycles, m->cycles); nstop++; continue; }
@@ -155,7 +155,7 @@ int main(void) {
   memcpy(m2, mt, sizeof *m2); m2->edge[0x3F][0][3].cut_mask = 0;
   CHECK(spc_mesence_table_hash(m2) != d->hash, "edge mask mutation changes hash");
   free(m2);
-  CHECK(spc_shape_descriptor(SNES_TIMING_REF_BSNES)->hash == 0xbe0d21ae72f0c3a9ull && spc_shape_descriptor(SNES_TIMING_REF_FPGA)->hash == 0x47e551d4ae0100b3ull, "bsnes/fpga hashes are the step-row pins of b6934599 (SPC700: step rows enter the table hashes)");
+  CHECK(spc_shape_descriptor(SNES_TIMING_REF_BSNES)->hash == 0xa83cb5d9a5d2c64full && spc_shape_descriptor(SNES_TIMING_REF_FPGA)->hash == 0x47e551d4ae0100b3ull, "bsnes/fpga hashes are the pins: bsnes re-pinned for the bsnes step order of the access placement, fpga unchanged");
 
   /* 5. event rows: values typed from the cited MesenCE lines, and the evaluators on them */
   const DevTable *em = apu_event_table(DEV_REF_MESENCE), *eb = apu_event_table(DEV_REF_BSNES);

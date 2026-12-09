@@ -22,8 +22,9 @@ enum { kRomSize = 65536, kRamSize = 65536 };
 /* The loop as it was before this change. */
 static void ref_loop(SuperFx *f) {
   unsigned guard = 0;
-  while (f->clock_credit >= 6 && guard++ < 2000000) {
-    if (f->fpga) run_one_fpga(f); else run_one_bsnes(f);
+  const int64_t floor_ = f->fpga ? 6 : 1;   /* bsnes: the GSU runs while it is behind the S-CPU and stops at the step that reaches it */
+  while (f->clock_credit >= floor_ && guard++ < 2000000) {
+    if (f->fpga) run_one_fpga(f); else sfx_run_bsnes(f, true, false);
     if (f->presentation && f->presentation->pending)
       finish_presentation_replay(f);
     if (f->ws_replay_pending)
@@ -54,6 +55,7 @@ static Rig make(const uint8_t *program, size_t n, bool fpga) {
 }
 static void destroy(Rig *r) { superfx_destroy(r->f); free(r->rom); free(r->ram); }
 static void start(Rig *r) {
+  superfx_cpu_write_io(r->f, 0x303a, 0x18);   /* the GSU waits while SCMR does not grant it ROM and RAM */
   superfx_cpu_write_io(r->f, 0x301e, 0);
   superfx_cpu_write_io(r->f, 0x301f, 0);
 }

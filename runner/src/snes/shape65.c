@@ -566,11 +566,12 @@ static const void *d_lookup(const void *tb, uint32_t key, unsigned extras) { ret
 static const QmEdge *d_edges(const void *tb, uint32_t key, unsigned extras, unsigned *n) { return shape65_edges(tb, key, extras, n); }
 static uint32_t d_length(const void *tb, uint32_t key, unsigned extras) { return shape65_length(tb, key, extras); }
 
-/* The block composition: the members' cycles in sequence with their real fetch addresses (slow ROM timing, MEMSEL 0), data and stack
+/* The block composition: the members' cycles in sequence with their real fetch addresses at the bus state `memsel` (the run-time MEMSEL, the same input
+ * per-instruction publication reads: CoreScpu.fast), data and stack
  * at the nominal WRAM speed, then the model's cut rules over the whole sequence: member boundaries come out as rows, a lagged event
  * that sees its check in a member's last cycle lands in the next member's first cycle, interrupts are only at the block's end.
  * Members with runtime extras are composed at extras 0; every row from the start of the first such member on is marked RUNTIME. */
-static unsigned d_compose(const void *tb, const QmBlockMember *m, unsigned n, QmEdge *out, unsigned cap, uint64_t *length, QmBlockLayout *lay) {
+static unsigned d_compose(const void *tb, const QmBlockMember *m, unsigned n, int memsel, QmEdge *out, unsigned cap, uint64_t *length, QmBlockLayout *lay) {
   const Shape65Table *t = tb;
   ShapeCyc cy[512]; unsigned nc = 0;
   uint32_t clk = 0, first_rt = ~0u;
@@ -581,9 +582,9 @@ static unsigned d_compose(const void *tb, const QmBlockMember *m, unsigned n, Qm
     for (unsigned c = 0; c < s->sh.n; c++) {
       const AotCycle *ac = &s->sh.c[c];
       if (ac->kind == AOT_CY_FETCH_OP || ac->kind == AOT_CY_FETCH_OPERAND)
-        len[c] = (uint8_t)shape_bus_clocks(t->model, (m[i].pc & 0xff0000u) | ((m[i].pc + ac->idx) & 0xffffu), 0);
+        len[c] = (uint8_t)shape_bus_clocks(t->model, (m[i].pc & 0xff0000u) | ((m[i].pc + ac->idx) & 0xffffu), memsel);
       else if (ac->kind == AOT_CY_INTERNAL) len[c] = t->model->internal_clocks;
-      else len[c] = (uint8_t)shape_bus_clocks(t->model, 0x7e0100u, 0);
+      else len[c] = (uint8_t)shape_bus_clocks(t->model, 0x7e0100u, memsel);
     }
     cyc_of(t->behavior, &s->sh, &cy[nc], len);
     if (lay) { lay[i].first_cycle = nc; lay[i].clock_offset = clk; lay[i].ncycles = s->sh.n; lay[i].runtime = m[i].rt_extras != 0; }

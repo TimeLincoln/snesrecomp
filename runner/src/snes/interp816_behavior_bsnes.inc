@@ -1,0 +1,33 @@
+/* interp816_behavior_bsnes.inc: the interpreter's bsnes behavior (spec 6.2i), the base of every model: today's code moved out of interp816.c. A function guarded
+ * by I816_OVERRIDE_<name> is replaced by a variant that defines the macro before including this file (interp816_behavior_mesence.inc does); every other
+ * function is inherited from here. I816_V(name) names the function for the variant being compiled. */
+
+#ifndef I816_OVERRIDE_adrIdx
+static uint32_t I816_V(adrIdx)(Interp816* cpu, uint32_t* low) {
+  uint8_t adr = interp816_readOpcode(cpu);
+  if(cpu->dp & 0xff) { cpu->cyclesUsed++; interp816_idle(cpu); } // dpr not 0: 1 extra cycle
+  interp816_idle(cpu); // indexing
+  uint32_t pl = interp816_dpAdr(cpu, adr + cpu->x), ph = interp816_dpAdr(cpu, adr + cpu->x + 1u);
+  /* Emulation mode, DL != 0: the pointer's high byte still wraps inside the page of the low byte. As bsnes does it, the
+   * sum D + dp + X is not cut to 16 bits before the page is taken, so a sum past 0xffff addresses bank 1. */
+  if(cpu->e && (cpu->dp & 0xff)) { const uint32_t sum = (uint32_t)cpu->dp + adr + cpu->x; pl = sum & 0xffffffu; ph = (sum & 0xffff00u) | ((sum + 1) & 0xff); }
+  uint16_t pointer = interp816_readWord(cpu, pl, ph);
+  *low = (cpu->db << 16) + pointer;
+  return ((cpu->db << 16) + pointer + 1) & 0xffffff;
+}
+#endif
+
+#ifndef I816_OVERRIDE_interruptP
+/* The P byte an IRQ or NMI entry pushes: in emulation mode bsnes clears the B bit (bit 4); native mode pushes P as it is. */
+static uint8_t I816_V(interruptP)(Interp816* cpu) {
+  return (uint8_t)(cpu->e ? (interp816_getFlags(cpu) & ~0x10) : interp816_getFlags(cpu));
+}
+#endif
+
+#ifndef I816_OVERRIDE_rmwInternal
+/* The internal cycle of an 8-bit read-modify-write instruction, after the read of `value` at `low`: an internal cycle, in every mode. */
+static void I816_V(rmwInternal)(Interp816* cpu, uint32_t low, uint8_t value) {
+  (void)low; (void)value;
+  interp816_idle(cpu);
+}
+#endif

@@ -25,6 +25,12 @@
 #include "saveload.h"
 
 typedef struct Interp816 Interp816;
+/* The behavior variant's entry points (spec 6.2i): chosen once at interp816_init from the behavior axis (timing_ref.h snes_behavior_ref). */
+typedef struct Interp816Ops {
+  const char *name;
+  int (*run)(Interp816 *cpu);
+  int (*replay)(Interp816 *cpu);
+} Interp816Ops;
 
 /* Caller-supplied memory bus. `mem` is opaque to the core. */
 typedef uint8_t (*Interp816ReadHandler)(void *mem, uint32_t adr);
@@ -83,6 +89,8 @@ struct Interp816 {
    * and bits 23..0 = the 24-bit address of that next slot. Consumed by the slot at that address; any other slot
    * ignores it (a request cleared by the caller leaves no stale decision). 0 = none. */
   uint32_t irqSample;
+  /* Outside the saved block: the behavior variant (set by interp816_init). */
+  const Interp816Ops *ops;
 };
 
 Interp816 *interp816_init(void *mem, Interp816ReadHandler read,

@@ -8,6 +8,9 @@
 
 const ChipClockRatio sfx_shape_ratio = { 1u, 1u };
 
+/* the core's one-instruction entry (superfx.c, under SNESRECOMP_SUPERFX_PROBE) */
+extern void sfx_probe_one(SuperFx *f);
+
 /* ---- the core's report ---- */
 typedef struct Rec { SfxItem *items; unsigned cap, n; int overflow; } Rec;
 static Rec *g_rec;
@@ -21,7 +24,7 @@ void sfx_probe_mem(SuperFx *f, uint32_t address, int write) {
   (void)f;
   if (!g_rec) return;
   if (g_rec->n >= g_rec->cap) { g_rec->overflow = 1; return; }
-  const uint8_t kind = write ? SFX_I_MEM_RAM_WRITE : ((address & 0xfe0000u) == 0x700000u ? SFX_I_MEM_RAM_READ : SFX_I_MEM_ROM_READ);
+  const uint8_t kind = write ? SFX_I_MEM_RAM_WRITE : ((address & 0xe00000u) == 0x600000u ? SFX_I_MEM_RAM_READ : SFX_I_MEM_ROM_READ);
   g_rec->items[g_rec->n++] = (SfxItem){ kind, 0, 0, 0, 0 };
 }
 
@@ -43,34 +46,40 @@ void sfx_probe_free(SfxProbe *p) { if (!p) return; superfx_destroy(p->f); free(p
 
 #define SFR_G (1u << 5)
 #define SFR_R (1u << 6)
+#define SFR_B (1u << 12)
 
 void sfx_probe_setup(SfxProbe *p, uint32_t key, unsigned extras, unsigned rom_rem, unsigned ram_rem, uint64_t *rng) {
   SuperFx *f = p->f;
   const unsigned op = key & 255, alt = (key >> 8) & 3, clsr = (key >> 10) & 1, ms0 = (key >> 11) & 1, md = (key >> 12) & 3;
-  const unsigned fetch = extras & 3, pix = (extras >> 2) & 3, dreg14 = (extras >> 4) & 1;
+  const unsigned fetch = extras & 3, pix = (extras >> 2) & 3, dreg14 = (extras >> 4) & 1, with_b = (extras >> 5) & 1, ext = (extras >> 6) & 15, r14mod = (extras >> 10) & 1;
   superfx_reset(f);
-  for (unsigned i = 0; i < 4096; i++) p->rom[rnd32(rng) & 0xfffff] = (uint8_t)rnd32(rng);
-  for (unsigned i = 0; i < 4096; i++) p->ram[rnd32(rng) & 0xffff] = (uint8_t)rnd32(rng);
+  for (unsigned i = 0; i < 64; i++) p->rom[rnd32(rng) & 0xfffff] = (uint8_t)rnd32(rng);
+  for (unsigned i = 0; i < 64; i++) p->ram[rnd32(rng) & 0xffff] = (uint8_t)rnd32(rng);
   for (unsigned i = 0; i < 16; i++) f->r[i].data = (uint16_t)rnd32(rng);
-  f->clsr = (uint8_t)clsr; f->cfgr = ms0 ? 0x20 : 0; f->scmr = (uint8_t)md;
+  f->clsr = (uint8_t)clsr; f->cfgr = ms0 ? 0x20 : 0; f->scmr = (uint8_t)(md | 0x18);   /* RON and RAN granted: the GSU does not wait */
   f->por = 1; f->colr = (uint8_t)(1 + rnd32(rng) % 14); f->scbr = (uint8_t)(rnd32(rng) & 0x3f);
   f->rombr = (uint8_t)(rnd32(rng) & 0x3f); f->rambr = (uint8_t)(rnd32(rng) & 1);
-  f->sfr = (uint16_t)(SFR_G | (alt << 8));
+  f->sfr = (uint16_t)(SFR_G | (alt << 8) | (with_b ? SFR_B : 0));
   f->pipeline = (uint8_t)op;
   f->sreg = (uint8_t)(rnd32(rng) & 15); { unsigned d = rnd32(rng) % 15; f->dreg = (uint8_t)(dreg14 ? 14 : (d >= 14 ? 13 : d)); }
-  /* the fetch source of the next opcode (and of the operand bytes behind it, in the same line) */
-  const uint16_t line = (uint16_t)(0x20 + (rnd32(rng) % 0x18) * 16), in = (uint16_t)(rnd32(rng) % 9);
+  /* the program-stream reads r1, r2, r3: r1's source, and the extras' crossing into another line / past the window / a RAM fill kind */
+  unsigned at, unc, ramk; sfx_ext_decode(ext, &at, &unc, &ramk);
+  if (fetch == SFX_FETCH_ROM || fetch == SFX_FETCH_RAM) at = 0;
+  const unsigned line = at == 0 ? 0x20 + (rnd32(rng) % 0x18) * 16 : (unc ? 31u : rnd32(rng) % 30u) * 16;
+  const unsigned in = at == 0 ? rnd32(rng) % 9 : (at == 2 ? 15u : 14u);
   f->cbr = 0x1000;
   for (unsigned i = 0; i < 512; i++) f->cache[i] = (uint8_t)rnd32(rng);
   if (fetch == SFX_FETCH_HIT || fetch == SFX_FETCH_FILL) {
-    f->pbr = (uint8_t)(rnd32(rng) % 0x60);
+    f->pbr = (uint8_t)(ramk ? 0x60 + rnd32(rng) % 0x20 : rnd32(rng) % 0x60);
     f->r[15].data = (uint16_t)(0x1000 + line + in);
     for (unsigned i = 0; i < 32; i++) f->cache_valid[i] = fetch == SFX_FETCH_HIT;
+    if (at && !unc) f->cache_valid[((line + in) >> 4) + 1] = false;   /* the line r2/r3 moves to is not filled */
   } else {
     f->pbr = fetch == SFX_FETCH_ROM ? (uint8_t)(rnd32(rng) % 0x60) : 0x70;
     f->r[15].data = (uint16_t)(0x4000 + line + in);
   }
   f->pipeline_pc = ((uint32_t)f->pbr << 16) | f->r[15].data;
+  if (r14mod) f->r[14].modified = true;
   /* the pixel cache against the pixel PLOT / RPIX address */
   const uint8_t x = (uint8_t)f->r[1].data, y = (uint8_t)f->r[2].data;
   const uint16_t off = (uint16_t)((y << 5) + (x >> 3));
@@ -87,7 +96,7 @@ void sfx_probe_setup(SfxProbe *p, uint32_t key, unsigned extras, unsigned rom_re
 int sfx_probe_run(SfxProbe *p, SfxItem *items, unsigned cap, unsigned *n, unsigned *cost, unsigned *rom_after, unsigned *ram_after) {
   Rec r = { items, cap, 0, 0 };
   g_rec = &r;
-  superfx_sync(p->f, 0);
+  sfx_probe_one(p->f);
   g_rec = NULL;
   if (r.overflow) return 0;
   *n = r.n; *cost = (unsigned)(6 - p->f->clock_credit);
@@ -105,11 +114,17 @@ static uint64_t shape_hash_items(const SfxItem *it, unsigned n, const SfxShape *
 
 uint64_t sfx_shape_table_hash(const SfxShapeTable *t) {
   uint64_t h = CHIP_FNV_INIT;
-  h = chip_fnv(h, t->which, 1);
-  for (uint32_t k = 0; k < SFX_KEYS; k++) for (unsigned x = 0; x < SFX_EXTRAS; x++) {
-    const SfxShape *s = &t->shape[t->index[k][x]];
-    h = chip_fnv(h, shape_hash_items(&t->pool[s->first], s->n, s), 8);
+  uint64_t *sh = malloc(sizeof(uint64_t) * (t->nshape ? t->nshape : 1));   /* each shape's hash once, then one step per (key, extras) */
+  for (unsigned i = 0; i < t->nshape; i++) {
+    sh[i] = shape_hash_items(&t->pool[t->shape[i].first], t->shape[i].n, &t->shape[i]);
+    if (t->edge) for (unsigned e = 0; e < t->edge_n[i]; e++) {   /* the step edge rows */
+      const QmEdge *q = &t->edge[t->edge_first[i] + e];
+      sh[i] = chip_fnv(sh[i], q->offset, 4); sh[i] = chip_fnv(sh[i], q->cut_mask, 8); sh[i] = chip_fnv(sh[i], q->back, 4); sh[i] = chip_fnv(sh[i], q->flags, 4);
+    }
   }
+  h = chip_fnv(h, t->which, 1);
+  for (uint32_t k = 0; k < SFX_KEYS; k++) for (unsigned x = 0; x < SFX_EXTRAS; x++) h = chip_fnv(h, sh[t->index[k][x]], 8);
+  free(sh);
   return h;
 }
 
@@ -178,58 +193,123 @@ unsigned sfx_shape_eval(const SfxShapeTable *t, const SfxShape *s, unsigned rom_
   return n;
 }
 
+/* Probe one (key, extras) three times (idle buffers, ROM buffer busy, RAM unit busy) and intern its shape; returns the shape id, or -1 on failure. */
+static int probe_entry(SfxShapeTable *t, SfxProbe *p, uint32_t key, unsigned x, unsigned *fails) {
+  SfxItem idle[256], rrom[256], rram[256];
+  unsigned ni, nrom, nram, cost0, costr, costa, ra0, aa0, ra1, aa1, ra2, aa2;
+  const uint64_t seed = 0x9e3779b97f4a7c15ull ^ ((uint64_t)key * 0x9e3779b1u + x * 0x85ebca6bu + 1);
+  uint64_t r1 = seed;
+  sfx_probe_setup(p, key, x, 0, 0, &r1);   if (!sfx_probe_run(p, idle, 256, &ni, &cost0, &ra0, &aa0)) return -1;
+  r1 = seed; sfx_probe_setup(p, key, x, 100, 0, &r1); if (!sfx_probe_run(p, rrom, 256, &nrom, &costr, &ra1, &aa1)) return -1;
+  r1 = seed; sfx_probe_setup(p, key, x, 0, 100, &r1); if (!sfx_probe_run(p, rram, 256, &nram, &costa, &ra2, &aa2)) return -1;
+  SfxItem mrom[257], mram[257]; memset(mrom, 0, sizeof mrom); memset(mram, 0, sizeof mram);
+  const int okr = merge(idle, ni, rrom, nrom, 1, 100, mrom), oka = merge(idle, ni, rram, nram, 0, 100, mram);
+  if (!okr || !oka) { if ((*fails)++ < 6) fprintf(stderr, "sfx merge fail key %05X x %u (rom %d ram %d)\n", key, x, okr, oka); return -1; }
+  /* the shape: idle items with SYNC markers before the items the core waits at */
+  SfxItem tmp[600]; unsigned n = 0; SfxShape s; memset(&s, 0, sizeof s);
+  for (unsigned i = 0; i <= ni; i++) {
+    if (mrom[i].kind) { tmp[n++] = (SfxItem){ SFX_I_SYNC_ROM, 0, 0, mrom[i].drain, (uint8_t)(mrom[i].alt != 0) }; s.has_sync_rom = 1; }
+    if (mram[i].kind) { tmp[n++] = (SfxItem){ SFX_I_SYNC_RAM, 0, 0, mram[i].drain, 0 }; s.has_sync_ram = 1; }
+    if (i < ni) { tmp[n] = idle[i]; if (mrom[i].alt) tmp[n].alt = mrom[i].alt; if (idle[i].kind == SFX_I_STEP) s.fixed_total = (uint16_t)(s.fixed_total + idle[i].clocks); n++; }
+  }
+  s.rom_after = (uint8_t)ra0; s.ram_after = (uint8_t)aa0;
+  s.rom_drain = (uint8_t)(100 - ra1); s.ram_drain = (uint8_t)(100 - aa2);
+  /* intern: identical shapes share one entry */
+  unsigned id = 0;
+  for (; id < t->nshape; id++) {
+    const SfxShape *e = &t->shape[id];
+    if (e->n == n && !memcmp(&t->pool[e->first], tmp, n * sizeof(SfxItem)) && e->rom_after == s.rom_after && e->ram_after == s.ram_after &&
+        e->rom_drain == s.rom_drain && e->ram_drain == s.ram_drain) break;
+  }
+  if (id == t->nshape) {
+    if (t->npool + n > SFX_POOL_MAX || t->nshape >= 65535) return -1;
+    s.first = t->npool; s.n = (uint16_t)n;
+    memcpy(&t->pool[t->npool], tmp, n * sizeof(SfxItem)); t->npool += n;
+    t->shape[t->nshape++] = s;
+  }
+  return (int)id;
+}
+
+/* Which extras fields can change this key's shape (found by probing a base context with the field on and off), so that the 2048 extras of a key
+ * are probed only where they differ: an extras whose irrelevant fields are cleared has the same shape as the entry itself. The independent model
+ * test (superfx_bsnes_source_test) checks every entry, aliased or probed, against the bsnes rules, so a wrong relevance would show there. */
+typedef struct { uint8_t pix, d14, b, r14mod; uint16_t ext_mask[2]; /* ext values that matter, for fetch HIT and FILL */ } Relevance;
+
+/* The step edge rows of every shape (see superfx_shapes.h). Offsets are the stored STEPs' clocks (idle buffers). */
+static void sfx_build_edges(SfxShapeTable *t) {
+  unsigned rows = 0;
+  for (unsigned i = 0; i < t->nshape; i++) { unsigned steps = 0; for (unsigned j = 0; j < t->shape[i].n; j++) steps += t->pool[t->shape[i].first + j].kind == SFX_I_STEP; rows += 1 + steps; }
+  t->edge = malloc(sizeof(QmEdge) * (rows ? rows : 1)); t->edge_first = malloc(sizeof(uint32_t) * (t->nshape ? t->nshape : 1)); t->edge_n = malloc(sizeof(uint16_t) * (t->nshape ? t->nshape : 1));
+  const int stepwise = t->which == SNES_TIMING_REF_BSNES;   /* bsnes yields after every step; the fpga core runs an instruction whole */
+  const uint64_t mask = stepwise ? QM_EVENT_BIT(QM_EVENT_ANNOUNCE) : 0;
+  uint32_t at = 0;
+  for (unsigned i = 0; i < t->nshape; i++) {
+    const SfxShape *s = &t->shape[i];
+    t->edge_first[i] = at;
+    t->edge[at++] = (QmEdge){ 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };
+    unsigned cum = 0, ne = 1;
+    for (unsigned j = 0; j < s->n; j++) {
+      const SfxItem *it = &t->pool[s->first + j];
+      if (it->kind != SFX_I_STEP) continue;
+      cum += it->clocks;
+      if (cum < s->fixed_total) { t->edge[at++] = (QmEdge){ cum, mask, 0, QM_EDGE_RUNTIME | (stepwise ? QM_EDGE_BEFORE_ACCESS : 0u) }; ne++; }
+      else if (stepwise) { t->edge[at++] = (QmEdge){ cum, mask, 0, QM_EDGE_RUNTIME | QM_EDGE_BEFORE_ACCESS }; ne++; }   /* the last step: the instruction's own effect follows it */
+    }
+    t->edge_n[i] = (uint16_t)ne;
+  }
+}
+
 SfxShapeTable *sfx_shape_table_build(SnesTimingRef ref) {
   SfxShapeTable *t = calloc(1, sizeof *t);
   t->pool = malloc(sizeof(SfxItem) * SFX_POOL_MAX);
   t->shape = malloc(sizeof(SfxShape) * 65535);
   t->which = ref;
   SfxProbe *p = sfx_probe_new(ref);
-  uint64_t rng = 0x9e3779b97f4a7c15ull;
   int ok = 1;
   unsigned fails = 0;
-  for (uint32_t key = 0; key < SFX_KEYS && ok; key++)
+  static int32_t memo[SFX_EXTRAS];
+  for (uint32_t key = 0; key < SFX_KEYS && ok; key++) {
+    for (unsigned x = 0; x < SFX_EXTRAS; x++) memo[x] = -1;
+#define ID(x) (memo[(x)] >= 0 ? memo[(x)] : (memo[(x)] = probe_entry(t, p, key, (x), &fails)))
+#define FAILED(x) (ID(x) < 0)
+    Relevance rl; memset(&rl, 0, sizeof rl);
+    for (unsigned f = 0; f < 2 && ok; f++) {                 /* fetch HIT, FILL */
+      const unsigned base = sfx_extras_full(f, 0, 0, 0, 0, 0);
+      if (FAILED(base)) { ok = 0; break; }
+      for (unsigned pix = 1; pix < SFX_PIXES; pix++) { const unsigned x = base | pix << 2; if (FAILED(x)) { ok = 0; break; } rl.pix |= ID(x) != ID(base); }
+      for (unsigned b = 0; b < 2; b++) for (unsigned d = 0; d < 2; d++) {
+        const unsigned x0 = base | d << 4 | b << 5;
+        if (FAILED(x0)) { ok = 0; break; }
+        if (!d) { const unsigned x1 = x0 | 1u << 4; if (FAILED(x1)) { ok = 0; break; } rl.d14 |= ID(x1) != ID(x0); }
+        if (!b) { const unsigned x1 = x0 | SFX_X_WITH_B; if (FAILED(x1)) { ok = 0; break; } rl.b |= ID(x1) != ID(x0); }
+      }
+      { const unsigned x1 = base | SFX_X_R14MOD; if (FAILED(x1)) { ok = 0; break; } rl.r14mod |= ID(x1) != ID(base); }
+      for (unsigned e = 1; e < SFX_EXTS && ok; e++) { const unsigned x = base | e << 6; if (FAILED(x)) { ok = 0; break; } if (ID(x) != ID(base)) rl.ext_mask[f] |= 1u << e; }
+    }
+    if (!ok) break;
     for (unsigned x = 0; x < SFX_EXTRAS && ok; x++) {
-      SfxItem idle[256], rrom[256], rram[256];
-      unsigned ni, nrom, nram, cost0, costr, costa, ra0, aa0, ra1, aa1, ra2, aa2;
-      const uint64_t seed = rng; uint64_t r1 = seed;
-      sfx_probe_setup(p, key, x, 0, 0, &r1);   if (!sfx_probe_run(p, idle, 256, &ni, &cost0, &ra0, &aa0)) { ok = 0; break; }
-      r1 = seed; sfx_probe_setup(p, key, x, 100, 0, &r1); if (!sfx_probe_run(p, rrom, 256, &nrom, &costr, &ra1, &aa1)) { ok = 0; break; }
-      r1 = seed; sfx_probe_setup(p, key, x, 0, 100, &r1); if (!sfx_probe_run(p, rram, 256, &nram, &costa, &ra2, &aa2)) { ok = 0; break; }
-      rng = r1 ^ (key * 0x9e3779b1u + x);
-      SfxItem mrom[257], mram[257]; memset(mrom, 0, sizeof mrom); memset(mram, 0, sizeof mram);
-      const int okr = merge(idle, ni, rrom, nrom, 1, 100, mrom), oka = merge(idle, ni, rram, nram, 0, 100, mram);
-      if (!okr || !oka) { if (fails++ < 6) fprintf(stderr, "sfx merge fail key %05X x %u (rom %d ram %d)\n", key, x, okr, oka); ok = 0; break; }
-      /* the shape: idle items with SYNC markers before the items the core waits at */
-      SfxItem tmp[600]; unsigned n = 0; SfxShape s; memset(&s, 0, sizeof s);
-      for (unsigned i = 0; i <= ni; i++) {
-        if (mrom[i].kind) { tmp[n++] = (SfxItem){ SFX_I_SYNC_ROM, 0, 0, mrom[i].drain, (uint8_t)(mrom[i].alt != 0) }; s.has_sync_rom = 1; }
-        if (mram[i].kind) { tmp[n++] = (SfxItem){ SFX_I_SYNC_RAM, 0, 0, mram[i].drain, 0 }; s.has_sync_ram = 1; }
-        if (i < ni) { tmp[n] = idle[i]; if (mrom[i].alt) tmp[n].alt = mrom[i].alt; if (idle[i].kind == SFX_I_STEP) s.fixed_total = (uint16_t)(s.fixed_total + idle[i].clocks); n++; }
-      }
-      s.rom_after = (uint8_t)ra0; s.ram_after = (uint8_t)aa0;
-      s.rom_drain = (uint8_t)(100 - ra1); s.ram_drain = (uint8_t)(100 - aa2);
-      /* intern: identical shapes share one entry */
-      unsigned id = 0;
-      for (; id < t->nshape; id++) {
-        const SfxShape *e = &t->shape[id];
-        if (e->n == n && !memcmp(&t->pool[e->first], tmp, n * sizeof(SfxItem)) && e->rom_after == s.rom_after && e->ram_after == s.ram_after &&
-            e->rom_drain == s.rom_drain && e->ram_drain == s.ram_drain) break;
-      }
-      if (id == t->nshape) {
-        if (t->npool + n > SFX_POOL_MAX || t->nshape >= 65535) { ok = 0; break; }
-        s.first = t->npool; s.n = (uint16_t)n;
-        memcpy(&t->pool[t->npool], tmp, n * sizeof(SfxItem)); t->npool += n;
-        t->shape[t->nshape++] = s;
-      }
+      const unsigned fetch = x & 3, pix = (x >> 2) & 3, d14 = (x >> 4) & 1, b = (x >> 5) & 1, ext = (x >> 6) & 15, r14 = (x >> 10) & 1;
+      unsigned c = fetch;
+      if (rl.pix) c |= pix << 2;
+      if (rl.d14) c |= d14 << 4;
+      if (rl.b) c |= b << 5;
+      if (fetch < 2 && ext < SFX_EXTS && ((rl.ext_mask[fetch] >> ext) & 1)) c |= ext << 6;
+      if (rl.r14mod) c |= r14 << 10;
+      const int id = ID(c);
+      if (id < 0) { ok = 0; break; }
       t->index[key][x] = (uint16_t)id;
     }
+#undef ID
+#undef FAILED
+  }
   sfx_probe_free(p);
   if (!ok) { sfx_shape_table_free(t); return NULL; }
+  sfx_build_edges(t);
   t->hash = sfx_shape_table_hash(t);
   return t;
 }
 
-void sfx_shape_table_free(SfxShapeTable *t) { if (!t) return; free(t->pool); free(t->shape); free(t); }
+void sfx_shape_table_free(SfxShapeTable *t) { if (!t) return; free(t->pool); free(t->shape); free(t->edge); free(t->edge_first); free(t->edge_n); free(t); }
 
 static SfxShapeTable *g_table[2];
 const SfxShapeTable *sfx_shape_table(SnesTimingRef ref) {
@@ -241,13 +321,12 @@ const SfxShape *sfx_shape_lookup(const SfxShapeTable *t, uint32_t key, unsigned 
 }
 const SfxItem *sfx_shape_items(const SfxShapeTable *t, const SfxShape *s) { return &t->pool[s->first]; }
 
-/* A chip core runs an instruction whole: the only edge is the instruction boundary (spec 5.7), in the QmEdge row format. */
-static const QmEdge kEdge = { 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };
 const QmEdge *sfx_shape_edges(const void *table, uint32_t key, unsigned extras, unsigned *n) {
-  (void)table;
+  const SfxShapeTable *t = table;
   if (key >= SFX_KEYS || extras >= SFX_EXTRAS) return NULL;
-  *n = 1;
-  return &kEdge;
+  const unsigned i = t->index[key][extras];
+  *n = t->edge_n[i];
+  return &t->edge[t->edge_first[i]];
 }
 static const void *desc_lookup(const void *table, uint32_t key, unsigned extras) { return sfx_shape_lookup(table, key, extras); }
 static uint32_t desc_length(const void *table, uint32_t key, unsigned extras) {

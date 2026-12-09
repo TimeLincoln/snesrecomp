@@ -199,11 +199,13 @@ static void idle_choose(void *ctx, QmUnit *u, QmEvent *const *held, unsigned nhe
   if (take && !retarget_variant(x->c)) { x->failed = 1; core_fail("S-CPU: the idleIRQ variant does not match the shape table entry"); }
 }
 
-/* Publish the prepared unit: the one compare. Nothing scheduled before its end: publish whole (an interrupt that the last cycle's start samples is due before the
- * end, so an unarmed-by-time unit is never the variant); otherwise the segment driver, with the variant chosen after the halts before the last cycle are placed. */
+/* Publish the prepared unit: the one compare. Nothing scheduled at or before its end: publish whole (an interrupt that the last cycle's start samples is due before
+ * the end, so an unarmed-by-time unit is never the variant); otherwise the segment driver, with the variant chosen after the halts before the last cycle are placed.
+ * An event due exactly AT the end is not past the unit: the end row serves it (a refresh: the step that ends there sees it, as at every other cycle end), so it
+ * takes the slow path's end rule, the same landing as a member end inside a block. */
 uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c) {
   QmUnit *u = &c->unit.insn.unit;
-  if (qm_unit_end(u) <= s->next) {
+  if (qm_unit_end(u) < s->next) {
     QmSink sink = core_log_sink(m->log);
     qm_unit_resume(u, &sink);
     core_part_sync(m->p, m->log);

@@ -156,6 +156,16 @@ echo "=== shapes: the mesence 65816 cycle lists vs an independent model of Mesen
     "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" -o "$OUT/mesence_scpu_shapes_test" "$RLIB_CORE" -lm
 "$OUT/mesence_scpu_shapes_test"
 
+echo "=== shapes: behavior-variant keys (65816 keys whose access sequence differs between behavior models; timing ignored) ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/shape65_variants_test.c" "$ROOT/runner/src/snes/shape65_variants.c" \
+    "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
+    "$ROOT/runner/src/snes/interp816.c" -o "$OUT/shape65_variants_test" "$RLIB_CORE" -lm
+"$OUT/shape65_variants_test"
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 -DS65V_MAIN "${INC[@]}" -I "$ROOT/runner/src/snes/queue" "$ROOT/runner/src/snes/shape65_variants.c" "$ROOT/runner/src/snes/shape65.c" \
+    "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" \
+    -o "$OUT/shape65_variant_keys" "$RLIB_CORE" -lm
+"$OUT/shape65_variant_keys" > "$OUT/shape65_variant_keys.txt"   # the generator's list (one line per key); the count goes to stderr
+
 echo "=== shapes: the mesence cut rules (HDMA, DMA, refresh, IRQ/NMI) vs a simulation of MesenCE's mechanism ==="
 "$CC" -std=gnu11 -Wall -Wextra -O1 "${INC[@]}" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/mesence_cut_rules_test.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/shape65.c" \
     "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" -o "$OUT/mesence_cut_rules_test" "$RLIB_CORE" -lm

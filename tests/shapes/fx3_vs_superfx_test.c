@@ -6,7 +6,7 @@
  *   MULT      MULT/UMULT extra step 2 (1 with MS0) regardless of CLSR (Gsu.Instructions.cpp:307)
  *   LMULT     FMULT/LMULT with DREG = R14: the ROM buffer starts at the R14 write and the step after it completes it inside the instruction (Gsu.cpp:382-392)
  *   RPIX      the plane read comes before its step (Gsu.Instructions.cpp:648-649), placement only
- * Counted per reference over the entries without the WITH-prefix bit (the Super FX table has none). Behavior = the Game Pak access sequence
+ * Counted per reference over the FX3 extras (64: fetch, pix, dreg14, WITH flag B). The Super FX table has the same low six bits since it keys B too (G1), so both halves compare; the totals are exactly twice the earlier (B-clear) counts: B changes no difference. The Super FX extras beyond those six (line crossing, RAM fills, R14 re-arm) have no FX3 counterpart and are not compared. Behavior = the Game Pak access sequence
  * differs (spec 6.2a); timing = same accesses, other lengths or placement.
  */
 #include <stdint.h>
@@ -38,13 +38,13 @@ static int explained(uint32_t key, unsigned x) {
 }
 
 int main(void) {
-  static const struct { unsigned total, behavior, timing, unexplained; } golden[2] = { { 150848, 768, 150080, 0 }, { 226688, 43776, 182912, 0 } };
+  static const struct { unsigned total, behavior, timing, unexplained; } golden[2] = { { 301696, 1536, 300160, 0 }, { 453376, 87552, 365824, 0 } };
   const Fx3ShapeTable *f = fx3_shape_table();
   for (int ref = 0; ref < 2; ref++) {
     const SfxShapeTable *s = sfx_shape_table((SnesTimingRef)ref);
     unsigned total = 0, beh = 0, tim = 0, unexpl = 0, bad_explained_ident = 0;
     for (uint32_t k = 0; k < SFX_KEYS; k++)
-      for (unsigned x = 0; x < SFX_EXTRAS; x++) {
+      for (unsigned x = 0; x < FX3_EXTRAS; x++) {
         SfxItem a[400], b[400]; unsigned ta, tb, r, r2;
         const unsigned na = fx3_shape_eval(f, fx3_shape_lookup(f, k, x), 0, 0, a, 400, &ta, &r, &r2);
         const unsigned nb = sfx_shape_eval(s, sfx_shape_lookup(s, k, x), 0, 0, b, 400, &tb, &r, &r2);

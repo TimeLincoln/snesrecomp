@@ -70,7 +70,7 @@ static void check_ref(SnesTimingRef ref, unsigned long long golden) {
     QmBlockMember mem[8]; for (unsigned i = 0; i < nmem; i++) mem[i] = (QmBlockMember){ kBlock[i], i, 0 };
     const QmBlockDef def = { QM_BLK_AOT_ROM, QM_BLKV_NONE, 0, mem, (uint16_t)nmem };
     QmEdge out[16], cat[16]; uint64_t blen = 0, off = 0; unsigned k = 0;
-    const unsigned nc = qm_block_compose_edges(d, &def, out, 16, &blen, NULL);
+    const unsigned nc = qm_block_compose_edges(d, &def, 0, out, 16, &blen, NULL);
     for (unsigned i = 0; i < nmem; i++) {
       unsigned n = 0; const QmEdge *e = d->edges(d->table, kBlock[i], 0, &n);
       for (unsigned j = 0; j < n; j++) { cat[k] = e[j]; cat[k].offset = (uint32_t)(off + e[j].offset); k++; }

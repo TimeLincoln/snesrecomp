@@ -253,7 +253,22 @@ int main(void) {
   const QmShapeTable *d = fx3_shape_descriptor();
   CHECK(d && d->cls == QM_SHAPE_INSN && !strcmp(d->name, "fx3") && d->hash == t->hash && d->table == t && d->count == FX3_KEYS, "descriptor");
   unsigned ne = 0; const QmEdge *e = d->edges(d->table, sfx_key(0x10, 0, 0, 0, 0), 0, &ne);
-  CHECK(e && ne == 1 && e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT && e[0].back == 0 && e[0].flags == QM_EDGE_MEMBER_END, "edges: the instruction boundary only");
+  CHECK(e && ne >= 1 && e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT && e[0].back == 0 && e[0].flags == QM_EDGE_MEMBER_END, "edges: the start row");
+  /* step edges (spec 5.3), MesenCE: Gsu::Run tests the target between instructions only (Gsu.cpp:131-133), so the rows after each stored STEP are not cuttable
+   * (empty mask), and they carry QM_EDGE_RUNTIME (a buffer wait before them moves them). Rebuilt here from the stored items for every entry; the row format
+   * is the one of the mesence non-FX3 GSU table, so the two tables' rows do not diverge. The FX3 hash does not include them. */
+  { unsigned bad = 0, multi = 0;
+    for (uint32_t k = 0; k < FX3_KEYS; k += 3) for (unsigned x = 0; x < FX3_EXTRAS; x++) {
+      const Fx3Shape *sh = fx3_shape_lookup(t, k, x); const SfxItem *it = fx3_shape_items(t, sh);
+      QmEdge want[64]; unsigned nw = 0, cum = 0;
+      want[nw++] = (QmEdge){ 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };
+      for (unsigned i = 0; i < sh->n; i++) if (it[i].kind == SFX_I_STEP) { cum += it[i].clocks; if (cum < sh->fixed_total) want[nw++] = (QmEdge){ cum, 0, 0, QM_EDGE_RUNTIME }; }
+      unsigned n2 = 0; const QmEdge *g = d->edges(d->table, k, x, &n2);
+      int ok = g && n2 == nw;
+      for (unsigned i = 0; ok && i < n2; i++) ok = g[i].offset == want[i].offset && g[i].cut_mask == want[i].cut_mask && g[i].back == want[i].back && g[i].flags == want[i].flags;
+      bad += !ok; multi += n2 > 1;
+    }
+    CHECK(!bad && multi > 1000, "step edges: %u entries differ, %u with several rows", bad, multi); }
   CHECK(d->lookup(d->table, FX3_KEYS, 0) == NULL, "descriptor lookup out of range");
 
   /* the registry: its own device, a subclass of "gsu", one source for both references, experimental as data */
