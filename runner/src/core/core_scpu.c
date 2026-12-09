@@ -301,12 +301,12 @@ uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
    * (core_publish_unit), the first other event without an edge ends it, an edge after the point ends it. With the owner's dry hook (a board)
    * each halt is taken and applied as publication will (no bus effects; the owner snapshots its state and the scheduler and puts them back):
    * its length is then the one publication gives it (alignment, the preempted cycle: the provisional unit's u->cyc there, the halts it
-   * takes inside it), and the events it takes are not seen again. Without one the length is asked placed at its edge. */
+   * takes inside it), and the events it takes are not seen again. Without one the length is asked placed at its edge. The walk changes nothing
+   * until it takes its first event: the snapshot is taken just before that, and put back only when taken (most accesses take none). */
   CoreSched *s = c->step_sched;
   QmUnit *q = &u->insn.unit;
   const int dry = c->dry_hook != NULL;
   unsigned snaps = 0, taken = 0;
-  if (dry) { c->dry_hook(c->dry_ctx, 1); snaps++; }
   for (unsigned i = 0; i < s->npend;) {
     QmEvent *ev = s->pend[i];
     if (ev->due >= qm_unit_end(q)) break;
@@ -320,7 +320,7 @@ uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
     const int halt = qm_is_halt(&ev->base);
     uint64_t len;
     if (dry) {
-      taken++;
+      if (!taken++) { c->dry_hook(c->dry_ctx, 1); snaps++; }
       core_sched_cancel(s, ev);
       qm_place(&ev->base, edge, ev->base.length);
       QmSink sink = { NULL, discard_entry };
@@ -336,7 +336,7 @@ uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
     q->inserted += len;
     if (CORE_CHECK && halt) note_prediction(c, ev, due, edge, len);
   }
-  if (dry) c->dry_hook(c->dry_ctx, 0);
+  if (snaps) c->dry_hook(c->dry_ctx, 0);
   const uint64_t clock = c->step_start + q->inserted + at + point;
   if (CORE_CHECK && dry) {
     c->dry_calls[taken != 0]++; c->dry_snaps[taken != 0] += snaps;
