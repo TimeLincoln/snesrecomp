@@ -119,3 +119,32 @@ def test_shards_part_labels_and_build_measures(tmp_path):
     assert m["compile_seconds"] >= 0 and m["max_child_rss_kb"] > 0
     syms = subprocess.run(["nm", "-D", "--defined-only", os.path.join(out, "ce_module.so")], capture_output=True, text=True, check=True).stdout.split()
     assert "ce_module" in syms
+
+
+
+def module_c(out: str) -> str:
+    rep = json.load(open(os.path.join(out, "build.json")))
+    return "".join(open(os.path.join(out, f)).read() for f in rep["module"]["c_files"])
+
+
+def test_force_lle_ignored_on_vector_entries(tmp_path):
+    """A cfg force_lle on a CPU vector target (reset; the NMI as its execution mirror) is ignored: the target is analyzed and compiled as a root,
+    and each one is printed and listed in build.json."""
+    r, out, _ = build(tmp_path, "--no-so", cfg="force_lle 008000\nforce_lle 808040\n")
+    assert r.returncode == 0, r.stderr + r.stdout
+    rep = json.load(open(os.path.join(out, "build.json")))
+    assert rep["vector_entries"] == {"force_lle_ignored": 2, "pc24": [0x8000, 0x8040]}
+    assert rep["frontend"]["vector_entries"] == rep["vector_entries"]
+    assert "force_lle ignored on vector entry $008000" in r.stdout and "force_lle ignored on vector entry $008040" in r.stdout
+    c = module_c(out)
+    assert "008000" in c and "008020" in c and "008040" in c
+    assert rep["frontend"]["reasons"]["instructions"] == {} and rep["frontend"]["variants"]["interpreted"] == 0
+
+
+def test_force_lle_elsewhere_stays(tmp_path):
+    """force_lle on code no vector points at (the JSR target $8020) is honored: interpreted, nothing reported."""
+    r, out, _ = build(tmp_path, "--no-so", cfg="force_lle 008020\n")
+    assert r.returncode == 0, r.stderr + r.stdout
+    rep = json.load(open(os.path.join(out, "build.json")))
+    assert rep["vector_entries"] == {"force_lle_ignored": 0, "pc24": []} and "force_lle ignored" not in r.stdout
+    assert rep["frontend"]["reasons"]["instructions"].get("lle_only", 0) > 0 and "008020" not in module_c(out)

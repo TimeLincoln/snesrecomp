@@ -15,6 +15,8 @@
  *     field's picture differs; with a module (per instruction and merged) the fields drawn, each field's pixels, the picture hash and the end state
  *     equal the interpreted run's with video on, the per-line reference agrees (verify), and the CLI with --module and --dump-frame writes the
  *     interpreted run's picture.
+ * A second module is built with a cfg that forces the reset and NMI entries interpreted (force_lle, as the old pipeline's cfgs do): the new
+ * pipeline ignores force_lle on vector targets, so the same checks hold for it, and the NMI handler runs compiled.
  * IH_ROOT (the tree) and RC_WORK (a work directory) come from the build; the harness exports the glue (ce_*) the module resolves. */
 #include <dlfcn.h>
 #include <stdio.h>
@@ -90,16 +92,26 @@ static uint8_t *make_rom(void) {
   return rom;
 }
 
-static const CeModule *build_module(const uint8_t *rom, char *rom_path, size_t cap) {
-  char out[600], cmd[2000], so[700];
+/* The module of `rom` built into RC_WORK/<sub>; `cfg` (NULL: none): the text of a bank00.cfg after its bank line. */
+static const CeModule *build_module(const uint8_t *rom, char *rom_path, size_t cap, const char *sub, const char *cfg) {
+  char out[600], cmd[2000], so[700], cfgdir[600], cfgarg[700] = "";
   mkdir(RC_WORK, 0755);
   snprintf(rom_path, cap, "%s/rom.sfc", RC_WORK);
   FILE *f = fopen(rom_path, "wb");
   if (!f || fwrite(rom, 1, ROM_SIZE, f) != ROM_SIZE) { if (f) fclose(f); fprintf(stderr, "cannot write %s\n", rom_path); return NULL; }
   fclose(f);
-  snprintf(out, sizeof out, "%s/build", RC_WORK);
-  snprintf(cmd, sizeof cmd, "python3 -I %s/tools/newcore_build.py --rom %s --out-dir %s > %s/build.log 2>&1", IH_ROOT, rom_path, out, RC_WORK);
-  if (system(cmd) != 0) { fprintf(stderr, "build failed: see %s/build.log\n", RC_WORK); return NULL; }
+  if (cfg) {
+    snprintf(cfgdir, sizeof cfgdir, "%s/%s-cfg", RC_WORK, sub);
+    mkdir(cfgdir, 0755);
+    char bank[700]; snprintf(bank, sizeof bank, "%s/bank00.cfg", cfgdir);
+    FILE *c = fopen(bank, "w");
+    if (!c) { fprintf(stderr, "cannot write %s\n", bank); return NULL; }
+    fprintf(c, "bank = 00\n%s", cfg); fclose(c);
+    snprintf(cfgarg, sizeof cfgarg, "--cfg-dir %s", cfgdir);
+  }
+  snprintf(out, sizeof out, "%s/%s", RC_WORK, sub);
+  snprintf(cmd, sizeof cmd, "python3 -I %s/tools/newcore_build.py --rom %s --out-dir %s %s > %s/%s.log 2>&1", IH_ROOT, rom_path, out, cfgarg, RC_WORK, sub);
+  if (system(cmd) != 0) { fprintf(stderr, "build failed: see %s/%s.log\n", RC_WORK, sub); return NULL; }
   snprintf(so, sizeof so, "%s/ce_module.so", out);
   void *dl = dlopen(so, RTLD_NOW | RTLD_LOCAL);
   if (!dl) { fprintf(stderr, "dlopen: %s\n", dlerror()); return NULL; }
@@ -113,7 +125,7 @@ static char *slurp(FILE *f) {
   return b;
 }
 
-static void test_model(const char *model, const uint8_t *rom, const CeModule *mod, const char *rom_path) {
+static void test_model(const char *model, const uint8_t *rom, const CeModule *mod, const char *rom_path, const char *sub) {
   enum { N = 8 };
   CoreRunResult *ri = calloc(1, sizeof *ri), *rc = calloc(1, sizeof *rc), *rm = calloc(1, sizeof *rm);
   FILE *ti = tmpfile(), *tc = tmpfile(), *dump = tmpfile();
@@ -138,17 +150,18 @@ static void test_model(const char *model, const uint8_t *rom, const CeModule *mo
   char *a = slurp(ti), *b = slurp(tc), *d = slurp(dump);
   CHECK(a && b && a[0] && !strcmp(a, b));                               /* per-field lines: equal between the tiers */
   CHECK(d && strstr(d, "S c 00") && strstr(d, "S i 00") && strstr(d, "E "));   /* the dumped field: compiled and interpreted steps, entries */
+  CHECK(d && strstr(d, "S c 00a101") && !strstr(d, "S i 00a101"));     /* the NMI handler runs compiled after its entry (PHA at $A100) */
   /* compiled, blocks merged where they can be: the end state, clock and steps equal */
   CoreRunOpts om = { .frames = N, .model = model }; om.module = mod; om.merged = 1;
   CHECK(core_run_rom(rom, ROM_SIZE, &om, rm) == 1 && rm->ok);
   CHECK(rm->frame_hash == ri->frame_hash && rm->clock == ri->clock && rm->steps == ri->steps && rm->blocks > 0);
-  printf("  [%s] %u frames, %llu steps (%llu compiled), %llu exits to interrupts, merged: %llu blocks %llu members, frame %016llx log %016llx\n", model,
+  printf("  [%s %s] %u frames, %llu steps (%llu compiled), %llu exits to interrupts, merged: %llu blocks %llu members, frame %016llx log %016llx\n", sub, model,
          rc->frames, (unsigned long long)rc->steps, (unsigned long long)rc->compiled_steps, (unsigned long long)rc->exits[CE_EXIT_INTERRUPT],
          (unsigned long long)rm->blocks, (unsigned long long)rm->block_members, (unsigned long long)rc->frame_hash, (unsigned long long)rc->log_hash);
   /* the CLI loads the module itself */
   FILE *out = tmpfile();
   char fr[8]; snprintf(fr, sizeof fr, "%u", N);
-  char so[700]; snprintf(so, sizeof so, "%s/build/ce_module.so", RC_WORK);
+  char so[700]; snprintf(so, sizeof so, "%s/%s/ce_module.so", RC_WORK, sub);
   char *argv[] = { "core_run", "--frames", fr, "--model", (char *)model, "--module", so, "--blocks", "0", (char *)rom_path, NULL };
   CHECK(core_run_main(10, argv, out) == 0);
   char *o = slurp(out), want[64];
@@ -227,13 +240,17 @@ static void test_video(const char *model, const uint8_t *rom, const CeModule *mo
 int main(void) {
   uint8_t *rom = make_rom();
   char rom_path[600];
-  const CeModule *mod = build_module(rom, rom_path, sizeof rom_path);
+  static const char *const models[] = { "bsnes", "fpga", "mesence" };
+  const CeModule *mod = build_module(rom, rom_path, sizeof rom_path, "build", NULL);
   CHECK(mod != NULL);
   if (mod) {
-    static const char *const models[] = { "bsnes", "fpga", "mesence" };
-    for (unsigned i = 0; i < 3; i++) test_model(models[i], rom, mod, rom_path);
+    for (unsigned i = 0; i < 3; i++) test_model(models[i], rom, mod, rom_path, "build");
     for (unsigned i = 0; i < 3; i++) test_video(models[i], rom, mod, rom_path);
   }
+  /* the reset and NMI entries forced interpreted by the cfg (the NMI as its execution mirror): ignored, both compiled as roots */
+  const CeModule *vec = build_module(rom, rom_path, sizeof rom_path, "build-vec", "force_lle 008000\nforce_lle 80a100\n");
+  CHECK(vec != NULL);
+  if (vec) for (unsigned i = 0; i < 3; i++) test_model(models[i], rom, vec, rom_path, "build-vec");
   free(rom);
   if (g_fail) { fprintf(stderr, "core run (compiled): %d failures\n", g_fail); return 1; }
   printf("core run (compiled): ok\n");

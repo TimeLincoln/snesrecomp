@@ -13,8 +13,11 @@ analyzer reads it in place, the outputs hold code, tables, counts and hashes.
 
 --analyzer-arg=ARG passes an option to the analyzer (repeatable, the = form; e.g. --all-cfg-roots: every cfg func is a root, --unproven-calls: calls whose
 callee exit is unproven are compiled with the return checked at run time).
+A cfg force_lle on a CPU vector target is ignored (the front end's --vector-entries): the target is compiled as a root; each one is printed and
+listed in build.json "vector_entries" {force_lle_ignored, pc24}.
 Outputs in OUT: NAME.c, NAME.so (unless --no-so), build.json (format 1: the front end's report under "frontend", the module's counts under
-"module", the cfg dir, the analyzer options and the number of live operand PCs), the front end's block_table.c / report.json / analysis/ / facts/.
+"module", the ignored vector force_lle under "vector_entries", the cfg dir, the analyzer options and the number of live operand PCs), the front
+end's block_table.c / report.json / analysis/ / facts/.
 --cli: also OUT/core_run_cli, the runner entry's command line (core_run_main) linked from this tree's sources and the runner library (--runner-lib
 DIR, built there by tests/build_runner_lib.sh when missing), exporting the glue (ce_*) the module resolves when it is loaded.
 """
@@ -116,6 +119,7 @@ def run(rom: str, out_dir: str, cfg_dir: str | None = None, name: str = "ce_modu
         compile_so(c_paths, so_path, cc, opt, jobs)
         secs = round(time.monotonic() - t0, 2)
     out = {"format_version": BUILD_VERSION, "cfg_dir": cfg_dir, "analyzer_args": list(analyzer_args), "live_pcs": len(live), "frontend": rep,
+           "vector_entries": rep["vector_entries"],
            "module": {"name": name, "labels": mod.labels, "entries": mod.entries, "blocks": mod.blocks, "flagged": mod.flagged,
                       "trait_only": mod.trait_only, "c_file": name + ".c", "c_files": [f for f, _ in mod.files], "c_bytes": len(mod.c),
                       "parts": mod.parts, "cross": mod.cross, "part_labels": part_labels, "compile_seconds": secs,
@@ -151,6 +155,8 @@ def main(argv=None) -> int:
         print(f"newcore_build: {e}", file=sys.stderr)
         return 1
     m, v = r["module"], r["frontend"]["variants"]
+    for pc in r["vector_entries"]["pc24"]:
+        print(f"newcore_build: force_lle ignored on vector entry ${pc:06X} (compiled as a root)")
     print(f"newcore_build: {m['name']}: {m['labels']} labels, {m['entries']} entries, {m['blocks']} blocks in {m['parts']} functions over "
           f"{len(m['c_files'])} files ({m['cross']} cross-function transfers), compile {m['compile_seconds']}s, max child RSS {m['max_child_rss_kb']} KB, "
           f"{m['flagged']} with per-model bodies; "

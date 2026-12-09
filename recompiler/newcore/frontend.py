@@ -7,10 +7,15 @@ ram_images.cfg) and the ROM's vector table; build the shape-table facts; call pr
 (block_table.write_c), OUT/report.json and the analyzer's two files under OUT/analysis/. No ROM or game data is copied anywhere but the
 analyzer's own inputs; the report holds counts, addresses and hashes only.
 
+The analyzer runs with --vector-entries: a cfg force_lle on a CPU vector target (the ROM's vector table, native and emulation) is ignored, the
+target analyzed and compiled as a root (entered with the E of the slots that point at it); force_lle elsewhere stays. The new core times that
+code; the cfgs of the old pipeline forced it interpreted because the old compiler could not.
+
 Report (format_version 1, sorted keys, deterministic): rom {size, vector_table_offset}; manifest {roots, nodes, lle_only};
 variants {total, compiled, interpreted, by_e}; blocks {total, members, flagged, by_end}; reasons {instructions, variants} (interpreter
-reason -> count); ram_images [{space, base, length, fnv1a64, compiled, entries}], ram_overlays; wait_loops [{variant, head_pc24,
-close_pc24, members, reads}]; block_table {file, symbol, blocks, ram_images}.
+reason -> count); vector_entries {force_lle_ignored: count, pc24: [the vector targets whose force_lle was ignored]}; ram_images [{space,
+base, length, fnv1a64, compiled, entries}], ram_overlays; wait_loops [{variant, head_pc24, close_pc24, members, reads}]; block_table {file,
+symbol, blocks, ram_images}.
 """
 from __future__ import annotations
 
@@ -85,12 +90,25 @@ def vector_table_offset(d: bytes) -> int:
     return 0xFFE0 if hi > lo else 0x7FE0                                   # HiROM, else LoROM / S-DD1
 
 
+# vector table slots (offset in the 32-byte table, E the CPU is in when it takes them): native COP, BRK, ABORT, NMI, IRQ; emulation COP, ABORT,
+# NMI, RESET, IRQ/BRK
+VECTOR_SLOTS = ((0x04, 0), (0x06, 0), (0x08, 0), (0x0A, 0), (0x0E, 0), (0x14, 1), (0x18, 1), (0x1A, 1), (0x1C, 1), (0x1E, 1))
+
+
+def vector_entry_e(rom: bytes, off: int) -> Dict[int, List[int]]:
+    """Bank-$00 vector target pc24 -> the E values of the slots that point at it."""
+    out: Dict[int, set] = {}
+    for o, e in VECTOR_SLOTS:
+        out.setdefault(rom[off + o] | rom[off + o + 1] << 8, set()).add(e)
+    return {pc: sorted(es) for pc, es in out.items()}
+
+
 def run_analyzer(exe: str, rom: str, cfg_dir: str, out_dir: str, ram_images: bool = True, extra: Optional[List[str]] = None):
     """Run the analyzer with --decode-graph; returns (manifest, decode graph, their file paths)."""
     adir = os.path.join(out_dir, "analysis")
     os.makedirs(adir, exist_ok=True)
     man, graph = os.path.join(adir, "manifest.json"), os.path.join(adir, "decode_graph.json")
-    cmd = [exe, "--rom", rom, "--cfg-dir", cfg_dir, "--manifest", man, "--decode-graph", graph, *(extra or [])]
+    cmd = [exe, "--rom", rom, "--cfg-dir", cfg_dir, "--manifest", man, "--decode-graph", graph, "--vector-entries", *(extra or [])]
     if not ram_images:
         cmd.append("--no-ram-images")
     r = subprocess.run(cmd, capture_output=True, text=True)
@@ -167,14 +185,20 @@ def build(rom_path: str, cfg_dir: str, out_dir: str, *, symbol: str = "g_block_t
     off = vector_table_offset(rom)
     if off + 0x20 > len(rom):
         raise ValueError(f"the ROM ends before its vector table at 0x{off:X}")
+    if "vector_entries" not in manifest:
+        raise RuntimeError(f"the analyzer {exe} does not take --vector-entries (rebuild it: tools/build_native_analyzer.py)")
+    ignored = sorted(manifest["vector_entries"]["force_lle_ignored"])
+    ves = vector_entry_e(rom, off)
     d, routines = read_cfg_dir(cfg_dir, ram_images)
     sel = ri.select(routines)
     facts = sf.build(out_dir=os.path.join(out_dir, "facts"))
-    prog = fp.build_program(manifest, graph, facts, vectors=cd.vectors_from_rom(rom, off), ram=sel, hle_pcs=d.hle_pcs, hook_pcs=d.hook_pcs)
+    prog = fp.build_program(manifest, graph, facts, vectors=cd.vectors_from_rom(rom, off), ram=sel, hle_pcs=d.hle_pcs, hook_pcs=d.hook_pcs,
+                            root_e={pc: ves[pc] for pc in ignored})
     table = prog.table()
     with open(os.path.join(out_dir, "block_table.c"), "w") as fh:
         fh.write(bt.write_c(table, symbol))
     rep = _report(rom, off, manifest, prog, table, sel, "block_table.c", symbol)
+    rep["vector_entries"] = {"force_lle_ignored": len(ignored), "pc24": ignored}
     with open(os.path.join(out_dir, "report.json"), "w") as fh:
         json.dump(rep, fh, indent=1, sort_keys=True)
         fh.write("\n")

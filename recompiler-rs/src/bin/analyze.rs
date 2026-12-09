@@ -108,6 +108,8 @@ struct Inputs {
     /// `--unproven-calls`: a node whose only reasons for LLE are calls with an unproven callee exit (and the truncated
     /// continuation they leave) is compiled; the emitter closes each such call with an ack (width and PC check).
     unproven_calls: bool,
+    /// `--vector-entries`: the CPU vector targets whose cfg force_lle was dropped (bank-$00 PCs, sorted); None without the flag.
+    vector_force_lle_ignored: Option<Vec<u32>>,
     rom_image_size: usize,
     cfgs: Vec<BankCfg>,
     roots: BTreeSet<VariantKey>,
@@ -257,6 +259,56 @@ fn architectural_roots(rom: &[u8]) -> BTreeSet<VariantKey> {
         }
     }
     roots
+}
+
+/// The CPU vector targets of the ROM's vector table (bank $00): native COP, BRK, ABORT, NMI, IRQ and emulation COP, ABORT, NMI, RESET,
+/// IRQ/BRK. Per target PC: whether a native slot and whether an emulation slot points at it. 0, $FFFF and non-ROM targets are skipped.
+fn vector_targets(rom: &[u8], mapping: RomMapping) -> BTreeMap<u32, (bool, bool)> {
+    let base = vector_table_offset(rom);
+    let mut out: BTreeMap<u32, (bool, bool)> = BTreeMap::new();
+    let native = [0x04, 0x06, 0x08, 0x0A, 0x0E].map(|offset| (offset, true));
+    let emulation = [0x14, 0x18, 0x1A, 0x1C, 0x1E].map(|offset| (offset, false));
+    for (offset, native) in native.into_iter().chain(emulation) {
+        let Some(pc) = rom_u16(rom, base + offset) else {
+            continue;
+        };
+        if pc == 0 || pc == 0xFFFF || !is_rom_address(mapping, 0, pc) {
+            continue;
+        }
+        let slot = out.entry(pc).or_insert((false, false));
+        if native {
+            slot.0 = true;
+        } else {
+            slot.1 = true;
+        }
+    }
+    out
+}
+
+/// `--vector-entries` (the new compiler's front end): a force_lle on a CPU vector target (or its execution mirror) is dropped, and the
+/// target is a root (native slots: every M/X; emulation slots: M1X1). force_lle elsewhere stays. Returns the targets dropped.
+fn apply_vector_entries(inputs: &mut Inputs, rom: &[u8], mapping: RomMapping) -> Vec<u32> {
+    let mut ignored = Vec::new();
+    for (pc, (native, emulation)) in vector_targets(rom, mapping) {
+        let mirror = mirror_pc24(mapping, pc);
+        let hit =
+            inputs.force_lle.remove(&pc) | mirror.is_some_and(|m| inputs.force_lle.remove(&m));
+        if !hit {
+            continue;
+        }
+        ignored.push(pc);
+        if native {
+            for m in 0..=1 {
+                for x in 0..=1 {
+                    inputs.roots.insert(VariantKey::new(pc, m, x));
+                }
+            }
+        }
+        if emulation {
+            inputs.roots.insert(VariantKey::new(pc, 1, 1));
+        }
+    }
+    ignored
 }
 
 fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool, ram_images: bool) -> Result<Inputs, String> {
@@ -578,6 +630,7 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool, ram_image
         sibling_entries,
         hle_entries,
         unproven_calls: false,
+        vector_force_lle_ignored: None,
         cfg_index,
         authority_bytes,
         authority_data,
@@ -2028,7 +2081,7 @@ fn manifest_json(
             ),
         );
     }
-    json!({
+    let mut out = json!({
         "format_version": 3,
         "roots": inputs.roots.iter().copied().map(VariantKey::json).collect::<Vec<_>>(),
         "exit_modes": exit_map,
@@ -2042,7 +2095,11 @@ fn manifest_json(
                 |(pc24, count)| (format!("{pc24:06X}"), *count),
             ).collect::<BTreeMap<_, _>>(),
         },
-    })
+    });
+    if let Some(ignored) = &inputs.vector_force_lle_ignored {
+        out["vector_entries"] = json!({"force_lle_ignored": ignored});
+    }
+    out
 }
 
 /// `--decode-graph FILE` (additive; the manifest is unchanged): the exact per-instruction decode of every manifest node, the graph its
@@ -2185,6 +2242,13 @@ fn main() {
         if let Some(mirror) = mirror_pc24(mapping, pc24) {
             inputs.force_lle.insert(mirror);
         }
+    }
+    if has_arg(&args, "--vector-entries") {
+        let ignored = apply_vector_entries(&mut inputs, &rom, mapping);
+        for pc in &ignored {
+            println!("analysis: force_lle ignored on vector entry ${pc:06X}");
+        }
+        inputs.vector_force_lle_ignored = Some(ignored);
     }
     inputs
         .roots
