@@ -131,3 +131,8 @@ echo "=== shapes: FX3 instruction table (MesenCE rules, ratio 1:4) vs an indepen
 echo "=== shapes: FX3 device event rows (start, STOP, MERGE commands, ROM/RAM rules, VCR) per MesenCE ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O2 "${INC[@]}" "$ROOT/tests/shapes/fx3_dev_timing_test.c" "$SH/fx3_dev_timing.c" "$SH/fx3_shapes.c" "$SH/superfx_dev_timing.c" "$SH/dev_shape.c" "$SH/shape_registry.c" -o "$OUT/fx3_dev_timing_test"
 "$OUT/fx3_dev_timing_test"
+
+echo "=== shapes: mixed pairs (behavior model's access sequence timed by the timing model; borrowed timing marked) ==="
+"$CC" -std=gnu11 -Wall -Wextra -O1 "${INC[@]}" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/mixed_pair_test.c" "$ROOT/runner/src/snes/shape65.c" \
+    "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" -o "$OUT/mixed_pair_test"
+"$OUT/mixed_pair_test"

@@ -85,7 +85,7 @@ int core_scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *model) {
   c->bus = *bus;
   c->model = model ? model : shape_model_current();
   if (!c->model) return 0;
-  c->table = shape65_for(c->model);
+  c->table = model ? shape65_for(model) : shape65_for_pair(shape_behavior_current(), c->model);   /* spec 6.2f: the behavior model's sequences timed by the timing model */
   if (!c->table) return 0;
   c->cpu = interp816_init(c, rec_read, rec_write);
   if (!c->cpu) return 0;

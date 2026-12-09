@@ -36,7 +36,7 @@ extern const S65Extra s65_extras[3];
 
 /* One shape: the bus cycles in order as interp816 performs them, and what interp816 reports as its cycle count (differs from n for
  * the interrupt entries: the interpreter reports the entry's cycles but makes no bus access for the two internal ones). */
-typedef struct S65Shape { AotShape sh; uint8_t used; } S65Shape;
+typedef struct S65Shape { AotShape sh; uint8_t used; uint32_t borrowed; /* mixed pairs: cycles timed by the behavior model (bit per cycle); 0 in every pure table */ } S65Shape;
 
 /* A model's named difference in the 65816 cycle lists (spec 6.2a: an access-sequence difference is a BEHAVIOR override owned by the model, small and explicit). The base
  * lists come from interp816 (bsnes behavior); shape65_build applies a model's overrides (ShapeModel.insn_overrides) to a private copy, in order, so the shared lists are never
@@ -65,7 +65,14 @@ typedef struct Shape65Base Shape65Base;   /* the model-independent part: cycle l
 
 /* The model's table (built on first use, then cached on the model). Never freed before exit; tests may free with shape65_free. */
 const Shape65Table *shape65_for(const ShapeModel *m);
-Shape65Table *shape65_build(const ShapeModel *m);   /* a private build (the cached one is shape65_for) */
+Shape65Table *shape65_build(const ShapeModel *m);
+/* A mixed pair (spec 6.2f): the behavior model's access sequences timed by the timing model `tm`. A cycle only the behavior model's named overrides create (the timing model has no
+ * override of that name) takes the behavior model's length and interior edge rows, and its entry is marked borrowed. A pure pair (bm == tm) is shape65_for(tm). */
+const Shape65Table *shape65_for_pair(const ShapeModel *bm, const ShapeModel *tm);
+Shape65Table *shape65_build_pair(const ShapeModel *bm, const ShapeModel *tm);
+/* The behavior model's name when the entry has a cycle whose timing is borrowed from it, else NULL; and the entry as one line for describe/log output. */
+const char *shape65_timing_borrowed(const Shape65Table *t, uint32_t key, unsigned extras);
+int shape65_describe_entry(const Shape65Table *t, uint32_t key, unsigned extras, char *buf, size_t n);   /* a private build (the cached one is shape65_for) */
 void shape65_free(Shape65Table *t);
 const QmShapeTable *shape65_desc(const Shape65Table *t);
 const Shape65Base *shape65_base(const Shape65Table *t);

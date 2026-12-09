@@ -38,7 +38,9 @@ struct Shape65Base {
 static Shape65Base *s_base;   /* shared by every model's table */
 
 struct Shape65Table {
-  const ShapeModel *model;
+  const ShapeModel *model;      /* the TIMING model: bus rows, cut rules */
+  const ShapeModel *behavior;   /* the BEHAVIOR model: the access sequences (overrides); == model for a pure pair */
+  bool mixed;                   /* behavior != timing */
   const Shape65Base *base;
   Shape65Base *own;          /* the private copy a model with overrides builds on (base points at it); NULL: the shared base */
   const QmEdge **edges;      /* per shape id (interned lists) */
@@ -295,6 +297,13 @@ static const QmEdge *intern_edges(const QmEdge *e, unsigned n, bool *fresh) {
   return l->e;
 }
 
+static int edge_row_cmp(const void *a, const void *b) {
+  const QmEdge *x = a, *y = b;
+  if (x->offset != y->offset) return x->offset < y->offset ? -1 : 1;
+  if (x->back != y->back) return x->back < y->back ? -1 : 1;
+  if (x->flags != y->flags) return x->flags < y->flags ? -1 : 1;
+  return 0;
+}
 static void cyc_of(const AotShape *s, ShapeCyc *c, const uint8_t *len) {
   for (unsigned i = 0; i < s->n; i++) {
     const unsigned k = s->c[i].kind;
@@ -307,6 +316,41 @@ static void cyc_of(const AotShape *s, ShapeCyc *c, const uint8_t *len) {
 static void nominal_len(const ShapeModel *m, const AotShape *s, uint8_t *len) {
   const uint8_t d = (uint8_t)shape_bus_clocks(m, 0x7e0100u, 0);
   for (unsigned i = 0; i < s->n; i++) len[i] = s->c[i].kind == AOT_CY_INTERNAL ? m->internal_clocks : d;
+}
+/* A mixed pair (spec 6.2f): the cycles in `mask` (only the behavior model has them) are timed by the behavior model. */
+static void nominal_len_pair(const ShapeModel *tm, const ShapeModel *bm, const AotShape *s, uint32_t mask, uint8_t *len) {
+  nominal_len(tm, s, len);
+  if (!mask) return;
+  uint8_t bl[AOT_SHAPE_MAX_CYCLES]; nominal_len(bm, s, bl);
+  for (unsigned i = 0; i < s->n; i++) if (mask >> i & 1u) len[i] = bl[i];
+}
+/* Edge rows of a mixed entry: the timing model's rows, except strictly inside a borrowed cycle, where they are the behavior model's. */
+static unsigned policy_edges_pair(const ShapeModel *tm, const ShapeModel *bm, uint32_t mask, const ShapeCyc *cy, unsigned n, QmEdge *out, unsigned cap, uint32_t *length) {
+  const unsigned nt = shape_policy_edges(tm, cy, n, out, cap, length);
+  if (!mask || nt == ~0u) return nt;
+  QmEdge bq[1024]; uint32_t bl;
+  const unsigned nbq = shape_policy_edges(bm, cy, n, bq, 1024, &bl);
+  if (nbq == ~0u) return ~0u;
+  uint32_t lo[AOT_SHAPE_MAX_CYCLES], hi[AOT_SHAPE_MAX_CYCLES]; uint32_t t = 0;
+  for (unsigned i = 0; i < n; i++) { lo[i] = t; t += cy[i].len; hi[i] = t; }
+  QmEdge tmp[2048]; unsigned k = 0;
+  for (unsigned pass = 0; pass < 2; pass++) {
+    const QmEdge *src = pass ? bq : out; const unsigned ns = pass ? nbq : nt;
+    for (unsigned j = 0; j < ns; j++) {
+      unsigned inside = 0;
+      for (unsigned c = 0; c < n; c++) if ((mask >> c & 1u) && src[j].offset > lo[c] && src[j].offset < hi[c]) inside = 1;
+      if (inside == pass) { if (k >= 2048) return ~0u; tmp[k++] = src[j]; }
+    }
+  }
+  qsort(tmp, k, sizeof tmp[0], edge_row_cmp);
+  unsigned o = 0;
+  for (unsigned i = 0; i < k; i++) {
+    if (o && tmp[o - 1].offset == tmp[i].offset && tmp[o - 1].back == tmp[i].back && tmp[o - 1].flags == tmp[i].flags) { tmp[o - 1].cut_mask |= tmp[i].cut_mask; continue; }
+    tmp[o++] = tmp[i];
+  }
+  if (o > cap) return ~0u;
+  memcpy(out, tmp, o * sizeof *out);
+  return o;
 }
 
 
@@ -367,19 +411,51 @@ static Shape65Base *base_clone(const Shape65Base *src, const ShapeModel *m) {
   return b;
 }
 
-Shape65Table *shape65_build(const ShapeModel *m) {
+static int model_has_override(const ShapeModel *m, const char *name) {
+  for (unsigned i = 0; i < m->n_insn_overrides; i++) if (!strcmp(m->insn_overrides[i].name, name)) return 1;
+  return 0;
+}
+/* Marks, in the behavior model's private base, the cycles each entry has only through an override the timing model lacks (matched by name): S65Shape.borrowed, one bit per
+ * cycle. Marked shapes are interned apart from equal unmarked ones, so a key's mark never leaks to another key with the same cycle list. */
+static void borrow_mark(Shape65Base *b, const ShapeModel *bm, const ShapeModel *tm) {
+  for (unsigned i = 0; i < bm->n_insn_overrides; i++) {
+    const S65Override *o = &bm->insn_overrides[i];
+    if (model_has_override(tm, o->name)) continue;
+    for (unsigned k = 0; k < o->nops; k++) for (unsigned mode = 0; mode < AOT_MODES; mode++) {
+      if (!(o->modes & (1u << mode))) continue;
+      const unsigned op = o->ops[k];
+      for (unsigned x = 0; x <= S65_X_COUNT; x++) {   /* x == S65_X_COUNT: the idleIRQ variant slot */
+        const unsigned idx = x == S65_X_COUNT ? s65_index(S65_KEY(op, mode, S65_CLS_INSN, S65_X_IRQ), 0) : s65_index(S65_KEY(op, mode, S65_CLS_INSN, 0), x);
+        S65Shape s = b->shapes[b->index[idx]];
+        uint32_t cm = 0;
+        if (o->kind == S65_OVK_REPLACE) cm = (1u << s.sh.n) - 1u;
+        else if (o->kind == S65_OVK_DUMMY_WRITE) { for (unsigned c = 0; c < s.sh.n; c++) if (s.sh.c[c].kind == AOT_CY_DATA_WRITE && s.sh.c[c].idx == S65_DUMMY_IDX) cm |= 1u << c; }
+        else if (o->kind == S65_OVK_IRQ_IDLE_AT && x == S65_X_COUNT && o->cycle < s.sh.n) cm = 1u << o->cycle;
+        if (!cm) continue;
+        s.borrowed |= cm;
+        b->index[idx] = (uint16_t)ov_shape(b, &s);
+      }
+    }
+  }
+}
+
+Shape65Table *shape65_build(const ShapeModel *m) { return shape65_build_pair(m, m); }
+Shape65Table *shape65_build_pair(const ShapeModel *bm, const ShapeModel *m) {
   if (!s_base) s_base = base_build();
-  Shape65Base *own = m->n_insn_overrides ? base_clone(s_base, m) : NULL;
+  Shape65Base *own = bm->n_insn_overrides ? base_clone(s_base, bm) : NULL;
   const Shape65Base *b = own ? own : s_base;
   Shape65Table *t = calloc(1, sizeof *t);
-  t->model = m; t->base = b; t->own = own;
+  t->model = m; t->behavior = bm; t->base = b; t->own = own;
+  t->mixed = bm != m;
+  if (own && t->mixed) borrow_mark(own, bm, m);
   t->edges = calloc(b->nshapes, sizeof *t->edges); t->nedges = calloc(b->nshapes, sizeof *t->nedges); t->len = calloc(b->nshapes, sizeof *t->len);
   for (unsigned i = 0; i < b->nshapes; i++) {
     const AotShape *s = &b->shapes[i].sh;
     uint8_t len[AOT_SHAPE_MAX_CYCLES]; ShapeCyc cy[AOT_SHAPE_MAX_CYCLES]; QmEdge rows[256];
-    nominal_len(m, s, len); cyc_of(s, cy, len);
+    const uint32_t bmk = b->shapes[i].borrowed;
+    nominal_len_pair(m, bm, s, bmk, len); cyc_of(s, cy, len);
     uint32_t total = 0;
-    const unsigned ne = shape_policy_edges(m, cy, s->n, rows, 256, &total);
+    const unsigned ne = policy_edges_pair(m, bm, bmk, cy, s->n, rows, 256, &total);
     if (ne == ~0u) abort();
     bool fresh;
     t->edges[i] = intern_edges(rows, ne, &fresh);
@@ -401,6 +477,10 @@ Shape65Table *shape65_build(const ShapeModel *m) {
     MIX32(t->len[sid]); MIX32(t->nedges[sid]);
     for (unsigned e = 0; e < t->nedges[sid]; e++) { const QmEdge *q = &t->edges[sid][e]; MIX32(q->offset); MIX32(q->cut_mask); MIX32(q->cut_mask >> 32); MIX32(q->back); MIX32(q->flags); }
   }
+  {   /* a mixed pair with borrowed cycles is its own table; without any it is the timing model's table (same hash) */
+    int any = 0; for (unsigned i = 0; i < b->nshapes; i++) any |= b->shapes[i].borrowed != 0;
+    if (any) { for (const char *c = bm->name; *c; c++) MIX(*c); for (unsigned i = 0; i < b->nshapes; i++) if (b->shapes[i].borrowed) { MIX32(i); MIX32(b->shapes[i].borrowed); } }
+  }
   t->hash = h;
   unsigned nl = 0; { for (unsigned i = 0; i < b->nshapes; i++) { bool dup = false; for (unsigned j = 0; j < i; j++) if (t->edges[j] == t->edges[i]) { dup = true; break; } if (!dup) nl++; } }
   t->nlists = nl;
@@ -411,6 +491,26 @@ void shape65_free(Shape65Table *t) { if (t) { if (t->own) { free(t->own->shapes)
 const Shape65Table *shape65_for(const ShapeModel *m) {
   if (!m->built) ((ShapeModel *)m)->built = shape65_build(m);
   return m->built;
+}
+static int sid_of(const Shape65Table *t, uint32_t key, unsigned extras);
+/* Mixed pairs are cached by (behavior, timing). */
+const Shape65Table *shape65_for_pair(const ShapeModel *bm, const ShapeModel *tm) {
+  if (bm == tm) return shape65_for(tm);
+  static struct { const ShapeModel *b, *t; Shape65Table *tab; } cache[8];
+  for (unsigned i = 0; i < 8; i++) if (cache[i].tab && cache[i].b == bm && cache[i].t == tm) return cache[i].tab;
+  for (unsigned i = 0; i < 8; i++) if (!cache[i].tab) { cache[i].b = bm; cache[i].t = tm; return cache[i].tab = shape65_build_pair(bm, tm); }
+  return NULL;
+}
+const char *shape65_timing_borrowed(const Shape65Table *t, uint32_t key, unsigned extras) {
+  const int s = sid_of(t, key, extras);
+  return s >= 0 && t->base->shapes[s].borrowed ? t->behavior->name : NULL;
+}
+int shape65_describe_entry(const Shape65Table *t, uint32_t key, unsigned extras, char *buf, size_t n) {
+  const S65Shape *s = shape65_lookup(t, key, extras);
+  if (!s) return snprintf(buf, n, "no entry");
+  const char *bo = shape65_timing_borrowed(t, key, extras);
+  return bo ? snprintf(buf, n, "%u cycles, %u clocks, timing borrowed from %s", s->sh.n, shape65_length(t, key, extras), bo)
+            : snprintf(buf, n, "%u cycles, %u clocks", s->sh.n, shape65_length(t, key, extras));
 }
 const Shape65Base *shape65_base(const Shape65Table *t) { return t->base; }
 const void *shape65_shared_storage(const Shape65Table *t) { return t->base->shapes; }
@@ -445,7 +545,8 @@ unsigned shape65_edges_at(const Shape65Table *t, uint32_t key, unsigned extras, 
   const S65Shape *s = shape65_lookup(t, key, extras);
   if (!s) return ~0u;
   ShapeCyc cy[AOT_SHAPE_MAX_CYCLES]; cyc_of(&s->sh, cy, len);
-  return shape_policy_edges(t->model, cy, s->sh.n, out, cap, length);
+  const int sid = sid_of(t, key, extras);
+  return policy_edges_pair(t->model, t->behavior, sid >= 0 ? t->base->shapes[sid].borrowed : 0, cy, s->sh.n, out, cap, length);
 }
 
 /* ---- the QmShapeTable descriptor ---- */
