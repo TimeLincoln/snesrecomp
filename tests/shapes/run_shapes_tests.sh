@@ -34,3 +34,20 @@ echo "=== shapes: Cx4 DMA vs cx4.c (bsnes and fpga) ==="
 "$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/cx4_dma_shapes_test.c" "${COMMON[@]}" "$SH/cx4_dma_shapes.c" \
     "$ROOT/runner/src/snes/cx4.c" -lm -o "$OUT/cx4_dma_shapes_test"
 "$OUT/cx4_dma_shapes_test" 2>&1 | grep -v "dma .* hash"
+
+echo "=== shapes: S-CPU halts (refresh, HDMA init and line, DMA-start delay) vs snes.c/dma.c ==="
+"$CC" -std=gnu11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 -ffunction-sections -fdata-sections -I "$ROOT/tests/dma" "${INC[@]}" \
+    "$ROOT/tests/shapes/halt_shapes_test.c" "${COMMON[@]}" "$SH/scpu_dma_shapes.c" "$SH/halt_shapes.c" \
+    "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" "$ROOT/runner/src/snes/sdd1.c" "$ROOT/runner/src/ram_code_track.c" \
+    $GC -o "$OUT/halt_shapes_test" 2> "$OUT/halt_shapes_test.cc.log" || { cat "$OUT/halt_shapes_test.cc.log"; exit 1; }
+for ref in bsnes fpga; do for mode in main refresh; do
+  SNESRECOMP_TIMING_REF=$ref "$OUT/halt_shapes_test" $([ $mode = main ] || echo $mode) 2>&1 | grep -v "halt hashes\|delay grid" | sed "s/^/[$ref] /"
+done; done
+
+echo "=== shapes: the 4-clock question (refresh publication and HDMA placement) vs interp_bridge.c ==="
+"$CC" -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -D_POSIX_C_SOURCE=200809L -DSNESRECOMP_TIER2_TEST=1 "${INC[@]}" \
+    "$ROOT/tests/shapes/halt_edge_test.c" "$SH/halt_shapes.c" "$SH/shape_registry.c" \
+    "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" "$ROOT/runner/src/snes/interp_bridge.c" \
+    "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp_handback_stats.c" "$ROOT/runner/src/snes/cx4.c" "$ROOT/runner/src/ram_code_track.c" \
+    "$ROOT/runner/src/snes/ram_code_capture.c" -lm -o "$OUT/halt_edge_test"
+"$OUT/halt_edge_test" 2>&1 | grep "halt_edge_test:\|FAIL"
