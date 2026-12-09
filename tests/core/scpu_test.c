@@ -151,6 +151,18 @@ static void test_irq_row(const char *model) {
     if (bad) fprintf(stderr, "  irq due=%llu %s first bad entry %u (raised at %u): core start %llu adr %06x, ref start %llu adr %06x\n", (unsigned long long)due, model, first, raised_at_n, (unsigned long long)r.c.log.e[first].start, r.c.log.e[first].arg, (unsigned long long)ref.e[first].start, ref.e[first].addr);
     CHECK(bad == 0);
     CHECK(raised_at_n < ref.n && r.c.log.e[raised_at_n].start == want_entry_start);   /* first cycle after the instruction that saw it: never inside one */
+    /* the entry is interp816's through its shape (no entry model of the core's own): native mode (the program ran CLC XCE), 8 cycles:
+     * read(PC), internal, PB, PCh, PCl, P pushed, vector lo, vector hi */
+    {   /* the vector low read ends the entry's 8 cycles: 6 before it, one after, then the handler (the request may wait for CLI: find it) */
+      unsigned v = raised_at_n; while (v < r.c.log.count && r.c.log.e[v].arg != 0xffee) v++;
+      CHECK(v >= 6 && v + 2 < r.c.log.count);
+      if (v >= 6 && v + 2 < r.c.log.count) {
+        const QmEntry *en = &r.c.log.e[v - 6];
+        CHECK(en[1].length == m->internal_clocks && en[1].arg == 0);   /* the internal cycle after read(PC) */
+        CHECK(en[0].arg == ref.e[v - 6].addr && en[7].arg == 0xffef && en[8].arg == 0x9000);
+        CHECK(en[2].arg == en[3].arg + 1 && en[3].arg == en[4].arg + 1 && en[4].arg == en[5].arg + 1);   /* PB PCh PCl P pushed downward */
+      }
+    }
     rig_free(&r); interp816_free(rc); core_plain_bus_free(&ref.pb); free(ref.e);
   }
 }
