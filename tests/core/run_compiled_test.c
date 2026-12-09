@@ -10,13 +10,18 @@
  *   - most steps run compiled, and the interrupt entries are interpreted (exits "interrupt");
  *   - merged blocks: the frame checksum, clock and step count equal the interpreted run's;
  *   - per-field trace lines are identical between the tiers, and the dump of one field lists the steps with their tier;
- *   - the CLI (--module PATH) prints the interpreted run's frame checksum and the compiled share.
+ *   - the CLI (--module PATH) prints the interpreted run's frame checksum and the compiled share;
+ *   - host video with the compiled tier (core_run_rom_video; core_video.h): the display is on and the NMI handler sets the backdrop from the field count, so every
+ *     field's picture differs; with a module (per instruction and merged) the fields drawn, each field's pixels, the picture hash and the end state
+ *     equal the interpreted run's with video on, the per-line reference agrees (verify), and the CLI with --module and --dump-frame writes the
+ *     interpreted run's picture.
  * IH_ROOT (the tree) and RC_WORK (a work directory) come from the build; the harness exports the glue (ce_*) the module resolves. */
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "core_run.h"
 #include "core_compiled.h"
 
@@ -50,6 +55,7 @@ static uint8_t *make_rom(void) {
   e2(&a, 0xc2, 0x30); e3(&a, 0xa2, 0x1fff); e1(&a, 0x9a); e2(&a, 0xe2, 0x30);   /* REP #$30 LDX #$1FFF TXS SEP #$30 */
   e2(&a, 0x64, 0x10); e2(&a, 0x64, 0x11); e2(&a, 0x64, 0x12); e2(&a, 0x64, 0x20); e2(&a, 0x64, 0x21);
   sta(&a, 0x02, 0x4300); sta(&a, 0x22, 0x4301); sta(&a, 0x00, 0x4304); /* DMA: ROM to $2122 (mode 2) */
+  sta(&a, 0x0f, 0x2100);                                               /* display on, full brightness (the video test's pictures) */
   sta(&a, 0x80, 0x4200);                                               /* NMI on */
   const uint16_t loop = here(&a);
   e3(&a, 0x20, SUB);                                                   /* JSR sub */
@@ -59,15 +65,17 @@ static uint8_t *make_rom(void) {
   const uint16_t wait = here(&a);
   e2(&a, 0xa5, 0x11); e2(&a, 0xc5, 0x12); br(&a, 0xf0, wait);          /* LDA $11 CMP $12 BEQ wait: the NMI handler bumps $11 */
   e2(&a, 0x85, 0x12); e2(&a, 0xe6, 0x10);                              /* STA $12 INC $10 */
-  sta(&a, 0x00, 0x2121); sta(&a, 0x00, 0x4302); sta(&a, 0x90, 0x4303); sta(&a, 0x20, 0x4305); sta(&a, 0x00, 0x4306); sta(&a, 0x01, 0x420b);
+  sta(&a, 0x10, 0x2121); sta(&a, 0x00, 0x4302); sta(&a, 0x90, 0x4303); sta(&a, 0x20, 0x4305); sta(&a, 0x00, 0x4306); sta(&a, 0x01, 0x420b);
   e2(&a, 0xa5, 0x10); e3(&a, 0x8d, 0x2140);                            /* LDA $10 STA $2140 */
   e3(&a, 0x4c, loop);
   a.n = SUB - 0x8000;                                                  /* sub: 16-bit add, a counted loop, RTS */
   e2(&a, 0xc2, 0x20); e2(&a, 0xa5, 0x20); e1(&a, 0x18); e3(&a, 0x69, 0x1234); e2(&a, 0x85, 0x20); e2(&a, 0xe2, 0x20);
   e2(&a, 0xa2, 0x08); { const uint16_t l = here(&a); e1(&a, 0xca); br(&a, 0xd0, l); }
   e1(&a, 0x60);
-  a.n = NMI - 0x8000;                                                  /* NMI: PHA LDA $4210 INC $11 PLA RTI */
-  e1(&a, 0x48); e3(&a, 0xad, 0x4210); e2(&a, 0xe6, 0x11); e1(&a, 0x68); e1(&a, 0x40);
+  a.n = NMI - 0x8000;                                                  /* NMI: PHA LDA $4210 INC $11, STZ $2121 LDA $11 STA $2122 STA $2122 (in vblank; the main loop DMAs to colors 16-31: */
+  e1(&a, 0x48); e3(&a, 0xad, 0x4210); e2(&a, 0xe6, 0x11);              /* the backdrop follows the field count), PLA RTI */
+  e3(&a, 0x9c, 0x2121); e2(&a, 0xa5, 0x11); e3(&a, 0x8d, 0x2122); e3(&a, 0x8d, 0x2122);
+  e1(&a, 0x68); e1(&a, 0x40);
   Asm f = { rom + 0x8000, FAR, 0 };                                    /* bank $01: PHB PHK PLB LDA $8100 EOR $13 STA $7E0013 PLB RTL */
   e1(&f, 0x8b); e1(&f, 0x4b); e1(&f, 0xab); e3(&f, 0xad, 0x8100); e2(&f, 0x45, 0x13); e4(&f, 0x8f, 0x7e0013u); e1(&f, 0xab); e1(&f, 0x6b);
   for (unsigned i = 0; i < 32; i++) { rom[0x1000 + i] = (uint8_t)(i * 11 + 3); rom[0x8100 + i] = (uint8_t)(i * 7 + 1); }
@@ -152,6 +160,70 @@ static void test_model(const char *model, const uint8_t *rom, const CeModule *mo
   free(ri); free(rc); free(rm);
 }
 
+/* ---- host video with the compiled tier ---- */
+enum { VN = 6, VW = 256, VH = 224 };
+typedef struct Pics { uint64_t hash[VN + 1]; uint32_t corner[VN + 1]; unsigned got; } Pics;
+static void on_pic(void *ctx, const CoreVideoFrame *f) {
+  Pics *s = ctx;
+  if (f->number > VN || f->width != VW || f->height != VH) return;
+  uint64_t h = 0xcbf29ce484222325ull;
+  const uint8_t *b = (const uint8_t *)f->pixels;
+  for (size_t i = 0; i < (size_t)VW * VH * 4; i++) h = (h ^ b[i]) * 0x100000001b3ull;
+  s->hash[f->number] = h; s->corner[f->number] = f->pixels[0]; s->got |= 1u << f->number;
+}
+
+static void test_video(const char *model, const uint8_t *rom, const CeModule *mod, const char *rom_path) {
+  CoreRunResult *ri = calloc(1, sizeof *ri), *rc = calloc(1, sizeof *rc), *rm = calloc(1, sizeof *rm);
+  Pics *pi = calloc(1, sizeof *pi), *pc = calloc(1, sizeof *pc), *pm = calloc(1, sizeof *pm);
+  CoreRunOpts oi = { .frames = VN, .model = model };
+  CoreRunOpts oc = { .frames = VN, .model = model }; oc.module = mod; oc.merged = 0;
+  CoreRunOpts om = { .frames = VN, .model = model }; om.module = mod; om.merged = 1;
+  CoreRunVideo vi = { .verify = 1, .on_field = on_pic, .on_field_ctx = pi }, vc = vi, vm = vi;
+  vc.on_field_ctx = pc; vm.on_field_ctx = pm;
+  CHECK(core_run_rom_video(rom, ROM_SIZE, &oi, &vi, ri) == 1 && ri->ok && ri->compiled_steps == 0);
+  CHECK(core_run_rom_video(rom, ROM_SIZE, &oc, &vc, rc) == 1 && rc->ok);
+  CHECK(core_run_rom_video(rom, ROM_SIZE, &om, &vm, rm) == 1 && rm->ok);
+  if (!rc->ok || !rm->ok) fprintf(stderr, "  [%s] compiled video run failed: %s / %s\n", model, rc->fail, rm->fail);
+  /* the compiled runs ran compiled, and their emulation is the interpreted run's */
+  CHECK(rc->compiled_steps * 10 > rc->steps * 9 && rm->blocks > 0);
+  CHECK(rc->frame_hash == ri->frame_hash && rc->log_hash == ri->log_hash && rc->clock == ri->clock && rc->steps == ri->steps);
+  CHECK(rm->frame_hash == ri->frame_hash && rm->clock == ri->clock && rm->steps == ri->steps);
+  /* the pictures: drawn, not all alike (the backdrop follows the frame count), verified per line, equal field by field */
+  CHECK(ri->fields_drawn >= VN - 1 && ri->picture_hash != 0 && ri->verify_lines >= (uint64_t)(VN - 1) * VH && ri->verify_mismatch_lines == 0);
+  unsigned distinct = 0;
+  for (unsigned f = 2; f <= VN; f++) distinct += (pi->got >> f & 1) && (pi->got >> (f - 1) & 1) && pi->hash[f] != pi->hash[f - 1] && pi->corner[f] != 0;
+  if (distinct < VN - 2) fprintf(stderr, "  [%s] only %u fields differ from the one before\n", model, distinct);
+  CHECK(distinct >= VN - 2);
+  const CoreRunResult *const rs[2] = { rc, rm }; const Pics *const ps[2] = { pc, pm };
+  for (unsigned k = 0; k < 2; k++) {
+    CHECK(rs[k]->fields_drawn == ri->fields_drawn && rs[k]->picture_hash == ri->picture_hash);
+    CHECK(rs[k]->verify_lines == ri->verify_lines && rs[k]->verify_mismatch_lines == 0);
+    CHECK(ps[k]->got == pi->got);
+    for (unsigned f = 1; f <= VN; f++) if (pi->got >> f & 1) CHECK(ps[k]->hash[f] == pi->hash[f]);
+  }
+  /* the CLI: --module with --dump-frame prints the interpreted run's picture hash and writes the PNG */
+  char png[700]; snprintf(png, sizeof png, "%s/video_%s.png", RC_WORK, model);
+  char so[700]; snprintf(so, sizeof so, "%s/build/ce_module.so", RC_WORK);
+  char fr[8]; snprintf(fr, sizeof fr, "%u", VN);
+  char *argv[] = { "core_run", "--frames", fr, "--model", (char *)model, "--module", so, "--dump-frame", "3", "--dump-out", png, (char *)rom_path, NULL };
+  FILE *out = tmpfile();
+  CHECK(core_run_main(12, argv, out) == 0);
+  char *o = slurp(out), want[64];
+  snprintf(want, sizeof want, "frame %016llx", (unsigned long long)ri->frame_hash);
+  CHECK(o && strstr(o, want) && strstr(o, "compiled steps ") && strstr(o, ": written picture "));
+  struct stat st; CHECK(stat(png, &st) == 0 && st.st_size > VW * VH * 3);
+  char *argi[] = { "core_run", "--frames", fr, "--model", (char *)model, "--dump-frame", "3", "--dump-out", png, (char *)rom_path, NULL };   /* the same dump, interpreted */
+  FILE *outi = tmpfile();
+  CHECK(core_run_main(10, argi, outi) == 0);
+  char *oi2 = slurp(outi);
+  const char *dc = o ? strstr(o, "dump 3 ") : NULL, *di = oi2 ? strstr(oi2, "dump 3 ") : NULL;
+  CHECK(dc && di && strcspn(dc, "\n") == strcspn(di, "\n") && !strncmp(dc, di, strcspn(dc, "\n")));   /* the dump line, its picture hash included */
+  free(oi2); fclose(outi);
+  printf("  [%s] video: %u fields drawn, picture %016llx, interpreted = compiled = merged\n", model, ri->fields_drawn, (unsigned long long)ri->picture_hash);
+  free(o); fclose(out); unlink(png);
+  free(ri); free(rc); free(rm); free(pi); free(pc); free(pm);
+}
+
 int main(void) {
   uint8_t *rom = make_rom();
   char rom_path[600];
@@ -160,6 +232,7 @@ int main(void) {
   if (mod) {
     static const char *const models[] = { "bsnes", "fpga", "mesence" };
     for (unsigned i = 0; i < 3; i++) test_model(models[i], rom, mod, rom_path);
+    for (unsigned i = 0; i < 3; i++) test_video(models[i], rom, mod, rom_path);
   }
   free(rom);
   if (g_fail) { fprintf(stderr, "core run (compiled): %d failures\n", g_fail); return 1; }
