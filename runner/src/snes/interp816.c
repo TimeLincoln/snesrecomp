@@ -1198,5 +1198,11 @@ static const Interp816Ops *interp816_select_ops(void) {
 #endif
 }
 
-int interp816_runOpcode(Interp816* cpu) { return cpu->ops->run(cpu); }
-int interp816_replayOpcode(Interp816* cpu) { return cpu->ops->replay(cpu); }
+/* A CPU made without interp816_init (a zeroed or copied struct on a caller's stack, a test fixture, a dump tool) has no table yet: it takes the variant the behavior
+ * axis names on first use, so every existing way of making one works unchanged. */
+static inline const Interp816Ops *interp816_ops_of(Interp816* cpu) {
+  if(__builtin_expect(cpu->ops == NULL, 0)) cpu->ops = interp816_select_ops();
+  return cpu->ops;
+}
+int interp816_runOpcode(Interp816* cpu) { return interp816_ops_of(cpu)->run(cpu); }
+int interp816_replayOpcode(Interp816* cpu) { return interp816_ops_of(cpu)->replay(cpu); }

@@ -263,7 +263,26 @@ static void test_selection(void) {
   unsetenv("SNESRECOMP_BEHAVIOR"); unsetenv("SNESRECOMP_TIMING_REF");
 }
 
+/* an Interp816 made without interp816_init (zeroed struct) runs, and takes the variant of the behavior axis on first use */
+static void test_zeroed(void) {
+  const char *beh[2] = { "bsnes", "mesence" };
+  for (int v = 0; v < 2; v++) {
+    setenv("SNESRECOMP_BEHAVIOR", beh[v], 1);
+    Bus b; memset(&b, 0, sizeof b); b.seed = 5;
+    put(&b, 0x800000u, 0xea);
+    Interp816 c; memset(&c, 0, sizeof c);
+    c.mem = &b; c.read = rd; c.write = wr; c.k = 0x80; c.pc = 0; c.e = true; c.mf = c.xf = true;
+    EXPECT(interp816_runOpcode(&c) == 2 && c.pc == 1, "zeroed Interp816: runOpcode");
+    EXPECT(c.ops && !strcmp(c.ops->name, beh[v]), "zeroed Interp816: variant from the behavior axis");
+    Interp816 d; memset(&d, 0, sizeof d);
+    d.mem = &b; d.read = rd; d.write = wr; d.k = 0x80; d.pc = 0; d.e = true; d.mf = d.xf = true;
+    EXPECT(interp816_replayOpcode(&d) == 2, "zeroed Interp816: replayOpcode");
+  }
+  unsetenv("SNESRECOMP_BEHAVIOR");
+}
+
 int main(void) {
+  test_zeroed();
   test_selection();
   test_rmw();
   test_interrupt_p();
