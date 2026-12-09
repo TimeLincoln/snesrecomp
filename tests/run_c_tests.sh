@@ -40,6 +40,34 @@ RLIB_CORE="$RUNNER_LIB_DIR/libsnesrecomp_runner_core.a"
 # symbols both define. Listed per harness below, never global.
 STUB_WINS="-Wl,--allow-multiple-definition"
 
+# stub_wins_cc <library> <the harness's compile and link command, without the compiler>
+# The STUB_WINS link mode would also hide any other duplicate symbol, so every section that uses it declares, in tests/stub_wins_declared.txt under its output name, the exact
+# global symbols its own objects define that the library defines too (the stubs that win). The command runs in a scratch directory with -save-temps=cwd so the harness's own objects are kept; nm then
+# gives the global symbols that those objects define and a library member the link takes defines too (tests/stub_wins_dups.py: the linker's own archive rule,
+# from nm of the objects and the library). The section fails when that set is not exactly the declared one: an undeclared duplicate (a real clash the flag would
+# hide), or a declared stub that is no longer duplicated (a stale entry).
+# STUB_WINS_REPORT=1 prints each section's duplicated set and checks nothing (to write the lists).
+stub_wins_cc() {
+    local lib="$1" name="" prev="" a; shift 1
+    for a in "$@"; do [ "$prev" = "-o" ] && name="$(basename "$a")"; prev="$a"; done
+    local dir="$OUT/stub-wins/$name"
+    rm -rf "${dir:?}"; mkdir -p "$dir"
+    ( cd "$dir" && "$CC" "$@" -save-temps=cwd ) || return 1
+    local dups want
+    dups="$(python3 -I "$ROOT/tests/stub_wins_dups.py" "$lib" "$dir"/*.o | LC_ALL=C sort -u)"
+    if [ -n "${STUB_WINS_REPORT:-}" ]; then echo "STUB_WINS $name: $(echo $dups)"; return 0; fi
+    local declared
+    declared="$(grep -E "^$name:" "$ROOT/tests/stub_wins_declared.txt" | head -1 | cut -d: -f2-)"
+    grep -qE "^$name:" "$ROOT/tests/stub_wins_declared.txt" || { echo "STUB_WINS $name: no declared list in tests/stub_wins_declared.txt" >&2; return 1; }
+    want="$(printf '%s\n' $declared | LC_ALL=C sort -u | sed '/^$/d')"
+    if [ "$dups" != "$want" ]; then
+        echo "STUB_WINS $name: the duplicated global symbols differ from the declared list" >&2
+        echo "  undeclared duplicates: $(LC_ALL=C comm -23 <(printf '%s\n' $dups) <(printf '%s\n' $want) | tr '\n' ' ')" >&2
+        echo "  declared but no longer duplicated: $(LC_ALL=C comm -13 <(printf '%s\n' $dups) <(printf '%s\n' $want) | tr '\n' ' ')" >&2
+        return 1
+    fi
+}
+
 LAUNCHER_LIBS=""
 NET_LIBS=""
 GC_SECTIONS_LINKER="-Wl,--gc-sections"
@@ -356,7 +384,7 @@ echo "=== WAI wake clock (6-clock idle grid, IRQ and NMI phases) ==="
 
 echo "=== beam frame driver: interrupt entry cost and poll timing ==="
 for t in interrupt_entry_test exact_rules_test irq_approach_test irq_halt_test; do
-"$CC" -std=c11 -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
+stub_wins_cc "$RLIB" -std=c11 -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
     -ffunction-sections -fdata-sections \
     -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/frame_driver/$t.c" \
@@ -493,7 +521,7 @@ echo "=== ExHiROM / ExLoROM header detection ==="
 "$OUT/exhirom_header_test"
 
 echo "=== ExHiROM address mapping ==="
-"$CC" -std=c11 -Wall -Wextra -O1 -ffunction-sections -fdata-sections \
+stub_wins_cc "$RLIB" -std=c11 -Wall -Wextra -O1 -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/exhirom/exhirom_map_test.c" \
     "$ROOT/runner/src/snes/snes_other.c" \
@@ -508,7 +536,7 @@ echo "=== ExHiROM address mapping ==="
     $GC_SECTIONS_LINKER -lm -o "$OUT/exhirom_map_test" $STUB_WINS "$RLIB" -lm
 
 echo "=== ExLoROM address mapping ==="
-"$CC" -std=c11 -Wall -Wextra -O1 -ffunction-sections -fdata-sections \
+stub_wins_cc "$RLIB" -std=c11 -Wall -Wextra -O1 -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/exhirom/exlorom_map_test.c" \
     "$ROOT/runner/src/snes/snes_other.c" \
@@ -809,23 +837,23 @@ echo "=== Super Multitap protocol ==="
 "$OUT/multitap_test"
 
 echo "=== S-CPU bus-time log: the one append call ==="
-"$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_LOG_CHECK=1 -ffunction-sections -fdata-sections \
+stub_wins_cc "$RLIB" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_LOG_CHECK=1 -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
     "$ROOT/tests/cart/cpu_log_test.c" \
     "$ROOT/runner/src/snes/cart.c" \
     "$ROOT/runner/src/ram_code_track.c" \
     $GC_SECTIONS_LINKER -o "$OUT/cpu_log_test" $STUB_WINS "$RLIB" -lm
-"$CC" -std=c11 -Wall -Wextra -O1 -DNDEBUG -ffunction-sections -fdata-sections \
+stub_wins_cc "$RLIB" -std=c11 -Wall -Wextra -O1 -DNDEBUG -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
     "$ROOT/tests/cart/cpu_log_lean_test.c" \
     "$ROOT/runner/src/snes/cart.c" \
     $GC_SECTIONS_LINKER "$ROOT/runner/src/ram_code_track.c" -o "$OUT/cpu_log_lean_test" $STUB_WINS "$RLIB" -lm
-"$CC" -std=c11 -Wall -Wextra -O1 -DNDEBUG -DSNESRECOMP_POLL_PROBE=1 -ffunction-sections -fdata-sections \
+stub_wins_cc "$RLIB" -std=c11 -Wall -Wextra -O1 -DNDEBUG -DSNESRECOMP_POLL_PROBE=1 -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
     "$ROOT/tests/cart/desync_counter_test.c" \
     "$ROOT/runner/src/snes/cart.c" \
     $GC_SECTIONS_LINKER "$ROOT/runner/src/ram_code_track.c" -o "$OUT/desync_counter_test" $STUB_WINS "$RLIB" -lm
-"$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_LOG_CHECK=1 -ffunction-sections -fdata-sections \
+stub_wins_cc "$RLIB" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_LOG_CHECK=1 -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
     "$ROOT/tests/cart/timing_audit_test.c" \
     "$ROOT/runner/src/snes/cart.c" \
@@ -836,7 +864,7 @@ echo "=== S-CPU bus-time log: the one append call ==="
 "$OUT/cpu_log_test"
 
 echo "=== LoROM Game Pak RAM read/write symmetry ==="
-"$CC" -std=c11 -Wall -Wextra -O1 -ffunction-sections -fdata-sections \
+stub_wins_cc "$RLIB" -std=c11 -Wall -Wextra -O1 -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
     "$ROOT/tests/cart/cart_lorom_sram_test.c" \
     "$ROOT/runner/src/snes/cart.c" \
@@ -854,7 +882,7 @@ echo "=== header SRAM size decoding ==="
 "$OUT/sram_size_header_test"
 
 echo "=== unmapped cartridge reads return open bus ==="
-"$CC" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 \
+stub_wins_cc "$RLIB" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 \
     -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
     "$ROOT/tests/cart/cart_unmapped_read_test.c" \
@@ -874,7 +902,7 @@ for RCT_DEF in -DSNESRECOMP_LOG_CHECK=1 -DSNESRECOMP_LOG_CHECK=0; do
 done
 
 echo "=== RAM-code write tracking: S-CPU stores (cpu_write8/16, block-move byte runs, direct helpers) ==="
-"$CC" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 \
+stub_wins_cc "$RLIB" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 \
     -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" -I "$ROOT/tests/ram_code" \
     "$ROOT/tests/ram_code/ram_code_cpu_write_test.c" \
@@ -918,7 +946,7 @@ echo "=== RAM-code capture recorder: ranges, entries, versions, image bytes ==="
 "$OUT/ram_code_capture_test"
 
 echo "=== ROM page table equals the per-access derivation (all cart types, register writes, state load) ==="
-"$CC" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 -ffunction-sections -fdata-sections \
+stub_wins_cc "$RLIB" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
     "$ROOT/tests/cart/cart_rom_page_table_test.c" \
     "$ROOT/runner/src/snes/cart.c" \
@@ -1072,7 +1100,7 @@ for APU_NATIVE in 0 1; do
 done
 
 echo "=== runtime dispatch ==="
-"$CC" -std=c11 -Wall -Wextra -ffunction-sections -fdata-sections \
+stub_wins_cc "$RLIB" -std=c11 -Wall -Wextra -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/runtime_dispatch/known_lle_entry_test.c" \
     "$ROOT/runner/src/cpu_state.c" \
@@ -1089,7 +1117,7 @@ echo "=== runtime dispatch ==="
 "$OUT/known_lle_entry_test"
 
 echo "=== RAM image dispatch ==="
-"$CC" -std=c11 -Wall -Wextra -ffunction-sections -fdata-sections \
+stub_wins_cc "$RLIB" -std=c11 -Wall -Wextra -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/runtime_dispatch/ram_image_dispatch_test.c" \
     "$ROOT/runner/src/cpu_state.c" \
@@ -1106,7 +1134,7 @@ echo "=== RAM image dispatch ==="
 "$OUT/ram_image_dispatch_test"
 
 echo "=== production diagnostic gates ==="
-"$CC" -std=c11 -Wall -Wextra -Werror \
+stub_wins_cc "$RLIB" -std=c11 -Wall -Wextra -Werror \
     -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/runtime_dispatch/diagnostic_gates_test.c" \
@@ -1610,13 +1638,13 @@ done
 RTL_UNIT_FLAGS="$(pkg-config --cflags sdl2) -Umain -DSDL_MAIN_HANDLED -std=c11 -O2 -flto -fwhole-program -ffunction-sections -fdata-sections -DSNESRECOMP_TRACE=0 -D_POSIX_C_SOURCE=200809L -I $ROOT/runner/src/desktop -I $ROOT/runner/src -I $ROOT/external/shared-cores/recomp-persistence-core/include"
 
 echo "=== audio delivery + console reset ==="
-"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/audio_delivery_test.c" \
+stub_wins_cc "$RLIB" $RTL_UNIT_FLAGS "$ROOT/tests/audio_delivery_test.c" \
     "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
     -Wl,--gc-sections -lm -o "$OUT/audio_delivery_test" $STUB_WINS "$RLIB" -lm
 "$OUT/audio_delivery_test"
 
 echo "=== APU port word writes on the master-clock timeline ==="
-"$CC" $RTL_UNIT_FLAGS "$ROOT/tests/audio_apu_word_write_test.c" \
+stub_wins_cc "$RLIB" $RTL_UNIT_FLAGS "$ROOT/tests/audio_apu_word_write_test.c" \
     "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
     "$ROOT/runner/src/snes/apu.c" "$ROOT/runner/src/snes/spc.c" \
     -Wl,--gc-sections -lm -o "$OUT/audio_apu_word_write_test" $STUB_WINS "$RLIB" -lm
@@ -1624,7 +1652,7 @@ echo "=== APU port word writes on the master-clock timeline ==="
 
 echo "=== device shape tables: APU (timers, DSP sample clock, port visibility) at both timing references ==="
 for REF in bsnes fpga; do
-"$CC" $RTL_UNIT_FLAGS -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/apu_timing_test.c" \
+stub_wins_cc "$RLIB_CORE" $RTL_UNIT_FLAGS -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/apu_timing_test.c" \
     "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
     "$ROOT/runner/src/snes/apu.c" "$ROOT/runner/src/snes/spc.c" \
     "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/shape_registry.c" "$ROOT/runner/src/snes/shapes/apu_timing.c" \
@@ -1645,7 +1673,7 @@ echo "=== host pacing by master clocks run ==="
 "$OUT/apu_pace_periods_test"
 
 echo "=== SA-1 window access after a DRAM refresh stall ==="
-"$CC" $RTL_UNIT_FLAGS -I "$ROOT/runner/src/snes" -I "$ROOT/tests/dma" \
+stub_wins_cc "$RLIB" $RTL_UNIT_FLAGS -I "$ROOT/runner/src/snes" -I "$ROOT/tests/dma" \
     "$ROOT/tests/sa1/sa1_access_refresh_test.c" \
     "$ROOT/runner/src/snes/snes.c" "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/sdd1.c" \
     "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
