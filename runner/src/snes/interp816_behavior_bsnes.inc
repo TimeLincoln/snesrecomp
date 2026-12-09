@@ -31,3 +31,10 @@ static void I816_V(rmwInternal)(Interp816* cpu, uint32_t low, uint8_t value) {
   interp816_idle(cpu);
 }
 #endif
+
+#ifndef I816_OVERRIDE_entryEndsWait
+/* Whether an interrupt entry ends the wait state WAI set. bsnes: yes; the wait ends only by the wake (irq.cpp irqTest / nmiTest clear r.wai), and an entry is
+ * never taken while it is set. Not called by the shared core: the new core reads it (interp816_entry_ends_wait) for an interrupt that WAI's own
+ * end-of-instruction check takes (core_scpu.c), which only a model with that check has. */
+static bool I816_V(entryEndsWait)(void) { return true; }
+#endif
