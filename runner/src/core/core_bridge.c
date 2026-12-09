@@ -41,6 +41,32 @@ uint64_t core_bridge_publish_insn(CoreBridge *b, uint32_t key, unsigned extras, 
   return end;
 }
 
+uint64_t core_bridge_publish_insn_cycles(CoreBridge *b, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, const uint8_t *fast,
+                                         unsigned n) {
+  const S65Shape *sh = shape65_lookup(b->c->table, key, extras);
+  if (!sh || sh->sh.n != n || n > CORE_SCPU_MAX_CYCLES) { core_fail("bridge: the recorded cycles do not match the shape table entry"); return 0; }
+  const unsigned op = key & 0xff, mode = (key >> 8) & 7, insn = ((key >> 11) & 7) == S65_CLS_INSN;
+  const int idle_read = insn && shape65_irq_idle_reads_pc(b->c->table, (uint8_t)op, mode) ? shape65_irq_idle_cycle(b->c->table, (uint8_t)op, mode) : -1;
+  for (unsigned i = 0; i < n; i++) {
+    const unsigned k = sh->sh.c[i].kind;
+    const uint8_t want = k == AOT_CY_INTERNAL ? CORE_ACC_IDLE : (k == AOT_CY_DATA_WRITE || k == AOT_CY_STACK_WRITE) ? CORE_ACC_WRITE : CORE_ACC_READ;
+    if (type[i] != want && !(want == CORE_ACC_IDLE && type[i] == CORE_ACC_READ && (int)i == idle_read)) {
+      core_fail("bridge: the recorded cycles do not match the shape table entry");
+      return 0;
+    }
+  }
+  if (!core_scpu_make_unit_speeds(b->c, key, extras, type, addr, fast, n)) return 0;
+  const int irq_open = bridge_irq_open(b, insn && changes_i(op));
+  if (irq_open < 0 && shape65_irq_idle_reads_pc(b->c->table, (uint8_t)op, mode) && insn) {   /* SEI, CLI */
+    core_fail("bridge: a compiled instruction that changes the I flag was published without the flag it started with (core_bridge_set_irq_mask)");
+    return 0;
+  }
+  core_scpu_idle_arm(b->c, key, extras, irq_open != 0);
+  const uint64_t end = core_scpu_publish(b->s, b->m, b->c);
+  if (end) b->irq_masked = -1;
+  return end;
+}
+
 uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBlockDef *def, QmEdge *edge_buf, unsigned edge_cap) {
   const uint64_t start = core_log_clock(&b->c->log);
   /* MEMSEL is run-time state: the block is composed at the S-CPU's (c->fast), as a member published one by one is charged at it. It cannot change inside a block
