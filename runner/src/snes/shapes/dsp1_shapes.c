@@ -56,6 +56,10 @@ uint64_t dsp1_shape_table_hash(const Dsp1ShapeTable *t) {
   uint64_t h = CHIP_FNV_INIT;
   h = chip_fnv(h, t->which, 1);
   for (unsigned i = 0; i < DSP1_CLASSES; i++) h = chip_fnv(h, t->shape[i].cycles, 1);
+  for (unsigned i = 0; i < DSP1_CLASSES; i++) {   /* the step rows (spec 5.3 STEP EDGES) */
+    h = chip_fnv(h, t->nedge[i], 1);
+    for (unsigned e = 0; e < t->nedge[i]; e++) { h = chip_fnv(h, t->edge[i][e].offset, 4); h = chip_fnv(h, t->edge[i][e].cut_mask, 8); h = chip_fnv(h, t->edge[i][e].back, 4); h = chip_fnv(h, t->edge[i][e].flags, 4); }
+  }
   return h;
 }
 

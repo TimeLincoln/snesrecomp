@@ -12,8 +12,8 @@
 #include "snes/shapes/dsp1_shapes.h"
 #include "snes/queue/qm_unit.h"
 
-#define GOLDEN_BSNES 0x4d67b9d0d3db49f3ull
-#define GOLDEN_FPGA  0x6f6202b6f92d1e48ull
+#define GOLDEN_BSNES 0xb6f0a4e6075f09d3ull
+#define GOLDEN_FPGA  0x28207dc0775aa4d8ull
 
 static unsigned g_fail, g_checks;
 #define CHECK(c, ...) do { g_checks++; if (!(c)) { g_fail++; if (g_fail <= 25) { printf("FAIL: "); printf(__VA_ARGS__); printf("\n"); } } } while (0)
@@ -92,6 +92,17 @@ int main(void) {
     /* a mutated table changes the hash */
     Dsp1ShapeTable m = *b; m.shape[2].cycles = 2;
     CHECK(dsp1_shape_table_hash(&m) != b->hash, "mutation changes hash");
+    /* the rows are part of the hash */
+    m = *b; m.edge[1][0].offset++;
+    CHECK(dsp1_shape_table_hash(&m) != b->hash, "row offset mutation changes the hash");
+    m = *b; m.edge[0][0].cut_mask = 0;
+    CHECK(dsp1_shape_table_hash(&m) != b->hash, "row cut_mask mutation changes the hash");
+    m = *b; m.edge[3][0].flags = 0;
+    CHECK(dsp1_shape_table_hash(&m) != b->hash, "row flags mutation changes the hash");
+    m = *b; m.edge[2][0].back = 1;
+    CHECK(dsp1_shape_table_hash(&m) != b->hash, "row back mutation changes the hash");
+    m = *b; m.nedge[2] = 0;
+    CHECK(dsp1_shape_table_hash(&m) != b->hash, "row count mutation changes the hash");
   }
   printf("dsp1 shapes: %u checks, %u failures, bsnes %#llx fpga %#llx\n", g_checks, g_fail, b ? (unsigned long long)b->hash : 0ull, f ? (unsigned long long)f->hash : 0ull);
   return g_fail != 0;
