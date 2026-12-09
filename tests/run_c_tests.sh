@@ -998,8 +998,8 @@ CORE_CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -Wno-unused-parameter -DSNESRECO
 "$OUT/core_link_test"
 "$OUT/core_events_test"
 # the S-CPU wrapper, bridge and save framework: every core file plus the 65816 tables and interp816
-# the core without the board (core_board.c links the cart leaf, which only the board harness pulls from the runner library)
-CORE_NO_BOARD=$(ls "$CORE_SRC"/core_*.c | grep -v "/core_board\.c$")
+# the core without the board (core_board.c, core_ppu.c link the cart and PPU leaves, which only the board harnesses pull from the runner library)
+CORE_NO_BOARD=$(ls "$CORE_SRC"/core_*.c | grep -v -e "/core_board\.c$" -e "/core_ppu\.c$")
 for t in scpu bridge bridge_irq save idle_irq startup_log access_clock; do
     "$CC" $CORE_CFLAGS "$ROOT/tests/core/${t}_test.c" $CORE_NO_BOARD \
         "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
@@ -1010,7 +1010,7 @@ for t in scpu bridge bridge_irq save idle_irq startup_log access_clock; do
     "$OUT/core_${t}_test"
 done
 # the plain board (core_board): the S-CPU wrapper on WRAM, the cart leaf and the I/O registers; the leaves come from the runner library
-for t in board; do
+for t in board ppu; do
     "$CC" -ffunction-sections -fdata-sections $CORE_CFLAGS -I "$ROOT/runner/src" -I "$ROOT/tests/dma" "$ROOT/tests/core/${t}_test.c" "$CORE_SRC"/core_*.c \
         "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
         "$SHP/shape_registry.c" "$SHP/dma_shape.c" "$SHP/scpu_dma_shapes.c" "$SHP/halt_shapes.c" "$SHP/bus_timing.c" "$SHP/dev_shape.c" "$SHP/scpu_timing.c" \

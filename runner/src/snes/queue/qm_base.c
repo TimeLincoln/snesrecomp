@@ -24,7 +24,8 @@ const char *qm_kind_name(QmKind k) {
   switch (k) {
     case QM_PART_SCPU: return "scpu";        case QM_PART_SA1: return "sa1";          case QM_PART_SUPERFX: return "superfx";
     case QM_PART_CX4: return "cx4";          case QM_PART_DSP1: return "dsp1";        case QM_PART_SDD1: return "sdd1";
-    case QM_PART_APU: return "apu";          case QM_UNIT_INSN: return "insn";        case QM_UNIT_BLOCK: return "block";
+    case QM_PART_APU: return "apu";          case QM_PART_PPU: return "ppu";
+    case QM_UNIT_INSN: return "insn";        case QM_UNIT_BLOCK: return "block";
     case QM_UNIT_DMA: return "dma";          case QM_UNIT_DMA_GENERAL: return "dma-general"; case QM_UNIT_DMA_HDMA: return "dma-hdma";
     case QM_UNIT_DMA_SA1: return "dma-sa1";  case QM_UNIT_DMA_SA1_CC: return "dma-sa1-cc";   case QM_UNIT_DMA_SDD1: return "dma-sdd1";
     case QM_UNIT_DMA_CX4: return "dma-cx4";  case QM_EVENT_HALT_HDMA: return "halt-hdma";    case QM_EVENT_HALT_REFRESH: return "halt-refresh";

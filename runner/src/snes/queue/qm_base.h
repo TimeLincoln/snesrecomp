@@ -38,6 +38,7 @@ typedef enum QmKind {
   QM_PART_DSP1,
   QM_PART_SDD1,
   QM_PART_APU,                 /* SPC700 + DSP */
+  QM_PART_PPU,                 /* the PPU on the master timeline, no link (user 2026-12-09, spec 3.2); appended, earlier values keep theirs */
   QM_PART_LAST = 0x3F,
 
   /* units of publication (Rule 9) */
