@@ -18,9 +18,7 @@
  * explicit "not cuttable here" row (cut_mask 0); WAIT's boundary after its pending-delay step (234-239) is runtime-dependent: a row at offset 0 with QM_EDGE_RUNTIME and an empty mask. */
 typedef struct Cx4MesenceTable {
   Cx4ShapeTable base;                     /* first member: the descriptor's `table` is usable as a Cx4ShapeTable */
-  QmEdge edge[CX4_SHAPE_MAX][3];          /* per shape of base.shape */
-  uint8_t nedge[CX4_SHAPE_MAX];
-  uint64_t hash;                          /* base entries + edges */
+  uint64_t hash;                          /* base entries + step rows (they live in base.nedge/edge, the cx4_shapes.h format) + ratio */
 } Cx4MesenceTable;
 extern const ChipClockRatio cx4_mesence_ratio;
 const Cx4ShapeTable *cx4_mesence_table(void);   /* process-wide; NULL only on a rule error */

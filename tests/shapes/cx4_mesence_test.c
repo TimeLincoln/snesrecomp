@@ -181,7 +181,7 @@ int main(void) {
   CHECK(cx4_shape_table_hash(m2) != mt->hash, "index mutation changes hash");
   free(m2);
   { Cx4MesenceTable *w = malloc(sizeof *w); memcpy(w, cx4_mesence_full(), sizeof *w);
-    w->edge[w->base.index[0x0800][0]][1].cut_mask = QM_ANY_EVENT;
+    w->base.edge[w->base.index[0x0800][0]][1].cut_mask = QM_ANY_EVENT;
     CHECK(cx4_mesence_hash(w) != d->hash, "edge mask mutation changes hash");
     free(w); }
   printf("cx4 mesence: %u checks, %u failures\n", g_checks, g_fail);

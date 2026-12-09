@@ -9,7 +9,12 @@ const Dsp1ShapeTable *dsp1_mesence_table(void) {
   if (!g_built) {
     memset(&g_t, 0, sizeof g_t);
     g_t.which = (SnesTimingRef)2;   /* SHAPE_REF_MESENCE */
-    for (unsigned c = 0; c < DSP1_CLASSES; c++) g_t.shape[c].cycles = 1;   /* NecDsp.cpp:178 CycleCount++ after every class's handler (166-171) */
+    for (unsigned c = 0; c < DSP1_CLASSES; c++) {
+      g_t.shape[c].cycles = 1;   /* NecDsp.cpp:178 CycleCount++ after every class's handler (166-171) */
+      /* step row (spec 5.3 STEP EDGES): Run() tests its target between instructions and every instruction is one step (NecDsp.cpp:166-178), so one row at offset 0 */
+      g_t.nedge[c] = 1;
+      g_t.edge[c][0] = (QmEdge){ 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };
+    }
     g_t.hash = dsp1_shape_table_hash(&g_t);
     g_built = 1;
   }

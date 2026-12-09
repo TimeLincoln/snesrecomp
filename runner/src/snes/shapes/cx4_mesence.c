@@ -68,11 +68,7 @@ static Cx4ShapeTable *build(Cx4ShapeTable *t) {
 }
 
 uint64_t cx4_mesence_hash(const Cx4MesenceTable *t) {
-  uint64_t h = cx4_shape_table_hash(&t->base);
-  for (unsigned i = 0; i < t->base.nshape; i++) {
-    h = chip_fnv(h, t->nedge[i], 1);
-    for (unsigned e = 0; e < t->nedge[i]; e++) { h = chip_fnv(h, t->edge[i][e].offset, 4); h = chip_fnv(h, t->edge[i][e].cut_mask, 8); h = chip_fnv(h, t->edge[i][e].back, 4); h = chip_fnv(h, t->edge[i][e].flags, 4); }
-  }
+  uint64_t h = cx4_shape_table_hash(&t->base);   /* entries, parameters and the step rows (base.nedge/edge, the format of cx4_shapes.h) */
   h = chip_fnv(h, cx4_mesence_ratio.master_num, 8); h = chip_fnv(h, cx4_mesence_ratio.master_den, 8);
   return h;
 }
@@ -86,11 +82,12 @@ const Cx4MesenceTable *cx4_mesence_full(void) {
       for (unsigned i = 0; i < g_t.base.nshape; i++) {
         const Cx4Shape *s = &g_t.base.shape[i];
         unsigned n = 0;
-        g_t.edge[i][n++] = (QmEdge){ 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };   /* the instruction start: Run() tests the target here */
-        if (s->cycles > 1) g_t.edge[i][n++] = (QmEdge){ (uint32_t)chip_to_master_floor(&cx4_mesence_ratio, (uint64_t)s->cycles - 1u), 0, 0, 0 };   /* between the extra Step and Exec's own Step(1): inside Exec */
-        if (s->waits_bus) g_t.edge[i][n++] = (QmEdge){ 0, 0, 0, QM_EDGE_RUNTIME };   /* after WAIT's Step(pending delay): where depends on the access still pending */
-        g_t.nedge[i] = (uint8_t)n;
+        g_t.base.edge[i][n++] = (QmEdge){ 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };   /* the instruction start: Run() tests the target here */
+        if (s->cycles > 1) g_t.base.edge[i][n++] = (QmEdge){ (uint32_t)chip_to_master_floor(&cx4_mesence_ratio, (uint64_t)s->cycles - 1u), 0, 0, 0 };   /* between the extra Step and Exec's own Step(1): inside Exec */
+        if (s->waits_bus) g_t.base.edge[i][n++] = (QmEdge){ 0, 0, 0, QM_EDGE_RUNTIME };   /* after WAIT's Step(pending delay): where depends on the access still pending */
+        g_t.base.nedge[i] = (uint8_t)n;
       }
+      g_t.base.hash = cx4_shape_table_hash(&g_t.base);   /* now that the rows are in */
       g_t.hash = cx4_mesence_hash(&g_t);
       g_state = 1;
     }
@@ -103,8 +100,8 @@ static const QmEdge *desc_edges(const void *table, uint32_t key, unsigned extras
   const Cx4MesenceTable *t = table;
   if (key >= CX4_OPCODES) return NULL;
   const unsigned i = t->base.index[key][(extras & t->base.mask[key]) ? 1 : 0];
-  *n = t->nedge[i];
-  return t->edge[i];
+  *n = t->base.nedge[i];
+  return t->base.edge[i];
 }
 static const void *desc_lookup(const void *table, uint32_t key, unsigned extras) { return key >= CX4_OPCODES ? NULL : cx4_shape_lookup(table, (uint16_t)key, extras); }
 static uint32_t desc_length(const void *table, uint32_t key, unsigned extras) {
