@@ -25,6 +25,14 @@
 typedef struct CoreBeam { uint64_t line_start; uint32_t v, line_len; uint8_t field, interlace; } CoreBeam;
 
 typedef struct CorePpu CorePpu;
+/* Host video (core_video.h): told of each displayed line once its state is taken (after ppu_runLineState at the render point) and of each
+ * field's end (when the frontier enters line 0, before line 0's work). The sink only reads the leaf; it is host state, never saved, and with or
+ * without it the emulation is the same. */
+typedef struct CorePpuVideoSink {
+  void (*line)(void *ctx, const Ppu *ppu, uint32_t v);
+  void (*field_end)(void *ctx);
+  void *ctx;
+} CorePpuVideoSink;
 struct CorePpu {
   QmParticipant part;
   CoreLog log;
@@ -43,6 +51,7 @@ struct CorePpu {
   uint8_t rendered;          /* the line `at` has had its state taken */
   void (*on_line)(void *ctx, CorePpu *p); void *on_line_ctx;   /* called when the frontier enters a line (p->at): the board plans the next line's events.
                                                                  * With it set, next_event is the next line start (the scheduler's compare brings the catch-up). */
+  const CorePpuVideoSink *video;   /* host video, NULL: none */
 };
 
 int core_ppu_init(CorePpu *p, const ShapeModel *model);
