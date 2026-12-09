@@ -6,7 +6,17 @@
 
 void core_bridge_init(CoreBridge *b, CoreSched *s, CoreMember *m, CoreScpu *c) { b->s = s; b->m = m; b->c = c; b->irq_masked = -1; }
 void core_bridge_set_irq_mask(CoreBridge *b, int masked) { b->irq_masked = masked; }
-static int bridge_irq_open(const CoreBridge *b) { return b->irq_masked < 0 ? !b->c->cpu->i : !b->irq_masked; }
+/* Opcodes that change the I flag (SEI CLI PLP RTI REP SEP BRK COP) */
+static int changes_i(unsigned op) { return op == 0x78 || op == 0x58 || op == 0x28 || op == 0x40 || op == 0xc2 || op == 0xe2 || op == 0x00 || op == 0x02; }
+
+/* Whether a pending IRQ counts at the end of an instruction: the I flag the instruction STARTS with decides (bsnes samples it before SEI, CLI, PLP, REP and SEP change
+ * it; the same rule as core_scpu_step). The compiled code has already run the instruction when it is published, so the interpreter state's flag is the new one: it is
+ * the starting flag only when the instruction changes nothing. Otherwise the compiled code must have handed over the flag it started with (core_bridge_set_irq_mask).
+ * -1: not known. */
+static int bridge_irq_open(const CoreBridge *b, int may_change_i) {
+  if (b->irq_masked >= 0) return !b->irq_masked;
+  return may_change_i ? -1 : !b->c->cpu->i;
+}
 
 uint64_t core_bridge_publish_insn(CoreBridge *b, uint32_t key, unsigned extras, const uint32_t *addr, unsigned n) {
   const S65Shape *sh = shape65_lookup(b->c->table, key, extras);
@@ -19,12 +29,16 @@ uint64_t core_bridge_publish_insn(CoreBridge *b, uint32_t key, unsigned extras, 
   }
   if (!core_scpu_make_unit(b->c, key, extras, type, addr, n)) return 0;
   /* idleIRQ: the nominal entry, the variant decided at publication after the halts are placed (the same as the interpreter's step: core_scpu_idle_arm) */
-  core_scpu_idle_arm(b->c, key, extras, bridge_irq_open(b));
-  return core_scpu_publish(b->s, b->m, b->c);
+  const int irq_open = bridge_irq_open(b, ((key >> 11) & 7) == S65_CLS_INSN && changes_i(key & 0xff));
+  if (irq_open < 0 && shape65_irq_idle_reads_pc(b->c->table, (uint8_t)(key & 0xff), (key >> 8) & 7) && ((key >> 11) & 7) == S65_CLS_INSN) {   /* SEI, CLI */
+    core_fail("bridge: a compiled instruction that changes the I flag was published without the flag it started with (core_bridge_set_irq_mask)");
+    return 0;
+  }
+  core_scpu_idle_arm(b->c, key, extras, irq_open != 0);
+  const uint64_t end = core_scpu_publish(b->s, b->m, b->c);
+  if (end) b->irq_masked = -1;   /* the handed flag was for this publication */
+  return end;
 }
-
-/* Opcodes that change the I flag (SEI CLI PLP RTI REP SEP BRK COP) */
-static int changes_i(unsigned op) { return op == 0x78 || op == 0x58 || op == 0x28 || op == 0x40 || op == 0xc2 || op == 0xe2 || op == 0x00 || op == 0x02; }
 
 uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBlockDef *def, QmEdge *edge_buf, unsigned edge_cap) {
   const uint64_t start = core_log_clock(&b->c->log);
@@ -60,7 +74,9 @@ uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBloc
     }
     if (mk + 1 > CORE_BRIDGE_MAX_MEMBERS) return 0;
     if (k == QM_EVENT_IRQ) {   /* an IRQ counts only unmasked, and the I flag is known only if no member before the taking one changes it */
-      if (!bridge_irq_open(b)) return 0;
+      int may_change = 0;   /* the interpreter state's flag is the one after the whole block */
+      for (unsigned j = 0; j < def->member_count; j++) may_change |= changes_i(def->member[j].shape_id & 0xff);
+      if (bridge_irq_open(b, may_change) <= 0) return 0;   /* masked at the block start, or not known: the caller publishes the members one by one */
       for (unsigned j = 0; j < mk; j++) if (changes_i(def->member[j].shape_id & 0xff)) return 0;
     }
     memcpy(b->cut_member, def->member, (mk + 1) * sizeof def->member[0]);
@@ -73,7 +89,9 @@ uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBloc
   blk->unit.prev_cycle_len = b->c->prev_cycle_len;
   b->c->prev_cycle_len = 0;   /* the block's last cycle length comes from its composed list's marker row (models with start-relative checks) */
   for (unsigned i = 0; i < blk->edge_count; i++) if (blk->edge[i].flags & QM_EDGE_LAST_CYCLE) b->c->prev_cycle_len = blk->edge[i].back;
-  return core_publish_unit(b->s, b->m, &blk->unit);
+  const uint64_t end = core_publish_unit(b->s, b->m, &blk->unit);
+  if (end) b->irq_masked = -1;
+  return end;
 }
 
 void core_bridge_handback(CoreBridge *b, const CoreMachineState *st) {

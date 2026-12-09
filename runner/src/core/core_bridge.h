@@ -19,7 +19,7 @@
 #define CORE_BRIDGE_MAX_MEMBERS 256   /* a block that must be cut (an interrupt lands in it) is re-composed from at most this many members */
 typedef struct CoreBridge {
   CoreSched *s; CoreMember *m; CoreScpu *c;
-  int irq_masked;                        /* -1: the interpreter state's I flag decides whether a pending IRQ counts; 0/1: the compiled code's own (core_bridge_set_irq_mask) */
+  int irq_masked;                        /* -1: not handed; 0/1: the I flag the instruction started with (core_bridge_set_irq_mask) */
   QmBlockDef cut;                        /* the prefix of a block that an interrupt cut (blk->def points here after a cut) */
   QmBlockMember cut_member[CORE_BRIDGE_MAX_MEMBERS];
 } CoreBridge;
@@ -31,7 +31,9 @@ typedef struct CoreMachineState {   /* what crosses at an instruction edge */
   uint8_t e;                        /* emulation mode */
 } CoreMachineState;
 
-/* The I flag at the next publication when compiled code holds it (else the interpreter state's is used): a pending IRQ makes the idleIRQ variant only when unmasked. */
+/* The I flag the next published instruction STARTED with (the bsnes old-flag rule), handed over by the compiled code, which has already run it; valid for one publication.
+ * Without it the interpreter state's flag is used only when the instruction changes no I flag; SEI and CLI published without it fail loudly, and a block with a member that
+ * changes I and a pending IRQ is refused (the members are published one by one). A pending IRQ makes the idleIRQ variant only when unmasked. */
 void core_bridge_set_irq_mask(CoreBridge *b, int masked);
 void core_bridge_init(CoreBridge *b, CoreSched *s, CoreMember *m, CoreScpu *c);
 static inline const uint64_t *core_bridge_next(const CoreBridge *b) { return core_sched_next_ptr(b->s); }
