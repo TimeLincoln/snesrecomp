@@ -509,6 +509,41 @@ static void test_joy(const char *model) {
   rig_free(r); free(r);
 }
 
+/* The pad sample point: the read takes the controllers' buttons when the auto read's strobe falls, not at its start. The host changes the pads at a
+ * clock between the read's start and that point (taken) and again after it (not taken). The expected offset from the read's start, per model:
+ *   bsnes   cpu/timing.cpp:228-240 joypadEdge: counter 0 latches 1 (at the start), counter 1 (128 clocks later) latches 0; Gamepad::latch
+ *           (controller/gamepad/gamepad.cpp) samples the buttons on that falling edge;
+ *   mesence InternalRegisters.cpp:82-108: strobe up at step 0, busy at step 1 (the start), strobe down at step 2 (start + 128); BaseControlDevice.cpp:67-75
+ *           refreshes the state on the falling edge;
+ *   fpga    MiSTer rtl/CPU.vhd:1263-1316: AUTO_JOY_STRB up with JOYRD_BUSY, down at the next 128-clock slot (facts/dma-fpga-sim.md gives the busy window only). */
+static void test_joy_sample(const char *model, unsigned want_off) {
+  Asm a = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb);
+  e2(&a, 0xa9, 0x01); e3(&a, 0x8d, 0x4200);
+  const uint16_t wait1 = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4212); e2(&a, 0x29, 0x01); e2(&a, 0xf0, (uint8_t)(wait1 - (0x8000 + a.n + 2)));
+  const uint16_t wait2 = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4212); e2(&a, 0x29, 0x01); e2(&a, 0xd0, (uint8_t)(wait2 - (0x8000 + a.n + 2)));
+  e3(&a, 0xad, 0x4218); e3(&a, 0x8d, 0x1010); e3(&a, 0xad, 0x4219); e3(&a, 0x8d, 0x1011);
+  e1(&a, 0xea); e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, model, &a, NULL, NULL);
+  const uint16_t pa[2] = { 0x1111, 0 }, pb[2] = { 0xa5c3, 0 }, pc[2] = { 0x5a3c, 0 };
+  core_board_set_pads(r->b, pa, 0);
+  const uint64_t vbl = line_start(r, 0, core_ppu_vdisp(r->p)), S = scpu_autojoy_start((DevRef)r->ref, vbl), P = S + want_off;
+  rig_run(r, S + 1);
+  const uint64_t t1 = core_log_clock(&r->c->log);
+  core_board_set_pads(r->b, pb, t1);
+  rig_run(r, P + 1);
+  const uint64_t t2 = core_log_clock(&r->c->log);
+  core_board_set_pads(r->b, pc, t2);
+  rig_run(r, scpu_autojoy_end((DevRef)r->ref, vbl) + 2000);
+  const uint16_t got = (uint16_t)(r->b->wram[0x1010] | r->b->wram[0x1011] << 8);
+  if (got != 0xa5c3 || !(t1 > S && t1 < P && t2 > P)) fprintf(stderr, "  [%s] joy sample: start %llu, pads at %llu and %llu, read %04x want a5c3 (sampled at start + %u)\n", model,
+      (unsigned long long)S, (unsigned long long)t1, (unsigned long long)t2, got, want_off);
+  CHECK(t1 > S && t1 < P && t2 > P && got == 0xa5c3);
+  rig_free(r); free(r);
+}
+
 int main(void) {
   shape_models_register_builtins();
   static const char *models[] = { "bsnes", "fpga", "mesence" };
@@ -525,6 +560,7 @@ int main(void) {
     test_hdma_in_dma(models[i]);
     test_math(models[i]);
     test_joy(models[i]);
+    test_joy_sample(models[i], 128);
   }
   if (g_fail) { fprintf(stderr, "core irq: %d failures\n", g_fail); return 1; }
   printf("core irq: ok\n"); return 0;

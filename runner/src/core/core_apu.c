@@ -29,7 +29,10 @@ uint64_t core_apu_catch_up(CoreApu *a, uint64_t target) {
   if (target < from) target = from;
   core_link_consume(&a->link, CORE_LINK_TO_CHIP, target);
   const uint64_t last = apu_port_read_last(a->ref, target);
-  if (!apu_runThroughCycle(a->apu, last, UINT32_MAX)) core_fail("APU: the run did not reach its cycle");
+  if (a->host_lock) a->host_lock(1);
+  const bool ran = apu_runThroughCycle(a->apu, last, UINT32_MAX);
+  if (a->host_lock) a->host_lock(0);
+  if (!ran) core_fail("APU: the run did not reach its cycle");
   /* the ports' new values, at the SPC write's master clock (the latest announced write), in the window of this call */
   for (unsigned p = 0; p < 4; p++) {
     const uint8_t v = a->apu->outPorts[p];

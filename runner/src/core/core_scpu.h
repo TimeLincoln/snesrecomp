@@ -63,6 +63,9 @@ typedef struct CoreScpu {
   struct { const QmEvent *ev; uint64_t due, edge, len; uint8_t placed; } pred[8];
   unsigned npred;
   uint64_t halts_checked[QM_EVENT_HALT_LAST - QM_EVENT_HALT_HDMA + 1];   /* predictions confirmed at placement, per halt kind (statistic) */
+  /* check builds (statistic): the access clock's predictions through the owner's dry hook, [0] taking no event, [1] taking one or more; the
+   * snapshots (dry_hook begin) they took; an FNV hash over the clocks the ones taking events handed out */
+  uint64_t dry_calls[2], dry_snaps[2], dry_event_hash;
   CoreInsnUnit prov;                         /* scratch: the provisional unit of core_scpu_access_clock */
   /* the prefix of the step in progress published before an access (a halt with bus effects landed before it): `unit` holds it (its cycles up to
    * the access exact, the later ones placeholders until core_scpu_make_unit_speeds fills them and the publication resumes it) */

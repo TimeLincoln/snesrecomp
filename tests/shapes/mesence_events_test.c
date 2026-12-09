@@ -9,7 +9,7 @@
 #include <string.h>
 
 #ifndef MESENCE_EV_HASH
-#define MESENCE_EV_HASH 0x405d971245e3189bull   /* + SCPU_E_LINE_RENDER (bus-wrapper ruling 1) */
+#define MESENCE_EV_HASH 0xc472ed400e92c940ull   /* + SCPU_E_LINE_RENDER (bus-wrapper ruling 1); + SCPU_E_AUTOJOY_SAMPLE */
 #define MESENCE_UN_HASH 0xd04eb55da2cfa559ull
 #endif
 static int fails;

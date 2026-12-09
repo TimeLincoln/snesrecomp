@@ -6,7 +6,7 @@
  * between equal lines: a mid-field VRAM/CGRAM/OAM write starts a new image (an epoch) from the line it reaches. The field keeps the leaf's state
  * before its first line (the origin) as the old inspection capture does (raster_inspection.h).
  *
- * Draw: at the field's end (the beam enters line 0), the host draws the field with the old software drawer, SnesRasterImageMaterialize (each line
+ * Draw: at the field's end (the beam enters the V-blank line: every displayed line is captured), the host draws the field with the old software drawer, SnesRasterImageMaterialize (each line
  * by ppu_drawInspectionLine on a private PPU copy), into a 256x224 0x00RRGGBB frame. Whole lines: bsnes's fast PPU draws a whole line at its
  * render point. Each line record carries a split list field for mid-line effects (INIDISP splits, designs/vulkan-ppu.md; per-dot splits for the
  * per-dot models later): reserved, always empty.

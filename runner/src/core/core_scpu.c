@@ -372,11 +372,13 @@ static uint64_t walk(CoreScpu *c, unsigned k, uint32_t point, unsigned *moving) 
   /* interrupts without an edge are held aside (core_publish_unit), the first other event without an edge ends it, an edge after the point ends it.
    * With the owner's dry hook (a board) each halt is taken and applied as publication will (no bus effects; the owner snapshots its state and the
    * scheduler and puts them back): its length is then the one publication gives it (alignment, the preempted cycle: the provisional unit's u->cyc
-   * there, the halts it takes inside it), and the events it takes are not seen again. Without one the length is asked placed at its edge. */
+   * there, the halts it takes inside it), and the events it takes are not seen again. Without one the length is asked placed at its edge.
+   * The walk changes nothing until it takes its first event: the snapshot is taken just before that, and put back only when taken (most accesses take
+   * none). */
   CoreSched *s = c->step_sched;
   QmUnit *q = &u->insn.unit;
   const int dry = c->dry_hook != NULL;
-  if (dry) c->dry_hook(c->dry_ctx, 1);
+  unsigned snaps = 0, taken = 0;
   for (unsigned i = 0; i < s->npend;) {
     QmEvent *ev = s->pend[i];
     if (ev->due >= qm_unit_end(q)) break;
@@ -390,6 +392,7 @@ static uint64_t walk(CoreScpu *c, unsigned k, uint32_t point, unsigned *moving) 
     const int halt = qm_is_halt(&ev->base);
     uint64_t len;
     if (dry) {
+      if (!taken++) { c->dry_hook(c->dry_ctx, 1); snaps++; }
       core_sched_cancel(s, ev);
       qm_place(&ev->base, edge, ev->base.length);
       QmSink sink = { NULL, discard_entry };
@@ -406,8 +409,13 @@ static uint64_t walk(CoreScpu *c, unsigned k, uint32_t point, unsigned *moving) 
     if (halt_moves_bytes(kind)) (*moving)++;
     if (CORE_CHECK && halt) note_prediction(c, ev, due, edge, len);
   }
-  if (dry) c->dry_hook(c->dry_ctx, 0);
-  return c->step_start + q->inserted + at + point;
+  if (snaps) c->dry_hook(c->dry_ctx, 0);
+  const uint64_t clock = c->step_start + q->inserted + at + point;
+  if (CORE_CHECK && dry) {
+    c->dry_calls[taken != 0]++; c->dry_snaps[taken != 0] += snaps;
+    if (taken) { c->dry_event_hash = (c->dry_event_hash ? c->dry_event_hash : 0xcbf29ce484222325ull); for (unsigned i = 0; i < 8; i++) c->dry_event_hash = (c->dry_event_hash ^ (uint8_t)(clock >> (8 * i))) * 0x100000001b3ull; }
+  }
+  return clock;
 }
 /* spec 4.2 for the halts with bus effects before access k: the step's unit is published for real up to each event's edge and the event inserted
  * there (it applies with its effects), in time order, through the last of the `moving` halts the walk found; the access is made after. The pass runs

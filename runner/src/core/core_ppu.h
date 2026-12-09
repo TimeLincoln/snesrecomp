@@ -26,8 +26,8 @@ typedef struct CoreBeam { uint64_t line_start; uint32_t v, line_len; uint8_t fie
 
 typedef struct CorePpu CorePpu;
 /* Host video (core_video.h): told of each displayed line once its state is taken (after ppu_runLineState at the render point) and of each
- * field's end (when the frontier enters line 0, before line 0's work). The sink only reads the leaf; it is host state, never saved, and with or
- * without it the emulation is the same. */
+ * field's end: when the frontier enters the field's V-blank line (the last displayed line has been captured), before the leaf's V-blank work.
+ * The sink only reads the leaf; it is host state, never saved, and with or without it the emulation is the same. */
 typedef struct CorePpuVideoSink {
   void (*line)(void *ctx, const Ppu *ppu, uint32_t v);
   void (*field_end)(void *ctx);

@@ -22,6 +22,8 @@
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 void RtlApuLock(void) {}
 void RtlApuUnlock(void) {}
+#define PIN_EV_CALLS 432, 420, 410                                                     /* bsnes, fpga, mesence */
+#define PIN_EV_HASH 0x39993f59bbaad756ull, 0xbf99783687671074ull, 0xa8f0754364b2f60cull
 static int g_fail, g_core_fail;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
 static void on_fail(const char *m) { if (g_core_fail++ < 4) fprintf(stderr, "  core_fail: %s\n", m); }
@@ -91,6 +93,15 @@ static void run(const char *model) {
   else printf("  [%s] predictions confirmed: DMA %llu, HDMA %llu, refresh %llu (%u passes)\n", model, (unsigned long long)k[2], (unsigned long long)k[0], (unsigned long long)k[1], pass);
   CHECK(g_core_fail == 0);
   CHECK(k[2] >= 100 && k[0] >= 20 && k[1] >= 20);
+  /* the board's snapshot (its dry hook) is taken only by a prediction that takes an event, once; the clocks those predictions hand out are
+   * pinned (measured with the snapshot taken for every prediction, before 2026-12-09's lazy snapshot) */
+  const unsigned mi = !strcmp(model, "bsnes") ? 0 : !strcmp(model, "fpga") ? 1 : 2;
+  static const uint64_t pin_calls[3] = { PIN_EV_CALLS }, pin_hash[3] = { PIN_EV_HASH };
+  printf("  [%s] predictions: %llu without an event (%llu snapshots), %llu with (%llu snapshots), clocks hash %016llx\n", model, (unsigned long long)c->dry_calls[0],
+         (unsigned long long)c->dry_snaps[0], (unsigned long long)c->dry_calls[1], (unsigned long long)c->dry_snaps[1], (unsigned long long)c->dry_event_hash);
+  CHECK(c->dry_calls[0] > 0 && c->dry_snaps[0] == 0);
+  CHECK(c->dry_calls[1] > 0 && c->dry_snaps[1] == c->dry_calls[1]);
+  CHECK(c->dry_calls[1] == pin_calls[mi] && c->dry_event_hash == pin_hash[mi]);
   core_scpu_free(c); core_ppu_free(p); core_board_free(b); free(c); free(p); free(b); free(rom);
 }
 

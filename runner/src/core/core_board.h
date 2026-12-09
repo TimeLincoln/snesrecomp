@@ -14,6 +14,11 @@
  *   the halt rows; a line halt schedules the next line's. Channel semantics as bsnes cpu/dma.cpp; work per channel from the HDMA shape's table.
  *   Refresh: one QM_EVENT_HALT_REFRESH per line at the refresh row's point (halt_shape_point_on_line), planned with the interrupts.
  *   Interrupts: NMI ($4200 bit 7) and the H/V IRQ ($4200 bits 4-5, HTIME, VTIME, $4211 TIMEUP) as interrupt events of the scheduler (core_board_attach_sched).
+ *   Controllers: two standard pads (bsnes sfc/controller/gamepad) on $4016/$4017: a $4016 write drives the latch line (bit 0; the pads take the
+ *   host's buttons when it falls), a read shifts the port's next bit into bit 0 (after 16 bits: 1; with the latch high: the B button now);
+ *   $4016 keeps open bus in bits 2-7, $4017 in bits 5-7 with bits 2-4 set (bsnes cpu/io.cpp). The auto-joypad read (step 5) latches the pads at
+ *   its start and leaves each pad's counter at 16, as its 16 serial reads do; its effects apply at the first access at or after its start (a
+ *   register read, a $4016/$4017 access, a $4200 write, the next frame's plan, or a host input change). The host's buttons: core_board_set_pads.
  *   PPU ($2100-$213F) through the PPU participant at the access's clock (core_scpu_access_clock: a read at its sample point from the event
  *   table, a write at its cycle's end); $4210 RDNMI and $4212 V-blank/H-blank from the event table's rows over the PPU's beam; $4201 WRIO
  *   drives the PPU's latch line.
@@ -58,10 +63,15 @@ typedef struct CoreBoard {
     uint32_t shift;
     uint64_t start_cycle, start_clock; unsigned done;   /* the starting write's cycle and clock; steps applied */
   } alu;
-  uint16_t joy_in[4];        /* the controllers' buttons as auto-joypad reads them (bit 15 = B ... bit 4 = R, the serial order) */
+  uint16_t joy_in[4];        /* the controllers' buttons now, as the host set them (bit 15 = B ... bit 4 = R, the serial order; core_board_set_pads) */
+  uint16_t joy_read[4];      /* the buttons this frame's auto-joypad read shifts in: joy_in at its sample point (scpu_autojoy_sample) */
   uint16_t joy_reg[4];       /* $4218-$421F as of joy_at */
   uint64_t joy_start, joy_vbl;   /* this frame's auto-joypad read start (scpu_autojoy_start) and its V-blank line's start; 0 none planned */
   uint8_t joy_en;            /* 1: the read at joy_start runs ($4200 bit 0 as of joy_start), 2: not yet decided */
+  uint8_t joy_taken;         /* the running read has taken the pads (its sample point is past) */
+  uint8_t joy_strobe;        /* $4016 bit 0 as written (the controllers' latch line, bsnes status.cpuLatch) */
+  uint8_t joy_count[2];      /* per port: the pad's shift counter (bsnes Gamepad::counter; 16 and up: the pad returns 1) */
+  uint16_t joy_latched[2];   /* per port: the buttons the pad took when its latch fell (bsnes Gamepad::latch), the serial order */
   struct CoreApu *apu;       /* $2140-$217F: the APU's ports on its link (NULL: open bus) */
   uint8_t hdmaen;            /* $420C */
   uint8_t hdma_done, hdma_xfer;   /* per channel: bsnes hdmaCompleted, hdmaDoTransfer */
@@ -89,5 +99,9 @@ void core_board_attach_ppu(CoreBoard *b, CorePpu *p);
  * $4207-$420A, $2133). */
 void core_board_attach_apu(CoreBoard *b, struct CoreApu *a);
 void core_board_attach_sched(CoreBoard *b, struct CoreSched *s);
+/* The host's controllers as of clock t (the S-CPU's clock now, between its steps): `word[p]` the buttons of the pad on port p+1 in the serial
+ * order (bit 15 = B, Y, Select, Start, Up, Down, Left, Right, A, X, L, bit 4 = R). A read or latch already due by t takes the buttons as they
+ * were; later ones take these. */
+void core_board_set_pads(CoreBoard *b, const uint16_t word[2], uint64_t t);
 void core_board_free(CoreBoard *b);
 #endif

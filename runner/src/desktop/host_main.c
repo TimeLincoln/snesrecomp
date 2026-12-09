@@ -238,6 +238,12 @@ struct SpcPlayer *g_spc_player;
  * runs guest code in the middle of it). Sized for the runner's maximum
  * side-space budget. */
 static uint8_t g_my_pixels[kPpuMaxFrameWidth * 4 * 240];
+/* The new timing core's session (designs/host-video.md step B; --new-core-run
+ * without --headless): core_run draws each field into g_my_pixels and the
+ * present chain below shows it. The old machine is not built; each of its
+ * hooks on the way (the title's presenters and compositors, hi-res, HD Mode 7
+ * capture, frame blending, the non-presentation hotkeys) checks this flag. */
+static bool g_new_core_session;
 static uint8_t g_hires_pixels[kPpuMaxFrameWidth * 4 * 240];
 static int g_present_horizontal_scale = 1;
 static uint8_t *g_hires_preview;
@@ -1550,6 +1556,7 @@ static SDL_HitTestResult HitTestCallback(SDL_Window *win, const SDL_Point *pt, v
  * raster IRQ), which is why nothing else in this file may call it. */
 static void CaptureSimulationFrame(unsigned number) {
   g_enhanced_field_valid = false;
+  if (g_new_core_session) return;   /* no old machine: core_run draws the field */
   const bool pixels = PpuPixelsRequested();
   if (pixels) PreparePpuFrame();
   if (pixels && g_game->begin_sim_frame) g_game->begin_sim_frame(number);
@@ -1622,7 +1629,7 @@ static void RunaheadCapture(void *context, int for_picture) {
 }
 
 static bool HasHiresField(void) {
-  return PpuHiresFrame(g_ppu) &&
+  return !g_new_core_session && PpuHiresFrame(g_ppu) &&
       (!g_game->draw_frame || g_game->draw_hires_frame);
 }
 
@@ -1714,7 +1721,7 @@ void RtlDrawPpuFrame(uint8 *pixel_buffer, size_t pitch, uint32 render_flags) {
         g_snes_width, g_snes_height);
     return;
   }
-  if (g_game->draw_frame &&
+  if (!g_new_core_session && g_game->draw_frame &&
       g_game->draw_frame(pixel_buffer, pitch, g_my_pixels, g_snes_width,
                          g_snes_height, g_present_alpha)) {
     g_custom_frame = true;
@@ -1873,9 +1880,9 @@ static void PaceNote(char kind, unsigned frame, double a, double b, double c) {
     AudioTraceStats audio;
     audio_trace_get_stats(&audio);
     r->underflows = (uint32_t)audio.output_underflows;
-    if (g_snes && g_snes->apu) {
+    if (RtlAudioSource()) {
       RtlApuLock();
-      r->native_fill = dsp_available(g_snes->apu->dsp);
+      r->native_fill = dsp_available(RtlAudioSource());
       RtlApuUnlock();
     }
 #if SNESRECOMP_SDL3
@@ -1931,7 +1938,7 @@ static void DrawPpuFrameWithPerf(void) {
 }
 static void DrawPpuFrameWithPerfImpl(void) {
   HostProfileToken profile_start = ProfileStart();
-  if (g_game->present_frame) {
+  if (!g_new_core_session && g_game->present_frame) {
     int drawable_width, drawable_height;
     SnesDesktopPresentSurface surface = {0};
     g_renderer_funcs.GetOutputSize(&drawable_width, &drawable_height);
@@ -1970,7 +1977,8 @@ static void DrawPpuFrameWithPerfImpl(void) {
       profile_start = ProfileStart();
       g_renderer_funcs.EndDraw();
       if (!SnesSecondaryViewsPresent(g_window, g_my_pixels,
-          g_game->native_widescreen ? g_snes_width : 256, g_snes_height, g_game->secondary_view))
+          g_game->native_widescreen ? g_snes_width : 256, g_snes_height,
+          g_new_core_session ? NULL : g_game->secondary_view))
         Die("Unable to present a player view");
       ProfileEnd(kProfilePresent, profile_start);
       RecordFrameTiming(g_present_frame);
@@ -2007,7 +2015,7 @@ static void DrawPpuFrameWithPerfImpl(void) {
   bool staged = SNESRECOMP_FRAME_STAGING &&
                 frame_bytes <= sizeof(g_frame_stage);
 #if defined(SNESRECOMP_HOST_HAS_BLEND)
-  const bool blending = snesrecomp_get_frame_blend() && g_blend &&
+  const bool blending = !g_new_core_session && snesrecomp_get_frame_blend() && g_blend &&
                         frame_bytes <= sizeof(g_frame_stage);
   staged |= blending;
 #endif
@@ -2073,7 +2081,8 @@ static void DrawPpuFrameWithPerfImpl(void) {
     }
   }
   const SnesHdFrame *hd = NULL;
-  if (g_present_horizontal_scale == 1 && g_config.mode7.enabled && !snesrecomp_get_frame_blend()) {
+  if (!g_new_core_session && g_present_horizontal_scale == 1 && g_config.mode7.enabled &&
+      !snesrecomp_get_frame_blend()) {
     hd = g_game->hd_frame ? g_game->hd_frame() :
          !g_custom_frame ? SnesHdCaptureFrame(g_hd_capture) : NULL;
   }
@@ -2200,7 +2209,8 @@ static void DrawPpuFrameWithPerfImpl(void) {
   ProfileEnd(kProfilePresent, profile_start);
   RecordFrameTiming(g_present_frame);
   if (!SnesSecondaryViewsPresent(g_window, g_my_pixels,
-      g_game->native_widescreen ? g_snes_width : 256, g_snes_height, g_game->secondary_view))
+      g_game->native_widescreen ? g_snes_width : 256, g_snes_height,
+      g_new_core_session ? NULL : g_game->secondary_view))
     Die("Unable to present a player view");
 }
 
@@ -3154,12 +3164,13 @@ void RtlApuUnlock(void) {
 }
 
 static void HostWaitForAudioProducer(void) {
-  if (!g_audio_producer_active || !g_snes || !g_snes->apu) return;
+  Dsp *source = RtlAudioSource();
+  if (!g_audio_producer_active || !source) return;
   uint32_t start = (uint32_t)SDL_GetTicks();
   for (;;) {
     RtlApuLock();
-    uint32_t queued = dsp_available(g_snes->apu->dsp);
-    uint32_t read = g_snes->apu->dsp->sampleRead;
+    uint32_t queued = dsp_available(source);
+    uint32_t read = source->sampleRead;
     RtlApuUnlock();
     if (queued <= HOST_AUDIO_HIGH_WATER) {
       g_audio_consumer_stalled = false;
@@ -3187,9 +3198,10 @@ static void FillAudioBuffer(Uint8 *stream, int len) {
   if (SDL_AtomicCAS(&first_cb, 0, 1))
     host_report_breadcrumb("first audio callback (len=%d)", len);
   if (!snesrecomp_sdl_lock_mutex(g_audio_mutex)) Die("Mutex lock failed!");
+  Dsp *source = RtlAudioSource();
   while (len != 0) {
     if (g_audiobuffer_end - g_audiobuffer_cur == 0) {
-      uint32_t available = dsp_available(g_snes->apu->dsp);
+      uint32_t available = source ? dsp_available(source) : 0;
       if (!g_audio_primed && available < HOST_AUDIO_PREFILL) {
         /* Startup/save-load starvation needs a cushion before playback
          * resumes. Retain all native PCM; count the undelivered output just
@@ -3199,7 +3211,7 @@ static void FillAudioBuffer(Uint8 *stream, int len) {
       } else {
         g_audio_primed = true;
         RtlRenderAudio((int16 *)g_audiobuffer, g_frames_per_block, g_audio_channels);
-        if (dsp_available(g_snes->apu->dsp) < 4)
+        if (dsp_available(source) < 4)
           g_audio_primed = false;
       }
       g_audiobuffer_cur = g_audiobuffer;
@@ -3260,6 +3272,103 @@ static void SetAudioPaused(bool paused) {
 #else
   if (g_audio_device) SDL_PauseAudioDevice(g_audio_device, paused);
 #endif
+}
+
+/* The audio output (the title's and the new core's session): in capture mode none (the mixer is pulled per frame), else the SDL device
+ * with the consumer's rate and the producer's backpressure. Returns the output rate (0: audio off), or -1 when the device could not open. */
+static int HostAudioOpen(bool capture_mode) {
+  int audio_output_rate = 0;
+  if (capture_mode) {
+    /* No audio device: the mixer is pulled once per simulated frame instead,
+     * so the capture is deterministic, unpaced and sample-aligned. */
+    g_audio_channels = 2;
+    RtlSetAudioOutputRate(HeadlessCapture_AudioRate());
+    audio_output_rate = HeadlessCapture_AudioRate();
+    host_report_breadcrumb("capture mode: audio mixed per frame at %d Hz",
+                           audio_output_rate);
+  } else if (g_config.enable_audio) {
+    /* Enumerate output devices into the breadcrumb ring: which device
+     * SDL picks (and what else was available) is exactly the per-machine
+     * variable a non-reproducible audio/boot crash report needs. */
+    {
+#if SNESRECOMP_SDL3
+      int ndev = 0;
+      SDL_AudioDeviceID *devices = SDL_GetAudioPlaybackDevices(&ndev);
+      host_report_breadcrumb("audio outputs: %d device(s)", ndev);
+      for (int i = 0; i < ndev && i < 8; i++)
+        host_report_breadcrumb("audio output[%d]: %s", i,
+                               SDL_GetAudioDeviceName(devices[i]));
+      SDL_free(devices);
+#else
+      int ndev = SDL_GetNumAudioDevices(0);
+      host_report_breadcrumb("audio outputs: %d device(s)", ndev);
+      for (int i = 0; i < ndev && i < 8; i++)
+        host_report_breadcrumb("audio output[%d]: %s", i,
+                               SDL_GetAudioDeviceName(i, 0));
+#endif
+    }
+    SDL_AudioSpec want = { 0 }, have;
+    want.freq = g_config.audio_freq;
+    want.format = AUDIO_S16;
+    want.channels = 2;
+#if SNESRECOMP_SDL3
+    /* SDL3 has no `samples`/`callback` in SDL_AudioSpec: the device is opened
+     * as a stream and the callback is supplied separately. */
+    have = want;
+    g_audio_stream = SDL_OpenAudioDeviceStream(
+        SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want, AudioStreamCallback, NULL);
+    if (g_audio_stream) {
+      g_audio_device = SDL_GetAudioStreamDevice(g_audio_stream);
+      SDL_GetAudioStreamFormat(g_audio_stream, &have, NULL);
+    }
+#else
+    want.samples = g_config.audio_samples;
+    want.callback = &AudioCallback;
+    g_audio_device = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+#endif
+    if (g_audio_device == 0) {
+      host_report_breadcrumb("audio device open FAILED: %s", SDL_GetError());
+      printf("Failed to open audio device: %s\n", SDL_GetError());
+      return -1;
+    }
+    g_audio_channels = 2;
+    RtlAudioSetProducerWait(HostWaitForAudioProducer);
+    /* The SPC's native rate is 32040 Hz (1.024 MHz / 32), not 32000. The
+     * consumer converts onto the device rate and cannot infer it. */
+    RtlSetAudioOutputRate(have.freq);
+    audio_output_rate = have.freq;
+    g_frames_per_block = (534 * have.freq + 32040 / 2) / 32040;
+    g_audiobuffer = (uint8 *)calloc(g_frames_per_block * have.channels * sizeof(int16), 1);
+    host_report_breadcrumb(
+        "audio device opened: freq=%d (want %d) ch=%d samples=%d frames_per_block=%d",
+        have.freq, want.freq, have.channels,
+#if SNESRECOMP_SDL3
+        g_config.audio_samples,
+#else
+        have.samples,
+#endif
+        g_frames_per_block);
+  } else {
+    host_report_breadcrumb("audio disabled in config");
+  }
+  return audio_output_rate;
+}
+
+/* The audio output's teardown (after HostAudioOpen and the mutex). */
+static void HostAudioClose(void) {
+  SetAudioPaused(true);
+#if SNESRECOMP_SDL3
+  /* Destroying the stream closes the device it was opened against. */
+  SDL_DestroyAudioStream(g_audio_stream);
+  g_audio_stream = NULL;
+#else
+  SDL_CloseAudioDevice(g_audio_device);
+#endif
+  g_audio_device = 0;
+  SDL_DestroyMutex(g_audio_mutex);
+  g_audio_mutex = NULL;
+  free(g_audiobuffer);
+  g_audiobuffer = NULL;
 }
 
 /* ── SDL_Renderer presenter ───────────────────────────────────────────────── */
@@ -4493,6 +4602,321 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
 #endif
 }
 
+/* Window flags, SDL, keybinds, the window size and the presenter choice: what
+ * desktop_main sets up before the ROM is loaded, shared with the new core's
+ * session. False when SDL cannot start. */
+static bool HostVideoInit(bool capture_mode, const char *program_path,
+                          int *window_width, int *window_height) {
+  if (capture_mode) {
+    g_config.fullscreen = 0;
+    g_win_flags = SDL_WINDOW_HIDDEN;
+  } else if (g_config.fullscreen == 1)
+    g_win_flags ^= SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP;
+  else if (g_config.fullscreen == 2)
+    g_win_flags ^= SDL_WINDOW_FULLSCREEN;
+  /* Unattended native checks retain the normal video/audio/controller path. */
+  const char *hidden_window = HostGetenv("WINDOW_HIDDEN");
+  if (!capture_mode && hidden_window && atoi(hidden_window)) {
+    g_config.fullscreen = 0;
+    g_win_flags &= ~(SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_FULLSCREEN);
+    g_win_flags |= SDL_WINDOW_HIDDEN;
+  }
+
+  // Window scale (1=100%, 2=200%, 3=300%, etc.)
+  g_current_window_scale = (g_config.window_scale == 0) ? 2 : IntMin(g_config.window_scale, kMaxWindowScale);
+
+  // audio_freq: Use common sampling rates (values higher than 48000 are not supported.)
+  if (g_config.audio_freq < 11025 || g_config.audio_freq > 48000)
+    g_config.audio_freq = kDefaultFreq;
+
+  // Currently, the SPC/DSP implementation only supports up to stereo.
+  if (g_config.audio_channels < 1 || g_config.audio_channels > 2)
+    g_config.audio_channels = kDefaultChannels;
+
+  // audio_samples: power of 2
+  if (g_config.audio_samples <= 0 || ((g_config.audio_samples & (g_config.audio_samples - 1)) != 0))
+    g_config.audio_samples = kDefaultSamples;
+
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+
+  // set up SDL
+  SDL_SetMainReady();
+  if (capture_mode) {
+    RendererApply(RendererChoice());
+    const bool capture_gl = g_config.output_method == kOutputMethod_OpenGL;
+    HeadlessCapture_SelectVideoDriver(capture_gl);
+    if (!capture_gl) g_config.output_method = kOutputMethod_SDLSoftware;
+  }
+  /* Return convention flipped in SDL3 (0 == success became true == success),
+   * so this MUST go through the shim. */
+  const uint32 sdl_flags = capture_mode ? SDL_INIT_VIDEO
+      : SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER;
+  if (!snesrecomp_sdl_init(sdl_flags)) {
+    host_report_breadcrumb("SDL_Init FAILED: %s", SDL_GetError());
+    printf("Failed to init SDL: %s\n", SDL_GetError());
+    return false;
+  }
+  host_report_breadcrumb("SDL init ok: video=%s audio=%s",
+                         SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "(none)",
+                         SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "(none)");
+
+  /* Load (or generate) keybinds.ini next to the executable. */
+  keybinds_init(program_path);
+
+  bool custom_size = g_config.window_width != 0 && g_config.window_height != 0;
+  *window_width = custom_size ? g_config.window_width :
+      g_current_window_scale * WindowBaseWidth(g_snes_width);
+  *window_height = custom_size ? g_config.window_height :
+      g_current_window_scale * WindowBaseHeight();
+
+  if (capture_mode)
+    HeadlessCapture_OutputSize(window_width, window_height);
+  else
+    RendererApply(RendererChoice());
+#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+  if (g_config.output_method == kOutputMethod_OpenGL) {
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    g_win_flags |= SDL_WINDOW_OPENGL;
+    snesrecomp_opengl_set_vsync(capture_mode ? 0 : VSyncInterval());
+    OpenGLRenderer_Create(&g_renderer_funcs);
+  } else
+#endif
+  {
+    /* Android: always SDL_Renderer (GLES-backed); the desktop-GL presenter
+     * is not compiled there. */
+    g_renderer_funcs = kSdlRendererFuncs;
+  }
+  return true;
+}
+
+/* The window and the presenter on it (g_window, g_renderer_funcs). `game`
+ * NULL: no title hook. False when neither can be made. */
+static bool HostWindowCreate(const SnesDesktopHostGame *game, bool capture_mode,
+                             int window_width, int window_height) {
+  /* SDL3 dropped the x/y arguments from SDL_CreateWindow. */
+  SDL_Window *window = snesrecomp_sdl_create_window(
+      g_window_title, window_width, window_height, g_win_flags);
+#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+  if (!window && !capture_mode && g_config.output_method == kOutputMethod_OpenGL) {
+    g_win_flags &= ~SDL_WINDOW_OPENGL;
+    g_config.output_method = kOutputMethod_SDL;
+    g_renderer_funcs = kSdlRendererFuncs;
+    window = snesrecomp_sdl_create_window(g_window_title, window_width, window_height, g_win_flags);
+  }
+#endif
+  if(window == NULL) {
+    host_report_breadcrumb("SDL_CreateWindow FAILED: %s", SDL_GetError());
+    printf("Failed to create window: %s\n", SDL_GetError());
+    return false;
+  }
+  g_window = window;
+  if (game && game->attach_window) game->attach_window(window);
+  SDL_SetWindowHitTest(window, HitTestCallback, NULL);
+  host_report_breadcrumb("window created: %dx%d flags=0x%x",
+                         window_width, window_height, g_win_flags);
+
+  if (!g_renderer_funcs.Initialize(window)) {
+#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+    if (!capture_mode && g_config.output_method == kOutputMethod_OpenGL) {
+      host_report_breadcrumb("desktop GL unavailable; native SDL presentation");
+      SDL_DestroyWindow(window);
+      g_win_flags &= ~SDL_WINDOW_OPENGL;
+      window = snesrecomp_sdl_create_window(g_window_title, window_width, window_height, g_win_flags);
+      g_window = window;
+      g_config.output_method = kOutputMethod_SDL;
+      g_renderer_funcs = kSdlRendererFuncs;
+      if (!window || !g_renderer_funcs.Initialize(window)) return false;
+      SDL_SetWindowHitTest(window, HitTestCallback, NULL);
+    } else
+#endif
+    {
+    host_report_breadcrumb("renderer init FAILED (output_method=%d)",
+                           g_config.output_method);
+    return false;
+    }
+  }
+  host_report_breadcrumb("renderer initialized: %s",
+      g_config.output_method == kOutputMethod_OpenGL ? "opengl" :
+      g_config.output_method == kOutputMethod_SDLSoftware ? "sdl-software" : "sdl");
+  return true;
+}
+
+#ifdef SNESRECOMP_NEW_CORE
+/* ── The new timing core's session (designs/host-video.md step B) ──────────
+ *
+ * <exe> --new-core-run [--model M] [--module PATH[:SYMBOL]] [--blocks 0|1] ROM
+ * runs the ROM on the new core (core_run.h) in this host's window: per host
+ * frame one field (core_run_field), whose picture core_run's callback puts
+ * in g_my_pixels, then the existing present chain (DrawPpuFrameWithPerf:
+ * window scale, output method, shader, aspect, OSD, screenshots, headless
+ * capture) and the host clock's lockstep pacing. A field's picture arrives
+ * inside the core_run_field that runs it, so the window shows that field. The capture
+ * flags work as for a title (--capture-out, --exit-at-frame, ...): capture
+ * mode presents to the hidden canvas, unpaced. Input: the keyboard, gamepads
+ * and --input-script build the title loop's word for pads 1 and 2, set before
+ * each field (core_run_set_input). Sound: the APU leaf's samples go to the
+ * title's output (FillAudioBuffer / RtlRenderAudio through RtlSetAudioSource,
+ * its resampling and pacing; capture mode: --capture-wav per frame). Not yet: save states, rewind, run-ahead,
+ * netplay, Lua and debug-server input, mods, seats 3+, the launcher (the ROM
+ * is the positional path). */
+static CoreRunHostArgs g_new_core_args;
+static CoreRunResult g_new_core_result;   /* the session's result, after it closed */
+static unsigned g_new_core_picture;       /* the field whose picture is in g_my_pixels (0: none yet) */
+
+/* the APU leaf's runs inside the session: the ring's producer side, as the title's APU catch-ups (RtlApuUnlock waits for the consumer when the
+ * ring is past its high water and the loop is paced) */
+static void NewCoreAudioLock(int enter) { if (enter) RtlApuLock(); else RtlApuUnlock(); }
+static uint64_t g_new_core_audio_consumed;   /* natives the output consumed (the ring's read cursor) when the session closed */
+
+static void NewCoreOnField(void *ctx, const CoreVideoFrame *f) {
+  (void)ctx;
+  if (f->width != 256 || f->height != 224) return;
+  memcpy(g_my_pixels, f->pixels, (size_t)f->width * f->height * 4);   /* pitch 256 * 4 */
+  g_new_core_picture = f->number;
+}
+
+static int NewCoreSessionMain(const SnesrecompHostArgs *args, bool capture_mode,
+                              const char *program_path) {
+  if (!args->rom || !args->rom[0]) {
+    fprintf(stderr, "new core session: no ROM (give its path)\n");
+    return 2;
+  }
+  size_t size = 0;
+  uint8 *rom = ReadWholeFile(args->rom, &size);
+  if (!rom) { fprintf(stderr, "new core session: cannot read the ROM\n"); return 2; }
+  CoreRunOpts o = { .frames = 0, .model = g_new_core_args.model, .merged = g_new_core_args.merged };
+  void *dl = NULL;
+  if (g_new_core_args.module) {
+    char err[512];
+    if (!(o.module = core_run_load_module(g_new_core_args.module, &dl, err, sizeof err))) {
+      fprintf(stderr, "new core session: %s\n", err);
+      free(rom);
+      return 2;
+    }
+  }
+  g_snes_width = 256; g_snes_height = 224; g_ws_extra = 0; g_ws_active = false;
+  int window_width = 0, window_height = 0;
+  if (!HostVideoInit(capture_mode, program_path, &window_width, &window_height) ||
+      !HostWindowCreate(NULL, capture_mode, window_width, window_height)) {
+    free(rom); core_run_unload_module(dl);
+    return 1;
+  }
+  /* sound: the title's output (the SDL device and the consumer's resampling and pacing; capture mode: mixed per frame into --capture-wav) */
+  g_audio_mutex = SDL_CreateMutex();
+  if (!g_audio_mutex) Die("No mutex");
+  if (HostAudioOpen(capture_mode) < 0) {
+    free(rom); core_run_unload_module(dl);
+    return 1;
+  }
+  g_new_core_audio_consumed = 0;
+  CoreRunVideo video = { .on_field = NewCoreOnField };
+  memset(g_my_pixels, 0, sizeof(g_my_pixels));
+  g_new_core_picture = 0;
+  CoreRunSession *s = core_run_open(rom, size, &o, &video, &g_new_core_result);
+  free(rom);   /* the session keeps its own image */
+  int status = 0;
+  if (!s) {
+    fprintf(stderr, "new core session: refused: %s\n", g_new_core_result.fail);
+    status = 2;
+  } else {
+    host_report_breadcrumb("new core session: model %s, %s", o.model ? o.model : shape_model_current()->name,
+                           o.module ? "compiled module" : "interpreted");
+    RtlSetAudioSource(core_run_audio(s));
+    core_run_set_audio_lock(s, NewCoreAudioLock);
+    SetAudioPaused(false);
+    const uint32 exit_frame = HeadlessCapture_ExitFrame();
+    const bool paced = !capture_mode && !g_config.disable_frame_delay;
+    const char *exit_reason = "loop ended";
+    SnesHostClock clock;
+    snes_host_clock_reset(&clock, MonotonicSeconds(), g_simulation_hz, g_simulation_hz);
+    uint32 frame = 0;
+    bool running = true;
+    while (running && !HeadlessCapture_Failed()) {
+      SDL_Event event;
+      while (SDL_PollEvent(&event)) {
+        if (HandleDeviceEvent(&event))   /* gamepads, joysticks and the mouse, as the title loop */
+          continue;
+        switch (event.type) {
+        case SDL_QUIT: running = false; exit_reason = "SDL_QUIT event"; break;
+        case SDL_KEYDOWN:
+          HandleInput(SNESRECOMP_SDL_EVENT_KEY(event), SNESRECOMP_SDL_EVENT_MOD(event), true);
+          break;
+        case SDL_KEYUP:
+          HandleInput(SNESRECOMP_SDL_EVENT_KEY(event), SNESRECOMP_SDL_EVENT_MOD(event), false);
+          break;
+        case SDL_MOUSEWHEEL:
+          if (SDL_GetModState() & KMOD_CTRL && event.wheel.y != 0)
+            ChangeWindowScale(event.wheel.y > 0 ? 1 : -1);
+          break;
+        }
+      }
+      if (!running) break;
+      if (paced && !snes_host_clock_simulation_due(&clock, MonotonicSeconds())) {
+        WaitUntil(clock.next_simulation);
+        continue;
+      }
+      const double started = MonotonicSeconds();
+      /* the guest's controllers: the keyboard, the gamepads and --input-script, as the title loop builds its word (seats 1 and 2: the
+       * board's two pads); set before the field, so its auto-joypad read and latches take it */
+      PollLocalControls(snesrecomp_sdl_get_keyboard_state());
+      uint32 inputs = OverlayNavInputs() | (g_gamepad[1].axis_buttons << 12);
+      inputs |= HeadlessCapture_InputWord(frame + 1);
+      HeadlessCapture_RecordInput(frame + 1, inputs);
+      core_run_set_input(s, inputs);
+      g_audio_producer_active = paced && g_audio_device != 0;
+      const int ran = core_run_field(s);
+      g_audio_producer_active = false;
+      if (!ran) { exit_reason = "core_fail"; break; }
+      g_present_frame = ++frame;
+      if (capture_mode && HeadlessCapture_AudioEnabled()) {   /* the field's sound, as the title loop mixes it */
+        static int16 capture_audio[4096 * 2];
+        int n = HeadlessCapture_AudioFramesFor(frame);
+        if (n > 4096) n = 4096;
+        RtlRenderAudio(capture_audio, n, 2);
+        HeadlessCapture_Audio(capture_audio, n, frame);
+      }
+#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+      if (capture_mode && g_config.output_method == kOutputMethod_OpenGL)
+        snesrecomp_opengl_capture_frame(frame);
+#endif
+      snes_osd_note_frame();
+      g_present_alpha = 1;
+      DrawPpuFrameWithPerf();
+      if (paced)
+        snes_host_clock_simulation_done_from_start(&clock, started, MonotonicSeconds(), false, 1.0);
+      if (exit_frame && frame >= exit_frame) { running = false; exit_reason = "exit frame reached"; }
+    }
+    SetAudioPaused(true);   /* the device's callback no longer runs */
+    core_run_set_audio_lock(s, NULL);
+    RtlApuLock();
+    g_new_core_audio_consumed = core_run_audio(s)->sampleRead;
+    RtlSetAudioSource(NULL);
+    RtlApuUnlock();
+    core_run_close(s);
+    const CoreRunResult *r = &g_new_core_result;
+    printf("new core session: %s after %u fields, clock %llu steps %llu, frame %016llx log %016llx, picture of field %u\n",
+           exit_reason, r->frames, (unsigned long long)r->clock, (unsigned long long)r->steps,
+           (unsigned long long)r->frame_hash, (unsigned long long)r->log_hash, g_new_core_picture);
+    printf("new core session: audio %s, %llu native samples played\n",
+           capture_mode ? (HeadlessCapture_AudioEnabled() ? "to the capture WAV" : "off (capture)") : g_audio_device ? "to the device" : "off",
+           (unsigned long long)g_new_core_audio_consumed);
+    if (!r->ok) { printf("new core session: failed: %s at pc %06x\n", r->fail, (unsigned)r->pc); status = 1; }
+    fflush(stdout);
+    host_report_breadcrumb("new core session: %s after %u fields", exit_reason, r->frames);
+  }
+  HeadlessCapture_Finish();
+  HostAudioClose();
+  g_renderer_funcs.Destroy();
+  SDL_DestroyWindow(g_window);
+  g_window = NULL;
+  SDL_Quit();
+  core_run_unload_module(dl);
+  return status ? status : HeadlessCapture_Failed() ? 3 : 0;
+}
+#endif
+
 static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv);
 /* Shared Gameplay Diagnostics duties, then the title's own hook. */
 static void HostAfterRunFrame(const SnesDesktopHostGame *game, const SnesDesktopHostFrameStats *st) {
@@ -4508,7 +4932,8 @@ static void HostAfterRunFrame(const SnesDesktopHostGame *game, const SnesDesktop
  * matched, whichever path ended the host. */
 int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) {
 #ifdef SNESRECOMP_NEW_CORE
-  /* the new timing core's runner entry (core_run.h): --new-core-run ROM or SNESRECOMP_NEW_CORE_ROM boots the ROM there, headless, and exits */
+  /* the new timing core's runner entry (core_run.h): --new-core-run --headless ROM (or SNESRECOMP_NEW_CORE_ROM) boots the ROM there, headless,
+   * and exits; --new-core-run without --headless is the windowed session (NewCoreSessionMain) */
   { const int status = core_run_if_asked(argc, argv); if (status >= 0) return status; }
 #endif
 #ifndef SNESRECOMP_APPLICATION_ID
@@ -4615,6 +5040,10 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     SnesReplaySessionRegister(game->replay_session);
     if (!SnesReplaySessionParseArgs(&argc, argv)) return 2;
   }
+#ifdef SNESRECOMP_NEW_CORE
+  /* --new-core-run without --headless: the new core in this window (its options leave argv here) */
+  g_new_core_session = core_run_session_args(&argc, argv, &g_new_core_args) != 0;
+#endif
   SnesrecompHostArgs args;
   if (!snesrecomp_host_args_parse(&argc, &argv, &args)) return 2;
   if (args.help) { snesrecomp_host_args_usage(program_path, NULL); return 0; }
@@ -4774,6 +5203,9 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     host_report_breadcrumb("windows: process code page is %u, not UTF-8; "
                            "paths with non-ASCII characters may fail",
                            (unsigned)GetACP());
+#endif
+#ifdef SNESRECOMP_NEW_CORE
+  if (g_new_core_session) return NewCoreSessionMain(&args, capture_mode, program_path);
 #endif
   PadGestureConfigure(&g_rewind_gesture, g_config.rewind_gesture, "Select+R3",
                       "rewind", "RewindGesture");
@@ -5060,87 +5492,9 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   g_ppu_render_flags = g_config.new_renderer * kPpuRenderFlags_NewRenderer |
     g_config.no_sprite_limits * kPpuRenderFlags_NoSpriteLimits;
 
-  if (capture_mode) {
-    g_config.fullscreen = 0;
-    g_win_flags = SDL_WINDOW_HIDDEN;
-  } else if (g_config.fullscreen == 1)
-    g_win_flags ^= SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP;
-  else if (g_config.fullscreen == 2)
-    g_win_flags ^= SDL_WINDOW_FULLSCREEN;
-  /* Unattended native checks retain the normal video/audio/controller path. */
-  const char *hidden_window = HostGetenv("WINDOW_HIDDEN");
-  if (!capture_mode && hidden_window && atoi(hidden_window)) {
-    g_config.fullscreen = 0;
-    g_win_flags &= ~(SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_FULLSCREEN);
-    g_win_flags |= SDL_WINDOW_HIDDEN;
-  }
-
-  // Window scale (1=100%, 2=200%, 3=300%, etc.)
-  g_current_window_scale = (g_config.window_scale == 0) ? 2 : IntMin(g_config.window_scale, kMaxWindowScale);
-
-  // audio_freq: Use common sampling rates (values higher than 48000 are not supported.)
-  if (g_config.audio_freq < 11025 || g_config.audio_freq > 48000)
-    g_config.audio_freq = kDefaultFreq;
-
-  // Currently, the SPC/DSP implementation only supports up to stereo.
-  if (g_config.audio_channels < 1 || g_config.audio_channels > 2)
-    g_config.audio_channels = kDefaultChannels;
-
-  // audio_samples: power of 2
-  if (g_config.audio_samples <= 0 || ((g_config.audio_samples & (g_config.audio_samples - 1)) != 0))
-    g_config.audio_samples = kDefaultSamples;
-
-  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-
-  // set up SDL
-  SDL_SetMainReady();
-  if (capture_mode) {
-    RendererApply(RendererChoice());
-    const bool capture_gl = g_config.output_method == kOutputMethod_OpenGL;
-    HeadlessCapture_SelectVideoDriver(capture_gl);
-    if (!capture_gl) g_config.output_method = kOutputMethod_SDLSoftware;
-  }
-  /* Return convention flipped in SDL3 (0 == success became true == success),
-   * so this MUST go through the shim. */
-  const uint32 sdl_flags = capture_mode ? SDL_INIT_VIDEO
-      : SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER;
-  if (!snesrecomp_sdl_init(sdl_flags)) {
-    host_report_breadcrumb("SDL_Init FAILED: %s", SDL_GetError());
-    printf("Failed to init SDL: %s\n", SDL_GetError());
+  int window_width = 0, window_height = 0;
+  if (!HostVideoInit(capture_mode, program_path, &window_width, &window_height))
     return 1;
-  }
-  host_report_breadcrumb("SDL init ok: video=%s audio=%s",
-                         SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "(none)",
-                         SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "(none)");
-
-  /* Load (or generate) keybinds.ini next to the executable. */
-  keybinds_init(program_path);
-
-  bool custom_size = g_config.window_width != 0 && g_config.window_height != 0;
-  int window_width = custom_size ? g_config.window_width :
-      g_current_window_scale * WindowBaseWidth(g_snes_width);
-  int window_height = custom_size ? g_config.window_height :
-      g_current_window_scale * WindowBaseHeight();
-
-  if (capture_mode)
-    HeadlessCapture_OutputSize(&window_width, &window_height);
-  else
-    RendererApply(RendererChoice());
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
-  if (g_config.output_method == kOutputMethod_OpenGL) {
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
-    g_win_flags |= SDL_WINDOW_OPENGL;
-    snesrecomp_opengl_set_vsync(capture_mode ? 0 : VSyncInterval());
-    OpenGLRenderer_Create(&g_renderer_funcs);
-  } else
-#endif
-  {
-    /* Android: always SDL_Renderer (GLES-backed); the desktop-GL presenter
-     * is not compiled there. */
-    g_renderer_funcs = kSdlRendererFuncs;
-  }
 
   /* Load the SNES ROM. argv[0] is the resolved path. */
   uint8 *kRom = NULL;
@@ -5262,51 +5616,8 @@ error_reading:;
   }
 #endif
 
-  /* SDL3 dropped the x/y arguments from SDL_CreateWindow. */
-  SDL_Window *window = snesrecomp_sdl_create_window(
-      g_window_title, window_width, window_height, g_win_flags);
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
-  if (!window && !capture_mode && g_config.output_method == kOutputMethod_OpenGL) {
-    g_win_flags &= ~SDL_WINDOW_OPENGL;
-    g_config.output_method = kOutputMethod_SDL;
-    g_renderer_funcs = kSdlRendererFuncs;
-    window = snesrecomp_sdl_create_window(g_window_title, window_width, window_height, g_win_flags);
-  }
-#endif
-  if(window == NULL) {
-    host_report_breadcrumb("SDL_CreateWindow FAILED: %s", SDL_GetError());
-    printf("Failed to create window: %s\n", SDL_GetError());
+  if (!HostWindowCreate(game, capture_mode, window_width, window_height))
     return 1;
-  }
-  g_window = window;
-  if (game->attach_window) game->attach_window(window);
-  SDL_SetWindowHitTest(window, HitTestCallback, NULL);
-  host_report_breadcrumb("window created: %dx%d flags=0x%x",
-                         window_width, window_height, g_win_flags);
-
-  if (!g_renderer_funcs.Initialize(window)) {
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
-    if (!capture_mode && g_config.output_method == kOutputMethod_OpenGL) {
-      host_report_breadcrumb("desktop GL unavailable; native SDL presentation");
-      SDL_DestroyWindow(window);
-      g_win_flags &= ~SDL_WINDOW_OPENGL;
-      window = snesrecomp_sdl_create_window(g_window_title, window_width, window_height, g_win_flags);
-      g_window = window;
-      g_config.output_method = kOutputMethod_SDL;
-      g_renderer_funcs = kSdlRendererFuncs;
-      if (!window || !g_renderer_funcs.Initialize(window)) return 1;
-      SDL_SetWindowHitTest(window, HitTestCallback, NULL);
-    } else
-#endif
-    {
-    host_report_breadcrumb("renderer init FAILED (output_method=%d)",
-                           g_config.output_method);
-    return 1;
-    }
-  }
-  host_report_breadcrumb("renderer initialized: %s",
-      g_config.output_method == kOutputMethod_OpenGL ? "opengl" :
-      g_config.output_method == kOutputMethod_SDLSoftware ? "sdl-software" : "sdl");
 
   g_audio_mutex = SDL_CreateMutex();
   if (!g_audio_mutex) Die("No mutex");
@@ -5319,80 +5630,9 @@ error_reading:;
     }
   }
 
-  int audio_output_rate = 0;
-  if (capture_mode) {
-    /* No audio device: the mixer is pulled once per simulated frame instead,
-     * so the capture is deterministic, unpaced and sample-aligned. */
-    g_audio_channels = 2;
-    RtlSetAudioOutputRate(HeadlessCapture_AudioRate());
-    audio_output_rate = HeadlessCapture_AudioRate();
-    host_report_breadcrumb("capture mode: audio mixed per frame at %d Hz",
-                           audio_output_rate);
-  } else if (g_config.enable_audio) {
-    /* Enumerate output devices into the breadcrumb ring: which device
-     * SDL picks (and what else was available) is exactly the per-machine
-     * variable a non-reproducible audio/boot crash report needs. */
-    {
-#if SNESRECOMP_SDL3
-      int ndev = 0;
-      SDL_AudioDeviceID *devices = SDL_GetAudioPlaybackDevices(&ndev);
-      host_report_breadcrumb("audio outputs: %d device(s)", ndev);
-      for (int i = 0; i < ndev && i < 8; i++)
-        host_report_breadcrumb("audio output[%d]: %s", i,
-                               SDL_GetAudioDeviceName(devices[i]));
-      SDL_free(devices);
-#else
-      int ndev = SDL_GetNumAudioDevices(0);
-      host_report_breadcrumb("audio outputs: %d device(s)", ndev);
-      for (int i = 0; i < ndev && i < 8; i++)
-        host_report_breadcrumb("audio output[%d]: %s", i,
-                               SDL_GetAudioDeviceName(i, 0));
-#endif
-    }
-    SDL_AudioSpec want = { 0 }, have;
-    want.freq = g_config.audio_freq;
-    want.format = AUDIO_S16;
-    want.channels = 2;
-#if SNESRECOMP_SDL3
-    /* SDL3 has no `samples`/`callback` in SDL_AudioSpec: the device is opened
-     * as a stream and the callback is supplied separately. */
-    have = want;
-    g_audio_stream = SDL_OpenAudioDeviceStream(
-        SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want, AudioStreamCallback, NULL);
-    if (g_audio_stream) {
-      g_audio_device = SDL_GetAudioStreamDevice(g_audio_stream);
-      SDL_GetAudioStreamFormat(g_audio_stream, &have, NULL);
-    }
-#else
-    want.samples = g_config.audio_samples;
-    want.callback = &AudioCallback;
-    g_audio_device = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-#endif
-    if (g_audio_device == 0) {
-      host_report_breadcrumb("audio device open FAILED: %s", SDL_GetError());
-      printf("Failed to open audio device: %s\n", SDL_GetError());
-      return 1;
-    }
-    g_audio_channels = 2;
-    RtlAudioSetProducerWait(HostWaitForAudioProducer);
-    /* The SPC's native rate is 32040 Hz (1.024 MHz / 32), not 32000. The
-     * consumer converts onto the device rate and cannot infer it. */
-    RtlSetAudioOutputRate(have.freq);
-    audio_output_rate = have.freq;
-    g_frames_per_block = (534 * have.freq + 32040 / 2) / 32040;
-    g_audiobuffer = (uint8 *)calloc(g_frames_per_block * have.channels * sizeof(int16), 1);
-    host_report_breadcrumb(
-        "audio device opened: freq=%d (want %d) ch=%d samples=%d frames_per_block=%d",
-        have.freq, want.freq, have.channels,
-#if SNESRECOMP_SDL3
-        g_config.audio_samples,
-#else
-        have.samples,
-#endif
-        g_frames_per_block);
-  } else {
-    host_report_breadcrumb("audio disabled in config");
-  }
+  const int audio_output_rate = HostAudioOpen(capture_mode);
+  if (audio_output_rate < 0)
+    return 1;
 
   PreparePpuFrame();
 
@@ -6226,17 +6466,7 @@ error_reading:;
   g_present_horizontal_scale = 1;
 
   // clean sdl
-  SetAudioPaused(true);
-#if SNESRECOMP_SDL3
-  /* Destroying the stream closes the device it was opened against. */
-  SDL_DestroyAudioStream(g_audio_stream);
-  g_audio_stream = NULL;
-#else
-  SDL_CloseAudioDevice(g_audio_device);
-#endif
-  SDL_DestroyMutex(g_audio_mutex);
-  g_audio_mutex = NULL;
-  free(g_audiobuffer);
+  HostAudioClose();
 
   g_renderer_funcs.Destroy();
   SnesHdCaptureDestroy(g_hd_capture); g_hd_capture = NULL;
@@ -6244,7 +6474,7 @@ error_reading:;
 
   snesrecomp_sdl_show_cursor(true);
   g_cursor = true;
-  SDL_DestroyWindow(window);
+  SDL_DestroyWindow(g_window);
   SDL_Quit();
   SnesPresentationHistoryClear();
   /* After everything is released -- the audio device, the window, the SRAM
@@ -6296,6 +6526,17 @@ static void HandleCommand(uint32 j, bool pressed) {
   static const uint8 kKbdRemap[] = { 4, 5, 6, 7, 2, 3, 8, 0, 9, 1, 10, 11 };
   if (j < kKeys_Controls)
     return;
+  if (g_new_core_session) {
+    switch (j) {
+    case kKeys_Fullscreen: case kKeys_WindowBigger: case kKeys_WindowSmaller:
+    case kKeys_DisplayPerf: case kKeys_Screenshot:
+      break; /* Presentation controls */
+    default:
+      if (j >= kKeys_Controls && j <= kKeys_ControlsP2_Last)
+        break; /* pads 1 and 2: the board's controllers (core_run_set_input) */
+      return;  /* no save states, seats 3+, or the other hotkeys in the session yet */
+    }
+  }
 
   if (j <= kKeys_Controls_Last) {
     uint32 m = 1 << kKbdRemap[j - kKeys_Controls];

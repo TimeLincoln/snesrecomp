@@ -5,13 +5,13 @@
  * headless (a frame = a PPU field: it ends when the beam enters line 0 of the next field) and reports what a comparison needs:
  *   - the frame checksum: FNV-1a 64 over WRAM, VRAM, CGRAM, OAM (+ high OAM) after the PPU and the APU are caught up to the end clock;
  *   - the S-CPU log: its hash over every entry (start, length, kind, address, access type) and its first entries (the head).
- * No audio device is opened: the run is silent by construction. Nothing is drawn unless asked (host video, core_video.h): a field callback, a
+ * No audio device is opened: the run is silent by construction (a host plays the APU's samples: core_run_audio). Nothing is drawn unless asked (host video, core_video.h): a field callback, a
  * frame dump or verify mode draw the fields after they end; the emulation and every hash above are the same either way. The map and SRAM size come from the old loader's header
  * choice (snes_loadRom on a scratch context), so both cores see the same cartridge; a board with a coprocessor is refused (plain board only).
  * A core_fail ends the run at the next instruction edge with its message (CoreRunResult.fail).
  *
- * CLI (core_run_main; also reached from the desktop host with --new-core-run, host_main.c):
- *   [--new-core-run] [--frames N] [--log-head K] [--model bsnes|fpga|mesence] [--dump-frame N --dump-out PATH.png] [--gpu-ppu off|on|verify] ROM
+ * CLI (core_run_main; also reached from the desktop host with --new-core-run --headless, host_main.c):
+ *   [--new-core-run] [--headless] [--frames N] [--log-head K] [--model bsnes|fpga|mesence] [--dump-frame N --dump-out PATH.png] [--gpu-ppu off|on|verify] ROM
  *   --gpu-ppu (builds with SNESRECOMP_GPU_PPU only; also SNESRECOMP_GPU_PPU=off|on|verify): draw every field with the GPU PPU (gpu/gpu_ppu.h);
  *   verify: draw it with both and compare byte for byte. Adds "gpu ppu: ..." lines (device, lines on the GPU and software lines by reason,
  *   timing) and "gpu verify: fields F failed X lines L mismatching M" (+ the first differing pixel); a mismatch makes the exit status 1.
@@ -31,7 +31,11 @@
  * merged; 0 (default) publishes every member as an instruction: the log is then comparable with the interpreted run entry by entry.
  * CLI output adds "compiled steps C interpreted I share P%" and the exit counts. Debug output (both tiers): --trace (per field: "field F entries E
  * log H wram H", to stdout), --dump-field F FILE (the steps of field F, 1-based: "S c|i PC" per step, then "E start length kind address acc" per
- * log entry published since). */
+ * log entry published since).
+ *
+ * The session (designs/host-video.md step B): core_run_open boots the ROM, core_run_field runs one field (the run loop's body), core_run_close
+ * ends the run and fills the result; core_run_rom_video is open + N fields + close. The desktop host runs a session in its window
+ * (host_main.c: --new-core-run without --headless), one field per presented frame. */
 #ifndef CORE_RUN_H
 #define CORE_RUN_H
 #include <stddef.h>
@@ -91,8 +95,44 @@ typedef struct CoreRunResult {
 int core_run_rom(const uint8_t *rom, size_t len, const CoreRunOpts *o, CoreRunResult *r);
 /* The same with host video (NULL: none, = core_run_rom). */
 int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, const CoreRunVideo *v, CoreRunResult *r);
+/* The session. One at a time (the core_fail handler is process-wide). `o`, `v` and `r` must outlive the session; `r` is cleared by open and
+ * filled as the session runs (frames, steps, ...) and by close (the end clock, hashes, host video stats). */
+typedef struct CoreRunSession CoreRunSession;
+/* Boot `rom`; NULL when it was refused (r->fail says why). o->frames is not read until close. */
+CoreRunSession *core_run_open(const uint8_t *rom, size_t len, const CoreRunOpts *o, const CoreRunVideo *v, CoreRunResult *r);
+/* Run one field. 1: the field completed; 0: a core_fail stopped the run (r->fail; later calls do nothing and return 0). With host video on, a
+ * field's picture goes to v->on_field when its last displayed line has been captured (the PPU enters the field's V-blank line), inside the call
+ * that runs the field (the field end brings the PPU to the S-CPU's clock): a host presenting after each call shows that field, no field of
+ * latency. Close draws no further field. */
+int core_run_field(CoreRunSession *s);
+/* The host's controllers from now on (the S-CPU's clock between fields; standard pads on ports 1 and 2, core_board_set_pads): `inputs` is the
+ * runner's input word, as RtlRunFrame and --input-script take it (pad 1 in bits 0-11, pad 2 in bits 12-23, each B Y Select Start Up Down Left
+ * Right A X L R from bit 0), turned into the serial order by the old runner's joypad_auto_read_word. Field N's auto-joypad read and its manual
+ * latches take the word set before the core_run_field that runs field N. */
+void core_run_set_input(CoreRunSession *s, uint32_t inputs);
+/* Host audio: the APU leaf's S-DSP. Its output ring (dsp.h: dsp_available, dsp_peek, dsp_advance; stereo at the native 32040 Hz) fills as the
+ * APU runs; each field end brings the APU to the S-CPU's clock, so after core_run_field the ring holds the field's samples (when drained: it
+ * keeps the newest 8192 pairs' room and drops what does not fit). The old host's consumer (RtlRenderAudio) reads it. */
+struct Dsp *core_run_audio(CoreRunSession *s);
+/* lock(1) before and lock(0) after each run of the APU leaf: the ring's producer side, as the old host's RtlApuLock/RtlApuUnlock (NULL: none). */
+void core_run_set_audio_lock(CoreRunSession *s, void (*lock)(int enter));
+/* End the run: the PPU and the APU caught up to the end clock, the hashes and host video stats into r; r->ok when no core_fail stopped it
+ * and at least o->frames fields completed. Frees the session (NULL: nothing). */
+void core_run_close(CoreRunSession *s);
+
+/* A compiled module (CLI --module PATH[:SYMBOL], default symbol ce_module): dlopen'd, its CeModule checked for CE_ABI. NULL on failure (the
+ * reason in err); *handle is for core_run_unload_module. */
+const CeModule *core_run_load_module(const char *spec, void **handle, char *err, size_t errn);
+void core_run_unload_module(void *handle);
+
 /* The CLI above; output to `out` (NULL: stdout). Returns the exit status. */
 int core_run_main(int argc, char **argv, FILE *out);
-/* For a host: the status of core_run_main when argv has --new-core-run or SNESRECOMP_NEW_CORE_ROM is set; -1 otherwise (run as usual). */
+/* For a host: the status of core_run_main when argv has --new-core-run --headless, or SNESRECOMP_NEW_CORE_ROM is set and argv has no
+ * --new-core-run; -1 otherwise (run as usual, or a session: core_run_session_args). */
 int core_run_if_asked(int argc, char **argv);
+/* The host's session switch: --new-core-run without --headless. When argv asks for one, its new-core options (--new-core-run, --model NAME,
+ * --module PATH[:SYMBOL], --blocks 0|1) are taken out of argv (the rest stays, in order, for the host's parser) into `a`, and 1 is returned;
+ * 0 otherwise (argv untouched). */
+typedef struct CoreRunHostArgs { const char *model, *module; int merged; } CoreRunHostArgs;
+int core_run_session_args(int *argc, char **argv, CoreRunHostArgs *a);
 #endif

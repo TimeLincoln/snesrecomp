@@ -14,6 +14,7 @@
 #include "core_sched.h"
 #include "snes/snes.h"
 #include "snes/cart.h"
+#include "snes/joypad.h"
 
 /* ---- the run's core_fail: the first message is kept, the run stops at the next instruction edge ---- */
 static char s_fail[200];
@@ -52,11 +53,15 @@ static int step_end(RunCtx *k) {
   k->prev_v = bm.v;
   return wrap;
 }
-/* a field ended: the APU is brought along (bsnes syncs it every line; not observable, it bounds the leaf's port queue), the logs drained */
+/* a field ended: the PPU and the APU are brought along to the S-CPU's clock (not observable: a catch-up never passes the frontier; the PPU has
+ * then entered the field's V-blank line, so host video has the field's picture before core_run_field returns; bsnes syncs the APU every line,
+ * here it bounds the leaf's port queue), the logs drained */
 static void field_end(RunCtx *k) {
   CoreRunResult *r = k->r;
   r->frames++;
-  CoreLinkAck ack; core_link_catch_up(&k->a->link, &k->a->part, core_log_clock(&k->c->log), &ack);
+  const uint64_t now = core_log_clock(&k->c->log);
+  core_ppu_catch_up(k->p, now);
+  CoreLinkAck ack; core_link_catch_up(&k->a->link, &k->a->part, now, &ack);
   drain(k->cc, &k->c->log, r, k->want_head, NULL); drop_all(k->pc, &k->p->log); drop_all(k->ac, &k->a->log);
   if (k->o->trace) fprintf(k->o->trace, "field %u entries %llu log %016llx wram %016llx\n", r->frames, (unsigned long long)r->log_entries,
                            (unsigned long long)r->log_hash, (unsigned long long)fnv(FNV0, k->b->wram, sizeof k->b->wram));
@@ -91,104 +96,145 @@ static int load_cart(const uint8_t *rom, size_t len, CoreRunResult *r, uint8_t *
 
 int core_run_rom(const uint8_t *rom, size_t len, const CoreRunOpts *o, CoreRunResult *r) { return core_run_rom_video(rom, len, o, NULL, r); }
 
-int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, const CoreRunVideo *vo, CoreRunResult *r) {
+struct CoreRunSession {
+  const CoreRunOpts *o; CoreRunResult *r;
+  CoreBoard *b; CoreScpu *c; CorePpu *p; CoreApu *a; CoreSched *s; CoreVideo *video; uint8_t *img;
+  CoreCursor cc, pc, ac; RunCtx k;
+};
+
+static void session_free(CoreRunSession *ss) {
+  core_set_fail_handler(NULL);
+  if (ss->a && ss->a->apu) core_apu_free(ss->a);
+  if (ss->p && ss->p->ppu) core_ppu_free(ss->p);
+  if (ss->c && ss->c->cpu) core_scpu_free(ss->c);
+  if (ss->b) core_board_free(ss->b);
+  free(ss->a); free(ss->p); free(ss->c); free(ss->b); free(ss->s); free(ss->img);
+  core_video_destroy(ss->video);
+  free(ss);
+}
+
+CoreRunSession *core_run_open(const uint8_t *rom, size_t len, const CoreRunOpts *o, const CoreRunVideo *vo, CoreRunResult *r) {
   memset(r, 0, sizeof *r);
   const ShapeModel *m = o->model ? shape_model_find(o->model) : shape_model_current();
-  if (!m) { snprintf(r->fail, sizeof r->fail, "unknown timing model"); return 0; }
+  if (!m) { snprintf(r->fail, sizeof r->fail, "unknown timing model"); return NULL; }
   uint8_t *img = NULL; uint32_t img_size = 0;
-  if (!load_cart(rom, len, r, &img, &img_size)) return 0;
-  CoreBoard *b = calloc(1, sizeof *b); CoreScpu *c = calloc(1, sizeof *c); CorePpu *p = calloc(1, sizeof *p); CoreApu *a = calloc(1, sizeof *a);
-  CoreSched *s = calloc(1, sizeof *s);
+  if (!load_cart(rom, len, r, &img, &img_size)) return NULL;
+  CoreRunSession *ss = calloc(1, sizeof *ss);
+  if (!ss) { free(img); snprintf(r->fail, sizeof r->fail, "out of memory"); return NULL; }
+  ss->o = o; ss->r = r; ss->img = img;
+  CoreBoard *b = ss->b = calloc(1, sizeof *b); CoreScpu *c = ss->c = calloc(1, sizeof *c); CorePpu *p = ss->p = calloc(1, sizeof *p);
+  CoreApu *a = ss->a = calloc(1, sizeof *a); CoreSched *s = ss->s = calloc(1, sizeof *s);
   /* host video: only when something wants pictures */
-  CoreVideo *video = vo && (vo->dump_frame || vo->verify || vo->on_field || vo->drawer) ? core_video_create(vo->verify) : NULL;
-  int ran = 0;
+  CoreVideo *video = ss->video = vo && (vo->dump_frame || vo->verify || vo->on_field || vo->drawer) ? core_video_create(vo->verify) : NULL;
   s_failed = 0; s_fail[0] = 0;
   core_set_fail_handler(on_fail);
-  if (!b || !c || !p || !a || !s) snprintf(r->fail, sizeof r->fail, "out of memory");
-  else if (!core_board_init(b, r->cart_type, img, img_size, r->ram_size) || !core_scpu_init(c, &b->bus, o->model ? m : NULL) || !core_ppu_init(p, m)
-           || !core_apu_init(a, (DevRef)shape_ref_parse(m->name, SHAPE_REF_BSNES)))
+  if (!b || !c || !p || !a || !s) { snprintf(r->fail, sizeof r->fail, "out of memory"); session_free(ss); return NULL; }
+  if (!core_board_init(b, r->cart_type, img, img_size, r->ram_size) || !core_scpu_init(c, &b->bus, o->model ? m : NULL) || !core_ppu_init(p, m)
+      || !core_apu_init(a, (DevRef)shape_ref_parse(m->name, SHAPE_REF_BSNES))) {
     snprintf(r->fail, sizeof r->fail, "the board could not be built%s%s", s_failed ? ": " : "", s_fail);
-  else {
-    ran = 1;
-    snprintf(r->behavior, sizeof r->behavior, "%s", shape65_behavior(c->table)->name);
-    snprintf(r->timing, sizeof r->timing, "%s", shape65_timing(c->table)->name);
-    snprintf(r->interp, sizeof r->interp, "%s", c->cpu->ops ? c->cpu->ops->name : "(none)");
-    /* the S-CPU came out of reset on the board's bus (interp816_reset read the vector) */
-    core_sched_init(s);
-    core_sched_add(s, &c->part, &c->log); core_sched_add(s, &p->part, &p->log); core_sched_add_linked(s, &a->part, &a->log, &a->link);
-    core_board_attach_scpu(b, c); core_board_attach_ppu(b, p); core_board_attach_apu(b, a); core_board_attach_sched(b, s);
-    if (video) {
-      core_video_on_field(video, vo->on_field, vo->on_field_ctx);
-      core_video_set_drawer(video, vo->drawer);
-      if (vo->dump_frame && vo->dump_path) core_video_dump_at(video, vo->dump_frame, vo->dump_path);
-      p->video = core_video_sink(video);
-    }
-    CoreCursor cc, pc, ac; core_cursor_attach(&cc, &c->log); core_cursor_attach(&pc, &p->log); core_cursor_attach(&ac, &a->log);
-    r->log_hash = FNV0;
-    RunCtx k = { o, r, b, c, p, a, NULL, &cc, &pc, &ac, o->log_head < CORE_RUN_MAX_HEAD ? o->log_head : CORE_RUN_MAX_HEAD, 0, 0, NULL };
-    step_end(&k);
-    if (o->module) {   /* the compiled tier: bound to the S-CPU (its bus wrapped for write tracking; the bridge on the S-CPU's member) */
-      k.x = calloc(1, sizeof *k.x);
-      if (!k.x || !ce_bind(k.x, o->module, s, &s->member[0], c)) { free(k.x); k.x = NULL; on_fail("compiled: the module could not be bound"); }
-      else { k.x->publish_blocks = o->merged != 0; k.x->hook = on_member; k.x->hook_ctx = &k; }
-    }
-    while (r->frames < o->frames && !s_failed) {
-      k.dump = dump_of(&k);
-      if (k.x && ce_can_enter(k.x)) {
-        k.wrapped = 0; k.x->stop = 0;
-        const int code = ce_enter(k.x);
-        r->exits[code >= 0 && code < CE_EXIT_COUNT ? code : 0]++;
-        if (code == CE_EXIT_FAIL && !s_failed) on_fail("compiled: a publication failed");
-        if (k.wrapped) { field_end(&k); continue; }   /* the field ended at a compiled member: the module stopped at the next edge */
-        if (code == CE_EXIT_STEPS || code == CE_EXIT_FAIL) continue;
-      }
-      /* the interpreter's step: no compiled entry here, or a hand-back (an interrupt entry, an interpreter reason, a mode or entry miss) */
-      const uint32_t pc24 = ((uint32_t)c->cpu->k << 16) | c->cpu->pc;
-      core_scpu_step(s, &s->member[0], c);
-      r->interp_steps++;
-      if (k.dump) { fprintf(k.dump, "S i %06x\n", (unsigned)pc24); drain(&cc, &c->log, r, k.want_head, k.dump); }
-      if (step_end(&k)) field_end(&k);
-    }
-    r->steps = r->compiled_steps + r->interp_steps;
-    if (k.x) {
-      r->blocks = k.x->st.blocks; r->block_members = k.x->st.block_members; r->demoted = k.x->st.demoted; r->refused = k.x->st.refused;
-      ce_unbind(k.x); free(k.x);
-    }
-    const uint64_t end = core_log_clock(&c->log);
-    if (!s_failed) {
-      core_ppu_catch_up(p, end);
-      CoreLinkAck ack; core_link_catch_up(&a->link, &a->part, end, &ack);
-    }
-    drain(&cc, &c->log, r, k.want_head, NULL);
-    core_cursor_detach(&cc); core_cursor_detach(&pc); core_cursor_detach(&ac);
-    r->clock = end; r->pc = ((uint32_t)c->cpu->k << 16) | c->cpu->pc;
-    memcpy(r->wram, b->wram, sizeof r->wram); memcpy(r->cgram, p->ppu->cgram, sizeof r->cgram);
-    r->wram_hash = fnv(FNV0, b->wram, sizeof b->wram);
-    uint64_t h = fnv(FNV0, p->ppu->vram, sizeof p->ppu->vram);
-    h = fnv(h, p->ppu->cgram, sizeof p->ppu->cgram); h = fnv(h, p->ppu->oam, sizeof p->ppu->oam); h = fnv(h, p->ppu->highOam, sizeof p->ppu->highOam);
-    r->ppu_hash = h;
-    r->frame_hash = fnv(r->wram_hash, &r->ppu_hash, sizeof r->ppu_hash);
-    if (video) {
-      CoreVideoStats vs; core_video_stats(video, &vs);
-      r->fields_drawn = vs.drawn; r->picture_hash = vs.picture_hash; r->dumped = vs.dumped;
-      r->verify_lines = vs.verify_lines; r->verify_mismatch_lines = vs.verify_mismatch_lines;
-      r->verify_first_field = vs.verify_first_field; r->verify_first_line = vs.verify_first_line;
-      r->drawer_fields = vs.drawer_fields; r->drawer_failed = vs.drawer_failed;
-      r->drawer_verify_lines = vs.drawer_verify_lines; r->drawer_mismatch_lines = vs.drawer_mismatch_lines;
-      r->drawer_first_field = vs.drawer_first_field; r->drawer_first_line = vs.drawer_first_line; r->drawer_first_x = vs.drawer_first_x;
-      r->drawer_first_software = vs.drawer_first_software; r->drawer_first_drawer = vs.drawer_first_drawer;
-    }
-    r->ok = !s_failed && r->frames == o->frames;
-    if (s_failed) snprintf(r->fail, sizeof r->fail, "%s", s_fail);
+    session_free(ss); return NULL;
   }
-  core_set_fail_handler(NULL);
-  if (a && a->apu) core_apu_free(a);
-  if (p && p->ppu) core_ppu_free(p);
-  if (c && c->cpu) core_scpu_free(c);
-  if (b) core_board_free(b);
-  free(a); free(p); free(c); free(b); free(s); free(img);
-  core_video_destroy(video);
-  return ran;
+  snprintf(r->behavior, sizeof r->behavior, "%s", shape65_behavior(c->table)->name);
+  snprintf(r->timing, sizeof r->timing, "%s", shape65_timing(c->table)->name);
+  snprintf(r->interp, sizeof r->interp, "%s", c->cpu->ops ? c->cpu->ops->name : "(none)");
+  /* the S-CPU came out of reset on the board's bus (interp816_reset read the vector) */
+  core_sched_init(s);
+  core_sched_add(s, &c->part, &c->log); core_sched_add(s, &p->part, &p->log); core_sched_add_linked(s, &a->part, &a->log, &a->link);
+  core_board_attach_scpu(b, c); core_board_attach_ppu(b, p); core_board_attach_apu(b, a); core_board_attach_sched(b, s);
+  if (video) {
+    core_video_on_field(video, vo->on_field, vo->on_field_ctx);
+    core_video_set_drawer(video, vo->drawer);
+    if (vo->dump_frame && vo->dump_path) core_video_dump_at(video, vo->dump_frame, vo->dump_path);
+    p->video = core_video_sink(video);
+  }
+  core_cursor_attach(&ss->cc, &c->log); core_cursor_attach(&ss->pc, &p->log); core_cursor_attach(&ss->ac, &a->log);
+  r->log_hash = FNV0;
+  ss->k = (RunCtx){ o, r, b, c, p, a, NULL, &ss->cc, &ss->pc, &ss->ac, o->log_head < CORE_RUN_MAX_HEAD ? o->log_head : CORE_RUN_MAX_HEAD, 0, 0, NULL };
+  RunCtx *k = &ss->k;
+  step_end(k);
+  if (o->module) {   /* the compiled tier: bound to the S-CPU (its bus wrapped for write tracking; the bridge on the S-CPU's member) */
+    k->x = calloc(1, sizeof *k->x);
+    if (!k->x || !ce_bind(k->x, o->module, s, &s->member[0], c)) { free(k->x); k->x = NULL; on_fail("compiled: the module could not be bound"); }
+    else { k->x->publish_blocks = o->merged != 0; k->x->hook = on_member; k->x->hook_ctx = k; }
+  }
+  return ss;
+}
+
+int core_run_field(CoreRunSession *ss) {
+  RunCtx *k = &ss->k; CoreRunResult *r = ss->r; CoreScpu *c = ss->c; CoreSched *s = ss->s;
+  const unsigned target = r->frames + 1;
+  while (r->frames < target && !s_failed) {
+    k->dump = dump_of(k);
+    if (k->x && ce_can_enter(k->x)) {
+      k->wrapped = 0; k->x->stop = 0;
+      const int code = ce_enter(k->x);
+      r->exits[code >= 0 && code < CE_EXIT_COUNT ? code : 0]++;
+      if (code == CE_EXIT_FAIL && !s_failed) on_fail("compiled: a publication failed");
+      if (k->wrapped) { field_end(k); continue; }   /* the field ended at a compiled member: the module stopped at the next edge */
+      if (code == CE_EXIT_STEPS || code == CE_EXIT_FAIL) continue;
+    }
+    /* the interpreter's step: no compiled entry here, or a hand-back (an interrupt entry, an interpreter reason, a mode or entry miss) */
+    const uint32_t pc24 = ((uint32_t)c->cpu->k << 16) | c->cpu->pc;
+    core_scpu_step(s, &s->member[0], c);
+    r->interp_steps++;
+    if (k->dump) { fprintf(k->dump, "S i %06x\n", (unsigned)pc24); drain(&ss->cc, &c->log, r, k->want_head, k->dump); }
+    if (step_end(k)) field_end(k);
+  }
+  r->steps = r->compiled_steps + r->interp_steps;
+  return !s_failed;
+}
+
+void core_run_set_input(CoreRunSession *ss, uint32_t inputs) {
+  const uint16_t w[2] = { joypad_auto_read_word((uint16_t)(inputs & 0xfff)), joypad_auto_read_word((uint16_t)(inputs >> 12 & 0xfff)) };
+  core_board_set_pads(ss->b, w, core_log_clock(&ss->c->log));
+}
+
+struct Dsp *core_run_audio(CoreRunSession *ss) { return ss->a->apu->dsp; }
+void core_run_set_audio_lock(CoreRunSession *ss, void (*lock)(int enter)) { ss->a->host_lock = lock; }
+
+void core_run_close(CoreRunSession *ss) {
+  if (!ss) return;
+  RunCtx *k = &ss->k; CoreRunResult *r = ss->r; CoreBoard *b = ss->b; CoreScpu *c = ss->c; CorePpu *p = ss->p; CoreApu *a = ss->a;
+  r->steps = r->compiled_steps + r->interp_steps;
+  if (k->x) {
+    r->blocks = k->x->st.blocks; r->block_members = k->x->st.block_members; r->demoted = k->x->st.demoted; r->refused = k->x->st.refused;
+    ce_unbind(k->x); free(k->x); k->x = NULL;
+  }
+  const uint64_t end = core_log_clock(&c->log);
+  if (!s_failed) {
+    core_ppu_catch_up(p, end);
+    CoreLinkAck ack; core_link_catch_up(&a->link, &a->part, end, &ack);
+  }
+  drain(&ss->cc, &c->log, r, k->want_head, NULL);
+  core_cursor_detach(&ss->cc); core_cursor_detach(&ss->pc); core_cursor_detach(&ss->ac);
+  r->clock = end; r->pc = ((uint32_t)c->cpu->k << 16) | c->cpu->pc;
+  memcpy(r->wram, b->wram, sizeof r->wram); memcpy(r->cgram, p->ppu->cgram, sizeof r->cgram);
+  r->wram_hash = fnv(FNV0, b->wram, sizeof b->wram);
+  uint64_t h = fnv(FNV0, p->ppu->vram, sizeof p->ppu->vram);
+  h = fnv(h, p->ppu->cgram, sizeof p->ppu->cgram); h = fnv(h, p->ppu->oam, sizeof p->ppu->oam); h = fnv(h, p->ppu->highOam, sizeof p->ppu->highOam);
+  r->ppu_hash = h;
+  r->frame_hash = fnv(r->wram_hash, &r->ppu_hash, sizeof r->ppu_hash);
+  if (ss->video) {
+    CoreVideoStats vs; core_video_stats(ss->video, &vs);
+    r->fields_drawn = vs.drawn; r->picture_hash = vs.picture_hash; r->dumped = vs.dumped;
+    r->verify_lines = vs.verify_lines; r->verify_mismatch_lines = vs.verify_mismatch_lines;
+    r->verify_first_field = vs.verify_first_field; r->verify_first_line = vs.verify_first_line;
+    r->drawer_fields = vs.drawer_fields; r->drawer_failed = vs.drawer_failed;
+    r->drawer_verify_lines = vs.drawer_verify_lines; r->drawer_mismatch_lines = vs.drawer_mismatch_lines;
+    r->drawer_first_field = vs.drawer_first_field; r->drawer_first_line = vs.drawer_first_line; r->drawer_first_x = vs.drawer_first_x;
+    r->drawer_first_software = vs.drawer_first_software; r->drawer_first_drawer = vs.drawer_first_drawer;
+  }
+  r->ok = !s_failed && r->frames >= ss->o->frames;
+  if (s_failed) snprintf(r->fail, sizeof r->fail, "%s", s_fail);
+  session_free(ss);
+}
+
+int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, const CoreRunVideo *vo, CoreRunResult *r) {
+  CoreRunSession *s = core_run_open(rom, len, o, vo, r);
+  if (!s) return 0;
+  while (r->frames < o->frames && core_run_field(s)) {}
+  core_run_close(s);
+  return 1;
 }
 
 #ifdef SNESRECOMP_GPU_PPU
@@ -197,6 +243,31 @@ static int gpu_draw(void *ctx, const Ppu *origin, SnesRasterImageReadLine *read,
   return gpu_ppu_draw(ctx, origin, read, rctx, rows, force_sw, out);
 }
 #endif
+
+const CeModule *core_run_load_module(const char *spec, void **handle, char *err, size_t errn) {
+  *handle = NULL;
+#ifdef CORE_RUN_DLOPEN
+  char file[1024]; const char *sym = "ce_module";   /* PATH[:SYMBOL] (default ce_module, tools/newcore_build.py's) */
+  snprintf(file, sizeof file, "%s", spec);
+  char *colon = strrchr(file, ':');
+  if (colon && !strchr(colon, '/')) { *colon = 0; sym = colon + 1; }
+  void *dl = dlopen(file, RTLD_NOW | RTLD_LOCAL);
+  if (!dl) { snprintf(err, errn, "cannot load the module: %s", dlerror()); return NULL; }
+  const CeModule *m = dlsym(dl, sym);
+  if (!m || m->abi != CE_ABI) { snprintf(err, errn, "the module has no %s of ABI %u", sym, CE_ABI); dlclose(dl); return NULL; }
+  *handle = dl;
+  return m;
+#else
+  (void)spec; snprintf(err, errn, "--module needs dlopen (not on this host)"); return NULL;
+#endif
+}
+void core_run_unload_module(void *handle) {
+#ifdef CORE_RUN_DLOPEN
+  if (handle) dlclose(handle);
+#else
+  (void)handle;
+#endif
+}
 
 static const char *map_name(int t) { return t == CART_LOROM ? "LoROM" : t == CART_HIROM ? "HiROM" : t == CART_EXHIROM ? "ExHiROM" : t == CART_EXLOROM ? "ExLoROM" : "?"; }
 static unsigned env_uint(const char *name, unsigned dflt) { const char *v = getenv(name); return v && *v ? (unsigned)strtoul(v, NULL, 10) : dflt; }
@@ -210,7 +281,7 @@ int core_run_main(int argc, char **argv, FILE *out) {
   const char *gpu_mode = getenv("SNESRECOMP_GPU_PPU");
   int gpu_arg = 0;
   for (int i = 1; i < argc; i++) {
-    if (!strcmp(argv[i], "--new-core-run")) continue;
+    if (!strcmp(argv[i], "--new-core-run") || !strcmp(argv[i], "--headless")) continue;
     if (!strcmp(argv[i], "--frames") && i + 1 < argc) o.frames = (unsigned)strtoul(argv[++i], NULL, 10);
     else if (!strcmp(argv[i], "--log-head") && i + 1 < argc) o.log_head = (unsigned)strtoul(argv[++i], NULL, 10);
     else if (!strcmp(argv[i], "--model") && i + 1 < argc) o.model = argv[++i];
@@ -234,19 +305,9 @@ int core_run_main(int argc, char **argv, FILE *out) {
   (void)gpu_arg;
   if (!path || !*path) { fprintf(out, "core run: no ROM (give a path or SNESRECOMP_NEW_CORE_ROM)\n"); return 2; }
   void *dl = NULL;
-  if (module) {   /* PATH[:SYMBOL] (default ce_module, tools/newcore_build.py's) */
-#ifdef CORE_RUN_DLOPEN
-    char file[1024]; const char *sym = "ce_module";
-    snprintf(file, sizeof file, "%s", module);
-    char *colon = strrchr(file, ':');
-    if (colon && !strchr(colon, '/')) { *colon = 0; sym = colon + 1; }
-    dl = dlopen(file, RTLD_NOW | RTLD_LOCAL);
-    if (!dl) { fprintf(out, "core run: cannot load the module: %s\n", dlerror()); return 2; }
-    o.module = dlsym(dl, sym);
-    if (!o.module || o.module->abi != CE_ABI) { fprintf(out, "core run: the module has no %s of ABI %u\n", sym, CE_ABI); dlclose(dl); return 2; }
-#else
-    fprintf(out, "core run: --module needs dlopen (not on this host)\n"); return 2;
-#endif
+  if (module) {
+    char err[512];
+    if (!(o.module = core_run_load_module(module, &dl, err, sizeof err))) { fprintf(out, "core run: %s\n", err); return 2; }
   }
   FILE *dump = NULL;
   if (dump_path && !(dump = fopen(dump_path, "w"))) { fprintf(out, "core run: cannot write the dump\n"); return 2; }
@@ -311,16 +372,33 @@ int core_run_main(int argc, char **argv, FILE *out) {
 #ifdef SNESRECOMP_GPU_PPU
   gpu_ppu_destroy(gp);
 #endif
-#ifdef CORE_RUN_DLOPEN
-  if (dl) dlclose(dl);
-#endif
+  core_run_unload_module(dl);
   return status;
 }
 
+static int has_arg(int argc, char **argv, const char *a) { for (int i = 1; i < argc; i++) if (!strcmp(argv[i], a)) return 1; return 0; }
+
 int core_run_if_asked(int argc, char **argv) {
-  int asked = getenv("SNESRECOMP_NEW_CORE_ROM") && *getenv("SNESRECOMP_NEW_CORE_ROM");
-  for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--new-core-run")) asked = 1;
+  const int run = has_arg(argc, argv, "--new-core-run");
+  if (run && !has_arg(argc, argv, "--headless")) return -1;   /* a session (core_run_session_args) */
+  const int asked = run || (getenv("SNESRECOMP_NEW_CORE_ROM") && *getenv("SNESRECOMP_NEW_CORE_ROM"));
   return asked ? core_run_main(argc, argv, stdout) : -1;
+}
+
+int core_run_session_args(int *argc, char **argv, CoreRunHostArgs *a) {
+  memset(a, 0, sizeof *a);
+  if (!has_arg(*argc, argv, "--new-core-run") || has_arg(*argc, argv, "--headless")) return 0;
+  int n = 1;
+  for (int i = 1; i < *argc; i++) {
+    if (!strcmp(argv[i], "--new-core-run")) continue;
+    if (!strcmp(argv[i], "--model") && i + 1 < *argc) a->model = argv[++i];
+    else if (!strcmp(argv[i], "--module") && i + 1 < *argc) a->module = argv[++i];
+    else if (!strcmp(argv[i], "--blocks") && i + 1 < *argc) a->merged = atoi(argv[++i]) != 0;
+    else argv[n++] = argv[i];
+  }
+  if (n < *argc) argv[n] = NULL;
+  *argc = n;
+  return 1;
 }
 #else
 typedef int core_run_disabled;

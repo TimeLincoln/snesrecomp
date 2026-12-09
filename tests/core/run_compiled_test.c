@@ -15,6 +15,9 @@
  *     field's picture differs; with a module (per instruction and merged) the fields drawn, each field's pixels, the picture hash and the end state
  *     equal the interpreted run's with video on, the per-line reference agrees (verify), and the CLI with --module and --dump-frame writes the
  *     interpreted run's picture.
+ * Input: input_rom.h's ROM (both pads read every field by the auto-joypad read and by manual $4016/$4017 reads) built into a module; a session that
+ * sets a different input word before each field gives, compiled (per instruction and merged), the interpreted session's frame checksum, log
+ * hash, clock and step count, and every field's record equals what its word gives.
  * A second module is built with a cfg that forces the reset and NMI entries interpreted (force_lle, as the old pipeline's cfgs do): the new
  * pipeline ignores force_lle on vector targets, so the same checks hold for it, and the NMI handler runs compiled.
  * IH_ROOT (the tree) and RC_WORK (a work directory) come from the build; the harness exports the glue (ce_*) the module resolves. */
@@ -26,6 +29,7 @@
 #include <unistd.h>
 #include "core_run.h"
 #include "core_compiled.h"
+#include "input_rom.h"
 
 #ifndef IH_ROOT
 #error "IH_ROOT (the source tree) must be defined"
@@ -238,6 +242,39 @@ static void test_video(const char *model, const uint8_t *rom, const CeModule *mo
 }
 
 #ifndef RUN_COMPILED_TEST_PARTS_ONLY   /* tests/gpu/gpu_compiled_test.c includes the ROM, the module build and the helpers */
+/* the input ROM's session: a different input word before each field */
+enum { NI = 10 };
+static const uint32_t k_inputs[NI] = { 0x000000, 0x008008, 0x001180, 0x0c0c03, 0x000fff, 0xfff000, 0x000010, 0x020020, 0x040040, 0x080080 };
+static void input_session(const char *model, const uint8_t *rom, const CeModule *mod, int merged, CoreRunResult *r) {
+  CoreRunOpts o = { .frames = NI, .log_head = 4, .model = model, .module = mod, .merged = merged };
+  CoreRunSession *s = core_run_open(rom, INPUT_ROM_SIZE, &o, NULL, r);
+  CHECK(s != NULL);
+  if (!s) return;
+  for (unsigned f = 0; f < NI; f++) { core_run_set_input(s, k_inputs[f]); CHECK(core_run_field(s) == 1); }
+  core_run_close(s);
+}
+static void test_input(const char *model, const uint8_t *rom, const CeModule *mod) {
+  CoreRunResult *ri = calloc(1, sizeof *ri), *rc = calloc(1, sizeof *rc), *rm = calloc(1, sizeof *rm);
+  input_session(model, rom, NULL, 0, ri);
+  input_session(model, rom, mod, 0, rc);
+  input_session(model, rom, mod, 1, rm);
+  CHECK(ri->ok && rc->ok && rm->ok);
+  CHECK(rc->frame_hash == ri->frame_hash && rc->log_hash == ri->log_hash && rc->log_entries == ri->log_entries && rc->clock == ri->clock && rc->steps == ri->steps);
+  CHECK(rm->frame_hash == ri->frame_hash && rm->clock == ri->clock && rm->steps == ri->steps);
+  CHECK(rc->compiled_steps > rc->steps / 2);
+  unsigned bad = 0;
+  for (unsigned k = 0; k + 1 < NI; k++) {
+    char why[160] = "";
+    const unsigned b = input_rom_expect(rc->wram, k, k_inputs[k], k ? k_inputs[k - 1] : 0, why) + input_rom_expect(rm->wram, k, k_inputs[k], k ? k_inputs[k - 1] : 0, NULL);
+    if (b && !bad) fprintf(stderr, "  [input %s] compiled: %s\n", model, why);
+    bad += b;
+  }
+  CHECK(bad == 0);
+  printf("  [input %s] %u fields, %llu steps (%llu compiled), frame %016llx log %016llx: interpreted = compiled = merged\n", model, rc->frames,
+         (unsigned long long)rc->steps, (unsigned long long)rc->compiled_steps, (unsigned long long)rc->frame_hash, (unsigned long long)rc->log_hash);
+  free(ri); free(rc); free(rm);
+}
+
 int main(void) {
   uint8_t *rom = make_rom();
   char rom_path[600];
@@ -260,6 +297,12 @@ int main(void) {
   const CeModule *vec = build_module(rom, rom_path, sizeof rom_path, "build-vec", "force_lle 008000\nforce_lle 80a100\n");
   CHECK(vec != NULL);
   if (vec) for (unsigned i = 0; i < 3; i++) test_model(models[i], rom, vec, rom_path, "build-vec");
+  /* input: the input ROM's module */
+  uint8_t *irom = input_rom_make();
+  const CeModule *imod = build_module(irom, rom_path, sizeof rom_path, "build-input", NULL);
+  CHECK(imod != NULL);
+  if (imod) for (unsigned i = 0; i < 3; i++) test_input(models[i], irom, imod);
+  free(irom);
   free(rom);
   if (g_fail) { fprintf(stderr, "core run (compiled): %d failures\n", g_fail); return 1; }
   printf("core run (compiled): ok\n");

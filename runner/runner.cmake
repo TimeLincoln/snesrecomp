@@ -1213,6 +1213,12 @@ function(snesrecomp_target_desktop_host target)
     if(NOT MSVC)
         target_link_libraries(${target} PRIVATE m)
     endif()
+    # The new core's session (--new-core-run --module PATH ROM, core_run.h): a compiled module resolves the glue
+    # (ce_*) in the executable when it is loaded, as in tools/newcore_build.py's core_run_cli.
+    if(SNESRECOMP_NEW_CORE AND UNIX AND NOT APPLE)
+        target_link_options(${target} PRIVATE "LINKER:--export-dynamic-symbol=ce_*")
+        target_link_libraries(${target} PRIVATE ${CMAKE_DL_LIBS})
+    endif()
     snesrecomp_guard_header_shadowing(${target})
 endfunction()
 

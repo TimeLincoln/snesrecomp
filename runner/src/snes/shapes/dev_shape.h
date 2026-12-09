@@ -33,7 +33,8 @@ typedef enum DevAnchor {
   DEV_A_SA1_CLOCK,       /* the SA-1's own clock */
   DEV_A_SPC_CYCLE,       /* an SPC700 cycle */
   DEV_A_GSU_CLOCK,       /* the Super FX clock */
-  DEV_A_FIELD_START      /* the field's line 0 start */
+  DEV_A_FIELD_START,     /* the field's line 0 start */
+  DEV_A_AUTOJOY_START    /* the auto-joypad read's start (scpu_autojoy_start: $4212 bit 0 rises) */
 } DevAnchor;
 
 /* The unit of `due`, `length`, `visible`, `period` and `phase`. */
