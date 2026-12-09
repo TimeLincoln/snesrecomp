@@ -274,6 +274,14 @@ static Shape65Base *base_build(void) {
     S65Shape sh; memset(&sh, 0, sizeof sh);
     if (!pr_shape(p, &sh.sh)) die("entry does not fit a shape", cls, mode);
     sh.used = (uint8_t)used;
+    if (cls == S65_CLS_WAI_IDLE || cls == S65_CLS_STP_IDLE) {
+      /* A waiting or stopped slot: interp816 reports `used` cycles (one) and makes no bus access. bsnes's wait is a run of internal cycles, `L idle()` per
+       * pass (processor/wdc65816/instructions-other.cpp instructionWait/instructionStop), so the entry is that many internal cycles: a wait is published one
+       * cycle at a time with the model's rows for an internal cycle (where halts land, where the wake is sampled). */
+      if (sh.sh.n || used < 1 || used > AOT_SHAPE_MAX_CYCLES) die("a wait slot made a bus access", cls, mode);
+      sh.sh.n = (uint8_t)used;
+      for (unsigned i = 0; i < sh.sh.n; i++) { sh.sh.c[i].kind = AOT_CY_INTERNAL; sh.sh.c[i].idx = 0; }
+    }
     b->index[s65_index(S65_KEY(0, mode, cls, 0), 0)] = (uint16_t)base_intern(b, &cap, &sh);
   }
   free(p); free(cpu);

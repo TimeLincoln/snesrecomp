@@ -77,7 +77,8 @@ int main(void) {
     expect(!strcmp(a, m), "entry class %u mode %u: table %s model %s", cls, mode, a, m);
   }
   for (unsigned mode = 0; mode < 5; mode++) for (unsigned cls = S65_CLS_WAI_IDLE; cls <= S65_CLS_STP_IDLE; cls++)
-    expect(shape65_lookup(tm, S65_KEY(0, mode, cls, 0), 0)->sh.n == 0, "the wait entries have no cycles (the wait is an event)");
+    expect(shape65_lookup(tm, S65_KEY(0, mode, cls, 0), 0)->sh.n == 1 && shape65_lookup(tm, S65_KEY(0, mode, cls, 0), 0)->sh.c[0].kind == AOT_CY_INTERNAL,
+           "the wait entries are one internal cycle (a wait is published one cycle at a time: SnesCpu.cpp:63-86 ProcessHaltedState, one Idle() per Exec)");
 
   /* (D) the differences from bsnes are exactly the overrides' keys: 28 opcodes x E mode x 8 extras + WAI and STP x 5 modes x 8 */
   unsigned expect_diff = 28u * 8u + 2u * 5u * 8u;
@@ -92,7 +93,7 @@ int main(void) {
   expect(me->insn_overrides[0].needs && me->insn_overrides[3].needs && !me->insn_overrides[1].needs, "interpreter-dependent overrides say what they need");
 
   /* (E) the two older models are untouched */
-  expect(shape65_hash(tb) == 0xe3d27db07b148069ull && shape65_hash(tf) == 0x450fc2e972d07c48ull, "bsnes %016llx fpga %016llx unchanged", (unsigned long long)shape65_hash(tb), (unsigned long long)shape65_hash(tf));
+  expect(shape65_hash(tb) == 0xd43f0132abef46e1ull && shape65_hash(tf) == 0x198a531e4030c7c2ull, "bsnes %016llx fpga %016llx unchanged", (unsigned long long)shape65_hash(tb), (unsigned long long)shape65_hash(tf));
   /* (F) pin: the cycle-list hash of the mesence table */
   printf("mesence 65816 cycle lists: %u keys, %u differ from bsnes, hash %016llx\n", nkeys, ndiff, (unsigned long long)h);
   expect(h == MESENCE_CYCLE_HASH, "cycle-list hash %016llx (pinned %016llx)", (unsigned long long)h, (unsigned long long)MESENCE_CYCLE_HASH);
