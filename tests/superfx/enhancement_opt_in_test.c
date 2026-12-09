@@ -64,7 +64,7 @@ static SuperFx *make_superfx(uint8_t **rom_out, uint8_t **ram_out) {
 }
 
 static void start_at_zero(SuperFx *fx) {
-  superfx_cpu_write_io(fx, 0x301e, 0);
+  superfx_cpu_write_io(fx, 0x303a, 0x18); superfx_cpu_write_io(fx, 0x301e, 0);
   superfx_cpu_write_io(fx, 0x301f, 0);
   superfx_sync(fx, 10000);
 }
@@ -143,7 +143,7 @@ static void test_replay_job_log(void) {
   if (!private_ram) abort();
   native->master_clock = 100;
   superfx_set_enhancement_mode(native, kSuperFxEnhancement_PresentationReplay);
-  superfx_cpu_write_io(native, 0x301e, 0);
+  superfx_cpu_write_io(native, 0x303a, 0x18); superfx_cpu_write_io(native, 0x301e, 0);
   superfx_cpu_write_io(native, 0x301f, 0);
   SuperFxJob job;
   check(superfx_job_log(&job, 1) == 1 && job.stop_master == 0,
@@ -189,7 +189,7 @@ static void test_private_hooks(void) {
   check(superfx_set_pc_hook(native, 0, native_hook, &native_calls),
         "install native hook for isolation test");
   superfx_set_enhancement_mode(native, kSuperFxEnhancement_PresentationReplay);
-  superfx_cpu_write_io(native, 0x301e, 0);
+  superfx_cpu_write_io(native, 0x303a, 0x18); superfx_cpu_write_io(native, 0x301e, 0);
   superfx_cpu_write_io(native, 0x301f, 0);
   const SuperFx before = *native;
   SuperFx result;

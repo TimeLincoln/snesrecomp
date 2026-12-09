@@ -44,6 +44,7 @@ uint8 *RomPtr(uint32 addr) {
 }
 uint32_t snes_saveload_get_version(void) { return 0; }
 void superfx_saveload(SuperFx *fx, struct SaveLoadInfo *sli) { (void)fx; (void)sli; }
+void superfx_saveload_flight(SuperFx *fx, struct SaveLoadInfo *sli, bool present) { (void)fx; (void)sli; (void)present; }
 void cx4_saveload(Cx4 *c, struct SaveLoadInfo *sli) { (void)c; (void)sli; }
 void dsp1_saveload(Dsp1 *d, struct SaveLoadInfo *sli) { (void)d; (void)sli; }
 void sdd1_saveload(Sdd1 *s, struct SaveLoadInfo *sli) { (void)s; (void)sli; }

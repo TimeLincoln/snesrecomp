@@ -58,6 +58,7 @@ void superfx_reset(SuperFx *fx) { (void)fx; }
  * never saves a machine and deliberately does not link either subsystem. */
 uint32_t snes_saveload_get_version(void) { return 5; }
 void superfx_saveload(SuperFx *fx, struct SaveLoadInfo *sli) { (void)fx; (void)sli; }
+void superfx_saveload_flight(SuperFx *fx, struct SaveLoadInfo *sli, bool present) { (void)fx; (void)sli; (void)present; }
 void superfx_set_link(SuperFx *fx, struct AnnounceChannel *link) { (void)fx; (void)link; }
 uint64_t superfx_quiet_until(const SuperFx *fx, uint64_t now) { (void)fx; return now; }
 void superfx_sync(SuperFx *fx, uint64_t master_clock) {

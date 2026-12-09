@@ -21,6 +21,10 @@ static void step_clocks(SuperFx *f, unsigned clocks) {
       gsu_write(f, 0x700000u + ((uint32_t)f->rambr << 16) + f->ramar,
                 f->ramdr);
   }
+#if !SFX_FPGA
+  /* bsnes SuperFX::step yields to the S-CPU after every step: an instruction running on a credit that can run out stops here when it is spent */
+  if (f->flight.armed) { sfx_armed_step(f, clocks); return; }
+#endif
   f->clock_credit -= clocks;
 }
 
@@ -83,6 +87,7 @@ static uint8_t read_opcode(SuperFx *f, uint16_t a) {
     if (!f->cache_valid[off >> 4]) {
       uint16_t dp = off & 0xfff0;
       uint32_t sp = ((uint32_t)f->pbr << 16) | ((f->cbr + dp) & 0xfff0);
+      sfx_cache_touch(f);
       for (unsigned n = 0; n < 16; n++) {
         step_clocks(f, f->clsr ? 5 : 6);
         f->cache[dp++] = gsu_read(f, sp++);
@@ -317,15 +322,30 @@ static bool run_pc_hook(SuperFx *f) {
 #define SNESRECOMP_SUPERFX_TRACE 1
 #endif
 
+/* The instruction proper: the fetch of the next byte, the instruction, and the register-modified rules of GSU::main (superfx.cpp:25-40). */
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+static inline void run_body(SuperFx *f, uint8_t op) {
+  f->pipeline_pc=((uint32_t)f->pbr<<16)|rv(f,15);
+  f->pipeline=read_opcode(f,rv(f,15));
+  f->r[15].modified=false;
+  instruction(f,op);
+#if SFX_FPGA
+  f->fill_owed = 0;
+#endif
+  if(f->r[14].modified){ f->r[14].modified=false; update_rom_buffer(f); }
+  if(f->r[15].modified) f->r[15].modified=false; else wr(f,15,rv(f,15)+1), f->r[15].modified=false;
+}
+
 /* One instruction. `hooked` and `traced` are constants in each instantiation: the plain one (the sync loop of a core
  * without PC hooks) has no hook test at all; the generic run_one keeps it; the traced one also writes the debug server's
  * last-256-instruction ring. The instruction counter stays in all. */
 #if defined(__GNUC__)
 __attribute__((always_inline))
 #endif
-static inline void run_one_impl(SuperFx *f, const bool hooked, const bool traced) {
-  if (!(f->sfr & SFR_G)) { step_clocks(f, 6); return; }
-  if (hooked && f->pc_hook_count && run_pc_hook(f)) return;
+static inline bool run_begin(SuperFx *f, const bool hooked, const bool traced, uint8_t *opp) {
+  if (hooked && f->pc_hook_count && run_pc_hook(f)) return false;
   uint8_t op=f->pipeline;
   uint64_t sequence=++f->instruction_count;
 #if SNESRECOMP_SUPERFX_TRACE
@@ -340,15 +360,17 @@ static inline void run_one_impl(SuperFx *f, const bool hooked, const bool traced
 #else
   (void)traced; (void)sequence;
 #endif
-  f->pipeline_pc=((uint32_t)f->pbr<<16)|rv(f,15);
-  f->pipeline=read_opcode(f,rv(f,15));
-  f->r[15].modified=false;
-  instruction(f,op);
-#if SFX_FPGA
-  f->fill_owed = 0;
+  *opp=op;
+  return true;
+}
+#if defined(__GNUC__)
+__attribute__((always_inline))
 #endif
-  if(f->r[14].modified){ f->r[14].modified=false; update_rom_buffer(f); }
-  if(f->r[15].modified) f->r[15].modified=false; else wr(f,15,rv(f,15)+1), f->r[15].modified=false;
+static inline void run_one_impl(SuperFx *f, const bool hooked, const bool traced) {
+  if (!(f->sfr & SFR_G)) { step_clocks(f, 6); return; }
+  uint8_t op;
+  if (!run_begin(f, hooked, traced, &op)) return;
+  run_body(f, op);
 }
 static void run_one(SuperFx *f) { run_one_impl(f, true, false); }
 /* Only for a core whose pc_hook_count is 0 for the whole loop (superfx_sync selects it). */

@@ -122,6 +122,35 @@ uint64_t fx3_shape_table_hash_ratio(const Fx3ShapeTable *t, const ChipClockRatio
 }
 uint64_t fx3_shape_table_hash(const Fx3ShapeTable *t) { return fx3_shape_table_hash_ratio(t, &fx3_shape_ratio); }
 
+/* Step edge rows of every shape (fx3_shapes.h). */
+static void build_edges(Fx3ShapeTable *t) {
+  unsigned rows = 0;
+  for (unsigned i = 0; i < t->nshape; i++) { unsigned steps = 0; for (unsigned j = 0; j < t->shape[i].n; j++) steps += t->pool[t->shape[i].first + j].kind == SFX_I_STEP; rows += 1 + steps; }
+  t->edge = malloc(sizeof(QmEdge) * (rows ? rows : 1)); t->edge_first = malloc(sizeof(uint32_t) * (t->nshape ? t->nshape : 1)); t->edge_n = malloc(sizeof(uint16_t) * (t->nshape ? t->nshape : 1));
+  uint32_t at = 0;
+  for (unsigned i = 0; i < t->nshape; i++) {
+    const Fx3Shape *s = &t->shape[i];
+    t->edge_first[i] = at;
+    t->edge[at++] = (QmEdge){ 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };
+    unsigned cum = 0, ne = 1;
+    for (unsigned j = 0; j < s->n; j++) {
+      const SfxItem *it = &t->pool[s->first + j];
+      if (it->kind != SFX_I_STEP) continue;
+      cum += it->clocks;
+      if (cum < s->fixed_total) { t->edge[at++] = (QmEdge){ cum, 0, 0, QM_EDGE_RUNTIME }; ne++; }
+    }
+    t->edge_n[i] = (uint16_t)ne;
+  }
+}
+uint64_t fx3_shape_edges_hash(const Fx3ShapeTable *t) {
+  uint64_t h = CHIP_FNV_INIT;
+  for (unsigned i = 0; i < t->nshape; i++) {
+    h = chip_fnv(h, t->edge_n[i], 2);
+    for (unsigned e = 0; e < t->edge_n[i]; e++) { const QmEdge *q = &t->edge[t->edge_first[i] + e]; h = chip_fnv(h, q->offset, 4); h = chip_fnv(h, q->cut_mask, 8); h = chip_fnv(h, q->back, 4); h = chip_fnv(h, q->flags, 4); }
+  }
+  return h;
+}
+
 #define HT_BITS 17
 static Fx3ShapeTable *table_build(int gsu) {
   Fx3ShapeTable *t = calloc(1, sizeof *t);
@@ -150,6 +179,7 @@ static Fx3ShapeTable *table_build(int gsu) {
       t->index[key][x] = (uint16_t)id;
     }
   free(ht);
+  build_edges(t);
   t->hash = gsu ? 0 : fx3_shape_table_hash(t);   /* the non-FX3 table is hashed by its owner with its own ratio */
   return t;
 }
@@ -188,12 +218,12 @@ unsigned fx3_shape_eval(const Fx3ShapeTable *t, const Fx3Shape *s, unsigned rom_
 }
 
 /* ---- descriptor (one for both references: MesenCE is the single source) ---- */
-static const QmEdge kEdge = { 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };
-static const QmEdge *desc_edges(const void *table, uint32_t key, unsigned extras, unsigned *n) {
-  (void)table;
+const QmEdge *fx3_shape_edges(const void *table, uint32_t key, unsigned extras, unsigned *n) {
+  const Fx3ShapeTable *t = table;
   if (key >= FX3_KEYS || extras >= FX3_EXTRAS) return NULL;
-  *n = 1;
-  return &kEdge;
+  const unsigned i = t->index[key][extras];
+  *n = t->edge_n[i];
+  return &t->edge[t->edge_first[i]];
 }
 static const void *desc_lookup(const void *table, uint32_t key, unsigned extras) { return fx3_shape_lookup(table, key, extras); }
 static uint32_t desc_length(const void *table, uint32_t key, unsigned extras) {
@@ -203,7 +233,7 @@ static uint32_t desc_length(const void *table, uint32_t key, unsigned extras) {
 static QmShapeTable g_desc;
 const QmShapeTable *fx3_shape_descriptor(void) {
   const Fx3ShapeTable *t = fx3_shape_table();
-  if (t && !g_desc.name) g_desc = (QmShapeTable){ "fx3", QM_SHAPE_INSN, FX3_KEYS, t->hash, t, desc_lookup, desc_edges, desc_length, NULL };
+  if (t && !g_desc.name) g_desc = (QmShapeTable){ "fx3", QM_SHAPE_INSN, FX3_KEYS, t->hash, t, desc_lookup, fx3_shape_edges, desc_length, NULL };
   return &g_desc;
 }
 

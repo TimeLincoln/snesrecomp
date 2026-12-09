@@ -46,6 +46,7 @@ bool superfx_irq_possible(const SuperFx *fx) { (void)fx; return false; }
 void superfx_saveload(SuperFx *fx, struct SaveLoadInfo *sli) {
   (void)fx; (void)sli;
 }
+void superfx_saveload_flight(SuperFx *fx, struct SaveLoadInfo *sli, bool present) { (void)fx; (void)sli; (void)present; }
 uint8_t superfx_cpu_read_io(SuperFx *fx, uint16_t a) { (void)fx; (void)a; return 0; }
 void superfx_cpu_write_io(SuperFx *fx, uint16_t a, uint8_t v) {
   (void)fx; (void)a; (void)v;

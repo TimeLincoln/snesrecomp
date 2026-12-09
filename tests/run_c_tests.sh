@@ -1620,6 +1620,17 @@ echo "=== Super FX PC hooks ==="
     -o "$OUT/superfx_pc_hook_test" "$RLIB" -lm
 "$OUT/superfx_pc_hook_test"
 
+echo "=== Super FX behavior variants (bsnes base, mesence overrides; ops table, pinned builds) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/superfx/behavior_variant_test.c" \
+    -o "$OUT/superfx_behavior_variant_test" "$RLIB" -lm
+"$OUT/superfx_behavior_variant_test"
+for PIN in BSNES MESENCE; do
+"$CC" -std=c11 -Wall -Wextra -Werror -O2 -DSNESRECOMP_PIN_BEHAVIOR_$PIN \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -c "$ROOT/runner/src/snes/superfx.c" -o "$OUT/superfx_pin_$PIN.o"
+done
+
 echo "=== Super FX loop variants (hooked/plain step, replay deadline, guard) vs the per-instruction loop ==="
 for TRACE in 0 1; do
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_TRACE=$TRACE \
@@ -1775,6 +1786,7 @@ echo "=== Super FX shape table (generated from the core with the probe hook, per
 "$CC" -std=c11 -Wall -Wextra -Werror -O2 -DSNESRECOMP_SUPERFX_PROBE \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/shapes/superfx_shapes_test.c" \
+    "$ROOT/runner/src/snes/queue/qm_base.c" \
     "$ROOT/runner/src/snes/shapes/superfx_shapes.c" \
     "$ROOT/runner/src/snes/shapes/shape_registry.c" \
     "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
@@ -1795,6 +1807,19 @@ echo "=== Super FX: instruction table checked against the device table (the devi
 "$OUT/superfx_shapes_devcheck" > "$OUT/superfx_shapes_devcheck.log" || { cat "$OUT/superfx_shapes_devcheck.log"; exit 1; }
 grep -v "^ok" "$OUT/superfx_shapes_devcheck.log"
 "$OUT/superfx_shapes_test"
+
+echo "=== Super FX bsnes model: instruction table and device table against the bsnes Super FX rules (written from the bsnes source), core departures pinned ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O2 -DSNESRECOMP_SUPERFX_PROBE \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/shapes" \
+    "$ROOT/tests/shapes/superfx_bsnes_source_test.c" \
+    "$ROOT/runner/src/snes/shapes/superfx_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/shape_registry.c" \
+    "$ROOT/runner/src/snes/shapes/dev_shape.c" \
+    "$ROOT/runner/src/snes/shapes/superfx_dev_timing.c" \
+    "$ROOT/runner/src/snes/superfx.c" \
+    -lm -o "$OUT/superfx_bsnes_source_test" "$RLIB_CORE" -lm
+"$OUT/superfx_bsnes_source_test"
 
 echo "=== FX3 table (MesenCE rules) vs its parent, the Super FX table: every difference explained and pinned ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O2 -DSNESRECOMP_SUPERFX_PROBE \

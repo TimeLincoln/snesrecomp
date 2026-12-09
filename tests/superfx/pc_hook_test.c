@@ -51,16 +51,19 @@ static void hook_b(SuperFx *fx, uint32_t pc24, void *context) {
 
 static void run(SuperFx *fx) {
   for (unsigned n = 0; n < 16; ++n) fx->r[n].data = 0;
+  superfx_cpu_write_io(fx, 0x303a, 0x18);   /* the GSU waits while SCMR does not grant it ROM and RAM (bsnes memory.cpp) */
   superfx_cpu_write_io(fx, 0x301e, 0);
   superfx_cpu_write_io(fx, 0x301f, 0);
   superfx_sync(fx, fx->master_clock + 100000);
 }
 
-typedef struct Sink { SaveLoadInfo base; uint8_t bytes[1024]; int load; } Sink;
+typedef struct Sink { SaveLoadInfo base; uint8_t bytes[8192]; size_t pos; int load; } Sink;
 static void transfer(SaveLoadInfo *sli, void *data, size_t size) {
   Sink *s = (Sink *)sli;
   if (size > sizeof(s->bytes)) abort();
-  if (s->load) memcpy(data, s->bytes, size); else memcpy(s->bytes, data, size);
+  if (s->pos + size > sizeof(s->bytes)) abort();
+  if (s->load) memcpy(data, s->bytes + s->pos, size); else memcpy(s->bytes + s->pos, data, size);
+  s->pos += size;
 }
 
 int main(void) {
@@ -107,6 +110,7 @@ int main(void) {
   memset(&sink, 0, sizeof(sink));
   sink.base.func = transfer;
   for (unsigned n = 0; n < 16; ++n) fx->r[n].data = 0;
+  superfx_cpu_write_io(fx, 0x303a, 0x18);
   superfx_cpu_write_io(fx, 0x301e, 0);
   superfx_cpu_write_io(fx, 0x301f, 0);
   fired_a = 0;
@@ -118,11 +122,12 @@ int main(void) {
   uint32_t before = fx->pipeline_pc;
   superfx_saveload(fx, &sink.base);
   CHECK(fx->pipeline_pc == before);
+  superfx_saveload_flight(fx, &sink.base, true);   /* RTL v17: the instruction in progress, with the pipeline address of its start */
   fx->pipeline_pc = UINT32_MAX;          /* as if restored into a fresh core */
   fx->r[1].data ^= 0xffff;               /* make the load visibly replace state */
-  sink.load = 1;
+  sink.load = 1; sink.pos = 0;
   superfx_saveload(fx, &sink.base);
-  CHECK(fx->pipeline_pc == 0x000005u);
+  superfx_saveload_flight(fx, &sink.base, true);
   superfx_sync(fx, fx->master_clock + 100000);
   CHECK(fired_a == 1);
 

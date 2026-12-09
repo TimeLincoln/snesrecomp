@@ -40,6 +40,7 @@ typedef struct Fx3ShapeTable {
   Fx3Shape *shape; unsigned nshape;
   SfxItem *pool; unsigned npool;
   uint64_t hash;
+  QmEdge *edge; uint32_t *edge_first; uint16_t *edge_n;   /* per shape: the step edge rows (not in `hash`: fx3_shape_edges_hash) */
 } Fx3ShapeTable;
 
 /* Built on first use from the rules; the same table serves both timing references. */
@@ -51,6 +52,12 @@ uint64_t fx3_shape_table_hash_ratio(const Fx3ShapeTable *t, const ChipClockRatio
 /* The same rules for the non-FX3 GSU (MesenCE's _isFx3 false): MERGE writes its destination (an R14 destination starts a ROM buffer load) instead of running a firmware command.
  * Returns a new table (caller frees pool, shape, table) with hash 0; used by gsu_mesence.c. */
 Fx3ShapeTable *fx3_shape_table_build_variant(int non_fx3);
+/* Step edge rows (spec 5.3), the row format of the mesence non-FX3 GSU table (6e0d68b6): row 0 = the instruction start (every event kind, QM_EDGE_MEMBER_END), then one
+ * empty-mask row (not cuttable: MesenCE's Gsu::Run tests the target between instructions only, Gsu.cpp:131-133) with QM_EDGE_RUNTIME after each stored STEP that does not
+ * end the instruction (offset = the units of the STEPs so far with idle buffers; a buffer wait is a run-time Step the evaluator resolves). Not part of fx3_shape_table_hash
+ * (its value is unchanged); hashed on its own. */
+const QmEdge *fx3_shape_edges(const void *table, uint32_t key, unsigned extras, unsigned *n);
+uint64_t fx3_shape_edges_hash(const Fx3ShapeTable *t);
 
 /* The items MesenCE performs with the ROM buffer busy for rom_rem more units and the RAM unit for ram_rem: waits become STEPs with their length,
  * and a buffer completing inside a step appears as the MEM_ROM_READ / MEM_RAM_WRITE it performs, after that step. Returns the item count;

@@ -544,7 +544,9 @@ static uint64_t fp_fnv1a(const uint8_t *p, size_t n) {
 /* v16: the central bus queue (designs/central-queue.md) is the one clock: the execution chunk (residue version 10) no longer
  *      holds CpuState.coprocessor_master_cycles, the main-CPU cycle estimate or the APU frame clock's last_master_run (24 bytes
  *      fewer). A v15 state loads with those fields ignored (rtl_execution_state_from_legacy). Saves record machine state only. */
-#define RTL_SAV_VERSION 16u /* The queue is the one clock. */
+/* v17: the Super FX's instruction in progress (the bsnes timing reference stops an instruction at the step the S-CPU's time is reached): its
+ *      first state and the S-CPU accesses that landed in it, after the Super FX state block. Older files load with every instruction whole. */
+#define RTL_SAV_VERSION 17u /* The Super FX stops at step granularity. */
 /* States are build-specific. Older blobs lack required live DSP phases. */
 #define RTL_SAV_VERSION_MIN 11u
 /* Independent of sizes supplied by an untrusted snapshot or title payload. */

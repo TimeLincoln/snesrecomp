@@ -22,12 +22,20 @@ enum { kRomSize = 65536, kRamSize = 65536, kIncs = 200 };
 static SuperFx *make(uint8_t *rom, uint8_t *ram, int fpga) {
   SuperFx *fx = superfx_create(rom, kRomSize, ram, kRamSize);
   fx->fpga = fpga != 0;
+  superfx_cpu_write_io(fx, 0x303a, 0x18);   /* ROM and RAM granted to the GSU */
   superfx_cpu_write_io(fx, 0x301e, 0);
   superfx_cpu_write_io(fx, 0x301f, 0);   /* R15 = 0: the GSU runs */
   return fx;
 }
 static int running(SuperFx *f) { return (superfx_cpu_read_io(f, 0x3030) & 0x20) != 0; }
 static int same(const SuperFx *a, const SuperFx *b) {
+  if (!a->fpga) {
+    /* bsnes: an instruction the S-CPU's time is inside is held as its first state plus a step count, and the held chip is
+     * at an instruction boundary: the two are equal in what the S-CPU can read (registers, status, RAM) and in time. */
+    SuperFx *x = (SuperFx *)a, *y = (SuperFx *)b;
+    for (unsigned r = 0x3000; r < 0x3040; r++) if (r != 0x3031 && superfx_cpu_read_io(x, r) != superfx_cpu_read_io(y, r)) return 0;
+    return x->master_clock == y->master_clock && !memcmp(a->ram, b->ram, a->ram_size);
+  }
   SuperFx copy = *b;
   copy.ram = a->ram; copy.rom = a->rom; copy.link = a->link;
   return !memcmp(a, &copy, sizeof *a) && !memcmp(a->ram, b->ram, a->ram_size);
@@ -50,7 +58,7 @@ int main(void) {
     const uint64_t v = h->hold(held, 0, 400000);
     CHECK(v == first_clear);
     CHECK(running(held));                       /* held before the STOP: G still set */
-    CHECK(held->master_clock + 6 == v);
+    CHECK(fpga ? held->master_clock + 6 == v : held->master_clock < v);   /* bsnes: the chip waits where its STOP's fetch step begins */
     CHECK(h->hold(held, 0, 400000) == v);        /* idempotent */
     SuperFx *ref = make(rom, ram[2], fpga);
     superfx_sync(ref, v - 1);

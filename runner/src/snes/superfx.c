@@ -12,8 +12,10 @@
 #include "saveload.h"
 #include "announce.h"
 static uint64_t superfx_now(const SuperFx *f);
+static void sfx_armed_step(SuperFx *f, unsigned clocks);
 void superfx_set_link(SuperFx *f, struct AnnounceChannel *link) { if (f) f->link = link; }
 #include "timing_ref.h"
+#include "behavior_variant.h"
 #include <stddef.h>
 
 #include <limits.h>
@@ -62,6 +64,16 @@ void superfx_saveload(SuperFx *fx, SaveLoadInfo *sli) {
   }
 }
 
+static void sfx_saveload_variant(SuperFx *fx, SaveLoadInfo *sli, bool present);
+/* RTL v17: the instruction in progress (bsnes step granularity, see SuperFxFlight): its first state and the S-CPU accesses that landed in it,
+ * after the block above. `present` = the file has it (older states: every instruction whole). Host-only parts are not saved. */
+void superfx_saveload_flight(SuperFx *fx, SaveLoadInfo *sli, bool present) {
+  if (present) sli->func(sli, &fx->flight.st, sizeof(fx->flight.st));
+  else if (sli->loading) memset(&fx->flight.st, 0, sizeof(fx->flight.st));
+  if (sli->loading) { fx->flight.armed = fx->flight.no_abort = fx->flight.in_wait = 0; fx->flight.skip = fx->flight.ord = fx->flight.in_next = 0; }
+  sfx_saveload_variant(fx, sli, present);
+}
+
 typedef struct SuperFxPresentationReplay {
   SuperFx clone;
   uint8_t *ram;
@@ -107,8 +119,6 @@ static void reset_prefix(SuperFx *f) {
 
 static void job_start(SuperFx *f);
 static void job_stop(SuperFx *f);
-static uint8_t gsu_read(SuperFx *f, uint32_t address);
-static void gsu_write(SuperFx *f, uint32_t address, uint8_t data);
 
 /* Shape-table probe (off by default; with the macro undefined this expands to nothing and the object code is unchanged): the
  * core's every clock charge (superfx_core.inc step_clocks) and every Game Pak ROM/RAM access report to the generator
@@ -123,30 +133,21 @@ extern void sfx_probe_mem(SuperFx *f, uint32_t address, int write);
 #define SFX_PROBE_MEM(f, a, w) ((void)0)
 #endif
 
-static uint8_t gsu_read(SuperFx *f, uint32_t a) {
-  SFX_PROBE_MEM(f, a, 0);
-  if ((a & 0xc00000u) == 0) {
-    uint32_t p = (((a & 0x3f0000u) >> 1) | (a & 0x7fffu)) & f->rom_mask;
-    return f->rom[p];
-  }
-  if ((a & 0xe00000u) == 0x400000u)
-    return f->rom[a & f->rom_mask];
-  if ((a & 0xfe0000u) == 0x700000u)
-    return f->ram[a & f->ram_mask];
-  return 0;
-}
+/* bsnes SuperFX::read/write (memory.cpp:3-8, 12-17, 21-26, 34-39): a ROM access waits, in steps of 6 clocks, while SCMR.RON is clear and a RAM access
+ * while SCMR.RAN is clear. The wait is a stop of the instruction (sfx_gsu_wait, below); the cores that run an instruction whole (fpga, replays,
+ * a credit that cannot run out) do not wait. */
+#if BV_HAVE_BSNES
+static void sfx_gsu_wait(SuperFx *f, unsigned need);
+static void sfx_ram_journal(SuperFx *f, uint32_t index);
+#endif
+static void sfx_cache_touch(SuperFx *f);
 
-static void gsu_write(SuperFx *f, uint32_t a, uint8_t v) {
-  SFX_PROBE_MEM(f, a, 1);
-  if ((a & 0xfe0000u) == 0x700000u)
-    f->ram[a & f->ram_mask] = v;
-}
-
-static void flush_cache(SuperFx *f) { memset(f->cache_valid, 0, sizeof(f->cache_valid)); }
+static void flush_cache(SuperFx *f) { sfx_cache_touch(f); memset(f->cache_valid, 0, sizeof(f->cache_valid)); }
 static uint8_t read_cache(SuperFx *f, uint16_t a) {
   return f->cache[(uint16_t)(a + f->cbr) & 511];
 }
 static void write_cache(SuperFx *f, uint16_t a, uint8_t v) {
+  sfx_cache_touch(f);
   a = (uint16_t)(a + f->cbr) & 511;
   f->cache[a] = v;
   if ((a & 15) == 15) f->cache_valid[a >> 4] = true;
@@ -221,122 +222,327 @@ struct SuperFxPcHookSlot {
   SuperFxPcHook *hook;
   void *context;
 };
-/* The core below exists twice (bsnes / fpga), see superfx_core.inc. */
+/* ---- behavior variants (spec 6.2i, behavior_variant.h) ----
+ * superfx_behavior_<variant>.inc holds the functions whose behavior differs between execution models (the mesence include overrides only what differs and includes the
+ * bsnes one last, so the rest is inherited). Each variant's functions are compiled once, named by SFX_V (name_bsnes, name_mesence); the core (superfx_core.inc) is
+ * compiled once per timing reference and per variant (superfx_core_names.inc), because it calls the variant's gsu_read / gsu_write. The ops table picks the variant when
+ * the device is created, from the behavior axis (snes_behavior_ref); a pinned build compiles one variant and calls it directly. */
+typedef struct SuperFxOps {
+  const char *name;
+  bool (*io_blocked)(const SuperFx *f, uint16_t a);
+  void (*io_reg_write)(SuperFx *f, uint16_t a, uint8_t v);
+  void (*io_sfr)(SuperFx *f, uint16_t a, uint8_t v);
+  void (*io_scmr)(SuperFx *f, uint8_t v);
+  uint8_t (*ram_busy_value)(uint8_t open);
+  bool (*ram_busy_drops)(const SuperFx *f);
+  bool (*wait_ok)(const SuperFx *f);
+  void (*sync_loop)(SuperFx *f);
+  void (*saveload)(SuperFx *f, struct SaveLoadInfo *sli, bool present);
+} SuperFxOps;
+#if BV_HAVE_BSNES && BV_HAVE_MESENCE
+#define SFX_OP(f, n) ((f)->ops->n)
+#elif BV_HAVE_MESENCE
+#define SFX_OP(f, n) n##_mesence
+#else
+#define SFX_OP(f, n) n##_bsnes
+#endif
+
+#if defined(__GNUC__)
+#define SFX_INLINE static inline __attribute__((always_inline))
+#else
+#define SFX_INLINE static inline
+#endif
+/* the behavior hooks (ops table entries): inlined where a pinned build calls them directly, outlined copies serve the table */
+#define SFX_BEH SFX_INLINE
+enum { kSuperFxLoopGuard = 2000000 };
+static void update_rom_buffer(SuperFx *f);
+static void finish_presentation_replay(SuperFx *f);
+static void finish_widescreen_replay(SuperFx *f);
+#if BV_HAVE_BSNES
+static void run_due_replays(SuperFx *f);
+static inline void sfx_run_bsnes(SuperFx *f, const bool hooked, const bool traced);
+static void run_one_fpga(SuperFx *f);
+static void run_one_plain_fpga(SuperFx *f);
+static void run_one_traced_fpga(SuperFx *f);
+#endif
+#if BV_HAVE_MESENCE
+static void step_clocks_bsnes_mes(SuperFx *f, unsigned clocks);
+static void step_clocks_fpga_mes(SuperFx *f, unsigned clocks);
+static void run_one_bsnes_mes(SuperFx *f);
+static void run_one_plain_bsnes_mes(SuperFx *f);
+static void run_one_traced_bsnes_mes(SuperFx *f);
+static void run_one_fpga_mes(SuperFx *f);
+static void run_one_plain_fpga_mes(SuperFx *f);
+static void run_one_traced_fpga_mes(SuperFx *f);
+#endif
+#if BV_HAVE_BSNES
+#define SFX_V(n) n##_bsnes
+#include "superfx_behavior_bsnes.inc"
+#undef SFX_V
+static const SuperFxOps s_sfx_ops_bsnes = { "bsnes", io_blocked_bsnes, io_reg_write_bsnes, io_sfr_bsnes, io_scmr_bsnes, ram_busy_value_bsnes, ram_busy_drops_bsnes,
+                                            wait_ok_bsnes, sync_loop_bsnes, saveload_bsnes };
+#endif
+#if BV_HAVE_MESENCE
+#define SFX_V(n) n##_mesence
+#include "superfx_behavior_mesence.inc"
+#undef SFX_V
+static const SuperFxOps s_sfx_ops_mesence = { "mesence", io_blocked_mesence, io_reg_write_mesence, io_sfr_mesence, io_scmr_mesence, ram_busy_value_mesence,
+                                              ram_busy_drops_mesence, wait_ok_mesence, sync_loop_mesence, saveload_mesence };
+#endif
+
+/* What the active variant keeps beyond the common stream (superfx_saveload_flight, after the instruction in progress). */
+static void sfx_saveload_variant(SuperFx *fx, SaveLoadInfo *sli, bool present) { SFX_OP(fx, saveload)(fx, sli, present); }
+
+/* The variant the behavior axis names, chosen once at create (a pinned build has one: bv_note_pinned says so when the other is asked for). fpga behavior is the bsnes
+ * variant with its own fpga branches. */
+static const SuperFxOps *sfx_select_ops(void) {
+  const SnesBehaviorRef want = snes_behavior_ref();
+#if BV_HAVE_BSNES && BV_HAVE_MESENCE
+  return want == SNES_BEHAVIOR_MESENCE ? &s_sfx_ops_mesence : &s_sfx_ops_bsnes;
+#elif BV_HAVE_MESENCE
+  bv_note_pinned("superfx", want);
+  return &s_sfx_ops_mesence;
+#else
+  bv_note_pinned("superfx", want);
+  return &s_sfx_ops_bsnes;
+#endif
+}
+
+/* The core below exists once per timing reference and behavior variant, see superfx_core.inc and superfx_core_names.inc. */
+#if BV_HAVE_BSNES
+#define SFX_V(n) n##_bsnes
 #define SFX_FPGA 0
-#define step_clocks step_clocks_bsnes
-#define sync_rom sync_rom_bsnes
-#define read_rom_buffer read_rom_buffer_bsnes
-#define update_rom_buffer update_rom_buffer_bsnes
-#define sync_ram sync_ram_bsnes
-#define read_ram_buffer read_ram_buffer_bsnes
-#define write_ram_buffer write_ram_buffer_bsnes
-#define write_ram_buffer_next write_ram_buffer_next_bsnes
-#define mult_clocks mult_clocks_bsnes
-#define ram_load_stall ram_load_stall_bsnes
-#define read_opcode read_opcode_bsnes
-#define pipe pipe_bsnes
-#define pipe_ram_operand pipe_ram_operand_bsnes
-#define flush_pixel flush_pixel_bsnes
-#define plot_native plot_native_bsnes
-#define plot plot_bsnes
-#define rpix rpix_bsnes
-#define instruction instruction_bsnes
-#define run_pc_hook run_pc_hook_bsnes
-#define run_one run_one_bsnes
-#define run_one_plain run_one_plain_bsnes
-#define run_one_traced run_one_traced_bsnes
-#define run_one_impl run_one_impl_bsnes
+#define SFX_T bsnes
+#define SFX_BS
+#include "superfx_core_names.inc"
 #include "superfx_core.inc"
-#undef step_clocks
-#undef sync_rom
-#undef read_rom_buffer
-#undef update_rom_buffer
-#undef sync_ram
-#undef read_ram_buffer
-#undef write_ram_buffer
-#undef write_ram_buffer_next
-#undef mult_clocks
-#undef ram_load_stall
-#undef read_opcode
-#undef pipe
-#undef pipe_ram_operand
-#undef flush_pixel
-#undef plot_native
-#undef plot
-#undef rpix
-#undef instruction
-#undef run_pc_hook
-#undef run_one
-#undef run_one_plain
-#undef run_one_traced
-#undef run_one_impl
+#include "superfx_core_unnames.inc"
+#undef SFX_BS
+#undef SFX_T
 #undef SFX_FPGA
 #define SFX_FPGA 1
-#define step_clocks step_clocks_fpga
-#define sync_rom sync_rom_fpga
-#define read_rom_buffer read_rom_buffer_fpga
-#define update_rom_buffer update_rom_buffer_fpga
-#define sync_ram sync_ram_fpga
-#define read_ram_buffer read_ram_buffer_fpga
-#define write_ram_buffer write_ram_buffer_fpga
-#define write_ram_buffer_next write_ram_buffer_next_fpga
-#define mult_clocks mult_clocks_fpga
-#define ram_load_stall ram_load_stall_fpga
-#define read_opcode read_opcode_fpga
-#define pipe pipe_fpga
-#define pipe_ram_operand pipe_ram_operand_fpga
-#define flush_pixel flush_pixel_fpga
-#define plot_native plot_native_fpga
-#define plot plot_fpga
-#define rpix rpix_fpga
-#define instruction instruction_fpga
-#define run_pc_hook run_pc_hook_fpga
-#define run_one run_one_fpga
-#define run_one_plain run_one_plain_fpga
-#define run_one_traced run_one_traced_fpga
-#define run_one_impl run_one_impl_fpga
+#define SFX_T fpga
+#define SFX_BS
+#include "superfx_core_names.inc"
 #include "superfx_core.inc"
-#undef step_clocks
-#undef sync_rom
-#undef read_rom_buffer
-#undef update_rom_buffer
-#undef sync_ram
-#undef read_ram_buffer
-#undef write_ram_buffer
-#undef write_ram_buffer_next
-#undef mult_clocks
-#undef ram_load_stall
-#undef read_opcode
-#undef pipe
-#undef pipe_ram_operand
-#undef flush_pixel
-#undef plot_native
-#undef plot
-#undef rpix
-#undef instruction
-#undef run_pc_hook
-#undef run_one
-#undef run_one_plain
-#undef run_one_traced
-#undef run_one_impl
+#include "superfx_core_unnames.inc"
+#undef SFX_BS
+#undef SFX_T
 #undef SFX_FPGA
+#undef SFX_V
+#endif
+#if BV_HAVE_MESENCE
+#define SFX_V(n) n##_mesence
+#define SFX_FPGA 0
+#define SFX_T bsnes
+#define SFX_BS _mes
+#include "superfx_core_names.inc"
+#include "superfx_core.inc"
+#include "superfx_core_unnames.inc"
+#undef SFX_BS
+#undef SFX_T
+#undef SFX_FPGA
+#define SFX_FPGA 1
+#define SFX_T fpga
+#define SFX_BS _mes
+#include "superfx_core_names.inc"
+#include "superfx_core.inc"
+#include "superfx_core_unnames.inc"
+#undef SFX_BS
+#undef SFX_T
+#undef SFX_FPGA
+#undef SFX_V
+#endif
 
 
 /* Mode dispatch for the callers that are not hot: the per-instruction loop in superfx_sync picks the
  * variant once per call. */
+#if BV_HAVE_BSNES && BV_HAVE_MESENCE
+#define SFX_ISMES(f) ((f)->mesence)
+#elif BV_HAVE_MESENCE
+#define SFX_ISMES(f) 1
+#endif
 static inline void step_clocks(SuperFx *f, unsigned clocks) {
+#if BV_HAVE_MESENCE
+  if (SFX_ISMES(f)) { if (f->fpga) step_clocks_fpga_mes(f, clocks); else step_clocks_bsnes_mes(f, clocks); return; }
+#endif
+#if BV_HAVE_BSNES
   if (f->fpga) step_clocks_fpga(f, clocks); else step_clocks_bsnes(f, clocks);
+#endif
 }
 static void run_one(SuperFx *f) {
+#if BV_HAVE_MESENCE
+  if (SFX_ISMES(f)) { if (f->fpga) run_one_fpga_mes(f); else run_one_bsnes_mes(f); return; }
+#endif
+#if BV_HAVE_BSNES
   if (f->fpga) run_one_fpga(f); else run_one_bsnes(f);
+#endif
 }
 static void flush_pixel(SuperFx *f, SuperFxPixelCache *p) {
+#if BV_HAVE_MESENCE
+  if (SFX_ISMES(f)) { if (f->fpga) flush_pixel_fpga_mes(f, p); else flush_pixel_bsnes_mes(f, p); return; }
+#endif
+#if BV_HAVE_BSNES
   if (f->fpga) flush_pixel_fpga(f, p); else flush_pixel_bsnes(f, p);
+#endif
 }
 static void update_rom_buffer(SuperFx *f) {
+#if BV_HAVE_MESENCE
+  if (SFX_ISMES(f)) { if (f->fpga) update_rom_buffer_fpga_mes(f); else update_rom_buffer_bsnes_mes(f); return; }
+#endif
+#if BV_HAVE_BSNES
   if (f->fpga) update_rom_buffer_fpga(f); else update_rom_buffer_bsnes(f);
+#endif
 }
 
+
+/* ---- bsnes step granularity (see SuperFxFlight in superfx.h) ---- */
+enum { kInIoWrite = 1, kInIrqClear = 2, kInRamWrite = 3 };
+_Static_assert(offsetof(SuperFx, cache) - offsetof(SuperFx, r) <= kSuperFxS0Bytes, "Super FX flight snapshot too small");
+#if BV_HAVE_BSNES
+enum { kSfxSnapCredit = 512 };   /* an instruction is shorter than this many clocks unless it waits for RON/RAN: with this much credit it cannot be stopped */
+
+static void sfx_ram_journal(SuperFx *f, uint32_t index) {
+  SuperFxFlight *fl = &f->flight;
+  if (!fl->armed && !fl->st.active) return;
+  if (fl->st.nramlog >= (unsigned)kSuperFxFlightRamLog) { fl->no_abort = 1; return; }   /* cannot be undone: this run goes to the instruction's end */
+  fl->st.ramlog[fl->st.nramlog++] = (SuperFxFlightRam){ index, f->ram[index], {0, 0, 0} };
+}
+static void sfx_cache_touch(SuperFx *f) {
+  SuperFxFlight *fl = &f->flight;
+  if ((!fl->armed && !fl->st.active) || fl->st.cache_saved) return;
+  memcpy(fl->st.cache0, f->cache, sizeof f->cache); memcpy(fl->st.valid0, f->cache_valid, sizeof f->cache_valid);
+  fl->st.cache_saved = 1;
+}
+static void sfx_gsu_wait(SuperFx *f, unsigned need) {
+  SuperFxFlight *fl = &f->flight;
+  if (f->fpga || !fl->armed) return;
+  fl->in_wait = 1; fl->wait_need = (uint8_t)need;
+  while (!(f->scmr & need)) {
+    if (fl->no_abort) break;
+    step_clocks_bsnes(f, 6);
+  }
+  fl->in_wait = 0;
+}
+/* The step charge of an instruction on a credit that can run out: the steps already done by an earlier pass are not charged again; the S-CPU's
+ * accesses that landed after a step are applied after it; when the credit is spent the instruction stops (bsnes: step() yields to the S-CPU). */
+static void sfx_apply_input(SuperFx *f, const SuperFxFlightInput *in);
+static void sfx_armed_step(SuperFx *f, unsigned clocks) {
+  SuperFxFlight *fl = &f->flight;
+  const uint32_t o = ++fl->ord;
+  const bool replaying = fl->skip != 0;
+  if (replaying) fl->skip--; else f->clock_credit -= (int64_t)clocks;
+  while (fl->in_next < fl->st.ninputs && fl->st.in[fl->in_next].ord <= o) sfx_apply_input(f, &fl->st.in[fl->in_next++]);
+  if (!replaying && f->clock_credit <= 0 && !fl->no_abort) { fl->st.k = o; longjmp(*fl->jb, 1); }
+}
+
+static void sfx_flight_snapshot(SuperFx *f, uint8_t op) {
+  SuperFxFlightState *st = &f->flight.st;
+  memcpy(st->s0, &f->r, offsetof(SuperFx, cache) - offsetof(SuperFx, r));
+  memcpy(st->pixel0, f->pixel, sizeof f->pixel);
+  st->pipeline_pc0 = f->pipeline_pc; st->irq0 = f->irq_pending;
+  st->active = 1; st->waiting = 0; st->op = op; st->cache_saved = 0; st->k = 0; st->ninputs = st->nramlog = 0;
+}
+static void sfx_flight_rollback(SuperFx *f) {
+  SuperFxFlightState *st = &f->flight.st;
+  for (unsigned i = st->nramlog; i-- > 0;) f->ram[st->ramlog[i].index] = st->ramlog[i].old;
+  st->nramlog = 0;
+  if (st->cache_saved) { memcpy(f->cache, st->cache0, sizeof f->cache); memcpy(f->cache_valid, st->valid0, sizeof f->cache_valid); }
+  memcpy(&f->r, st->s0, offsetof(SuperFx, cache) - offsetof(SuperFx, r));
+  memcpy(f->pixel, st->pixel0, sizeof f->pixel);
+  f->pipeline_pc = st->pipeline_pc0; f->irq_pending = st->irq0;
+}
+/* Run (or run again, past `skip` steps) the instruction body until it ends or stops. */
+static void sfx_flight_run(SuperFx *f) {
+  SuperFxFlight *fl = &f->flight;
+  fl->armed = 1; fl->in_wait = 0; fl->in_next = 0; fl->ord = 0;
+  jmp_buf jb;
+  fl->jb = &jb;
+  if (setjmp(jb) == 0) {
+    run_body_bsnes(f, fl->st.op);
+    fl->armed = 0; fl->st.active = 0; fl->st.waiting = 0;
+  } else {
+    fl->armed = 0; fl->st.waiting = fl->in_wait; fl->st.wait_need = fl->wait_need; fl->in_wait = 0;
+  }
+  fl->jb = NULL;
+}
+static void sfx_flight_resume(SuperFx *f) {
+  SuperFxFlight *fl = &f->flight;
+  if (fl->st.waiting && !(f->scmr & fl->st.wait_need)) {   /* still waiting for the S-CPU: the credit is spent in steps of 6 */
+    const int64_t n = (f->clock_credit + 5) / 6;
+    if (n > 0) { f->clock_credit -= 6 * n; fl->st.k += (uint32_t)n; }
+    return;
+  }
+  sfx_flight_rollback(f);
+  fl->skip = fl->st.k;
+  sfx_flight_run(f);
+}
+/* Run the instruction on to its end whatever the credit (a trace of S-CPU accesses too long to keep, a save state, ...). */
+static void sfx_flight_finish(SuperFx *f) {
+  SuperFxFlight *fl = &f->flight;
+  if (!fl->st.active) return;
+  fl->no_abort = 1;
+  sfx_flight_rollback(f);
+  fl->skip = fl->st.k;
+  sfx_flight_run(f);
+  fl->no_abort = 0;
+}
+static void sfx_run_armed(SuperFx *f, const bool hooked, const bool traced) {
+  uint8_t op;
+  if (!run_begin_bsnes(f, hooked, traced, &op)) return;
+  SuperFxFlight *fl = &f->flight;
+  sfx_flight_snapshot(f, op);
+  fl->skip = 0; fl->no_abort = 0;
+  sfx_flight_run(f);
+}
+/* One step of the sync loop for the bsnes timing reference: an instruction, the rest of the one in progress, or an idle quantum. */
+static inline void sfx_run_bsnes(SuperFx *f, const bool hooked, const bool traced) {
+  if (f->flight.st.active) { sfx_flight_resume(f); return; }
+  if (!(f->sfr & SFR_G)) { step_clocks_bsnes(f, 6); return; }
+  if (f->clock_credit >= kSfxSnapCredit && (f->scmr & 0x18) == 0x18) {
+    if (traced) run_one_traced_bsnes(f); else if (hooked) run_one_bsnes(f); else run_one_plain_bsnes(f);
+    return;
+  }
+  sfx_run_armed(f, hooked, traced);
+}
+#else
+/* A build without the bsnes behavior variant has no instruction in flight: the step-resumable path (audit D4) is bsnes'. */
+static void sfx_cache_touch(SuperFx *f) { (void)f; }
+static void sfx_armed_step(SuperFx *f, unsigned clocks) { (void)f; (void)clocks; }
+#endif
+#ifdef SNESRECOMP_SUPERFX_PROBE
+/* The probe runs exactly one instruction on a credit of its own (the shape generator, shapes/superfx_shapes.c). */
+void sfx_probe_one(SuperFx *f) { run_one(f); }
+#endif
+
+#if BV_HAVE_BSNES
+/* A write of the S-CPU to the register state, and the other things the S-CPU does to the GSU (a read of $3031 clears the IRQ flag, a write of RAM),
+ * are applied to the instruction in progress at the step it stopped at and logged, so that the instruction can be run again to the same state. */
+static void io_write_state(SuperFx *f, uint16_t a, uint8_t v);
+static void sfx_apply_input(SuperFx *f, const SuperFxFlightInput *in) {
+  switch (in->kind) {
+  case kInIoWrite: io_write_state(f, in->addr, in->value); break;
+  case kInIrqClear: f->sfr &= (uint16_t)~SFR_IRQ; f->irq_pending = false; break;
+  default: { const uint32_t i = in->addr & f->ram_mask; sfx_ram_journal(f, i); f->ram[i] = in->value; } break;
+  }
+}
+static void sfx_cpu_input(SuperFx *f, unsigned kind, uint32_t addr, uint8_t value) {
+  SuperFxFlight *fl = &f->flight;
+  SuperFxFlightInput in = { fl->st.k, addr, (uint8_t)kind, value, {0, 0} };
+  if (fl->st.ninputs >= (unsigned)kSuperFxFlightInputs || fl->st.nramlog + 1u >= (unsigned)kSuperFxFlightRamLog) {
+    if (!fl->st.waiting) sfx_flight_finish(f);   /* more accesses than the log holds: the instruction ends first */
+    else { sfx_apply_input(f, &in); return; }     /* waiting for the S-CPU: applied, not logged */
+    sfx_apply_input(f, &in);
+    return;
+  }
+  fl->st.in[fl->st.ninputs++] = in;
+  sfx_apply_input(f, &in);
+}
+static inline bool sfx_in_flight(const SuperFx *f) { return !f->fpga && f->flight.st.active; }
+#else
+static void sfx_cpu_input(SuperFx *f, unsigned kind, uint32_t addr, uint8_t value) { (void)f; (void)kind; (void)addr; (void)value; }
+static inline bool sfx_in_flight(const SuperFx *f) { (void)f; return false; }
+#endif
 
 bool superfx_set_pc_hook(SuperFx *f, uint32_t pc24, SuperFxPcHook *hook,
                          void *context) {
@@ -383,6 +589,15 @@ void superfx_set_reg(SuperFx *f, unsigned n, uint16_t value) {
 void superfx_hook_redirect(SuperFx *f, uint16_t address) {
   f->redirect_pending = true;
   f->redirect_pc = address;
+}
+/* The GSU bus read of the active behavior variant, for the callers outside the core. */
+static uint8_t sfx_gsu_read_active(SuperFx *f, uint32_t a) {
+#if BV_HAVE_MESENCE
+  if (SFX_ISMES(f)) return gsu_read_mesence(f, a);
+#endif
+#if BV_HAVE_BSNES
+  return gsu_read_bsnes(f, a);
+#endif
 }
 static bool render_widescreen_frame(SuperFx *f) {
   if (f->enhancement_mode !=
@@ -431,7 +646,7 @@ static bool render_widescreen_frame(SuperFx *f) {
       uint8_t pixel = 0;
       for (unsigned n = 0; n < bpp(&clone); n++) {
         const uint32_t plane = ((n >> 1) << 4) + (n & 1);
-        pixel |= ((gsu_read(&clone, a + plane) >> bit_index) & 1) << n;
+        pixel |= ((sfx_gsu_read_active(&clone, a + plane) >> bit_index) & 1) << n;
       }
       f->ws_pixels[(size_t)y * f->ws_width + f->ws_extra + native_x] =
           pixel;
@@ -552,6 +767,8 @@ SuperFx *superfx_create(uint8_t *rom, uint32_t rom_size, uint8_t *ram, uint32_t 
   f->rom=rom; f->rom_size=rom_size; f->rom_mask=rom_size-1;
   f->ram=ram; f->ram_size=ram_size; f->ram_mask=ram_size-1;
   f->fpga = snes_timing_ref() == SNES_TIMING_REF_FPGA;
+  f->ops = sfx_select_ops();
+  f->mesence = BV_HAVE_MESENCE && (!BV_HAVE_BSNES || snes_behavior_ref() == SNES_BEHAVIOR_MESENCE);
   f->oc_pct = (uint16_t)s_default_overclock;
   superfx_reset(f); return f;
 }
@@ -615,7 +832,7 @@ void superfx_reset(SuperFx *f) {
   SuperFxPresentationReplay *presentation=f->presentation;
   uint16_t ws_extra=f->ws_extra;
   const bool fpga=f->fpga; const uint16_t oc_pct=f->oc_pct; struct AnnounceChannel *link=f->link;   /* host wiring survives a reset */
-  memset(f,0,sizeof(*f)); f->link=link; f->fpga=fpga; f->oc_pct=oc_pct; f->rom=rom;f->rom_size=rs;f->rom_mask=rs-1;f->ram=ram;f->ram_size=rm;f->ram_mask=rm-1;
+  memset(f,0,offsetof(SuperFx,ops)); f->link=link; f->fpga=fpga; f->oc_pct=oc_pct; f->rom=rom;f->rom_size=rs;f->rom_mask=rs-1;f->ram=ram;f->ram_size=rm;f->ram_mask=rm-1;
   f->ws_pixels=ws_pixels;f->ws_valid=ws_valid;f->ws_task_state=ws_task_state;
   f->ws_present_pixels=ws_present_pixels;
   f->ws_present_valid=ws_present_valid;
@@ -689,54 +906,8 @@ int superfx_job_log(SuperFxJob *out, int cap) {
   return (int)n;
 }
 
-#if defined(__GNUC__)
-#define SFX_INLINE static inline __attribute__((always_inline))
-#else
-#define SFX_INLINE static inline
-#endif
-/* The instruction loop of one sync call, with the timing reference a constant: the variant is chosen once per call.
- *
- * Per instruction the loop makes one compare, the credit against its floor (rule 6). Everything else is handled where
- * it changes: a core with PC hooks runs the hooked variant of the step and one without runs the plain one (chosen
- * here, and again after anything that may run host callbacks); a STOP that raises a presentation or widescreen
- * replay sets replay_due, which pushes the compare below the floor so the loop leaves at the clock the replay was
- * raised, runs it, and goes on; the iteration guard of old (2,000,000, only a runaway stop) cannot bind unless the
- * credit exceeds it, since every iteration spends at least one clock, so the counter exists only in the loop for such
- * a credit. */
-enum { kSuperFxLoopGuard = 2000000 };
-/* the credit above which the guard could bind: iterations <= credit - 5, as the loop needs 6 to start one */
-enum { kSuperFxGuardCredit = kSuperFxLoopGuard + 5 };
-
-SFX_INLINE void sync_loop_guarded(SuperFx *f, const bool fpga) {
-  /* Six clocks is the longest idle quantum and the normal uncached access. */
-  unsigned guard=0; while(f->clock_credit>=6 && guard++<kSuperFxLoopGuard) {
-#if SNESRECOMP_SUPERFX_IDLE_NATIVE
-    /* A stopped GSU has no observers between idle quanta. Retire buffered
-     * accesses and pending replay callbacks through the scalar path first;
-     * once empty, only clock credit changes. Count skipped quanta against
-     * the same guard and retain the sub-six-clock remainder. */
-    if (!(f->sfr & SFR_G) && !f->romcl && !f->ramcl &&
-        !(f->presentation && f->presentation->pending) &&
-        !f->ws_replay_pending) {
-      int64_t quanta = f->clock_credit / 6;
-      unsigned budget = 2000001u - guard;
-      if (quanta > budget) quanta = budget;
-      f->clock_credit -= quanta * 6;
-      guard += (unsigned)quanta - 1u;
-      continue;
-    }
-#endif
-    if (s_sfx_trace > 0) { if (fpga) run_one_traced_fpga(f); else run_one_traced_bsnes(f); }
-    else if (fpga) run_one_fpga(f); else run_one_bsnes(f);
-    if (f->presentation && f->presentation->pending)
-      finish_presentation_replay(f);
-    if (f->ws_replay_pending)
-      finish_widescreen_replay(f);
-  }
-  f->replay_due = 0;
-}
-
 /* The replays raised by the instruction the loop just left after, in the order the per-instruction tests ran them. */
+#if BV_HAVE_BSNES
 static void run_due_replays(SuperFx *f) {
   f->replay_due = 0;
   if (f->presentation && f->presentation->pending)
@@ -744,30 +915,7 @@ static void run_due_replays(SuperFx *f) {
   if (f->ws_replay_pending)
     finish_widescreen_replay(f);
 }
-
-SFX_INLINE void sync_loop_fast(SuperFx *f, const bool fpga, const bool hooked, const bool traced) {
-  /* replay_due is 0 or 1: shifted past any credit, it turns the compare false. */
-  while (f->clock_credit - ((int64_t)f->replay_due << 62) >= 6) {
-    if (traced) { if (fpga) run_one_traced_fpga(f); else run_one_traced_bsnes(f); }
-    else if (fpga) { if (hooked) run_one_fpga(f); else run_one_plain_fpga(f); }
-    else           { if (hooked) run_one_bsnes(f); else run_one_plain_bsnes(f); }
-  }
-}
-
-SFX_INLINE void sync_loop(SuperFx *f, const bool fpga) {
-#if SNESRECOMP_SUPERFX_IDLE_NATIVE
-  sync_loop_guarded(f, fpga);
-#else
-  for (;;) {
-    if (f->clock_credit > kSuperFxGuardCredit) { sync_loop_guarded(f, fpga); return; }
-    if (s_sfx_trace > 0) sync_loop_fast(f, fpga, true, true);
-    else if (f->pc_hook_count) sync_loop_fast(f, fpga, true, false);
-    else sync_loop_fast(f, fpga, false, false);
-    if (!f->replay_due) return;      /* the credit ran out */
-    run_due_replays(f);              /* host callbacks may have changed the hooks or the credit: choose again */
-  }
 #endif
-}
 
 void superfx_sync(SuperFx *f, uint64_t master) {
   if(!f) return;
@@ -778,34 +926,60 @@ void superfx_sync(SuperFx *f, uint64_t master) {
     span = (int64_t)(scaled / 100u); f->oc_frac = (uint16_t)(scaled % 100u);
   }
   f->clock_credit += span; f->master_clock=master;
-  if (f->fpga) sync_loop(f, true); else sync_loop(f, false);
+  SFX_OP(f, sync_loop)(f);
 }
 
 /* ---- The signal wait (chip_wait.h): status byte $3030 bit 5 (SFR.G), stable until the GSU executes STOP ----
- * The GSU executes an instruction when it holds 6 clocks of credit, so a sync to t executes STOP iff t - position >= 6, position being
+ * fpga: the GSU executes an instruction when it holds 6 clocks of credit, so a sync to t executes STOP iff t - position >= 6, position being
  * master_clock - clock_credit (the clock the previous instruction ended at). The hold runs the plain loop up to the instruction before STOP
  * (the next opcode, f->pipeline, is 0) and leaves the chip at that position with no credit: every later sync composes from there, and the
- * first read that sees G clear is the first one at or after position + 6. The hot loop is untouched: this is its own loop, entered only here. */
+ * first read that sees G clear is the first one at or after position + 6.
+ * bsnes: STOP clears G in the code after its own fetch step, which runs once the S-CPU's time is past the step's end (timing.cpp:17-18): the hold
+ * leaves the chip at the end of the instruction before STOP and the first read that sees G clear is the first one after position + the clocks of
+ * STOP's fetch (sfx_fetch_clocks). The hot loop is untouched: this is its own loop, entered only here. */
 static const ChipWaitRange s_sfx_wait_ranges[] = { { 0x3030, 0x3031, 0x20u } };
 static int sfx_wait_present(const void *chip) {
   const SuperFx *f = (const SuperFx *)chip;
-  return f && (f->sfr & SFR_G) && superfx_lazy_ok(f) && f->oc_pct <= 100;
+  return f && (f->sfr & SFR_G) && superfx_lazy_ok(f) && f->oc_pct <= 100 && SFX_OP(f, wait_ok)(f);
 }
+#if BV_HAVE_BSNES
 SFX_INLINE void hold_loop(SuperFx *f, const bool fpga) {
-  while (f->clock_credit >= 6 && f->pipeline != 0) {
-    if (fpga) run_one_plain_fpga(f); else run_one_plain_bsnes(f);
+  if (fpga) {
+    while (f->clock_credit >= 6 && f->pipeline != 0) run_one_plain_fpga(f);
+    return;
   }
+  while (f->clock_credit > 0 && (f->sfr & SFR_G) && (f->flight.st.active || f->pipeline != 0)) sfx_run_bsnes(f, false, false);
+}
+/* The clocks bsnes' readOpcode(R15) takes for the byte after the opcode about to run (memory.cpp:43-71), without running it. */
+static unsigned sfx_fetch_clocks(const SuperFx *f) {
+  const uint16_t off = (uint16_t)(rv((SuperFx *)f, 15) - f->cbr);
+  const unsigned c = f->clsr ? 5 : 6;
+  if (off < 512) return f->cache_valid[off >> 4] ? (f->clsr ? 1 : 2) : 16 * c;
+  return (f->pbr <= 0x5f ? f->romcl : f->ramcl) + c;
 }
 static uint64_t sfx_wait_hold(void *chip, uint64_t from, uint64_t limit) {
   SuperFx *f = (SuperFx *)chip;
   if (!(f->sfr & SFR_G)) return from;   /* the GSU has stopped already: the change is behind the S-CPU */
   if (limit > f->master_clock) { f->clock_credit += (int64_t)(limit - f->master_clock); f->master_clock = limit; }
-  if (f->fpga) hold_loop(f, true); else hold_loop(f, false);
-  if (!(f->sfr & SFR_G) || f->pipeline != 0 || f->clock_credit < 6) return CW_NEVER;
-  const uint64_t at = f->master_clock - (uint64_t)f->clock_credit;   /* where the instruction before STOP ended */
+  if (f->fpga) {
+    hold_loop(f, true);
+    if (!(f->sfr & SFR_G) || f->pipeline != 0 || f->clock_credit < 6) return CW_NEVER;
+    const uint64_t at = f->master_clock - (uint64_t)f->clock_credit;   /* where the instruction before STOP ended */
+    f->master_clock = at; f->clock_credit = 0;
+    return at + 6u;
+  }
+  hold_loop(f, false);
+  if (!(f->sfr & SFR_G) || f->flight.st.active || f->pipeline != 0 || f->clock_credit <= 0) return CW_NEVER;
+  const uint64_t at = f->master_clock - (uint64_t)f->clock_credit;     /* where the instruction before STOP ended */
+  const uint64_t v = at + sfx_fetch_clocks(f) + 1u;                    /* G clears after the fetch step; a read after its end sees it */
+  if (v > limit) return CW_NEVER;
   f->master_clock = at; f->clock_credit = 0;
-  return at + 6u;
+  return v;
 }
+#else
+/* wait_ok is false for the mesence variant: the hold is never asked for. */
+static uint64_t sfx_wait_hold(void *chip, uint64_t from, uint64_t limit) { (void)chip; (void)from; (void)limit; return CW_NEVER; }
+#endif
 const ChipWaitHook superfx_wait_hook = { "gsu", s_sfx_wait_ranges, 1, sfx_wait_present, sfx_wait_hold };
 
 uint8_t superfx_cpu_read_io(SuperFx *f, uint16_t a) {
@@ -813,28 +987,34 @@ uint8_t superfx_cpu_read_io(SuperFx *f, uint16_t a) {
   if(a>=0x3100) return read_cache(f,a-0x3100);
   if(a<=0x301f) return (uint8_t)(rv(f,(a>>1)&15)>>((a&1)*8));
   switch(a){
-    case 0x3030:return (uint8_t)f->sfr;
-    case 0x3031:{uint8_t v=(uint8_t)(f->sfr>>8);f->sfr&=~SFR_IRQ;f->irq_pending=false;if(f->link)announce_publish_level(f->link,ANN_DEV_SFX,ANN_IRQ,0u,f->master_clock);return v;}
+    case 0x3030:return (uint8_t)(f->sfr&0x9f7eu);   /* bsnes SFR::operator uint: data & 0x9f7e (io.cpp:15) */
+    case 0x3031:{uint8_t v=(uint8_t)((f->sfr&0x9f7eu)>>8);
+      if(sfx_in_flight(f)) sfx_cpu_input(f,kInIrqClear,0,0); else {f->sfr&=~SFR_IRQ;f->irq_pending=false;}
+      if(f->link){announce_publish_level(f->link,ANN_DEV_SFX,ANN_IRQ,0u,f->master_clock);}
+      return v;}
     case 0x3034:return f->pbr; case 0x3036:return f->rombr; case 0x303b:return f->vcr;
     case 0x303c:return f->rambr; case 0x303e:return (uint8_t)f->cbr; case 0x303f:return (uint8_t)(f->cbr>>8);
     default:return 0;
   }
 }
+/* The state effect of a write of the S-CPU to the GSU's registers (the part applied again when an instruction in progress is run again). What differs between the
+ * behavior variants is in the ops table: which writes are taken, how a register byte and SFR are stored, what an SCMR write releases. */
+static void io_write_state(SuperFx *f, uint16_t a, uint8_t v) {
+  if(a>=0x3100){ if(!SFX_OP(f,io_blocked)(f,a)) write_cache(f,a-0x3100,v); return; }
+  if(SFX_OP(f,io_blocked)(f,a))return;
+  if(a<=0x301f){ SFX_OP(f,io_reg_write)(f,a,v); return; }
+  switch(a){
+    case 0x3030: case 0x3031: SFX_OP(f,io_sfr)(f,a,v); break;
+    case 0x3033:f->bramr=v&1;break; case 0x3034:f->pbr=v&0x7f;flush_cache(f);break;
+    case 0x3037:f->cfgr=v&0xa0;break; case 0x3038:f->scbr=v;break;
+    case 0x3039:f->clsr=v&1;break; case 0x303a:SFX_OP(f,io_scmr)(f,v);break;
+  }
+}
 void superfx_cpu_write_io(SuperFx *f, uint16_t a, uint8_t v) {
   a=0x3000|(a&0x3ff);
-  if(a>=0x3100){write_cache(f,a-0x3100,v);return;}
-  /* fpga: the registers the core latches only while stopped (EN=0): R0-R15,
-   * BRAMR, PBR, CFGR, CLSR. SFR, SCBR, SCMR and the cache RAM take writes at
-   * any time. */
-  if(f->fpga&&(f->sfr&SFR_G)&&(a<=0x301f||a==0x3033||a==0x3034||a==0x3037||a==0x3039))return;
-  if(a<=0x301f){unsigned n=(a>>1)&15;uint16_t q=rv(f,n);wr(f,n,(a&1)?((q&255)|(v<<8)):((q&0xff00)|v));
-    /* fpga: a write of R14 by the S-CPU starts no ROM load. */
-    if(n==14){if(f->fpga)f->r[14].modified=false;else update_rom_buffer(f);}
-    if(a==0x301f){
-    /* fpga: SFR.G rises 3 clocks (2 at CLSR=1) after the strobe. */
-    if(f->fpga)f->clock_credit-=f->clsr?2:3;
-    f->ws_last_task=rv(f,15);
-    f->sfr|=SFR_G;
+  if(SFX_OP(f,io_blocked)(f,a))return;
+  if(sfx_in_flight(f)) sfx_cpu_input(f,kInIoWrite,a,v); else io_write_state(f,a,v);
+  if(a==0x301f){
     job_start(f);
     SuperFxPresentationReplay *p = f->presentation;
     if (f->enhancement_mode == kSuperFxEnhancement_PresentationReplay && p &&
@@ -847,6 +1027,7 @@ void superfx_cpu_write_io(SuperFx *f, uint16_t a, uint8_t v) {
       p->clone.ws_render_active = p->clone.ws_replay_pending = false;
       p->clone.ws_replay_mode = false;
       p->clone.pc_hook_count = 0;
+      memset(&p->clone.flight, 0, sizeof p->clone.flight);
       p->active = p->prepare(p->context, f, p->ram);
       p->pending = false;
     }
@@ -873,13 +1054,6 @@ void superfx_cpu_write_io(SuperFx *f, uint16_t a, uint8_t v) {
         f->ws_render_active=true;
       }
     }
-  }return;}
-  switch(a){
-    case 0x3030:{bool g=f->sfr&SFR_G;f->sfr=(f->sfr&0xff00)|v;if(g&&!(f->sfr&SFR_G)){f->cbr=0;flush_cache(f);}}break;
-    case 0x3031:f->sfr=(f->sfr&0x00ff)|((uint16_t)v<<8);break;
-    case 0x3033:f->bramr=v&1;break; case 0x3034:f->pbr=v&0x7f;flush_cache(f);break;
-    case 0x3037:f->cfgr=v&0xa0;break; case 0x3038:f->scbr=v;break;
-    case 0x3039:f->clsr=v&1;break; case 0x303a:f->scmr=v&0x3f;break;
   }
 }
 uint8_t superfx_cpu_read_rom(SuperFx *f,uint32_t a,uint8_t open){
@@ -887,11 +1061,10 @@ uint8_t superfx_cpu_read_rom(SuperFx *f,uint32_t a,uint8_t open){
   if((f->sfr&SFR_G)&&scmr_ron(f)){static const uint8_t v[16]={0,1,0,1,4,1,0,1,0,1,8,1,0,1,12,1};return v[a&15];}
   return f->rom[a&f->rom_mask];
 }
-uint8_t superfx_cpu_read_ram(SuperFx *f,uint32_t a,uint8_t open){return ((f->sfr&SFR_G)&&scmr_ran(f))?open:f->ram[a&f->ram_mask];}
+uint8_t superfx_cpu_read_ram(SuperFx *f,uint32_t a,uint8_t open){return ((f->sfr&SFR_G)&&scmr_ran(f))?SFX_OP(f,ram_busy_value)(open):f->ram[a&f->ram_mask];}
 void superfx_cpu_write_ram(SuperFx *f,uint32_t a,uint8_t v){
-  /* fpga: the GSU's RAM bus belongs to it while it runs with RAN set; the
-   * S-CPU's write is dropped (bsnes applies it). */
-  if(f->fpga&&(f->sfr&SFR_G)&&scmr_ran(f))return;
+  if(SFX_OP(f,ram_busy_drops)(f))return;
+  if(sfx_in_flight(f)) { sfx_cpu_input(f,kInRamWrite,a&f->ram_mask,v); return; }
   f->ram[a&f->ram_mask]=v;
 }
 

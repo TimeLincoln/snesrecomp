@@ -39,6 +39,7 @@ uint32_t g_interp816_cur_pc;
 uint32_t snes_saveload_get_version(void) { return 0; }
 void cpu_trace_offrails(const char *what, uint32_t addr) { (void)what; (void)addr; }
 void superfx_saveload(SuperFx *f, struct SaveLoadInfo *s) { (void)f; (void)s; }
+void superfx_saveload_flight(SuperFx *f, struct SaveLoadInfo *s, bool present) { (void)f; (void)s; (void)present; }
 void cx4_saveload(Cx4 *c, struct SaveLoadInfo *s) { (void)c; (void)s; }
 void dsp1_saveload(Dsp1 *d, struct SaveLoadInfo *s) { (void)d; (void)s; }
 void sdd1_saveload(Sdd1 *d, struct SaveLoadInfo *s) { (void)d; (void)s; }

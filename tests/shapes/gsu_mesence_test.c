@@ -54,12 +54,12 @@ int main(void) {
 
   /* 2. against the Super FX tables */
   {
-    static const struct { unsigned total, behavior, timing; } golden[2] = { { 150848, 768, 150080 }, { 226688, 43776, 182912 } };
+    static const struct { unsigned total, behavior, timing; } golden[2] = { { 301696, 1536, 300160 }, { 453376, 87552, 365824 } };   /* the loop covers FX3_EXTRAS, which includes the WITH flag B; B changes no difference, so each difference appears twice */
     for (int ref = 0; ref < 2; ref++) {
       const SfxShapeTable *s = sfx_shape_table((SnesTimingRef)ref);
       unsigned total = 0, beh = 0, tim = 0;
       for (uint32_t k = 0; k < SFX_KEYS; k++)
-        for (unsigned x = 0; x < SFX_EXTRAS; x++) {
+        for (unsigned x = 0; x < FX3_EXTRAS; x++) {
           SfxItem a[400], b[400]; unsigned ta, tb, r, r2; int bh = 0;
           const unsigned na = fx3_shape_eval(g, fx3_shape_lookup(g, k, x), 0, 0, a, 400, &ta, &r, &r2);
           const unsigned nb = sfx_shape_eval(s, sfx_shape_lookup(s, k, x), 0, 0, b, 400, &tb, &r, &r2);
