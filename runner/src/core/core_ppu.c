@@ -68,15 +68,17 @@ static void end_line(CorePpu *p) {
   p->rendered = 0;
   const uint32_t v = p->at.v;
   set_ctx_beam(p, &p->at, p->at.line_start);
-  if (v == 0) { p->vdisp_known = 0; p->prev_vbl_start = p->vbl_start; p->vbl_start = UINT64_MAX; p->field_start = p->at.line_start;
-                if (p->video && p->video->field_end) p->video->field_end(p->video->ctx);
-                start_line0(p); }
+  if (v == 0) { p->vdisp_known = 0; p->prev_vbl_start = p->vbl_start; p->vbl_start = UINT64_MAX; p->field_start = p->at.line_start; start_line0(p); }
   if (v == p->lines->native.vdisp_normal) {   /* the first possible V-blank line: the field's vdisp is decided here */
     p->ov_start = (uint8_t)live_overscan(p);
     if (p->ppu) ppu_checkOverscan(p->ppu);
     p->vdisp = halt_shape_vdisp_for(p->lines, live_overscan(p), p->ov_line0, p->ov_start); p->vdisp_known = 1;
   }
-  if (p->vdisp_known && v == p->vdisp) { p->vbl_start = p->at.line_start; if (p->ppu) ppu_handleVblank(p->ppu); }
+  if (p->vdisp_known && v == p->vdisp) {
+    p->vbl_start = p->at.line_start;
+    if (p->video && p->video->field_end) p->video->field_end(p->video->ctx);   /* the field's displayed lines are all captured */
+    if (p->ppu) ppu_handleVblank(p->ppu);
+  }
   if (p->on_line) p->on_line(p->on_line_ctx, p);
 }
 

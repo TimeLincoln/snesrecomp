@@ -100,8 +100,9 @@ typedef struct CoreRunSession CoreRunSession;
 /* Boot `rom`; NULL when it was refused (r->fail says why). o->frames is not read until close. */
 CoreRunSession *core_run_open(const uint8_t *rom, size_t len, const CoreRunOpts *o, const CoreRunVideo *v, CoreRunResult *r);
 /* Run one field. 1: the field completed; 0: a core_fail stopped the run (r->fail; later calls do nothing and return 0). With host video on, a
- * field's picture goes to v->on_field when the PPU reaches the next field's line 0: during the next call (the last field's at close), so a
- * host presenting after each call shows the previous field's picture. */
+ * field's picture goes to v->on_field when its last displayed line has been captured (the PPU enters the field's V-blank line), inside the call
+ * that runs the field (the field end brings the PPU to the S-CPU's clock): a host presenting after each call shows that field, no field of
+ * latency. Close draws no further field. */
 int core_run_field(CoreRunSession *s);
 /* End the run: the PPU and the APU caught up to the end clock, the hashes and host video stats into r; r->ok when no core_fail stopped it
  * and at least o->frames fields completed. Frees the session (NULL: nothing). */

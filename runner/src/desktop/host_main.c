@@ -4653,7 +4653,7 @@ static bool HostWindowCreate(const SnesDesktopHostGame *game, bool capture_mode,
  * in g_my_pixels, then the existing present chain (DrawPpuFrameWithPerf:
  * window scale, output method, shader, aspect, OSD, screenshots, headless
  * capture) and the host clock's lockstep pacing. A field's picture arrives
- * during the next field, so the window shows the previous field. The capture
+ * inside the core_run_field that runs it, so the window shows that field. The capture
  * flags work as for a title (--capture-out, --exit-at-frame, ...): capture
  * mode presents to the hidden canvas, unpaced. Not yet: input to the guest,
  * audio output, save states, rewind, run-ahead, netplay, scripts, the debug

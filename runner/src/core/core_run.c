@@ -52,11 +52,15 @@ static int step_end(RunCtx *k) {
   k->prev_v = bm.v;
   return wrap;
 }
-/* a field ended: the APU is brought along (bsnes syncs it every line; not observable, it bounds the leaf's port queue), the logs drained */
+/* a field ended: the PPU and the APU are brought along to the S-CPU's clock (not observable: a catch-up never passes the frontier; the PPU has
+ * then entered the field's V-blank line, so host video has the field's picture before core_run_field returns; bsnes syncs the APU every line,
+ * here it bounds the leaf's port queue), the logs drained */
 static void field_end(RunCtx *k) {
   CoreRunResult *r = k->r;
   r->frames++;
-  CoreLinkAck ack; core_link_catch_up(&k->a->link, &k->a->part, core_log_clock(&k->c->log), &ack);
+  const uint64_t now = core_log_clock(&k->c->log);
+  core_ppu_catch_up(k->p, now);
+  CoreLinkAck ack; core_link_catch_up(&k->a->link, &k->a->part, now, &ack);
   drain(k->cc, &k->c->log, r, k->want_head, NULL); drop_all(k->pc, &k->p->log); drop_all(k->ac, &k->a->log);
   if (k->o->trace) fprintf(k->o->trace, "field %u entries %llu log %016llx wram %016llx\n", r->frames, (unsigned long long)r->log_entries,
                            (unsigned long long)r->log_hash, (unsigned long long)fnv(FNV0, k->b->wram, sizeof k->b->wram));
