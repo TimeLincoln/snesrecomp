@@ -1659,6 +1659,24 @@ echo "=== SPC700 shape table (generated from the core, per timing reference) ===
     -o "$OUT/spc_shapes_test"
 "$OUT/spc_shapes_test"
 
+echo "=== SPC700 mesence table (rules of MesenCE's step functions) vs the bsnes table, and its event rows ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -Wno-error=unknown-pragmas -Wno-error=comment \
+    -DSNESRECOMP_SPC_BUS_LOG \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/spc" \
+    "$ROOT/tests/shapes/spc_mesence_test.c" \
+    "$ROOT/runner/src/snes/shapes/spc_mesence.c" \
+    "$ROOT/runner/src/snes/shapes/spc_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/apu_timing.c" \
+    "$ROOT/runner/src/snes/shapes/dev_shape.c" \
+    "$ROOT/runner/src/snes/shapes/shape_registry.c" \
+    "$ROOT/runner/src/snes/apu.c" \
+    "$ROOT/runner/src/snes/spc.c" \
+    "$ROOT/runner/src/snes/dsp.c" \
+    "$ROOT/runner/src/snes/dsp_clock.c" \
+    -o "$OUT/spc_mesence_test"
+"$OUT/spc_mesence_test"
+
 echo "=== Cx4 shape table (generated from the core, per timing reference) ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O2 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
