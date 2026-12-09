@@ -1118,6 +1118,15 @@ sed -n '/^uint32_t cpu_region_speed/,/^}/p' "$ROOT/runner/src/cpu_state.c" | sed
     "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" "$OUT/interp_harness_region_speed.c" \
     "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/interp_harness_tier_test" "$RLIB_CORE" -lm -ldl
 "$OUT/interp_harness_tier_test"
+# without the analyzer the compiled tier cannot compile a program: the test must fail at once (nonzero, one clear message), not report a departure
+# per program (its output goes to a file: the message is the expected one here)
+if SNESRECOMP_NATIVE_ANALYZER="$OUT/absent/snesrecomp-analyze" "$OUT/interp_harness_tier_test" > "$OUT/interp_harness_tier_noanalyzer.log" 2>&1; then
+    echo "FAIL interp harness tier: it passed without an analyzer (see $OUT/interp_harness_tier_noanalyzer.log)"; exit 1
+elif ! grep -q "^FAIL interp harness tier: no analyzer binary at $OUT/absent/snesrecomp-analyze" "$OUT/interp_harness_tier_noanalyzer.log"; then
+    echo "FAIL interp harness tier: without an analyzer it failed without the message (see $OUT/interp_harness_tier_noanalyzer.log)"; exit 1
+else
+    echo "interp harness tier without an analyzer: fails at once with the message: ok"
+fi
 
 echo "=== device shape tables: S-CPU (math unit, H/V IRQ, NMI, beam flags, auto-joypad, latch) at both timing references ==="
 "$CC" -std=gnu11 -O1 -Wall -Wextra -DSNESRECOMP_REVERSE_DEBUG=0 -ffunction-sections -fdata-sections \

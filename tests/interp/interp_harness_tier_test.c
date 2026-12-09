@@ -9,9 +9,12 @@
  *             every edge both ways, opcode coverage; the bridge refuses a block it cannot cut exactly
  *   planted   the comparison catches a planted difference of each kind (a length, a start, an address, an access type, a dropped or extra cycle, a register, a
  *             flag, an edge clock, a bus value, the idleIRQ variant flag) at the first, a middle and the last position, and reports it at that position */
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "ih_tier.h"
 #include "ih_util.h"
 #include "ih_compiled.h"
@@ -401,12 +404,32 @@ static int live_operands(const IhTierBackend *ref, const IhTierBackend *cmp) {
 
 static int run_one(const IhTierBackend *be, const IhProgram *p, IhTrace *t) { return be->run(be, p, t); }
 
+/* The compiled tier compiles every program through the analyzer (ih_compile.py, tests/newcore/synth.py's lookup: $SNESRECOMP_NATIVE_ANALYZER, else
+ * the tree's recompiler-rs/target/release/snesrecomp-analyze). Without it no program compiles, and the parts would report one departure per program:
+ * the test fails at once instead, with one message. */
+#ifndef IH_ROOT
+#error "IH_ROOT (the source tree) must be defined"
+#endif
+static int have_analyzer(char *path, size_t cap) {
+  const char *env = getenv("SNESRECOMP_NATIVE_ANALYZER");
+  if (env && *env) snprintf(path, cap, "%s", env);
+  else snprintf(path, cap, "%s/recompiler-rs/target/release/snesrecomp-analyze", IH_ROOT);
+  struct stat st;
+  return stat(path, &st) == 0 && S_ISREG(st.st_mode) && access(path, X_OK) == 0;
+}
+
 int main(void) {
   static const char *const pairs[][2] = { { "bsnes", "bsnes" }, { "fpga", "fpga" }, { "bsnes", "fpga" }, { "fpga", "bsnes" }, { "bsnes", "mesence" },
                                           { "mesence", "mesence" } };
   const IhTierBackend *ref = ih_backend_interpreted(), *cmp = ih_backend_compiled();
   int rc = 0;
   printf("interp harness tier: reference \"%s\"; compared \"%s\"%s\n", ref->name, cmp->name, cmp->is_stub ? " [STUB: the emitter's backend is not present; equality below is trivial and proves only the scaffold]" : "");
+  char analyzer[1024];
+  if (!cmp->is_stub && !have_analyzer(analyzer, sizeof analyzer)) {
+    printf("FAIL interp harness tier: no analyzer binary at %s (set SNESRECOMP_NATIVE_ANALYZER, or build it: tools/build_native_analyzer.py); "
+           "the compiled tier cannot compile a program, nothing was compared\n", analyzer);
+    return 1;
+  }
 
   /* equal */
   for (unsigned pi = 0; pi < sizeof pairs / sizeof *pairs; pi++) {
