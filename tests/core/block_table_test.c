@@ -7,7 +7,7 @@
  *  (C) the registry's 65816 tables (every registered model; they HAVE a compose op): every member's shape id exists under every model,
  *      the composed length is the sum of the members' own composed lengths, one member-end row at each member end, rows sorted.
  *  (D) publication identity (the authoritative check): a synthetic block published through the bridge equals its members published one by
- *      one (same end clock, same landing of an HDMA halt due at every clock of the block; a refresh with BT_REFRESH=1, see test_identity), for
+ *      one (same end clock, same landing of an HDMA halt due at every clock of the block; and a refresh, see test_identity), for
  *      bsnes, fpga and mesence, in ROM banks (LoROM, HiROM) and a WRAM bank, in emulation and native mode.
  * Synthetic blocks only: no game data. Also prints what validation costs per block. */
 #include <stdio.h>
@@ -138,12 +138,10 @@ static unsigned identity_case(const char *model, uint32_t pc24, const uint8_t *p
     const uint64_t c0 = core_bridge_clock(&z.br); const uint64_t e = core_bridge_publish_block(&z.br, &blk, &def, edges, 2048); blen = e > c0 ? e - c0 : 0; rig_free(&z); }
   CHECK(blen > 0);
   unsigned cases = 0, bad = 0;
-  /* Refresh: only with BT_REFRESH=1. A refresh due exactly at a member end lands there in a block (the composed member-end row allows it) but
-   * one unit later when the members are published one by one (the next unit has no offset-0 row for a lag-0 kind): reported to the core
-   * (2026-12-09), open there. Every other due time agrees.
-   * TODO(fix/refresh-at-member-end): when that fix lands, check refresh by default (nk = 2). */
+  /* HDMA and refresh halts, due at every clock of the block. A refresh due exactly at a member end lands there in a block and, since fix/refresh-at-member-end,
+   * also when the members are published one by one. */
   static const QmKind kinds[2] = { QM_EVENT_HALT_HDMA, QM_EVENT_HALT_REFRESH };
-  const unsigned nk = getenv("BT_REFRESH") && *getenv("BT_REFRESH") == '1' ? 2u : 1u;
+  const unsigned nk = 2u;
   for (unsigned kk = 0; kk < nk; kk++)
     for (uint64_t due = 0; due <= blen + 8; due++) {
       Rig one, blkr; rig_init(&one, m, pc24, prog, plen, emu); rig_init(&blkr, m, pc24, prog, plen, emu);
