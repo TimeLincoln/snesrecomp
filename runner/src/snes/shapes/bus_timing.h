@@ -30,10 +30,10 @@ typedef struct Sa1BusTiming {
   /* conflict-free access cost in SA-1 clocks (accurate model); the fast/hybrid models: fast_bwram for BW-RAM, fast_other for the rest */
   uint8_t rom_data, rom_word_read, rom_fetch_hit, bwram, iram, other;
   uint8_t fast_bwram, fast_other;
-  uint8_t bwram_clocks_in_a_row, rom_word_clocks_in_a_row;   /* SA-1 clocks the memory must be free in a row: BW-RAM access 2, a ROM word read 2 */
+  uint8_t bwram_clocks_in_a_row, rom_word_clocks_in_a_row;   /* SA-1 clocks the memory must be free in a row: BW-RAM access 2; a ROM word read (none in any row: 0) */
   /* what an S-CPU bus cycle holds against the SA-1: a cycle of at most short_cycle_clocks holds the whole cycle; longer: ROM/BW-RAM from
-   * hold_from_start clocks into it, I-RAM for its last iram_hold_last clocks */
-  uint8_t short_cycle_clocks, hold_from_start, iram_hold_last;
+   * hold_from_start clocks into it to its end. I-RAM is the windows model's own contention rule (bus_sa1_entry_holds), not a field. */
+  uint8_t short_cycle_clocks, hold_from_start;
   /* S-CPU DMA slots and DRAM refresh (8-clock slots): the second half of every slot is the S-CPU side's; refresh leaves I-RAM free */
   uint8_t dma_slot_clocks, dma_slot_hold_from, refresh_leaves_iram_free;
   /* The conflict model (spec 1.3a, per timing model). BUS_CONFLICT_WINDOWS (0): the hold windows above decide (fpga: logic analyzer / MiSTer). BUS_CONFLICT_CPU_ADDRESS: the

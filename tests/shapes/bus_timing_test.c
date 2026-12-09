@@ -78,14 +78,11 @@ static void test_sa1_access(ShapeRef ref) {
     if (got != want) fprintf(stderr, "%06x (%u): sa1.c %u table %u\n", probe[i], mem, got, want);
     expect(got == want, "conflict-free access cycles = table");
   }
-  /* a program fetch: the word not held costs the word read, a held one 1 */
-  if (accurate) {
-    Sa1 *chip = boot(bw, NULL, 0);
-    sa1_sync(chip, 100);
-    const unsigned miss = access_cycles_at(chip, 0x008000u, 1000, true);
-    expect(miss == bus_sa1_clocks(t, BUS_MEM_ROM, 1, 1, 1) || miss == bus_sa1_clocks(t, BUS_MEM_ROM, 1, 1, 0), "first fetch costs a table value");
-    fprintf(stderr, "first fetch of a ROM word: %u SA-1 clocks (table: miss %u, hit %u)\n", miss, bus_sa1_clocks(t, BUS_MEM_ROM, 1, 1, 1), bus_sa1_clocks(t, BUS_MEM_ROM, 1, 1, 0));
-  }
+  /* a program fetch: the fpga row follows the MiSTer RTL (user decision 2026-12-09): every ROM byte 1 clock, fetched or not, held word or not (GHDL: 4,660
+   * fetches, none of 2; facts/sa1-tables-check.md). The old core's word read (sa1.c fetch_cycles: 2 for a word not held) is no longer the reference. */
+  if (accurate)
+    expect(bus_sa1_clocks(t, BUS_MEM_ROM, 1, 1, 1) == 1 && bus_sa1_clocks(t, BUS_MEM_ROM, 1, 1, 0) == 1 && bus_sa1_clocks(t, BUS_MEM_ROM, 1, 0, 0) == 1 && t->rom_word_clocks_in_a_row == 0,
+           "fpga ROM fetch 1 clock (MiSTer RTL)");
 }
 
 /* The hold windows: an S-CPU log entry against the free-cycle search of sa1.c (free_cycle: the first SA-1 cycle at or after `from` that the
@@ -105,10 +102,13 @@ static void test_sa1_windows(ShapeRef ref) {
       /* every SA-1 cycle window [at, at+2) inside the logged span: busy in sa1.c exactly when the table holds. (Past the span sa1.c goes on with
        * cycles like the latest, cpu_holds_unlogged: behavior, not table data.) */
       for (uint64_t at = 990; at + 2 <= 1000 + len; at += 2) {
-        const bool old = cpu_busy_until(chip, (int)mem, at, at + 2) != 0;
+        /* I-RAM: the MiSTer RTL (SA1.vhd; GHDL, facts/sa1-tables-check.md): held from the SYSCLKR edge, 3 clocks in, to the end; a cycle of 4 or fewer
+         * clocks whole. The old core's rule (its last 4 clocks) agrees for 6-clock cycles only. ROM / BW-RAM: the old core's rule. */
+        const bool old = mem == SA1_MEM_IRAM ? (len <= 4 ? at < 1000u + len && at + 2 > 1000 : at + 2 > 1003 && at < 1000u + len) : cpu_busy_until(chip, (int)mem, at, at + 2) != 0;
         const bool tab = bus_sa1_entry_holds(t, BUS_ENTRY_CYCLE, mem, 1000, 1000 + len, at, at + 2) != 0;
-        if (old != tab) fprintf(stderr, "mem %u len %u window %llu: sa1.c %d table %d\n", mem, len, (unsigned long long)at, old, tab);
-        expect(old == tab, "S-CPU cycle hold window = table");
+        if (old != tab) fprintf(stderr, "mem %u len %u window %llu: %s %d table %d\n", mem, len, (unsigned long long)at, mem == SA1_MEM_IRAM ? "RTL" : "sa1.c", old, tab);
+        expect(old == tab, "S-CPU cycle hold window = table (I-RAM: the RTL)");
+        if (mem == SA1_MEM_IRAM && len == 6) expect(old == (cpu_busy_until(chip, (int)mem, at, at + 2) != 0), "6-clock I-RAM cycles: the RTL rule = the old core's");
       }
     }
 }
@@ -175,10 +175,11 @@ static void test_sa1_bsnes(void) {
          "conflict tests per access: ROM 1 (memory.cpp:12-14), BW-RAM 2 (:21-24), I-RAM 2 (:30-33), each +1 SA-1 clock");
   expect(t->conflict_cpu_sync_read_lead == 4, "the S-CPU is resumed 4 clocks before a read's end (cpu/memory.cpp: step<speed-4,1> then step<4,0>)");
   expect(t->rom_data == 1 && t->rom_word_read == 1 && t->rom_fetch_hit == 1 && t->bwram == 2 && t->iram == 1 && t->other == 1, "bsnes: one step per ROM read, whatever the access (memory.cpp:12-14)");
-  expect(t->rom_word_clocks_in_a_row == 0 && t->bwram_clocks_in_a_row == 0 && t->short_cycle_clocks == 0 && t->hold_from_start == 0 && t->iram_hold_last == 0 && t->dma_slot_hold_from == 0 &&
+  expect(t->rom_word_clocks_in_a_row == 0 && t->bwram_clocks_in_a_row == 0 && t->short_cycle_clocks == 0 && t->hold_from_start == 0 && t->dma_slot_hold_from == 0 &&
          t->dma_slot_clocks == 0 && t->refresh_leaves_iram_free == 0, "bsnes: no hold windows, no in-a-row rule (the conflict model replaces them); a refresh is never seen in state 1 (its steps do not synchronize)");
   expect(bus_sa1_clocks(t, BUS_MEM_ROM, 1, 1, 1) == 1 && bus_sa1_clocks(t, BUS_MEM_ROM, 1, 1, 0) == 1 && bus_sa1_clocks(t, BUS_MEM_ROM, 1, 0, 0) == 1, "ROM read cost 1 (miss, hit, data)");
-  expect(f->rom_word_read == 2 && f->rom_fetch_hit == 1 && f->hold_from_start == 4 && f->conflict_checks[BUS_MEM_ROM] == 0, "fpga keeps its values");
+  expect(f->rom_word_read == 1 && f->rom_word_clocks_in_a_row == 0 && f->rom_fetch_hit == 1 && f->hold_from_start == 4 && f->conflict_checks[BUS_MEM_ROM] == 0,
+         "fpga: the MiSTer RTL reads every ROM byte in 1 clock (no word read), holds from 4 clocks in");
   expect(bus_sa1_entry_holds(t, BUS_ENTRY_CYCLE, BUS_MEM_ROM, 1000, 1008, 1000, 1008) == 0 && bus_sa1_entry_holds(f, BUS_ENTRY_CYCLE, BUS_MEM_ROM, 1000, 1008, 1000, 1008) == 1, "bsnes has no windows; fpga does");
   /* classes of the S-CPU's last address are the conflict regions of the source */
   for (uint32_t a = 0; a < 0x1000000u; a += 0x1d3) {

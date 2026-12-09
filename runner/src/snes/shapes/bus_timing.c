@@ -32,10 +32,10 @@ static const Sa1BusTiming s_sa1_fpga = {
   .sa1_iram = { { 0x40f800u, 0x000000u }, { 0x40f800u, 0x003000u } },
   .cpu_bwram = { { 0x40e000u, 0x006000u }, { 0xf00000u, 0x400000u } },
   .cpu_iram = { { 0x40f800u, 0x003000u } },
-  .rom_data = 1, .rom_word_read = 2, .rom_fetch_hit = 1, .bwram = 2, .iram = 1, .other = 1,
+  .rom_data = 1, .rom_word_read = 1, .rom_fetch_hit = 1, .bwram = 2, .iram = 1, .other = 1,
   .fast_bwram = 2, .fast_other = 1,
-  .bwram_clocks_in_a_row = 2, .rom_word_clocks_in_a_row = 2,
-  .short_cycle_clocks = 4, .hold_from_start = 4, .iram_hold_last = 4,
+  .bwram_clocks_in_a_row = 2, .rom_word_clocks_in_a_row = 0,
+  .short_cycle_clocks = 4, .hold_from_start = 4,
   .dma_slot_clocks = 8, .dma_slot_hold_from = 4, .refresh_leaves_iram_free = 1,
 };
 
@@ -93,7 +93,7 @@ uint64_t bus_sa1_hash(const Sa1BusTiming *t) {
   for (unsigned i = 0; i < 3; i++) { h = shape_hash_mix(h, t->sa1_bwram[i].mask); h = shape_hash_mix(h, t->sa1_bwram[i].value); }
   h = shape_hash_mix(h, t->cpu_iram[0].mask); h = shape_hash_mix(h, t->cpu_iram[0].value);
   const uint8_t v[] = { t->rom_data, t->rom_word_read, t->rom_fetch_hit, t->bwram, t->iram, t->other, t->fast_bwram, t->fast_other, t->bwram_clocks_in_a_row,
-                        t->rom_word_clocks_in_a_row, t->short_cycle_clocks, t->hold_from_start, t->iram_hold_last, t->dma_slot_clocks, t->dma_slot_hold_from, t->refresh_leaves_iram_free };
+                        t->rom_word_clocks_in_a_row, t->short_cycle_clocks, t->hold_from_start, t->dma_slot_clocks, t->dma_slot_hold_from, t->refresh_leaves_iram_free };
   for (unsigned i = 0; i < sizeof v; i++) h = shape_hash_mix(h, v[i]);
   if (t->conflict_model) {   /* the conflict model enters only when set: the window rows keep their hash */
     h = shape_hash_mix(h, t->conflict_model); h = shape_hash_mix(h, t->conflict_step_clocks); h = shape_hash_mix(h, t->conflict_cpu_sync_read_lead);
@@ -155,11 +155,15 @@ unsigned bus_sa1_clocks(const Sa1BusTiming *t, unsigned memory, int accurate, in
     default: return t->other;
   }
 }
+/* The windows model's I-RAM rule (fpga contention, MiSTer SA1.vhd): an S-CPU cycle on I-RAM holds it from its SYSCLKR edge, 3 clocks into the cycle, to its
+ * end (measured under GHDL, facts/sa1-tables-check.md: 16,359 of 16,359 cycles of 6, 8 and 12 clocks). Execution-model contention, not table data (user
+ * decision 2026-12-09); it stays beside the other window rules until they all leave the bus row together. */
+enum { FPGA_IRAM_HOLD_FROM = 3 };
 int bus_sa1_entry_holds(const Sa1BusTiming *t, unsigned kind, unsigned memory, uint64_t start, uint64_t end, uint64_t t0, uint64_t t1) {
   if (t->conflict_model != BUS_CONFLICT_WINDOWS) return 0;   /* the conflict model has no windows: bus_sa1_access_clocks */
   if (kind == BUS_ENTRY_CYCLE) {
     const uint64_t len = end - start;
-    const uint64_t from = len <= t->short_cycle_clocks ? start : memory == BUS_MEM_IRAM ? end - t->iram_hold_last : start + t->hold_from_start;
+    const uint64_t from = len <= t->short_cycle_clocks ? start : start + (memory == BUS_MEM_IRAM ? FPGA_IRAM_HOLD_FROM : t->hold_from_start);
     return from < t1 && t0 < end;
   }
   if (kind == BUS_ENTRY_REFRESH && memory == BUS_MEM_IRAM && t->refresh_leaves_iram_free) return 0;
