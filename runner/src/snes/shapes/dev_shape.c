@@ -37,6 +37,7 @@ uint64_t dev_unit_clocks(DevUnit u, uint64_t n) {
     case DEV_U_SA1_CYCLE: return n * 2u;
     case DEV_U_DOT: return n * 4u;
     case DEV_U_SPC_CYCLE: return dev_spc_to_master(n);
+    case DEV_U_FX3_CLOCK: return n / 4u;
     default: return n;
   }
 }
@@ -51,6 +52,8 @@ void dev_table_init(DevTable *t, const char *name, DevRef ref, QmShapeClass cls,
   t->qm.name = name; t->qm.cls = cls; t->qm.count = n; t->qm.hash = t->hash; t->qm.table = t;
   t->qm.lookup = dev_lookup; t->qm.edges = dev_edges; t->qm.length = dev_length;
 }
+
+uint64_t dev_fx3_units_to_master(uint64_t units, unsigned *quarters) { if (quarters) *quarters = (unsigned)(units % 4u); return units / 4u; }
 
 uint64_t dev_spc_to_master(uint64_t c) {
   const uint64_t M = 21477272ull, H = 2050560ull;   /* H: half-cycles per second */

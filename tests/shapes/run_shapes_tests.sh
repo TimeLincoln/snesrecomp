@@ -91,5 +91,9 @@ echo "=== shapes: device set metadata (parent, model source, experimental flag) 
 "$OUT/device_flags_test"
 
 echo "=== shapes: FX3 instruction table (MesenCE rules, ratio 1:4) vs an independent model of MesenCE's accounting ==="
-"$CC" -std=c11 -Wall -Wextra -Werror -O2 "${INC[@]}" "$ROOT/tests/shapes/fx3_shapes_test.c" "$SH/fx3_shapes.c" "$SH/shape_registry.c" -o "$OUT/fx3_shapes_test"
+"$CC" -std=c11 -Wall -Wextra -Werror -O2 "${INC[@]}" "$ROOT/tests/shapes/fx3_shapes_test.c" "$SH/fx3_shapes.c" "$SH/fx3_dev_timing.c" "$SH/superfx_dev_timing.c" "$SH/dev_shape.c" "$SH/shape_registry.c" -o "$OUT/fx3_shapes_test"
 "$OUT/fx3_shapes_test"
+
+echo "=== shapes: FX3 device event rows (start, STOP, MERGE commands, ROM/RAM rules, VCR) per MesenCE ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O2 "${INC[@]}" "$ROOT/tests/shapes/fx3_dev_timing_test.c" "$SH/fx3_dev_timing.c" "$SH/fx3_shapes.c" "$SH/superfx_dev_timing.c" "$SH/dev_shape.c" "$SH/shape_registry.c" -o "$OUT/fx3_dev_timing_test"
+"$OUT/fx3_dev_timing_test"

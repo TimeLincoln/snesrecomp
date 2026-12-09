@@ -1,6 +1,7 @@
 /* fx3_shapes: the FX3 instruction shape table, derived from MesenCE's rules. See fx3_shapes.h. No game data, no code from MesenCE: the
  * accounting below is MesenCE's observable timing behavior written as item lists, citing nesdev-org/MesenCE 7756516 Core/SNES/Coprocessors/GSU. */
 #include "fx3_shapes.h"
+#include "fx3_dev_timing.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -252,6 +253,7 @@ int fx3_shapes_register(void) {
     s->ratio = fx3_shape_ratio;
     bad |= device_shape_mark("fx3", (ShapeRef)r, DSS_F_EXPERIMENTAL, "mesence", "gsu");
     bad |= device_shape_register("fx3", (ShapeRef)r, d);
+    bad |= device_shape_register("fx3", (ShapeRef)r, fx3_event_shapes((DevRef)r));
   }
   return bad;
 }
