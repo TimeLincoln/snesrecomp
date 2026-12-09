@@ -5,7 +5,11 @@
  * (core_link_catch_up) to the read's sample clock: it runs through the last SPC cycle whose port write that read sees (apu_port_read_last,
  * the leaf's access-exact run) and posts its ports' new values as TO_CPU PORT entries at the SPC write's master clock (the leaf's port
  * announcements; clamped into the call's window); the S-CPU takes the routes' values. Every number is the APU table's (apu_timing.h).
- * The APU never runs ahead of the S-CPU (a write it has not seen could change what it does): its quiet horizon is where it ended. */
+ * The APU never runs ahead of the S-CPU (a write it has not seen could change what it does): its quiet horizon is where it ended, and it bounds
+ * only the APU's own catch-up. It takes no part in the S-CPU's next-event value (spec 3.2, main's ruling 2026-12-09: the S-CPU leads): the APU
+ * reaches the S-CPU only through $2140-$2143, which the S-CPU sees only when it reads them, and that read calls it (bsnes sfc/cpu/io.cpp:5-6
+ * readAPU and :105-106 writeAPU synchronize the SMP at the access). There is no APU-to-S-CPU event (no interrupt line): its declaration has
+ * no RAISES row. */
 #ifndef CORE_APU_H
 #define CORE_APU_H
 #include "core_link.h"

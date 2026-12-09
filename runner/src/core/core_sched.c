@@ -55,12 +55,14 @@ int core_sched_cancel(CoreSched *s, QmEvent *ev) {
 }
 void core_sched_service(CoreSched *s) {
   const uint64_t now = core_sched_now(s);
+  int due = s->npend && s->pend[0]->due <= now;
   for (unsigned i = 1; i < s->nmember; i++) {
     QmParticipant *p = s->member[i].p;
     if (s->member[i].link) continue;
     const uint64_t t = qm_part_next_event(p, CORE_WHAT_ANY, now);
-    if (t <= now) qm_part_catch_up(p, now);
+    if (t <= now) { qm_part_catch_up(p, now); due = 1; }
   }
+  s->services++; if (!due) s->services_idle++;
   core_sched_recompute(s);
 }
 

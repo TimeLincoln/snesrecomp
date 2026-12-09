@@ -338,6 +338,21 @@ static void group_bcd(Ih *h, const Pair *p) {
   if (cnt.departures) exit(1);
 }
 
+/* Fixed operands the random draws are unlikely to hit. PEA #$C2AE: interp816 once zeroed Y on this operand (a hack for one
+   title); the 65816 pushes the word and changes no register. */
+static void group_operands(Ih *h, const Pair *p) {
+  IhCount cnt = { 0, 0 };
+  for (unsigned mode = 0; mode < 5; mode++)
+    for (unsigned t = 0; t < 16; t++) {
+      IhRegs r = random_state(mode, random_pc(), random_bank());
+      r.y = (uint16_t)(0x0101u + t * 0x1111u); if (r.xf) r.y &= 0xff;
+      const uint8_t code[4] = { 0xf4, 0xae, 0xc2, 0xea };
+      insn_case(&cnt, h, p, &r, code, ih_rnd(), t & 1, "operands pea c2ae");
+    }
+  ih_report("conformance operands", p->beh, p->tim, &cnt);
+  if (cnt.departures) exit(1);
+}
+
 int main(int argc, char **argv) {
   Pair all[] = { { "bsnes", "bsnes", 0 }, { "fpga", "fpga", 0 }, { "bsnes", "fpga", 0 }, { "fpga", "bsnes", 0 }, { "bsnes", "mesence", 0 }, { "mesence", "mesence", 1 } };
   Pair one; unsigned np = sizeof all / sizeof *all; Pair *list = all;
@@ -356,6 +371,7 @@ int main(int argc, char **argv) {
     group_sample(h, &list[i], 0);
     group_sample(h, &list[i], 1);
     group_bcd(h, &list[i]);
+    group_operands(h, &list[i]);
     ih_free(h);
   }
   printf("interp harness conformance: known departure (core_scpu_step decides an event's IRQ by the I flag after SEI/CLI/PLP/REP/SEP, bsnes before): %lu cases\n", g_known_i_before);

@@ -31,6 +31,7 @@ typedef struct CoreInsnUnit {
   uint32_t ncyc;
   QmEdge edge[CORE_SCPU_MAX_EDGES];          /* exact edges of this execution (shape65_edges_at over the real cycle lengths) */
   unsigned nedge;
+  struct CoreScpu *owner;                    /* the S-CPU whose step it is (check builds compare its predicted halts at insertion) */
 } CoreInsnUnit;
 
 typedef struct CoreScpu {
@@ -53,10 +54,17 @@ typedef struct CoreScpu {
   CoreSched *step_sched; uint64_t step_start; uint32_t step_key; unsigned step_extras; uint8_t stepping;
   struct { uint32_t cycle, point; uint64_t clock; } acc[CORE_SCPU_MAX_CYCLES];   /* the clocks handed out in this step (checked after publication) */
   unsigned nacc;
+  /* check builds: the halts the access clock predicted in this step (event, edge, length) and whether publication placed each so */
+  struct { const QmEvent *ev; uint64_t due, edge, len; uint8_t placed; } pred[8];
+  unsigned npred;
+  uint64_t halts_checked[QM_EVENT_HALT_LAST - QM_EVENT_HALT_HDMA + 1];   /* predictions confirmed at placement, per halt kind (statistic) */
   CoreInsnUnit prov;                         /* scratch: the provisional unit of core_scpu_access_clock */
   uint64_t cycles;                           /* S-CPU cycles of the units published (the math unit steps once per cycle) */
   void (*save_hook)(void *ctx, struct SaveLoadInfo *sli); void *save_ctx;   /* the board's block, after the S-CPU's own (bus-wrapper.md save layout) */
-  void (*entry_hook)(void *ctx, unsigned cls); void *entry_ctx;   /* after an interrupt entry unit is published (cls: S65_CLS_IRQ / _NMI): a level line still up re-raises */
+  void (*entry_hook)(void *ctx, unsigned cls); void *entry_ctx;
+  /* optional (a board): around the access clock's walk, begin (1) saves the owner's state and the scheduler and turns bus effects off, end (0)
+   * puts them back; the walk then applies the halts it places, so their lengths are publication's */
+  void (*dry_hook)(void *ctx, int begin); void *dry_ctx;   /* after an interrupt entry unit is published (cls: S65_CLS_IRQ / _NMI): a level line still up re-raises */
 } CoreScpu;
 
 /* The index of the S-CPU cycle running now: inside a step the access being made (its place in the unit), else the next cycle. */
@@ -89,7 +97,8 @@ void core_scpu_idle_arm(CoreScpu *c, uint32_t key, unsigned extras, int irq_open
  * start + the cycles recorded so far + the lengths of the scheduled halts that publication will place at an allowed edge at or before that
  * point (spec 3.2 / bus-wrapper.md Q1: the same find_edge, on a provisional unit whose cycles after the access take placeholder lengths:
  * edges up to the access depend only on the cycles before it). An access outside a step gets the log clock + point. In check builds
- * the published log is compared after publication (core_fail on a difference). The caller says which point matters (a read's sample
+ * the published log is compared after publication (core_fail on a difference), and every halt predicted here must be placed by the
+ * publication at the predicted edge with the predicted length (core_fail otherwise; CoreScpu.halts_checked counts the confirmations). The caller says which point matters (a read's sample
  * point from its event table, 0 for a cycle start); no timing number lives here. */
 uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point);
 /* Interrupt events whose take callback raises the line in interp816 (taken at the next instruction edge by the entry unit). */

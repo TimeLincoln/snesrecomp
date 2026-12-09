@@ -133,9 +133,98 @@ static void test_ipl(const char *model) {
   rig_free(r); free(r);
 }
 
+/* ---- port traffic (main's ruling 2026-12-09: the S-CPU leads; the APU contributes nothing to its next-event value) ----
+ * The IPL handshake starts an SPC program placed in the APU's RAM at $0200 (the IPL's jump command, port 1 = 0): it loops reading port 0 and
+ * writing port 0 + 1 to port 1, a counter to port 2 and another to port 3. The S-CPU writes its pass counter to $2140, reads $2141-$2143,
+ * waits a pass-dependent time, and every 256 passes sends 32 bytes to $2140-$2143 by a general DMA. Every value the S-CPU reads from a port
+ * is hashed in order. Run twice: as the board runs now, and with a stub member whose next event is always "now" (the scheduler as it was with
+ * the APU's horizon in its next-event value: serviced at every step); the values, the S-CPU's log and the APU's RAM must be the same. */
+static CoreBus g_inner;
+static uint64_t g_hash, g_nport;
+static uint8_t tap_read(void *ctx, uint32_t a) {
+  const uint8_t v = g_inner.read(ctx, a);
+  const uint8_t bank = (uint8_t)(a >> 16); const uint16_t adr = (uint16_t)a;
+  if ((bank < 0x40 || (bank >= 0x80 && bank < 0xc0)) && adr >= 0x2140 && adr < 0x2144) { g_hash = (g_hash ^ (uint64_t)((adr & 3) << 8 | v)) * 0x100000001b3ull; g_nport++; }
+  return v;
+}
+typedef struct Pin { QmParticipant p; CoreLog log; } Pin;
+static uint64_t pin_next(const QmParticipant *p, uint16_t w, uint64_t now) { (void)p; (void)w; (void)now; return 0; }
+static uint64_t pin_catch_up(QmParticipant *p, uint64_t t) { (void)p; return t; }
+static void pin_reset(QmParticipant *p) { (void)p; }
+static void pin_saveload(QmParticipant *p, struct SaveLoadInfo *s) { (void)p; (void)s; }
+static uint8_t pin_read(QmParticipant *p, uint32_t a, uint64_t at) { (void)p; (void)a; (void)at; return 0; }
+static void pin_write(QmParticipant *p, uint32_t a, uint8_t v, uint64_t at) { (void)p; (void)a; (void)v; (void)at; }
+static const QmParticipantOps k_pin_ops = { { qm_default_when, qm_default_end, qm_default_place, NULL }, pin_reset, pin_saveload, pin_catch_up, pin_read, pin_write, pin_next, NULL };
+
+typedef struct Traffic { uint64_t hash, nport, steps, services, idle, apu_end, link_calls; size_t nlog; uint64_t log_hash; uint64_t ram_hash; } Traffic;
+static void run_traffic(const char *model, int pinned, Traffic *out) {
+  Asm a = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb);
+  const uint16_t w1 = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x2140); e2(&a, 0xc9, 0xaa); e2(&a, 0xd0, (uint8_t)(w1 - (0x8000 + a.n + 2)));
+  const uint16_t w1b = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x2141); e2(&a, 0xc9, 0xbb); e2(&a, 0xd0, (uint8_t)(w1b - (0x8000 + a.n + 2)));
+  e2(&a, 0xa9, 0x00); e3(&a, 0x8d, 0x2141); e2(&a, 0xa9, 0x00); e3(&a, 0x8d, 0x2142); e2(&a, 0xa9, 0x02); e3(&a, 0x8d, 0x2143);   /* jump to $0200 */
+  e2(&a, 0xa9, 0xcc); e3(&a, 0x8d, 0x2140);
+  const uint16_t w2 = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xcd, 0x2140); e2(&a, 0xd0, (uint8_t)(w2 - (0x8000 + a.n + 2)));
+  static const struct { uint16_t reg; uint8_t v; } k_w[] = { { 0x4300, 0x04 }, { 0x4301, 0x40 }, { 0x4304, 0x00 } };   /* DMA mode 4 to $2140-$2143 */
+  for (unsigned i = 0; i < 3; i++) { e2(&a, 0xa9, k_w[i].v); e3(&a, 0x8d, k_w[i].reg); }
+  e2(&a, 0xa2, 0x00);                                                  /* LDX #0 */
+  const uint16_t loop = (uint16_t)(0x8000 + a.n);
+  e1(&a, 0x8a); e3(&a, 0x8d, 0x2140);                                  /* TXA STA $2140 */
+  e3(&a, 0xad, 0x2141); e3(&a, 0x9d, 0x1100); e3(&a, 0xad, 0x2142); e3(&a, 0x9d, 0x1200); e3(&a, 0xad, 0x2143); e3(&a, 0x9d, 0x1300);
+  e1(&a, 0x8a); e2(&a, 0x29, 0x0f); e1(&a, 0xa8); e1(&a, 0x88); e2(&a, 0x10, 0xfd);   /* Y = X & 15; DEY BPL */
+  e1(&a, 0xe8); e2(&a, 0xd0, (uint8_t)(loop - (0x8000 + a.n + 2)));   /* INX BNE */
+  e2(&a, 0xa9, 0x00); e3(&a, 0x8d, 0x4302); e2(&a, 0xa9, 0x8f); e3(&a, 0x8d, 0x4303); e2(&a, 0xa9, 0x20); e3(&a, 0x8d, 0x4305); e2(&a, 0xa9, 0x00); e3(&a, 0x8d, 0x4306);
+  e2(&a, 0xa9, 0x01); e3(&a, 0x8d, 0x420b);
+  e3(&a, 0x4c, loop);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, model, &a, NULL, NULL);
+  for (unsigned i = 0; i < 32; i++) r->rom[0xf00 + i] = (uint8_t)(i * 9 + 5);
+  core_board_free(r->b); CHECK(core_board_init(r->b, CART_LOROM, r->rom, 0x10000, 0));   /* the DMA's data after the rig's load */
+  core_board_attach_scpu(r->b, r->c); core_board_attach_ppu(r->b, r->p);
+  core_sched_init(&r->s); core_sched_add(&r->s, &r->c->part, &r->c->log); core_sched_add(&r->s, &r->p->part, &r->p->log); core_board_attach_sched(r->b, &r->s);
+  CoreApu *ap = calloc(1, sizeof *ap);
+  CHECK(core_apu_init(ap, (DevRef)r->ref));
+  static const uint8_t spc[] = { 0xe4, 0xf4, 0xbc, 0xc4, 0xf5, 0x3d, 0xd8, 0xf6, 0xfc, 0xcb, 0xf7, 0x2f, 0xf3 };   /* MOV A,$F4; INC A; MOV $F5,A; INC X; MOV $F6,X; INC Y; MOV $F7,Y; BRA $0200 */
+  memcpy(ap->apu->ram + 0x200, spc, sizeof spc);
+  core_board_attach_apu(r->b, ap);
+  CHECK(core_sched_add_linked(&r->s, &ap->part, &ap->log, &ap->link));
+  Pin pin; qm_part_init(&pin.p, &k_pin_ops, QM_PART_SA1); core_log_init(&pin.log, 0);
+  if (pinned) core_sched_add(&r->s, &pin.p, &pin.log);
+  core_sched_recompute(&r->s);
+  g_inner = r->c->bus; r->c->bus.read = tap_read; g_hash = 0xcbf29ce484222325ull; g_nport = 0;
+  uint64_t steps = 0;
+  while (core_log_clock(&r->c->log) < 1500000) { core_scpu_step(&r->s, &r->s.member[0], r->c); steps++; }
+  out->hash = g_hash; out->nport = g_nport; out->steps = steps; out->services = r->s.services; out->idle = r->s.services_idle;
+  out->apu_end = core_log_clock(&ap->log); out->link_calls = ap->link.calls; out->nlog = r->c->log.count;
+  uint64_t h = 0xcbf29ce484222325ull;
+  for (size_t i = 0; i < r->c->log.count; i++) { const QmEntry *e = &r->c->log.e[i]; h = (h ^ e->start) * 0x100000001b3ull; h = (h ^ e->length) * 0x100000001b3ull; h = (h ^ ((uint64_t)e->kind << 32 | e->arg)) * 0x100000001b3ull; }
+  out->log_hash = h; h = 0xcbf29ce484222325ull;
+  for (unsigned i = 0; i < 0x10000; i++) h = (h ^ ap->apu->ram[i]) * 0x100000001b3ull;
+  out->ram_hash = h;
+  core_log_free(&pin.log);
+  core_apu_free(ap); free(ap);
+  rig_free(r); free(r);
+}
+static void test_traffic(const char *model) {
+  Traffic now, pin;
+  run_traffic(model, 0, &now); run_traffic(model, 1, &pin);
+  printf("  [%s] port reads %llu hash %016llx; steps %llu: services %llu (%.4f per step, %llu with nothing due); pinned: services %llu (%.4f per step, %llu with nothing due)\n",
+         model, (unsigned long long)now.nport, (unsigned long long)now.hash, (unsigned long long)now.steps, (unsigned long long)now.services,
+         (double)now.services / (double)now.steps, (unsigned long long)now.idle, (unsigned long long)pin.services, (double)pin.services / (double)pin.steps,
+         (unsigned long long)pin.idle);
+  CHECK(now.nport > 1000 && now.hash == pin.hash && now.nport == pin.nport);
+  if (now.log_hash != pin.log_hash || now.ram_hash != pin.ram_hash || now.apu_end != pin.apu_end) fprintf(stderr, "  [%s] log %zu/%zu %d, apu ram %d, apu end %llu/%llu\n", model, now.nlog, pin.nlog, now.log_hash == pin.log_hash, now.ram_hash == pin.ram_hash, (unsigned long long)now.apu_end, (unsigned long long)pin.apu_end);
+  CHECK(now.log_hash == pin.log_hash && now.nlog == pin.nlog && now.ram_hash == pin.ram_hash && now.apu_end == pin.apu_end);
+  CHECK(now.idle == 0);   /* no service with nothing due */
+  CHECK(now.services * 20 < now.steps);
+}
+
 int main(void) {
   static const char *const models[] = { "bsnes", "fpga", "mesence" };
   for (unsigned i = 0; i < 3; i++) test_ipl(models[i]);
+  for (unsigned i = 0; i < 3; i++) test_traffic(models[i]);
   if (g_fail) { fprintf(stderr, "core apu: %d failures\n", g_fail); return 1; }
   printf("core apu: ok\n");
   return 0;

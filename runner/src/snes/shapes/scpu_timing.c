@@ -123,6 +123,14 @@ static void scpu_init(void) {
   s_units[SCPU_U_AUTOJOY_READ].anchor = DEV_A_VBLANK_LINE;
   /* the old core has no other S-CPU-side difference between bsnes and fpga: shared entries, own descriptors, except the bsnes auto-joypad. */
   memcpy(s_events_bsnes, s_events, sizeof s_events); memcpy(s_units_bsnes, s_units, sizeof s_units);
+  /* fpga (s_events is its row; spec 1.3a: the fpga core's values): the CPU sees an interrupt at its flag's rise, and the model's cut rule samples that rise
+   * (SHP_SAMPLE(4) IRQ, SHP_SAMPLE(-1) NMI, shape_models_builtin.c) */
+  s_events[SCPU_E_IRQ_SEEN].due = 10;
+  s_events[SCPU_E_IRQ_SEEN].source = "fpga: facts/dma-fpga-sim.md \"IRQ\": the IRQ flag rises at line clock 4*(HTIME+1)+10 on lines >= 1 (the match + 10; the pin 1 clock later); \"idleIRQ\": "
+                                     "taken when the flag's rise <= the last cycle's start + 4 (the model's sample rule). Not settled by the facts: line 0 (+8 there) and V-only";
+  s_events[SCPU_E_NMI_SEEN].due = 5;
+  s_events[SCPU_E_NMI_SEEN].source = "fpga: facts/dma-fpga-sim.md \"NMI / $4212 / joypad\": the NMI flag rises 5 clocks after VBLANK rises (the V-blank line start); \"idleIRQ\": "
+                                     "taken when the flag's rise <= the last cycle's start - 1 (the model's sample rule)";
   DevEntry *aj = &s_events_bsnes[SCPU_E_AUTOJOY_BUSY];
   aj->due = 130; aj->length = 4224; aj->period = 256; aj->phase = 0; aj->count = 1;
   aj->source = "bsnes cpu/timing.cpp:212-264 (joypadEdge: start at a counter.cpu multiple of 256 with hcounter 130..384 on vcounter == vdisp; 33 edges of 128 clocks), cpu/io.cpp:41 ($4212 bit 0 while the counter < 33)";

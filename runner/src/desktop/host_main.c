@@ -11,6 +11,9 @@
  * where this file differs from that main.c the comment says why.
  */
 #include "ram_code_track.h"
+#ifdef SNESRECOMP_NEW_CORE
+#include "core_run.h"
+#endif
 #include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
@@ -4504,6 +4507,10 @@ static void HostAfterRunFrame(const SnesDesktopHostGame *game, const SnesDesktop
 /* A requested --replay-diagnostic exits 2 unless every recorded execution
  * matched, whichever path ended the host. */
 int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) {
+#ifdef SNESRECOMP_NEW_CORE
+  /* the new timing core's runner entry (core_run.h): --new-core-run ROM or SNESRECOMP_NEW_CORE_ROM boots the ROM there, headless, and exits */
+  { const int status = core_run_if_asked(argc, argv); if (status >= 0) return status; }
+#endif
 #ifndef SNESRECOMP_APPLICATION_ID
 #define SNESRECOMP_APPLICATION_ID "snesrecomp"
 #endif

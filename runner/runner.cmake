@@ -398,6 +398,8 @@ if(SNESRECOMP_NEW_CORE)
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_scpu.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_board.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_ppu.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/core/core_apu.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/core/core_run.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_bridge.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_block_table.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_save.c
@@ -411,6 +413,7 @@ if(SNESRECOMP_NEW_CORE)
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/bus_timing.c
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/dev_shape.c
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/scpu_timing.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/apu_timing.c
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/source_summary.c
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/device_use.c
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/fx3_shapes.c

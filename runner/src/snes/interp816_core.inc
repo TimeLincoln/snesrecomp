@@ -1750,8 +1750,6 @@ static void I816_V(doOpcode)(Interp816* cpu, uint8_t opcode) {
     }
     case 0xf4: { // pea imm(l)
       uint16_t w = interp816_readOpcodeWord(cpu);
-      if (w == 0xC2AE)
-        cpu->y = 0;
       interp816_pushWordN(cpu, w);
       interp816_stackFixE(cpu);
   
