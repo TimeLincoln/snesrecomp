@@ -8,6 +8,9 @@
 
 const ChipClockRatio sfx_shape_ratio = { 1u, 1u };
 
+/* the core's one-instruction entry (superfx.c, under SNESRECOMP_SUPERFX_PROBE) */
+extern void sfx_probe_one(SuperFx *f);
+
 /* ---- the core's report ---- */
 typedef struct Rec { SfxItem *items; unsigned cap, n; int overflow; } Rec;
 static Rec *g_rec;
@@ -53,7 +56,7 @@ void sfx_probe_setup(SfxProbe *p, uint32_t key, unsigned extras, unsigned rom_re
   for (unsigned i = 0; i < 64; i++) p->rom[rnd32(rng) & 0xfffff] = (uint8_t)rnd32(rng);
   for (unsigned i = 0; i < 64; i++) p->ram[rnd32(rng) & 0xffff] = (uint8_t)rnd32(rng);
   for (unsigned i = 0; i < 16; i++) f->r[i].data = (uint16_t)rnd32(rng);
-  f->clsr = (uint8_t)clsr; f->cfgr = ms0 ? 0x20 : 0; f->scmr = (uint8_t)md;
+  f->clsr = (uint8_t)clsr; f->cfgr = ms0 ? 0x20 : 0; f->scmr = (uint8_t)(md | 0x18);   /* RON and RAN granted: the GSU does not wait */
   f->por = 1; f->colr = (uint8_t)(1 + rnd32(rng) % 14); f->scbr = (uint8_t)(rnd32(rng) & 0x3f);
   f->rombr = (uint8_t)(rnd32(rng) & 0x3f); f->rambr = (uint8_t)(rnd32(rng) & 1);
   f->sfr = (uint16_t)(SFR_G | (alt << 8) | (with_b ? SFR_B : 0));
@@ -93,7 +96,7 @@ void sfx_probe_setup(SfxProbe *p, uint32_t key, unsigned extras, unsigned rom_re
 int sfx_probe_run(SfxProbe *p, SfxItem *items, unsigned cap, unsigned *n, unsigned *cost, unsigned *rom_after, unsigned *ram_after) {
   Rec r = { items, cap, 0, 0 };
   g_rec = &r;
-  superfx_sync(p->f, 0);
+  sfx_probe_one(p->f);
   g_rec = NULL;
   if (r.overflow) return 0;
   *n = r.n; *cost = (unsigned)(6 - p->f->clock_credit);

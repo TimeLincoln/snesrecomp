@@ -17,7 +17,7 @@ enum { kRomSize = 65536, kRamSize = 65536, kIncs = 60000 };
 static SuperFx *make(uint8_t *rom, uint8_t *ram, unsigned oc) {
   SuperFx *fx = superfx_create(rom, kRomSize, ram, kRamSize);
   superfx_set_overclock(fx, oc);
-  superfx_cpu_write_io(fx, 0x301e, 0);
+  superfx_cpu_write_io(fx, 0x303a, 0x18); superfx_cpu_write_io(fx, 0x301e, 0);
   superfx_cpu_write_io(fx, 0x301f, 0);   /* start at 0 */
   return fx;
 }
@@ -33,7 +33,7 @@ int main(void) {
   /* 100: identical to a GSU that never heard of overclocking (a fresh create). */
   SuperFx *plain = superfx_create(rom, kRomSize, ram, kRamSize);
   SuperFx *oc100 = make(rom, ram2, 100);
-  superfx_cpu_write_io(plain, 0x301e, 0); superfx_cpu_write_io(plain, 0x301f, 0);
+  superfx_cpu_write_io(plain, 0x303a, 0x18); superfx_cpu_write_io(plain, 0x301e, 0); superfx_cpu_write_io(plain, 0x301f, 0);
   for (uint64_t t = 1000; t <= 20000; t += 97) { superfx_sync(plain, t); superfx_sync(oc100, t); }
   CHECK(superfx_reg(plain, 1) == superfx_reg(oc100, 1) && superfx_reg(plain, 1) > 1000);
   CHECK(plain->clock_credit == oc100->clock_credit && plain->instruction_count == oc100->instruction_count);

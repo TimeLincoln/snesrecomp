@@ -270,6 +270,7 @@ static void check_device_table(void) {
  * states the value bsnes produces (cite) and the value our core produces today; the test requires today's value, so a core fix (after
  * approval) changes the pin knowingly. */
 #include "superfx.h"
+#include "saveload.h"
 static uint8_t g_rom[1 << 17], g_ram[1 << 16];
 static SuperFx *mk_core(void) {
   ChipRefEnv env; chip_ref_env_push(SNES_TIMING_REF_BSNES, &env);
@@ -283,10 +284,9 @@ static void start(SuperFx *f, unsigned pbr, unsigned scmr) {
   superfx_cpu_write_io(f, 0x3038, 0); superfx_cpu_write_io(f, 0x3034, (uint8_t)pbr);
   superfx_cpu_write_io(f, 0x301e, 0); superfx_cpu_write_io(f, 0x301f, 0);
 }
-static void departs(const char *id, unsigned bsnes, unsigned ours, unsigned pinned_ours, const char *cite) {
-  CHECK(ours == pinned_ours, "%s: our core now gives %u (pinned %u): the pin must be updated knowingly", id, ours, pinned_ours);
-  printf("%s %s: bsnes %u, ours %u (%s)\n", bsnes == ours ? "agree  " : "DEPARTS", id, bsnes, ours, cite);
-}
+static uint8_t g_sl_buf[1 << 16]; static size_t g_sl_pos;
+static void save_func(SaveLoadInfo *i, void *d, size_t n) { (void)i; memcpy(g_sl_buf + g_sl_pos, d, n); g_sl_pos += n; }
+static void load_func(SaveLoadInfo *i, void *d, size_t n) { (void)i; memcpy(d, g_sl_buf + g_sl_pos, n); g_sl_pos += n; }
 static void agrees(const char *id, unsigned bsnes, unsigned ours, const char *cite) {
   CHECK(ours == bsnes, "%s: bsnes %u, ours %u (%s)", id, bsnes, ours, cite);
   printf("%s %s: bsnes %u, ours %u (%s)\n", bsnes == ours ? "agree  " : "DEPARTS", id, bsnes, ours, cite);
@@ -327,24 +327,90 @@ static void check_core_behavior(void) {
     agrees("C2b 8 KiB RAM mirrored: program at $65:2000 runs", 9, superfx_cpu_read_io(f, 0x3002), "memory.cpp:26 ram.read(addr & ramMask), ramMask = size - 1");
     superfx_destroy(f);
   }
-  /* C3: the GSU waits while SCMR.RON is clear (it cannot read the ROM): bsnes steps 6 and retries until the S-CPU sets RON */
+  /* C3: the GSU waits while SCMR.RON is clear (it cannot read the ROM): bsnes steps 6 and retries until the S-CPU sets RON (memory.cpp:3-8).
+   * Program IBT R1,#7 ; STOP at ROM 0. The start NOP fills the first cache line: step(6), the first read waits, steps of 6 from clock 6, then
+   * the other 15 bytes at 6 each. The S-CPU sets RON at its clock 1000: the GSU has yielded at its first step end at or after 1000 (6 + 166*6 =
+   * 1002), reads, and the fill ends at 1002 + 90 = 1092; IBT fetches 2 + 2 (1096), STOP's fetch 2 (1098), G clears after that step. */
   f = mk_core();
   g_rom[0] = 0xA1; g_rom[1] = 7; g_rom[2] = 0x00;                     /* IBT R1,#7 ; STOP */
   start(f, 0, 0x00);
-  superfx_sync(f, 4000);
-  departs("C3 RON clear: GSU still running (G)", 1, (superfx_cpu_read_io(f, 0x3030) >> 5) & 1, 0, "memory.cpp:3-8 `while(!regs.scmr.ron) { step(6); synchronizeCPU(); ... }`");
-  departs("C3 RON clear: R1 written", 0, superfx_cpu_read_io(f, 0x3002), 7, "same");
+  superfx_sync(f, 1000);
+  agrees("C3 RON clear: GSU still running (G) at clock 1000", 1, (superfx_cpu_read_io(f, 0x3030) >> 5) & 1, "memory.cpp:3-8 `while(!regs.scmr.ron) { step(6); synchronizeCPU(); ... }`");
+  agrees("C3 RON clear: R1 not written", 0, superfx_cpu_read_io(f, 0x3002), "same");
+  superfx_cpu_write_io(f, 0x303a, 0x18);                              /* the S-CPU grants ROM and RAM at its clock 1000 */
+  superfx_sync(f, 1098);
+  agrees("C3 after the grant: G at clock 1098 (STOP's fetch ends)", 1, (superfx_cpu_read_io(f, 0x3030) >> 5) & 1, "timing.cpp:17-18; fill 1002 + 90, IBT 4, STOP fetch 2");
+  agrees("C3 after the grant: R1 written (IBT done at 1096)", 7, superfx_cpu_read_io(f, 0x3002), "instructions.cpp IBT");
+  superfx_sync(f, 1099);
+  agrees("C3 after the grant: G clear at clock 1099", 0, (superfx_cpu_read_io(f, 0x3030) >> 5) & 1, "instructions.cpp:2-10 runs when the S-CPU time is past the step");
   superfx_destroy(f);
-  /* C4: the S-CPU sees the GSU at step granularity in bsnes (SuperFX::step calls synchronizeCPU after every step); ours runs whole
-   * instructions, each only when 6 clocks of credit are due. STOP as the first program byte: the NOP of the start fills the line (96), STOP
-   * then fetches from the cache (2) and clears G at clock 98 (idle phase 0); a read at clock 100 sees it in bsnes, ours only from 102. */
+  /* C3b: RAN clear: a RAM access waits (memory.cpp:12-17, 21-26, 34-39); ROM is granted. Program at ROM 0: IWT R1,#$0010 ; LM-like not needed: a RAM-resident
+   * program at $70 with RAN clear waits at its first fetch. */
+  f = mk_core();
+  g_ram[0] = 0xA1; g_ram[1] = 5; g_ram[2] = 0x00;
+  start(f, 0x70, 0x10);                                               /* RON only */
+  superfx_sync(f, 600);
+  agrees("C3b RAN clear: a RAM-resident program waits (G)", 1, (superfx_cpu_read_io(f, 0x3030) >> 5) & 1, "memory.cpp:21-26");
+  superfx_cpu_write_io(f, 0x303a, 0x18);
+  superfx_sync(f, 1000);
+  agrees("C3b after the RAN grant R1", 5, superfx_cpu_read_io(f, 0x3002), "same");
+  superfx_destroy(f);
+  /* C4: the S-CPU sees the GSU at step granularity in bsnes (SuperFX::step calls synchronizeCPU after every step; the code after the step runs
+   * once the S-CPU time is past it). STOP as the first program byte: the NOP of the start fills the line (96), STOP fetches from the cache (2)
+   * and clears G after the step that ends at 98: a read at 98 still sees G, at 99 it is clear. */
+  for (unsigned t = 97; t <= 100; t++) {
+    f = mk_core();
+    g_rom[0] = 0x00;
+    start(f, 0, 0x18);
+    superfx_sync(f, t);
+    char id[64]; snprintf(id, sizeof id, "C4 G at clock %u of a STOP whose fetch ends at 98", t);
+    agrees(id, t > 98 ? 0 : 1, (superfx_cpu_read_io(f, 0x3030) >> 5) & 1, "superfx.cpp:14-16 synchronizeCPU, timing.cpp:17-18 after every step; instructions.cpp:2-9");
+    superfx_destroy(f);
+  }
+  /* C5: an S-CPU write that lands inside an instruction changes what it does. ROM: ADD R2 ; STOP, R0 = 10, R2 = 1. The start NOP's fill ends at 96;
+   * ADD's fetch step ends at 98 and the add runs in the code after it. A write of R2 at clock 97 or 98 lands before the add (the S-CPU is not past
+   * the step), one at 99 after it. */
+  for (unsigned t = 96; t <= 100; t++) {
+    f = mk_core();
+    g_rom[0] = 0x52; g_rom[1] = 0x00;
+    superfx_cpu_write_io(f, 0x3000, 10); superfx_cpu_write_io(f, 0x3004, 1);
+    start(f, 0, 0x18);
+    superfx_sync(f, t);
+    superfx_cpu_write_io(f, 0x3004, 100);
+    superfx_sync(f, 300);
+    char id[64]; snprintf(id, sizeof id, "C5 ADD R2 with R2 written at clock %u: R0", t);
+    agrees(id, t <= 98 ? 110 : 11, superfx_cpu_read_io(f, 0x3000), "timing.cpp:17-18: the add is the code after ADD's fetch step (instructions.cpp ADD)");
+    superfx_destroy(f);
+  }
+  /* C5b: the same stop and resume across a save state (the instruction in progress is part of the saved state) */
+  {
+    f = mk_core();
+    g_rom[0] = 0x52; g_rom[1] = 0x00;
+    superfx_cpu_write_io(f, 0x3000, 10); superfx_cpu_write_io(f, 0x3004, 1);
+    start(f, 0, 0x18);
+    superfx_sync(f, 97);
+    g_sl_pos = 0;
+    struct { SaveLoadInfo b; } w, r;
+    w.b = (SaveLoadInfo){ save_func, NULL, false }; r.b = (SaveLoadInfo){ load_func, NULL, true };
+    superfx_saveload(f, &w.b); superfx_saveload_flight(f, &w.b, true);
+    const size_t size = g_sl_pos; g_sl_pos = 0;
+    SuperFx *g = mk_core();
+    superfx_saveload(g, &r.b); superfx_saveload_flight(g, &r.b, true);
+    CHECK(g_sl_pos == size, "C5b the load reads what the save wrote (%zu of %zu)", g_sl_pos, size);
+    superfx_cpu_write_io(g, 0x3004, 100);
+    superfx_sync(g, 300);
+    agrees("C5b loaded mid-instruction, R2 written, R0", 110, superfx_cpu_read_io(g, 0x3000), "same as C5 at clock 97");
+    superfx_destroy(g); superfx_destroy(f);
+  }
+  /* C6: the S-CPU reading $3031 clears the IRQ flag; a STOP stopped at its fetch and resumed raises it once, the read after it clears it once */
   f = mk_core();
   g_rom[0] = 0x00;
   start(f, 0, 0x18);
-  superfx_sync(f, 100);
-  departs("C4 G at clock 100 of a 98-clock STOP", 0, (superfx_cpu_read_io(f, 0x3030) >> 5) & 1, 1, "superfx.cpp:14-16 synchronizeCPU, timing.cpp:17-18 after every step; instructions.cpp:2-9");
-  superfx_sync(f, 102);
-  departs("C4 G at clock 102", 0, (superfx_cpu_read_io(f, 0x3030) >> 5) & 1, 0, "same");
+  superfx_sync(f, 98);
+  agrees("C6 IRQ not yet raised at clock 98", 0, (superfx_cpu_read_io(f, 0x3031) >> 7) & 1, "STOP raises it in the code after the fetch step (instructions.cpp:2-9)");
+  superfx_sync(f, 99);
+  agrees("C6 IRQ raised at clock 99", 1, (superfx_cpu_read_io(f, 0x3031) >> 7) & 1, "same");
+  agrees("C6 and cleared by that read", 0, (superfx_cpu_read_io(f, 0x3031) >> 7) & 1, "io.cpp:19-21");
   superfx_destroy(f);
 }
 

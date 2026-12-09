@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <setjmp.h>
 #include <stdint.h>
 
 typedef struct SuperFxReg {
@@ -33,6 +34,39 @@ typedef enum SuperFxEnhancementMode {
   kSuperFxEnhancement_WidescreenLinearProjection = 1,
   kSuperFxEnhancement_PresentationReplay = 2,
 } SuperFxEnhancementMode;
+
+/* An instruction the GSU has started and not finished, as bsnes has it: SuperFX::step() yields to the S-CPU after every step, so what the S-CPU
+ * sees between two steps is the state after that step's effects (a read, a write of SCMR, the G flag) and the code that follows the step has not
+ * run. The core stops an instruction at the step where the S-CPU's time is reached (bsnes step granularity) and resumes it later.
+ * The stop abandons the C frame, so the instruction is resumed by running it again from its first state (`s0`, the registers, pixel caches and
+ * flags at its start, with the cache and the RAM bytes its steps changed undone) with the steps already done not charged again; what the S-CPU
+ * did meanwhile (register, cache RAM and RAM writes, the $3031 read that clears the IRQ) is in `in[]` with the step count it landed after and is
+ * applied at that step again. A wait for SCMR RON/RAN (bsnes `while(!ron) step(6)`) is the same stop: the steps spent waiting are only counted
+ * until the S-CPU grants the resource. Only the bsnes timing reference does this (the fpga core runs whole instructions).
+ * `st` is saved state (RTL v17+); the rest is host-only. */
+enum { kSuperFxFlightInputs = 64, kSuperFxFlightRamLog = 64, kSuperFxS0Bytes = 112 };
+typedef struct SuperFxFlightInput { uint32_t ord, addr; uint8_t kind, value, pad[2]; } SuperFxFlightInput;
+typedef struct SuperFxFlightRam { uint32_t index; uint8_t old; uint8_t pad[3]; } SuperFxFlightRam;
+typedef struct SuperFxFlightState {
+  uint8_t active, waiting, op, cache_saved;
+  uint8_t wait_need;                 /* SCMR bit the instruction waits for (0x10 RON, 0x08 RAN) */
+  uint8_t irq0, pad[3];
+  uint32_t k;                        /* steps done (including the steps spent waiting) */
+  uint32_t ninputs, nramlog;
+  uint32_t pipeline_pc0;
+  uint8_t s0[kSuperFxS0Bytes];
+  SuperFxPixelCache pixel0[2];
+  uint8_t cache0[512];
+  bool valid0[32];
+  SuperFxFlightInput in[kSuperFxFlightInputs];
+  SuperFxFlightRam ramlog[kSuperFxFlightRamLog];
+} SuperFxFlightState;
+typedef struct SuperFxFlight {
+  SuperFxFlightState st;
+  jmp_buf *jb;   /* the abort target: a local of the run in progress, NULL otherwise (so states compare equal across runs) */
+  uint8_t armed, no_abort, in_wait, wait_need;
+  uint32_t skip, ord, in_next;
+} SuperFxFlight;
 
 /* Architectural state for the Nintendo GSU/Super FX coprocessor.  This is a
  * correctness-oriented LLE core: callers expose the real register and memory
@@ -114,6 +148,7 @@ typedef struct SuperFx {
   uint16_t ws_center_ram, ws_max_ram;
   uint8_t ws_task_pbr;
   struct SuperFxPresentationReplay *presentation;
+  SuperFxFlight flight;   /* the instruction in progress (bsnes timing reference) */
 } SuperFx;
 
 /* A title may edit only the private RAM supplied to prepare. Returning false
@@ -158,6 +193,8 @@ void superfx_reset(SuperFx *fx);
 struct SaveLoadInfo;
 /* RTLS v9+: architectural state only. Cartridge RAM is streamed by cart. */
 void superfx_saveload(SuperFx *fx, struct SaveLoadInfo *sli);
+/* RTL v17+: the instruction in progress (bsnes timing reference), after superfx_saveload's block; present = the state file has it. */
+void superfx_saveload_flight(SuperFx *fx, struct SaveLoadInfo *sli, bool present);
 
 /* Synchronize to the S-CPU's monotonically increasing SNES master clock. */
 void superfx_sync(SuperFx *fx, uint64_t master_clock);

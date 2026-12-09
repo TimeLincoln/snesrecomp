@@ -38,10 +38,21 @@ static uint32_t rng(void) {
 
 /* ── state comparison ───────────────────────────────────────────────────── */
 static int same_superfx(const SuperFx *a, const SuperFx *b) {
-  SuperFx copy = *b;
+  SuperFx copy = *b, mine = *a;
   copy.ram = a->ram;
   copy.link = a->link;   /* the cartridge's own queue: a pointer into each twin */
-  return !memcmp(a, &copy, sizeof(*a)) && !memcmp(a->ram, b->ram, a->ram_size);
+  /* The snapshot of an instruction in progress holds what that instruction needs to be run again from its start; the parts it has not used
+   * (the cache copy before a cache write, log entries past the count, everything with no instruction in progress) are stale scratch
+   * whose contents depend on the sync pattern, not state. */
+  SuperFx *both[2] = { &mine, &copy };
+  for (int i = 0; i < 2; i++) {
+    SuperFxFlightState *st = &both[i]->flight.st;
+    if (!st->active) { memset(st, 0, sizeof *st); continue; }
+    if (!st->cache_saved) { memset(st->cache0, 0, sizeof st->cache0); memset(st->valid0, 0, sizeof st->valid0); }
+    memset(&st->in[st->ninputs], 0, sizeof st->in - st->ninputs * sizeof st->in[0]);
+    memset(&st->ramlog[st->nramlog], 0, sizeof st->ramlog - st->nramlog * sizeof st->ramlog[0]);
+  }
+  return !memcmp(&mine, &copy, sizeof(*a)) && !memcmp(a->ram, b->ram, a->ram_size);
 }
 static int same_cx4(const Cx4 *a, const Cx4 *b) {
   Cx4 ca = *a, copy = *b;
@@ -113,6 +124,7 @@ static void twin_init(Twin *t, Kind k) {
     case K_GSU:
       t->cart.type = CART_SUPERFX;
       t->cart.superfx = superfx_create(gsu_rom, sizeof gsu_rom, t->ram, sizeof t->ram);
+      superfx_cpu_write_io(t->cart.superfx, 0x303a, 0x18);   /* ROM and RAM granted: with SCMR clear the GSU waits (bsnes memory.cpp) */
       break;
     case K_CX4:
       t->cart.type = CART_CX4;
@@ -314,6 +326,7 @@ static void test_gsu_long(uint8_t hi, uint64_t end) {
     SuperFx *b = superfx_create(gsu_rom, sizeof gsu_rom, rb, sizeof rb);
     SuperFx *fx[2] = {a, b};
     for (int i = 0; i < 2; i++) {
+      superfx_cpu_write_io(fx[i], 0x303a, 0x18);
       superfx_cpu_write_io(fx[i], 0x3034, 0);
       superfx_cpu_write_io(fx[i], 0x301e, 0x00);
       superfx_cpu_write_io(fx[i], 0x301f, hi);
