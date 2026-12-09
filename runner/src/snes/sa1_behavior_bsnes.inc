@@ -4,8 +4,20 @@
  * function for the variant being compiled. Compiled only with SNESRECOMP_NEW_CORE (inside sa1.c's device-interface block). */
 
 #ifndef SA1_OVERRIDE_write
-/* An SA-1-side write: the leaf's bus write (a $2254 write runs the arithmetic at once: no latency). */
-static void SA1_V(write)(Sa1 *sa1, uint32_t a24, uint8_t v) { sa1->writes++; sa1_bus_write_raw(sa1, a24, v); }
+/* An SA-1-side write: the leaf's bus write (a $2254 write runs the arithmetic at once: no latency), except a same-memory DMA's start (dev_dma_same_memory:
+ * nothing moves). The fpga model's behavior (this variant) keeps the leaf's copy. */
+static void SA1_V(write)(Sa1 *sa1, uint32_t a24, uint8_t v) {
+  sa1->writes++;
+  if (sa1->dev.behavior != SNES_BEHAVIOR_FPGA && dev_dma_same_memory(sa1, a24, v)) return;
+  sa1_bus_write_raw(sa1, a24, v);
+}
+#endif
+#ifndef SA1_OVERRIDE_cpu_write
+/* The S-CPU's write: the leaf's, except a same-memory DMA's start (as above). */
+static void SA1_V(cpu_write)(Sa1 *sa1, uint8_t bank, uint16_t address, uint8_t v) {
+  if (sa1->dev.behavior != SNES_BEHAVIOR_FPGA && dev_dma_same_memory(sa1, ((uint32_t)bank << 16) | address, v)) return;
+  sa1_cpu_write(sa1, bank, address, v);
+}
 #endif
 #ifndef SA1_OVERRIDE_read
 static uint8_t SA1_V(read)(Sa1 *sa1, uint32_t a24) { return sa1_bus_read_raw(sa1, a24); }

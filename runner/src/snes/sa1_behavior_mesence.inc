@@ -33,6 +33,7 @@ static void SA1_V(write)(Sa1 *sa1, uint32_t a24, uint8_t v) {
     }
   }
   sa1->writes++;
+  if (dev_dma_same_memory(sa1, a24, v)) return;   /* RunDma: no branch for the same memory (Sa1.cpp:601-650) */
   sa1_bus_write_raw(sa1, a24, v);
 }
 static uint8_t SA1_V(read)(Sa1 *sa1, uint32_t a24) {

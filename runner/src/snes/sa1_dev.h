@@ -37,6 +37,8 @@ unsigned sa1_dev_jump_extra(const Sa1 *sa1, uint8_t op, bool entry, bool taken, 
 /* the SA-1 side of the bus, untimed (the access's effects only: open bus, CC1 reads, bit port, register side effects) */
 uint8_t sa1_dev_read(Sa1 *sa1, uint32_t a24);
 void sa1_dev_write(Sa1 *sa1, uint32_t a24, uint8_t v);
+/* the S-CPU's write to the SA-1's space through the behavior variant (sa1_cpu_write, but a same-memory DMA moves nothing under bsnes and mesence) */
+void sa1_dev_cpu_write(Sa1 *sa1, uint8_t bank, uint16_t address, uint8_t v);
 /* the SA-1's clock (master clocks): where its register writes are stamped; the core sets it before each access that can write one */
 uint64_t sa1_dev_clock(const Sa1 *sa1);
 void sa1_dev_set_clock(Sa1 *sa1, uint64_t clock);

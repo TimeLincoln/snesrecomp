@@ -70,6 +70,36 @@ static void test_jumps(uint8_t *rom, uint8_t *bw) {
     sa1_destroy(s);
   }
 }
+/* A same-memory normal DMA (I-RAM -> I-RAM, BW-RAM -> BW-RAM), started from the SA-1's side and from the S-CPU's: bsnes and mesence copy nothing and end at once
+ * (the DMA flag, CFR bit 5), the addresses stepped on by the count; fpga (the leaf) copies. */
+static void test_same_memory_dma(uint8_t *rom, uint8_t *bw) {
+  for (int b = 0; b < 3; b++) for (int side = 0; side < 2; side++) for (int bwk = 0; bwk < 2; bwk++) {
+    const SnesBehaviorRef ref = b == 0 ? SNES_BEHAVIOR_BSNES : b == 1 ? SNES_BEHAVIOR_MESENCE : SNES_BEHAVIOR_FPGA;
+    Sa1 *s = sa1_create(rom, 0x10000, bw, 0x2000);
+    sa1_dev_select_behavior(s, ref);
+    sa1_cpu_write(s, 0x00, 0x2200, 0x00);
+    sa1_cpu_write(s, 0x00, 0x2226, 0x80); sa1_dev_write(s, 0x002227, 0x80); sa1_cpu_write(s, 0x00, 0x2228, 0x00);   /* BW-RAM writes enabled, nothing protected */
+    sa1_cpu_write(s, 0x00, 0x2229, 0xff); sa1_dev_write(s, 0x00222a, 0xff);                                        /* I-RAM writes enabled */
+    const uint32_t src = bwk ? 0x400100u : 0x000100u, dst = bwk ? 0x400200u : 0x000200u;   /* SA-1 addresses: BW-RAM bank $40, I-RAM */
+    for (unsigned i = 0; i < 16; i++) { sa1_dev_write(s, src + i, (uint8_t)(0xa0 + i)); sa1_dev_write(s, dst + i, 0x11); }
+    sa1_dev_write(s, 0x002230, (uint8_t)(0x80 | (bwk ? 0x05 : 0x02)));   /* enable, source BW-RAM (1) + dest BW-RAM, or source I-RAM (2) + dest I-RAM */
+    sa1_dev_write(s, 0x002232, (uint8_t)src); sa1_dev_write(s, 0x002233, (uint8_t)(src >> 8)); sa1_dev_write(s, 0x002234, (uint8_t)(src >> 16));
+    sa1_dev_write(s, 0x002238, 16); sa1_dev_write(s, 0x002239, 0);
+    sa1_dev_write(s, 0x002235, (uint8_t)dst);
+    if (bwk) { sa1_dev_write(s, 0x002236, (uint8_t)(dst >> 8));
+               if (side) sa1_dev_cpu_write(s, 0x00, 0x2237, (uint8_t)(dst >> 16)); else sa1_dev_write(s, 0x002237, (uint8_t)(dst >> 16)); }
+    else if (side) sa1_dev_cpu_write(s, 0x00, 0x2236, (uint8_t)(dst >> 8)); else sa1_dev_write(s, 0x002236, (uint8_t)(dst >> 8));
+    while (sa1_dev_dma_active(s)) sa1_dev_dma_byte(s, sa1_dev_dma_clock(s, NULL) + 4);   /* the leaf's transfer, if it started one */
+    unsigned copied = 0;
+    for (unsigned i = 0; i < 16; i++) copied += sa1_dev_read(s, dst + i) == (uint8_t)(0xa0 + i);
+    const int flag = (sa1_dev_read(s, 0x002301) & 0x20) != 0;
+    CHECK(copied == (b == 2 ? 16u : 0u));
+    CHECK(flag);
+    printf("  [behavior %s, timing n/a] same-memory DMA %s from the %s: %u of 16 copied, flag %d\n", b == 0 ? "bsnes" : b == 1 ? "mesence" : "fpga",
+           bwk ? "BW->BW" : "I->I", side ? "S-CPU" : "SA-1", copied, flag);
+    sa1_destroy(s);
+  }
+}
 static void test_behavior(uint8_t *rom, uint8_t *bw) {
   for (int m = 0; m < 2; m++) {
     Sa1 *s = sa1_create(rom, 0x10000, bw, 0x2000);
@@ -174,6 +204,7 @@ int main(void) {
   sa1_destroy(s);
   test_behavior(rom, bw);
   test_jumps(rom, bw);
+  test_same_memory_dma(rom, bw);
   free(rom); free(bw);
   if (g_fail) { fprintf(stderr, "sa1 device interface: %d failures\n", g_fail); return 1; }
   printf("sa1 device interface: ok\n");
