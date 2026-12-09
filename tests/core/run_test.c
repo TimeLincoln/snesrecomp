@@ -56,7 +56,7 @@ static uint8_t *make_rom(uint8_t chipset) {
 static void test_model(const char *model) {
   uint8_t *rom = make_rom(0x00);
   enum { N = 4 };
-  CoreRunOpts o = { N, 8, model };
+  CoreRunOpts o = { .frames = N, .log_head = 8, .model = model };
   CoreRunResult r, r2, r3;
   CHECK(core_run_rom(rom, ROM_SIZE, &o, &r) == 1);
   if (!r.ok) fprintf(stderr, "  [%s] failed: %s\n", model, r.fail);
@@ -95,7 +95,7 @@ static void test_model(const char *model) {
   /* a coprocessor board is not the plain board: refused */
   rom = make_rom(0x35);   /* ROM + coprocessor 3 (SA-1) + RAM + battery */
   rom[0x7fd5] = 0x23;
-  CoreRunOpts o2 = { 1, 0, model };
+  CoreRunOpts o2 = { .frames = 1, .log_head = 0, .model = model };
   CHECK(core_run_rom(rom, ROM_SIZE, &o2, &r) == 0 && !r.ok && r.fail[0]);
   free(rom);
 }

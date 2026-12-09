@@ -1,0 +1,165 @@
+#define _POSIX_C_SOURCE 200809L
+/* The runner entry with the compiled tier (core_run.h; spec I6, 7.5; designs/new-emitter.md): a synthetic ROM (assembled here, no game data) goes
+ * through the new pipeline's build script (tools/newcore_build.py: analyzer --decode-graph, front end, emitter, gcc -shared), the module is loaded
+ * (dlopen) and core_run_rom runs it bound to the plain board's S-CPU: compiled where the module has an entry, interpreted elsewhere (interrupt
+ * entries, hand-backs). The program: native mode, NMI on, a JSR/RTS subroutine with 16-bit arithmetic and a loop, a JSL/RTL routine in bank $01 that
+ * reads ROM data through DB, a wait on a WRAM counter the NMI handler bumps (an interrupt taken while compiled code polls), a DMA to CGRAM and an
+ * APU port write per frame. Checks, bsnes, fpga and mesence:
+ *   - per-instruction publication: the frame checksum, the S-CPU log hash and head, the clock and the step count equal the interpreted run's;
+ *   - most steps run compiled, and the interrupt entries are interpreted (exits "interrupt");
+ *   - merged blocks: the frame checksum, clock and step count equal the interpreted run's;
+ *   - per-field trace lines are identical between the tiers, and the dump of one field lists the steps with their tier;
+ *   - the CLI (--module PATH) prints the interpreted run's frame checksum and the compiled share.
+ * IH_ROOT (the tree) and RC_WORK (a work directory) come from the build; the harness exports the glue (ce_*) the module resolves. */
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include "core_run.h"
+#include "core_compiled.h"
+
+#ifndef IH_ROOT
+#error "IH_ROOT (the source tree) must be defined"
+#endif
+#ifndef RC_WORK
+#error "RC_WORK (a work directory) must be defined"
+#endif
+
+int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
+void RtlApuLock(void) {}
+void RtlApuUnlock(void) {}
+static int g_fail;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
+
+typedef struct Asm { uint8_t *b; uint16_t org; unsigned n; } Asm;
+static uint16_t here(const Asm *a) { return (uint16_t)(a->org + a->n); }
+static void e1(Asm *a, uint8_t x) { a->b[a->n++] = x; }
+static void e2(Asm *a, uint8_t op, uint8_t x) { e1(a, op); e1(a, x); }
+static void e3(Asm *a, uint8_t op, uint16_t x) { e1(a, op); e1(a, (uint8_t)x); e1(a, (uint8_t)(x >> 8)); }
+static void e4(Asm *a, uint8_t op, uint32_t x) { e1(a, op); e1(a, (uint8_t)x); e1(a, (uint8_t)(x >> 8)); e1(a, (uint8_t)(x >> 16)); }
+static void sta(Asm *a, uint8_t v, uint16_t reg) { e2(a, 0xa9, v); e3(a, 0x8d, reg); }
+static void br(Asm *a, uint8_t op, uint16_t to) { e2(a, op, (uint8_t)(to - (here(a) + 2))); }
+
+enum { ROM_SIZE = 0x10000, SUB = 0xa000, NMI = 0xa100, FAR = 0x8000 /* bank $01 */ };   /* $9000: the DMA source */
+static uint8_t *make_rom(void) {
+  uint8_t *rom = calloc(ROM_SIZE, 1);
+  Asm a = { rom, 0x8000, 0 };
+  e1(&a, 0x78); e1(&a, 0x18); e1(&a, 0xfb);                            /* SEI CLC XCE */
+  e2(&a, 0xc2, 0x30); e3(&a, 0xa2, 0x1fff); e1(&a, 0x9a); e2(&a, 0xe2, 0x30);   /* REP #$30 LDX #$1FFF TXS SEP #$30 */
+  e2(&a, 0x64, 0x10); e2(&a, 0x64, 0x11); e2(&a, 0x64, 0x12); e2(&a, 0x64, 0x20); e2(&a, 0x64, 0x21);
+  sta(&a, 0x02, 0x4300); sta(&a, 0x22, 0x4301); sta(&a, 0x00, 0x4304); /* DMA: ROM to $2122 (mode 2) */
+  sta(&a, 0x80, 0x4200);                                               /* NMI on */
+  const uint16_t loop = here(&a);
+  e3(&a, 0x20, SUB);                                                   /* JSR sub */
+  e4(&a, 0x22, 0x010000u | FAR);                                       /* JSL far */
+  const uint16_t wait = here(&a);
+  e2(&a, 0xa5, 0x11); e2(&a, 0xc5, 0x12); br(&a, 0xf0, wait);          /* LDA $11 CMP $12 BEQ wait: the NMI handler bumps $11 */
+  e2(&a, 0x85, 0x12); e2(&a, 0xe6, 0x10);                              /* STA $12 INC $10 */
+  sta(&a, 0x00, 0x2121); sta(&a, 0x00, 0x4302); sta(&a, 0x90, 0x4303); sta(&a, 0x20, 0x4305); sta(&a, 0x00, 0x4306); sta(&a, 0x01, 0x420b);
+  e2(&a, 0xa5, 0x10); e3(&a, 0x8d, 0x2140);                            /* LDA $10 STA $2140 */
+  e3(&a, 0x4c, loop);
+  a.n = SUB - 0x8000;                                                  /* sub: 16-bit add, a counted loop, RTS */
+  e2(&a, 0xc2, 0x20); e2(&a, 0xa5, 0x20); e1(&a, 0x18); e3(&a, 0x69, 0x1234); e2(&a, 0x85, 0x20); e2(&a, 0xe2, 0x20);
+  e2(&a, 0xa2, 0x08); { const uint16_t l = here(&a); e1(&a, 0xca); br(&a, 0xd0, l); }
+  e1(&a, 0x60);
+  a.n = NMI - 0x8000;                                                  /* NMI: PHA LDA $4210 INC $11 PLA RTI */
+  e1(&a, 0x48); e3(&a, 0xad, 0x4210); e2(&a, 0xe6, 0x11); e1(&a, 0x68); e1(&a, 0x40);
+  Asm f = { rom + 0x8000, FAR, 0 };                                    /* bank $01: PHB PHK PLB LDA $8100 EOR $13 STA $7E0013 PLB RTL */
+  e1(&f, 0x8b); e1(&f, 0x4b); e1(&f, 0xab); e3(&f, 0xad, 0x8100); e2(&f, 0x45, 0x13); e4(&f, 0x8f, 0x7e0013u); e1(&f, 0xab); e1(&f, 0x6b);
+  for (unsigned i = 0; i < 32; i++) { rom[0x1000 + i] = (uint8_t)(i * 11 + 3); rom[0x8100 + i] = (uint8_t)(i * 7 + 1); }
+  uint8_t *h = rom + 0x7fc0;
+  memcpy(h, "CORE RUN COMPILED    ", 21);
+  h[0x15] = 0x20; h[0x16] = 0x00; h[0x17] = 0x06; h[0x18] = 0x00; h[0x19] = 0x01; h[0x1a] = 0x00; h[0x1b] = 0x00;   /* LoROM, 64 KiB, no SRAM */
+  rom[0x7ffc] = 0x00; rom[0x7ffd] = 0x80;                              /* reset $8000 */
+  rom[0x7fea] = (uint8_t)NMI; rom[0x7feb] = (uint8_t)(NMI >> 8);       /* native NMI */
+  h[0x1c] = 0xff; h[0x1d] = 0xff; h[0x1e] = 0; h[0x1f] = 0;
+  uint32_t sum = 0; for (unsigned i = 0; i < ROM_SIZE; i++) sum += rom[i];
+  h[0x1e] = (uint8_t)sum; h[0x1f] = (uint8_t)(sum >> 8); h[0x1c] = (uint8_t)~sum; h[0x1d] = (uint8_t)(~sum >> 8);
+  return rom;
+}
+
+static const CeModule *build_module(const uint8_t *rom, char *rom_path, size_t cap) {
+  char out[600], cmd[2000], so[700];
+  mkdir(RC_WORK, 0755);
+  snprintf(rom_path, cap, "%s/rom.sfc", RC_WORK);
+  FILE *f = fopen(rom_path, "wb");
+  if (!f || fwrite(rom, 1, ROM_SIZE, f) != ROM_SIZE) { if (f) fclose(f); fprintf(stderr, "cannot write %s\n", rom_path); return NULL; }
+  fclose(f);
+  snprintf(out, sizeof out, "%s/build", RC_WORK);
+  snprintf(cmd, sizeof cmd, "python3 -I %s/tools/newcore_build.py --rom %s --out-dir %s > %s/build.log 2>&1", IH_ROOT, rom_path, out, RC_WORK);
+  if (system(cmd) != 0) { fprintf(stderr, "build failed: see %s/build.log\n", RC_WORK); return NULL; }
+  snprintf(so, sizeof so, "%s/ce_module.so", out);
+  void *dl = dlopen(so, RTLD_NOW | RTLD_LOCAL);
+  if (!dl) { fprintf(stderr, "dlopen: %s\n", dlerror()); return NULL; }
+  return dlsym(dl, "ce_module");
+}
+
+static char *slurp(FILE *f) {
+  fflush(f); const long n = ftell(f); rewind(f);
+  char *b = calloc((size_t)n + 1, 1);
+  if (b && fread(b, 1, (size_t)n, f) != (size_t)n) b[0] = 0;
+  return b;
+}
+
+static void test_model(const char *model, const uint8_t *rom, const CeModule *mod, const char *rom_path) {
+  enum { N = 8 };
+  CoreRunResult *ri = calloc(1, sizeof *ri), *rc = calloc(1, sizeof *rc), *rm = calloc(1, sizeof *rm);
+  FILE *ti = tmpfile(), *tc = tmpfile(), *dump = tmpfile();
+  CoreRunOpts oi = { .frames = N, .log_head = 32, .model = model }; oi.trace = ti;
+  CHECK(core_run_rom(rom, ROM_SIZE, &oi, ri) == 1 && ri->ok && ri->frames == N && ri->wram[0x10] >= N - 2);
+  CHECK(ri->compiled_steps == 0 && ri->interp_steps == ri->steps);
+  /* compiled, every member published as an instruction: the log entry by entry (its hash) and the end state equal the interpreted run's */
+  CoreRunOpts oc = { .frames = N, .log_head = 32, .model = model }; oc.module = mod; oc.merged = 0; oc.trace = tc; oc.dump_field = 3; oc.dump = dump;
+  CHECK(core_run_rom(rom, ROM_SIZE, &oc, rc) == 1);
+  if (!rc->ok) fprintf(stderr, "  [%s] compiled run failed: %s\n", model, rc->fail);
+  CHECK(rc->ok && rc->frames == N);
+  CHECK(rc->frame_hash == ri->frame_hash && rc->wram_hash == ri->wram_hash && rc->ppu_hash == ri->ppu_hash);
+  CHECK(rc->log_hash == ri->log_hash && rc->log_entries == ri->log_entries && rc->clock == ri->clock && rc->steps == ri->steps);
+  int head_eq = rc->nhead == ri->nhead;   /* field by field (the entries' padding is not part of them) */
+  for (unsigned i = 0; head_eq && i < ri->nhead; i++) {
+    const QmEntry *p = &ri->head[i], *q = &rc->head[i];
+    head_eq = p->start == q->start && p->length == q->length && p->kind == q->kind && p->arg == q->arg && p->reserved == q->reserved;
+  }
+  CHECK(ri->nhead == 32 && head_eq);
+  CHECK(rc->compiled_steps + rc->interp_steps == rc->steps && rc->compiled_steps * 10 > rc->steps * 9);   /* more than 90% compiled */
+  CHECK(rc->exits[CE_EXIT_INTERRUPT] >= N - 2 && rc->exits[CE_EXIT_FAIL] == 0);
+  char *a = slurp(ti), *b = slurp(tc), *d = slurp(dump);
+  CHECK(a && b && a[0] && !strcmp(a, b));                               /* per-field lines: equal between the tiers */
+  CHECK(d && strstr(d, "S c 00") && strstr(d, "S i 00") && strstr(d, "E "));   /* the dumped field: compiled and interpreted steps, entries */
+  /* compiled, blocks merged where they can be: the end state, clock and steps equal */
+  CoreRunOpts om = { .frames = N, .model = model }; om.module = mod; om.merged = 1;
+  CHECK(core_run_rom(rom, ROM_SIZE, &om, rm) == 1 && rm->ok);
+  CHECK(rm->frame_hash == ri->frame_hash && rm->clock == ri->clock && rm->steps == ri->steps && rm->blocks > 0);
+  printf("  [%s] %u frames, %llu steps (%llu compiled), %llu exits to interrupts, merged: %llu blocks %llu members, frame %016llx log %016llx\n", model,
+         rc->frames, (unsigned long long)rc->steps, (unsigned long long)rc->compiled_steps, (unsigned long long)rc->exits[CE_EXIT_INTERRUPT],
+         (unsigned long long)rm->blocks, (unsigned long long)rm->block_members, (unsigned long long)rc->frame_hash, (unsigned long long)rc->log_hash);
+  /* the CLI loads the module itself */
+  FILE *out = tmpfile();
+  char fr[8]; snprintf(fr, sizeof fr, "%u", N);
+  char so[700]; snprintf(so, sizeof so, "%s/build/ce_module.so", RC_WORK);
+  char *argv[] = { "core_run", "--frames", fr, "--model", (char *)model, "--module", so, "--blocks", "0", (char *)rom_path, NULL };
+  CHECK(core_run_main(10, argv, out) == 0);
+  char *o = slurp(out), want[64];
+  snprintf(want, sizeof want, "frame %016llx", (unsigned long long)ri->frame_hash);
+  CHECK(o && strstr(o, want) && strstr(o, "compiled steps "));
+  char *bad[] = { "core_run", "--module", "/nonexistent/module.so", (char *)rom_path, NULL };
+  FILE *nul = fopen("/dev/null", "w"); CHECK(core_run_main(4, bad, nul) == 2); fclose(nul);
+  free(a); free(b); free(d); free(o); fclose(ti); fclose(tc); fclose(dump); fclose(out);
+  free(ri); free(rc); free(rm);
+}
+
+int main(void) {
+  uint8_t *rom = make_rom();
+  char rom_path[600];
+  const CeModule *mod = build_module(rom, rom_path, sizeof rom_path);
+  CHECK(mod != NULL);
+  if (mod) {
+    static const char *const models[] = { "bsnes", "fpga", "mesence" };
+    for (unsigned i = 0; i < 3; i++) test_model(models[i], rom, mod, rom_path);
+  }
+  free(rom);
+  if (g_fail) { fprintf(stderr, "core run (compiled): %d failures\n", g_fail); return 1; }
+  printf("core run (compiled): ok\n");
+  return 0;
+}
