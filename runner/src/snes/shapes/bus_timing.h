@@ -36,7 +36,15 @@ typedef struct Sa1BusTiming {
   uint8_t short_cycle_clocks, hold_from_start, iram_hold_last;
   /* S-CPU DMA slots and DRAM refresh (8-clock slots): the second half of every slot is the S-CPU side's; refresh leaves I-RAM free */
   uint8_t dma_slot_clocks, dma_slot_hold_from, refresh_leaves_iram_free;
+  /* The conflict model (spec 1.3a, per timing model). BUS_CONFLICT_WINDOWS (0): the hold windows above decide (fpga: logic analyzer / MiSTer). BUS_CONFLICT_CPU_ADDRESS: the
+   * bsnes model: no windows; at each conflict test of an SA-1 access (the SA-1's time after the steps so far) the S-CPU's last address (cpu.r.mar, set by bus cycles and DMA/HDMA
+   * transfers, kept through internal cycles, refresh and DMA overhead) is classed with cpu_bwram / cpu_iram / sa1_rom; a conflict adds conflict_step_clocks. An access costs its
+   * conflict-free clocks, then conflict_checks[memory] tests in sequence, each after the clocks so far. The SA-1 sees the S-CPU at its synchronized step ends: a read's is
+   * conflict_cpu_sync_read_lead clocks before its end, any other cycle's at its end, a DMA byte's at 4 and 8. */
+  uint8_t conflict_model, conflict_step_clocks, conflict_cpu_sync_read_lead;
+  uint8_t conflict_checks[4];     /* by BUS_MEM_*: other, ROM, BW-RAM, I-RAM */
 } Sa1BusTiming;
+enum { BUS_CONFLICT_WINDOWS = 0, BUS_CONFLICT_CPU_ADDRESS = 1 };
 
 uint64_t bus_scpu_hash(const ScpuBusTiming *t);
 uint64_t bus_sa1_hash(const Sa1BusTiming *t);
@@ -54,6 +62,13 @@ unsigned bus_sa1_memory(const Sa1BusTiming *t, uint32_t sa1_addr);
 unsigned bus_sa1_cpu_memory(const Sa1BusTiming *t, uint32_t cpu_addr);
 /* SA-1 clocks of a conflict-free access of `memory` (accurate model unless `accurate` is 0). `fetch_miss`: a program fetch whose ROM word is not held. */
 unsigned bus_sa1_clocks(const Sa1BusTiming *t, unsigned memory, int accurate, int fetch, int fetch_miss);
+/* The bsnes conflict model over a list of S-CPU cycles. kind: 0 a read (synchronizes `lead` clocks before its end), 1 a write or an internal cycle (at its end), 2 a DMA byte
+ * (at 4 and 8). `sets`: the cycle sets the address (internal cycles, refresh and DMA overhead do not). */
+typedef struct BusCpuCycle { uint64_t start; uint32_t len; uint32_t addr; uint8_t kind; uint8_t sets; } BusCpuCycle;
+/* The S-CPU's last address as the SA-1 sees it at SA-1 time T: the address set by the first cycle whose synchronized step ends after T (kept from earlier cycles when it sets none). */
+uint32_t bus_sa1_cpu_address_at(const Sa1BusTiming *t, const BusCpuCycle *c, unsigned n, uint64_t T, uint32_t initial);
+/* SA-1 clocks of one access of `memory` starting at SA-1 time `at` (master clocks): the conflict-free cost plus a step per conflict test that finds the S-CPU's address in the same memory. */
+unsigned bus_sa1_access_clocks(const Sa1BusTiming *t, unsigned memory, int fetch, uint64_t at, const BusCpuCycle *c, unsigned n, uint32_t initial);
 /* Whether an S-CPU log entry holds `memory` at some clock of [t0, t1): kind 0 a bus cycle, 1 a DMA/HDMA slot run, 2 a refresh. start/end its span. */
 enum { BUS_ENTRY_CYCLE = 0, BUS_ENTRY_DMA = 1, BUS_ENTRY_REFRESH = 2 };
 int bus_sa1_entry_holds(const Sa1BusTiming *t, unsigned entry_kind, unsigned memory, uint64_t start, uint64_t end, uint64_t t0, uint64_t t1);

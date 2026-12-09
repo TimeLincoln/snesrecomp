@@ -25,7 +25,7 @@ static const ScpuBusTiming s_scpu = {
     { 0x00, 0xbf, 0x6000, 0x7fff, 8, 8 },    /* expansion / cart RAM window */
   },
 };
-static const Sa1BusTiming s_sa1 = {
+static const Sa1BusTiming s_sa1_fpga = {
   .name = "sa1.bus", .master_per_clock = 2,
   .sa1_rom = { { 0x408000u, 0x008000u }, { 0xc00000u, 0xc00000u } },
   .sa1_bwram = { { 0x40e000u, 0x006000u }, { 0xe00000u, 0x400000u }, { 0xf00000u, 0x600000u } },
@@ -37,6 +37,23 @@ static const Sa1BusTiming s_sa1 = {
   .bwram_clocks_in_a_row = 2, .rom_word_clocks_in_a_row = 2,
   .short_cycle_clocks = 4, .hold_from_start = 4, .iram_hold_last = 4,
   .dma_slot_clocks = 8, .dma_slot_hold_from = 4, .refresh_leaves_iram_free = 1,
+};
+
+/* bsnes (sa1/memory.cpp:1-58, rom.cpp:1-7, bwram.cpp:1-6, iram.cpp:1-6, sa1/sa1.cpp:88-91, cpu/memory.cpp, cpu/timing.cpp:53-61): one SA-1 step per ROM read (rom_word_read = rom_fetch_hit = 1;
+ * no word fetch cache), BW-RAM 2, I-RAM 1; conflicts are tested after those steps against the S-CPU's last address (cpu.r.mar): ROM 1 test, BW-RAM 2, I-RAM 2, each +1 step. There are no
+ * hold windows, no in-a-row rule and no DMA-slot or refresh holds: a refresh's steps do not synchronize, so the SA-1 never observes refresh() == 1 and an I-RAM conflict is never
+ * waived. The classes and the other costs are the fpga row's (they agree with the source). Names differ so the two rows are two tables. */
+static const Sa1BusTiming s_sa1_bsnes = {
+  .name = "sa1.bus.bsnes", .master_per_clock = 2,
+  .sa1_rom = { { 0x408000u, 0x008000u }, { 0xc00000u, 0xc00000u } },
+  .sa1_bwram = { { 0x40e000u, 0x006000u }, { 0xe00000u, 0x400000u }, { 0xf00000u, 0x600000u } },
+  .sa1_iram = { { 0x40f800u, 0x000000u }, { 0x40f800u, 0x003000u } },
+  .cpu_bwram = { { 0x40e000u, 0x006000u }, { 0xf00000u, 0x400000u } },
+  .cpu_iram = { { 0x40f800u, 0x003000u } },
+  .rom_data = 1, .rom_word_read = 1, .rom_fetch_hit = 1, .bwram = 2, .iram = 1, .other = 1,
+  .fast_bwram = 2, .fast_other = 1,
+  .conflict_model = BUS_CONFLICT_CPU_ADDRESS, .conflict_step_clocks = 1, .conflict_cpu_sync_read_lead = 4,
+  .conflict_checks = { 0, 1, 2, 2 },
 };
 
 uint64_t bus_scpu_hash(const ScpuBusTiming *t) {
@@ -58,10 +75,14 @@ uint64_t bus_sa1_hash(const Sa1BusTiming *t) {
   const uint8_t v[] = { t->rom_data, t->rom_word_read, t->rom_fetch_hit, t->bwram, t->iram, t->other, t->fast_bwram, t->fast_other, t->bwram_clocks_in_a_row,
                         t->rom_word_clocks_in_a_row, t->short_cycle_clocks, t->hold_from_start, t->iram_hold_last, t->dma_slot_clocks, t->dma_slot_hold_from, t->refresh_leaves_iram_free };
   for (unsigned i = 0; i < sizeof v; i++) h = shape_hash_mix(h, v[i]);
+  if (t->conflict_model) {   /* the conflict model enters only when set: the window rows keep their hash */
+    h = shape_hash_mix(h, t->conflict_model); h = shape_hash_mix(h, t->conflict_step_clocks); h = shape_hash_mix(h, t->conflict_cpu_sync_read_lead);
+    for (unsigned i = 0; i < 4; i++) h = shape_hash_mix(h, t->conflict_checks[i]);
+  }
   return h;
 }
 const ScpuBusTiming *scpu_bus_timing(ShapeRef ref) { (void)ref; return &s_scpu; }
-const Sa1BusTiming *sa1_bus_timing(ShapeRef ref) { (void)ref; return &s_sa1; }
+const Sa1BusTiming *sa1_bus_timing(ShapeRef ref) { return ref == SHAPE_REF_FPGA ? &s_sa1_fpga : &s_sa1_bsnes; }
 uint64_t scpu_bus_timing_hash(ShapeRef ref) { return bus_scpu_hash(scpu_bus_timing(ref)); }
 uint64_t sa1_bus_timing_hash(ShapeRef ref) { return bus_sa1_hash(sa1_bus_timing(ref)); }
 
@@ -110,6 +131,7 @@ unsigned bus_sa1_clocks(const Sa1BusTiming *t, unsigned memory, int accurate, in
   }
 }
 int bus_sa1_entry_holds(const Sa1BusTiming *t, unsigned kind, unsigned memory, uint64_t start, uint64_t end, uint64_t t0, uint64_t t1) {
+  if (t->conflict_model != BUS_CONFLICT_WINDOWS) return 0;   /* the conflict model has no windows: bus_sa1_access_clocks */
   if (kind == BUS_ENTRY_CYCLE) {
     const uint64_t len = end - start;
     const uint64_t from = len <= t->short_cycle_clocks ? start : memory == BUS_MEM_IRAM ? end - t->iram_hold_last : start + t->hold_from_start;
@@ -123,4 +145,24 @@ int bus_sa1_entry_holds(const Sa1BusTiming *t, unsigned kind, unsigned memory, u
     if (from < t1 && t0 < to) return 1;
   }
   return 0;
+}
+
+uint32_t bus_sa1_cpu_address_at(const Sa1BusTiming *t, const BusCpuCycle *c, unsigned n, uint64_t T, uint32_t initial) {
+  uint32_t mar = initial;
+  for (unsigned j = 0; j < n; j++) {
+    if (c[j].sets) mar = c[j].addr;
+    if (c[j].kind == 2) { if (c[j].start + 4 > T) return mar; if (c[j].start + 8 > T) return mar; continue; }
+    const uint64_t sync = c[j].kind == 0 ? c[j].start + c[j].len - t->conflict_cpu_sync_read_lead : c[j].start + c[j].len;
+    if (sync > T) return mar;
+  }
+  return mar;
+}
+unsigned bus_sa1_access_clocks(const Sa1BusTiming *t, unsigned memory, int fetch, uint64_t at, const BusCpuCycle *c, unsigned n, uint32_t initial) {
+  unsigned clocks = bus_sa1_clocks(t, memory, 1, fetch, 1);
+  if (t->conflict_model != BUS_CONFLICT_CPU_ADDRESS) return clocks;
+  for (unsigned i = 0; i < t->conflict_checks[memory & 3]; i++) {
+    const uint64_t now = at + (uint64_t)clocks * t->master_per_clock;
+    if (memory != BUS_MEM_OTHER && bus_sa1_cpu_memory(t, bus_sa1_cpu_address_at(t, c, n, now, initial)) == memory) clocks += t->conflict_step_clocks;
+  }
+  return clocks;
 }

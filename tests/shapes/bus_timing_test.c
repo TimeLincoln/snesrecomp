@@ -19,7 +19,8 @@ int g_tier2_capture_active;
 void tier2_capture_cpu_instruction(uint8_t processor, uint32_t pc, uint8_t mx, uint8_t emulation, unsigned guest_cycles) { (void)processor; (void)pc; (void)mx; (void)emulation; (void)guest_cycles; }
 
 #define PIN_SCPU_BUS_HASH 0x282ee98b14e96b90ull
-#define PIN_SA1_BUS_HASH 0x130036b87ebcf1acull
+#define PIN_SA1_BUS_HASH 0x130036b87ebcf1acull         /* bsnes: pinned after the conflict model (see test_sa1_bsnes) */
+#define PIN_SA1_BUS_FPGA_HASH 0x130036b87ebcf1acull
 
 static int fails;
 static void expect(int ok, const char *what) { if (!ok) { fails++; fprintf(stderr, "FAIL: %s\n", what); } }
@@ -64,7 +65,8 @@ static void test_sa1_classes(ShapeRef ref) {
 }
 
 static void test_sa1_access(ShapeRef ref) {
-  const Sa1BusTiming *t = sa1_bus_timing(ref);
+  const Sa1BusTiming *t = sa1_bus_timing(SHAPE_REF_FPGA);   /* the old core's values live in the fpga row (the bsnes row departs: test_sa1_bsnes) */
+  (void)ref;
   static uint8_t bw[BWRAM_SIZE];
   const int accurate = sa1_timing() == SA1_TIMING_ACCURATE;
   static const uint32_t probe[] = { 0x008000u, 0x00ffffu, 0xc01234u, 0x006000u, 0x400000u, 0x600000u, 0x000000u, 0x0007ffu, 0x003000u, 0x0037ffu, 0x002200u, 0x7e0000u };
@@ -89,7 +91,8 @@ static void test_sa1_access(ShapeRef ref) {
 /* The hold windows: an S-CPU log entry against the free-cycle search of sa1.c (free_cycle: the first SA-1 cycle at or after `from` that the
  * memory is free in), over every phase. */
 static void test_sa1_windows(ShapeRef ref) {
-  const Sa1BusTiming *t = sa1_bus_timing(ref);
+  const Sa1BusTiming *t = sa1_bus_timing(SHAPE_REF_FPGA);
+  (void)ref;
   static uint8_t bw[BWRAM_SIZE];
   static const struct { unsigned len; } lens[] = { {6}, {8}, {12}, {4}, {2} };
   for (unsigned mem = SA1_MEM_ROM; mem <= SA1_MEM_IRAM; mem++)
@@ -112,7 +115,8 @@ static void test_sa1_windows(ShapeRef ref) {
 
 /* DMA/HDMA slot runs and DRAM refresh: the second half of each 8-clock slot is held; refresh leaves I-RAM free. */
 static void test_sa1_slots(ShapeRef ref) {
-  const Sa1BusTiming *t = sa1_bus_timing(ref);
+  const Sa1BusTiming *t = sa1_bus_timing(SHAPE_REF_FPGA);
+  (void)ref;
   static uint8_t bw[BWRAM_SIZE];
   static const struct { unsigned kind, len, ek; } ent[] = { { SA1_CPU_CYCLE_DMA, 24, BUS_ENTRY_DMA }, { SA1_CPU_CYCLE_REFRESH, 40, BUS_ENTRY_REFRESH } };
   for (unsigned e = 0; e < 2; e++)
@@ -130,6 +134,92 @@ static void test_sa1_slots(ShapeRef ref) {
     }
 }
 
+
+/* ------------------------------------------------------------------------------------------------------------------------------------------------
+ * The bsnes row: the SA-1 / S-CPU bus-conflict model and the SA-1's ROM read cost, from the bsnes SOURCE (sa1/memory.cpp:1-58, rom.cpp:1-7, bwram.cpp:1-6,
+ * iram.cpp:1-6, cpu/memory.cpp, cpu/timing.cpp:53-61, cpu/dma.cpp:99-103,152-168, sa1/sa1.cpp:88-91).
+ * Model of the two threads: the S-CPU runs synchronized steps (a read: step<speed-4,1> after setting r.mar, then step<4,0>; a write, an internal cycle: one
+ * step<n,1>; a DMA byte: readA = step<4,1> and step<4,1> with r.mar set before; refresh/HDMA overhead steps are step<..,0>: unsynchronized) and after each
+ * synchronized step resumes the SA-1 when sa1.clock < 0, i.e. when the SA-1's time is behind; each SA-1 step (2 master clocks) resumes the S-CPU when the
+ * SA-1's time has reached the S-CPU's. So at an SA-1 conflict test the S-CPU stands at its first synchronized step end later than the SA-1's time, and
+ * cpu.r.mar is the address of the last bus cycle that started by then (internal cycles keep it). */
+typedef struct { uint64_t start; unsigned len; uint32_t addr; unsigned kind; int sets; } SimCy;   /* kind 0 read, 1 write/internal, 2 DMA byte */
+static void sim_syncs(const SimCy *c, unsigned n, uint64_t *at, uint32_t *mar, unsigned *ns, uint32_t initial) {
+  uint32_t m = initial; unsigned k = 0;
+  for (unsigned j = 0; j < n; j++) {
+    if (c[j].sets) m = c[j].addr;
+    if (c[j].kind == 0) { at[k] = c[j].start + c[j].len - 4; mar[k++] = m; }
+    else if (c[j].kind == 1) { at[k] = c[j].start + c[j].len; mar[k++] = m; }
+    else { at[k] = c[j].start + 4; mar[k++] = m; at[k] = c[j].start + 8; mar[k++] = m; }
+  }
+  *ns = k;
+}
+static uint32_t sim_mar_at(const uint64_t *at, const uint32_t *mar, unsigned ns, uint64_t T, uint32_t initial) {
+  for (unsigned i = 0; i < ns; i++) if (at[i] > T) return mar[i];
+  return ns ? mar[ns - 1] : initial;
+}
+static unsigned sim_steps(unsigned mem, const uint64_t *at, const uint32_t *mar, unsigned ns, uint64_t *T, uint32_t initial, const Sa1BusTiming *t) {
+  /* sa1/memory.cpp:10-58: base steps, then the memory's conflict tests, each evaluated after the steps so far */
+  static const unsigned base[4] = { 1, 1, 2, 1 }, checks[4] = { 0, 1, 2, 2 };   /* other, ROM, BW-RAM, I-RAM */
+  unsigned n = base[mem];
+  *T += 2u * base[mem];
+  for (unsigned i = 0; i < checks[mem]; i++)
+    if (bus_sa1_cpu_memory(t, sim_mar_at(at, mar, ns, *T, initial)) == mem && mem != BUS_MEM_OTHER) { n++; *T += 2; }
+  return n;
+}
+static void test_sa1_bsnes(void) {
+  const Sa1BusTiming *t = sa1_bus_timing(SHAPE_REF_BSNES), *f = sa1_bus_timing(SHAPE_REF_FPGA);
+  /* fields, each with its line */
+  expect(t->conflict_model == BUS_CONFLICT_CPU_ADDRESS && f->conflict_model == BUS_CONFLICT_WINDOWS, "bsnes: conflicts keyed on cpu.r.mar (rom.cpp:2-7, bwram.cpp:2-6, iram.cpp:2-6); fpga: hold windows");
+  expect(t->conflict_checks[BUS_MEM_OTHER] == 0 && t->conflict_checks[BUS_MEM_ROM] == 1 && t->conflict_checks[BUS_MEM_BWRAM] == 2 && t->conflict_checks[BUS_MEM_IRAM] == 2 && t->conflict_step_clocks == 1,
+         "conflict tests per access: ROM 1 (memory.cpp:12-14), BW-RAM 2 (:21-24), I-RAM 2 (:30-33), each +1 SA-1 clock");
+  expect(t->conflict_cpu_sync_read_lead == 4, "the S-CPU is resumed 4 clocks before a read's end (cpu/memory.cpp: step<speed-4,1> then step<4,0>)");
+  expect(t->rom_data == 1 && t->rom_word_read == 1 && t->rom_fetch_hit == 1 && t->bwram == 2 && t->iram == 1 && t->other == 1, "bsnes: one step per ROM read, whatever the access (memory.cpp:12-14)");
+  expect(t->rom_word_clocks_in_a_row == 0 && t->bwram_clocks_in_a_row == 0 && t->short_cycle_clocks == 0 && t->hold_from_start == 0 && t->iram_hold_last == 0 && t->dma_slot_hold_from == 0 &&
+         t->dma_slot_clocks == 0 && t->refresh_leaves_iram_free == 0, "bsnes: no hold windows, no in-a-row rule (the conflict model replaces them); a refresh is never seen in state 1 (its steps do not synchronize)");
+  expect(bus_sa1_clocks(t, BUS_MEM_ROM, 1, 1, 1) == 1 && bus_sa1_clocks(t, BUS_MEM_ROM, 1, 1, 0) == 1 && bus_sa1_clocks(t, BUS_MEM_ROM, 1, 0, 0) == 1, "ROM read cost 1 (miss, hit, data)");
+  expect(f->rom_word_read == 2 && f->rom_fetch_hit == 1 && f->hold_from_start == 4 && f->conflict_checks[BUS_MEM_ROM] == 0, "fpga keeps its values");
+  expect(bus_sa1_entry_holds(t, BUS_ENTRY_CYCLE, BUS_MEM_ROM, 1000, 1008, 1000, 1008) == 0 && bus_sa1_entry_holds(f, BUS_ENTRY_CYCLE, BUS_MEM_ROM, 1000, 1008, 1000, 1008) == 1, "bsnes has no windows; fpga does");
+  /* classes of the S-CPU's last address are the conflict regions of the source */
+  for (uint32_t a = 0; a < 0x1000000u; a += 0x1d3) {
+    const unsigned c = bus_sa1_cpu_memory(t, a);
+    const int rom = (a & 0x408000) == 0x008000 || (a & 0xc00000) == 0xc00000;
+    const int bw = (a & 0x40e000) == 0x006000 || (a & 0xf00000) == 0x400000;
+    const int ir = (a & 0x40f800) == 0x003000;
+    if (c != (rom ? BUS_MEM_ROM : bw ? BUS_MEM_BWRAM : ir ? BUS_MEM_IRAM : BUS_MEM_OTHER)) { fprintf(stderr, "%06x: class %u\n", a, c); expect(0, "conflict regions = rom.cpp:3-4, bwram.cpp:4-5, iram.cpp:4"); break; }
+  }
+  /* random S-CPU cycle lists and SA-1 accesses: the table's evaluation equals the two-thread model */
+  static const uint32_t addrs[] = { 0x008000, 0x80ffff, 0xc01234, 0x006000, 0x407fff, 0x7e1234, 0x000100, 0x003000, 0x0037ff, 0x002100, 0x004016, 0x420b00, 0x00d000 };
+  unsigned conflicts = 0, accesses = 0;
+  uint64_t rng = 0x1234567ull;
+#define RND(n) (rng = rng * 6364136223846793005ull + 1442695040888963407ull, (unsigned)((rng >> 33) % (n)))
+  for (unsigned it = 0; it < 20000; it++) {
+    SimCy c[24]; const unsigned n = 2 + RND(22); uint64_t at0 = 5000;
+    for (unsigned j = 0; j < n; j++) {
+      static const unsigned lens[3] = { 6, 8, 12 };
+      c[j].kind = RND(5) == 0 ? 2 : RND(2) ? 0 : 1; c[j].len = c[j].kind == 2 ? 8 : lens[RND(3)]; c[j].start = at0; at0 += c[j].len;
+      c[j].addr = addrs[RND(sizeof addrs / sizeof *addrs)]; c[j].sets = c[j].kind == 1 ? RND(3) == 0 : 1;   /* internal cycles do not set it */
+    }
+    uint64_t sat[64]; uint32_t smar[64]; unsigned ns; const uint32_t initial = 0x00ffff;
+    sim_syncs(c, n, sat, smar, &ns, initial);
+    BusCpuCycle bc[24];
+    for (unsigned j = 0; j < n; j++) bc[j] = (BusCpuCycle){ c[j].start, c[j].len, c[j].addr, (uint8_t)c[j].kind, (uint8_t)c[j].sets };
+    uint64_t T = 5000 + 2 * RND(30);
+    for (unsigned a = 0; a < 3 && T < at0 - 20; a++) {
+      const unsigned mem = RND(4), fetch = RND(2);
+      const uint64_t T0 = T;
+      uint64_t Tm = T; const unsigned want = sim_steps(mem, sat, smar, ns, &Tm, initial, t);
+      const unsigned got = bus_sa1_access_clocks(t, mem, fetch, T0, bc, n, initial);
+      expect(got == want, "SA-1 access clocks with conflicts = the two-thread model");
+      if (got != want) { fprintf(stderr, "mem %u at %" PRIu64 ": model %u table %u\n", mem, T0, want, got); return; }
+      accesses++; if (got > (mem == BUS_MEM_BWRAM ? 2u : 1u)) conflicts++;
+      T = Tm;
+    }
+    for (unsigned q = 0; q < 8; q++) { const uint64_t TT = 5000 + RND((unsigned)(at0 - 5000)); expect(bus_sa1_cpu_address_at(t, bc, n, TT, initial) == sim_mar_at(sat, smar, ns, TT, initial), "S-CPU address seen at an SA-1 time"); }
+  }
+  expect(accesses > 20000 && conflicts > 3000, "the random cases reach conflicts");
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "dump")) { dump(); return 0; }
   const ShapeRef ref = getenv("SNESRECOMP_TIMING_REF") && !strcmp(getenv("SNESRECOMP_TIMING_REF"), "fpga") ? SHAPE_REF_FPGA : SHAPE_REF_BSNES;
@@ -138,12 +228,13 @@ int main(int argc, char **argv) {
   test_sa1_access(ref);
   test_sa1_windows(ref);
   test_sa1_slots(ref);
+  test_sa1_bsnes();
   device_shape_registry_clear();
   expect(scpu_bus_timing_register() == 0 && sa1_bus_timing_register() == 0, "register bus tables");
   const QmShapeTable *a = device_shape_find("scpu", ref, QM_SHAPE_BUS), *b = device_shape_find("sa1", ref, QM_SHAPE_BUS);
   expect(a && b && a->hash == scpu_bus_timing_hash(ref) && b->hash == sa1_bus_timing_hash(ref), "descriptors per device and reference");
   fprintf(stderr, "bus hashes scpu %016" PRIx64 " sa1 %016" PRIx64 "\n", scpu_bus_timing_hash(ref), sa1_bus_timing_hash(ref));
-  expect(scpu_bus_timing_hash(SHAPE_REF_BSNES) == PIN_SCPU_BUS_HASH && sa1_bus_timing_hash(SHAPE_REF_BSNES) == PIN_SA1_BUS_HASH, "the bus table hashes are pinned");
+  expect(scpu_bus_timing_hash(SHAPE_REF_BSNES) == PIN_SCPU_BUS_HASH && sa1_bus_timing_hash(SHAPE_REF_BSNES) == PIN_SA1_BUS_HASH && sa1_bus_timing_hash(SHAPE_REF_FPGA) == PIN_SA1_BUS_FPGA_HASH, "the bus table hashes are pinned");
   if (fails) return 1;
   printf("bus_timing_test (%s, sa1 %s): PASS\n", shape_ref_name(ref), sa1_timing() == SA1_TIMING_ACCURATE ? "accurate" : sa1_timing() == SA1_TIMING_HYBRID ? "hybrid" : "fast");
   return 0;
