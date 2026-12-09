@@ -78,7 +78,7 @@ typedef struct CeCtx {
   CoreBridge br;
   CoreSched *s; CoreMember *mem; CoreScpu *c; Interp816 *cpu;
   const CeModule *mod;
-  int bm;                             /* the index in mod->model of the first model whose interpreter variant the S-CPU runs */
+  int bm;                             /* the index in mod->model of the S-CPU's behavior model (ce_module_match) */
   uint64_t limit;                     /* what the one compare reads: the scheduler's next value, or 0 when the next edge must look */
   int publish_blocks;                 /* 1 (default): blocks entered at their head may run merged; 0: every member is published as an instruction */
   /* the member in progress */
@@ -103,8 +103,14 @@ typedef struct CeCtx {
   CeStats st;
 } CeCtx;
 
-/* Bind a module to the S-CPU `c` on scheduler `s` (member `m`): the bridge, the behavior model (by the interpreter's variant name), the bus
- * wrapper that tracks writes into the module's ranges, the block bounds. 0 on failure (ABI, unknown behavior model, no memory). */
+/* The module's model for the S-CPU `c` (spec 6.9, 6.14: by pair and table hash, never by interp816's variant name): the module must list the pair
+ * of the S-CPU's table (its behavior and timing models' names) with the hash that table has in this build, hold the behavior model in its model
+ * list (a pinned build: as its pinned model) and run it on the interpreter variant the S-CPU runs. Returns the model's index (CeCtx.bm), or -1 with
+ * one line in `why` naming the module's pair(s) and the run's. */
+int ce_module_match(const CeModule *mod, const CoreScpu *c, char *why, size_t n);
+/* Bind a module to the S-CPU `c` on scheduler `s` (member `m`): the bridge, the behavior model (ce_module_match), the bus wrapper that tracks writes
+ * into the module's ranges, the block bounds. 0 on failure (ABI, a pair the module was not built for (core_fail with ce_module_match's line), no
+ * memory). The runner checks ce_module_match first and runs interpreted on a mismatch (core_run.h). */
 int ce_bind(CeCtx *x, const CeModule *mod, CoreSched *s, CoreMember *m, CoreScpu *c);
 void ce_unbind(CeCtx *x);
 /* Tracked code in WRAM (designs/core-capture.md §3.3): the bitmap of tracked WRAM bytes, and the notify for a write onto one (off: the WRAM

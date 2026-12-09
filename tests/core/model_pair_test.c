@@ -120,6 +120,55 @@ static void test_run(const char *model, const char *behavior, const char *timing
   free(ri); free(rc); free(rm);
 }
 
+/* Binding by pair and table hash (spec 6.9, 6.14; fix/module-pair-bind): the runner binds a module only under a (behavior, timing) pair the module lists, with
+ * the hash its table has in this build. A module without the run's pair (a module of the bsnes behavior run under fpga: the same interpreter variant, another
+ * execution model), or with a stale table hash, is refused: one log line naming both pairs, and the run is interpreted (equal to the interpreted run, no
+ * compiled step). A matching module binds (no refusal line). */
+static char g_info[1024]; static unsigned g_ninfo;
+static void on_info(const char *m) { if (strstr(m, "compiled:")) { g_ninfo++; snprintf(g_info, sizeof g_info, "%s", m); } }
+static void refused_run(const char *what, const char *model, const CeModule *mod, const uint8_t *rom, const char *want1, const char *want2) {
+  enum { N = 3 };
+  CoreRunResult *ri = calloc(1, sizeof *ri), *rc = calloc(1, sizeof *rc);
+  CoreRunOpts oi = { .frames = N, .model = model }, oc = oi;
+  oc.module = mod;
+  g_ninfo = 0; g_info[0] = 0;
+  core_set_info_handler(on_info);
+  CHECK(core_run_rom(rom, ROM_SIZE, &oi, ri) == 1 && ri->ok);
+  CHECK(core_run_rom(rom, ROM_SIZE, &oc, rc) == 1 && rc->ok);
+  core_set_info_handler(NULL);
+  const int fell_back = rc->compiled_steps == 0 && rc->interp_steps == rc->steps;
+  const int equal = rc->frame_hash == ri->frame_hash && rc->log_hash == ri->log_hash && rc->clock == ri->clock && rc->steps == ri->steps;
+  if (!fell_back) fprintf(stderr, "  [%s under %s] the module was bound: %llu compiled steps\n", what, model, (unsigned long long)rc->compiled_steps);
+  CHECK(fell_back && equal);
+  if (g_ninfo != 1 || !strstr(g_info, want1) || !strstr(g_info, want2)) fprintf(stderr, "  [%s under %s] log lines %u, last \"%s\" (want \"%s\" and \"%s\")\n", what, model, g_ninfo, g_info, want1, want2);
+  CHECK(g_ninfo == 1 && strstr(g_info, want1) && strstr(g_info, want2));
+  printf("  [%s under %s] refused, interpreted: %llu steps, frame %016llx = interpreted; log: %s\n", what, model, (unsigned long long)rc->steps, (unsigned long long)rc->frame_hash, g_info);
+  free(ri); free(rc);
+}
+static void test_binding(const CeModule *mod, const uint8_t *rom) {
+  CHECK(mod->npair == 9 && mod->pair != NULL);
+  if (mod->npair != 9 || !mod->pair) return;
+  /* a matching module binds: no refusal line, the run mostly compiled */
+  {
+    CoreRunResult *rc = calloc(1, sizeof *rc); CoreRunOpts oc = { .frames = 2, .model = "fpga", .module = mod };
+    g_ninfo = 0; core_set_info_handler(on_info);
+    CHECK(core_run_rom(rom, ROM_SIZE, &oc, rc) == 1 && rc->ok && rc->compiled_steps * 10 > rc->steps * 9);
+    core_set_info_handler(NULL);
+    CHECK(g_ninfo == 0);
+    free(rc);
+  }
+  /* the module of the bsnes behavior only (its pairs (bsnes, *)) under fpga: same interpreter variant, another execution model */
+  CePair only[9]; unsigned n = 0;
+  for (unsigned i = 0; i < mod->npair; i++) if (!strcmp(mod->pair[i].behavior, "bsnes")) only[n++] = mod->pair[i];
+  CeModule bs = *mod; bs.pair = only; bs.npair = n;
+  refused_run("bsnes module", "fpga", &bs, rom, "(fpga, fpga)", "(bsnes, bsnes)");
+  /* a stale table hash: the module's (bsnes, bsnes) row names a table this build does not have */
+  CePair stale[9]; memcpy(stale, mod->pair, sizeof stale);
+  for (unsigned i = 0; i < 9; i++) if (!strcmp(stale[i].behavior, "bsnes") && !strcmp(stale[i].timing, "bsnes")) stale[i].hash ^= 1;
+  CeModule st = *mod; st.pair = stale;
+  refused_run("stale hash", "bsnes", &st, rom, "(bsnes, bsnes)", "hash");
+}
+
 int main(void) {
   static const char *const models[] = { "bsnes", "fpga", "mesence" };
   const char *before = getenv("SNESRECOMP_BEHAVIOR");
@@ -130,6 +179,7 @@ int main(void) {
   const CeModule *mod = build_module(rom, rom_path, sizeof rom_path, "pair", NULL);
   CHECK(mod != NULL);
   if (mod) {
+    test_binding(mod, rom);
     for (unsigned i = 0; i < 3; i++) test_run(models[i], models[i], models[i], rom, mod, rom_path);
     const char *after = getenv("SNESRECOMP_BEHAVIOR");
     CHECK((!keep && !after) || (keep && after && !strcmp(keep, after)));   /* the named models left the process's switch as it was */

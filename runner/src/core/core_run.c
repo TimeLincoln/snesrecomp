@@ -203,7 +203,10 @@ CoreRunSession *core_run_open(const uint8_t *rom, size_t len, const CoreRunOpts 
   ss->k = (RunCtx){ o, r, b, c, p, a, NULL, s, &ss->cc, &ss->pc, &ss->ac, o->log_head < CORE_RUN_MAX_HEAD ? o->log_head : CORE_RUN_MAX_HEAD, w, w ? &ss->wc : NULL, 0, 0, NULL };
   RunCtx *k = &ss->k;
   step_end(k);
-  if (o->module) {   /* the compiled tier: bound to the S-CPU (its bus wrapped for write tracking; the bridge on the S-CPU's member) */
+  char why[600];
+  if (o->module && ce_module_match(o->module, c, why, sizeof why) < 0) {   /* spec 6.9, 6.14: a module of another pair, or of other tables, is never bound */
+    core_info(why); snprintf(r->module_refused, sizeof r->module_refused, "%s", why);
+  } else if (o->module) {   /* the compiled tier: bound to the S-CPU (its bus wrapped for write tracking; the bridge on the S-CPU's member) */
     k->x = calloc(1, sizeof *k->x);
     if (!k->x || !ce_bind(k->x, o->module, s, &s->member[0], c)) { free(k->x); k->x = NULL; on_fail("compiled: the module could not be bound"); }
     else {

@@ -79,24 +79,59 @@ static void limit_refresh(CeCtx *x) {
   x->limit = (c->irqWanted || c->nmiWanted || x->exit_req || x->stop) ? 0 : x->s->next;
 }
 
+/* the module's pairs, for the refusal line: "(b, t) ..." (the first few) */
+static void pairs_text(const CeModule *mod, char *buf, size_t n) {
+  size_t w = 0; buf[0] = 0;
+  for (uint32_t i = 0; i < mod->npair && w + 1 < n; i++) {
+    const int k = snprintf(buf + w, n - w, "%s(%s, %s)", i ? " " : "", mod->pair[i].behavior, mod->pair[i].timing);
+    if (k < 0) break;
+    w += (size_t)k;
+  }
+  if (!mod->npair) snprintf(buf, n, "no pair");
+}
+int ce_module_match(const CeModule *mod, const CoreScpu *c, char *why, size_t n) {
+  const char *bn = shape65_behavior(c->table)->name, *tn = shape65_timing(c->table)->name;
+  const uint64_t h = shape65_hash(c->table);
+  const char *name = mod->name ? mod->name : "?";
+  char have[400];
+  const CePair *p = NULL;
+  for (uint32_t i = 0; i < mod->npair && !p; i++) if (!strcmp(mod->pair[i].behavior, bn) && !strcmp(mod->pair[i].timing, tn)) p = &mod->pair[i];
+  if (!p) {
+    pairs_text(mod, have, sizeof have);
+    snprintf(why, n, "compiled: bind refused for module %s: built for %s; the run is (%s, %s) table %016llx: running interpreted", name, have, bn, tn, (unsigned long long)h);
+    return -1;
+  }
+  if (p->hash != h) {
+    snprintf(why, n, "compiled: bind refused for module %s: its (%s, %s) table hash %016llx, the run's (%s, %s) table hash %016llx (the tables changed since the build): "
+             "running interpreted", name, p->behavior, p->timing, (unsigned long long)p->hash, bn, tn, (unsigned long long)h);
+    return -1;
+  }
+  int bm = -1;
+  for (uint32_t i = 0; i < mod->nmodel && bm < 0; i++) if (!strcmp(mod->model[i], bn)) bm = (int)i;
+  const char *ops = c->cpu && c->cpu->ops ? c->cpu->ops->name : "bsnes";
+  if (bm < 0 || strcmp(mod->variant[bm], ops)) {
+    snprintf(why, n, "compiled: bind refused for module %s: its behavior model %s %s; the run is (%s, %s) on the %s interpreter variant: running interpreted", name, bn,
+             bm < 0 ? "has no code" : "runs another interpreter variant", bn, tn, ops);
+    return -1;
+  }
+  if (mod->pin >= 0 && mod->pin != bm) {   /* a pinned build holds one model's bodies */
+    snprintf(why, n, "compiled: bind refused for module %s: pinned to behavior model %s (pairs (%s, *)); the run is (%s, %s): running interpreted", name,
+             (uint32_t)mod->pin < mod->nmodel ? mod->model[mod->pin] : "?", (uint32_t)mod->pin < mod->nmodel ? mod->model[mod->pin] : "?", bn, tn);
+    return -1;
+  }
+  return bm;
+}
+
 int ce_bind(CeCtx *x, const CeModule *mod, CoreSched *s, CoreMember *m, CoreScpu *c) {
   memset(x, 0, sizeof *x);
   if (!mod || mod->abi != CE_ABI) return 0;
+  char why[600];
+  const int bm = ce_module_match(mod, c, why, sizeof why);
+  if (bm < 0) { core_fail(why); return 0; }   /* the bind of a mismatched module is an error; the runner checks first and runs interpreted */
   x->mod = mod; x->s = s; x->mem = m; x->c = c; x->cpu = c->cpu;
   x->publish_blocks = 1;   /* blocks entered at their head publish merged (tier test: equal span by span on every pair) */
   core_bridge_init(&x->br, s, m, c);
-  const char *beh = c->cpu->ops ? c->cpu->ops->name : "bsnes";
-  x->bm = -1;
-  for (uint32_t i = 0; i < mod->nmodel && x->bm < 0; i++) if (!strcmp(mod->variant[i], beh)) x->bm = (int)i;
-  if (mod->nmodel == 0) x->bm = 0;
-  if (x->bm < 0) { core_fail("compiled: the module has no code for the active behavior model"); return 0; }
-  if (mod->pin >= 0 && ((uint32_t)mod->pin >= mod->nmodel || strcmp(mod->variant[mod->pin], beh))) {   /* a pinned build holds one variant's bodies */
-    char msg[160];
-    snprintf(msg, sizeof msg, "compiled: bind refused: the module is pinned to behavior model %s, the S-CPU runs the %s variant",
-             (uint32_t)mod->pin < mod->nmodel ? mod->model[mod->pin] : "?", beh);   /* beh: the interpreter variant */
-    core_fail(msg);
-    return 0;
-  }
+  x->bm = bm;
   x->gen = calloc(mod->nrange + 1, sizeof *x->gen); x->gen_ok = calloc(mod->nrange + 1, sizeof *x->gen_ok);
   x->woff = calloc(mod->nrange + 1, sizeof *x->woff); x->code_bits = calloc(0x20000 / 8, 1);
   x->mrec = calloc(CE_MAX_BLOCK_MEMBERS, sizeof *x->mrec); x->mdef_member = calloc(CE_MAX_BLOCK_MEMBERS, sizeof *x->mdef_member);

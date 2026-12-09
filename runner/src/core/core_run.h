@@ -24,6 +24,9 @@
  * "failed: <message> at clock C pc P" when a core_fail stopped it. Exit status 0 (N frames, no core_fail), 1 (stopped by a core_fail), 2 (bad
  * arguments, unreadable ROM, not a plain board, a module that cannot be loaded).
  *
+ * Binding (spec 6.9, 6.14): the module is bound only when it lists the run's (behavior, timing) pair with the hash the pair's 65816 table has in this
+ * build (ce_module_match); otherwise one log line (core_info: "compiled: bind refused for module M: ...", both pairs named; also
+ * CoreRunResult.module_refused) and the run is interpreted. A mismatched module is never bound silently.
  * The compiled tier (designs/new-emitter.md; spec I6, 7.5): with a module (CoreRunOpts.module; CLI --module PATH.so[:SYMBOL], default symbol ce_module,
  * built by tools/newcore_build.py; the executable must export the glue, ce_*) the S-CPU runs the module where it has an entry for the state
  * (ce_can_enter) and the interpreter's step elsewhere: interrupt entries and every hand-back. Field ends are seen at every compiled member's end (the
@@ -92,6 +95,7 @@ typedef struct CoreRunResult {
   unsigned drawer_fields, drawer_failed; uint64_t drawer_verify_lines, drawer_mismatch_lines;
   unsigned drawer_first_field, drawer_first_line, drawer_first_x; uint32_t drawer_first_software, drawer_first_drawer;
   uint64_t capture_classes[CORE_RUN_CAPTURE_CLASSES];   /* with the capture: interpreted steps per class (core_capture.h CAP_C_*) */
+  char module_refused[600];  /* a module was given but not bound (ce_module_match: another pair, or tables changed since its build): the log line; the run is interpreted */
   uint8_t wram[0x20000];
   uint16_t cgram[0x100];
 } CoreRunResult;
