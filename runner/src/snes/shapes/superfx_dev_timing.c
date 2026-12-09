@@ -1,0 +1,75 @@
+#include "superfx_dev_timing.h"
+
+/* Entry layout: the value is `length` (master clocks, or a flag/count for the rows marked DEV_U_COUNT). Rows are per-reference
+ * arrays because the two references differ in most of them; entries equal in both are listed with equal values. */
+static const DevEntry s_bsnes[SFX_E_COUNT] = {
+  [SFX_E_START_DELAY_C0] = { SFX_E_START_DELAY_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "start_delay_c0", "core: superfx.c:superfx_cpu_write_io:819 (fpga: clock_credit -= clsr ? 2 : 3; measured by superfx_dev_timing_test)" },
+  [SFX_E_START_DELAY_C1] = { SFX_E_START_DELAY_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "start_delay_c1", "as above" },
+  [SFX_E_ACCESS_C0] = { SFX_E_ACCESS_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, "access_c0", "measured: superfx_dev_timing_test (uncached fetch consumed clocks); superfx_core.inc:read_opcode:98" },
+  [SFX_E_ACCESS_C1] = { SFX_E_ACCESS_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, "access_c1", "as above" },
+  [SFX_E_CACHE_HIT_C0] = { SFX_E_CACHE_HIT_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, "cache_hit_c0", "measured: superfx_dev_timing_test; superfx_core.inc:read_opcode:88" },
+  [SFX_E_CACHE_HIT_C1] = { SFX_E_CACHE_HIT_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, "cache_hit_c1", "as above" },
+  [SFX_E_CACHE_FILL_C0] = { SFX_E_CACHE_FILL_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 96, 0, 0, 0, 0, 0, 0, "cache_fill_c0", "measured: superfx_dev_timing_test (docs/TIMING_REFERENCE.md: 100 / 82 on the FPGA, tests/superfx/fpga_microtests.txt); superfx_core.inc:read_opcode:79" },
+  [SFX_E_CACHE_FILL_C1] = { SFX_E_CACHE_FILL_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 80, 0, 0, 0, 0, 0, 0, "cache_fill_c1", "as above" },
+  [SFX_E_CACHE_FILL_OVERHEAD_C0] = { SFX_E_CACHE_FILL_OVERHEAD_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "cache_fill_overhead_c0", "measured: superfx_dev_timing_test (fill difference); superfx_core.inc:read_opcode:84" },
+  [SFX_E_CACHE_FILL_OVERHEAD_C1] = { SFX_E_CACHE_FILL_OVERHEAD_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "cache_fill_overhead_c1", "as above" },
+  [SFX_E_ROMBUF_LATENCY_C0] = { SFX_E_ROMBUF_LATENCY_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, "rombuf_latency_c0", "measured: superfx_dev_timing_test (romcl after update_rom_buffer); superfx_core.inc:update_rom_buffer:33" },
+  [SFX_E_ROMBUF_LATENCY_C1] = { SFX_E_ROMBUF_LATENCY_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, "rombuf_latency_c1", "as above" },
+  [SFX_E_ROMBUF_CPU_R14] = { SFX_E_ROMBUF_CPU_R14, DEV_A_GSU_CLOCK, DEV_U_COUNT, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, "rombuf_cpu_r14", "measured: superfx_dev_timing_test (S-CPU write of R14 leaves romcl set / clear); superfx.c:superfx_cpu_write_io:816" },
+  [SFX_E_ROM_FETCH_OVERLAP] = { SFX_E_ROM_FETCH_OVERLAP, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "rom_fetch_overlap", "constant: superfx_core.inc:read_opcode:94 (fpga: 4 clocks after sync_rom; bsnes: a normal access, 0 here)" },
+  [SFX_E_RAM_LOAD_WORD_C0] = { SFX_E_RAM_LOAD_WORD_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "ram_load_word_c0", "measured: superfx_dev_timing_test (ram_load_stall); superfx_core.inc:ram_load_stall:73" },
+  [SFX_E_RAM_LOAD_WORD_C1] = { SFX_E_RAM_LOAD_WORD_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "ram_load_word_c1", "as above" },
+  [SFX_E_RAM_LOAD_BYTE_C0] = { SFX_E_RAM_LOAD_BYTE_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "ram_load_byte_c0", "as above" },
+  [SFX_E_RAM_LOAD_BYTE_C1] = { SFX_E_RAM_LOAD_BYTE_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "ram_load_byte_c1", "as above" },
+  [SFX_E_RAM_STORE_STALL_C0] = { SFX_E_RAM_STORE_STALL_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "ram_store_stall_c0", "measured: superfx_dev_timing_test (write_ram_buffer); superfx_core.inc:write_ram_buffer:40" },
+  [SFX_E_RAM_STORE_STALL_C1] = { SFX_E_RAM_STORE_STALL_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "ram_store_stall_c1", "as above" },
+  [SFX_E_RAM_STORE_BUSY_C0] = { SFX_E_RAM_STORE_BUSY_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, "ram_store_busy_c0", "measured: superfx_dev_timing_test (ramcl after the store); superfx_core.inc:write_ram_buffer:45,53 (bsnes: busy, no stall at issue)" },
+  [SFX_E_RAM_STORE_BUSY_C1] = { SFX_E_RAM_STORE_BUSY_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, "ram_store_busy_c1", "as above" },
+  [SFX_E_PLOT_PLANE_C0] = { SFX_E_PLOT_PLANE_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, "plot_plane_c0", "measured: superfx_dev_timing_test (flush_pixel); superfx_core.inc:flush_pixel:136" },
+  [SFX_E_PLOT_PLANE_C1] = { SFX_E_PLOT_PLANE_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, "plot_plane_c1", "as above" },
+  [SFX_E_PLOT_BACKGROUND] = { SFX_E_PLOT_BACKGROUND, DEV_A_GSU_CLOCK, DEV_U_COUNT, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "plot_background", "measured: superfx_dev_timing_test (bsnes charges the plane accesses at the flush, fpga sets ramcl); superfx_core.inc:flush_pixel:150" },
+  [SFX_E_RPIX_EXTRA_C0] = { SFX_E_RPIX_EXTRA_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "rpix_extra_c0", "measured: superfx_dev_timing_test; superfx_core.inc:rpix:182" },
+  [SFX_E_RPIX_EXTRA_C1] = { SFX_E_RPIX_EXTRA_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "rpix_extra_c1", "as above" },
+  [SFX_E_STOP_IRQ] = { SFX_E_STOP_IRQ, DEV_A_GSU_CLOCK, DEV_U_COUNT, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "stop_irq", "measured: superfx_dev_timing_test (G clear and irq_pending set after the STOP instruction); superfx_core.inc:instruction:196" },
+};
+static const DevEntry s_fpga[SFX_E_COUNT] = {
+  [SFX_E_START_DELAY_C0] = { SFX_E_START_DELAY_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 3, 0, 0, 0, 0, 0, 0, "start_delay_c0", "core: superfx.c:superfx_cpu_write_io:819 (fpga: clock_credit -= clsr ? 2 : 3; measured by superfx_dev_timing_test)" },
+  [SFX_E_START_DELAY_C1] = { SFX_E_START_DELAY_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 2, 0, 0, 0, 0, 0, 0, "start_delay_c1", "as above" },
+  [SFX_E_ACCESS_C0] = { SFX_E_ACCESS_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, "access_c0", "measured: superfx_dev_timing_test (uncached fetch consumed clocks); superfx_core.inc:read_opcode:98" },
+  [SFX_E_ACCESS_C1] = { SFX_E_ACCESS_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, "access_c1", "as above" },
+  [SFX_E_CACHE_HIT_C0] = { SFX_E_CACHE_HIT_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, "cache_hit_c0", "measured: superfx_dev_timing_test; superfx_core.inc:read_opcode:88" },
+  [SFX_E_CACHE_HIT_C1] = { SFX_E_CACHE_HIT_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, "cache_hit_c1", "as above" },
+  [SFX_E_CACHE_FILL_C0] = { SFX_E_CACHE_FILL_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 100, 0, 0, 0, 0, 0, 0, "cache_fill_c0", "measured: superfx_dev_timing_test (docs/TIMING_REFERENCE.md: 100 / 82 on the FPGA, tests/superfx/fpga_microtests.txt); superfx_core.inc:read_opcode:79" },
+  [SFX_E_CACHE_FILL_C1] = { SFX_E_CACHE_FILL_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 82, 0, 0, 0, 0, 0, 0, "cache_fill_c1", "as above" },
+  [SFX_E_CACHE_FILL_OVERHEAD_C0] = { SFX_E_CACHE_FILL_OVERHEAD_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 4, 0, 0, 0, 0, 0, 0, "cache_fill_overhead_c0", "measured: superfx_dev_timing_test (fill difference); superfx_core.inc:read_opcode:84" },
+  [SFX_E_CACHE_FILL_OVERHEAD_C1] = { SFX_E_CACHE_FILL_OVERHEAD_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 2, 0, 0, 0, 0, 0, 0, "cache_fill_overhead_c1", "as above" },
+  [SFX_E_ROMBUF_LATENCY_C0] = { SFX_E_ROMBUF_LATENCY_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 12, 0, 0, 0, 0, 0, 0, "rombuf_latency_c0", "measured: superfx_dev_timing_test (romcl after update_rom_buffer); superfx_core.inc:update_rom_buffer:33" },
+  [SFX_E_ROMBUF_LATENCY_C1] = { SFX_E_ROMBUF_LATENCY_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 8, 0, 0, 0, 0, 0, 0, "rombuf_latency_c1", "as above" },
+  [SFX_E_ROMBUF_CPU_R14] = { SFX_E_ROMBUF_CPU_R14, DEV_A_GSU_CLOCK, DEV_U_COUNT, 0, DEV_F_PER_REF, 0, 0, 0, 0, 0, 0, 0, 0, 0, "rombuf_cpu_r14", "measured: superfx_dev_timing_test (S-CPU write of R14 leaves romcl set / clear); superfx.c:superfx_cpu_write_io:816" },
+  [SFX_E_ROM_FETCH_OVERLAP] = { SFX_E_ROM_FETCH_OVERLAP, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 4, 0, 0, 0, 0, 0, 0, "rom_fetch_overlap", "constant: superfx_core.inc:read_opcode:94 (fpga: 4 clocks after sync_rom; bsnes: a normal access, 0 here)" },
+  [SFX_E_RAM_LOAD_WORD_C0] = { SFX_E_RAM_LOAD_WORD_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 12, 0, 0, 0, 0, 0, 0, "ram_load_word_c0", "measured: superfx_dev_timing_test (ram_load_stall); superfx_core.inc:ram_load_stall:73" },
+  [SFX_E_RAM_LOAD_WORD_C1] = { SFX_E_RAM_LOAD_WORD_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 10, 0, 0, 0, 0, 0, 0, "ram_load_word_c1", "as above" },
+  [SFX_E_RAM_LOAD_BYTE_C0] = { SFX_E_RAM_LOAD_BYTE_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 8, 0, 0, 0, 0, 0, 0, "ram_load_byte_c0", "as above" },
+  [SFX_E_RAM_LOAD_BYTE_C1] = { SFX_E_RAM_LOAD_BYTE_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 6, 0, 0, 0, 0, 0, 0, "ram_load_byte_c1", "as above" },
+  [SFX_E_RAM_STORE_STALL_C0] = { SFX_E_RAM_STORE_STALL_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 2, 0, 0, 0, 0, 0, 0, "ram_store_stall_c0", "measured: superfx_dev_timing_test (write_ram_buffer); superfx_core.inc:write_ram_buffer:40" },
+  [SFX_E_RAM_STORE_STALL_C1] = { SFX_E_RAM_STORE_STALL_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 1, 0, 0, 0, 0, 0, 0, "ram_store_stall_c1", "as above" },
+  [SFX_E_RAM_STORE_BUSY_C0] = { SFX_E_RAM_STORE_BUSY_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 4, 0, 0, 0, 0, 0, 0, "ram_store_busy_c0", "measured: superfx_dev_timing_test (ramcl after the store); superfx_core.inc:write_ram_buffer:45,53 (bsnes: busy, no stall at issue)" },
+  [SFX_E_RAM_STORE_BUSY_C1] = { SFX_E_RAM_STORE_BUSY_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 4, 0, 0, 0, 0, 0, 0, "ram_store_busy_c1", "as above" },
+  [SFX_E_PLOT_PLANE_C0] = { SFX_E_PLOT_PLANE_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, "plot_plane_c0", "measured: superfx_dev_timing_test (flush_pixel); superfx_core.inc:flush_pixel:136" },
+  [SFX_E_PLOT_PLANE_C1] = { SFX_E_PLOT_PLANE_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, "plot_plane_c1", "as above" },
+  [SFX_E_PLOT_BACKGROUND] = { SFX_E_PLOT_BACKGROUND, DEV_A_GSU_CLOCK, DEV_U_COUNT, 0, DEV_F_PER_REF, 0, 0, 1, 0, 0, 0, 0, 0, 0, "plot_background", "measured: superfx_dev_timing_test (bsnes charges the plane accesses at the flush, fpga sets ramcl); superfx_core.inc:flush_pixel:150" },
+  [SFX_E_RPIX_EXTRA_C0] = { SFX_E_RPIX_EXTRA_C0, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 4, 0, 0, 0, 0, 0, 0, "rpix_extra_c0", "measured: superfx_dev_timing_test; superfx_core.inc:rpix:182" },
+  [SFX_E_RPIX_EXTRA_C1] = { SFX_E_RPIX_EXTRA_C1, DEV_A_GSU_CLOCK, DEV_U_MASTER, 0, DEV_F_PER_REF, 0, 0, 2, 0, 0, 0, 0, 0, 0, "rpix_extra_c1", "as above" },
+  [SFX_E_STOP_IRQ] = { SFX_E_STOP_IRQ, DEV_A_GSU_CLOCK, DEV_U_COUNT, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "stop_irq", "measured: superfx_dev_timing_test (G clear and irq_pending set after the STOP instruction); superfx_core.inc:instruction:196" },
+};
+
+static DevTable s_t[DEV_REFS];
+static int s_ready;
+static void init(void) {
+  if (s_ready) return;
+  dev_table_init(&s_t[DEV_REF_BSNES], "superfx-device/bsnes", DEV_REF_BSNES, QM_SHAPE_HALT, s_bsnes, SFX_E_COUNT);
+  dev_table_init(&s_t[DEV_REF_FPGA], "superfx-device/fpga", DEV_REF_FPGA, QM_SHAPE_HALT, s_fpga, SFX_E_COUNT);
+  s_ready = 1;
+}
+const DevTable *sfx_event_table(DevRef r) { init(); return &s_t[r]; }
+const QmShapeTable *sfx_event_shapes(DevRef r) { return &sfx_event_table(r)->qm; }
