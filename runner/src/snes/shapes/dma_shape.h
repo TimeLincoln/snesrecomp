@@ -116,6 +116,7 @@ typedef struct DmaShape {
   uint32_t reload_indirect_clocks;    /* an indirect channel's address read on a reload (two bytes) */
   uint32_t terminated_reads_alone;    /* an indirect channel's terminating counter: reads of 8 clocks when no later channel is live */
   uint32_t terminated_reads_later;    /*   ... and when one is */
+  uint32_t init_terminated_reads_later;  /* the same at HDMA INIT (a counter of $00 on an indirect channel): bsnes/fpga 2 (explicit, = terminated_reads_later); MesenCE 1 (InitHdmaChannels reads the counter and one byte). Hashed only when it differs from terminated_reads_later */
   uint32_t halt_overhead_unplaced;    /* total halt = work + this when the host cannot place the halt (18) */
   uint8_t  unit_bytes[8];             /* bytes per unit by transfer mode */
   uint8_t  b_offset[8][4];            /* B-bus address offset of the n-th byte of a unit, by mode */

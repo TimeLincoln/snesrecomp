@@ -44,7 +44,7 @@ static const DmaShape s_scpu[2] = {
     .clock_num = 1, .clock_den = 1,
     .align_grid = 8, .setup_clocks = 8, .setup_unplaced = 18, .edge_write_end = 0, .edge_next = 0, .edge_preempted = 0,
     .channel_clocks = 8, .slot_clocks = 8,
-    .reload_indirect_clocks = 16, .terminated_reads_alone = 1, .terminated_reads_later = 2, .halt_overhead_unplaced = 18,
+    .reload_indirect_clocks = 16, .terminated_reads_alone = 1, .terminated_reads_later = 2, .init_terminated_reads_later = 2, .halt_overhead_unplaced = 18,
     .unit_bytes = MODE_BYTES, .b_offset = MODE_OFFS,
     .end_grid_preempted = 1,
     .cut_setup = 0, .cut_slot = 0, .cut_end = 0,   /* an HDMA is atomic in the old core (snes.c: "refresh inside an HDMA is not modeled as a cut") */
@@ -99,6 +99,7 @@ static void build_mesence(void) {
   s_scpu_mesence[0].native = (DmaNative){
     .landing = { .land = { { DMA_LAND_NONE, DMA_LAND_STEP, DMA_LAND_NONE }, { DMA_LAND_ANY, DMA_LAND_ANY, DMA_LAND_ANY } }, .min_age = { { 0, 8, 0 }, { 0, 0, 0 } }, .slot_step = 8, .channel_step = 8 },
     .same_edge = { 1, 1, 0, 1, 1 }, .source = "MesenCE SnesDmaController.cpp:74-107,210-222,380-417, SnesMemoryManager.cpp:194-222" };
+  s_scpu_mesence[1].init_terminated_reads_later = 1;   /* gap 6: InitHdmaChannels :139-156 reads the counter and ONE byte of a terminated indirect channel, a later channel or not */
   s_scpu_mesence[1].native = (DmaNative){
     .landing = { .land = { { DMA_LAND_NONE, DMA_LAND_NONE, DMA_LAND_NONE }, { DMA_LAND_ANY, DMA_LAND_ANY, DMA_LAND_ANY } } },
     .nested = { 1, 0, 0, 1, 0 }, .same_edge = { 1, 0, 1, 0 },

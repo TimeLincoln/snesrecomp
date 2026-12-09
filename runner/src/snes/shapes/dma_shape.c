@@ -13,6 +13,7 @@ uint64_t dma_shape_hash(uint64_t h, const DmaShape *s) {
   h = shape_hash_mix(h, s->access_base); h = shape_hash_mix(h, (uint64_t)(int64_t)s->src_adjust_dst_ram); h = shape_hash_mix(h, s->src_adjust_min_wait);
   h = shape_hash_mix(h, s->reload_indirect_clocks); h = shape_hash_mix(h, s->terminated_reads_alone); h = shape_hash_mix(h, s->terminated_reads_later);
   h = shape_hash_mix(h, s->halt_overhead_unplaced);
+  if (s->init_terminated_reads_later != s->terminated_reads_later) h = shape_hash_mix(h, 0x1417000000ull + s->init_terminated_reads_later);   /* only when it differs: a model with the shared formula keeps its hash */
   for (unsigned m = 0; m < 8; m++) { h = shape_hash_mix(h, s->unit_bytes[m]); for (unsigned k = 0; k < 4; k++) h = shape_hash_mix(h, s->b_offset[m][k]); }
   h = shape_hash_mix(h, s->end_grid_preempted); h = shape_hash_mix(h, s->end_clocks);
   h = shape_hash_mix(h, s->cut_setup); h = shape_hash_mix(h, s->cut_slot); h = shape_hash_mix(h, s->cut_end);
@@ -66,7 +67,9 @@ uint32_t dma_shape_hdma_line_work(const DmaShape *s, unsigned mode, int indirect
   return c;
 }
 uint32_t dma_shape_hdma_init_work(const DmaShape *s, int indirect, int terminated, int later_live) {
-  return dma_shape_hdma_line_work(s, 0, indirect, 0, 1, terminated, later_live);
+  uint32_t c = s->channel_clocks;
+  if (indirect) c += terminated ? 8u * (later_live ? s->init_terminated_reads_later : s->terminated_reads_alone) : s->reload_indirect_clocks;
+  return c;
 }
 uint32_t dma_shape_hdma_halt_unplaced(const DmaShape *s, uint32_t work) { return work ? work + s->halt_overhead_unplaced : 0u; }
 

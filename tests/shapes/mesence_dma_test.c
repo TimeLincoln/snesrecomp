@@ -79,6 +79,13 @@ int main(void) {
         "HDMA line work: counter 8, 8 per byte, 16 for a new indirect address (:249-350)");
   CHECK(dma_shape_hdma_line_work(h, 0, 1, 0, 1, 1, 0) == 8 + 8 * 1 && dma_shape_hdma_line_work(h, 0, 1, 0, 1, 1, 1) == 8 + 8 * 2,
         "terminated indirect counter: alone one read (the oddity :310-319), with a later channel two");
+  /* gap 6: at INIT (InitHdmaChannels :109-178) a terminated indirect counter reads the counter and ONE byte (:152-156) whether or not a later channel is live; bsnes/fpga: two when one is */
+  CHECK(dma_shape_hdma_init_work(h, 1, 1, 0) == 16 && dma_shape_hdma_init_work(h, 1, 1, 1) == 16, "mesence INIT: terminated indirect counter always one read (counter + 1 byte), later channel or not");
+  CHECK(dma_shape_hdma_init_work(h, 1, 0, 1) == 8 + 16 && dma_shape_hdma_init_work(h, 0, 0, 0) == 8, "mesence INIT: a live indirect counter loads 16 clocks of address, a direct one nothing");
+  CHECK(h->init_terminated_reads_later == 1 && hb->init_terminated_reads_later == 2 && h->terminated_reads_later == 2, "init_terminated_reads_later: mesence 1, bsnes 2 (explicit); the line value stays 2");
+  CHECK(dma_shape_hdma_init_work(hb, 1, 1, 1) == 8 + 8 * 2 && dma_shape_hdma_init_work(hb, 1, 1, 0) == 8 + 8, "bsnes INIT: two reads with a later channel, one alone");
+  { unsigned nf; const DmaShape *fp = scpu_dma_shapes(SHAPE_REF_FPGA, &nf); const DmaShape *fh = dma_shape_find(fp, nf, QM_UNIT_DMA_HDMA);
+    CHECK(fh && fh->init_terminated_reads_later == 2 && dma_shape_hdma_init_work(fh, 1, 1, 1) == 8 + 16, "fpga INIT: two (explicit)"); }
 
   /* (B) landing ------------------------------------------------------------------------------------------------------------------------ */
   for (unsigned it = 0; it < 3000; it++) {
