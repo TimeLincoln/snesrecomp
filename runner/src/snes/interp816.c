@@ -158,6 +158,7 @@ void interp816_reset(Interp816* cpu) {
   cpu->waiting = false;
   cpu->stopped = false;
   cpu->cyclesUsed = 0;
+  cpu->irqSample = 0;
 }
 
 void interp816_set_brk_hook_enabled(Interp816 *cpu, bool enabled) {
@@ -419,7 +420,10 @@ static bool interp816_runPending(Interp816* cpu, int* ret) {
     *ret = cpu->cyclesUsed;
     return true;
   }
-  if(!cpu->i && cpu->irqWanted) {
+  const uint32_t here = ((uint32_t)cpu->k << 16) | cpu->pc;
+  const bool irqOpen = (cpu->irqSample & 0xffffffu) == here && cpu->irqSample ? (cpu->irqSample >> 24) == 1 : !cpu->i;
+  cpu->irqSample = 0;
+  if(irqOpen && cpu->irqWanted) {
     cpu->irqWanted = false;
     cpu->cyclesUsed = 7;
     interp816_doInterrupt(cpu, true);
@@ -2073,6 +2077,7 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
       break;
     }
     case 0x58: { // cli imp
+      if(cpu->irqWanted) cpu->irqSample = ((uint32_t)(cpu->i ? 2 : 1) << 24) | ((uint32_t)cpu->k << 16) | cpu->pc;  // bsnes: decided with I from before
       cpu->i = false;
       break;
     }
@@ -2271,6 +2276,7 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
       break;
     }
     case 0x78: { // sei imp
+      if(cpu->irqWanted) cpu->irqSample = ((uint32_t)(cpu->i ? 2 : 1) << 24) | ((uint32_t)cpu->k << 16) | cpu->pc;  // bsnes: decided with I from before
       cpu->i = true;
       break;
     }
