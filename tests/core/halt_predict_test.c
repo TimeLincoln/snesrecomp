@@ -7,7 +7,8 @@
  * Synthetic program (assembled here), bsnes, fpga, mesence: HDMA channel 1 writes $2122 on every displayed line; the main loop starts a general
  * DMA (ROM to the WRAM port) of a size that changes every pass (1..1023 bytes, so refreshes and HDMA line halts fall inside it at every offset),
  * then polls $4212, $2137, $213C, $4210, $4212 at once (the DMA lands inside the first poll, after its opcode fetch and before its read) and
- * waits a pass-dependent number of loops, so the HDMA line halts and the refreshes also sweep across the polls themselves. */
+ * waits a pass-dependent number of loops, so the HDMA line halts and the refreshes also sweep across the polls themselves. Then two 16-bit writes
+ * (the math unit, the VRAM address): a write's clock is its cycle's end, and a halt landing at that edge (between the two bytes) comes after it. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +43,7 @@ static void run(const char *model) {
   sta(&a, 0x00, 0x4302); sta(&a, 0x90, 0x4303);                        /* A1T = $9000 */
   sta(&a, 0x01, 0x420b);                                               /* the DMA */
   e3(&a, 0xad, 0x4212); e3(&a, 0xad, 0x2137); e3(&a, 0xad, 0x213c); e3(&a, 0xad, 0x4210); e3(&a, 0xad, 0x4212);   /* the polls */
+  e2(&a, 0xc2, 0x20); e3(&a, 0x8d, 0x4202); e3(&a, 0x8d, 0x2116); e2(&a, 0xe2, 0x20);   /* 16-bit writes (REP #$20, STA $4202, STA $2116, SEP #$20) */
   e2(&a, 0xa5, 0x10); e2(&a, 0x29, 0x1f); e1(&a, 0xaa);                /* X = n & 31 */
   e1(&a, 0xca); e2(&a, 0x10, 0xfd);                                    /* DEX BPL */
   e3(&a, 0x4c, loop);

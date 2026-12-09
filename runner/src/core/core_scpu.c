@@ -283,7 +283,8 @@ uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
     const QmKind kind = qm_kind(&ev->base);
     const uint64_t edge = qm_unit_find_edge(q, ev->base.start, kind);
     if (edge == QM_NO_EDGE) { if (qm_is_interrupt_kind(kind)) { i++; continue; } break; }
-    if (edge > c->step_start + q->inserted + at + point) break;
+    const uint64_t pt = c->step_start + q->inserted + at + point;
+    if (edge > pt || (edge == pt && point > 0 && point >= len[k])) break;   /* an edge at the access cycle's end comes after the access (a write's clock) */
     q->published = edge - (c->step_start + q->inserted);
     const uint64_t due = ev->due;   /* applying it may plan the object again for a later line */
     const int halt = qm_is_halt(&ev->base);
