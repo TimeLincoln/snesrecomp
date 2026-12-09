@@ -448,8 +448,21 @@ static void check_gap_entries(void) {
 }
 static void report_gaps(void) {
   check_gap_entries();
-  printf("GAP G6 RON/RAN clear: the GSU waits in read()/write() until the S-CPU sets them (memory.cpp:3-8, 12-17, 21-26, 34-39): a wait for an S-CPU write, not a length\n");
-  printf("GAP G7 edges: bsnes lets the S-CPU run after every SuperFX::step (timing.cpp:17-18), i.e. at every STEP item boundary; the table's only edge is the instruction end (the core runs whole instructions)\n");
+  /* G6 is a wait in the core (C3, C3b above): the GSU waits in read()/write() until the S-CPU sets RON/RAN (memory.cpp:3-8, 12-17, 21-26, 34-39).
+   * G7: bsnes lets the S-CPU run after every SuperFX::step (timing.cpp:17-18): every STEP item boundary of an entry is an edge row, cuttable by what
+   * the S-CPU does to the chip (the announcement kind), before the access that follows the step. */
+  const SfxShapeTable *t = sfx_shape_table(SNES_TIMING_REF_BSNES);
+  unsigned bad = 0, rows = 0;
+  for (uint32_t k = 0; k < SFX_KEYS; k += 11) for (unsigned x = 0; x < SFX_EXTRAS; x += 13) {
+    const SfxShape *sh = sfx_shape_lookup(t, k, x); const SfxItem *it = sfx_shape_items(t, sh);
+    unsigned steps = 0; for (unsigned i = 0; i < sh->n; i++) steps += it[i].kind == SFX_I_STEP;
+    unsigned ne = 0; const QmEdge *e = sfx_shape_edges(t, k, x, &ne);
+    unsigned want = 1 + steps;
+    unsigned seen = 0; for (unsigned i = 1; i < ne; i++) seen += e[i].cut_mask == QM_EVENT_BIT(QM_EVENT_ANNOUNCE) && (e[i].flags & QM_EDGE_BEFORE_ACCESS);
+    bad += ne != want || seen != steps; rows += ne;
+  }
+  CHECK(!bad && rows > 1000, "G7 every step boundary of a bsnes entry is a cuttable edge row (%u entries wrong, %u rows)", bad, rows);
+  printf("agree   G6/G7: the wait is in the core (C3), every step boundary is an edge row (%u rows checked)\n", rows);
 }
 
 int main(void) {

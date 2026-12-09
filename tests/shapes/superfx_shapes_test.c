@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "snes/shapes/superfx_shapes.h"
+#include "snes/queue/qm_unit.h"
 
 #define GOLDEN_BSNES 0x7db992d0cc30abd7ull
 #define GOLDEN_FPGA  0x924f2e7627fa9074ull
@@ -28,6 +29,53 @@ static unsigned steps_only(const SfxItem *in, unsigned n, SfxItem *out) {
   unsigned k = 0;
   for (unsigned i = 0; i < n; i++) if (in[i].kind == SFX_I_STEP) out[k++] = in[i];
   return k;
+}
+
+/* Step edges (spec 5.3): every shape has a row at the start and one at EVERY step boundary (a stored STEP's end). bsnes yields to the S-CPU after every
+ * step (timing.cpp:17-18), so there the rows are cuttable by what the S-CPU does to the chip (announcements) and land before the access that follows the step;
+ * fpga runs an instruction whole: rows exist with an empty mask (not cuttable here), and none at the instruction's own end (the next start row is it). The
+ * expected rows are rebuilt here from the stored items, for every entry of the table. */
+static void check_step_edges(const SfxShapeTable *t, const QmShapeTable *d, SnesTimingRef ref, const char *nm) {
+  const int step = ref == SNES_TIMING_REF_BSNES;
+  const uint64_t mask = step ? QM_EVENT_BIT(QM_EVENT_ANNOUNCE) : 0;
+  unsigned bad = 0, rows = 0, multi = 0;
+  for (uint32_t k = 0; k < SFX_KEYS; k += 7) for (unsigned x = 0; x < SFX_EXTRAS; x += 5) {
+    const SfxShape *sh = sfx_shape_lookup(t, k, x);
+    const SfxItem *it = sfx_shape_items(t, sh);
+    QmEdge want[64]; unsigned nw = 0, cum = 0;
+    want[nw++] = (QmEdge){ 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };
+    for (unsigned i = 0; i < sh->n; i++) if (it[i].kind == SFX_I_STEP) {
+      cum += it[i].clocks;
+      if (cum < sh->fixed_total) want[nw++] = (QmEdge){ cum, mask, 0, QM_EDGE_RUNTIME | (step ? QM_EDGE_BEFORE_ACCESS : 0u) };
+      else if (step) want[nw++] = (QmEdge){ cum, mask, 0, QM_EDGE_RUNTIME | QM_EDGE_BEFORE_ACCESS };
+    }
+    unsigned ne = 0; const QmEdge *e = d->edges(d->table, k, x, &ne);
+    int ok = e && ne == nw;
+    for (unsigned i = 0; ok && i < ne; i++) ok = e[i].offset == want[i].offset && e[i].cut_mask == want[i].cut_mask && e[i].back == want[i].back && e[i].flags == want[i].flags;
+    bad += !ok; rows += ne; multi += ne > 1;
+    for (unsigned i = 1; ok && i < ne; i++) if (e[i].offset < e[i - 1].offset) bad++;   /* in order */
+  }
+  CHECK(!bad, "%s step edges: %u entries differ from the rows rebuilt from the items", nm, bad);
+  CHECK(multi > 1000 && rows > multi, "%s step edges: instructions with several steps have several rows (%u rows, %u multi)", nm, rows, multi);
+  /* an instruction with a known step list: a cached fetch + a store: its rows are at the step ends */
+  unsigned ne = 0; const QmEdge *e = d->edges(d->table, sfx_key(0x90, 0, 0, 0, 0), sfx_extras(SFX_FETCH_HIT, 0, 0), &ne);   /* SBK: two RAM writes */
+  CHECK(e && ne >= 2, "%s SBK has a row after its first step (%u rows)", nm, ne);
+  /* the composer builds a block's rows from the members' rows: each member's rows shifted by the lengths before it, the start rows as member ends */
+  const uint32_t key = sfx_key(0x90, 0, 0, 0, 0);
+  QmBlockMember mem[3] = { { key, 0, 0 }, { sfx_key(0x01, 0, 0, 0, 0), 0, 0 }, { key, 0, 0 } };   /* SBK ; NOP ; SBK */
+  QmBlockDef def; memset(&def, 0, sizeof def); def.member = mem; def.member_count = 3;
+  QmEdge out[64]; uint64_t len = 0;
+  const unsigned n = qm_block_compose_edges(d, &def, out, 64, &len, NULL);
+  unsigned a = 0, b = 0, c = 0; d->edges(d->table, mem[0].shape_id, 0, &a); d->edges(d->table, mem[1].shape_id, 0, &b); d->edges(d->table, mem[2].shape_id, 0, &c);
+  CHECK(n == a + b + c && n != QM_COMPOSE_FAIL, "%s composed block has the members' rows (%u of %u+%u+%u)", nm, n, a, b, c);
+  uint32_t off = 0; unsigned at = 0, okc = 1;
+  for (unsigned m = 0; m < 3 && okc; m++) {
+    unsigned k = 0; const QmEdge *me = d->edges(d->table, mem[m].shape_id, 0, &k);
+    for (unsigned j = 0; j < k && okc; j++, at++)
+      okc = at < n && out[at].offset == off + me[j].offset && out[at].cut_mask == me[j].cut_mask && out[at].flags == me[j].flags;
+    off += d->length(d->table, mem[m].shape_id, 0);
+  }
+  CHECK(okc && len == off, "%s composed rows are the members' rows at their offsets (block length %llu)", nm, (unsigned long long)len);
 }
 
 static void check_ref(SnesTimingRef ref, unsigned long long golden) {
@@ -81,7 +129,8 @@ static void check_ref(SnesTimingRef ref, unsigned long long golden) {
   const QmShapeTable *d = sfx_shape_descriptor(ref);
   CHECK(d && d->hash == t->hash && d->cls == QM_SHAPE_INSN && !strcmp(d->name, "gsu") && d->table == t, "%s descriptor", nm);
   unsigned ne = 0; const QmEdge *e = d->edges(d->table, sfx_key(0x10, 0, 0, 0, 0), 0, &ne);
-  CHECK(e && ne == 1 && e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT && e[0].back == 0 && e[0].flags == QM_EDGE_MEMBER_END, "%s edges", nm);
+  CHECK(e && ne >= 1 && e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT && e[0].back == 0 && e[0].flags == QM_EDGE_MEMBER_END, "%s edges: the start row", nm);
+  check_step_edges(t, d, ref, nm);
   CHECK(d->lookup(d->table, SFX_KEYS, 0) == NULL, "%s lookup out of range", nm);
   DeviceShapeSet *set = sfx_shape_set(ref);
   CHECK(set->tables[QM_SHAPE_INSN] == d && set->ref == ref, "%s set", nm);

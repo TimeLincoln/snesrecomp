@@ -18,9 +18,12 @@
  * Items (SfxItem): STEP (the core charged `clocks`; `alt` = the clocks used instead when the ROM buffer is still busy at that
  * point, 0 = none), MEM_* (a Game Pak access), SYNC_ROM / SYNC_RAM (the core waits for the buffer: a STEP of its remaining time).
  *
- * Edges: the core runs whole instructions off its credit (sync_loop) and charges them as debt, so a catch-up target inside an
- * instruction cannot stop it; the only stop/resume point with identical results is the instruction boundary: one edge per entry at
- * offset 0, open to every event kind. The items inside are observation points (when the ROM/RAM is read or written), not cuts.
+ * Edges (spec 5.3 "step edges"): every shape has a row at the start (offset 0, open to every event kind, QM_EDGE_MEMBER_END) and a row after each
+ * stored STEP item (offset = the clocks of the steps so far with idle buffers; QM_EDGE_RUNTIME because a buffer wait before it moves it). bsnes:
+ * SuperFX::step yields to the S-CPU after every step (timing.cpp:17-18), so the core stops an instruction at any step and the S-CPU's accesses to
+ * the GSU (link entries, QM_EVENT_ANNOUNCE) may land at each of them, before what the instruction does after the step (QM_EDGE_BEFORE_ACCESS); the row
+ * at the last step's end is the one before the instruction's own effect. fpga: the core runs whole instructions, the rows are there with an empty
+ * cut mask (not cuttable). The rows are part of the table hash.
  *
  * Reconciliation with the device-side table (feat/shapes-devices, superfx_dev_timing.*): the step lengths here are the values the
  * core charges, and the device table lists the same values as events (cache hit/fill, access, buffer latency, store stall, plane
@@ -88,6 +91,7 @@ typedef struct SfxShapeTable {
   uint16_t index[SFX_KEYS][SFX_EXTRAS];
   SfxShape *shape; unsigned nshape;
   SfxItem *pool; unsigned npool;
+  QmEdge *edge; uint32_t *edge_first; uint16_t *edge_n;   /* per shape: the step edge rows (sfx_shape_edges) */
   SnesTimingRef which;
   uint64_t hash;
 } SfxShapeTable;

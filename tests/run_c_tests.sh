@@ -1686,6 +1686,7 @@ echo "=== Super FX shape table (generated from the core with the probe hook, per
 "$CC" -std=c11 -Wall -Wextra -Werror -O2 -DSNESRECOMP_SUPERFX_PROBE \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/shapes/superfx_shapes_test.c" \
+    "$ROOT/runner/src/snes/queue/qm_base.c" \
     "$ROOT/runner/src/snes/shapes/superfx_shapes.c" \
     "$ROOT/runner/src/snes/shapes/shape_registry.c" \
     "$ROOT/runner/src/snes/shapes/chip_shapes.c" \

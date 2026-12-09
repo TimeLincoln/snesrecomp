@@ -115,7 +115,13 @@ static uint64_t shape_hash_items(const SfxItem *it, unsigned n, const SfxShape *
 uint64_t sfx_shape_table_hash(const SfxShapeTable *t) {
   uint64_t h = CHIP_FNV_INIT;
   uint64_t *sh = malloc(sizeof(uint64_t) * (t->nshape ? t->nshape : 1));   /* each shape's hash once, then one step per (key, extras) */
-  for (unsigned i = 0; i < t->nshape; i++) sh[i] = shape_hash_items(&t->pool[t->shape[i].first], t->shape[i].n, &t->shape[i]);
+  for (unsigned i = 0; i < t->nshape; i++) {
+    sh[i] = shape_hash_items(&t->pool[t->shape[i].first], t->shape[i].n, &t->shape[i]);
+    if (t->edge) for (unsigned e = 0; e < t->edge_n[i]; e++) {   /* the step edge rows */
+      const QmEdge *q = &t->edge[t->edge_first[i] + e];
+      sh[i] = chip_fnv(sh[i], q->offset, 4); sh[i] = chip_fnv(sh[i], q->cut_mask, 8); sh[i] = chip_fnv(sh[i], q->back, 4); sh[i] = chip_fnv(sh[i], q->flags, 4);
+    }
+  }
   h = chip_fnv(h, t->which, 1);
   for (uint32_t k = 0; k < SFX_KEYS; k++) for (unsigned x = 0; x < SFX_EXTRAS; x++) h = chip_fnv(h, sh[t->index[k][x]], 8);
   free(sh);
@@ -229,6 +235,30 @@ static int probe_entry(SfxShapeTable *t, SfxProbe *p, uint32_t key, unsigned x, 
  * test (superfx_bsnes_source_test) checks every entry, aliased or probed, against the bsnes rules, so a wrong relevance would show there. */
 typedef struct { uint8_t pix, d14, b, r14mod; uint16_t ext_mask[2]; /* ext values that matter, for fetch HIT and FILL */ } Relevance;
 
+/* The step edge rows of every shape (see superfx_shapes.h). Offsets are the stored STEPs' clocks (idle buffers). */
+static void sfx_build_edges(SfxShapeTable *t) {
+  unsigned rows = 0;
+  for (unsigned i = 0; i < t->nshape; i++) { unsigned steps = 0; for (unsigned j = 0; j < t->shape[i].n; j++) steps += t->pool[t->shape[i].first + j].kind == SFX_I_STEP; rows += 1 + steps; }
+  t->edge = malloc(sizeof(QmEdge) * (rows ? rows : 1)); t->edge_first = malloc(sizeof(uint32_t) * (t->nshape ? t->nshape : 1)); t->edge_n = malloc(sizeof(uint16_t) * (t->nshape ? t->nshape : 1));
+  const int stepwise = t->which == SNES_TIMING_REF_BSNES;   /* bsnes yields after every step; the fpga core runs an instruction whole */
+  const uint64_t mask = stepwise ? QM_EVENT_BIT(QM_EVENT_ANNOUNCE) : 0;
+  uint32_t at = 0;
+  for (unsigned i = 0; i < t->nshape; i++) {
+    const SfxShape *s = &t->shape[i];
+    t->edge_first[i] = at;
+    t->edge[at++] = (QmEdge){ 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };
+    unsigned cum = 0, ne = 1;
+    for (unsigned j = 0; j < s->n; j++) {
+      const SfxItem *it = &t->pool[s->first + j];
+      if (it->kind != SFX_I_STEP) continue;
+      cum += it->clocks;
+      if (cum < s->fixed_total) { t->edge[at++] = (QmEdge){ cum, mask, 0, QM_EDGE_RUNTIME | (stepwise ? QM_EDGE_BEFORE_ACCESS : 0u) }; ne++; }
+      else if (stepwise) { t->edge[at++] = (QmEdge){ cum, mask, 0, QM_EDGE_RUNTIME | QM_EDGE_BEFORE_ACCESS }; ne++; }   /* the last step: the instruction's own effect follows it */
+    }
+    t->edge_n[i] = (uint16_t)ne;
+  }
+}
+
 SfxShapeTable *sfx_shape_table_build(SnesTimingRef ref) {
   SfxShapeTable *t = calloc(1, sizeof *t);
   t->pool = malloc(sizeof(SfxItem) * SFX_POOL_MAX);
@@ -274,11 +304,12 @@ SfxShapeTable *sfx_shape_table_build(SnesTimingRef ref) {
   }
   sfx_probe_free(p);
   if (!ok) { sfx_shape_table_free(t); return NULL; }
+  sfx_build_edges(t);
   t->hash = sfx_shape_table_hash(t);
   return t;
 }
 
-void sfx_shape_table_free(SfxShapeTable *t) { if (!t) return; free(t->pool); free(t->shape); free(t); }
+void sfx_shape_table_free(SfxShapeTable *t) { if (!t) return; free(t->pool); free(t->shape); free(t->edge); free(t->edge_first); free(t->edge_n); free(t); }
 
 static SfxShapeTable *g_table[2];
 const SfxShapeTable *sfx_shape_table(SnesTimingRef ref) {
@@ -290,13 +321,12 @@ const SfxShape *sfx_shape_lookup(const SfxShapeTable *t, uint32_t key, unsigned 
 }
 const SfxItem *sfx_shape_items(const SfxShapeTable *t, const SfxShape *s) { return &t->pool[s->first]; }
 
-/* A chip core runs an instruction whole: the only edge is the instruction boundary (spec 5.7), in the QmEdge row format. */
-static const QmEdge kEdge = { 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };
 const QmEdge *sfx_shape_edges(const void *table, uint32_t key, unsigned extras, unsigned *n) {
-  (void)table;
+  const SfxShapeTable *t = table;
   if (key >= SFX_KEYS || extras >= SFX_EXTRAS) return NULL;
-  *n = 1;
-  return &kEdge;
+  const unsigned i = t->index[key][extras];
+  *n = t->edge_n[i];
+  return &t->edge[t->edge_first[i]];
 }
 static const void *desc_lookup(const void *table, uint32_t key, unsigned extras) { return sfx_shape_lookup(table, key, extras); }
 static uint32_t desc_length(const void *table, uint32_t key, unsigned extras) {
