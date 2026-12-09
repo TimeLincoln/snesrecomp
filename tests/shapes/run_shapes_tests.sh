@@ -89,3 +89,7 @@ echo "=== shapes: the fpga tables take the fpga core's values (set-up, refresh a
 echo "=== shapes: device set metadata (parent, model source, experimental flag) ==="
 "$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/device_flags_test.c" "$SH/shape_registry.c" -o "$OUT/device_flags_test"
 "$OUT/device_flags_test"
+
+echo "=== shapes: FX3 instruction table (MesenCE rules, ratio 1:4) vs an independent model of MesenCE's accounting ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O2 "${INC[@]}" "$ROOT/tests/shapes/fx3_shapes_test.c" "$SH/fx3_shapes.c" "$SH/shape_registry.c" -o "$OUT/fx3_shapes_test"
+"$OUT/fx3_shapes_test"
