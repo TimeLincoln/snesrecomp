@@ -225,7 +225,7 @@ static void test_refresh(const char *model) {
  * ($2122, 32 bytes). The data lands; the channel registers end as bsnes leaves them (count 0, A address advanced); in the S-CPU log the DMA is
  * one stretch starting at the end of the cycle after the write's (the DMA cut rule: seen at a write's end, lag 1), its length
  * dma_shape_halt_clocks(start, body, the preempted cycle) plus the refreshes that land inside it (spec 4.7 option B: refresh entries inside the
- * stretch, between DMA pieces); each byte's B-bus write at its slot's end (the tap's clocks: first and last byte). */
+ * stretch, between DMA pieces; a refresh counts in the tail rounding where the shape says so, refresh_in_resume_rounding); each byte's B-bus write at its slot's end (the tap's clocks: first and last byte). */
 static void test_dma(const char *model) {
   Asm a = { { 0 }, 0 };
   enum { N0 = 400, N1 = 32 };
@@ -267,7 +267,7 @@ static void test_dma(const char *model) {
   const uint32_t bytes[2] = { N0, N1 };
   const uint64_t body = dma_shape_body_clocks(ds, 2, bytes);
   uint64_t setup = 0, tail = 0;
-  const uint64_t want = dma_shape_halt_clocks(ds, S, body, (uint32_t)E[pr].length, &setup, &tail);
+  const uint64_t want = dma_shape_halt_clocks_nested(ds, S, body, (uint32_t)E[pr].length, 0, ds->refresh_in_resume_rounding ? reflen : 0, &setup, &tail);
   if (end - S != want + reflen || nref < 1 || bad) fprintf(stderr, "  [%s] DMA stretch %llu..%llu = %llu, want %llu + %u refreshes (%llu), bad %u\n", model, (unsigned long long)S, (unsigned long long)end, (unsigned long long)(end - S), (unsigned long long)want, nref, (unsigned long long)reflen, bad);
   CHECK(end - S == want + reflen && nref >= 1 && bad == 0);
   /* every line keeps its refresh while the DMA runs (the lines it spans are planned inside it): consecutive refreshes at most a line and a bus cycle apart */
@@ -279,6 +279,134 @@ static void test_dma(const char *model) {
   uint64_t first = 0; unsigned nbytes = 0;
   for (unsigned i = 0; i < r->nrec; i++) if (r->rec[i].kind == QM_UNIT_DMA_GENERAL) { if (!nbytes) first = r->rec[i].due; nbytes++; }
   CHECK(nbytes == N0 + N1 && first == S + setup + ds->channel_clocks + ds->slot_clocks);
+  rig_free(r); free(r);
+}
+
+/* HDMA (step 4): channel 0 direct, mode 0 to the WRAM port, table { $03 a, $81 d, $00 }: bsnes cpu/dma.cpp gives a on line 0 (init sets the transfer flag)
+ * and d on line 3, then the channel completes. Channel 1 indirect, mode 2 to $2122 (CGRAM), table { $82 ptr } (repeat, two lines, two bytes each).
+ * Checks: the data; one init halt at line 0 and one line halt on each line with a live channel (lines 0..3), each at or after its row's point
+ * and in the S-CPU log of length dma_shape_halt_clocks(start, the work from the table rows, the preempted cycle) plus the refreshes inside;
+ * the first transferred byte at its slot's end. */
+static void test_hdma(const char *model) {
+  Asm a = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb);
+  static const struct { uint16_t reg; uint8_t v; } k_w[] = {
+    { 0x2181, 0x00 }, { 0x2182, 0x30 }, { 0x2183, 0x00 }, { 0x2121, 0x00 },
+    { 0x4300, 0x00 }, { 0x4301, 0x80 }, { 0x4302, 0x00 }, { 0x4303, 0x88 }, { 0x4304, 0x00 },
+    { 0x4310, 0x42 }, { 0x4311, 0x22 }, { 0x4312, 0x10 }, { 0x4313, 0x88 }, { 0x4314, 0x00 }, { 0x4317, 0x00 },
+  };
+  for (unsigned i = 0; i < sizeof k_w / sizeof k_w[0]; i++) { e2(&a, 0xa9, k_w[i].v); e3(&a, 0x8d, k_w[i].reg); }
+  e3(&a, 0xad, 0x4212); e2(&a, 0x10, 0xfb);   /* wait for vblank: $420C is written after this frame's HDMA lines, so the next frame's init starts it */
+  e2(&a, 0xa9, 0x03); e3(&a, 0x8d, 0x420c);
+  e1(&a, 0xea); e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, model, &a, NULL, NULL);
+  static const uint8_t t0[] = { 0x03, 0x5a, 0x81, 0xd7, 0x00 }, t1[] = { 0x82, 0x00, 0x89, 0x00 }, d1[] = { 0x11, 0x22, 0x33, 0x44 };
+  memcpy(r->rom + 0x800, t0, sizeof t0); memcpy(r->rom + 0x810, t1, sizeof t1); memcpy(r->rom + 0x900, d1, sizeof d1);
+  core_board_free(r->b); CHECK(core_board_init(r->b, CART_LOROM, r->rom, 0x10000, 0));
+  core_board_attach_scpu(r->b, r->c); core_board_attach_ppu(r->b, r->p); r->b->tap = tap; r->b->tap_ctx = r;
+  r->nrec = 0; core_sched_init(&r->s); core_sched_add(&r->s, &r->c->part, &r->c->log); core_sched_add(&r->s, &r->p->part, &r->p->log); core_board_attach_sched(r->b, &r->s);
+  rig_run(r, 300000);
+  rig_run(r, line_start(r, core_log_clock(&r->c->log), 10));
+  unsigned bad = 0;
+  if (r->b->wram[0x3000] != 0x5a || r->b->wram[0x3001] != 0xd7 || r->b->wram[0x3002] != 0) { bad++; fprintf(stderr, "  [%s] HDMA WRAM %02x %02x %02x\n", model, r->b->wram[0x3000], r->b->wram[0x3001], r->b->wram[0x3002]); }
+  if (r->p->ppu->cgram[0] != 0x2211 || r->p->ppu->cgram[1] != 0x4433) { bad++; fprintf(stderr, "  [%s] HDMA CGRAM %04x %04x\n", model, r->p->ppu->cgram[0], r->p->ppu->cgram[1]); }
+  CHECK(bad == 0);
+  CHECK((r->b->hdma_done & 3) == 3);
+  /* the halts in the S-CPU log: group the HDMA entries (and refreshes between them) into stretches */
+  unsigned nh = 0; const HaltShape *hset = scpu_halt_shapes(r->ref, &nh);
+  const HaltShape *hi = halt_shape_find(hset, nh, HALT_ROLE_HDMA_INIT), *hl = halt_shape_find(hset, nh, HALT_ROLE_HDMA_LINE);
+  unsigned nd = 0; const DmaShape *dset = scpu_dma_shapes(r->ref, &nd), *ds = dma_shape_find(dset, nd, QM_UNIT_DMA_HDMA);
+  const QmEntry *E = r->c->log.e; const size_t n = r->c->log.count;
+  unsigned nstretch = 0, lens_bad = 0;
+  uint64_t first_s = 0;
+  for (size_t i = 0; i < n; i++) {
+    if (E[i].kind != QM_UNIT_DMA_HDMA || (i && (E[i - 1].kind == QM_UNIT_DMA_HDMA || (E[i - 1].kind == QM_EVENT_HALT_REFRESH && i > 1 && E[i - 2].kind == QM_UNIT_DMA_HDMA)))) continue;
+    const uint64_t S = E[i].start; size_t j = i; uint64_t reflen = 0, end = S;
+    while (j < n && (E[j].kind == QM_UNIT_DMA_HDMA || E[j].kind == QM_EVENT_HALT_REFRESH)) { if (E[j].kind == QM_EVENT_HALT_REFRESH) reflen += E[j].length; end = E[j].start + E[j].length; j++; }
+    while (j < n && E[j].kind != QM_UNIT_INSN) j++;
+    CoreBeam bm; core_ppu_beam_at(r->p, S, &bm);
+    const int init = nstretch == 0;
+    const uint64_t pt = halt_shape_point_on_line(init ? hi : hl, bm.line_start);
+    /* the work of this stretch from the rows: init: ch0 direct + ch1 indirect; lines 0..3 per bsnes's channel walk */
+    static const uint32_t k_line_bytes[4][2] = { { 1, 2 }, { 0, 2 }, { 0, 0 }, { 1, 0 } };   /* transferred units per line: ch0, ch1 */
+    uint64_t work;
+    if (init) work = dma_shape_hdma_init_work(ds, 0, 0, 1) + dma_shape_hdma_init_work(ds, 1, 0, 0);
+    else {
+      const unsigned L = nstretch - 1;
+      work = 0;
+      if (L < 4) {
+        work += k_line_bytes[L][0] * ds->slot_clocks * ds->unit_bytes[0] + (k_line_bytes[L][1] ? ds->slot_clocks * ds->unit_bytes[2] : 0);
+        if (L <= 3) work += dma_shape_hdma_line_work(ds, 0, 0, 0, L == 2 || L == 3, L == 3, L == 3 ? 0 : 1);   /* ch0: counter re-read at lines 2 ($81) and 3 ($00, terminated) */
+        if (L <= 1) work += dma_shape_hdma_line_work(ds, 2, 1, 0, L == 1, L == 1, 0);   /* ch1: lines 0, 1 live; reload at line 1 reads $00 */
+      }
+    }
+    const uint64_t align = ds->align_grid ? ds->align_grid - ((S + ds->align_offset) & (ds->align_grid - 1u)) : 0;
+    const uint64_t want = dma_shape_halt_clocks(ds, S, work + 0 * align, (uint32_t)E[j].length, NULL, NULL);
+    if (S < pt || bm.v != (init ? 0u : nstretch - 1) || end - S != want + reflen) { lens_bad++; fprintf(stderr, "  [%s] HDMA stretch %u at %llu (line %u, point %llu): %llu, want %llu + refresh %llu\n", model, nstretch, (unsigned long long)S, bm.v, (unsigned long long)pt, (unsigned long long)(end - S), (unsigned long long)want, (unsigned long long)reflen); }
+    if (nstretch == 1) first_s = S;
+    nstretch++;
+  }
+  CHECK(nstretch == 5 && lens_bad == 0);
+  uint64_t first = 0; unsigned nb = 0;
+  for (unsigned i = 0; i < r->nrec; i++) if (r->rec[i].kind == QM_UNIT_DMA_HDMA) { if (!nb) first = r->rec[i].due; nb++; }
+  const uint64_t a1 = ds->align_grid ? ds->align_grid - ((first_s + ds->align_offset) & (ds->align_grid - 1u)) : 0;
+  CHECK(nb == 2 + 4 && first == first_s + a1 + ds->setup_clocks + ds->slot_clocks);
+  rig_free(r); free(r);
+}
+
+/* An HDMA inside a general DMA (bsnes cpu/timing.cpp:173-190, dma.cpp:35-41): HDMA channel 1 (direct, mode 2 to $2122, repeat $FF) runs at each line
+ * point the DMA (channel 0, 600 bytes ROM to the WRAM port, started at the top of the display) spans. Each HDMA inside is charged by the HDMA shape's
+ * nested rule (align step to its grid, set-up, work = two slots + the counter read; no tail) and the DMA's tail rounds over the counted part
+ * (dma_shape_halt_clocks_nested); refreshes inside are added. The DMA's data still lands. */
+static void test_hdma_in_dma(const char *model) {
+  Asm a = { { 0 }, 0 };
+  enum { N0 = 600 };
+  e1(&a, 0x18); e1(&a, 0xfb);
+  static const struct { uint16_t reg; uint8_t v; } k_w[] = {
+    { 0x2181, 0x00 }, { 0x2182, 0x40 }, { 0x2183, 0x00 }, { 0x2121, 0x00 },
+    { 0x4300, 0x00 }, { 0x4301, 0x80 }, { 0x4302, 0x00 }, { 0x4303, 0x90 }, { 0x4304, 0x00 }, { 0x4305, N0 & 0xff }, { 0x4306, N0 >> 8 },
+    { 0x4310, 0x02 }, { 0x4311, 0x22 }, { 0x4312, 0x00 }, { 0x4313, 0x88 }, { 0x4314, 0x00 } };
+  for (unsigned i = 0; i < sizeof k_w / sizeof k_w[0]; i++) { e2(&a, 0xa9, k_w[i].v); e3(&a, 0x8d, k_w[i].reg); }
+  e3(&a, 0xad, 0x4212); e2(&a, 0x10, 0xfb);   /* vblank */
+  e2(&a, 0xa9, 0x02); e3(&a, 0x8d, 0x420c);
+  e3(&a, 0xad, 0x4212); e2(&a, 0x30, 0xfb);   /* the display (line 0 of the next frame) */
+  e2(&a, 0xa9, 0x01); e3(&a, 0x8d, 0x420b);
+  e1(&a, 0xea); e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, model, &a, NULL, NULL);
+  r->rom[0x800] = 0xff; for (unsigned i = 1; i < 256; i++) r->rom[0x800 + i] = (uint8_t)i;
+  for (unsigned i = 0; i < N0; i++) r->rom[0x1000 + i] = (uint8_t)(i * 3 + 7);
+  core_board_free(r->b); CHECK(core_board_init(r->b, CART_LOROM, r->rom, 0x10000, 0));
+  core_board_attach_scpu(r->b, r->c); core_board_attach_ppu(r->b, r->p); r->b->tap = tap; r->b->tap_ctx = r;
+  r->nrec = 0; core_sched_init(&r->s); core_sched_add(&r->s, &r->c->part, &r->c->log); core_sched_add(&r->s, &r->p->part, &r->p->log); core_board_attach_sched(r->b, &r->s);
+  rig_run(r, 300000);
+  rig_run(r, line_start(r, core_log_clock(&r->c->log), 12));
+  unsigned bad = 0;
+  for (unsigned i = 0; i < N0; i++) if (r->b->wram[0x4000 + i] != r->rom[0x1000 + i]) bad++;
+  CHECK(bad == 0);
+  const QmEntry *E = r->c->log.e; const size_t n = r->c->log.count;
+  size_t f = n, l = n;
+  for (size_t i = 0; i < n; i++) if (E[i].kind == QM_UNIT_DMA_GENERAL) { if (f == n) f = i; l = i; }
+  CHECK(f < n);
+  if (f >= n) { rig_free(r); free(r); return; }
+  unsigned nd = 0; const DmaShape *dset = scpu_dma_shapes(r->ref, &nd), *gs = dma_shape_find(dset, nd, QM_UNIT_DMA_GENERAL), *hs = dma_shape_find(dset, nd, QM_UNIT_DMA_HDMA);
+  const uint64_t S = E[f].start, end = E[l].start + E[l].length;
+  uint64_t reflen = 0, ntotal = 0, ncounted = 0; unsigned nh = 0;
+  const uint64_t work = hs->slot_clocks * hs->unit_bytes[2] + dma_shape_hdma_line_work(hs, 2, 0, 0, 0, 0, 0);
+  for (size_t i = f; i <= l; i++) {
+    if (E[i].kind == QM_EVENT_HALT_REFRESH) { reflen += E[i].length; continue; }
+    if (E[i].kind != QM_UNIT_DMA_HDMA || E[i - 1].kind == QM_UNIT_DMA_HDMA) continue;
+    uint64_t hl = 0; size_t j = i; while (j <= l && (E[j].kind == QM_UNIT_DMA_HDMA || E[j].kind == QM_EVENT_HALT_REFRESH)) { if (E[j].kind == QM_UNIT_DMA_HDMA) hl += E[j].length; j++; }
+    const DmaNested *nr = &hs->native.nested;
+    const uint64_t al = nr->align_grid ? nr->align_grid - (E[i].start & (nr->align_grid - 1u)) : 0;
+    if (hl != al + hs->setup_clocks + work) { bad++; fprintf(stderr, "  [%s] nested HDMA at %llu: %llu, want %llu\n", model, (unsigned long long)E[i].start, (unsigned long long)hl, (unsigned long long)(al + hs->setup_clocks + work)); }
+    ntotal += hl; ncounted += (nr->align_counts ? al : 0) + (nr->setup_counts ? hs->setup_clocks + work : 0); nh++;
+  }
+  size_t pr = l + 1; while (pr < n && E[pr].kind != QM_UNIT_INSN) pr++;
+  const uint32_t bytes[1] = { N0 };
+  const uint64_t body = dma_shape_body_clocks(gs, 1, bytes);
+  const uint64_t want = hs->native.nested.defined ? dma_shape_halt_clocks_nested(gs, S, body, (uint32_t)E[pr].length, ntotal, ncounted + (gs->refresh_in_resume_rounding ? reflen : 0), NULL, NULL) : 0;
+  if (end - S != want + reflen || nh < 2 || bad) fprintf(stderr, "  [%s] DMA with %u HDMAs: %llu, want %llu + refresh %llu (bad %u)\n", model, nh, (unsigned long long)(end - S), (unsigned long long)want, (unsigned long long)reflen, bad);
+  CHECK(!hs->native.nested.defined || (end - S == want + reflen && nh >= 2 && bad == 0));
   rig_free(r); free(r);
 }
 
@@ -294,6 +422,8 @@ int main(void) {
     test_irq_reeval(models[i]);
     test_refresh(models[i]);
     test_dma(models[i]);
+    test_hdma(models[i]);
+    test_hdma_in_dma(models[i]);
   }
   if (g_fail) { fprintf(stderr, "core irq: %d failures\n", g_fail); return 1; }
   printf("core irq: ok\n"); return 0;

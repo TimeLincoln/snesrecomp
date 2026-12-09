@@ -10,6 +10,8 @@
  *   General DMA: a $420B write schedules a QM_EVENT_HALT_DMA at the write's clock (the cut rules land it); its apply runs the channels as a nested
  *   unit (layout, length and edges from the S-CPU's general DMA shape), each byte at its own clock: A-bus to/from WRAM and the cartridge, B-bus to the
  *   PPU at that clock and the WRAM port ($2140-$217F: the APU link, step 6).
+ *   HDMA: the init halt at line 0 (when enabled at its point) and the line halt (when a channel is active at its point, lines below vdisp), points from
+ *   the halt rows; a line halt schedules the next line's. Channel semantics as bsnes cpu/dma.cpp; work per channel from the HDMA shape's table.
  *   Refresh: one QM_EVENT_HALT_REFRESH per line at the refresh row's point (halt_shape_point_on_line), planned with the interrupts.
  *   Interrupts: NMI ($4200 bit 7) and the H/V IRQ ($4200 bits 4-5, HTIME, VTIME, $4211 TIMEUP) as interrupt events of the scheduler (core_board_attach_sched).
  *   PPU ($2100-$213F) through the PPU participant at the access's clock (core_scpu_access_clock: a read at its sample point from the event
@@ -29,7 +31,7 @@
 struct CoreBoard;
 /* A general DMA ($420B) as a halt of the S-CPU (spec 3.4, 4.7): its apply publishes the DMA as a nested unit through the segment driver, so a
  * refresh (or HDMA) due inside cuts it at the DMA shape's landing edges; its length is known after that (the stretch). */
-typedef struct CoreDmaHalt { CoreHaltEvent h; struct CoreBoard *b; uint64_t len; uint8_t channels; } CoreDmaHalt;
+typedef struct CoreDmaHalt { CoreHaltEvent h; struct CoreBoard *b; uint64_t len, inner; uint8_t channels; } CoreDmaHalt;   /* inner: the refreshes inside it */   /* HDMA: channels = 0 init, 1 line */
 
 typedef struct CoreBoard {
   uint8_t wram[0x20000];
@@ -48,8 +50,12 @@ typedef struct CoreBoard {
   uint16_t htime, vtime;    /* $4207-$420A (9 bits) */
   struct { CoreInterruptEvent e; uint64_t rise; uint8_t busy; } nmi[2], irq[4];   /* pending events; irq rise = the $4211 flag's rise */
   uint8_t dma[8][16];        /* $4300-$437F: per channel DMAP, BBAD, A1T (3), DAS (2), A2A (2), NLTR, unused $xB-$xF (read back) */
-  uint8_t hdmaen;            /* $420C (HDMA: not yet) */
+  uint8_t hdmaen;            /* $420C */
+  uint8_t hdma_done, hdma_xfer;   /* per channel: bsnes hdmaCompleted, hdmaDoTransfer */
+  uint64_t hdma_reset_at;    /* the line-0 init point of a frame with HDMA disabled there: its reset (bsnes hdmaReset) is applied when next consulted; 0 none */
   CoreDmaHalt dma_ev;        /* the general DMA pending or running */
+  CoreDmaHalt hdma_init_ev, hdma_line_ev[2];   /* two line halts: a line halt plans the next one while it is being applied */
+  struct BoardDmaUnit *dma_run;   /* the general DMA running (an HDMA inside it is charged by its nested rule) */
   CoreHaltEvent refresh[4];  /* DRAM refresh halts planned (step 3): one per line, at the refresh row's point */
   uint64_t rise[8]; unsigned nrise;   /* the flag rises planned (ring): TIMEUP at t = a rise in (timeup_cleared, t] */
   uint64_t timeup_cleared;  /* the clock the flag was last cleared ($4211 read, IRQ disabled) */
