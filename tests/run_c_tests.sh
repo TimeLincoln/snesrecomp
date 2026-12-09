@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 # Build and run the ROM-free C regression harnesses on a POSIX host.
-set -euo pipefail
+if [ -n "${KEEP_GOING:-}" ]; then
+    # KEEP_GOING=1: run every section, record each failing command with its section, print a summary and fail at the end
+    # (known failures stay visible without hiding the sections after them).
+    set -Euo pipefail
+    SECTION="(start)"; FAILS=()
+    trap 'FAILS+=("$SECTION: line $LINENO: $BASH_COMMAND")' ERR
+    trap 'if [ ${#FAILS[@]} -gt 0 ]; then echo; echo "=== KEEP_GOING summary: ${#FAILS[@]} failing command(s) ==="; printf "  %s\n" "${FAILS[@]}"; exit 1; fi' EXIT
+    echo() { case "${1:-}" in ===*) SECTION="$1";; esac; builtin echo "$@"; }
+else
+    set -euo pipefail
+fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${OUT:-$ROOT/build/c-tests}"
