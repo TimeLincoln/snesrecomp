@@ -59,8 +59,11 @@ typedef struct CoreScpu {
   CoreSched *step_sched; uint64_t step_start; uint32_t step_key; unsigned step_extras; uint8_t stepping;
   struct { uint32_t cycle, point; uint64_t clock; } acc[CORE_SCPU_MAX_CYCLES];   /* the clocks handed out in this step (checked after publication) */
   unsigned nacc;
-  /* check builds: the halts the access clock predicted in this step (event, edge, length) and whether publication placed each so */
-  struct { const QmEvent *ev; uint64_t due, edge, len; uint8_t placed; } pred[8];
+  /* check builds: the halts the access clock predicted in this step (kind and due: the halt; edge, length) and whether publication placed each so.
+   * A halt is named by what it is, not by its event object: a board plans a line's events into pooled objects (the first free slot), and the
+   * walk's dry apply and publication can plan the lines a halt spans in another order (a DMA's bus effects catch the PPU up), so one line's halt
+   * can sit in another object */
+  struct { uint8_t kind; uint64_t due, edge, len; uint8_t placed; } pred[8];
   unsigned npred;
   uint64_t halts_checked[QM_EVENT_HALT_LAST - QM_EVENT_HALT_HDMA + 1];   /* predictions confirmed at placement, per halt kind (statistic) */
   /* check builds (statistic): the access clock's predictions through the owner's dry hook, [0] taking no event, [1] taking one or more; the

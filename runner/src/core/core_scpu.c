@@ -50,7 +50,8 @@ static const QmEdge *insn_edges(const QmUnit *u, unsigned *n) {
   *n = iu->nedge;
   return iu->edge;
 }
-/* The shared insert; check builds compare a halt the step's access clock predicted with what is placed here (the same edge, the same length). */
+/* The shared insert; check builds compare a halt the step's access clock predicted with what is placed here (the same halt: kind and due, whichever
+ * event object carries it; the same edge, the same length). */
 static uint64_t insn_insert(QmUnit *u, QmSink *sink, QmEvent *ev) {
   const uint64_t due = ev->due, at = qm_unit_cursor(u);   /* applying it may plan the object again for a later line */
   const QmKind kind = qm_kind(&ev->base);
@@ -58,7 +59,7 @@ static uint64_t insn_insert(QmUnit *u, QmSink *sink, QmEvent *ev) {
   struct CoreScpu *c = ((CoreInsnUnit *)u)->owner;
   if (CORE_CHECK && c && u == &c->unit.insn.unit)
     for (unsigned i = 0; i < c->npred; i++) {
-      if (c->pred[i].ev != ev || c->pred[i].due != due || c->pred[i].placed) continue;   /* an event object can be planned again for a later line in the same unit */
+      if (c->pred[i].kind != kind || c->pred[i].due != due || c->pred[i].placed) continue;   /* an event object can be planned again for a later line in the same unit */
       if (at != c->pred[i].edge || len != c->pred[i].len) core_fail("S-CPU: a halt is placed at another edge or with another length than its access clock predicted");
       else c->halts_checked[kind - QM_EVENT_HALT_HDMA]++;
       c->pred[i].placed = 1;
@@ -318,12 +319,13 @@ uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c) {
 
 /* ---- the clock of an access inside the step (Q1) ---- */
 static void discard_entry(void *ctx, const QmEntry *e) { (void)ctx; (void)e; }
-/* check builds: a halt predicted for an access, compared when publication places it (insn_insert); two accesses predict it alike */
-static void note_prediction(CoreScpu *c, const QmEvent *ev, uint64_t due, uint64_t edge, uint64_t len) {
+/* check builds: a halt predicted for an access, compared when publication places it (insn_insert); two accesses predict it alike. The halt is its
+ * kind and due (CoreScpu.pred): the walk's dry apply may plan it into another of the board's pooled objects than publication does */
+static void note_prediction(CoreScpu *c, QmKind kind, uint64_t due, uint64_t edge, uint64_t len) {
   for (unsigned i = 0; i < c->npred; i++)
-    if (c->pred[i].ev == ev && c->pred[i].due == due) { if (c->pred[i].edge != edge || c->pred[i].len != len) core_fail("S-CPU: two accesses predict one halt differently"); return; }
+    if (c->pred[i].kind == kind && c->pred[i].due == due) { if (c->pred[i].edge != edge || c->pred[i].len != len) core_fail("S-CPU: two accesses predict one halt differently"); return; }
   if (c->npred == sizeof c->pred / sizeof c->pred[0]) { core_fail("S-CPU: too many predicted halts in one step"); return; }
-  c->pred[c->npred].ev = ev; c->pred[c->npred].due = due; c->pred[c->npred].edge = edge; c->pred[c->npred].len = len; c->pred[c->npred].placed = 0; c->npred++;
+  c->pred[c->npred].kind = (uint8_t)kind; c->pred[c->npred].due = due; c->pred[c->npred].edge = edge; c->pred[c->npred].len = len; c->pred[c->npred].placed = 0; c->npred++;
 }
 /* A halt that moves bytes on the bus (general DMA, HDMA); a refresh only takes time. */
 static int halt_moves_bytes(QmKind k) { return k == QM_EVENT_HALT_DMA || k == QM_EVENT_HALT_HDMA; }
@@ -407,7 +409,7 @@ static uint64_t walk(CoreScpu *c, unsigned k, uint32_t point, unsigned *moving) 
     }
     q->inserted += len;
     if (halt_moves_bytes(kind)) (*moving)++;
-    if (CORE_CHECK && halt) note_prediction(c, ev, due, edge, len);
+    if (CORE_CHECK && halt) note_prediction(c, kind, due, edge, len);
   }
   if (snaps) c->dry_hook(c->dry_ctx, 0);
   const uint64_t clock = c->step_start + q->inserted + at + point;
