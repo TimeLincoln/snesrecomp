@@ -255,7 +255,8 @@ static const ShapeCutRule k_fake_rules[] = {
     { QM_EVENT_IRQ, SHP_CHK_UNIT_END, 0, "fake" },
 };
 static const ShapeBusRule k_fake_bus[] = { { 0x00, 0xff, 0x0000, 0xffff, 10, 10 } };
-static ShapeModel k_fake = { "fake3", k_fake_bus, 1, 4, k_fake_rules, 3, "a third, cycle-accurate fake model with its own tables", 0, 0, NULL, NULL, 0 };
+static ShapeModel k_fake = { .name = "fake3", .bus = k_fake_bus, .nbus = 1, .internal_clocks = 4, .rules = k_fake_rules, .nrules = 3,
+                             .notes = "a third, cycle-accurate fake model with its own tables" };
 
 static void check_registry(void) {
     ShapeModel *b = shape_model_find("bsnes"), *f = shape_model_find("fpga");
