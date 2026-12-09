@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "snes/shapes/cx4_shapes.h"
+#include "snes/queue/qm_unit.h"
 
 #define GOLDEN_BSNES 0x818f93e7d84b7ee8ull
 #define GOLDEN_FPGA  0xe39e2b26b3e1ce67ull
@@ -26,6 +27,24 @@ static int straight(uint16_t op) {
   const unsigned g = op >> 10;
   return !((g >= 2 && g <= 6) || g == 9 || (g >= 0x0a && g <= 0x0f) || g == 0x3f);
 }
+
+/* The step list of an instruction from the rules of the two models, by the opcode's group (op >> 10: 2-6 and 0A-0E jumps and calls, 7 WAIT, 9 SKIP, 0F RTS),
+ * not from the table. bsnes: HG51B::execute() does step(1), then the body (processor/hg51b/hg51b.cpp:47-52): a taken JMP/JSR adds step(2), RTS always step(2),
+ * a taken SKIP step(1), WAIT step(io.bus.pending) when an access is pending (instructions.cpp:178-186, 262-268, 284-288, 318-321). fpga: every Cx4 cycle is one CE
+ * step (facts/cx4-fpga-sim.md: one instruction per CE, taken BR/BSUB 3 CEs via EXTRA_CYCLES 2, RTS 3, taken SKIP 2; WAIT holds PC one CE per count). `rt` = the
+ * step that exists only at run time (WAIT's stall for a pending access). Returns the number of fixed steps; len[] their lengths in Cx4 cycles. */
+static unsigned expect_steps(int bsnes, unsigned op, int taken, unsigned *len, int *rt) {
+  const unsigned g = op >> 10;
+  const int jump = (g >= 2 && g <= 6) || (g >= 0x0a && g <= 0x0e);
+  if (g == 2 || g == 0x0a) taken = 1;   /* the unconditional JMP and JSR */
+  const unsigned extra = jump ? (taken ? 2u : 0u) : g == 9 ? (taken ? 1u : 0u) : g == 0x0f ? 2u : 0u;
+  unsigned n = 0; len[n++] = 1;
+  if (bsnes) { if (extra) len[n++] = extra; }
+  else for (unsigned i = 0; i < extra; i++) len[n++] = 1;
+  *rt = g == 7;
+  return n;
+}
+#define ANN QM_EVENT_BIT(QM_EVENT_ANNOUNCE)
 
 /* the table-driven model of a program's instruction starts */
 static void predict(const Cx4ShapeTable *t, const uint16_t *prog, unsigned n, unsigned ws_rom, unsigned ws_ram, int64_t *starts) {
@@ -101,8 +120,46 @@ static void check_ref(SnesTimingRef ref, unsigned long long golden) {
 
   const QmShapeTable *d = cx4_shape_descriptor(ref);
   CHECK(d && d->hash == t->hash && d->cls == QM_SHAPE_INSN && !strcmp(d->name, "cx4") && d->table == t, "%s descriptor", nm);
-  unsigned ne = 0; const QmEdge *e = d->edges(d->table, 0x6400, 0, &ne);
-  CHECK(e && ne == 1 && e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT && e[0].back == 0 && e[0].flags == QM_EDGE_MEMBER_END, "edges");
+  /* step rows (spec 5.3 STEP EDGES): a row at the start of every step, per outcome, against the step list; the first row takes every event kind, inner rows
+   * what publication serves (the core runs an instruction whole), a run-time step (WAIT's stall) a runtime row with an empty mask */
+  unsigned rows = 0, inner = 0, rtrows = 0;
+  for (unsigned op = 0; op < CX4_OPCODES; op++)
+    for (unsigned tk = 0; tk < 2; tk++) {
+      const unsigned extras = tk ? CX4_X_TAKEN : 0, taken = (tk && t->mask[op]) ? 1u : 0u;
+      const Cx4Shape *sh = cx4_shape_lookup(t, (uint16_t)op, extras);
+      unsigned len[4], n = 99; int rt;
+      const unsigned ns = expect_steps(ref == SNES_TIMING_REF_BSNES, op, (int)taken, len, &rt);
+      unsigned sum = 0; for (unsigned i = 0; i < ns; i++) sum += len[i];
+      if (sum != sh->cycles) { CHECK(0, "%s op %04X: steps sum %u, table %u cycles", nm, op, sum, sh->cycles); continue; }
+      const QmEdge *e = d->edges(d->table, op, extras, &n);
+      const unsigned want = ns + (rt ? 1u : 0u);
+      if (!e || n != want) { CHECK(0, "%s op %04X/%u: %u rows, want %u", nm, op, tk, n, want); continue; }
+      unsigned at = 0, bad = 0;
+      for (unsigned i = 0; i < ns; i++) {
+        bad |= e[i].offset != (uint32_t)chip_to_master_floor(&cx4_shape_ratio, at) || e[i].cut_mask != (i ? ANN : QM_ANY_EVENT) || e[i].back != 0 || e[i].flags != (i ? 0u : QM_EDGE_MEMBER_END);
+        at += len[i]; inner += i != 0;
+      }
+      if (rt) { bad |= e[ns].offset != (uint32_t)chip_to_master_floor(&cx4_shape_ratio, at) || e[ns].cut_mask != 0 || e[ns].back != 0 || e[ns].flags != QM_EDGE_RUNTIME; rtrows++; }
+      CHECK(!bad, "%s op %04X/%u: step rows differ from the step list", nm, op, tk);
+      rows += n;
+    }
+  printf("cx4 step rows (%s, opcode x outcome): %u rows, %u inner (announce only), %u runtime\n", nm, rows, inner, rtrows);
+
+  /* a block's rows are its members' rows concatenated, offsets shifted by the lengths of the members before */
+  { static const uint16_t kBlock[] = { 0x0000, 0x0810, 0x1c00, 0x6400, 0x3c00, 0x2410, 0x0000, 0x1c00, 0x0c10 };
+    QmBlockMember mem[sizeof kBlock / sizeof kBlock[0]]; const unsigned nm_ = (unsigned)(sizeof kBlock / sizeof kBlock[0]);
+    for (unsigned i = 0; i < nm_; i++) mem[i] = (QmBlockMember){ kBlock[i], 0x8000u + i, 0 };
+    const QmBlockDef def = { QM_BLK_AOT_ROM, QM_BLKV_NONE, 0, mem, (uint16_t)nm_ };
+    QmEdge out[64], cat[64]; uint64_t blen = 0, off = 0; unsigned k = 0;
+    const unsigned nc = qm_block_compose_edges(d, &def, out, 64, &blen, NULL);
+    for (unsigned i = 0; i < nm_; i++) {
+      unsigned n = 0; const QmEdge *e = d->edges(d->table, kBlock[i], 0, &n);
+      for (unsigned j = 0; j < n; j++) { cat[k] = e[j]; cat[k].offset = (uint32_t)(off + e[j].offset); k++; }
+      off += d->length(d->table, kBlock[i], 0);
+    }
+    CHECK(nc == k && blen == off && k > nm_, "%s block: %u composed rows, %u concatenated, length %llu vs %llu", nm, nc, k, (unsigned long long)blen, (unsigned long long)off);
+    for (unsigned i = 0; i < nc && i < k; i++) CHECK(!memcmp(&out[i], &cat[i], sizeof out[i]), "%s block row %u differs", nm, i); }
+  CHECK(d->edges(d->table, CX4_OPCODES, 0, &(unsigned){ 0 }) == NULL, "edges out of range");
   CHECK(d->lookup(d->table, 0x10000, 0) == NULL, "lookup out of range");
   CHECK(d->length(d->table, 0x0000, 0) == chip_to_master_floor(&cx4_shape_ratio, 1), "length of NOP");
   DeviceShapeSet *set = cx4_shape_set(ref);

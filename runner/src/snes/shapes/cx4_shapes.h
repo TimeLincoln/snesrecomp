@@ -14,9 +14,18 @@
  * page load that precedes the first fetch from a page not cached: 256 word reads on bsnes, 512 byte reads on fpga, each one
  * ROM wait state).
  *
- * Edges: the core runs an instruction whole and charges its cycles as debt, so a catch-up target inside an instruction changes
- * nothing visible; the only point where the chip can stop and resume with identical results is the instruction boundary: one edge per
- * entry at offset 0, open to every event kind. The same holds for a page load (one atomic step: cx4_fill_page).
+ * Edges (spec 5.3 STEP EDGES): an edge row at the start of every step of the instruction. A step is the model's atomic time unit:
+ *   bsnes: HG51B::execute() does step(1) (fetch/decode), then the body (processor/hg51b/hg51b.cpp:47-52); the body adds step(2) for a taken JMP/JSR and for
+ *     RTS, step(1) for a taken SKIP, and WAIT does step(io.bus.pending) when an access is pending (instructions.cpp:178-186, 262-268, 284-288, 318-321). So an
+ *     instruction of 1 cycle has one step (one row), a 2- or 3-cycle one has two (rows at 0 and 1 cycle), and WAIT has the first step and a run-time step
+ *     whose length is the pending count (the row at 1 cycle exists only when an access is pending: QM_EDGE_RUNTIME, empty mask). Every step() also calls
+ *     HitachiDSP::synchronizeCPU (hitachidsp.cpp:22-26), so the model can switch to the S-CPU after any step.
+ *   fpga: a step is one CE cycle (facts/cx4-fpga-sim.md: one instruction per CE; a taken BR/BSUB takes 3, RTS 3, a taken SKIP 2, via EXTRA_CYCLES), so the
+ *     rows are at every cycle; WAIT holds the PC one CE per remaining count: its row after the first cycle is the same runtime row.
+ * cut_mask: row 0 takes every event kind (it is where the core stops: Cx4 runs an instruction whole and charges its cycles as debt). The model could be cut at
+ * every other step row (bsnes: after every step(); fpga: every CE), but our leaf core cannot stop there, so an inner row admits only what publication serves
+ * (an announcement, spec 4) and has an empty mask for every kind that would need a stop; the runtime row has an empty mask.
+ * The same holds for a page load (one atomic step: cx4_fill_page).
  *
  * Not in this table (other agents / not shapes): the Cx4 DMA entry registers in the same DeviceShapeSet under QM_SHAPE_DMA; the
  * $7F48 refill, suspend, lock and idle steps are chip-state steps with no opcode.
@@ -43,9 +52,13 @@ typedef struct Cx4RefParams {
   uint16_t page_load[8];        /* [ROM wait state]: Cx4 cycles of a program page load */
 } Cx4RefParams;
 
+#define CX4_MAX_EDGES 4   /* per entry: at most 3 cycles (rows at 0, 1, 2 under fpga), plus WAIT's runtime row */
+
 typedef struct Cx4ShapeTable {
   Cx4Shape shape[CX4_SHAPE_MAX];
   unsigned nshape;
+  uint8_t nedge[CX4_SHAPE_MAX];                  /* step rows of each entry (the entry decides them: its cycles and whether it is WAIT) */
+  QmEdge edge[CX4_SHAPE_MAX][CX4_MAX_EDGES];
   uint8_t index[CX4_OPCODES][2];   /* [opcode][taken] into shape */
   uint8_t mask[CX4_OPCODES];       /* extras that matter (CX4_X_TAKEN or 0) */
   Cx4RefParams ref;

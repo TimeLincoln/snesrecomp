@@ -1666,6 +1666,7 @@ echo "=== Cx4 shape table (generated from the core, per timing reference) ==="
     "$ROOT/tests/shapes/cx4_shapes_test.c" \
     "$ROOT/runner/src/snes/shapes/cx4_shapes.c" \
     "$ROOT/runner/src/snes/shapes/shape_registry.c" \
+    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" \
     "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
     "$ROOT/runner/src/snes/cx4.c" \
     -lm -o "$OUT/cx4_shapes_test"
@@ -1677,6 +1678,7 @@ echo "=== DSP-1 shape table (generated from the LLE core, per timing reference) 
     "$ROOT/tests/shapes/dsp1_shapes_test.c" \
     "$ROOT/runner/src/snes/shapes/dsp1_shapes.c" \
     "$ROOT/runner/src/snes/shapes/shape_registry.c" \
+    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" \
     "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
     "$ROOT/runner/src/snes/dsp1.c" \
     "$ROOT/runner/src/snes/dsp1_hle.c" \
