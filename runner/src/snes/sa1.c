@@ -280,6 +280,7 @@ struct Sa1 {
   bool bwram_char_dma;
   uint8_t open_bus;
   uint8_t interrupt_vector_kind; /* 1=NMI, 2=IRQ */
+  bool entry_read;               /* the instruction run is an interrupt entry: interp816 begins it with a read of the program counter */
   uint32_t extra_cycles;
   uint32_t cpu_bus_address;
   uint8_t cpu_bus_memory;    /* cpu_memory(cpu_bus_address) */
@@ -2790,6 +2791,13 @@ static void sa1_bus_write_raw(Sa1 *sa1, uint32_t address, uint8_t data) {
 static uint8_t sa1_bus_read(void *opaque, uint32_t address) {
   Sa1 *sa1 = (Sa1 *)opaque;
   uint8_t value;
+  /* An interrupt entry's first cycle: interp816 reads the program counter's byte (bsnes does too). It is timed as a
+   * program fetch that never makes the chip wait (access false), and has no other effect: no value taken, no open bus. */
+  if (sa1->entry_read && address == (((uint32_t)sa1->cpu->k << 16) | sa1->cpu->pc)) {
+    sa1->entry_read = false;
+    if (sa1_timing() != SA1_TIMING_HYBRID) sa1_access(sa1, address, true, false);
+    return sa1->open_bus;
+  }
   /* The interrupt vector comes from SA-1 registers: no bus access. On hardware each of its two
    * bytes still takes a cycle (logic-analyzer capture of an SA-1 IRQ: 8 cycles from the
    * entry's first to the handler's first fetch); bsnes takes none. */
@@ -3972,12 +3980,11 @@ static SA1_INLINE bool sa1_step_raw(Sa1 *sa1, uint64_t master_clock) {
 #endif
     sa1->ev_resumed = false;
     sa1->ev_running = true;
-    if (interrupt) {
-      /* The entry reads the program counter's byte, then an internal cycle. */
-      sa1_access(sa1, capture_pc, true, false);
-      sa1_event(sa1, 1, false);
-    }
+    /* The entry's first two cycles, the read of the program counter's byte and an internal cycle, are made by interp816
+     * (sa1_bus_read, sa1_idle). */
+    sa1->entry_read = interrupt;
     int cycles = interp816_runOpcode(sa1->cpu);
+    sa1->entry_read = false;
     sa1->ev_running = false;
     if (sa1->ev_stopped) {
       /* Reached the S-CPU's clock: rewind to the instruction's start and
@@ -4076,7 +4083,12 @@ static void sa1_sync_now_raw(Sa1 *sa1, uint64_t master_clock) {
     uint32_t capture_pc = ((uint32_t)sa1->cpu->k << 16) | sa1->cpu->pc;
     uint8_t capture_mx = ((uint8_t)sa1->cpu->mf << 1) | (uint8_t)sa1->cpu->xf;
     uint8_t capture_e = sa1->cpu->e;
+    {
+      const Interp816 *c = sa1->cpu;
+      sa1->entry_read = !c->stopped && (c->nmiWanted || (!c->i && c->irqWanted));
+    }
     int cycles = interp816_runOpcode(sa1->cpu);
+    sa1->entry_read = false;
     if (cycles < 1) cycles = 1;
     if (g_tier2_capture_active)
       tier2_capture_cpu_instruction(1, capture_pc, capture_mx, capture_e, (unsigned)cycles);

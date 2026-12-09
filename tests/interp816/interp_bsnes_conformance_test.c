@@ -420,7 +420,7 @@ static const char *cat_name[CAT_COUNT] = {"unclassified", "E-mode taken branch a
                                           "IRQ/NMI entry", "pending interrupt turns the last internal cycle into a read",
                                           "IRQ/NMI entry starts with read(PC) and an internal cycle"};
 static const bool cat_known[CAT_COUNT] = {
-    [CAT_IDLEIRQ] = true, [CAT_INT_PRE] = true,
+    [CAT_OTHER] = false,   /* no departure is known: every one fails the run */
 };
 static unsigned g_cat_n[CAT_COUNT];
 static int g_ctx_idleirq;

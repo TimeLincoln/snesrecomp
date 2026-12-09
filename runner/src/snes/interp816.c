@@ -108,6 +108,14 @@ static const uint8_t kIdleAfterOpcode[256] = {
   [0xba]=1,[0xbb]=1,[0xc8]=1,[0xca]=1,[0xcb]=2,[0xd8]=1,[0xda]=1,[0xdb]=2,[0xe8]=1,
   [0xea]=1,[0xeb]=2,[0xf8]=1,[0xfa]=2,[0xfb]=1,
 };
+/* The implied two-cycle opcodes whose internal cycle becomes a read of the program counter (PC not moved) when an
+ * interrupt is pending in that last cycle (bsnes idleIRQ): flag, transfer and increment/decrement operations, shifts of A,
+ * NOP and XCE. */
+static const uint8_t kIdleIrq[256] = {
+  [0x18]=1,[0x38]=1,[0x58]=1,[0x78]=1,[0xb8]=1,[0xd8]=1,[0xf8]=1,
+  [0xaa]=1,[0xa8]=1,[0x8a]=1,[0x9b]=1,[0x98]=1,[0xbb]=1,[0x5b]=1,[0x1b]=1,[0x7b]=1,[0x3b]=1,[0xba]=1,[0x9a]=1,
+  [0x1a]=1,[0x3a]=1,[0xe8]=1,[0xc8]=1,[0xca]=1,[0x88]=1,[0x0a]=1,[0x4a]=1,[0x2a]=1,[0x6a]=1,[0xea]=1,[0xfb]=1,
+};
 static const uint8_t kIdleAtEnd[256] = {
   [0x44]=2,[0x54]=2,[0x60]=1,[0x80]=1,[0x82]=1,[0xc2]=1,[0xe2]=1,
 };
@@ -463,7 +471,14 @@ int interp816_runOpcode(Interp816* cpu) {
 #ifdef SNESRECOMP_INTERP_PROFILE
   OPCODE_HIST_BEGIN();
 #endif
-  for(int i = 0; cpu->idle && i < kIdleAfterOpcode[opcode]; i++) interp816_idle(cpu);
+  for(int i = 0; cpu->idle && i < kIdleAfterOpcode[opcode]; i++) {
+    /* Pending now (an NMI, or an IRQ with I clear as it is before this opcode's effect): a request the caller raised
+     * during the instruction's cycles. One raised before the instruction is taken instead of it (interp816_runPending). */
+    if(kIdleIrq[opcode] && (cpu->nmiWanted || (!cpu->i && cpu->irqWanted)))
+      (void)interp816_read(cpu, ((uint32_t)cpu->k << 16) | cpu->pc);
+    else
+      interp816_idle(cpu);
+  }
   interp816_doOpcode(cpu, opcode);
   for(int i = 0; cpu->idle && i < kIdleAtEnd[opcode]; i++) interp816_idle(cpu);
 #ifdef SNESRECOMP_INTERP_PROFILE
@@ -686,9 +701,11 @@ static void interp816_writeWord(Interp816* cpu, uint32_t adrl, uint32_t adrh, ui
 /* IRQ / NMI entry. Emulation mode (bsnes): three bytes are stacked (the program bank only when native), P goes out with
  * the B bit (bit 4) clear, and the vector is the emulation one ($FFFA NMI, $FFFE IRQ); native mode stacks PB, PC, P and
  * vectors through $FFEA / $FFEE. cyclesUsed is 7 for emulation mode, 8 for native mode (the caller starts it at 7).
- * bsnes begins with a read of the program counter and an internal cycle; those two are not made here (the caller owns
- * them, see interp816_runPending). */
+ * Like bsnes, the entry begins with a read of the program counter (the byte is not used; PC does not move) and an
+ * internal cycle. */
 static void interp816_doInterrupt(Interp816* cpu, bool irq) {
+  (void)interp816_read(cpu, ((uint32_t)cpu->k << 16) | cpu->pc);
+  interp816_idle(cpu);
   if(!cpu->e) interp816_pushByte(cpu, cpu->k);
   interp816_pushWord(cpu, cpu->pc);
   interp816_pushByte(cpu, (uint8_t)(cpu->e ? (interp816_getFlags(cpu) & ~0x10) : interp816_getFlags(cpu)));
