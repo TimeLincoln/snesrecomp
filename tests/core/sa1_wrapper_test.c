@@ -1,0 +1,296 @@
+#define _POSIX_C_SOURCE 200809L
+/* The SA-1 participant (core/core_sa1.c) on a synthetic SA-1 (sa1_create, no game data) and a hand-made S-CPU log, per (behavior, timing) pair:
+ *   - every SA-1 cycle's length against an independent model of the timing model's reference, written here from the references' rules (not
+ *     from bus_timing.c): bsnes sa1/memory.cpp (steps, conflict tests on the S-CPU's last address), MesenCE Sa1Cpu.cpp ProcessCpuCycle (the
+ *     previous access's class against the sampled S-CPU class), MiSTer SA1.vhd as measured (ROM / BW-RAM held from 4 clocks into an S-CPU
+ *     cycle, I-RAM from 3, BW-RAM 2 free clocks in a row); and the jump cost of the behavior model (bsnes idleJump, MesenCE IdleEndJump; fpga none);
+ *   - with the S-CPU on WRAM, ROM, I-RAM and BW-RAM;
+ *   - catch_up(T): whole instructions, never past T nor the S-CPU's published frontier (spec 4.6);
+ *   - the sequential DMA: the CPU stalls; one unit per byte, each the timing model's slot (sa1_dma_shapes, read here as data) with the S-CPU on WRAM;
+ *   - save/load in the middle of an exchange: the state saved after a catch-up, the run continued, the state loaded and the same run made again:
+ *     the same SA-1 log. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "core_sa1.h"
+#include "core_log.h"
+#include "snes/sa1_dev.h"
+#include "snes/interp816.h"
+#include "snes/shape_model.h"
+#include "snes/saveload.h"
+
+int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
+void RtlApuLock(void) {}
+void RtlApuUnlock(void) {}
+static int g_fail;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
+
+enum { ROM_SIZE = 0x10000, BW_SIZE = 0x2000, ORG = 0x8000 };
+enum { M_OTHER, M_ROM, M_BW, M_IRAM };
+static int is_rom(uint32_t a) { return (a & 0x408000u) == 0x008000u || (a & 0xc00000u) == 0xc00000u; }
+static int is_bw(uint32_t a) { return (a & 0x40e000u) == 0x006000u || (a & 0xe00000u) == 0x400000u || (a & 0xf00000u) == 0x600000u; }
+static unsigned sa1_class(uint32_t a, int mesence) {
+  if (is_rom(a)) return M_ROM;
+  if (is_bw(a)) return M_BW;
+  const uint32_t m = mesence ? 0x40f000u : 0x40f800u;
+  if ((a & m) == 0 || (a & m) == 0x3000u) return M_IRAM;
+  return M_OTHER;
+}
+static unsigned cpu_class(uint32_t a) {   /* the S-CPU's view (bsnes rom.cpp/bwram.cpp/iram.cpp conflict regions) */
+  if (is_rom(a)) return M_ROM;
+  if ((a & 0x40e000u) == 0x006000u || (a & 0xf00000u) == 0x400000u) return M_BW;
+  if ((a & 0x40f800u) == 0x003000u) return M_IRAM;
+  return M_OTHER;
+}
+
+/* the SA-1 program at $00:8000 (emulation mode, 8-bit): the access classes in turn, and a jump back into ROM */
+static uint8_t *make_rom(void) {
+  uint8_t *rom = calloc(ROM_SIZE, 1);
+  static const uint8_t prog[] = {
+    0xad, 0x00, 0x30,   /* LDA $3000   I-RAM */
+    0xad, 0x00, 0x60,   /* LDA $6000   BW-RAM */
+    0x8d, 0x10, 0x00,   /* STA $0010   I-RAM */
+    0xea,               /* NOP         internal */
+    0xad, 0x00, 0x81,   /* LDA $8100   ROM */
+    0xad, 0x00, 0x22,   /* LDA $2200   (a register: other; $2200 reads open bus) */
+    0x4c, 0x00, 0x80,   /* JMP $8000   a jump into ROM */
+  };
+  memcpy(rom, prog, sizeof prog);
+  /* $8100: the DMA program (normal DMA ROM $9000 -> I-RAM $0100, 16 bytes), then a loop */
+  static const uint8_t dma[] = {
+    0xa9, 0x80, 0x8d, 0x30, 0x22,                                   /* LDA #$80 STA $2230: enable, ROM -> I-RAM */
+    0xa9, 0x00, 0x8d, 0x32, 0x22, 0xa9, 0x90, 0x8d, 0x33, 0x22, 0xa9, 0x00, 0x8d, 0x34, 0x22,   /* source $00:9000 */
+    0xa9, 0x10, 0x8d, 0x38, 0x22, 0xa9, 0x00, 0x8d, 0x39, 0x22,     /* 16 bytes */
+    0xa9, 0x00, 0x8d, 0x35, 0x22, 0xa9, 0x01, 0x8d, 0x36, 0x22,     /* destination $0100: the high byte starts it */
+    0xea, 0x80, 0xfd,                                               /* NOP; BRA to the NOP */
+  };
+  memcpy(rom + 0x0200, dma, sizeof dma);
+  for (unsigned i = 0; i < 16; i++) rom[0x1000 + i] = (uint8_t)(i * 13 + 7);
+  return rom;
+}
+
+/* the S-CPU's log: back-to-back read cycles of `len` clocks at `addr`, up to `to` */
+static void cpu_cycles(CoreLog *l, uint32_t addr, unsigned len, uint64_t to) {
+  while (core_log_frontier(l) + len <= to) {
+    const QmEntry e = { core_log_frontier(l), len, 0, 0, addr, QM_UNIT_INSN, QM_PART_SCPU, CORE_ACC_READ };
+    core_log_append(l, &e);
+  }
+}
+
+typedef struct Rig { uint8_t *rom, *bw; Sa1 *sa1; CoreLog cpu; CoreSa1 *w; CoreCursor out; } Rig;
+static void rig_init(Rig *r, const char *model, uint16_t start) {
+  memset(r, 0, sizeof *r);
+  r->rom = make_rom(); r->bw = calloc(BW_SIZE, 1);
+  r->sa1 = sa1_create(r->rom, ROM_SIZE, r->bw, BW_SIZE);
+  sa1_reset(r->sa1);
+  core_log_init(&r->cpu, 0);
+  r->w = calloc(1, sizeof *r->w);
+  CHECK(core_sa1_init(r->w, r->sa1, &r->cpu, shape_model_find(model)));
+  core_cursor_attach(&r->out, &r->w->log);
+  /* the S-CPU sets the SA-1's reset vector and releases it at 40 */
+  core_sa1_cpu_write(r->w, 0x002203, (uint8_t)start, 0);
+  core_sa1_cpu_write(r->w, 0x002204, (uint8_t)(start >> 8), 0);
+  core_sa1_cpu_write(r->w, 0x002226, 0x80, 0);   /* S-CPU BW-RAM writes */
+  core_sa1_cpu_write(r->w, 0x002229, 0xff, 0);
+  core_sa1_cpu_write(r->w, 0x002200, 0x00, 40);
+}
+static void rig_free(Rig *r) {
+  core_cursor_detach(&r->out);
+  core_sa1_free(r->w); free(r->w);
+  sa1_destroy(r->sa1); core_log_free(&r->cpu); free(r->rom); free(r->bw);
+}
+
+/* ---- the independent models ---- */
+typedef struct Ref {
+  int model;          /* 0 bsnes, 1 fpga, 2 mesence (timing) */
+  int beh;            /* 0 bsnes, 1 fpga, 2 mesence (behavior) */
+  uint32_t cpu_addr; unsigned cpu_len;   /* the S-CPU's uniform cycles (from 0) */
+  unsigned prev;      /* mesence: the previous SA-1 access's class */
+} Ref;
+/* fpga: is `mem` free over [t, t+2) (S-CPU cycles [k*len, (k+1)*len) hold from 4 (ROM, BW-RAM) or 3 (I-RAM) clocks in) */
+static int fpga_free(const Ref *r, unsigned mem, uint64_t t) {
+  if (cpu_class(r->cpu_addr) != mem) return 1;
+  for (uint64_t s = (t / r->cpu_len) * r->cpu_len; s < t + 2; s += r->cpu_len) {
+    const uint64_t from = s + (r->cpu_len <= 4 ? 0 : mem == M_IRAM ? 3 : 4), end = s + r->cpu_len;
+    if (from < t + 2 && t < end) return 0;
+  }
+  return 1;
+}
+/* SA-1 clocks of one cycle (type: CORE_ACC_*) at master clock t */
+static unsigned ref_cycle(Ref *r, unsigned type, uint32_t addr, uint64_t t) {
+  const int mes = r->model == 2;
+  const unsigned mem = type == CORE_ACC_IDLE ? M_OTHER : sa1_class(addr, mes), cpu = cpu_class(r->cpu_addr);
+  switch (r->model) {
+    case 0: {   /* bsnes memory.cpp:10-58 */
+      if (type == CORE_ACC_IDLE) return 1;
+      static const unsigned base[4] = { 1, 1, 2, 1 }, tests[4] = { 0, 1, 2, 2 };
+      unsigned c = base[mem];
+      for (unsigned i = 0; i < tests[mem]; i++) if (cpu == mem) c++;   /* uniform S-CPU cycles: the last address is always cpu_addr */
+      return c;
+    }
+    case 2: {   /* ProcessCpuCycle */
+      if (type == CORE_ACC_IDLE) return 1;
+      const unsigned prev = r->prev;
+      unsigned c = 1;
+      const int conflict = cpu == prev && prev != M_OTHER;
+      if (prev == M_BW) { c += 1; if (conflict) c += 2; }
+      else if (conflict) { c += 1; if (prev == M_IRAM && r->cpu_len == 6) c += 1; }
+      r->prev = mem;
+      return c;
+    }
+    default: {   /* fpga */
+      if (type == CORE_ACC_IDLE || mem == M_OTHER) return 1;
+      const unsigned run = mem == M_BW ? 2 : 1;
+      uint64_t s = t;
+      for (;;) { unsigned i = 0; while (i < run && fpga_free(r, mem, s + 2 * i)) i++; if (i == run) break; s += 2 * (i + 1); }
+      return (unsigned)((s - t) / 2) + (mem == M_BW ? 2 : 1);
+    }
+  }
+}
+static unsigned ref_jump(const Ref *r, uint32_t target) {   /* JMP into ROM: bsnes idleJump / MesenCE IdleEndJump; fpga none */
+  if (r->beh == 1 || !is_rom(target)) return 0;
+  return 1 + (cpu_class(r->cpu_addr) == M_ROM);
+}
+
+/* run the program with the S-CPU on `cpu_addr` cycles of `len`; check every cycle of every instruction */
+static void test_costs(const char *model, int mi, uint32_t cpu_addr, unsigned len) {
+  Rig r; rig_init(&r, model, ORG);
+  cpu_cycles(&r.cpu, cpu_addr, len, 20000);
+  core_sa1_catch_up(r.w, 18000);
+  CHECK(core_sa1_clock(r.w) <= 18000);
+  Ref ref = { mi, mi, cpu_addr, len, M_OTHER };
+  QmEntry e;
+  unsigned insns = 0, cycles = 0, bad = 0, jumps = 0;
+  uint64_t t_end = 0;
+  int started = 0;
+  /* each instruction's pieces: one per cycle (nothing cuts them here) */
+  QmEntry piece[32]; unsigned np = 0;
+  for (int more = 1; more;) {
+    more = core_cursor_next(&r.out, &e);
+    if (more && e.kind == QM_UNIT_INSN && e.unit_offset != 0) { if (np < 32) piece[np++] = e; continue; }
+    if (np) {   /* an instruction ended */
+      const uint32_t pc = piece[0].arg;
+      const uint8_t op = r.rom[pc & 0x7fff];
+      if (started) {
+        for (unsigned i = 0; i < np; i++) {
+          unsigned want = ref_cycle(&ref, piece[i].reserved, piece[i].arg, piece[i].start);
+          if (i == np - 1 && op == 0x4c) { want += ref_jump(&ref, ORG); jumps++; }
+          if (piece[i].length != 2ull * want) {
+            if (bad++ < 6) fprintf(stderr, "  [%s] S-CPU %06x/%u: insn %06x cycle %u (%06x type %u) at %llu: %llu clocks, want %u\n", model, cpu_addr, len, pc, i,
+                                   piece[i].arg, piece[i].reserved, (unsigned long long)piece[i].start, (unsigned long long)piece[i].length, 2 * want);
+          }
+          cycles++;
+        }
+        insns++;
+      } else if (op == 0x4c) started = 1;   /* the first lap starts after the first JMP (the mesence previous class is then known: the JMP's last read) */
+      if (op == 0x4c) ref.prev = M_ROM;
+      t_end = piece[np - 1].start + piece[np - 1].length;
+      np = 0;
+    }
+    if (more && e.kind == QM_UNIT_INSN) piece[np++] = e;
+  }
+  CHECK(bad == 0 && insns > 100 && jumps > 10);
+  CHECK(t_end == core_sa1_clock(r.w));
+  printf("  [behavior %s, timing %s] S-CPU on %06x (%u clocks): %u instructions, %u cycles, %u jumps, as the reference\n", model, model, cpu_addr, len, insns, cycles, jumps);
+  rig_free(&r);
+}
+
+/* catch_up: whole instructions, never past the target nor the S-CPU's frontier */
+static void test_frontier(const char *model) {
+  Rig r; rig_init(&r, model, ORG);
+  cpu_cycles(&r.cpu, 0x7e0000, 8, 1000);
+  for (uint64_t T = 1000; T < 1400; T += 7) {
+    const uint64_t got = core_sa1_catch_up(r.w, T + 300);   /* the target past the frontier */
+    CHECK(got <= core_log_frontier(&r.cpu) && got + 2 * 24 > core_log_frontier(&r.cpu) - 0);
+    cpu_cycles(&r.cpu, 0x7e0000, 8, T + 8);
+  }
+  const uint64_t f = core_log_frontier(&r.cpu);
+  const uint64_t got = core_sa1_catch_up(r.w, f - 100);
+  CHECK(got <= f);
+  QmEntry e; uint64_t end = 0; int contiguous = 1;
+  while (core_cursor_next(&r.out, &e)) { if (e.start != end && end) contiguous = 0; end = e.start + e.length; }
+  CHECK(contiguous && end == got);
+  printf("  [behavior %s, timing %s] catch-up stops at whole instructions, never past the S-CPU's frontier\n", model, model);
+  rig_free(&r);
+}
+
+/* the sequential DMA: 16 bytes ROM -> I-RAM, the S-CPU on WRAM: the CPU stalls; 16 DMA units, each the shape's slot (+ the lead on the first) */
+static void test_dma(const char *model) {
+  Rig r; rig_init(&r, model, ORG + 0x200);
+  cpu_cycles(&r.cpu, 0x7e0000, 8, 40000);
+  core_sa1_catch_up(r.w, 38000);
+  unsigned n = 0; const DmaShape *ds = sa1_dma_shapes(shape_model_ref(shape_model_find(model)), &n);
+  QmEntry e; unsigned bytes = 0, bad = 0, insn_between = 0; int in_dma = 0, after = 0;
+  while (core_cursor_next(&r.out, &e)) {
+    if (e.kind == QM_UNIT_DMA_SA1) {
+      const unsigned want = 2u * (ds[0].slot_by_kind[1] + (bytes == 0 ? ds[0].lead_by_kind[1] : 0));
+      if (e.length != want) { if (bad++ < 3) fprintf(stderr, "  [%s] DMA byte %u: %llu clocks, want %u\n", model, bytes, (unsigned long long)e.length, want); }
+      bytes++; in_dma = 1;
+      if (after) insn_between++;
+    } else if (e.kind == QM_UNIT_INSN && in_dma) after = 1;
+  }
+  CHECK(bytes == 16 && bad == 0 && insn_between == 0);
+  CHECK(sa1_dev_read(r.sa1, 0x000100) == 7 && sa1_dev_read(r.sa1, 0x00010f) == 15 * 13 + 7);
+  printf("  [behavior %s, timing %s] sequential DMA: 16 byte units of %u clocks (first +%u), the CPU stalled%s\n", model, model, 2 * ds[0].slot_by_kind[1],
+         2 * ds[0].lead_by_kind[1], !strcmp(model, "fpga") ? " (fpga: BORROWED from the sequential model)" : "");
+  rig_free(&r);
+}
+
+/* save/load in the middle of an exchange */
+typedef struct Buf { SaveLoadInfo sli; uint8_t *p; size_t n, cap, at; } Buf;
+static void save_fn(SaveLoadInfo *sli, void *data, size_t n) {
+  Buf *b = (Buf *)sli;
+  if (sli->loading) { memcpy(data, b->p + b->at, n); b->at += n; return; }
+  if (b->n + n > b->cap) { b->cap = (b->n + n) * 2; b->p = realloc(b->p, b->cap); }
+  memcpy(b->p + b->n, data, n); b->n += n;
+}
+static uint64_t log_hash(CoreCursor *c, uint64_t *count) {
+  QmEntry e; uint64_t h = 1469598103934665603ull;
+  while (core_cursor_next(c, &e)) { h = (h ^ e.start) * 1099511628211ull; h = (h ^ e.length) * 1099511628211ull; h = (h ^ e.arg) * 1099511628211ull; (*count)++; }
+  return h;
+}
+static void test_save(const char *model) {
+  Rig r; rig_init(&r, model, ORG);
+  cpu_cycles(&r.cpu, 0x008000, 8, 6000);
+  core_sa1_catch_up(r.w, 5000);
+  core_sa1_cpu_write(r.w, 0x002209, 0x80, 5004);   /* an exchange in flight: the S-CPU raises the SA-1's IRQ (not enabled: the flag only) */
+  { uint64_t c = 0; (void)log_hash(&r.out, &c); }
+  Buf b = { { save_fn, NULL, false }, NULL, 0, 0, 0 };
+  sa1_saveload(r.sa1, &b.sli); core_sa1_ops.saveload(&r.w->part, &b.sli);
+  const uint64_t clock0 = core_sa1_clock(r.w), cpu0 = core_log_frontier(&r.cpu);
+  cpu_cycles(&r.cpu, 0x008000, 8, 12000);
+  core_sa1_catch_up(r.w, 11000);
+  uint64_t n1 = 0; const uint64_t h1 = log_hash(&r.out, &n1);
+  /* back: the leaf and the wrapper's state, the SA-1's log back to the saved clock (a fresh log from there) */
+  b.at = 0; b.sli.loading = true;
+  core_log_restart(&r.cpu, cpu0);   /* the load restarts every member's log at its saved end (core_sched_saveload), the S-CPU's first */
+  sa1_saveload(r.sa1, &b.sli); core_sa1_ops.saveload(&r.w->part, &b.sli);
+  core_cursor_detach(&r.out); core_log_restart(&r.w->log, clock0); core_part_sync(&r.w->part, &r.w->log);   /* as core_save does */
+  core_cursor_attach(&r.out, &r.w->log);
+  cpu_cycles(&r.cpu, 0x008000, 8, 12000);   /* the S-CPU runs the same again */
+  core_sa1_catch_up(r.w, 11000);
+  uint64_t n2 = 0; const uint64_t h2 = log_hash(&r.out, &n2);
+  if (!(n1 > 100 && n1 == n2 && h1 == h2)) fprintf(stderr, "  [%s] save/load: before %llu entries %016llx, after %llu %016llx\n", model, (unsigned long long)n1, (unsigned long long)h1, (unsigned long long)n2, (unsigned long long)h2);
+  CHECK(n1 > 100 && n1 == n2 && h1 == h2);
+  printf("  [behavior %s, timing %s] save/load mid-exchange: %llu entries after the load, the same log\n", model, model, (unsigned long long)n2);
+  free(b.p);
+  rig_free(&r);
+}
+
+int main(void) {
+  static const char *models[3] = { "bsnes", "fpga", "mesence" };
+  for (int m = 0; m < 3; m++) {
+    setenv("SNESRECOMP_BEHAVIOR", models[m], 1);   /* the pair: behavior = timing = models[m] (--model sets only timing until fix/model-pair) */
+    CHECK(snes_behavior_ref() == (m == 0 ? SNES_BEHAVIOR_BSNES : m == 1 ? SNES_BEHAVIOR_FPGA : SNES_BEHAVIOR_MESENCE));
+    CHECK(shape_model_find(models[m]) && shape_model_ref(shape_model_find(models[m])) == (ShapeRef)(m == 2 ? 2 : m));
+    test_costs(models[m], m, 0x7e0000, 8);    /* WRAM: no conflict */
+    test_costs(models[m], m, 0x008000, 8);    /* ROM */
+    test_costs(models[m], m, 0x003000, 6);    /* I-RAM (6-clock cycles) */
+    test_costs(models[m], m, 0x006000, 8);    /* BW-RAM */
+    test_frontier(models[m]);
+    test_dma(models[m]);
+    test_save(models[m]);
+  }
+  printf("core sa1 wrapper: %s\n", g_fail ? "FAILED" : "ok");
+  return g_fail != 0;
+}

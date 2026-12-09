@@ -110,7 +110,7 @@ int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, con
   core_set_fail_handler(on_fail);
   if (!b || !c || !p || !a || !s || (r->cart_type == CART_SA1 && !w)) snprintf(r->fail, sizeof r->fail, "out of memory");
   else if (!core_board_init(b, r->cart_type, img, img_size, r->ram_size) || !core_scpu_init(c, &b->bus, o->model ? m : NULL) || !core_ppu_init(p, m)
-           || !core_apu_init(a, (DevRef)shape_ref_parse(m->name, SHAPE_REF_BSNES)) || (w && !core_sa1_init(w, b->cart->sa1, &c->log)))
+           || !core_apu_init(a, (DevRef)shape_ref_parse(m->name, SHAPE_REF_BSNES)) || (w && !core_sa1_init(w, b->cart->sa1, &c->log, m)))
     snprintf(r->fail, sizeof r->fail, "the board could not be built%s%s", s_failed ? ": " : "", s_fail);
   else {
     ran = 1;
@@ -167,7 +167,7 @@ int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, con
     core_cursor_detach(&cc); core_cursor_detach(&pc); core_cursor_detach(&ac);
     if (w) core_cursor_detach(&wc);
     r->clock = end; r->pc = ((uint32_t)c->cpu->k << 16) | c->cpu->pc;
-    if (w) { r->sa1_instructions = sa1_instructions_executed(w->sa1); r->sa1_clock = sa1_frontier(w->sa1); r->sa1_catch_ups = w->catch_ups; r->sa1_accesses = w->accesses; }
+    if (w) { r->sa1_instructions = sa1_instructions_executed(w->sa1); r->sa1_clock = core_sa1_clock(w); r->sa1_catch_ups = w->catch_ups; r->sa1_accesses = w->accesses; }
     memcpy(r->wram, b->wram, sizeof r->wram); memcpy(r->cgram, p->ppu->cgram, sizeof r->cgram);
     r->wram_hash = fnv(FNV0, b->wram, sizeof b->wram);
     uint64_t h = fnv(FNV0, p->ppu->vram, sizeof p->ppu->vram);

@@ -10,7 +10,8 @@
  *   - SA-1 DMA, ROM -> I-RAM (16 bytes), and character conversion DMA type 2 (one 8x8 2bpp line of bitmap bytes -> planar, $2240-$224F);
  *   - interrupts both ways: S-CPU -> SA-1 ($2200 bit 7, SA-1 handler counts in I-RAM and clears $220B), SA-1 -> S-CPU ($2209 bit 7 with SIE,
  *     S-CPU handler reads $2300, clears $2202);
- *   - the SA-1 H timer IRQ (HCNT, TMC H enable, CIE bit 6): the SA-1's handler counts in I-RAM, the S-CPU copies the count every frame;
+ *   - the SA-1 H timer IRQ (HCNT, TMC H enable, CIE bit 6): the SA-1's handler counts in I-RAM, the S-CPU copies the count every frame (mesence
+ *     behavior has no SA-1 timer: none);
  *   - bus arbitration: the SA-1 counts in BW-RAM for one frame while the S-CPU polls WRAM, then BW-RAM: the shared case counts less.
  * The S-CPU copies every result to WRAM, which core_run reports. Checks per model: the run reaches N frames without a core_fail, every
  * result is the hardware's, the SA-1 participant ran (its clock reached the S-CPU's) and two runs are equal (frame and log hashes). */
@@ -153,7 +154,8 @@ static void test_model(const char *model) {
   CHECK(w[0x12] == 1);                                                               /* the SA-1 took the S-CPU's IRQ once */
   CHECK(w[0x13] >= 1);                                                               /* the S-CPU took the SA-1's IRQ */
   CHECK((w[0x15] & 0x8f) == 0x86);                                                   /* $2300 in the handler: flag and message 6 */
-  CHECK(w[0x14] > 0);                                                                /* the SA-1's H timer IRQ ran */
+  const int mes = !strcmp(model, "mesence");
+  CHECK(mes ? w[0x14] == 0 : w[0x14] > 0);                                           /* the SA-1's H timer IRQ ran (mesence: no SA-1 timer, behavior) */
   CHECK(core_run_rom(rom, ROM_SIZE, &o, &r2) == 1 && r2.ok && r2.frame_hash == r.frame_hash && r2.log_hash == r.log_hash && r2.clock == r.clock);
   /* the same with the S-CPU polling BW-RAM: the SA-1's BW-RAM counter loop waits for the S-CPU's cycles there (the leaf's arbitration over the
    * S-CPU's log as the wrapper feeds it), so it counts less in the frame */
@@ -161,16 +163,19 @@ static void test_model(const char *model) {
   CoreRunResult rc;
   CHECK(core_run_rom(rom_c, ROM_SIZE, &o, &rc) == 1 && rc.ok);
   CHECK(counted(r.wram) > 0 && counted(rc.wram) > 0 && counted(rc.wram) < counted(r.wram));
-  printf("  [%s] SA-1 BW-RAM counter in one frame: %u (S-CPU on WRAM), %u (S-CPU on BW-RAM)\n", model, counted(r.wram), counted(rc.wram));
+  printf("  [behavior %s, timing %s] SA-1 BW-RAM counter in one frame: %u (S-CPU on WRAM), %u (S-CPU on BW-RAM)\n", model, model, counted(r.wram), counted(rc.wram));
   free(rom_c);
-  printf("  [%s] %u frames, clock %llu, frame %016llx, log %016llx, timer irqs %u\n", model, r.frames, (unsigned long long)r.clock,
+  printf("  [behavior %s, timing %s] %u frames, clock %llu, frame %016llx, log %016llx, timer irqs %u\n", model, model, r.frames, (unsigned long long)r.clock,
          (unsigned long long)r.frame_hash, (unsigned long long)r.log_hash, w[0x14]);
   free(rom);
 }
 
 int main(void) {
   static const char *const models[] = { "bsnes", "fpga", "mesence" };
-  for (unsigned i = 0; i < 3; i++) test_model(models[i]);
+  for (unsigned i = 0; i < 3; i++) {
+    setenv("SNESRECOMP_BEHAVIOR", models[i], 1);   /* the pair (behavior, timing) = (model, model): --model sets only timing until fix/model-pair */
+    test_model(models[i]);
+  }
   if (g_fail) { fprintf(stderr, "core sa1: %d failures\n", g_fail); return 1; }
   printf("core sa1: ok\n");
   return 0;
