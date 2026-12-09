@@ -32,12 +32,15 @@ struct Shape65Base {
   S65Shape *shapes; unsigned nshapes;
   uint8_t mask[256][AOT_MODES];
   uint8_t irq_inside[256][AOT_MODES], irq_end[256][AOT_MODES], irq_idle_read[256][AOT_MODES];
+  int8_t irq_idle_cycle[256][AOT_MODES];   /* the cycle of the variant that reads PC (-1: none) */
+  unsigned cap;                            /* capacity of `shapes` (private copies) */
 };
 static Shape65Base *s_base;   /* shared by every model's table */
 
 struct Shape65Table {
   const ShapeModel *model;
   const Shape65Base *base;
+  Shape65Base *own;          /* the private copy a model with overrides builds on (base points at it); NULL: the shared base */
   const QmEdge **edges;      /* per shape id (interned lists) */
   uint16_t *nedges;
   uint32_t *len;             /* nominal length per shape id */
@@ -255,6 +258,7 @@ static Shape65Base *base_build(void) {
         var.used = var.sh.n;
         if (b->mask[op][mode]) die("an idleIRQ opcode has a table extra", op, mode);
       }
+      b->irq_idle_cycle[op][mode] = idle_irq ? (int8_t)(n0 - 1) : (int8_t)-1;
       b->index[s65_index(S65_KEY(op, mode, S65_CLS_INSN, S65_X_IRQ), 0)] = (uint16_t)base_intern(b, &cap, &var);
     }
   }
@@ -305,11 +309,70 @@ static void nominal_len(const ShapeModel *m, const AotShape *s, uint8_t *len) {
   for (unsigned i = 0; i < s->n; i++) len[i] = s->c[i].kind == AOT_CY_INTERNAL ? m->internal_clocks : d;
 }
 
+
+/* ---- a model's named overrides, applied to a private copy of the base ---- */
+static unsigned ov_shape(Shape65Base *b, const S65Shape *s) { unsigned cap = b->cap; const unsigned r = base_intern(b, &cap, s); b->cap = cap; return r; }
+static void ov_set_kinds(S65Shape *s, const char *kinds) {
+  memset(s, 0, sizeof *s);
+  unsigned n = 0, nd = 0, ns = 0, nop = 0;
+  for (const char *c = kinds; *c; c++, n++) {
+    AotCycle *a = &s->sh.c[n];
+    switch (*c) {
+    case 'F': a->kind = AOT_CY_FETCH_OP; a->idx = 0; if (s->sh.len < 1) s->sh.len = 1; break;
+    case 'O': a->kind = AOT_CY_FETCH_OPERAND; a->idx = (uint8_t)++nop; if (s->sh.len < nop + 1u) s->sh.len = (uint8_t)(nop + 1u); break;
+    case 'R': a->kind = AOT_CY_DATA_READ; a->idx = (uint8_t)nd++; break;
+    case 'W': a->kind = AOT_CY_DATA_WRITE; a->idx = (uint8_t)nd++; break;
+    case 's': a->kind = AOT_CY_STACK_READ; a->idx = (uint8_t)ns++; break;
+    case 'p': a->kind = AOT_CY_STACK_WRITE; a->idx = (uint8_t)ns++; break;
+    default: a->kind = AOT_CY_INTERNAL; break;
+    }
+  }
+  s->sh.n = (uint8_t)n; s->sh.n_data = (uint8_t)nd; s->sh.n_stack = (uint8_t)ns; s->used = (uint8_t)n;
+}
+static void ov_apply(Shape65Base *b, const S65Override *o) {
+  for (unsigned i = 0; i < o->nops; i++) for (unsigned mode = 0; mode < AOT_MODES; mode++) {
+    if (!(o->modes & (1u << mode))) continue;
+    const unsigned op = o->ops[i];
+    for (unsigned x = 0; x < S65_X_COUNT; x++) {
+      uint16_t *slot = &b->index[s65_index(S65_KEY(op, mode, S65_CLS_INSN, 0), x)];
+      S65Shape s = b->shapes[*slot];
+      if (o->kind == S65_OVK_REPLACE) ov_set_kinds(&s, o->kinds);
+      else if (o->kind == S65_OVK_DUMMY_WRITE) {
+        for (int c = (int)s.sh.n - 2; c >= 0; c--)
+          if (s.sh.c[c].kind == AOT_CY_INTERNAL && s.sh.c[c + 1].kind == AOT_CY_DATA_WRITE) { s.sh.c[c].kind = AOT_CY_DATA_WRITE; s.sh.c[c].idx = S65_DUMMY_IDX; break; }
+      } else continue;
+      *slot = (uint16_t)ov_shape(b, &s);
+    }
+    uint16_t *vs = &b->index[s65_index(S65_KEY(op, mode, S65_CLS_INSN, S65_X_IRQ), 0)];
+    if (o->kind == S65_OVK_REPLACE || o->kind == S65_OVK_DUMMY_WRITE) *vs = b->index[s65_index(S65_KEY(op, mode, S65_CLS_INSN, 0), 0)];
+    if (o->kind == S65_OVK_IRQ_IDLE_AT) {
+      S65Shape v = b->shapes[b->index[s65_index(S65_KEY(op, mode, S65_CLS_INSN, 0), 0)]];
+      if (o->cycle < v.sh.n && v.sh.c[o->cycle].kind == AOT_CY_INTERNAL) {
+        v.sh.c[o->cycle].kind = AOT_CY_FETCH_OPERAND; v.sh.c[o->cycle].idx = 1; if (v.sh.len < 2) v.sh.len = 2;
+        *vs = (uint16_t)ov_shape(b, &v);
+        b->irq_idle_read[op][mode] = 1; b->irq_idle_cycle[op][mode] = (int8_t)o->cycle;
+      }
+    }
+  }
+}
+static Shape65Base *base_clone(const Shape65Base *src, const ShapeModel *m) {
+  Shape65Base *b = malloc(sizeof *b);
+  if (!b) abort();
+  memcpy(b, src, sizeof *b);
+  b->cap = src->nshapes + 64u;
+  b->shapes = malloc(b->cap * sizeof *b->shapes);
+  if (!b->shapes) abort();
+  memcpy(b->shapes, src->shapes, src->nshapes * sizeof *b->shapes);
+  for (unsigned i = 0; i < m->n_insn_overrides; i++) ov_apply(b, &m->insn_overrides[i]);
+  return b;
+}
+
 Shape65Table *shape65_build(const ShapeModel *m) {
   if (!s_base) s_base = base_build();
-  const Shape65Base *b = s_base;
+  Shape65Base *own = m->n_insn_overrides ? base_clone(s_base, m) : NULL;
+  const Shape65Base *b = own ? own : s_base;
   Shape65Table *t = calloc(1, sizeof *t);
-  t->model = m; t->base = b;
+  t->model = m; t->base = b; t->own = own;
   t->edges = calloc(b->nshapes, sizeof *t->edges); t->nedges = calloc(b->nshapes, sizeof *t->nedges); t->len = calloc(b->nshapes, sizeof *t->len);
   for (unsigned i = 0; i < b->nshapes; i++) {
     const AotShape *s = &b->shapes[i].sh;
@@ -344,7 +407,7 @@ Shape65Table *shape65_build(const ShapeModel *m) {
   t->desc = (QmShapeTable){ .name = "65816", .cls = QM_SHAPE_INSN, .count = NIDX, .hash = h, .table = t };
   return t;
 }
-void shape65_free(Shape65Table *t) { if (t) { free(t->edges); free(t->nedges); free(t->len); free(t); } }
+void shape65_free(Shape65Table *t) { if (t) { if (t->own) { free(t->own->shapes); free(t->own); } free(t->edges); free(t->nedges); free(t->len); free(t); } }
 const Shape65Table *shape65_for(const ShapeModel *m) {
   if (!m->built) ((ShapeModel *)m)->built = shape65_build(m);
   return m->built;
@@ -358,6 +421,7 @@ uint32_t shape65_edge_lists(const Shape65Table *t) { return t->nlists; }
 unsigned shape65_extras_mask(const Shape65Table *t, uint8_t op, unsigned mode) { return t->base->mask[op][mode]; }
 bool shape65_irq_taken_inside(const Shape65Table *t, uint8_t op, unsigned mode) { return t->base->irq_inside[op][mode]; }
 bool shape65_irq_taken_at_end(const Shape65Table *t, uint8_t op, unsigned mode) { return t->base->irq_end[op][mode]; }
+int shape65_irq_idle_cycle(const Shape65Table *t, uint8_t op, unsigned mode) { return t->base->irq_idle_cycle[op][mode]; }
 bool shape65_irq_idle_reads_pc(const Shape65Table *t, uint8_t op, unsigned mode) { return t->base->irq_idle_read[op][mode]; }
 
 static int sid_of(const Shape65Table *t, uint32_t key, unsigned extras) {

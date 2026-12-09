@@ -38,8 +38,30 @@ extern const S65Extra s65_extras[3];
  * the interrupt entries: the interpreter reports the entry's cycles but makes no bus access for the two internal ones). */
 typedef struct S65Shape { AotShape sh; uint8_t used; } S65Shape;
 
-typedef struct Shape65Base Shape65Base;   /* the model-independent part: cycle lists, extras masks, observations */
+/* A model's named difference in the 65816 cycle lists (spec 6.2a: an access-sequence difference is a BEHAVIOR override owned by the model, small and explicit). The base
+ * lists come from interp816 (bsnes behavior); shape65_build applies a model's overrides (ShapeModel.insn_overrides) to a private copy, in order, so the shared lists are never
+ * touched. `needs`: non-NULL when the interpreter would have to execute the instruction differently for the table to be what runs (interpreter changes need user approval,
+ * spec 9.1): the text says what. */
+enum { S65_OV_BEHAVIOR = 0, S65_OV_TIMING = 1 };
+enum {
+  S65_OVK_DUMMY_WRITE = 1,   /* the internal cycle directly before the last data write becomes a write of the old value (a DATA_WRITE with idx S65_DUMMY_IDX) */
+  S65_OVK_REPLACE = 2,       /* the whole cycle list is `kinds` (F opcode fetch, O operand fetch, R data read, W data write, s pull, p push, I internal) */
+  S65_OVK_IRQ_IDLE_AT = 3    /* an interrupt pending at the start of cycle `cycle` (0-based) turns that internal cycle into a read of PC (the table's S65_X_IRQ entry) */
+};
+#define S65_DUMMY_IDX 0xfe
 typedef struct Shape65Table Shape65Table;
+typedef struct S65Override {
+  const char *name, *cite, *bsnes;   /* what the override is, MesenCE file:line, what bsnes does instead */
+  uint8_t axis, kind, modes, cycle;  /* modes: bit per aot_shape_mode (0 emulation .. 4) */
+  const uint8_t *ops; unsigned nops; /* opcodes it applies to */
+  const char *kinds;                 /* S65_OVK_REPLACE */
+  const char *needs;
+} S65Override;
+/* The 0-based cycle of the opcode's idleIRQ variant that reads PC (the last cycle for bsnes's 31 opcodes), or -1: the variant's sample point is the start of that cycle. */
+int shape65_irq_idle_cycle(const Shape65Table *t, uint8_t op, unsigned mode);
+
+typedef struct Shape65Base Shape65Base;   /* the model-independent part: cycle lists, extras masks, observations */
+
 
 /* The model's table (built on first use, then cached on the model). Never freed before exit; tests may free with shape65_free. */
 const Shape65Table *shape65_for(const ShapeModel *m);

@@ -1,5 +1,6 @@
 /* The models of the timing switch: bsnes (default), fpga, and the experimental mesence. Each is data: bus rules and cut rules with their evidence. */
 #include "shape_model.h"
+#include "shape65.h"   /* S65Override (the mesence model's 65816 differences) */
 
 /* S-CPU bus timing, identical under both references. Evidence: bsnes cpu-memory.cpp read()/write() (the address decode and clockCount
  * per region, FastROM only on banks $80+), the same map as the FPGA core's S-CPU. Rows in decode order; internal cycles are 6. */
