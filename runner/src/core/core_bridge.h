@@ -16,7 +16,13 @@
 #define CORE_BRIDGE_H
 #include "core_scpu.h"
 
-typedef struct CoreBridge { CoreSched *s; CoreMember *m; CoreScpu *c; } CoreBridge;
+#define CORE_BRIDGE_MAX_MEMBERS 256   /* a block that must be cut (an interrupt lands in it) is re-composed from at most this many members */
+typedef struct CoreBridge {
+  CoreSched *s; CoreMember *m; CoreScpu *c;
+  int irq_masked;                        /* -1: the interpreter state's I flag decides whether a pending IRQ counts; 0/1: the compiled code's own (core_bridge_set_irq_mask) */
+  QmBlockDef cut;                        /* the prefix of a block that an interrupt cut (blk->def points here after a cut) */
+  QmBlockMember cut_member[CORE_BRIDGE_MAX_MEMBERS];
+} CoreBridge;
 
 typedef struct CoreMachineState {   /* what crosses at an instruction edge */
   uint32_t pc24;
@@ -25,6 +31,8 @@ typedef struct CoreMachineState {   /* what crosses at an instruction edge */
   uint8_t e;                        /* emulation mode */
 } CoreMachineState;
 
+/* The I flag at the next publication when compiled code holds it (else the interpreter state's is used): a pending IRQ makes the idleIRQ variant only when unmasked. */
+void core_bridge_set_irq_mask(CoreBridge *b, int masked);
 void core_bridge_init(CoreBridge *b, CoreSched *s, CoreMember *m, CoreScpu *c);
 static inline const uint64_t *core_bridge_next(const CoreBridge *b) { return core_sched_next_ptr(b->s); }
 static inline uint64_t core_bridge_clock(const CoreBridge *b) { return core_log_clock(b->m->log); }
@@ -33,7 +41,12 @@ static inline int core_bridge_due(const CoreBridge *b, uint64_t len) { return co
 
 /* addr[i]: the 24-bit address of cycle i (n = the entry's cycle count); returns the clock after the instruction, or 0 on a bad shape id. */
 uint64_t core_bridge_publish_insn(CoreBridge *b, uint32_t shape_key, unsigned extras, const uint32_t *addr, unsigned n);
-/* Returns the clock after the block, or 0 when a member's shape is unknown. `edge_buf`/`edge_cap`: storage for the composed edges; `blk`: the unit. */
+/* An interrupt event due inside the block is taken at the first member end whose row serves it (spec 4.4, 4.5): the block is published only up to that
+ * member (members after it never run: the entry comes next), that member being the idleIRQ variant when its opcode has one and the model does it; the
+ * published members are blk->def->member_count of the caller's def (blk->def then points at the bridge's prefix copy). A block this cannot cut exactly is
+ * refused (0, nothing published; the caller publishes the members one by one): an IRQ with the I flag unknown (a member that changes I before the
+ * taking member, or masked at the block start), or more than CORE_BRIDGE_MAX_MEMBERS members to cut.
+ * Returns the clock after the block, or 0 when a member's shape is unknown. `edge_buf`/`edge_cap`: storage for the composed edges; `blk`: the unit. */
 uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBlockDef *def, QmEdge *edge_buf, unsigned edge_cap);
 
 void core_bridge_handback(CoreBridge *b, const CoreMachineState *st);

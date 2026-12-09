@@ -50,6 +50,12 @@ unsigned shape_bus_clocks(const ShapeModel *m, uint32_t a, int fast) {
   return 8;
 }
 
+int shape_model_idle_reads_pc(const ShapeModel *m, QmKind kind) {
+  for (unsigned i = 0; i < m->nrules; i++)
+    if (m->rules[i].event_kind == kind && (m->rules[i].checks & SHP_CHK_UNIT_END) && (m->rules[i].checks & SHP_IDLE_READS_PC)) return 1;
+  return 0;
+}
+
 #define MAXROWS 512
 static int row_cmp(const void *a, const void *b) {
   const QmEdge *x = a, *y = b;
@@ -70,7 +76,12 @@ unsigned shape_policy_edges(const ShapeModel *m, const ShapeCyc *cyc, unsigned n
   for (unsigned r = 0; r < m->nrules; r++) {
     const ShapeCutRule *cr = &m->rules[r];
     const uint64_t bit = QM_EVENT_BIT(cr->event_kind);
-    if (cr->checks & SHP_CHK_UNIT_END) { if (n) ADD(end[n - 1], bit, cyc[n - 1].len, 0); continue; }
+    /* Interrupts: taken at the end of an instruction, seen by the sample point of its last cycle (cr->sample clocks after its start): a row at
+     * the end of every instruction of the unit (a member's end in a composed block, spec 5.4: a block's edges are its members' edges) */
+    if (cr->checks & SHP_CHK_UNIT_END) {
+      for (unsigned j = 0; j < n; j++) if (j == n - 1 || cyc[j].member_end) { const int b = (int)cyc[j].len - SHP_SAMPLE_N(cr->checks); ADD(end[j], bit, b > 0 ? (uint32_t)b : 0u, 0); }
+      continue;
+    }
     /* An event seen before this unit's first cycle (in the previous unit's last cycle, whose end is this unit's offset 0) takes the bus after `lag`
      * whole cycles of this unit: the row at the lag-th cycle's end, serving due times up to offset 0 (back = its distance from 0). Without it a unit
      * published alone lands such an event one cycle later than the same cycles composed into a block, where the member boundary has the row. Whether

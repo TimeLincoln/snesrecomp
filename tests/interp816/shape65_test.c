@@ -24,8 +24,8 @@
 
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 
-#define GOLDEN_BSNES 0x59172217b18817c8ull   /* pinned below: update only when interp816's cycle sequences or the model's rules change on purpose */
-#define GOLDEN_FPGA  0x0f8f916b88adc4ccull
+#define GOLDEN_BSNES 0xe3d27db07b148069ull   /* pinned below: update only when interp816's cycle sequences or the model's rules change on purpose */
+#define GOLDEN_FPGA  0x450fc2e972d07c48ull
 
 static unsigned g_fail;
 #define CHECK(c) do { if (!(c)) { g_fail++; if (g_fail <= 40) printf("    FAIL line %d: %s\n", __LINE__, #c); } } while (0)
@@ -168,8 +168,8 @@ static void check_edges(const Shape65Table *tb, const Shape65Table *tf) {
     CHECK(row_find(eb, nb, 8, BIT_REF, 0) && row_find(eb, nb, 32, BIT_REF, 0));
     /* fpga: cycle ends only */
     CHECK(!row_find(ef, nf, 4, BIT_REF, 0) && row_find(ef, nf, 8, BIT_REF, 0) && row_find(ef, nf, 32, BIT_REF, 0));
-    /* both: HDMA rows equal; interrupts only at the end, seen by the start of the last cycle */
-    CHECK(row_find(eb, nb, 32, BIT_IRQ, 8) && row_find(eb, nb, 32, BIT_NMI, 8) && row_find(ef, nf, 32, BIT_IRQ, 8));
+    /* interrupts only at the end, seen at the sample point of the last cycle (8 clocks): bsnes at its start (back 8), fpga 4 clocks after it for an IRQ (back 4) and 1 before it for an NMI (back 9) */
+    CHECK(row_find(eb, nb, 32, BIT_IRQ, 8) && row_find(eb, nb, 32, BIT_NMI, 8) && row_find(ef, nf, 32, BIT_IRQ, 4) && row_find(ef, nf, 32, BIT_NMI, 9));
     for (unsigned i = 0; i < nb; i++) if ((eb[i].cut_mask & (BIT_IRQ | BIT_NMI)) && eb[i].offset != 32) CHECK(!"interrupt row inside");
     /* a write cycle: STA dp is F F W (+ DL extra): DMA rows land after the write's successor */
     const uint32_t kw = S65_KEY(0x48, 1, S65_CLS_INSN, 0);   /* PHA: fetch, internal, write */
@@ -233,6 +233,19 @@ static void check_conformance_entries(const Shape65Table *t) {
     }
     /* the idleIRQ substitution is observed for exactly the 2-cycle implied opcodes (a read of PC in the last cycle), in every mode */
     CHECK(shape65_irq_idle_reads_pc(t, 0xea, 1) && shape65_irq_idle_reads_pc(t, 0x0a, 0) && !shape65_irq_idle_reads_pc(t, 0xad, 1));
+    /* ... and the variant entry (S65_X_IRQ) is that cycle as a read of PC (operand fetch index 1, PC not moved); the other opcodes ignore the extra */
+    static const uint8_t idle_ops[] = { 0x18, 0x38, 0x58, 0x78, 0xb8, 0xd8, 0xf8, 0xaa, 0xa8, 0x8a, 0x9b, 0x98, 0xbb, 0x5b, 0x1b, 0x7b, 0x3b, 0xba, 0x9a, 0x1a, 0x3a, 0xe8, 0xc8, 0xca, 0x88, 0x0a, 0x4a, 0x2a, 0x6a, 0xea, 0xfb };
+    for (unsigned op = 0; op < 256; op++) for (unsigned mode = 0; mode < AOT_MODES; mode++) {
+        int is_idle = 0; for (unsigned q = 0; q < sizeof idle_ops; q++) if (idle_ops[q] == op) is_idle = 1;
+        const S65Shape *plain = shape65_lookup(t, S65_KEY(op, mode, S65_CLS_INSN, 0), 0), *var = shape65_lookup(t, S65_KEY(op, mode, S65_CLS_INSN, 0), S65_X_IRQ);
+        CHECK(plain && var && shape65_irq_idle_reads_pc(t, (uint8_t)op, mode) == (bool)is_idle);
+        if (!plain || !var) continue;
+        if (is_idle) {
+            CHECK(plain->sh.n == 2 && var->sh.n == 2 && plain->sh.c[1].kind == AOT_CY_INTERNAL && var->sh.c[0].kind == AOT_CY_FETCH_OP);
+            CHECK(var->sh.c[1].kind == AOT_CY_FETCH_OPERAND && var->sh.c[1].idx == 1);
+            CHECK(shape65_lookup(t, S65_KEY(op, mode, S65_CLS_INSN, S65_X_IRQ), 0) == var);   /* the key's static extras say the same */
+        } else CHECK(var == plain);
+    }
 }
 
 /* ---- the registry ---- */
@@ -304,8 +317,10 @@ static void check_blocks(const Shape65Table *tb) {
     /* member ends are rows */
     unsigned mem = 0; for (unsigned i = 0; i < ne; i++) if (out[i].flags & QM_EDGE_MEMBER_END) mem++;
     CHECK(mem == 4);
-    /* interrupts only at the block's end; the rows from the runtime member on are marked */
-    for (unsigned i = 0; i < ne; i++) { if ((out[i].cut_mask & BIT_IRQ) && out[i].offset != len) CHECK(!"irq inside block"); if (out[i].offset > 44) CHECK(out[i].flags & QM_EDGE_RUNTIME); else CHECK(!(out[i].flags & QM_EDGE_RUNTIME)); }
+    /* interrupts at every member's end (a block's edges are its members' edges, spec 5.4), seen by the start of that member's last cycle (back = its length); the rows from the runtime member on are marked */
+    { unsigned irq_rows = 0; for (unsigned i = 0; i < ne; i++) irq_rows += (out[i].cut_mask & BIT_IRQ) != 0;
+      CHECK(irq_rows == 4 && row_find(out, ne, 16, BIT_IRQ, 8) && row_find(out, ne, 30, BIT_IRQ, 6) && row_find(out, ne, 44, BIT_IRQ, 6) && row_find(out, ne, 68, BIT_IRQ, 8)); }
+    for (unsigned i = 0; i < ne; i++) { if (out[i].offset > 44) CHECK(out[i].flags & QM_EDGE_RUNTIME); else CHECK(!(out[i].flags & QM_EDGE_RUNTIME)); }
     /* a lagged event seen in a member's last cycle lands in the next member's first cycle: HDMA seen at 14 (end of cycle 1 = member 0? ) */
     CHECK(row_find(out, ne, 16 + 8, BIT_HDMA, 8));   /* seen at the end of member 0 (16), lands at the end of member 1's first fetch (24) */
     /* equals the members' own rows concatenated, except rows that cross a member boundary and the interrupt rows */

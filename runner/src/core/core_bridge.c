@@ -1,13 +1,25 @@
 /* core_bridge.c: see core_bridge.h. Compiled only with SNESRECOMP_NEW_CORE. */
 #include "core_build.h"
 #ifdef SNESRECOMP_NEW_CORE
+#include <string.h>
 #include "core_bridge.h"
 
-void core_bridge_init(CoreBridge *b, CoreSched *s, CoreMember *m, CoreScpu *c) { b->s = s; b->m = m; b->c = c; }
+void core_bridge_init(CoreBridge *b, CoreSched *s, CoreMember *m, CoreScpu *c) { b->s = s; b->m = m; b->c = c; b->irq_masked = -1; }
+void core_bridge_set_irq_mask(CoreBridge *b, int masked) { b->irq_masked = masked; }
+static int bridge_irq_open(const CoreBridge *b) { return b->irq_masked < 0 ? !b->c->cpu->i : !b->irq_masked; }
 
 uint64_t core_bridge_publish_insn(CoreBridge *b, uint32_t key, unsigned extras, const uint32_t *addr, unsigned n) {
+  /* idleIRQ: the same selection as the interpreter's step (core_scpu_idle_irq), by the same table and rule */
+  QmKind pk = 0;
+  if (n >= 1 && !(extras & S65_X_IRQ)) extras |= core_scpu_idle_irq(b->s, b->c, key, extras, addr[0], bridge_irq_open(b), &pk);
+  uint32_t vaddr[CORE_SCPU_MAX_CYCLES];
   const S65Shape *sh = shape65_lookup(b->c->table, key, extras);
   if (!sh || sh->sh.n != n) return 0;
+  if (extras & S65_X_IRQ) {   /* the variant's read of PC: the address is the table's (opcode address + the cycle's fetch index), not the caller's idle placeholder */
+    if (n > CORE_SCPU_MAX_CYCLES) return 0;
+    for (unsigned i = 0; i < n; i++) vaddr[i] = sh->sh.c[i].kind == AOT_CY_FETCH_OPERAND ? (addr[0] & 0xff0000u) | ((addr[0] + sh->sh.c[i].idx) & 0xffffu) : addr[i];
+    addr = vaddr;
+  }
   uint8_t type[CORE_SCPU_MAX_CYCLES];
   if (n > CORE_SCPU_MAX_CYCLES) return 0;
   for (unsigned i = 0; i < n; i++) {
@@ -18,8 +30,41 @@ uint64_t core_bridge_publish_insn(CoreBridge *b, uint32_t key, unsigned extras, 
   return core_scpu_publish(b->s, b->m, b->c);
 }
 
+/* Opcodes that change the I flag (SEI CLI PLP RTI REP SEP BRK COP) */
+static int changes_i(unsigned op) { return op == 0x78 || op == 0x58 || op == 0x28 || op == 0x40 || op == 0xc2 || op == 0xe2 || op == 0x00 || op == 0x02; }
+
 uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBlockDef *def, QmEdge *edge_buf, unsigned edge_cap) {
-  if (!qm_block_init(blk, &qm_block_default_ops, &b->c->part, core_log_clock(&b->c->log), def, edge_buf, edge_cap)) return 0;
+  const uint64_t start = core_log_clock(&b->c->log);
+  if (!qm_block_init(blk, &qm_block_default_ops, &b->c->part, start, def, edge_buf, edge_cap)) return 0;
+  /* An interrupt event due inside the block: the first member end whose interrupt row serves it (the unit's own find_edge, the members' rows composed from
+   * the table). The block is cut there and that member is the variant when it has one. */
+  for (unsigned i = 0; i < b->s->npend; i++) {
+    const QmEvent *ev = b->s->pend[i];
+    const QmKind k = qm_kind(&ev->base);
+    if ((k != QM_EVENT_IRQ && k != QM_EVENT_NMI) || !((const QmInterruptEvent *)ev)->level) continue;
+    const uint64_t edge = qm_unit_find_edge(&blk->unit, ev->due, k);
+    unsigned mk = ~0u, seen = 0;        /* the member that takes the interrupt at its end */
+    if (edge == QM_NO_EDGE) {           /* not before the block's end: served by the end row (the last member), or not at all (carried to the next unit) */
+      uint32_t back;
+      if (!core_unit_end_row(&blk->unit, k, &back) || !core_event_served_at_end(ev, back, start + blk->unit.base.length)) continue;
+      mk = def->member_count - 1;
+    } else {
+      for (unsigned j = 0; j < blk->edge_count; j++)
+        if ((blk->edge[j].flags & QM_EDGE_MEMBER_END)) { if (start + blk->edge[j].offset == edge) { mk = seen; break; } seen++; }
+      if (mk == ~0u) return 0;
+    }
+    if (mk + 1 > CORE_BRIDGE_MAX_MEMBERS) return 0;
+    if (k == QM_EVENT_IRQ) {   /* an IRQ counts only unmasked, and the I flag is known only if no member before the taking one changes it */
+      if (!bridge_irq_open(b)) return 0;
+      for (unsigned j = 0; j < mk; j++) if (changes_i(def->member[j].shape_id & 0xff)) return 0;
+    }
+    memcpy(b->cut_member, def->member, (mk + 1) * sizeof def->member[0]);
+    const uint32_t id = b->cut_member[mk].shape_id, op = id & 0xff, mode = (id >> 8) & 7;
+    if (shape65_irq_idle_reads_pc(b->c->table, (uint8_t)op, mode) && shape_model_idle_reads_pc(b->c->model, k)) b->cut_member[mk].shape_id |= (uint32_t)S65_X_IRQ << 16;
+    b->cut = *def; b->cut.member = b->cut_member; b->cut.member_count = mk + 1;
+    if (!qm_block_init(blk, &qm_block_default_ops, &b->c->part, start, &b->cut, edge_buf, edge_cap)) return 0;
+    break;
+  }
   blk->unit.prev_cycle_len = b->c->prev_cycle_len;
   b->c->prev_cycle_len = 0;   /* the block's last cycle length comes from its composed list's marker row (models with start-relative checks) */
   for (unsigned i = 0; i < blk->edge_count; i++) if (blk->edge[i].flags & QM_EDGE_LAST_CYCLE) b->c->prev_cycle_len = blk->edge[i].back;

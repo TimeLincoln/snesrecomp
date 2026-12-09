@@ -12,12 +12,18 @@ const S65Extra s65_extras[3] = {
 };
 
 #define NINSN (256u * AOT_MODES * S65_X_COUNT)
-#define NIDX (NINSN + (S65_CLS_COUNT - 1u) * AOT_MODES)
+#define NIDXV (NINSN + (S65_CLS_COUNT - 1u) * AOT_MODES)   /* the idleIRQ variants (extra S65_X_IRQ): one entry per opcode and mode */
+#define NIDX (NIDXV + 256u * AOT_MODES)
 
+/* The dense index of a key. The S65_X_IRQ bit selects the variant region (an entry per opcode and mode; for an opcode without the variant it holds
+ * the plain shape: sid_of drops the bit for those). */
 static unsigned s65_index(uint32_t key, unsigned extras) {
-  const unsigned op = key & 0xff, mode = (key >> 8) & 7, cls = (key >> 11) & 7, xs = ((key >> 16) & 7) | extras;
+  const unsigned op = key & 0xff, mode = (key >> 8) & 7, cls = (key >> 11) & 7, xs = ((key >> 16) & 15) | extras;
   if (mode >= AOT_MODES || cls >= S65_CLS_COUNT) return ~0u;
-  if (cls == S65_CLS_INSN) return (op * AOT_MODES + mode) * S65_X_COUNT + (xs & 7);
+  if (cls == S65_CLS_INSN) {
+    if (xs & S65_X_IRQ) return NIDXV + op * AOT_MODES + mode;
+    return (op * AOT_MODES + mode) * S65_X_COUNT + (xs & 7);
+  }
   return NINSN + (cls - 1) * AOT_MODES + mode;
 }
 
@@ -220,6 +226,7 @@ static Shape65Base *base_build(void) {
     pr_run(cpu, p, op, mode, &s0, -1, false, false);
     const unsigned n0 = p->n; Ev ref[64]; memcpy(ref, p->ev, sizeof ref);
     bool inside = false, idle_irq = false;
+    unsigned idle_k = 0;
     for (unsigned k = 0; k < n0; k++) {
       const bool flags_i = k & 1;   /* IRQ on odd, NMI on even boundaries; both are checked at the sample points */
       pr_run(cpu, p, op, mode, &s0, (int)k, flags_i, !flags_i);
@@ -228,7 +235,7 @@ static Shape65Base *base_build(void) {
         if (!memcmp(&p->ev[i], &ref[i], sizeof ref[0])) continue;
         /* bsnes's idleIRQ: the internal cycle that ends a 2-cycle implied opcode is a read of PC when an interrupt is pending in that
          * cycle (the same cycle, the same length of sequence; nothing is taken). Observed, not a key: no caller raises mid-instruction. */
-        if (i == n0 - 1 && ref[i].type == EV_I && p->ev[i].type == EV_R && p->ev[i].addr == ((PPB << 16) | ((p->pc + 1u) & 0xffffu))) { idle_irq = true; continue; }
+        if (i == n0 - 1 && ref[i].type == EV_I && p->ev[i].type == EV_R && p->ev[i].addr == ((PPB << 16) | ((p->pc + 1u) & 0xffffu))) { idle_irq = true; idle_k = k; continue; }
         inside = true;                                                               /* any other change: taken inside */
       }
       if (!(cpu->irqWanted || cpu->nmiWanted)) inside = true;                       /* consumed inside */
@@ -238,6 +245,18 @@ static Shape65Base *base_build(void) {
     const bool at_end = !cpu->irqWanted && cpu->i && p->n >= 7 && p->n <= 8;   /* the entry (read PC, internal, pushes, vector), not the opcode: it consumed the request and set I */
     b->irq_inside[op][mode] = inside; b->irq_end[op][mode] = at_end; b->irq_idle_read[op][mode] = idle_irq;
     if (inside) die("a pending interrupt was taken inside an instruction", op, mode);
+    /* The variant entry: the shape the probe sees with the interrupt pending in the last cycle (the opcode's own entry otherwise). */
+    {
+      S65Shape var = b->shapes[b->index[s65_index(S65_KEY(op, mode, S65_CLS_INSN, 0), 0)]];
+      if (idle_irq) {
+        const bool irq_side = idle_k & 1;
+        pr_run(cpu, p, op, mode, &s0, (int)idle_k, irq_side, !irq_side);
+        if (!pr_shape(p, &var.sh) || p->n != n0) die("the idleIRQ variant does not fit a shape", op, mode);
+        var.used = var.sh.n;
+        if (b->mask[op][mode]) die("an idleIRQ opcode has a table extra", op, mode);
+      }
+      b->index[s65_index(S65_KEY(op, mode, S65_CLS_INSN, S65_X_IRQ), 0)] = (uint16_t)base_intern(b, &cap, &var);
+    }
   }
   /* The interrupt entries, and the WAI/STP idle entries, as their own shapes. */
   for (unsigned cls = S65_CLS_IRQ; cls < S65_CLS_COUNT; cls++)
@@ -342,6 +361,11 @@ bool shape65_irq_taken_at_end(const Shape65Table *t, uint8_t op, unsigned mode) 
 bool shape65_irq_idle_reads_pc(const Shape65Table *t, uint8_t op, unsigned mode) { return t->base->irq_idle_read[op][mode]; }
 
 static int sid_of(const Shape65Table *t, uint32_t key, unsigned extras) {
+  /* S65_X_IRQ only means something to the opcodes that have the variant: for any other it is ignored */
+  if ((((key >> 16) & 15) | extras) & S65_X_IRQ) {
+    const unsigned op = key & 0xff, mode = (key >> 8) & 7;
+    if (((key >> 11) & 7) != S65_CLS_INSN || mode >= AOT_MODES || !t->base->irq_idle_read[op][mode]) { key &= ~((uint32_t)S65_X_IRQ << 16); extras &= ~(unsigned)S65_X_IRQ; }
+  }
   const unsigned i = s65_index(key, extras);
   return i == ~0u ? -1 : (int)t->base->index[i];
 }

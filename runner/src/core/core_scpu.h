@@ -46,6 +46,7 @@ typedef struct CoreScpu {
   struct { uint8_t type; uint32_t addr; } rec[CORE_SCPU_MAX_CYCLES + 8];   /* recording of the opcode being run */
   unsigned nrec;
   uint32_t last_key; unsigned last_extras;    /* shape entry of the last published unit (the compiled tier replays it by id) */
+  uint8_t raise;                             /* 1 IRQ / 2 NMI: the recording bus raises it in interp816 after the opcode fetch (the idleIRQ variant), see core_scpu_step */
   CoreInsnUnit unit;                         /* the unit of the step in progress (one at a time per S-CPU) */
 } CoreScpu;
 
@@ -62,6 +63,11 @@ uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c);
 uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c);
 /* Step until the clock reaches `until`; returns the clock. The one compare per step is against the scheduler's next value. */
 uint64_t core_scpu_run(CoreSched *s, CoreMember *m, CoreScpu *c, uint64_t until);
+/* bsnes's idleIRQ (spec 5.3 cut rules; shape65.h S65_X_IRQ): the extra S65_X_IRQ (else 0) when the instruction `key`/`extras` at `pc24`, published at the
+ * log's clock, is one of the opcodes whose internal last cycle becomes a read of PC AND a pending interrupt event (IRQ only when `irq_open`) is one its unit's
+ * end row serves: due <= the sample point of the last cycle, the very predicate under which core_publish_unit takes the interrupt at this instruction's end.
+ * The model decides whether it does this at all (SHP_IDLE_READS_PC in its interrupt cut rule). *kind = the event kind that selected it. */
+unsigned core_scpu_idle_irq(const CoreSched *s, const CoreScpu *c, uint32_t key, unsigned extras, uint32_t pc24, int irq_open, QmKind *kind);
 /* Interrupt events whose take callback raises the line in interp816 (taken at the next instruction edge by the entry unit). */
 void core_scpu_irq_init(CoreInterruptEvent *e, CoreScpu *c, QmKind kind, uint64_t due, uint8_t level);
 extern const QmParticipantOps core_scpu_ops;

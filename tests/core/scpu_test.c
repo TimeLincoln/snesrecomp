@@ -45,10 +45,11 @@ static void load_prog(CorePlainBus *b) {
 
 /* ---- the reference: interp816 run directly, one entry per bus cycle, clocks from the model's bus rows ---- */
 typedef struct RefEnt { uint64_t start, len; uint32_t addr; uint8_t type; } RefEnt;
-typedef struct Ref { CorePlainBus pb; const ShapeModel *m; uint64_t t; RefEnt *e; unsigned n, cap; } Ref;
+typedef struct Ref { CorePlainBus pb; const ShapeModel *m; uint64_t t; RefEnt *e; unsigned n, cap; Interp816 *cpu; unsigned arm_n; } Ref;   /* arm_n: raise the IRQ in the interpreter once n cycles are logged (the idleIRQ opcodes: pending from their last cycle) */
 static void ref_add(Ref *r, uint8_t type, uint32_t addr, unsigned len) {
   if (r->n == r->cap) { r->cap = r->cap ? r->cap * 2 : 1024; r->e = realloc(r->e, r->cap * sizeof *r->e); }
   r->e[r->n++] = (RefEnt){ r->t, len, addr, type }; r->t += len;
+  if (r->arm_n && r->n == r->arm_n) { r->cpu->irqWanted = true; r->arm_n = 0; }
 }
 static uint8_t ref_read(void *c, uint32_t a) { Ref *r = c; ref_add(r, CORE_ACC_READ, a, shape_bus_clocks(r->m, a, 0)); return r->pb.mem[a & 0xffffff]; }
 static void ref_write(void *c, uint32_t a, uint8_t v) { Ref *r = c; ref_add(r, CORE_ACC_WRITE, a, shape_bus_clocks(r->m, a, 0)); r->pb.mem[a & 0xffffff] = v; }
@@ -57,6 +58,7 @@ static void ref_idle(void *c) { Ref *r = c; ref_add(r, CORE_ACC_IDLE, 0, r->m->i
 static void ref_run_init(Ref *r, Interp816 **cpu, const ShapeModel *m) {
   memset(r, 0, sizeof *r); CoreBus unused; core_plain_bus_init(&r->pb, &unused); load_prog(&r->pb); r->m = m;
   *cpu = interp816_init(r, ref_read, ref_write); interp816_set_idle_handler(*cpu, ref_idle);
+  r->cpu = *cpu;
   interp816_reset(*cpu); r->n = 0; r->t = 0;   /* the reset reads its vector: not part of the log */
   (*cpu)->pc = 0x8000; (*cpu)->k = 0; (*cpu)->sp = 0x1ff; (*cpu)->brkHookEnabled = false;
 }
@@ -134,11 +136,22 @@ static void test_irq_row(const char *model) {
     /* reference: raise the IRQ at the first instruction end whose last cycle starts at or after the due time */
     Ref ref; Interp816 *rc; ref_run_init(&ref, &rc, m);
     const unsigned nsteps = 40; uint64_t want_entry_start = 0; int raised = 0; unsigned raised_at_n = 0;
+    /* the sample point of the last cycle (cut-rule data, written out here independently): bsnes at its start; fpga 4 clocks after (measured, facts/dma-fpga-sim.md) */
+    const int sample = strcmp(model, "fpga") ? 0 : 4;
+    /* bsnes idleIRQ opcodes (instructions-other/-modify.cpp: L idleIRQ()) */
+    static const uint8_t idle_ops[] = { 0x18, 0x38, 0x58, 0x78, 0xb8, 0xd8, 0xf8, 0xaa, 0xa8, 0x8a, 0x9b, 0x98, 0xbb, 0x5b, 0x1b, 0x7b, 0x3b, 0xba, 0x9a, 0x1a, 0x3a, 0xe8, 0xc8, 0xca, 0x88, 0x0a, 0x4a, 0x2a, 0x6a, 0xea, 0xfb };
     for (unsigned i = 0; i < nsteps; i++) {
       const unsigned n0 = ref.n;
+      const uint32_t pc24 = ((uint32_t)rc->k << 16) | rc->pc;
+      int idle_op = 0; for (unsigned q = 0; q < sizeof idle_ops; q++) if (ref.pb.mem[pc24] == idle_ops[q]) idle_op = 1;
+      int armed = 0;
+      /* a 2-cycle implied opcode with the interrupt pending at its last cycle: interp816 sees it from the last cycle (it reads PC there) */
+      if (!raised && !rc->irqWanted && idle_op && !rc->i && (int64_t)(ref.t + shape_bus_clocks(m, pc24, 0)) + sample >= (int64_t)due) { ref.arm_n = n0 + 1; armed = 1; }
       interp816_runOpcode(rc);
-      if (!raised && !rc->irqWanted) {
-        if (ref.e[ref.n - 1].start >= due && ref.n > n0) { rc->irqWanted = true; raised = 1; want_entry_start = ref.t; raised_at_n = ref.n; }
+      ref.arm_n = 0;
+      if (armed) { raised = 1; want_entry_start = ref.t; raised_at_n = ref.n; }
+      else if (!raised && !rc->irqWanted) {
+        if ((int64_t)ref.e[ref.n - 1].start + sample >= (int64_t)due && ref.n > n0) { rc->irqWanted = true; raised = 1; want_entry_start = ref.t; raised_at_n = ref.n; }
       }
     }
     Rig r; CHECK(rig_init(&r, m));

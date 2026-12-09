@@ -24,7 +24,11 @@
 #include "shape_model.h"
 
 enum { S65_CLS_INSN = 0, S65_CLS_IRQ, S65_CLS_NMI, S65_CLS_WAI_IDLE, S65_CLS_STP_IDLE, S65_CLS_COUNT };
-enum { S65_X_DL = 1, S65_X_CROSS = 2, S65_X_TAKEN = 4, S65_X_COUNT = 8 };
+enum { S65_X_DL = 1, S65_X_CROSS = 2, S65_X_TAKEN = 4, S65_X_COUNT = 8,
+       /* bsnes's idleIRQ: an interrupt pending at the start of the last cycle of a 2-cycle implied opcode turns its internal cycle into a read of PC.
+        * Runtime (the event decides), only meaningful for opcodes with shape65_irq_idle_reads_pc; ignored for the others. Not one of the dense
+        * combinations of the three table extras above: the variants have their own region (one entry per opcode and mode). */
+       S65_X_IRQ = 8 };
 #define S65_KEY(op, mode, cls, xs) ((uint32_t)(op) | ((uint32_t)(mode) << 8) | ((uint32_t)(cls) << 11) | ((uint32_t)(xs) << 16))
 
 typedef struct S65Extra { const char *name; unsigned bit; bool runtime; const char *note; } S65Extra;
@@ -56,7 +60,8 @@ unsigned shape65_extras_mask(const Shape65Table *t, uint8_t op, unsigned mode); 
 bool shape65_irq_taken_inside(const Shape65Table *t, uint8_t op, unsigned mode);
 bool shape65_irq_taken_at_end(const Shape65Table *t, uint8_t op, unsigned mode);
 /* bsnes's idleIRQ: an interrupt pending in the last cycle of a 2-cycle implied opcode turns that internal cycle into a read of PC
- * (observed; not a key bit: the request is raised between instructions today, so the table's cycle list is the one without it). */
+ * (observed). The entry with that cycle is the key with the S65_X_IRQ extra; whether a model does it, and when "pending" is sampled, is the
+ * model's interrupt cut rule (shape_model.h SHP_IDLE_READS_PC). */
 bool shape65_irq_idle_reads_pc(const Shape65Table *t, uint8_t op, unsigned mode);
 /* The model-independent cycle lists are shared by every model's table (same storage). */
 const void *shape65_shared_storage(const Shape65Table *t);

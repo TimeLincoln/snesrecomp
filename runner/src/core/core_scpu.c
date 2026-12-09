@@ -9,6 +9,8 @@
 /* ---- the recording bus interp816 runs on ---- */
 static void rec_add(CoreScpu *c, uint8_t type, uint32_t addr) {
   if (c->nrec < CORE_SCPU_MAX_CYCLES + 8) { c->rec[c->nrec].type = type; c->rec[c->nrec].addr = addr; c->nrec++; }
+  /* the idleIRQ variant: the interrupt is pending from the start of the opcode's last cycle (interp816 reads PC instead of idling) */
+  if (c->raise && c->nrec == 1) { if (c->raise == 1) c->cpu->irqWanted = true; else c->cpu->nmiWanted = true; }
 }
 static uint8_t rec_read(void *mem, uint32_t a) {
   CoreScpu *c = mem;
@@ -146,6 +148,26 @@ uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c) {
   return core_log_clock(&c->log);
 }
 
+/* ---- idleIRQ ---- */
+unsigned core_scpu_idle_irq(const CoreSched *s, const CoreScpu *c, uint32_t key, unsigned extras, uint32_t pc24, int irq_open, QmKind *kind) {
+  if (((key >> 11) & 7) != S65_CLS_INSN) return 0;
+  const unsigned op = key & 0xff, mode = (key >> 8) & 7;
+  if (!shape65_irq_idle_reads_pc(c->table, (uint8_t)op, mode)) return 0;
+  const int irq_does = shape_model_idle_reads_pc(c->model, QM_EVENT_IRQ), nmi_does = shape_model_idle_reads_pc(c->model, QM_EVENT_NMI);
+  if (!irq_does && !nmi_does) return 0;
+  const S65Shape *sh = shape65_lookup(c->table, key, extras);
+  if (!sh || sh->sh.n < 1 || sh->sh.n > 8) return 0;
+  uint8_t len[8];
+  for (unsigned i = 0; i < sh->sh.n; i++) len[i] = (uint8_t)(i == 0 ? shape_bus_clocks(c->model, pc24, c->fast) : c->model->internal_clocks);
+  QmEdge ed[16]; uint32_t length = 0;
+  const unsigned ne = shape65_edges_at(c->table, key, extras, len, ed, 16, &length);
+  if (ne == ~0u) return 0;
+  uint32_t bi = 0, bn = 0;
+  const int hi = irq_does && core_edges_end_row(ed, ne, length, QM_EVENT_IRQ, &bi), hn = nmi_does && core_edges_end_row(ed, ne, length, QM_EVENT_NMI, &bn);
+  const QmEvent *ev = core_sched_interrupt_at_end(s, kind, bi, bn, hi, hn, core_log_clock(&c->log) + length, irq_open);
+  return ev ? S65_X_IRQ : 0;
+}
+
 /* ---- one step ---- */
 uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   Interp816 *cpu = c->cpu;
@@ -163,9 +185,18 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   }
   c->last_pc24 = ((uint32_t)cpu->k << 16) | cpu->pc;
 
-  /* 2. run it on the recording bus: the access list in bus order */
+  /* 1b. idleIRQ: an interrupt pending at the start of this instruction's last cycle makes it the variant entry (the table's S65_X_IRQ key) */
+  QmKind pend_kind = 0;
+  const unsigned var = core_scpu_idle_irq(s, c, key, extras, ((uint32_t)cpu->k << 16) | cpu->pc, !cpu->i, &pend_kind);
+
+  /* 2. run it on the recording bus: the access list in bus order (the variant: interp816 sees the interrupt from its last cycle, as bsnes's idleIRQ) */
   c->nrec = 0;
+  const bool sv_irq = cpu->irqWanted, sv_nmi = cpu->nmiWanted;
+  c->raise = var ? (pend_kind == QM_EVENT_NMI ? 2 : 1) : 0;
   interp816_runOpcode(cpu);
+  c->raise = 0;
+  if (var) { cpu->irqWanted = sv_irq; cpu->nmiWanted = sv_nmi; }   /* the event applies at the unit's end, not before */
+  extras |= var;
   const S65Shape *sh = shape65_lookup(c->table, key, extras);
   if (!sh || sh->sh.n != c->nrec || c->nrec > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: the recorded cycles do not match the shape table entry"); return core_log_clock(&c->log); }
 

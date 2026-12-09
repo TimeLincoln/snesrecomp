@@ -1,29 +1,58 @@
 /* core_segment.c: see core_segment.h. Compiled only with SNESRECOMP_NEW_CORE. */
 #include "core_build.h"
 #ifdef SNESRECOMP_NEW_CORE
+#include <string.h>
 #include "core_segment.h"
 
+int core_edges_end_row(const QmEdge *ed, unsigned n, uint64_t length, QmKind kind, uint32_t *back) {
+  for (unsigned i = 0; ed && i < n; i++)
+    if (ed[i].offset == length && (ed[i].cut_mask & QM_EVENT_BIT(kind))) { *back = ed[i].back; return 1; }
+  return 0;
+}
 int core_unit_end_row(const QmUnit *u, QmKind kind, uint32_t *back) {
   unsigned n = 0;
   const QmEdge *ed = qm_unit_ops(u)->edges(u, &n);   /* the unit's edge list through its op, never computed here */
-  for (unsigned i = 0; ed && i < n; i++)
-    if (ed[i].offset == u->base.length && (ed[i].cut_mask & QM_EVENT_BIT(kind))) { *back = ed[i].back; return 1; }
-  return 0;
+  return core_edges_end_row(ed, n, u->base.length, kind, back);
+}
+int core_event_served_at_end(const QmEvent *ev, uint32_t back, uint64_t end) { return ev->due + back <= end; }
+const QmEvent *core_sched_interrupt_at_end(const CoreSched *s, QmKind *kind_out, uint32_t back_irq, uint32_t back_nmi, int has_irq_row, int has_nmi_row, uint64_t end, int irq_open) {
+  for (unsigned i = 0; i < s->npend; i++) {
+    const QmEvent *ev = s->pend[i];
+    const QmKind k = qm_kind(&ev->base);
+    if (k != QM_EVENT_IRQ && k != QM_EVENT_NMI) continue;
+    if (!((const QmInterruptEvent *)ev)->level) continue;
+    if (k == QM_EVENT_IRQ && !irq_open) continue;
+    if (!(k == QM_EVENT_IRQ ? has_irq_row : has_nmi_row)) continue;
+    if (core_event_served_at_end(ev, k == QM_EVENT_IRQ ? back_irq : back_nmi, end)) { *kind_out = k; return ev; }
+  }
+  return NULL;
 }
 
 uint64_t core_publish_unit(CoreSched *s, CoreMember *m, QmUnit *u) {
   QmSink sink = core_log_sink(m->log);
   if (u->base.start < core_log_frontier(m->log)) core_fail("publish: unit starts before the log end");
+  /* An interrupt this unit does not cut (no allowed edge before its end: it is taken at the end, below) must not stand in front of the halts that
+   * land inside the unit: the segment driver stops at the first event without an edge. Held aside for the segmentation, put back for the end rule. */
+  QmEvent *held[CORE_MAX_EVENTS]; unsigned nheld = 0;
+  for (unsigned i = 0; i < s->npend; ) {
+    QmEvent *ev = s->pend[i];
+    const QmKind k = qm_kind(&ev->base);
+    if ((k == QM_EVENT_IRQ || k == QM_EVENT_NMI) && ev->due < qm_unit_end(u) && qm_unit_find_edge(u, ev->base.start, k) == QM_NO_EDGE) {
+      held[nheld++] = ev;
+      memmove(&s->pend[i], &s->pend[i + 1], (s->npend - i - 1) * sizeof s->pend[0]); s->npend--;
+    } else i++;
+  }
   QmEventSource src = core_sched_source(s);
   core_log_set_inflight(m->log, u);                  /* the held rest is the unit's own record */
   qm_publish_segmented(u, &sink, &src);
   core_log_set_inflight(m->log, NULL);
   const uint64_t end = qm_unit_end(u);
+  for (unsigned i = 0; i < nheld; i++) core_sched_schedule(s, held[i]);
 
   /* Events whose shape row is the unit end (interrupts) are applied at the boundary when seen early enough for the row. */
   for (QmEvent *ev; (ev = core_sched_peek(s, end + 1)) != NULL; ) {
     uint32_t back;
-    if (!core_unit_end_row(u, qm_kind(&ev->base), &back) || ev->due + back > end) break;
+    if (!core_unit_end_row(u, qm_kind(&ev->base), &back) || !core_event_served_at_end(ev, back, end)) break;
     core_sched_take(s);
     qm_place(&ev->base, core_log_frontier(m->log), ev->base.length);
     qm_event_apply(ev, &sink);

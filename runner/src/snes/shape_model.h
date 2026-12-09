@@ -27,11 +27,16 @@ enum {
   SHP_CHK_WRITE_ONLY = 4,    /* only a write cycle can raise the event (a general DMA is started by a register write) */
   SHP_CHK_UNIT_END = 8,      /* taken only at the end of the unit, seen by the start of the last cycle (interrupts) */
   SHP_LAND_BEFORE_WRITE = 16, /* a landing at the end of a write cycle precedes that write's bus access */
+  SHP_IDLE_READS_PC = 64,    /* with SHP_CHK_UNIT_END: an interrupt of this kind pending at the sample point turns the internal last cycle of a 2-cycle implied opcode into a read of PC (idleIRQ) */
   SHP_CHK_START_BIT = 32      /* the event is seen at ONE point of every cycle: N clocks after the cycle's START (any kind and length); see SHP_CHK_START_PLUS */
 };
 /* A request visible at clock 0..N-1 of a cycle (clock 0 = the cycle's first) is seen in that cycle; at clock N or later it is seen by the next cycle's
  * check. The row serves due times up to cycle start + N - 1. N rides in the high byte of `checks`. */
 #define SHP_CHK_START_PLUS(n) ((uint16_t)(SHP_CHK_START_BIT | ((unsigned)(n) << 8)))
+/* SHP_CHK_UNIT_END rules: clocks after the START of the unit's last cycle at which the interrupt's due time is sampled (signed, in the high byte; 0 = at the
+ * start, bsnes). An interrupt due at or before it is taken at this unit's end (and, with SHP_IDLE_READS_PC, makes the idleIRQ opcodes read PC). */
+#define SHP_SAMPLE(n) ((uint16_t)(((unsigned)(n) & 0xffu) << 8))
+#define SHP_SAMPLE_N(checks) ((int)(int8_t)(((unsigned)(checks) >> 8) & 0xffu))
 #define SHP_START_N(checks) (((unsigned)(checks) >> 8) & 0xffu)
 typedef struct ShapeCutRule {
   uint8_t event_kind;        /* QmKind */
@@ -62,6 +67,9 @@ ShapePreset shape_preset_from_env(void);          /* the pair as reference enums
 ShapeModel *shape_model_current(void);            /* the TIMING axis' model: bus rules, cut rules, tables */
 ShapeModel *shape_behavior_current(void);         /* the BEHAVIOR axis' model: its overrides */
 void shape_models_register_builtins(void);        /* shape_models_builtin.c: bsnes and fpga */
+
+/* Does the model turn the last cycle of the idleIRQ opcodes into a read of PC when an interrupt of `kind` is pending (its UNIT_END rule has SHP_IDLE_READS_PC)? */
+int shape_model_idle_reads_pc(const ShapeModel *m, QmKind kind);
 
 unsigned shape_bus_clocks(const ShapeModel *m, uint32_t addr24, int fast);
 
