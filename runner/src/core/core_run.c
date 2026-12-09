@@ -212,7 +212,7 @@ static int session_build(CoreRunSession *ss, const ShapeModel *bm, const ShapeMo
   if (keep) setenv("SNESRECOMP_BEHAVIOR", keep, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
   free(keep);
   const int scpu_ok = board_ok && (bm ? core_scpu_init_pair(c, &b->bus, bm, tm) : core_scpu_init(c, &b->bus, o->model ? tm : NULL));
-  if (!scpu_ok || !core_ppu_init(p, tm) || !core_apu_init(a, (DevRef)shape_ref_parse(tm->name, SHAPE_REF_BSNES))
+  if (!scpu_ok || !core_ppu_init(p, tm) || !core_apu_init_pair(a, (DevRef)shape_ref_parse(tm->name, SHAPE_REF_BSNES), (DevRef)shape_ref_parse(be->name, SHAPE_REF_BSNES))
       || (w && !core_sa1_init_pair(w, b->cart->sa1, &c->log, shape65_behavior(c->table), tm))) {
     snprintf(r->fail, sizeof r->fail, "the board could not be built%s%s", s_failed ? ": " : "", s_fail);
     return 0;

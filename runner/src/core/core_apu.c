@@ -65,7 +65,7 @@ uint8_t core_apu_read_port(CoreApu *a, unsigned port, uint64_t sample) {
   return (uint8_t)core_link_value(&a->link, CORE_LINK_PORT, (uint16_t)(CORE_APU_TO_CPU_PORT + (port & 3)));
 }
 
-static void op_reset(QmParticipant *p) { CoreApu *a = (CoreApu *)p; apu_reset(a->apu); }
+static void op_reset(QmParticipant *p) { CoreApu *a = (CoreApu *)p; apu_reset_model(a->apu, &a->model); }
 /* the leaf's block (RAM, ports, timers, S-DSP, SPC700), its SPC-cycle clock and the CPU writes it has queued (apu_port_sched_save), the ports shown */
 static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) {
   CoreApu *a = (CoreApu *)p;
@@ -83,12 +83,23 @@ static void op_write(QmParticipant *p, uint32_t adr, uint8_t v, uint64_t at) { c
 static uint64_t op_next_event(const QmParticipant *p, uint16_t what, uint64_t now) { (void)p; (void)what; (void)now; return ANNOUNCE_NEVER; }   /* the link answers */
 const QmParticipantOps core_apu_ops = { { qm_default_when, qm_default_end, qm_default_place, NULL }, op_reset, op_saveload, op_catch_up, op_read, op_write, op_next_event, NULL };
 
-int core_apu_init(CoreApu *a, DevRef ref) {
+int core_apu_exec_model(DevRef exec, ApuExecModel *out) {
+  const DevTable *t = apu_event_table(exec);
+  const int32_t t01 = dev_entry(t, APU_E_TIMER01_FIRST_TICK)->due, t2 = dev_entry(t, APU_E_TIMER2_FIRST_TICK)->due;
+  const uint32_t rc = t->count > APU_ME_RESET_CYCLES ? dev_entry(t, APU_ME_RESET_CYCLES)->count : 0u;
+  if (t01 < 1 || t01 > 256 || t2 < 1 || t2 > 256 || rc > 255) return 0;
+  out->timer01_first = (uint16_t)t01; out->timer2_first = (uint16_t)t2; out->reset_cycles = (uint8_t)rc;
+  return 1;
+}
+
+int core_apu_init(CoreApu *a, DevRef ref) { return core_apu_init_pair(a, ref, ref); }
+int core_apu_init_pair(CoreApu *a, DevRef cost, DevRef exec) {
   memset(a, 0, sizeof *a);
-  a->ref = ref;
+  a->ref = cost; a->exec = exec;
+  if (!core_apu_exec_model(exec, &a->model)) { core_fail("APU: the execution model's power-on rows are out of range"); return 0; }
   a->apu = apu_init();
   if (!a->apu) return 0;
-  apu_reset(a->apu);
+  apu_reset_model(a->apu, &a->model);
   qm_part_init(&a->part, &core_apu_ops, QM_PART_APU);
   core_log_init(&a->log, 0);
   if (!core_link_init(&a->link, QM_PART_APU, k_decl, sizeof k_decl / sizeof k_decl[0], a, NULL)) { core_apu_free(a); return 0; }

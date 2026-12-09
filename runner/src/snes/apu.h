@@ -134,7 +134,16 @@ void apu_port_sched_restore(Apu *apu, const ApuPortSched *in);
 
 Apu* apu_init();
 void apu_free(Apu* apu);
+/* The old core's reset: the power-on points from its switches (SNESRECOMP_TIMING_REF, SNESRECOMP_APU_REFERENCE, SNESRECOMP_SPC_TIMER_PHASE). */
 void apu_reset(Apu* apu);
+/* The power-on points of the run's execution model (spec 6.2: points in time are execution model), given by the core's APU participant
+ * (core_apu.c, from the model's apu-events rows); the leaf fixes none of them. */
+typedef struct ApuExecModel {
+  uint16_t timer01_first;   /* SPC steps from the reset to the first prescaler pulse of timers 0 and 1 (1..256) */
+  uint16_t timer2_first;    /* ... of timer 2 (1..256) */
+  uint8_t reset_cycles;     /* SPC cycles the reset spends before the first opcode */
+} ApuExecModel;
+void apu_reset_model(Apu* apu, const ApuExecModel* m);
 bool apu_reference_mesen(void);
 void apu_cycle(Apu* apu);
 /* Advance one bounded job. The build selects scalar clocks or native event
