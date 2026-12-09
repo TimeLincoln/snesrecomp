@@ -1074,6 +1074,42 @@ done
     "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_run_compiled_test" $GC_SECTIONS_LINKER $STUB_WINS "$RLIB_CORE" -lm -ldl
 "$OUT/core_run_compiled_test"
 
+echo "=== gpu ppu (raw Vulkan, pass A): extension rule, fuzz against the software drawer, scenes, the new core's video ==="
+# designs/vulkan-ppu.md. Needs glslc, the Vulkan headers and loader at build time (optional: without them the section says SKIP and why),
+# and a Vulkan device at run time (the CPU one, Mesa's lavapipe, is preferred: SNESRECOMP_GPU_DEVICE overrides; with no device at all each
+# test prints SKIP with the reason). The tests compare the GPU picture with the software drawer's, byte for byte.
+GPU_SRC="$ROOT/runner/src/gpu"
+if ! command -v glslc >/dev/null 2>&1; then
+    echo "SKIP gpu ppu: glslc not found (shaderc / the Vulkan SDK); nothing was built or compared"
+elif ! printf '#include <vulkan/vulkan.h>\nint main(void){return vkCreateInstance==0;}\n' | "$CC" -x c - -o "$OUT/gpu_vk_probe" -lvulkan >/dev/null 2>&1; then
+    echo "SKIP gpu ppu: the Vulkan headers or loader (libvulkan) are missing; nothing was built or compared"
+else
+    mkdir -p "$OUT/gpu"
+    glslc --target-env=vulkan1.1 -O -mfmt=c "$GPU_SRC/shaders/ppu_pass_a.comp" -o "$OUT/gpu/ppu_pass_a.spv.inc"
+    GPU_CFLAGS="-std=c11 -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections -I $ROOT/runner/src -I $ROOT/runner/src/snes -I $GPU_SRC -I $OUT/gpu"
+    for f in ppu ppu_legacy hd_jobs; do
+        "$CC" -std=c11 -O1 -w -ffunction-sections -fdata-sections -DSNESRECOMP_REVERSE_DEBUG=0 -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+            -c "$ROOT/runner/src/snes/$f.c" -o "$OUT/gpu/$f.o"
+    done
+    "$CC" $GPU_CFLAGS "$ROOT/tests/gpu/gpu_vk_ext_test.c" "$GPU_SRC/gpu_vk.c" -o "$OUT/gpu_vk_ext_test" -lvulkan
+    "$OUT/gpu_vk_ext_test"
+    for t in gpu_ppu_fuzz gpu_ppu_scenes; do
+        "$CC" $GPU_CFLAGS "$ROOT/tests/gpu/${t}_test.c" "$GPU_SRC/gpu_ppu.c" "$GPU_SRC/gpu_vk.c" "$OUT/gpu/ppu.o" "$OUT/gpu/ppu_legacy.o" "$OUT/gpu/hd_jobs.o" \
+            -o "$OUT/${t}_test" $GC_SECTIONS_LINKER "$RLIB" -lvulkan -lm
+        "$OUT/${t}_test"
+    done
+    SHP="$ROOT/runner/src/snes/shapes"
+    sed -n '/^uint32_t cpu_region_speed/,/^}/p' "$ROOT/runner/src/cpu_state.c" | sed '1i #include <stdint.h>\nint g_memsel;' > "$OUT/gpu/region_speed.c"
+    "$CC" -ffunction-sections -fdata-sections $CORE_CFLAGS -Wno-unused-function -DSNESRECOMP_GPU_PPU -I "$ROOT/runner/src" -I "$ROOT/tests/dma" -I "$GPU_SRC" -I "$OUT/gpu" \
+        "$ROOT/tests/gpu/gpu_video_test.c" "$GPU_SRC/gpu_ppu.c" "$GPU_SRC/gpu_vk.c" "$CORE_SRC"/core_*.c \
+        "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
+        "$SHP/shape_registry.c" "$SHP/dma_shape.c" "$SHP/scpu_dma_shapes.c" "$SHP/halt_shapes.c" "$SHP/bus_timing.c" "$SHP/dev_shape.c" "$SHP/scpu_timing.c" "$SHP/apu_timing.c" \
+        "$SHP/source_summary.c" "$SHP/device_use.c" "$SHP/fx3_shapes.c" "$SHP/fx3_dev_timing.c" \
+        "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" "$OUT/gpu/region_speed.c" \
+        "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/gpu_video_test" $GC_SECTIONS_LINKER $STUB_WINS "$RLIB_CORE" -lvulkan -lm
+    "$OUT/gpu_video_test"
+fi
+
 echo "=== interp harness: conformance of the S-CPU (core_scpu on interp816) against the bsnes reference, every behavior x timing pair ==="
 IH_SRC="$ROOT/runner/src/core"; IH_SHP="$ROOT/runner/src/snes/shapes"
 # the S-CPU core without the board (core_board/core_ppu/core_apu link the cart, PPU and APU leaves; core_run builds the board): the harness drives core_scpu on synthetic memory

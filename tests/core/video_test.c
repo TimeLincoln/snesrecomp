@@ -141,7 +141,7 @@ static void test_model(const char *model, const uint8_t *rom) {
   Seen *s = calloc(1, sizeof *s);
   CoreRunOpts o = { .frames = NF, .log_head = 4, .model = model };
   CoreRunResult *off = calloc(1, sizeof *off), *on = calloc(1, sizeof *on), *on2 = calloc(1, sizeof *on2);
-  CoreRunVideo vo = { 0, NULL, 1, on_field, s };
+  CoreRunVideo vo = { 0, NULL, 1, on_field, s, NULL };
   CHECK(core_run_rom(rom, ROM_SIZE, &o, off) == 1 && off->ok);
   if (!off->ok) fprintf(stderr, "  [%s] failed: %s\n", model, off->fail);
   CHECK(core_run_rom_video(rom, ROM_SIZE, &o, &vo, on) == 1 && on->ok);
@@ -189,6 +189,7 @@ static void test_model(const char *model, const uint8_t *rom) {
   free(px); free(s); free(off); free(on); free(on2);
 }
 
+#ifndef CORE_VIDEO_TEST_SCENES_ONLY   /* tests/gpu/gpu_video_test.c includes the scenes (the ROM) */
 int main(void) {
   uint8_t *rom = make_rom();
   static const char *const models[] = { "bsnes", "fpga", "mesence" };
@@ -198,3 +199,4 @@ int main(void) {
   printf("core video: ok\n");
   return 0;
 }
+#endif

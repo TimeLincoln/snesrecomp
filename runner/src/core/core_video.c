@@ -17,6 +17,9 @@ struct CoreVideo {
   int verify;
   Ppu *ref;                        /* verify: the live PPU's copy, drawn per line */
   uint32_t ref_pixels[CORE_VIDEO_WIDTH * CORE_VIDEO_HEIGHT];
+  CoreVideoDrawer drawer;          /* draw == NULL: none */
+  uint32_t drawer_pixels[CORE_VIDEO_WIDTH * CORE_VIDEO_HEIGHT];
+  uint8_t force_sw[CORE_VIDEO_HEIGHT];
 };
 
 #define FNV0 0xcbf29ce484222325ull
@@ -75,11 +78,9 @@ static bool read_line(const void *context, unsigned y, SnesRasterImageLine *out)
   return true;
 }
 
-/* the field with the old drawer (raster_inspection.h's SnesRasterInspectionDraw, on this field type) */
-static int draw_field(CoreVideo *cv) {
+/* the drawer's origin: the leaf before line 1 with the first line's memories (raster_inspection.h's SnesRasterInspectionDraw, on this field type) */
+static void prepare_origin(CoreVideo *cv) {
   const CoreVideoField *f = &cv->field;
-  memset(cv->pixels, 0, sizeof cv->pixels);
-  if (!f->count) return 0;
   SnesRasterImage *d = &cv->drawing;
   const SnesRasterImageLine *first = &f->lines[0].image;
   SnesRasterImageReset(d);
@@ -89,6 +90,15 @@ static int draw_field(CoreVideo *cv) {
   memcpy(d->origin.highOam, first->high_oam, sizeof d->origin.highOam);
   PpuSpriteListsInvalidate(&d->origin);
   memcpy(d->origin.vram, first->vram, sizeof d->origin.vram);
+}
+
+/* the field with the old drawer */
+static int draw_field(CoreVideo *cv) {
+  const CoreVideoField *f = &cv->field;
+  memset(cv->pixels, 0, sizeof cv->pixels);
+  if (!f->count) return 0;
+  SnesRasterImage *d = &cv->drawing;
+  prepare_origin(cv);
   d->valid = true; d->inspection = true; d->layer_mask = 0xff;
   for (unsigned line = 1; line <= f->count; line++) SnesRasterImageClaim(d, line);
   const bool was = PpuSetPixelsRequested(true);
@@ -97,15 +107,47 @@ static int draw_field(CoreVideo *cv) {
   return ok;
 }
 
+/* the field with the drawer, into `out` */
+static int draw_field_drawer(CoreVideo *cv, uint32_t *out) {
+  const CoreVideoField *f = &cv->field;
+  memset(out, 0, sizeof cv->pixels);
+  if (!f->count) return 0;
+  prepare_origin(cv);
+  for (unsigned y = 0; y < f->count; y++) cv->force_sw[y] = f->lines[y].nsplit != 0;
+  return cv->drawer.draw(cv->drawer.ctx, &cv->drawing.origin, read_line, f, f->count, cv->force_sw, out);
+}
+
 static void on_field_end(void *ctx) {
   CoreVideo *cv = ctx;
   CoreVideoField *f = &cv->field;
   const unsigned number = ++cv->st.fields;
   const int dump = cv->dump_at && number == cv->dump_at;
   if (!f->count) return;   /* no displayed line recorded (nothing since the last field end) */
-  if (cv->on_field || dump || cv->verify) {
+  if (cv->on_field || dump || cv->verify || cv->drawer.draw) {
     if (f->count < CORE_VIDEO_HEIGHT) f->flags |= CORE_VIDEO_INCOMPLETE;
-    if (!draw_field(cv)) f->flags |= CORE_VIDEO_INCOMPLETE;
+    if (cv->drawer.draw && !cv->drawer.verify) {   /* the drawer's picture is the field's; the software one when it cannot draw */
+      if (draw_field_drawer(cv, cv->pixels)) cv->st.drawer_fields++;
+      else { cv->st.drawer_failed++; if (!draw_field(cv)) f->flags |= CORE_VIDEO_INCOMPLETE; }
+    } else {
+      if (!draw_field(cv)) f->flags |= CORE_VIDEO_INCOMPLETE;
+      if (cv->drawer.draw) {   /* verify: both, byte for byte */
+        if (!draw_field_drawer(cv, cv->drawer_pixels)) cv->st.drawer_failed++;
+        else {
+          cv->st.drawer_fields++;
+          for (unsigned y = 0; y < CORE_VIDEO_HEIGHT; y++) {
+            const uint32_t *a = cv->pixels + y * CORE_VIDEO_WIDTH, *b = cv->drawer_pixels + y * CORE_VIDEO_WIDTH;
+            cv->st.drawer_verify_lines++;
+            if (!memcmp(a, b, CORE_VIDEO_WIDTH * 4)) continue;
+            if (!cv->st.drawer_mismatch_lines) {
+              unsigned x = 0; while (a[x] == b[x]) x++;
+              cv->st.drawer_first_field = number; cv->st.drawer_first_line = y + 1; cv->st.drawer_first_x = x;
+              cv->st.drawer_first_software = a[x]; cv->st.drawer_first_drawer = b[x];
+            }
+            cv->st.drawer_mismatch_lines++;
+          }
+        }
+      }
+    }
     cv->st.drawn++;
     cv->st.picture_hash = fnv(cv->st.picture_hash ? cv->st.picture_hash : FNV0, cv->pixels, sizeof cv->pixels);
     if (cv->verify && cv->ref)
@@ -138,6 +180,7 @@ void core_video_destroy(CoreVideo *cv) {
 }
 const CorePpuVideoSink *core_video_sink(CoreVideo *cv) { return &cv->sink; }
 void core_video_on_field(CoreVideo *cv, CoreVideoOnField *fn, void *ctx) { cv->on_field = fn; cv->on_field_ctx = ctx; }
+void core_video_set_drawer(CoreVideo *cv, const CoreVideoDrawer *d) { if (d && d->draw) cv->drawer = *d; else memset(&cv->drawer, 0, sizeof cv->drawer); }
 void core_video_dump_at(CoreVideo *cv, unsigned number, const char *path) {
   free(cv->dump_path); cv->dump_path = NULL;
   if (path && (cv->dump_path = malloc(strlen(path) + 1))) memcpy(cv->dump_path, path, strlen(path) + 1);

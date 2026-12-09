@@ -424,6 +424,8 @@ if(SNESRECOMP_NEW_CORE)
     )
     include_directories(${SNESRECOMP_RUNNER_ROOT}/src/core ${SNESRECOMP_RUNNER_ROOT}/src/snes/queue)
 endif()
+# GPU PPU (optional, OFF): the option and snesrecomp_target_gpu_ppu(); desktop hosts get it through snesrecomp_target_opengl.
+include(${SNESRECOMP_RUNNER_ROOT}/gpu_ppu.cmake)
 
 # â”€â”€ Capcom Cx4 coprocessor (Mega Man X2 / X3 only) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 # cx4.c is an instruction-level Hitachi HG51B S169 core ported from ares
@@ -982,6 +984,7 @@ function(snesrecomp_target_opengl target)
     snesrecomp_target_glsl_shader(${target})
     include(${SNESRECOMP_RUNNER_ROOT}/hd_gpu.cmake)
     snesrecomp_target_hd_gpu(${target} EXTERNAL_GL_LOADER)
+    snesrecomp_target_gpu_ppu(${target})   # no-op unless SNESRECOMP_GPU_PPU (and its needs) are there
     target_sources(${target} PRIVATE
         ${SNESRECOMP_RUNNER_ROOT}/src/desktop/opengl.c
         ${SNESRECOMP_FRAMEWORK_ROOT}/third_party/gl_core/gl_core_3_1.c)

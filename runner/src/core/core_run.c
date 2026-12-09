@@ -100,7 +100,7 @@ int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, con
   CoreBoard *b = calloc(1, sizeof *b); CoreScpu *c = calloc(1, sizeof *c); CorePpu *p = calloc(1, sizeof *p); CoreApu *a = calloc(1, sizeof *a);
   CoreSched *s = calloc(1, sizeof *s);
   /* host video: only when something wants pictures */
-  CoreVideo *video = vo && (vo->dump_frame || vo->verify || vo->on_field) ? core_video_create(vo->verify) : NULL;
+  CoreVideo *video = vo && (vo->dump_frame || vo->verify || vo->on_field || vo->drawer) ? core_video_create(vo->verify) : NULL;
   int ran = 0;
   s_failed = 0; s_fail[0] = 0;
   core_set_fail_handler(on_fail);
@@ -116,6 +116,7 @@ int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, con
     core_board_attach_scpu(b, c); core_board_attach_ppu(b, p); core_board_attach_apu(b, a); core_board_attach_sched(b, s);
     if (video) {
       core_video_on_field(video, vo->on_field, vo->on_field_ctx);
+      core_video_set_drawer(video, vo->drawer);
       if (vo->dump_frame && vo->dump_path) core_video_dump_at(video, vo->dump_frame, vo->dump_path);
       p->video = core_video_sink(video);
     }
@@ -169,6 +170,10 @@ int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, con
       r->fields_drawn = vs.drawn; r->picture_hash = vs.picture_hash; r->dumped = vs.dumped;
       r->verify_lines = vs.verify_lines; r->verify_mismatch_lines = vs.verify_mismatch_lines;
       r->verify_first_field = vs.verify_first_field; r->verify_first_line = vs.verify_first_line;
+      r->drawer_fields = vs.drawer_fields; r->drawer_failed = vs.drawer_failed;
+      r->drawer_verify_lines = vs.drawer_verify_lines; r->drawer_mismatch_lines = vs.drawer_mismatch_lines;
+      r->drawer_first_field = vs.drawer_first_field; r->drawer_first_line = vs.drawer_first_line; r->drawer_first_x = vs.drawer_first_x;
+      r->drawer_first_software = vs.drawer_first_software; r->drawer_first_drawer = vs.drawer_first_drawer;
     }
     r->ok = !s_failed && r->frames == o->frames;
     if (s_failed) snprintf(r->fail, sizeof r->fail, "%s", s_fail);
@@ -183,6 +188,13 @@ int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, con
   return ran;
 }
 
+#ifdef SNESRECOMP_GPU_PPU
+#include "gpu_ppu.h"
+static int gpu_draw(void *ctx, const Ppu *origin, SnesRasterImageReadLine *read, const void *rctx, unsigned rows, const uint8_t *force_sw, uint32_t *out) {
+  return gpu_ppu_draw(ctx, origin, read, rctx, rows, force_sw, out);
+}
+#endif
+
 static const char *map_name(int t) { return t == CART_LOROM ? "LoROM" : t == CART_HIROM ? "HiROM" : t == CART_EXHIROM ? "ExHiROM" : t == CART_EXLOROM ? "ExLoROM" : "?"; }
 static unsigned env_uint(const char *name, unsigned dflt) { const char *v = getenv(name); return v && *v ? (unsigned)strtoul(v, NULL, 10) : dflt; }
 
@@ -191,7 +203,9 @@ int core_run_main(int argc, char **argv, FILE *out) {
   CoreRunOpts o = { .frames = env_uint("SNESRECOMP_NEW_CORE_FRAMES", 60), .log_head = env_uint("SNESRECOMP_NEW_CORE_LOG_HEAD", 16) };
   const char *path = getenv("SNESRECOMP_NEW_CORE_ROM");
   const char *module = NULL, *dump_path = NULL;
-  CoreRunVideo vo = { env_uint("SNESRECOMP_NEW_CORE_DUMP_FRAME", 0), getenv("SNESRECOMP_NEW_CORE_DUMP_OUT"), 0, NULL, NULL };
+  CoreRunVideo vo = { env_uint("SNESRECOMP_NEW_CORE_DUMP_FRAME", 0), getenv("SNESRECOMP_NEW_CORE_DUMP_OUT"), 0, NULL, NULL, NULL };
+  const char *gpu_mode = getenv("SNESRECOMP_GPU_PPU");
+  int gpu_arg = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--new-core-run")) continue;
     if (!strcmp(argv[i], "--frames") && i + 1 < argc) o.frames = (unsigned)strtoul(argv[++i], NULL, 10);
@@ -203,10 +217,18 @@ int core_run_main(int argc, char **argv, FILE *out) {
     else if (!strcmp(argv[i], "--dump-field") && i + 2 < argc) { o.dump_field = (unsigned)strtoul(argv[++i], NULL, 10); dump_path = argv[++i]; }
     else if (!strcmp(argv[i], "--dump-frame") && i + 1 < argc) vo.dump_frame = (unsigned)strtoul(argv[++i], NULL, 10);
     else if (!strcmp(argv[i], "--dump-out") && i + 1 < argc) vo.dump_path = argv[++i];
+    else if (!strcmp(argv[i], "--gpu-ppu") && i + 1 < argc) { gpu_mode = argv[++i]; gpu_arg = 1; }
     else if (argv[i][0] != '-') path = argv[i];
     else { fprintf(out, "core run: unknown argument %s\n", argv[i]); return 2; }
   }
   if (vo.dump_frame && (!vo.dump_path || !*vo.dump_path)) { fprintf(out, "core run: --dump-frame needs --dump-out PATH\n"); return 2; }
+  const int gpu = !gpu_mode || !*gpu_mode || !strcmp(gpu_mode, "off") ? 0 : !strcmp(gpu_mode, "on") ? 1 : !strcmp(gpu_mode, "verify") ? 2 : -1;
+  if (gpu < 0) { fprintf(out, "core run: --gpu-ppu takes off, on or verify\n"); return 2; }
+#ifndef SNESRECOMP_GPU_PPU
+  if (gpu && gpu_arg) { fprintf(out, "core run: --gpu-ppu: this build has no GPU PPU (SNESRECOMP_GPU_PPU)\n"); return 2; }
+  if (gpu) fprintf(out, "core run: SNESRECOMP_GPU_PPU ignored: this build has no GPU PPU\n");
+#endif
+  (void)gpu_arg;
   if (!path || !*path) { fprintf(out, "core run: no ROM (give a path or SNESRECOMP_NEW_CORE_ROM)\n"); return 2; }
   void *dl = NULL;
   if (module) {   /* PATH[:SYMBOL] (default ce_module, tools/newcore_build.py's) */
@@ -235,6 +257,14 @@ int core_run_main(int argc, char **argv, FILE *out) {
   if (!got) { free(rom); if (dump) fclose(dump); fprintf(out, "core run: cannot read the ROM\n"); return 2; }
   CoreRunResult *r = calloc(1, sizeof *r);
   if (!r) { free(rom); if (dump) fclose(dump); return 2; }
+#ifdef SNESRECOMP_GPU_PPU
+  GpuPpu *gp = NULL; CoreVideoDrawer drawer = { gpu_draw, NULL, gpu == 2 };
+  if (gpu) {
+    char why[256] = "";
+    if ((gp = gpu_ppu_create(GPU_PPU_PREFER_GPU, why, sizeof why))) { drawer.ctx = gp; vo.drawer = &drawer; }
+    else fprintf(out, "gpu ppu: unavailable: %s; the software drawer draws\n", why);
+  }
+#endif
   const int ran = core_run_rom_video(rom, (size_t)n, &o, &vo, r);
   free(rom);
   int status = 2;
@@ -259,11 +289,25 @@ int core_run_main(int argc, char **argv, FILE *out) {
     if (vo.dump_frame)
       fprintf(out, "dump %u %s: %s picture %016llx\n", vo.dump_frame, vo.dump_path, r->dumped > 0 ? "written" : r->dumped < 0 ? "failed" : "not reached",
               (unsigned long long)r->picture_hash);
+#ifdef SNESRECOMP_GPU_PPU
+    if (gp) {
+      gpu_ppu_print_stats(gp, out);
+      fprintf(out, "gpu verify: %s fields %u failed %u lines %llu mismatching %llu", gpu == 2 ? "on" : "off", r->drawer_fields, r->drawer_failed,
+              (unsigned long long)r->drawer_verify_lines, (unsigned long long)r->drawer_mismatch_lines);
+      if (r->drawer_mismatch_lines) fprintf(out, " first field %u line %u x %u software %06x gpu %06x", r->drawer_first_field, r->drawer_first_line, r->drawer_first_x,
+                                            (unsigned)r->drawer_first_software, (unsigned)r->drawer_first_drawer);
+      fprintf(out, "\n");
+      if ((r->drawer_mismatch_lines || r->drawer_failed) && r->ok) { r->ok = 0; snprintf(r->fail, sizeof r->fail, "the GPU PPU's picture differs from the software drawer's, or it could not draw"); }
+    }
+#endif
     if (!r->ok) fprintf(out, "failed: %s at clock %llu pc %06x\n", r->fail[0] ? r->fail : "frames not reached", (unsigned long long)r->clock, (unsigned)r->pc);
     status = r->ok ? 0 : 1;
   }
   free(r);
   if (dump) fclose(dump);
+#ifdef SNESRECOMP_GPU_PPU
+  gpu_ppu_destroy(gp);
+#endif
 #ifdef CORE_RUN_DLOPEN
   if (dl) dlclose(dl);
 #endif

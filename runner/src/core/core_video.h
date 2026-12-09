@@ -18,6 +18,10 @@
  * Verify mode (tests; the per-line reference): at each line the whole live PPU is copied and the line drawn from the copy into a second frame;
  * the field's lines are compared with the drawn field.
  *
+ * Drawer (optional, core_video_set_drawer): another drawer of whole fields, the GPU PPU (gpu/gpu_ppu.h, designs/vulkan-ppu.md). It gets the
+ * software drawer's own input (the origin and the line records); with it the field is drawn by the drawer, and in its verify mode by both,
+ * compared byte for byte (CoreVideoStats.drawer_*), and the software picture is the field's. Lines with splits are flagged for it.
+ *
  * Host only: nothing here is emulation state, saved or hashed into the run's checksums; the emulation is the same with or without it. */
 #ifndef CORE_VIDEO_H
 #define CORE_VIDEO_H
@@ -57,6 +61,11 @@ typedef struct CoreVideoFrame {
 } CoreVideoFrame;
 
 typedef struct CoreVideo CoreVideo;
+/* A field drawer (gpu_ppu_draw's form): lines 1..rows into out (256x224 0x00RRGGBB); force_sw[y]: line y+1 must be drawn by software.
+ * Returns 1, or 0 when it could not draw (out all 0). */
+typedef int CoreVideoDraw(void *ctx, const Ppu *origin, SnesRasterImageReadLine *read, const void *read_ctx, unsigned rows, const uint8_t *force_sw,
+                          uint32_t *out);
+typedef struct CoreVideoDrawer { CoreVideoDraw *draw; void *ctx; int verify; } CoreVideoDrawer;
 typedef void CoreVideoOnField(void *ctx, const CoreVideoFrame *f);
 
 /* Allocate; NULL when out of memory. `verify`: also draw the per-line reference and compare. */
@@ -66,6 +75,8 @@ void core_video_destroy(CoreVideo *v);
 const CorePpuVideoSink *core_video_sink(CoreVideo *v);
 /* Called with each drawn field. Fields are drawn only when something wants them: a callback, a dump at that field, or verify mode. */
 void core_video_on_field(CoreVideo *v, CoreVideoOnField *fn, void *ctx);
+/* Draw fields with `d` (NULL: the software drawer only). A drawer wants every field drawn. */
+void core_video_set_drawer(CoreVideo *v, const CoreVideoDrawer *d);
 /* Draw field `number` (when it completes) to a PNG at `path`. */
 void core_video_dump_at(CoreVideo *v, unsigned number, const char *path);
 typedef struct CoreVideoStats {
@@ -74,6 +85,11 @@ typedef struct CoreVideoStats {
   uint64_t verify_lines, verify_mismatch_lines;
   unsigned verify_first_field, verify_first_line;   /* the first mismatch */
   int dumped;                    /* 1 written, -1 failed, 0 not reached */
+  /* the drawer (zero without one) */
+  unsigned drawer_fields, drawer_failed;   /* fields it drew; fields it could not draw (the software picture was used) */
+  uint64_t drawer_verify_lines, drawer_mismatch_lines;   /* verify mode: lines compared with the software drawer's, lines that differ */
+  unsigned drawer_first_field, drawer_first_line, drawer_first_x;   /* the first differing pixel */
+  uint32_t drawer_first_software, drawer_first_drawer;
 } CoreVideoStats;
 void core_video_stats(const CoreVideo *v, CoreVideoStats *out);
 /* An RGB PNG (stored deflate blocks) of 0x00RRGGBB pixels. Returns 1 on success. */
