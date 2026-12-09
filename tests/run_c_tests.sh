@@ -1531,3 +1531,14 @@ echo "=== Cx4 shape table (generated from the core, per timing reference) ==="
     "$ROOT/runner/src/snes/cx4.c" \
     -lm -o "$OUT/cx4_shapes_test"
 "$OUT/cx4_shapes_test"
+
+echo "=== DSP-1 shape table (generated from the LLE core, per timing reference) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/shapes/dsp1_shapes_test.c" \
+    "$ROOT/runner/src/snes/shapes/dsp1_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
+    "$ROOT/runner/src/snes/dsp1.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" \
+    -lm -o "$OUT/dsp1_shapes_test"
+"$OUT/dsp1_shapes_test"
