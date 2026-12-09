@@ -238,7 +238,7 @@ int main(int argc, char **argv) {
   CHECK(scpu_unit_shapes(DEV_REF_BSNES)->hash != scpu_unit_shapes(DEV_REF_FPGA)->hash);
   CHECK(strcmp(scpu_event_shapes(DEV_REF_BSNES)->name, scpu_event_shapes(DEV_REF_FPGA)->name) != 0);
   printf("scpu events hash %016llx units hash %016llx\n", (unsigned long long)e->hash, (unsigned long long)u->hash);
-  CHECK(scpu_event_shapes(DEV_REF_FPGA)->hash == 0xacea9c9574fc146full && scpu_unit_shapes(DEV_REF_FPGA)->hash == 0xa182b70dca1c66d2ull);   /* the pinned content hashes (the old core's values; + SCPU_E_LINE_RENDER from the MiSTer RTL) */
+  CHECK(scpu_event_shapes(DEV_REF_FPGA)->hash == 0xa2c83648f438e5eeull && scpu_unit_shapes(DEV_REF_FPGA)->hash == 0xa182b70dca1c66d2ull);   /* the pinned content hashes (the old core's values; + SCPU_E_LINE_RENDER from the MiSTer RTL; IRQ_SEEN 10, NMI_SEEN 5 from the fpga sim facts) */
   CHECK(scpu_event_shapes(DEV_REF_BSNES)->hash == PIN_SCPU_EV_BSNES && scpu_unit_shapes(DEV_REF_BSNES)->hash == PIN_SCPU_UN_BSNES);
   printf("scpu timing [%s]: %d checks PASS\n", name, g_checks);
   return 0;
