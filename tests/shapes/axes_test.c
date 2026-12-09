@@ -64,7 +64,7 @@ int main(void) {
       if (hb[i].native_seen_read_lead != hf[i].native_seen_read_lead) halt_seen |= 1;
       if (hb[i].native_publish_rule != hf[i].native_publish_rule) halt_seen |= 2;
       /* the old-core columns are equal across references */
-      expect(hb[i].seen_check_read_lead == hf[i].seen_check_read_lead && hb[i].publish_rule == hf[i].publish_rule && hb[i].length_clocks == hf[i].length_clocks, "halt old-core columns equal across references (the positions differ by design: listed)");
+      expect(hb[i].seen_check_read_lead == hf[i].seen_check_read_lead && (hb[i].role == HALT_ROLE_REFRESH || hb[i].publish_rule == hf[i].publish_rule) && hb[i].length_clocks == hf[i].length_clocks, "halt old-core columns equal across references (the positions differ by design: listed)");
     }
     unsigned n; const DmaShape *cb = cx4_dma_shapes(SHAPE_REF_BSNES, &n), *cf = cx4_dma_shapes(SHAPE_REF_FPGA, &n);
     dma_seen = cb[0].src_adjust_dst_ram != cf[0].src_adjust_dst_ram;

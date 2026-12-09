@@ -268,6 +268,21 @@ static void test_fields(void) {
   CHECK(dm->seen_check_read_lead == 0 && dm->native_seen_read_lead == 0, "a general DMA is raised by a write (io.cpp:236): seen at the write's end only");
   /* HDMA/DMA take the bus at dmaEdge(), the start of a cycle, one cycle after the one that saw them (timing.cpp:179-209); the refresh runs inside step() */
   CHECK(in->takes_bus_after_seen == 1 && ln->takes_bus_after_seen == 1 && dm->takes_bus_after_seen == 1 && r->takes_bus_after_seen == 0, "lag: HDMA/DMA after the next cycle, refresh at its check");
+  /* publication: the refresh stall starts INSIDE the read's step sequence, 4 clocks before its end (timing.cpp:53-61 after step<speed-4>); HDMA, DMA take the bus at
+   * the start of a cycle: a cycle boundary */
+  CHECK(r->publish_rule == HALT_PUBLISH_MID_READ && r->native_publish_rule == HALT_PUBLISH_MID_READ, "refresh published 4 clocks before a read's end (D7)");
+  CHECK(in->publish_rule == HALT_PUBLISH_CYCLE_END && ln->publish_rule == HALT_PUBLISH_CYCLE_END && dm->publish_rule == HALT_PUBLISH_CYCLE_END &&
+        in->native_publish_rule == HALT_PUBLISH_CYCLE_END && ln->native_publish_rule == HALT_PUBLISH_CYCLE_END && dm->native_publish_rule == HALT_PUBLISH_CYCLE_END,
+        "HDMA init, HDMA line, DMA start published at a cycle boundary (dmaEdge)");
+  /* the publication helper follows the rule: a read's point in its first part is published 4 before the cycle's end */
+  for (unsigned li = 0; li < 3; li++) {
+    const unsigned len = li == 0 ? 6 : li == 1 ? 8 : 12;
+    for (unsigned p = 1; p <= len; p++) {
+      const uint64_t e = 100 + len, pt = 100 + p;
+      CHECK(halt_shape_publish_at(r, e, len, 1, pt) == (p <= len - 4 ? e - 4 : e), "refresh published mid-read: read len %u point %u", len, p);
+      CHECK(halt_shape_publish_at(r, e, len, 0, pt) == e, "refresh published at the end of a non-read cycle: len %u point %u", len, p);
+    }
+  }
 }
 
 /* ------------------------------------------------------------------------------------------------------------------------------------------------

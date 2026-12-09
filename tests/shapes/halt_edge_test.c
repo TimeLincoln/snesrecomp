@@ -1,8 +1,9 @@
 /* The 4-clock question (silo-inventory.md, 12b disagreement 1): does the old core check an HDMA request / a refresh point 4 clocks before a read's
  * end (interp_bridge.c bridge_hdma_place, `c->end - 4u` for reads) while it publishes the refresh at the end of the cycle holding its point
  * (bridge_sa1_publish_cycle)? Built against interp_bridge.c itself, on bridge_test.c's fixture.
- *   (A) publication: LDA abs from slow ROM (four 8-clock cycles, three reads + the data read); for every refresh point 0..39 the REFRESH entry
- *       starts at the END of the cycle holding the point, reads included (the table's old-core publish column).
+ *   (A) publication: LDA abs from slow ROM (four 8-clock cycles, three reads + the data read); for every refresh point 0..39 the old core's REFRESH entry
+ *       starts at the END of the cycle holding the point, reads included. The bsnes table does not follow it (D7: bsnes starts the stall 4 clocks before a
+ *       read's end); the fpga table does. The check pins the old core's value and that the difference is exactly the first part of a read under bsnes.
  *   (B) placement: for every (refresh point, request time) the hook's answer (start, preempted) equals a model of the walk that uses the table's
  *       check lead, with lead 4 (old core, bsnes native) AND with lead 0 (fpga native): the answers are identical, so the end-4 check never
  *       changes where an HDMA lands; it only places the 40-clock stall 4 clocks earlier inside the read in the walk's own bookkeeping.
@@ -75,12 +76,15 @@ int main(int argc, char **argv) {
       bool found = false; uint64_t at = 0;
       for (unsigned i = 0; i < g_sync_n && i < sizeof g_sync_log / sizeof *g_sync_log; i++)
         if (g_sync_log[i].kind == SA1_CPU_CYCLE_REFRESH) { found = true; at = g_sync_log[i].start; break; }
-      const uint64_t table = base + halt_shape_publish_at(rf, cy[want_c].end, cy[want_c].speed, cy[want_c].read, p);   /* old-core column: this reference's native one is separate */
-      CHECK(found && at == base + cy[want_c].end && at == table, "(A) point +%u: published at +%lld, cycle end +%u", p, found ? (long long)(at - base) : -1ll, cy[want_c].end);
-      /* the reference-native publication point, and whether the old core's differs */
-      const uint64_t native = base + (rf->native_publish_rule == HALT_PUBLISH_MID_READ && cy[want_c].read && p <= cy[want_c].end - 4u ? cy[want_c].end - 4u : cy[want_c].end);
+      /* the old core publishes at the end of the cycle holding the point under both references (the referee, bridge_sa1_publish_cycle); the TABLE is the
+       * reference's own rule: bsnes starts the stall inside the read's step sequence, 4 clocks before its end (spec D7, facts/dma-bsnes-conformance.md), fpga at the
+       * cycle end */
+      const uint64_t table = base + halt_shape_publish_at(rf, cy[want_c].end, cy[want_c].speed, cy[want_c].read, p);
       const bool in_first_part = p <= cy[want_c].end - 4u;
-      CHECK((native != at) == (rf->native_publish_rule == HALT_PUBLISH_MID_READ && in_first_part), "(A) native %s publication differs from the old core's exactly for points in a read's first part", shape_ref_name((ShapeRef)r));
+      const uint64_t native = base + (rf->native_publish_rule == HALT_PUBLISH_MID_READ && cy[want_c].read && in_first_part ? cy[want_c].end - 4u : cy[want_c].end);
+      CHECK(found && at == base + cy[want_c].end, "(A) point +%u: the old core published at +%lld, cycle end +%u", p, found ? (long long)(at - base) : -1ll, cy[want_c].end);
+      CHECK(table == native, "(A) point +%u: the %s table publishes at the reference's own point", p, shape_ref_name((ShapeRef)r));
+      CHECK((table != at) == (r == SHAPE_REF_BSNES && in_first_part), "(A) the old core's publication differs from the %s table exactly for points in a read's first part (bsnes only)", shape_ref_name((ShapeRef)r));
     }
     /* (B) on a plain board: a board that keeps the log clamps the halt to the instruction's end (bridge_hdma_cut_tail, silo-inventory 12b disagreement 2) */
     g_test_cart.logPublishes = false; g_test_cart.noteCpuCycle = NULL; g_test_cart.noteCpuPattern = NULL;

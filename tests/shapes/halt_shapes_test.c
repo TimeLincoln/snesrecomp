@@ -237,7 +237,7 @@ static void test_descriptors(void) {
   expect(scpu_halt_shapes_hash(SHAPE_REF_BSNES) == PIN_HALT_BSNES_HASH && scpu_halt_shapes_hash(SHAPE_REF_FPGA) == PIN_HALT_FPGA_HASH, "the halt table hashes are pinned");
   /* the differences between the references, as columns */
   unsigned n; const HaltShape *tb = scpu_halt_shapes(SHAPE_REF_BSNES, &n), *tf = scpu_halt_shapes(SHAPE_REF_FPGA, &n);
-  expect(halt_shape_native_modeled(&tb[0]) == 0 && halt_shape_native_modeled(&tf[0]) == 0, "refresh: neither reference's native rule is the old core's publication (cycle end vs mid-read, check lead)");
+  expect(halt_shape_native_modeled(&tb[0]) == 1 && halt_shape_native_modeled(&tf[0]) == 0, "refresh: the bsnes row is bsnes's own rule (check lead 4, published mid-read); the fpga row keeps the old core's columns beside the fpga's native ones (check lead, publication)");
   expect(tb[2].native_seen_read_lead == tb[2].seen_check_read_lead && tf[2].native_seen_read_lead != tf[2].seen_check_read_lead, "HDMA line: the old core's 4-before-read-end check is bsnes's rule, not the fpga's");
 }
 

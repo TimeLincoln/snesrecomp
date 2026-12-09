@@ -36,23 +36,23 @@ const HaltShape *halt_shape_find(const HaltShape *s, unsigned n, HaltRole role) 
 }
 
 #define COMMON_LINE .line_clocks = 1364, .short_line_clocks = 1360, .short_line_v = 240
-#define ROWS(NSEEN, NPUB, REFBASE, REFSIGN, INITBASE, LINEBASE) \
+#define ROWS(NSEEN, RPUB, REFBASE, REFSIGN, INITBASE, LINEBASE) \
   { .name = "scpu.refresh", .role = HALT_ROLE_REFRESH, .kind = QM_EVENT_HALT_REFRESH, .length_rule = HALT_LEN_FIXED, .length_clocks = 40, \
     .pos_base = REFBASE, .pos_align_mask = 7, .pos_align_sign = REFSIGN, .on_line_first = 0, COMMON_LINE, .every_line = 1, \
-    .seen_check_read_lead = 4, .publish_rule = HALT_PUBLISH_CYCLE_END, .publish_lookback = 12, .takes_bus_after_seen = 0, .waits_for_refresh = 0, \
-    .native_seen_read_lead = NSEEN, .native_publish_rule = NPUB }, \
+    .seen_check_read_lead = 4, .publish_rule = RPUB, .publish_lookback = 12, .takes_bus_after_seen = 0, .waits_for_refresh = 0, \
+    .native_seen_read_lead = NSEEN, .native_publish_rule = RPUB }, \
   { .name = "scpu.hdma_init", .role = HALT_ROLE_HDMA_INIT, .kind = QM_EVENT_HALT_HDMA, .length_rule = HALT_LEN_FROM_DMA_UNIT, .length_unit_kind = QM_UNIT_DMA_HDMA, \
     .pos_base = INITBASE, .pos_align_mask = 7, .pos_align_sign = 1, .on_line_first = 0, COMMON_LINE, .every_line = 0, \
     .seen_check_read_lead = 4, .publish_rule = HALT_PUBLISH_CYCLE_END, .takes_bus_after_seen = 1, .waits_for_refresh = 1, \
     .init_event_cycles = 2, .init_event_cycle_clocks = 6, \
-    .native_seen_read_lead = NSEEN, .native_publish_rule = NPUB }, \
+    .native_seen_read_lead = NSEEN, .native_publish_rule = HALT_PUBLISH_CYCLE_END }, \
   { .name = "scpu.hdma_line", .role = HALT_ROLE_HDMA_LINE, .kind = QM_EVENT_HALT_HDMA, .length_rule = HALT_LEN_FROM_DMA_UNIT, .length_unit_kind = QM_UNIT_DMA_HDMA, \
     .pos_base = LINEBASE, .pos_align_mask = 0, .pos_align_sign = 0, .on_line_first = 0, COMMON_LINE, .every_line = 1, \
     .seen_check_read_lead = 4, .publish_rule = HALT_PUBLISH_CYCLE_END, .takes_bus_after_seen = 1, .waits_for_refresh = 1, \
-    .native_seen_read_lead = NSEEN, .native_publish_rule = NPUB }, \
+    .native_seen_read_lead = NSEEN, .native_publish_rule = HALT_PUBLISH_CYCLE_END }, \
   { .name = "scpu.dma_start", .role = HALT_ROLE_DMA_START, .kind = QM_EVENT_HALT_DMA, .length_rule = HALT_LEN_FROM_DMA_UNIT, .length_unit_kind = QM_UNIT_DMA_GENERAL, \
     COMMON_LINE, .seen_check_read_lead = 0, .publish_rule = HALT_PUBLISH_CYCLE_END, .takes_bus_after_seen = 1, \
-    .native_seen_read_lead = 0, .native_publish_rule = NPUB }
+    .native_seen_read_lead = 0, .native_publish_rule = HALT_PUBLISH_CYCLE_END }
 
 /* fpga positions (facts/dma-fpga-sim.md): the refresh request is REFRESH_EN3 at line clock 526 + (line_start & 7) (bsnes 538 - (line_start & 7)); the HDMA
  * line request is the HBLANK rise at 1092 (bsnes 1104; the halt then starts 1104..1118 through the seen-at-cycle-start+3 rule of the model); the HDMA init
