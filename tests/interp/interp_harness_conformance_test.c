@@ -26,10 +26,11 @@ static int is_idle31(uint8_t op) { for (unsigned i = 0; i < sizeof k_idle31; i++
 static const uint8_t k_rmw8[] = { 0x04, 0x06, 0x0c, 0x0e, 0x14, 0x16, 0x1c, 0x1e, 0x26, 0x2e, 0x36, 0x3e, 0x46, 0x4e, 0x56, 0x5e, 0x66, 0x6e, 0x76, 0x7e,
                                   0xc6, 0xce, 0xd6, 0xde, 0xe6, 0xee, 0xf6, 0xfe };
 
-/* WAI and STP: one step is the instruction's own cycles (checked in every group below against the oracle's fetch and two idles); the steps after it are
- * wait cycles, not instructions, so the interrupt groups' rule (the instruction after which an interrupt is taken, in an instruction stream) does not
- * apply: a WAI/STP is never the opcode under test there nor one that follows. The wait itself (the wake by IRQ/NMI at every clock over several wait
- * cycles, refresh and HDMA in it, STP never waking) is tests/core/scpu_wait_test.c, per model. */
+/* WAI and STP: one step is the instruction's own cycles (checked in every group below against the oracle's fetch and two idles; mesence's fewer, fpga
+ * behavior's WAI one more internal cycle: see insn_case); the steps after it are wait cycles, not instructions, so the interrupt groups' rule (the
+ * instruction after which an interrupt is taken, in an instruction stream) does not apply: a WAI/STP is never the opcode under test there nor one that
+ * follows. The wait itself (the wake by IRQ/NMI at every clock over several wait cycles, refresh and HDMA in it, STP never waking) is
+ * tests/core/scpu_wait_test.c, per model. */
 static int is_wait(unsigned op) { return op == 0xcb || op == 0xdb; }
 
 /* what the pair under test does differently from the bsnes oracle (the behavior axis, spec 6.2a) */
@@ -117,8 +118,13 @@ static void insn_case(IhCount *cnt, Ih *h, const Pair *p, const IhRegs *in, cons
     for (unsigned i = keep; i < o.n; i++) IH_EXPECT(cnt, o.ev[i].t == IH_EV_I, "%s op %02x: a WAI/STP cycle beyond mesence's is not internal", what, op);
     if (o.n > keep) o.n = keep;
   }
+  if (!strcmp(p->beh, "fpga") && op == 0xcb) {   /* fpga behavior: WAI is its fetch and THREE internal cycles (FPGA_WAI_THREE_INTERNALS, facts/wai-fpga-sim.md: WAI's own internal
+                                                  * cycle, which never samples, then the bsnes-form two); the core pads interp816's record with one internal cycle */
+    IH_EXPECT(cnt, o.n == 3 && o.ev[1].t == IH_EV_I && o.ev[2].t == IH_EV_I, "%s op cb: the oracle's WAI is not its fetch and two internal cycles", what);
+    if (o.n < IH_MAXEV) { o.ev[o.n] = o.ev[o.n - 1]; o.n++; }
+  }
   if (!ih_step(h)) { IH_DEPART(cnt, "%s op %02x %s: core failure: %s", what, op, k_mode_name[mode], ih_error(h)); return; }
-  compare_events(cnt, h, 0, ih_point(h, 1)->nentries, 0, 0, &o, o.wait_insn ? 3 : 0, fast, what, op, mode);
+  compare_events(cnt, h, 0, ih_point(h, 1)->nentries, 0, 0, &o, o.wait_insn ? 4 : 0, fast, what, op, mode);   /* 4: the longest WAI/STP unit (fpga WAI) */
   if (!o.skip_regs && !o.wait_insn) compare_regs(cnt, &ih_point(h, 1)->regs, &o.after, what, op, mode);
   IH_EXPECT(cnt, ih_point(h, 1)->clock == (ih_nentries(h) ? ih_entries(h)[ih_nentries(h) - 1].start + ih_entries(h)[ih_nentries(h) - 1].length : 0), "%s op %02x: point clock != log end", what, op);
 }
