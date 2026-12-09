@@ -156,5 +156,6 @@ def test_interrupt_entry_is_an_entry_of_its_own(table):
         # all of them on the bus; interp816 reports the same count
         want = 7 if mode == 0 else 8
         assert n == want and used == want
-        assert table["I"][(3, mode)] == (0, 1) and table["I"][(4, mode)] == (0, 1)
+        # the wait entries (WAI_IDLE, STP_IDLE) are one internal cycle, published one per step while the CPU waits or is stopped
+        assert table["I"][(3, mode)] == (1, 1) and table["I"][(4, mode)] == (1, 1)
     assert set(table["H"]) >= {"bsnes", "fpga"} and table["H"]["bsnes"] != table["H"]["fpga"]
