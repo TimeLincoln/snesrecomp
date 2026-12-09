@@ -5,6 +5,7 @@
 
 
 static void step_clocks(SuperFx *f, unsigned clocks) {
+  SFX_PROBE_STEP(f, clocks);
   if (f->romcl) {
     unsigned n = clocks < f->romcl ? clocks : f->romcl;
     f->romcl -= n;

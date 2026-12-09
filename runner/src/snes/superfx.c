@@ -110,7 +110,21 @@ static void job_stop(SuperFx *f);
 static uint8_t gsu_read(SuperFx *f, uint32_t address);
 static void gsu_write(SuperFx *f, uint32_t address, uint8_t data);
 
+/* Shape-table probe (off by default; with the macro undefined this expands to nothing and the object code is unchanged): the
+ * core's every clock charge (superfx_core.inc step_clocks) and every Game Pak ROM/RAM access report to the generator
+ * (shapes/superfx_shapes.c), which records the cycle list of an instruction. Observation only. */
+#ifdef SNESRECOMP_SUPERFX_PROBE
+extern void sfx_probe_step(SuperFx *f, unsigned clocks);
+extern void sfx_probe_mem(SuperFx *f, uint32_t address, int write);
+#define SFX_PROBE_STEP(f, n) sfx_probe_step((f), (n))
+#define SFX_PROBE_MEM(f, a, w) sfx_probe_mem((f), (a), (w))
+#else
+#define SFX_PROBE_STEP(f, n) ((void)0)
+#define SFX_PROBE_MEM(f, a, w) ((void)0)
+#endif
+
 static uint8_t gsu_read(SuperFx *f, uint32_t a) {
+  SFX_PROBE_MEM(f, a, 0);
   if ((a & 0xc00000u) == 0) {
     uint32_t p = (((a & 0x3f0000u) >> 1) | (a & 0x7fffu)) & f->rom_mask;
     return f->rom[p];
@@ -123,6 +137,7 @@ static uint8_t gsu_read(SuperFx *f, uint32_t a) {
 }
 
 static void gsu_write(SuperFx *f, uint32_t a, uint8_t v) {
+  SFX_PROBE_MEM(f, a, 1);
   if ((a & 0xfe0000u) == 0x700000u)
     f->ram[a & f->ram_mask] = v;
 }
