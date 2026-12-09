@@ -35,6 +35,11 @@ echo "=== shapes: Cx4 DMA vs cx4.c (bsnes and fpga) ==="
     "$ROOT/runner/src/snes/cx4.c" -lm -o "$OUT/cx4_dma_shapes_test"
 "$OUT/cx4_dma_shapes_test" 2>&1 | grep -v "dma .* hash"
 
+echo "=== shapes: Cx4 mesence DMA vs MesenCE's ProcessDma rules and the leaf core ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/cx4_mesence_dma_test.c" "${COMMON[@]}" "$SH/cx4_dma_shapes.c" \
+    "$ROOT/runner/src/snes/cx4.c" -lm -o "$OUT/cx4_mesence_dma_test"
+"$OUT/cx4_mesence_dma_test" 2>&1 | grep -v "dma .* hash\|^\[cx4"
+
 echo "=== shapes: S-CPU halts (refresh, HDMA init and line, DMA-start delay) vs snes.c/dma.c ==="
 "$CC" -std=gnu11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 -ffunction-sections -fdata-sections -I "$ROOT/tests/dma" "${INC[@]}" \
     "$ROOT/tests/shapes/halt_shapes_test.c" "${COMMON[@]}" "$SH/scpu_dma_shapes.c" "$SH/halt_shapes.c" \

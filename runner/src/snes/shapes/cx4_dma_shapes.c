@@ -30,8 +30,26 @@ static const DmaShape s_cx4_fpga[1] = {
     .access_base = 1, .src_adjust_dst_ram = -1, .src_adjust_min_wait = 1,
     .cut_setup = 0, .cut_slot = 0, .cut_end = 0 },
 };
-const DmaShape *cx4_dma_shapes(ShapeRef ref, unsigned *n) { if (n) *n = 1; return ref == SHAPE_REF_FPGA ? s_cx4_fpga : s_cx4_bsnes; }
-uint64_t cx4_dma_shapes_hash(ShapeRef ref) { return dma_shape_set_hash(ref == SHAPE_REF_FPGA ? s_cx4_fpga : s_cx4_bsnes, 1); }
+/* mesence (MesenCE Cx4.cpp:216-263 ProcessDma / GetAccessDelay): per byte Step(delay(source)), read, Step(delay(dest)), write; delay = 1 + the region's wait for ROM and save RAM, 1 for anything
+ * else (262: the data RAM costs 1, no adjustment as in bsnes' -1 or the fpga's source adjust). The clock is 20,000,000 against 21,477,270 (Cx4.cpp:58, SnesConsole.cpp:214). The transfer yields to
+ * the target cycle after every byte (240-242): slot-boundary edges (the leaf core runs it whole: needs-approval). The lock rule (equal handler types, or a ROM destination, 225-232) is
+ * device code under DMA_OV_BUS_LOCK; it differs from the leaf for RAM->ROM and DRAM->ROM (behavior, needs-approval). */
+static const DmaShape s_cx4_mesence[1] = {
+  { .name = "cx4.dma", .unit_kind = QM_UNIT_DMA_CX4, .edge_granularity = DMA_EDGE_SLOT,
+    .flags = DMA_F_OWN_CLOCK, .overrides = DMA_OV_SLOT_LENGTH | DMA_OV_BUS_LOCK | DMA_OV_TRANSFER_BYTE,
+    .clock_num = 21477270, .clock_den = 20000000,
+    .access_base = 1, .src_adjust_dst_ram = 0, .src_adjust_min_wait = 1,
+    .cut_setup = 0, .cut_slot = 0, .cut_end = 0,
+    .native = { .device = { .access_other_adjust = 0 }, .source = "MesenCE Cx4.cpp:251-263 GetAccessDelay (1 + wait for ROM and save RAM, else 1), ProcessDma 216-249" } },
+};
+static const DmaShape *cx4_rows(ShapeRef ref) { return ref == SHAPE_REF_FPGA ? s_cx4_fpga : ref == SHAPE_REF_MESENCE ? s_cx4_mesence : s_cx4_bsnes; }
+const DmaShape *cx4_dma_shapes(ShapeRef ref, unsigned *n) { if (n) *n = 1; return cx4_rows(ref); }
+uint64_t cx4_dma_shapes_hash(ShapeRef ref) { return dma_shape_set_hash(cx4_rows(ref), 1); }
+int cx4_dma_shapes_register_mesence(void) {
+  static QmShapeTable tab;
+  if (!tab.name) dma_shape_table(&tab, "cx4.dma.mesence", s_cx4_mesence, 1, cx4_dma_shapes_hash(SHAPE_REF_MESENCE));
+  return device_shape_register("cx4", SHAPE_REF_MESENCE, &tab);
+}
 int cx4_dma_shapes_register(void) {
   static QmShapeTable tab[SHAPE_REF_COUNT];
   static char name[SHAPE_REF_COUNT][24];

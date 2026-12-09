@@ -211,6 +211,7 @@ int scpu_dma_shapes_register(void);
 int sa1_dma_shapes_register(void);
 int sdd1_dma_shapes_register(void);
 int cx4_dma_shapes_register(void);
+int cx4_dma_shapes_register_mesence(void);   /* the mesence row under ("cx4", SHAPE_REF_MESENCE, QM_SHAPE_DMA); cx4_dma_shapes_register stays bsnes + fpga */
 /* The pinned hashes (a changed table changes these; the owning test pins the same values). */
 uint64_t scpu_dma_shapes_hash(ShapeRef ref);
 uint64_t sa1_dma_shapes_hash(ShapeRef ref);
