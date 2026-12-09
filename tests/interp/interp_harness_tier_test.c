@@ -347,6 +347,29 @@ static int merged_groups(const IhTierBackend *ref, const IhTierBackend *cmp) {
   return rc | (cnt.departures != 0);
 }
 
+/* ---- pinned builds (-DCE_PIN_BEHAVIOR): a module built for one behavior model runs it (equal on the coverage programs) and refuses to bind under another ---- */
+static int pinned_builds(const IhTierBackend *ref, const IhTierBackend *cmp) {
+  static const char *const models[3] = { "bsnes", "fpga", "mesence" };   /* the facts' order: the module's model list */
+  IhCount cnt = { 0, 0 };
+  for (int pin = 0; pin < 3; pin++) {
+    for (int run = 0; run < 3; run++) {
+      if ((pin == 2 || run == 2) && !ih_have_mesence_behavior()) continue;
+      unsigned ninsn;
+      IhProgram p = cover_program(1, 1, 1, 0xff23, models[run], models[run], &ninsn);
+      ih_compiled_set_pin(pin);
+      IhTrace a, b; IhDiff d;
+      ref->run(ref, &p, &a); cmp->run(cmp, &p, &b);
+      ih_compiled_set_pin(-1);
+      ih_tier_compare(&a, &b, &d);
+      if (pin == run) IH_EXPECT(&cnt, !d.differs, "a module pinned to %s, run as %s: tiers differ: %s", models[pin], models[run], d.what);
+      else IH_EXPECT(&cnt, strstr(b.err, "bind") != NULL, "a module pinned to %s bound under %s (err \"%s\")", models[pin], models[run], b.err);
+      ih_trace_free(&a); ih_trace_free(&b);
+    }
+  }
+  ih_report("tier pinned builds", "all", "same", &cnt);
+  return cnt.departures != 0;
+}
+
 static int run_one(const IhTierBackend *be, const IhProgram *p, IhTrace *t) { return be->run(be, p, t); }
 
 int main(void) {
@@ -381,6 +404,7 @@ int main(void) {
   if (!cmp->is_stub) rc |= opcode_coverage(ref, cmp);
   if (!cmp->is_stub) rc |= hand_back(ref, cmp);
   if (!cmp->is_stub) rc |= merged_groups(ref, cmp);
+  if (!cmp->is_stub) rc |= pinned_builds(ref, cmp);
 
   /* planted */
   {

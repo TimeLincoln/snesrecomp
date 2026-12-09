@@ -11,6 +11,8 @@ typedef struct IhMix { IhMixKind kind; unsigned at; int blocks; } IhMix;   /* th
 void ih_compiled_set_mix(IhMix m);
 /* RAM images the next programs declare (ram_routine lines of a ram_images.cfg, NULL none): compiled into the module and tracked by generation. */
 void ih_compiled_set_ram(const char *cfg);
+/* Build the next modules with -DCE_PIN_BEHAVIOR=<pin> (the index of a behavior model in the module's list), or -1: not pinned. */
+void ih_compiled_set_pin(int pin);
 
 typedef struct IhCompiledStats { uint64_t compiled_steps, interp_steps, no_entry, exits[CE_EXIT_COUNT], blocks, block_members, refused, demoted; } IhCompiledStats;
 const IhCompiledStats *ih_compiled_stats(void);

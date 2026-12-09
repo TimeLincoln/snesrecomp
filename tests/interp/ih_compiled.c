@@ -39,6 +39,8 @@ static char g_last_err[300];
 
 void ih_compiled_set_mix(IhMix m) { g_mix = m; }
 static char g_ram[1024];
+static int g_pin = -1;
+void ih_compiled_set_pin(int pin) { g_pin = pin; }
 void ih_compiled_set_ram(const char *cfg) { snprintf(g_ram, sizeof g_ram, "%s", cfg ? cfg : ""); }
 const IhCompiledStats *ih_compiled_stats(void) { return &g_stats; }
 void ih_compiled_reset_stats(void) { memset(&g_stats, 0, sizeof g_stats); }
@@ -50,7 +52,7 @@ const CeModule *ih_compiled_module(Ih *h, uint32_t pc24, int e, int m, int x) {
   uint8_t *win = malloc(WIN_LEN);
   for (uint32_t i = 0; i < WIN_LEN; i++) win[i] = ih_peek(h, WIN_BASE + i);
   const uint32_t ent = (pc24 << 3) | (uint32_t)(e << 2 | m << 1 | x);
-  const uint64_t hash = fnv((const uint8_t *)g_ram, strlen(g_ram), fnv(win, WIN_LEN, 1469598103934665603ull ^ ent));
+  const uint64_t hash = fnv((const uint8_t *)g_ram, strlen(g_ram), fnv(win, WIN_LEN, 1469598103934665603ull ^ ent)) ^ (uint64_t)(g_pin + 1) * 0x9e3779b97f4a7c15ull;
   for (unsigned i = 0; i < g_ncache; i++) if (g_cache[i].hash == hash && g_cache[i].entry == ent) { free(win); return g_cache[i].mod; }
   if (g_ncache == sizeof g_cache / sizeof *g_cache) { free(win); snprintf(g_last_err, sizeof g_last_err, "module cache full"); return NULL; }
   char dir[512], path[700], cmd[2400], name[40];
@@ -72,9 +74,11 @@ const CeModule *ih_compiled_module(Ih *h, uint32_t pc24, int e, int m, int x) {
   }
   snprintf(cmd, sizeof cmd, "python3 -I %s/tests/interp/ih_compile.py %s %s %s %06X %d %d %d%s > %s/compile.log 2>&1", IH_ROOT, IH_ROOT, dir, name, pc24, e, m, x, ramarg, dir);
   if (system(cmd) != 0) { snprintf(g_last_err, sizeof g_last_err, "compile failed: see %s/compile.log", dir); return NULL; }
-  snprintf(cmd, sizeof cmd, "${CC:-gcc} -std=c11 -O1 -fPIC -shared -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-label -DSNESRECOMP_NEW_CORE -DCE_EDGE_HOOK "
+  char pinarg[40] = "";
+  if (g_pin >= 0) snprintf(pinarg, sizeof pinarg, " -DCE_PIN_BEHAVIOR=%d", g_pin);
+  snprintf(cmd, sizeof cmd, "${CC:-gcc} -std=c11 -O1 -fPIC -shared -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-label -DSNESRECOMP_NEW_CORE -DCE_EDGE_HOOK%s "
            "-I %s/runner/src/snes -I %s/runner/src/snes/queue -I %s/runner/src/core %s/%s.c -o %s/%s.so >> %s/compile.log 2>&1",
-           IH_ROOT, IH_ROOT, IH_ROOT, dir, name, dir, name, dir);
+           pinarg, IH_ROOT, IH_ROOT, IH_ROOT, dir, name, dir, name, dir);
   if (system(cmd) != 0) { snprintf(g_last_err, sizeof g_last_err, "C compile failed: see %s/compile.log", dir); return NULL; }
   snprintf(path, sizeof path, "%s/%s.so", dir, name);
   void *dl = dlopen(path, RTLD_NOW | RTLD_LOCAL);
@@ -163,8 +167,9 @@ static int compiled_run(const IhTierBackend *self, const IhProgram *p, IhTrace *
   const uint32_t pc24 = ((uint32_t)p->regs.k << 16) | p->regs.pc;
   const CeModule *mod = ih_compiled_module(h, pc24, p->regs.e, p->regs.e || p->regs.mf, p->regs.e || p->regs.xf);
   if (!mod) { snprintf(out->err, sizeof out->err, "no module: %s", g_last_err); ih_free(h); return 0; }
-  ih_compiled_drive(h, mod, p->nsteps, g_mix, NULL);
+  const int ok = ih_compiled_drive(h, mod, p->nsteps, g_mix, NULL);
   snprintf(out->err, sizeof out->err, "%s", ih_error(h));
+  if (!ok && !out->err[0]) snprintf(out->err, sizeof out->err, "compiled: %s", g_last_err);   /* a refusal of the backend's own (bind, no progress) */
   out->nentry = ih_nentries(h); out->entry = malloc((out->nentry + 1) * sizeof *out->entry); memcpy(out->entry, ih_entries(h), out->nentry * sizeof *out->entry);
   out->nbus = ih_nbus(h); out->bus = malloc((out->nbus + 1) * sizeof *out->bus); memcpy(out->bus, ih_bus(h), out->nbus * sizeof *out->bus);
   out->npoint = ih_nsteps(h) + 1; out->point = malloc(out->npoint * sizeof *out->point);
