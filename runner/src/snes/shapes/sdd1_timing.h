@@ -19,5 +19,6 @@ const DevTable *sdd1_rate_table(DevRef ref);
 const QmShapeTable *sdd1_rate_shapes(DevRef ref);
 /* Master clocks until `bytes` decoded bytes are available after the DMA start (from the table). */
 uint64_t sdd1_bytes_ready_clocks(DevRef ref, uint32_t bytes);
-int sdd1_timing_register(void);   /* registers into the device's DeviceShapeSet: 0, or -1 when a class slot is taken by another table */
+int sdd1_timing_register(void);
+int sdd1_mesence_register(void);   /* the mesence event table and DMA row under ("sdd1", SHAPE_REF_MESENCE), marked experimental; 0 on success */   /* registers into the device's DeviceShapeSet: 0, or -1 when a class slot is taken by another table */
 #endif

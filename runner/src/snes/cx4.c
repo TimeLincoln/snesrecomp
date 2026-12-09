@@ -39,6 +39,7 @@
 #include "saveload.h"
 #include "announce.h"
 #include "timing_ref.h"
+#include "behavior_variant.h"
 
 /* Explicit width masks — see the porting note above. */
 #define M1  0x1u
@@ -57,6 +58,14 @@
 
 /* SNES master clock vs Cx4 oscillator. */
 enum { kSnesMasterHz = 21477272, kCx4Hz = 20000000 };
+
+struct Cx4;
+/* A behavior variant's entry points (spec 6.2i): chosen once at create, from the behavior axis. saveload: what the variant keeps beyond the common stream (NULL: nothing). */
+typedef struct Cx4Ops {
+  const char *name;
+  void (*main)(struct Cx4 *);
+  void (*saveload)(struct Cx4 *, struct SaveLoadInfo *);
+} Cx4Ops;
 
 struct Cx4 {
   /* ── HG51B core state ─────────────────────────────────────────────── */
@@ -149,6 +158,10 @@ struct Cx4 {
   uint32_t rdrom_block_hits[4];
   uint32_t rdrom_lo, rdrom_hi;
   uint32_t rdrom_any;
+
+  /* ── behavior variant (spec 6.2i), after every older member so their offsets are unchanged ── */
+  const Cx4Ops *ops;     /* the active behavior variant */
+  uint16_t dma_pos;      /* mesence: the byte of the cut DMA the next call moves (Dma.Pos); 0 and unused under bsnes */
 };
 
 /* Forward declarations for the SNES-side bus the core reads/writes through. */
@@ -157,6 +170,9 @@ static void cx4_bus_write(Cx4 *c, uint32_t addr24, uint8_t data);
 static int cx4_is_rom(const Cx4 *c, uint32_t addr24);
 static int cx4_is_ram(const Cx4 *c, uint32_t addr24);
 static int addr_dram(const Cx4 *c, uint32_t address, uint32_t *out);
+static int addr_rom(const Cx4 *c, uint32_t address, uint32_t *out);
+static int addr_ram(const Cx4 *c, uint32_t address, uint32_t *out);
+static int addr_io(const Cx4 *c, uint32_t address, uint32_t *out);
 static void cx4_step(Cx4 *c, uint32_t clocks);
 static void cx4_halt(Cx4 *c);
 static uint64_t cx4_ev_now(const Cx4 *c);
@@ -504,32 +520,6 @@ static void cx4_suspend(Cx4 *c) {
   c->io.suspend.enable = 0;
 }
 
-static void cx4_dma(Cx4 *c) {
-  cx4_evlog(c, "dma_begin src=%06X dst=%06X len=%u", c->io.dma.source,
-            c->io.dma.target, (unsigned)c->io.dma.length);
-  for (uint32_t offset = 0; offset < c->io.dma.length; offset++) {
-    const uint32_t source = (c->io.dma.source + offset) & M24;
-    const uint32_t target = (c->io.dma.target + offset) & M24;
-    /* Same-space transfers wedge the bus on hardware; reproduce that. */
-    if (cx4_is_rom(c, source) && cx4_is_rom(c, target)) { cx4_lock(c); return; }
-    if (cx4_is_ram(c, source) && cx4_is_ram(c, target)) { cx4_lock(c); return; }
-    /* fpga: a byte whose destination is the data RAM reads its source one
-     * cycle faster (the MiSTer core's DMA_WAIT_CNT = WS1 - 1 case). */
-    uint32_t src_wait = cx4_wait(c, source);
-    if (c->fpga) {
-      uint32_t lin;
-      if (addr_dram(c, target, &lin) && src_wait > 1) src_wait--;
-    }
-    cx4_step(c, src_wait);
-    const uint8_t data = cx4_bus_read(c, source);
-    cx4_step(c, cx4_wait(c, target));
-    cx4_bus_write(c, target, data);
-  }
-  c->io.dma.enable = 0;
-  c->fill_end = c->consumed;
-  cx4_evlog(c, "dma_end");
-}
-
 static int cx4_running(const Cx4 *c) {
   return c->io.cache.enable || c->io.dma.enable || c->io.bus.pending ||
          !c->io.halt;
@@ -550,38 +540,6 @@ static int cx4_fpga_busy(const Cx4 *c) {
 
 static int cx4_busy(const Cx4 *c) {
   return c->io.cache.enable || c->io.dma.enable || c->io.bus.pending;
-}
-
-static void cx4_execute_opcode(Cx4 *c, uint16_t opcode);
-
-static void cx4_execute(Cx4 *c) {
-  if (!cx4_cache(c)) { cx4_halt(c); return; }
-  const uint16_t opcode = c->programRAM[c->io.cache.page][c->r.pc];
-  if (c->ram_observer)
-    c->observer_instruction = c->io.cache.address[c->io.cache.page] + c->r.pc * 2u;
-  cx4_advance(c);
-  cx4_step(c, 1);
-  c->insns++;
-  cx4_execute_opcode(c, opcode);
-}
-
-static void cx4_main(Cx4 *c) {
-  if (c->io.lock) { cx4_step(c, 1); return; }
-  if (c->io.suspend.enable) { cx4_suspend(c); return; }
-  if (c->io.cache.enable) {
-    if (c->cache_forced) {
-      /* fpga: $7F48 refills the selected page from $7F49-$7F4B + $7F4D/$7F4E * 512
-       * every time, whatever the cache holds. */
-      c->cache_forced = 0;
-      cx4_fill_page(c, (c->io.cache.base + (uint32_t)c->io.cache.pb * 512u) & M24, 1);
-    } else {
-      (void)cx4_cache(c);
-    }
-    return;
-  }
-  if (c->io.dma.enable) { cx4_dma(c); return; }
-  if (c->io.halt) { cx4_step(c, 1); return; }
-  cx4_execute(c);
 }
 
 /* ── instruction semantics (instructions.cpp) ─────────────────────────── */
@@ -646,181 +604,37 @@ static void insn_rdrom(Cx4 *c, uint32_t index) {
   c->r.rom = c->dataROM[index & M10] & M24;
 }
 
-static void cx4_execute_opcode(Cx4 *c, uint16_t opcode) {
-  /* shift amounts selected by the 2-bit `ss` field of shifted-ALU opcodes */
-  static const uint8_t shifts[4] = {0, 1, 8, 16};
+/* ── behavior variants (spec 6.2i, behavior_variant.h) ───────────────────────────────────────────────────────────────────────────
+ * cx4_behavior_<variant>.inc holds the functions whose behavior differs between execution models (a non-bsnes variant overrides only what it
+ * differs in, the rest is the bsnes definition, included after it); cx4_core.inc is the shared core that calls them, compiled once per variant
+ * into cx4_main_<variant>, cx4_execute_<variant>, cx4_execute_opcode_<variant>. The ops table picks the variant when the device is created. */
+#if BV_HAVE_BSNES
+#define CX4_V(n) cx4_##n##_bsnes
+#include "cx4_behavior_bsnes.inc"
+#include "cx4_core.inc"
+#undef CX4_V
+static const Cx4Ops s_cx4_ops_bsnes = { "bsnes", cx4_main_bsnes, NULL };
+#endif
+#if BV_HAVE_MESENCE
+#define CX4_V(n) cx4_##n##_mesence
+#include "cx4_behavior_mesence.inc"
+#include "cx4_core.inc"
+#undef CX4_V
+static const Cx4Ops s_cx4_ops_mesence = { "mesence", cx4_main_mesence, cx4_saveload_extra_mesence };
+#endif
 
-  const unsigned group = (unsigned)(opcode >> 10) & 0x3F;  /* top 6 bits */
-  const unsigned sub   = (unsigned)(opcode >> 8) & 0xFF;   /* top 8 bits */
-  const unsigned reg   = opcode & M7;
-  const unsigned imm8  = opcode & M8;
-  const unsigned imm5  = opcode & M5;
-  const unsigned sh    = shifts[(opcode >> 8) & M2];
-  const int far        = (opcode >> 9) & M1;
-
-  switch (group) {
-    case 0x00: case 0x01: return;                       /* NOP */
-
-    case 0x02: insn_jmp(c, (uint8_t)imm8, far, 1); return;
-    case 0x03: insn_jmp(c, (uint8_t)imm8, far, c->r.z); return;   /* EQ */
-    case 0x04: insn_jmp(c, (uint8_t)imm8, far, c->r.c); return;   /* GE */
-    case 0x05: insn_jmp(c, (uint8_t)imm8, far, c->r.n); return;   /* MI */
-    case 0x06: insn_jmp(c, (uint8_t)imm8, far, c->r.v); return;   /* VS */
-
-    case 0x07:                                          /* WAIT */
-      if (!c->io.bus.enable) return;
-      cx4_step(c, c->io.bus.pending);
-      return;
-
-    case 0x08: return;                                  /* NOP */
-
-    case 0x09:                                          /* SKIP <flag> */
-      switch (sub) {
-        case 0x24: insn_skip(c, opcode & M1, c->r.v); return;
-        case 0x25: insn_skip(c, opcode & M1, c->r.c); return;
-        case 0x26: insn_skip(c, opcode & M1, c->r.z); return;
-        case 0x27: insn_skip(c, opcode & M1, c->r.n); return;
-        default: return;
-      }
-
-    case 0x0A: insn_jsr(c, (uint8_t)imm8, far, 1); return;
-    case 0x0B: insn_jsr(c, (uint8_t)imm8, far, c->r.z); return;
-    case 0x0C: insn_jsr(c, (uint8_t)imm8, far, c->r.c); return;
-    case 0x0D: insn_jsr(c, (uint8_t)imm8, far, c->r.n); return;
-    case 0x0E: insn_jsr(c, (uint8_t)imm8, far, c->r.v); return;
-
-    case 0x0F: cx4_pull(c); cx4_step(c, 2); return;     /* RTS */
-
-    case 0x10: c->r.mar = (c->r.mar + 1) & M24; return; /* INC MAR */
-    case 0x11: return;                                  /* NOP */
-
-    case 0x12: alg_sub(c, cx4_read_register(c, (uint8_t)reg),
-                       acc_shifted(c, sh)); return;     /* CMPR A<<s,reg */
-    case 0x13: alg_sub(c, (uint32_t)imm8, acc_shifted(c, sh)); return;
-    case 0x14: alg_sub(c, acc_shifted(c, sh),
-                       cx4_read_register(c, (uint8_t)reg)); return;  /* CMP */
-    case 0x15: alg_sub(c, acc_shifted(c, sh), (uint32_t)imm8); return;
-
-    case 0x16:
-      if (sub == 0x59) { c->r.a = alg_sx(c, sx24(c->r.a, 8)); return; }  /* SXB */
-      if (sub == 0x5A) { c->r.a = alg_sx(c, sx24(c->r.a, 16)); return; } /* SXW */
-      return;                                           /* NOP */
-    case 0x17: return;                                  /* NOP */
-
-    case 0x18:                                          /* LD <dst>,reg */
-      switch (sub) {
-        case 0x60: c->r.a   = cx4_read_register(c, (uint8_t)reg); return;
-        case 0x61: c->r.mdr = cx4_read_register(c, (uint8_t)reg); return;
-        case 0x62: c->r.mar = cx4_read_register(c, (uint8_t)reg); return;
-        /* LD P,Rn takes a 4-bit GPR index and truncates to the 15-bit P. */
-        case 0x63: c->r.p = (uint16_t)(c->r.gpr[opcode & M4] & M15); return;
-        default: return;
-      }
-
-    case 0x19:                                          /* LD <dst>,imm */
-      switch (sub) {
-        case 0x64: c->r.a   = (uint32_t)imm8; return;
-        case 0x65: c->r.mdr = (uint32_t)imm8; return;
-        case 0x66: c->r.mar = (uint32_t)imm8; return;
-        case 0x67: c->r.p   = (uint16_t)imm8; return;
-        default: return;
-      }
-
-    case 0x1A:                                          /* RDRAM n,A */
-      if (sub <= 0x6A) { insn_rdram(c, sub - 0x68, c->r.a); return; }
-      return;
-    case 0x1B:                                          /* RDRAM n,imm */
-      if (sub <= 0x6E) { insn_rdram(c, sub - 0x6C, c->r.dpr + imm8); return; }
-      return;
-
-    case 0x1C: insn_rdrom(c, c->r.a); return;           /* RDROM A */
-    case 0x1D: insn_rdrom(c, opcode & M10); return;     /* RDROM imm */
-    case 0x1E: return;                                  /* NOP */
-
-    case 0x1F:
-      if (sub == 0x7C) {                                /* LD PL,imm */
-        c->r.p = (uint16_t)((c->r.p & ~0xFFu) | imm8) & M15;
-        return;
-      }
-      if (sub == 0x7D) {                                /* LD PH,imm (7 bits) */
-        c->r.p = (uint16_t)((c->r.p & 0xFFu) |
-                            ((uint32_t)(opcode & M7) << 8)) & M15;
-        return;
-      }
-      return;                                           /* NOP */
-
-    case 0x20: c->r.a = alg_add(c, acc_shifted(c, sh),
-                                cx4_read_register(c, (uint8_t)reg)); return;
-    case 0x21: c->r.a = alg_add(c, acc_shifted(c, sh), (uint32_t)imm8); return;
-    case 0x22: c->r.a = alg_sub(c, cx4_read_register(c, (uint8_t)reg),
-                                acc_shifted(c, sh)); return;   /* SUBR */
-    case 0x23: c->r.a = alg_sub(c, (uint32_t)imm8, acc_shifted(c, sh)); return;
-    case 0x24: c->r.a = alg_sub(c, acc_shifted(c, sh),
-                                cx4_read_register(c, (uint8_t)reg)); return;
-    case 0x25: c->r.a = alg_sub(c, acc_shifted(c, sh), (uint32_t)imm8); return;
-
-    case 0x26: c->r.mul = alg_mul(c->r.a,
-                                  cx4_read_register(c, (uint8_t)reg)); return;
-    case 0x27: c->r.mul = alg_mul(c->r.a, (uint32_t)imm8); return;
-
-    case 0x28: c->r.a = alg_xnor(c, acc_shifted(c, sh),
-                                 cx4_read_register(c, (uint8_t)reg)); return;
-    case 0x29: c->r.a = alg_xnor(c, acc_shifted(c, sh), (uint32_t)imm8); return;
-    case 0x2A: c->r.a = alg_xor(c, acc_shifted(c, sh),
-                                cx4_read_register(c, (uint8_t)reg)); return;
-    case 0x2B: c->r.a = alg_xor(c, acc_shifted(c, sh), (uint32_t)imm8); return;
-    case 0x2C: c->r.a = alg_and(c, acc_shifted(c, sh),
-                                cx4_read_register(c, (uint8_t)reg)); return;
-    case 0x2D: c->r.a = alg_and(c, acc_shifted(c, sh), (uint32_t)imm8); return;
-    case 0x2E: c->r.a = alg_or(c, acc_shifted(c, sh),
-                               cx4_read_register(c, (uint8_t)reg)); return;
-    case 0x2F: c->r.a = alg_or(c, acc_shifted(c, sh), (uint32_t)imm8); return;
-
-    /* The register-sourced shift count goes through an n5 parameter in the
-     * reference, so only the low 5 bits select the distance. Passing the full
-     * 24-bit register value here would make every count > 24 collapse to 0
-     * (via the `s > 24` clamp) and silently produce a no-op shift. */
-    case 0x30: c->r.a = alg_shr(c, c->r.a,
-                   cx4_read_register(c, (uint8_t)reg) & M5); return;
-    case 0x31: c->r.a = alg_shr(c, c->r.a, imm5); return;
-    case 0x32: c->r.a = alg_asr(c, c->r.a,
-                   cx4_read_register(c, (uint8_t)reg) & M5); return;
-    case 0x33: c->r.a = alg_asr(c, c->r.a, imm5); return;
-    case 0x34: c->r.a = alg_ror(c, c->r.a,
-                   cx4_read_register(c, (uint8_t)reg) & M5); return;
-    case 0x35: c->r.a = alg_ror(c, c->r.a, imm5); return;
-    case 0x36: c->r.a = alg_shl(c, c->r.a,
-                   cx4_read_register(c, (uint8_t)reg) & M5); return;
-    case 0x37: c->r.a = alg_shl(c, c->r.a, imm5); return;
-
-    case 0x38:                                          /* ST reg,<src> */
-      if (sub == 0xE0) { cx4_write_register(c, (uint8_t)reg, c->r.a); return; }
-      if (sub == 0xE1) { cx4_write_register(c, (uint8_t)reg, c->r.mdr); return; }
-      return;
-    case 0x39: return;                                  /* NOP */
-
-    case 0x3A:                                          /* WRRAM n,A */
-      if (sub <= 0xEA) { insn_wrram(c, sub - 0xE8, c->r.a); return; }
-      return;
-    case 0x3B:                                          /* WRRAM n,imm */
-      if (sub <= 0xEE) { insn_wrram(c, sub - 0xEC, c->r.dpr + imm8); return; }
-      return;
-
-    case 0x3C: {                                        /* SWAP A,Rn */
-      const unsigned n = opcode & M4;
-      const uint32_t t = c->r.a;
-      c->r.a = c->r.gpr[n];
-      c->r.gpr[n] = t;
-      return;
-    }
-    case 0x3D: return;                                  /* NOP */
-    case 0x3E:                                          /* CLEAR */
-      c->r.a = 0; c->r.p = 0; c->r.ram = 0; c->r.dpr = 0;
-      return;
-    case 0x3F: cx4_halt(c); return;                     /* HALT */
-
-    default: return;
-  }
+/* The variant the behavior axis names, chosen once at create (a pinned build has one: bv_note_pinned says so when the other is asked for). */
+static const Cx4Ops *cx4_select_ops(void) {
+  const SnesBehaviorRef want = snes_behavior_ref();
+#if BV_HAVE_BSNES && BV_HAVE_MESENCE
+  return want == SNES_BEHAVIOR_MESENCE ? &s_cx4_ops_mesence : &s_cx4_ops_bsnes;
+#elif BV_HAVE_MESENCE
+  bv_note_pinned("cx4", want);
+  return &s_cx4_ops_mesence;
+#else
+  bv_note_pinned("cx4", want);
+  return &s_cx4_ops_bsnes;
+#endif
 }
 
 /* ── SNES-side address decode (hitachidsp/memory.cpp) ─────────────────── */
@@ -1090,6 +904,7 @@ Cx4 *cx4_create(const uint8_t *rom, uint32_t rom_size,
   c->ram_size = ram_size;
   c->mapping = 0;      /* MMX2 / MMX3 */
   c->fpga = snes_timing_ref() == SNES_TIMING_REF_FPGA;
+  c->ops = cx4_select_ops();
   const char *log_path = getenv("SNESRECOMP_CX4_BUSLOG");
   if (log_path && *log_path) {
     c->buslog = fopen(log_path, "w");
@@ -1148,6 +963,7 @@ void cx4_reset(Cx4 *c) {
   if (!c) return;
   memset(&c->r, 0, sizeof(c->r));
   memset(&c->io, 0, sizeof(c->io));
+  c->dma_pos = 0;
   memset(c->stack, 0, sizeof(c->stack));
   memset(c->programRAM, 0, sizeof(c->programRAM));
   memset(c->dataRAM, 0, sizeof(c->dataRAM));
@@ -1200,7 +1016,7 @@ void cx4_sync(Cx4 *c, uint64_t master_clock) {
    * milliseconds instead of seconds. */
   int64_t guard = c->budget + 4096;
   while (c->budget > 0 && guard-- > 0) {
-    cx4_main(c);
+    c->ops->main(c);
     /* Halted part-way: the rest of the span is skipped in closed form, exactly
      * like the fast path above (uncounted), so one long span and many short
      * ones leave identical state. */
@@ -1296,7 +1112,7 @@ static uint64_t cx4_wait_hold(void *chip, uint64_t from, uint64_t limit) {
       snap = *c;
       struct AnnounceChannel *const link = c->link;
       c->link = NULL;
-      cx4_main(c);
+      c->ops->main(c);
       if (!cx4_running(c)) {                        /* this step ends the run: undo it, report when a sync would take it */
         const uint64_t ev_prev = snap.ev_prev, frac_in = snap.ev_frac_in;
         const int64_t m = (int64_t)(snap.consumed - snap.ev_cons0) + 1 - snap.ev_budget_in;   /* cycles a sync must have earned for the step to start */
@@ -1310,7 +1126,7 @@ static uint64_t cx4_wait_hold(void *chip, uint64_t from, uint64_t limit) {
       }
       c->link = link;
     } else {
-      cx4_main(c);
+      c->ops->main(c);
     }
     if (c->budget > 0 && cx4_idle(c)) { c->budget = 0; break; }
   }
@@ -1503,6 +1319,7 @@ void cx4_saveload(Cx4 *c, struct SaveLoadInfo *sli) {
   sli->func(sli, &c->irq_line, sizeof(c->irq_line));
   sli->func(sli, &c->budget, sizeof(c->budget));
   sli->func(sli, &c->frac, sizeof(c->frac));
+  if (c->ops->saveload) c->ops->saveload(c, sli);
 }
 
 uint32_t cx4_run_ring_count(const Cx4 *c) { return c ? c->run_seq : 0; }

@@ -30,6 +30,10 @@ uint64_t dma_shape_hash(uint64_t h, const DmaShape *s) {
     for (unsigned k = 0; k < 5; k++) { h = shape_hash_mix(h, n->device.conflict_tests[k][0]); h = shape_hash_mix(h, n->device.conflict_tests[k][1]); }
     h = shape_hash_mix(h, n->device.conflict_step); h = shape_hash_mix(h, (uint64_t)(int64_t)n->device.access_other_adjust);
   }
+  if (n->steps.n) {   /* the slot's step rows enter only when present: the tables without them keep their hash */
+    h = shape_hash_mix(h, n->steps.n);
+    for (unsigned i = 0; i < n->steps.n && i < DMA_STEP_ROWS; i++) { h = shape_hash_mix(h, n->steps.row[i].after_step); h = shape_hash_mix(h, n->steps.row[i].cut_mask); }
+  }
   return h;
 }
 uint64_t dma_shape_set_hash(const DmaShape *s, unsigned n) {

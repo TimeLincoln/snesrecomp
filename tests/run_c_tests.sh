@@ -1660,6 +1660,24 @@ echo "=== SPC700 shape table (generated from the core, per timing reference) ===
     -o "$OUT/spc_shapes_test"
 "$OUT/spc_shapes_test"
 
+echo "=== SPC700 mesence table (rules of MesenCE's step functions) vs the bsnes table, and its event rows ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -Wno-error=unknown-pragmas -Wno-error=comment \
+    -DSNESRECOMP_SPC_BUS_LOG \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/spc" \
+    "$ROOT/tests/shapes/spc_mesence_test.c" \
+    "$ROOT/runner/src/snes/shapes/spc_mesence.c" \
+    "$ROOT/runner/src/snes/shapes/spc_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/apu_timing.c" \
+    "$ROOT/runner/src/snes/shapes/dev_shape.c" \
+    "$ROOT/runner/src/snes/shapes/shape_registry.c" \
+    "$ROOT/runner/src/snes/apu.c" \
+    "$ROOT/runner/src/snes/spc.c" \
+    "$ROOT/runner/src/snes/dsp.c" \
+    "$ROOT/runner/src/snes/dsp_clock.c" \
+    -o "$OUT/spc_mesence_test"
+"$OUT/spc_mesence_test"
+
 echo "=== Cx4 shape table (generated from the core, per timing reference) ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O2 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
@@ -1671,6 +1689,18 @@ echo "=== Cx4 shape table (generated from the core, per timing reference) ==="
     -lm -o "$OUT/cx4_shapes_test"
 "$OUT/cx4_shapes_test"
 
+
+echo "=== Cx4 mesence table (rules of MesenCE's Cx4::Exec) vs an independent model of its Step/bus machine, and vs the bsnes and fpga tables ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O2 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/shapes/cx4_mesence_test.c" \
+    "$ROOT/runner/src/snes/shapes/cx4_mesence.c" \
+    "$ROOT/runner/src/snes/shapes/cx4_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/shape_registry.c" \
+    "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
+    "$ROOT/runner/src/snes/cx4.c" \
+    -lm -o "$OUT/cx4_mesence_test"
+"$OUT/cx4_mesence_test"
 echo "=== DSP-1 shape table (generated from the LLE core, per timing reference) ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
@@ -1681,6 +1711,19 @@ echo "=== DSP-1 shape table (generated from the LLE core, per timing reference) 
     "$ROOT/runner/src/snes/dsp1.c" \
     "$ROOT/runner/src/snes/dsp1_hle.c" \
     -lm -o "$OUT/dsp1_shapes_test"
+
+echo "=== DSP-1 mesence table (rules of NecDsp::Run) vs a model of its target-cycle loop and the probed tables ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/shapes/dsp1_mesence_test.c" \
+    "$ROOT/runner/src/snes/shapes/dsp1_mesence.c" \
+    "$ROOT/runner/src/snes/shapes/dsp1_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/shape_registry.c" \
+    "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
+    "$ROOT/runner/src/snes/dsp1.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" \
+    -lm -o "$OUT/dsp1_mesence_test"
+"$OUT/dsp1_mesence_test"
 "$OUT/dsp1_shapes_test"
 
 echo "=== Super FX shape table (generated from the core with the probe hook, per timing reference) ==="
@@ -1721,6 +1764,22 @@ echo "=== FX3 table (MesenCE rules) vs its parent, the Super FX table: every dif
     "$ROOT/runner/src/snes/shapes/shape_registry.c" \
     "$ROOT/runner/src/snes/superfx.c" \
     -lm -o "$OUT/fx3_vs_superfx_test"
+
+echo "=== GSU mesence table (the FX3 derivation at ratio 1:1, step edges) vs the FX3 table and the Super FX tables ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O2 -DSNESRECOMP_SUPERFX_PROBE \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/shapes" \
+    "$ROOT/tests/shapes/gsu_mesence_test.c" \
+    "$ROOT/runner/src/snes/shapes/gsu_mesence.c" \
+    "$ROOT/runner/src/snes/shapes/fx3_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/fx3_dev_timing.c" \
+    "$ROOT/runner/src/snes/shapes/superfx_dev_timing.c" \
+    "$ROOT/runner/src/snes/shapes/dev_shape.c" \
+    "$ROOT/runner/src/snes/shapes/superfx_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/shape_registry.c" \
+    "$ROOT/runner/src/snes/superfx.c" \
+    -lm -o "$OUT/gsu_mesence_test"
+"$OUT/gsu_mesence_test"
 "$OUT/fx3_vs_superfx_test"
 
 echo "=== shape tables of the new timing core (DMA, halts, bus timing) vs the old core ==="

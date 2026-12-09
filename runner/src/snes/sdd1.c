@@ -18,6 +18,15 @@
 
 #include "sdd1.h"
 #include "saveload.h"
+#include "behavior_variant.h"
+
+typedef struct Sdd1Ops {
+    const char *name;
+    uint8_t (*read)(Sdd1 *, uint16_t, uint8_t);
+    void (*write)(Sdd1 *, uint16_t, uint8_t);
+} Sdd1Ops;
+
+static const Sdd1Ops *sdd1_select_ops(void);
 
 /* Debug logging gate: set SNESRECOMP_SDD1_DEBUG=1 to enable the per-byte
  * decompression trace. Off by default — the trace writes megabytes per
@@ -516,6 +525,7 @@ Sdd1* sdd1_create(const uint8_t* rom, uint32_t rom_size, uint8_t* ram, uint32_t 
     if (s) {
         s->rom = rom;
         s->rom_size = rom_size;
+        s->ops = sdd1_select_ops();
     }
     return s;
 }
@@ -580,54 +590,45 @@ void sdd1_saveload(Sdd1* sdd1, struct SaveLoadInfo* sli) {
 
 /* ---- register interface ($4800-$4807) ---- */
 
-uint8_t sdd1_read(Sdd1* sdd1, uint16_t addr) {
-    if (!sdd1) return 0;
-    switch (addr & 0xF) {
-        case 0x0: return sdd1->r4800;
-        case 0x1: return sdd1->r4801;
-        case 0x4: return sdd1->r4804;
-        case 0x5: return sdd1->r4805;
-        case 0x6: return sdd1->r4806;
-        case 0x7: return sdd1->r4807;
-        default:  return 0;
-    }
+/* ---- register interface ($4800-$4807), behavior variants (spec 6.2i, behavior_variant.h) ---- */
+
+#if BV_HAVE_BSNES
+#define SDD1_V(n) sdd1_##n##_bsnes
+#include "sdd1_behavior_bsnes.inc"
+#include "sdd1_regs.inc"
+#undef SDD1_V
+static const Sdd1Ops s_sdd1_ops_bsnes = { "bsnes", sdd1_read_bsnes, sdd1_write_bsnes };
+#endif
+#if BV_HAVE_MESENCE
+#define SDD1_V(n) sdd1_##n##_mesence
+#include "sdd1_behavior_mesence.inc"
+#include "sdd1_regs.inc"
+#undef SDD1_V
+static const Sdd1Ops s_sdd1_ops_mesence = { "mesence", sdd1_read_mesence, sdd1_write_mesence };
+#endif
+
+/* The variant the behavior axis names, chosen once at create (a pinned build has one: bv_note_pinned says so when the other is asked for). */
+static const Sdd1Ops *sdd1_select_ops(void) {
+  const SnesBehaviorRef want = snes_behavior_ref();
+#if BV_HAVE_BSNES && BV_HAVE_MESENCE
+  return want == SNES_BEHAVIOR_MESENCE ? &s_sdd1_ops_mesence : &s_sdd1_ops_bsnes;
+#elif BV_HAVE_MESENCE
+  bv_note_pinned("sdd1", want);
+  return &s_sdd1_ops_mesence;
+#else
+  bv_note_pinned("sdd1", want);
+  return &s_sdd1_ops_bsnes;
+#endif
 }
 
+uint8_t sdd1_read_open(Sdd1* sdd1, uint16_t addr, uint8_t open_bus) {
+    if (!sdd1) return 0;
+    return sdd1->ops->read(sdd1, addr, open_bus);
+}
+uint8_t sdd1_read(Sdd1* sdd1, uint16_t addr) { return sdd1_read_open(sdd1, addr, 0); }
 void sdd1_write(Sdd1* sdd1, uint16_t addr, uint8_t val) {
     if (!sdd1) return;
-    /* Only log $4800/$4801 (hard/soft enable) — skip noisy $4804-$4807 bank regs */
-    if (sdd1_debug_enabled()) {
-      static int wr_log_01 = 0;
-      uint8_t reg = addr & 0xF;
-      if ((reg == 0x0 || reg == 0x1) && wr_log_01 < 30) {
-        fprintf(stderr, "[SDD1_WRITE] $480%d=$%02X (raw=$%04X)\n", reg, val, addr);
-        wr_log_01++;
-      }
-    }
-    switch (addr & 0xF) {
-        case 0x0: sdd1->r4800 = val; break;
-        case 0x1:
-            sdd1->r4801 = val;
-            for (int i = 0; i < 8; i++) {
-                bool should_arm = (sdd1->r4800 & sdd1->r4801 & (1u << i)) != 0;
-                if (should_arm && !sdd1->cpu_ch[i].armed) {
-                    sdd1->cpu_ch[i].armed = true;
-                } else if (!should_arm && sdd1->cpu_ch[i].armed) {
-                    /* Channel disabled — free any pending decompression buffer */
-                    free(sdd1->cpu_ch[i].buf);
-                    sdd1->cpu_ch[i].buf = NULL;
-                    sdd1->cpu_ch[i].buf_size = 0;
-                    sdd1->cpu_ch[i].buf_pos = 0;
-                    sdd1->cpu_ch[i].armed = false;
-                }
-            }
-            break;
-        case 0x4: sdd1->r4804 = val & 0x8f; break;
-        case 0x5: sdd1->r4805 = val & 0x8f; break;
-        case 0x6: sdd1->r4806 = val & 0x8f; break;
-        case 0x7: sdd1->r4807 = val & 0x8f; break;
-        default:  break;
-    }
+    sdd1->ops->write(sdd1, addr, val);
 }
 
 /* ---- Streaming DMA decompression (byte-at-a-time) ---- */

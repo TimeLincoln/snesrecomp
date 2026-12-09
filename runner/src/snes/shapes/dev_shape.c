@@ -38,6 +38,7 @@ uint64_t dev_unit_clocks(DevUnit u, uint64_t n) {
     case DEV_U_DOT: return n * 4u;
     case DEV_U_SPC_CYCLE: return dev_spc_to_master(n);
     case DEV_U_FX3_CLOCK: return n / 4u;
+    case DEV_U_SPC_CYCLE_MESEN: return dev_spc_mesen_to_master(n);
     default: return n;
   }
 }
@@ -57,6 +58,12 @@ uint64_t dev_fx3_units_to_master(uint64_t units, unsigned *quarters) { if (quart
 
 uint64_t dev_spc_to_master(uint64_t c) {
   const uint64_t M = 21477272ull, H = 2050560ull;   /* H: half-cycles per second */
+  const uint64_t half = 2u * c;
+  return (half / H) * M + ((half % H) * M + H - 1) / H;
+}
+/* The mesence SPC: Cycle (half-cycles) advances 2 per bus cycle at 32000 * 64 half-cycles per second against the 21,477,270 Hz master clock (Spc.cpp:126, SnesConsole.cpp:214). */
+uint64_t dev_spc_mesen_to_master(uint64_t c) {
+  const uint64_t M = 21477270ull, H = 2048000ull;
   const uint64_t half = 2u * c;
   return (half / H) * M + ((half % H) * M + H - 1) / H;
 }

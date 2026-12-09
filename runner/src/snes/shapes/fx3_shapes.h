@@ -47,6 +47,10 @@ const Fx3ShapeTable *fx3_shape_table(void);
 const Fx3Shape *fx3_shape_lookup(const Fx3ShapeTable *t, uint32_t key, unsigned extras);
 const SfxItem *fx3_shape_items(const Fx3ShapeTable *t, const Fx3Shape *s);
 uint64_t fx3_shape_table_hash(const Fx3ShapeTable *t);
+uint64_t fx3_shape_table_hash_ratio(const Fx3ShapeTable *t, const ChipClockRatio *ratio);   /* the same hash over another clock ratio (the non-FX3 GSU, gsu_mesence.h) */
+/* The same rules for the non-FX3 GSU (MesenCE's _isFx3 false): MERGE writes its destination (an R14 destination starts a ROM buffer load) instead of running a firmware command.
+ * Returns a new table (caller frees pool, shape, table) with hash 0; used by gsu_mesence.c. */
+Fx3ShapeTable *fx3_shape_table_build_variant(int non_fx3);
 
 /* The items MesenCE performs with the ROM buffer busy for rom_rem more units and the RAM unit for ram_rem: waits become STEPs with their length,
  * and a buffer completing inside a step appears as the MEM_ROM_READ / MEM_RAM_WRITE it performs, after that step. Returns the item count;

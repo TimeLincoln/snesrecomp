@@ -1142,7 +1142,7 @@ case CART_CX4:
     case CART_SDD1:
       cart_sync_access(cart, bank, adr, 0);
       if (cart_is_sdd1_window(cart, bank, adr))
-        return sdd1_read(cart->sdd1, adr);
+        return sdd1_read_open(cart->sdd1, adr, cart_cpu_open_bus(cart));
       /* S-DD1 CPU-read decompression: when the CPU reads from $C0-$FF:$8000-$FFFF,
        * check if an active S-DD1 channel matches this address and return
        * decompressed data (bsnes SDD1::read emulation). */

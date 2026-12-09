@@ -43,7 +43,7 @@ static void f_flush(Ctx *x, int full) {
   }
 }
 
-static void build(unsigned op, unsigned alt, unsigned clsr, unsigned ms0, unsigned md, unsigned extras, SfxItem *buf, unsigned *n, unsigned *fixed) {
+static void build(int gsu, unsigned op, unsigned alt, unsigned clsr, unsigned ms0, unsigned md, unsigned extras, SfxItem *buf, unsigned *n, unsigned *fixed) {
   Ctx x; memset(&x, 0, sizeof x);
   x.o.it = buf; x.c = clsr ? 5 : 6; x.h = clsr ? 1 : 2;
   x.fetch = extras & 3; x.pix = (extras >> 2) & 3; x.d14 = (extras >> 4) & 1;
@@ -74,7 +74,7 @@ static void build(unsigned op, unsigned alt, unsigned clsr, unsigned ms0, unsign
   else if (op == 0x4E) { }
   else if (op >= 0x50 && op <= 0x5F) f_write_dest(&x);
   else if (op >= 0x60 && op <= 0x6F) { if (!(a2 && a1)) f_write_dest(&x); }
-  else if (op == 0x70) { }                                                          /* MERGE: firmware command, no step (Gsu.Instructions.cpp:215) */
+  else if (op == 0x70) { if (gsu) f_write_dest(&x); }                               /* MERGE: FX3 firmware command, no step (Gsu.Instructions.cpp:215); non-FX3: WriteDestReg of the merged value (:207-208) */
   else if (op >= 0x71 && op <= 0x7F) f_write_dest(&x);
   else if (op >= 0x80 && op <= 0x8F) { f_write_dest(&x); put(&x.o, SFX_I_STEP, ms0 ? 1 : 2); }          /* :307 */
   else if (op == 0x90) { f_ram_write(&x); f_ram_write(&x); }
@@ -111,18 +111,19 @@ static uint64_t hash_shape(const SfxItem *it, unsigned n) {
   for (unsigned i = 0; i < n; i++) { h = chip_fnv(h, it[i].kind, 1); h = chip_fnv(h, it[i].clocks, 1); }
   return h;
 }
-uint64_t fx3_shape_table_hash(const Fx3ShapeTable *t) {
+uint64_t fx3_shape_table_hash_ratio(const Fx3ShapeTable *t, const ChipClockRatio *ratio) {
   uint64_t h = CHIP_FNV_INIT;
-  h = chip_fnv(h, fx3_shape_ratio.master_num, 8); h = chip_fnv(h, fx3_shape_ratio.master_den, 8);   /* the ratio is part of the table */
+  h = chip_fnv(h, ratio->master_num, 8); h = chip_fnv(h, ratio->master_den, 8);   /* the ratio is part of the table */
   uint64_t *sh = malloc(sizeof(uint64_t) * (t->nshape ? t->nshape : 1));
   for (unsigned i = 0; i < t->nshape; i++) sh[i] = hash_shape(&t->pool[t->shape[i].first], t->shape[i].n);
   for (uint32_t k = 0; k < FX3_KEYS; k++) for (unsigned x = 0; x < FX3_EXTRAS; x++) h = chip_fnv(h, sh[t->index[k][x]], 8);
   free(sh);
   return h;
 }
+uint64_t fx3_shape_table_hash(const Fx3ShapeTable *t) { return fx3_shape_table_hash_ratio(t, &fx3_shape_ratio); }
 
 #define HT_BITS 17
-static Fx3ShapeTable *table_build(void) {
+static Fx3ShapeTable *table_build(int gsu) {
   Fx3ShapeTable *t = calloc(1, sizeof *t);
   const unsigned pool_max = 1u << 21;
   t->pool = malloc(sizeof(SfxItem) * pool_max); t->shape = malloc(sizeof(Fx3Shape) * 65535);
@@ -132,7 +133,7 @@ static Fx3ShapeTable *table_build(void) {
   for (uint32_t key = 0; key < FX3_KEYS; key++)
     for (unsigned x = 0; x < FX3_EXTRAS; x++) {
       unsigned n, fixed;
-      build(key & 255, (key >> 8) & 3, (key >> 10) & 1, (key >> 11) & 1, key >> 12, x, buf, &n, &fixed);
+      build(gsu, key & 255, (key >> 8) & 3, (key >> 10) & 1, (key >> 11) & 1, key >> 12, x, buf, &n, &fixed);
       const uint64_t h = hash_shape(buf, n);
       unsigned slot = (unsigned)(h >> 20) & ((1u << HT_BITS) - 1);
       int id = -1;
@@ -149,12 +150,13 @@ static Fx3ShapeTable *table_build(void) {
       t->index[key][x] = (uint16_t)id;
     }
   free(ht);
-  t->hash = fx3_shape_table_hash(t);
+  t->hash = gsu ? 0 : fx3_shape_table_hash(t);   /* the non-FX3 table is hashed by its owner with its own ratio */
   return t;
 }
+Fx3ShapeTable *fx3_shape_table_build_variant(int non_fx3) { return table_build(non_fx3); }
 
 static Fx3ShapeTable *g_table;
-const Fx3ShapeTable *fx3_shape_table(void) { if (!g_table) g_table = table_build(); return g_table; }
+const Fx3ShapeTable *fx3_shape_table(void) { if (!g_table) g_table = table_build(0); return g_table; }
 const Fx3Shape *fx3_shape_lookup(const Fx3ShapeTable *t, uint32_t key, unsigned extras) {
   return key >= FX3_KEYS || extras >= FX3_EXTRAS ? NULL : &t->shape[t->index[key][extras]];
 }

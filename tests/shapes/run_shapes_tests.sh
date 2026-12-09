@@ -25,6 +25,11 @@ echo "=== shapes: S-DD1 DMA entry and the shared edge helpers ==="
     -o "$OUT/sdd1_dma_shapes_test"
 "$OUT/sdd1_dma_shapes_test" 2>&1 | grep -v "dma hash"
 
+echo "=== shapes: S-DD1 mesence rows (events, DMA) vs MesenCE's rules and the leaf's register behavior ==="
+"$CC" -std=gnu11 -Wall -Wextra -O1 "${INC[@]}" "$ROOT/tests/shapes/sdd1_mesence_test.c" "${COMMON[@]}" "$SH/scpu_dma_shapes.c" "$SH/sdd1_dma_shapes.c" "$SH/sdd1_timing.c" "$SH/sdd1_mesence.c" "$SH/dev_shape.c" \
+    "$ROOT/runner/src/snes/sdd1.c" -I "$ROOT/runner/src/snes/queue" -o "$OUT/sdd1_mesence_test" 2> "$OUT/sdd1_mesence_test.cc.log" || { cat "$OUT/sdd1_mesence_test.cc.log"; exit 1; }
+"$OUT/sdd1_mesence_test" 2>&1 | grep -v "^\[sdd1\|sdd1 mesence events"
+
 echo "=== shapes: SA-1 DMA and character conversion vs sa1.c (accurate, fast, hybrid) ==="
 "$CC" -std=gnu11 -Wall -Wextra -O1 "${INC[@]}" "$ROOT/tests/shapes/sa1_dma_shapes_test.c" "${COMMON[@]}" "$SH/sa1_dma_shapes.c" \
     "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/ram_code_track.c" -o "$OUT/sa1_dma_shapes_test"
@@ -34,6 +39,38 @@ echo "=== shapes: Cx4 DMA vs cx4.c (bsnes and fpga) ==="
 "$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/cx4_dma_shapes_test.c" "${COMMON[@]}" "$SH/cx4_dma_shapes.c" \
     "$ROOT/runner/src/snes/cx4.c" -lm -o "$OUT/cx4_dma_shapes_test"
 "$OUT/cx4_dma_shapes_test" 2>&1 | grep -v "dma .* hash"
+
+echo "=== shapes: Cx4 mesence DMA vs MesenCE's ProcessDma rules and the leaf core ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/cx4_mesence_dma_test.c" "${COMMON[@]}" "$SH/cx4_dma_shapes.c" \
+    "$ROOT/runner/src/snes/cx4.c" -lm -o "$OUT/cx4_mesence_dma_test"
+"$OUT/cx4_mesence_dma_test" 2>&1 | grep -v "dma .* hash\|^\[cx4"
+
+echo "=== behavior variants: Cx4 (bsnes and mesence includes, selection, LD P, DMA lock and cut, savestate) ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/cx4_behavior_test.c" -lm -o "$OUT/cx4_behavior_test"
+"$OUT/cx4_behavior_test"
+for pin in BSNES MESENCE; do   # a pinned build compiles only its include (spec 6.2g)
+  "$CC" -std=gnu11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_PIN_BEHAVIOR_$pin "${INC[@]}" -c "$ROOT/runner/src/snes/cx4.c" -o "$OUT/cx4_pin_$pin.o"
+done
+nm "$OUT/cx4_pin_BSNES.o" | grep -q cx4_main_bsnes && ! nm "$OUT/cx4_pin_BSNES.o" | grep -q mesence && echo "pinned bsnes build: no mesence function"
+nm "$OUT/cx4_pin_MESENCE.o" | grep -q cx4_main_mesence && ! nm "$OUT/cx4_pin_MESENCE.o" | grep -q cx4_main_bsnes && echo "pinned mesence build: no bsnes function"
+
+echo "=== behavior variants: the chip cores' resolver equals the registry's; S-DD1 (bsnes and mesence includes, bank masks, read-through) ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/behavior_variant_test.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" -o "$OUT/behavior_variant_test"
+"$OUT/behavior_variant_test"
+"$CC" -std=gnu11 -Wall -Wextra -O1 "${INC[@]}" "$ROOT/tests/shapes/sdd1_behavior_test.c" -o "$OUT/sdd1_behavior_test" 2> "$OUT/sdd1_behavior_test.cc.log" || { cat "$OUT/sdd1_behavior_test.cc.log"; exit 1; }
+"$OUT/sdd1_behavior_test"
+for pin in BSNES MESENCE; do
+  "$CC" -std=gnu11 -O1 -DSNESRECOMP_PIN_BEHAVIOR_$pin "${INC[@]}" -c "$ROOT/runner/src/snes/sdd1.c" -o "$OUT/sdd1_pin_$pin.o"
+done
+nm "$OUT/sdd1_pin_BSNES.o" | grep -q sdd1_read_bsnes && ! nm "$OUT/sdd1_pin_BSNES.o" | grep -q mesence && echo "pinned bsnes S-DD1: no mesence function"
+
+echo "=== shapes: SA-1 mesence tables (events with the model gaps, bus classes and sampled conflicts, DMA, instruction shapes with step edges) ==="
+sed -n '/^uint32_t cpu_region_speed/,/^}/p' "$ROOT/runner/src/cpu_state.c" | sed '1i #include <stdint.h>\nint g_memsel;' > "$OUT/sa1_mesence_crs.c"
+"$CC" -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -O1 "${INC[@]}" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/sa1_mesence_test.c" "$OUT/sa1_mesence_crs.c" "${COMMON[@]}" \
+    "$SH/sa1_dma_shapes.c" "$SH/bus_timing.c" "$SH/sa1_timing.c" "$SH/sa1_mesence.c" "$SH/dev_shape.c" \
+    "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
+    "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/sa1_mesence_test"
+"$OUT/sa1_mesence_test"
 
 echo "=== shapes: S-CPU halts (refresh, HDMA init and line, DMA-start delay) vs snes.c/dma.c ==="
 "$CC" -std=gnu11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 -ffunction-sections -fdata-sections -I "$ROOT/tests/dma" "${INC[@]}" \

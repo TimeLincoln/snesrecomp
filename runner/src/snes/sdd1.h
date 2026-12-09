@@ -6,6 +6,7 @@
 #include "saveload.h"
 
 typedef struct Sdd1 Sdd1;
+struct Sdd1Ops;   /* the behavior variant's register entry points (spec 6.2i), sdd1.c */
 
 /* Per-channel state for streaming DMA decompression.
  * The chip pre-decompresses the entire block into a temporary buffer
@@ -50,6 +51,8 @@ struct Sdd1 {
     uint32_t buf_size;
     uint32_t buf_pos;
   } cpu_ch[8];
+
+  const struct Sdd1Ops *ops;   /* the active behavior variant (after every older member) */
 };
 
 Sdd1 *sdd1_create(const uint8_t *rom, uint32_t rom_size, uint8_t *ram,
@@ -61,6 +64,8 @@ void sdd1_sync(Sdd1 *sdd1, uint64_t master_clock);
 uint64_t sdd1_quiet_until(const Sdd1 *sdd1, uint64_t now);
 void sdd1_saveload(Sdd1 *sdd1, struct SaveLoadInfo *sli);
 uint8_t sdd1_read(Sdd1 *sdd1, uint16_t addr);
+/* A register read that may read through to the S-CPU's register handler (a mesence $4802/$4803): `open_bus` is what that handler returns there. */
+uint8_t sdd1_read_open(Sdd1 *sdd1, uint16_t addr, uint8_t open_bus);
 void sdd1_write(Sdd1 *sdd1, uint16_t addr, uint8_t val);
 
 /* Core decompression function (ported from bsnes-plus Andreas Naive) */

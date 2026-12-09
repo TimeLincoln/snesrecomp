@@ -25,6 +25,12 @@ enum ApuEvent {
   APU_E_PORT_PACE_LEGACY,       /* frame-model host: 256 SPC cycles credited per port touch (not the master-clock timeline) */
   APU_E_COUNT
 };
+/* Rows of the mesence table only (ids after APU_E_COUNT; the bsnes and fpga tables stop at APU_E_COUNT, so their hashes do not change). */
+enum ApuMesenceEvent {
+  APU_ME_DSP_PER_ACCESS = APU_E_COUNT,   /* the S-DSP is stepped once per SPC bus access whatever the wait state (Spc.cpp:174): `count` steps per access; a sample takes `period` accesses */
+  APU_ME_RESET_CYCLES,                   /* the reset reads the vector with two bus cycles that count (Spc.cpp:42, 88 via ReadWord): `count` SPC cycles pass before the first opcode */
+  APU_ME_COUNT
+};
 
 const DevTable *apu_event_table(DevRef ref);
 const QmShapeTable *apu_event_shapes(DevRef ref);
