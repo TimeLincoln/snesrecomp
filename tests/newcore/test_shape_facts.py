@@ -1,0 +1,72 @@
+"""The front end's shape-table facts (designs/frontend.md §0): the game-independent facts the front end takes from the 65816 shape
+tables instead of computing them: per (opcode, mode) the runtime-extras mask (OR over every registered model) and the most bus cycles
+of any entry (for the block caps), and the behavior-variant key list (shape65_variant_keys; spec 6.2g). Built from runner/src by a small
+C tool; the front end never derives these from an addressing-mode rule."""
+import shutil
+
+import pytest
+
+from newcore import shape_facts as sf
+
+pytestmark = pytest.mark.skipif(shutil.which("gcc") is None, reason="needs gcc")
+
+DL, CROSS, TAKEN = sf.X_DL, sf.X_CROSS, sf.X_TAKEN
+
+
+@pytest.fixture(scope="module")
+def facts(tmp_path_factory):
+    return sf.build(out_dir=str(tmp_path_factory.mktemp("facts")))
+
+
+def test_models_and_every_opcode_mode(facts):
+    assert [m.name for m in facts.models][:3] == ["bsnes", "fpga", "mesence"]
+    assert len(facts.mask) == 256 * 5 and len(facts.cycles) == 256 * 5
+
+
+def test_extras_masks_come_from_the_table(facts):
+    assert facts.mask[(0xEA, 4)] == 0                    # NOP: nothing at run time
+    assert facts.mask[(0xA5, 4)] == DL                   # LDA dp: D.l != 0
+    assert facts.mask[(0xBD, 1)] & CROSS                 # LDA abs,X, 8-bit index: page cross
+    assert not facts.mask[(0xBD, 2)] & CROSS             # 16-bit index: always the extra cycle, no bit
+    assert facts.mask[(0xD0, 4)] & TAKEN                 # BNE: taken
+    assert not facts.mask[(0xD0, 4)] & CROSS             # native: a taken branch across a page is not a bit
+    assert facts.mask[(0xD0, 0)] == TAKEN | CROSS        # emulation: it is (spec 5.2, shape65.h)
+    for (op, mode), m in facts.mask.items():
+        assert m & ~(DL | CROSS | TAKEN) == 0, (op, mode, m)
+
+
+def test_cycle_counts_are_bus_cycle_counts(facts):
+    assert facts.cycles[(0xEA, 4)] == 2                  # NOP: opcode fetch + internal
+    assert facts.cycles[(0xAD, 4)] == 5                  # LDA abs, 16-bit A: F O O R R
+    assert facts.cycles[(0xAD, 1)] == 4                  # 8-bit A
+
+
+def test_behavior_variant_keys(facts):
+    # 314 today: every one is bsnes/fpga vs mesence; bsnes and fpga are always in the same group (spec 6.2g, emitter-inventory piece 3)
+    assert len(facts.variants) == 314
+    i_b, i_f = [m.name for m in facts.models].index("bsnes"), [m.name for m in facts.models].index("fpga")
+    for (key, extras), groups in facts.variants.items():
+        assert groups[i_b] == groups[i_f] == 0 and max(groups) >= 1
+    # the E-mode RMW8 dummy write: INC abs (EE) in emulation mode, every extras combination
+    for x in range(8):
+        assert (sf.s65_key(0xEE, 0), x) in facts.variants
+    assert (sf.s65_key(0xEE, 1), 0) not in facts.variants   # native: no difference
+    assert (sf.s65_key(0xCB, 4), 0) in facts.variants        # WAI, every mode
+
+
+def test_is_variant_resolves_runtime_extras(facts):
+    k = sf.s65_key(0xEE, 0)
+    assert facts.is_variant(k, facts.mask[(0xEE, 0)])
+    assert not facts.is_variant(sf.s65_key(0xEA, 4), 0)
+    # a flagged key is flagged whatever the run time resolves: every extras combination inside the mask is looked at
+    assert facts.is_variant(sf.s65_key(0x06, 0), facts.mask[(0x06, 0)])    # ASL dp, E mode, DL at run time
+
+
+def test_parse_is_deterministic_and_rejects_garbage():
+    text = "MODEL bsnes 1\nMODEL mesence 2\nOP 0 0 0 7\nVAR 000000EE 0 2 0 1\nEND 1\n"
+    f = sf.parse(text)
+    assert f.mask[(0, 0)] == 0 and f.cycles[(0, 0)] == 7 and f.variants[(0xEE, 0)] == (0, 1)
+    with pytest.raises(ValueError):
+        sf.parse(text.replace("END 1", "END 2"))      # the variant count must match
+    with pytest.raises(ValueError):
+        sf.parse("MODEL bsnes 1\nOP 0 0 9 2\nEND 0\n")  # an extras bit outside DL|CROSS|TAKEN
