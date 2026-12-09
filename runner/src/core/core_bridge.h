@@ -64,6 +64,9 @@ uint64_t core_bridge_publish_insn_cycles(CoreBridge *b, uint32_t shape_key, unsi
  * (the halts move the member ends and the last cycles' starts that the interrupt and the idleIRQ variant are decided at, and they are placed one instruction at a time).
  * Returns the clock after the block, or 0 when a member's shape is unknown. `edge_buf`/`edge_cap`: storage for the composed edges; `blk`: the unit. */
 uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBlockDef *def, QmEdge *edge_buf, unsigned edge_cap);
+/* The same with the unit's ops (`ops`: a block whose pieces come from its owner's current-block record, core_block_record.h). Such a block is not
+ * re-formed with the idleIRQ variant at an interrupt cut (the record holds the cycles that ran): refused, the members are published one by one. */
+uint64_t core_bridge_publish_block_ops(CoreBridge *b, QmBlockUnit *blk, const QmUnitOps *ops, const QmBlockDef *def, QmEdge *edge_buf, unsigned edge_cap);
 
 void core_bridge_handback(CoreBridge *b, const CoreMachineState *st);
 void core_bridge_take_state(const CoreBridge *b, CoreMachineState *st);

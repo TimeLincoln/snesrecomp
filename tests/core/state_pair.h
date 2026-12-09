@@ -4,7 +4,7 @@
  * Run A runs `a_fields` fields under pair A and saves. Run B runs `b_fields` fields under pair B (B != A), loads A's state and runs `after` fields:
  * the load switches B to A's pair (one log line naming both). Run C runs `a_fields + after` fields under A throughout. B's end must equal C's: the
  * clock, PB:PC, WRAM, PPU memory, the steps run after the load, the compiled steps after the load (the module bound again under A, or refused under
- * A as C refuses it), and the pair B reports. A pair is a model name (both axes) or NULL with the axis switches already set by the caller (mixed). */
+ * A as C refuses it), cuts by the session the load rebuilt (sp_merged: the S-CPU's current-block record, spec 6.15), and the pair B reports. A pair is a model name (both axes) or NULL with the axis switches already set by the caller (mixed). */
 #ifndef STATE_PAIR_H
 #define STATE_PAIR_H
 #include <stdlib.h>
@@ -23,9 +23,10 @@ static char sp_info[1024]; static unsigned sp_ninfo;
 static void sp_on_info(const char *m) { if (strstr(m, "save state:")) { sp_ninfo++; snprintf(sp_info, sizeof sp_info, "%s", m); } }
 
 typedef struct SpRun { CoreRunResult *r; uint64_t steps_at, compiled_at; } SpRun;
+static int sp_merged;   /* sessions run with merged blocks allowed (an SA-1 board: the S-CPU's current-block record cuts and resumes them) */
 /* one session: `before` fields, then a save into `save` or a load from `load` (either may be NULL), then `after` fields */
 static int sp_session(const char *model, const CeModule *mod, const uint8_t *rom, size_t len, unsigned before, SpBuf *save, SpBuf *load, unsigned after, SpRun *out) {
-  CoreRunOpts o = { .frames = before + after, .model = model, .module = mod };
+  CoreRunOpts o = { .frames = before + after, .model = model, .module = mod, .merged = sp_merged };
   out->r = calloc(1, sizeof *out->r);
   CoreRunSession *s = core_run_open(rom, len, &o, NULL, out->r);
   if (!s) return 0;
@@ -59,13 +60,26 @@ static void state_pair_switch(const char *what, const char *a_model, const char 
   const int same = b->clock == c->clock && b->pc == c->pc && b->wram_hash == c->wram_hash && b->ppu_hash == c->ppu_hash && b->frame_hash == c->frame_hash
                    && b_steps == c_steps && b_comp == c_comp && !strcmp(b->behavior, c->behavior) && !strcmp(b->timing, c->timing)
                    && b->sa1_clock == c->sa1_clock;
+  /* merged on an SA-1 board: the record and CoreScpu.cycles_read are there again after the switch. A session's counts are added when it closes, so
+   * the cuts after the load are B's total less a run of B's fields alone (D), and must equal C's total less A's (the run that stayed) */
+  uint64_t cuts_after = 0;
+  if (sp_merged) {
+    SpRun D;
+    CHECK(sp_session(b_model, mod, rom, len, b_fields, NULL, NULL, 0, &D));
+    cuts_after = b->block_cuts - D.r->block_cuts;
+    if (cuts_after != c->block_cuts - A.r->block_cuts) fprintf(stderr, "  [%s] cuts after the load %llu, the run that stayed %llu\n", what,
+                                                              (unsigned long long)cuts_after, (unsigned long long)(c->block_cuts - A.r->block_cuts));
+    CHECK(cuts_after > 0 && cuts_after == c->block_cuts - A.r->block_cuts);
+    free(D.r);
+  }
   if (!same)
     fprintf(stderr, "  [%s] after the load: clock %llu pc %06x frame %016llx steps %llu compiled %llu pair (%s, %s); stayed: clock %llu pc %06x frame %016llx steps %llu compiled %llu pair (%s, %s)\n",
             what, (unsigned long long)b->clock, (unsigned)b->pc, (unsigned long long)b->frame_hash, (unsigned long long)b_steps, (unsigned long long)b_comp, b->behavior, b->timing,
             (unsigned long long)c->clock, (unsigned)c->pc, (unsigned long long)c->frame_hash, (unsigned long long)c_steps, (unsigned long long)c_comp, c->behavior, c->timing);
   CHECK(same && !strcmp(b->behavior, a_beh) && !strcmp(b->timing, a_tim));
-  printf("  [%s] loaded into a %s run: continues under (%s, %s), %llu steps (%llu compiled) after the load, clock %llu frame %016llx = the run that stayed; log: %s\n",
-         what, b_model ? b_model : "switch-selected", b->behavior, b->timing, (unsigned long long)b_steps, (unsigned long long)b_comp, (unsigned long long)b->clock,
+  printf("  [%s] loaded into a %s run: continues under (%s, %s), %llu steps (%llu compiled, %llu block cuts) after the load, clock %llu frame %016llx = the run that stayed; log: %s\n",
+         what, b_model ? b_model : "switch-selected", b->behavior, b->timing, (unsigned long long)b_steps, (unsigned long long)b_comp,
+         (unsigned long long)cuts_after, (unsigned long long)b->clock,
          (unsigned long long)b->frame_hash, sp_info);
   free(A.r); free(B.r); free(C.r); free(st.p);
 }

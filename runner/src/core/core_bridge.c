@@ -62,6 +62,9 @@ static uint64_t publish_made(CoreBridge *b, uint32_t key, unsigned extras) {
 }
 
 uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBlockDef *def, QmEdge *edge_buf, unsigned edge_cap) {
+  return core_bridge_publish_block_ops(b, blk, &qm_block_default_ops, def, edge_buf, edge_cap);
+}
+uint64_t core_bridge_publish_block_ops(CoreBridge *b, QmBlockUnit *blk, const QmUnitOps *ops, const QmBlockDef *def, QmEdge *edge_buf, unsigned edge_cap) {
   const uint64_t start = core_log_clock(&b->c->log);
   /* MEMSEL is run-time state: the block is composed at the S-CPU's (c->fast), as a member published one by one is charged at it. It cannot change inside a block
    * (a $420D write ends the block, or is guarded); the bridge cannot see a member's data address, so the compiled code hands the MEMSEL it started the block with and a
@@ -69,7 +72,7 @@ uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBloc
   const int memsel = b->c->fast != 0, started = b->memsel_start;
   b->memsel_start = -1;   /* the handed value is for this publication */
   if (started >= 0 && started != memsel) return 0;
-  if (!qm_block_init(blk, &qm_block_default_ops, &b->c->part, start, def, memsel, edge_buf, edge_cap)) return 0;
+  if (!qm_block_init(blk, ops, &b->c->part, start, def, memsel, edge_buf, edge_cap)) return 0;
   /* Halts due inside the block move its members' ends and its last cycles' starts, and an interrupt is taken at the first member end that serves it, as the idleIRQ
    * variant is chosen from the last cycle's start as the halts left it. Those are decided where the halts are placed, one instruction at a time (core_scpu_publish:
    * the halts first, then the choice); a block that pending halts and a pending interrupt could both cut is refused, and the caller publishes its members one by one. */
@@ -111,9 +114,12 @@ uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBloc
     }
     memcpy(b->cut_member, def->member, (mk + 1) * sizeof def->member[0]);
     const uint32_t id = b->cut_member[mk].shape_id, op = id & 0xff, mode = (id >> 8) & 7;
-    if (shape65_irq_idle_reads_pc(b->c->table, (uint8_t)op, mode) && shape_model_idle_reads_pc(b->c->model, k)) b->cut_member[mk].shape_id |= (uint32_t)S65_X_IRQ << 16;
+    if (shape65_irq_idle_reads_pc(b->c->table, (uint8_t)op, mode) && shape_model_idle_reads_pc(b->c->model, k)) {
+      if (ops != &qm_block_default_ops) return 0;
+      b->cut_member[mk].shape_id |= (uint32_t)S65_X_IRQ << 16;
+    }
     b->cut = *def; b->cut.member = b->cut_member; b->cut.member_count = mk + 1;
-    if (!qm_block_init(blk, &qm_block_default_ops, &b->c->part, start, &b->cut, memsel, edge_buf, edge_cap)) return 0;
+    if (!qm_block_init(blk, ops, &b->c->part, start, &b->cut, memsel, edge_buf, edge_cap)) return 0;
     break;
   }
   blk->unit.prev_cycle_len = b->c->prev_cycle_len;

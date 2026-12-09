@@ -176,6 +176,12 @@ void core_scpu_set_pc(CoreScpu *c, uint32_t pc24) { c->cpu->k = (uint8_t)(pc24 >
 int core_scpu_make_unit(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, unsigned n) {
   return core_scpu_make_unit_speeds(c, key, extras, type, addr, NULL, n);
 }
+/* an internal cycle: the timing model's; a wait cycle (WAI_IDLE) or a stopped step (STP_IDLE) takes the table entry's (ShapeModel.stop_clocks: MesenCE 4) */
+uint8_t core_scpu_cycle_len(const CoreScpu *c, uint32_t key, unsigned extras, uint8_t type, uint32_t addr, int fast) {
+  if (type != CORE_ACC_IDLE) return (uint8_t)shape_bus_clocks(c->model, addr, fast);
+  const unsigned kcls = (key >> 11) & 7;
+  return (uint8_t)(kcls == S65_CLS_STP_IDLE || kcls == S65_CLS_WAI_IDLE ? shape65_internal_clocks(c->table, key, extras) : c->model->internal_clocks);
+}
 int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, const uint8_t *fast, unsigned n) {
   CoreInsnUnit *u = &c->unit;
   /* a prefix of this unit is published already (a halt with bus effects landed before one of its accesses): its segment state is kept, and the
@@ -188,11 +194,8 @@ int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const
   memset(u, 0, sizeof *u);
   if (n > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: too many cycles for a unit"); return 0; }
   uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
-  /* an internal cycle: the timing model's; a wait cycle (WAI_IDLE) or a stopped step (STP_IDLE) takes the table entry's (ShapeModel.stop_clocks: MesenCE 4) */
-  const unsigned kcls = (key >> 11) & 7;
-  const unsigned ic = kcls == S65_CLS_STP_IDLE || kcls == S65_CLS_WAI_IDLE ? shape65_internal_clocks(c->table, key, extras) : c->model->internal_clocks;
   for (unsigned i = 0; i < n; i++) {
-    len[i] = (uint8_t)(type[i] == CORE_ACC_IDLE ? ic : shape_bus_clocks(c->model, addr[i], fast ? fast[i] : c->fast));
+    len[i] = core_scpu_cycle_len(c, key, extras, type[i], addr[i], fast ? fast[i] : c->fast);
     u->cyc[i].type = type[i]; u->cyc[i].addr = addr[i]; u->cyc[i].len = len[i]; u->cyc[i].fast = (uint8_t)((fast ? fast[i] : c->fast) != 0); total += len[i];
   }
   u->ncyc = n; u->owner = c;
@@ -424,10 +427,12 @@ static uint64_t walk(CoreScpu *c, unsigned k, uint32_t point, unsigned *moving) 
   return clock;
 }
 /* spec 4.2 for the halts with bus effects before access k: the step's unit is published for real up to each event's edge and the event inserted
- * there (it applies with its effects), in time order, through the last of the `moving` halts the walk found; the access is made after. The pass runs
+ * there (it applies with its effects), in time order, through the last of the `moving` halts the walk found; the access is made after. `to_point`
+ * (a read another participant must see at its clock, core_scpu_publish_to_access): every event landing before the access is placed the same way and
+ * the unit is published on up to the access's point. The pass runs
  * as publication does (stepping off: the halts see the unit itself, c->unit, as at the step's end). The rest of the unit is published at the step's
  * end, resumed from this prefix (core_scpu_make_unit_speeds keeps its segment state). */
-static void publish_prefix(CoreScpu *c, unsigned k, uint32_t point, unsigned moving) {
+static void publish_prefix(CoreScpu *c, unsigned k, uint32_t point, unsigned moving, int to_point) {
   CoreSched *s = c->step_sched;
   CoreInsnUnit *u = &c->unit;
   uint64_t at; uint8_t lenk;
@@ -438,7 +443,7 @@ static void publish_prefix(CoreScpu *c, unsigned k, uint32_t point, unsigned mov
   if (qm_unit_cursor(q) < core_log_frontier(&c->log)) { core_fail("S-CPU: a prefix would start before the log end"); return; }
   c->stepping = 0;
   core_log_set_inflight(&c->log, q);
-  for (unsigned i = 0; i < s->npend && moving;) {
+  for (unsigned i = 0; i < s->npend && (moving || to_point);) {
     QmEvent *ev = s->pend[i];
     if (ev->due >= qm_unit_end(q)) break;
     const QmKind kind = qm_kind(&ev->base);
@@ -449,6 +454,12 @@ static void publish_prefix(CoreScpu *c, unsigned k, uint32_t point, unsigned mov
     core_sched_cancel(s, ev);
     qm_unit_insert(q, &sink, ev);
     if (halt_moves_bytes(kind)) moving--;
+  }
+  if (to_point) {   /* up to the unit's last edge at or before the access's point (publication cuts a unit only at its shape's edges) */
+    const uint64_t pt = c->step_start + q->inserted + at + point, base = q->base.start + q->inserted;
+    uint64_t to = 0;
+    for (unsigned i = 0; i < u->nedge; i++) if (base + u->edge[i].offset <= pt && base + u->edge[i].offset > to) to = base + u->edge[i].offset;
+    if (to > qm_unit_cursor(q)) qm_unit_publish_upto(q, &sink, to);
   }
   core_log_set_inflight(&c->log, NULL);
   if (moving) core_fail("S-CPU: a halt with bus effects the walk placed before an access is not placed by its prefix");
@@ -462,7 +473,16 @@ uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
   const unsigned k = c->nrec - 1;   /* the access being made is the last one recorded */
   unsigned moving = 0;
   const uint64_t clock = walk(c, k, point, &moving);
-  if (moving) publish_prefix(c, k, point, moving);
+  if (moving) publish_prefix(c, k, point, moving, 0);
+  if (CORE_CHECK && c->nacc < CORE_SCPU_MAX_CYCLES) { c->acc[c->nacc].cycle = k; c->acc[c->nacc].point = point; c->acc[c->nacc].clock = clock; c->nacc++; }
+  return clock;
+}
+uint64_t core_scpu_publish_to_access(CoreScpu *c, uint32_t point) {
+  if (!c->stepping || !c->nrec || !c->step_sched) return core_scpu_access_clock(c, point);
+  const unsigned k = c->nrec - 1;
+  unsigned moving = 0;
+  const uint64_t clock = walk(c, k, point, &moving);
+  publish_prefix(c, k, point, moving, 1);
   if (CORE_CHECK && c->nacc < CORE_SCPU_MAX_CYCLES) { c->acc[c->nacc].cycle = k; c->acc[c->nacc].point = point; c->acc[c->nacc].clock = clock; c->nacc++; }
   return clock;
 }
@@ -486,7 +506,7 @@ void core_scpu_effects_slow(CoreScpu *c) {
   if (!due || !moves) return;
   unsigned moving = 0;
   walk(c, k, 0, &moving);
-  if (moving) publish_prefix(c, k, 0, moving);
+  if (moving) publish_prefix(c, k, 0, moving, 0);
 }
 /* Check builds: each clock handed out equals the published log's clock of that point (the last piece of the cycle holding it). */
 static void check_access_clocks(CoreScpu *c, size_t first) {

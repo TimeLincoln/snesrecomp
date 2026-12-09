@@ -152,6 +152,16 @@ struct CoreRunSession {
   int attached;                     /* the cursors are attached to the participants' logs */
 };
 
+/* the compiled context's counts, summed over the sessions of a run (a pair switch on load rebinds it); the last cut is the record's latest */
+static void add_ce_stats(CoreRunResult *r, const CeCtx *x) {
+  r->blocks += x->st.blocks; r->block_members += x->st.block_members; r->demoted += x->st.demoted; r->refused += x->st.refused;
+  const CoreBlockRecord *br = &x->brec;
+  r->block_cuts += br->cuts; r->block_resumes += br->resumes; r->cuts_inside += br->cuts_inside;
+  if (br->cuts) {
+    r->cut_member = br->cut_member; r->cut_cycle = br->cut_cycle; r->resume_member = br->resume_member;
+    r->cut_member_start = br->cut_member_start; r->cut_published = br->cut_published;
+  }
+}
 /* the participants, the board, the scheduler, the module binding and the capture: what a pair builds (session_build) */
 static void session_drop(CoreRunSession *ss) {
   RunCtx *k = &ss->k; CoreRunResult *r = ss->r;
@@ -161,7 +171,7 @@ static void session_drop(CoreRunSession *ss) {
     ss->attached = 0;
   }
   if (k->x) {
-    r->blocks += k->x->st.blocks; r->block_members += k->x->st.block_members; r->demoted += k->x->st.demoted; r->refused += k->x->st.refused;
+    add_ce_stats(r, k->x);
     ce_unbind(k->x); free(k->x); k->x = NULL;
   }
   if (ss->cap) { core_capture_free(ss->cap); ss->cap = NULL; }
@@ -347,7 +357,7 @@ void core_run_close(CoreRunSession *ss) {
     core_capture_free(ss->cap); ss->cap = NULL;
   }
   if (k->x) {
-    r->blocks += k->x->st.blocks; r->block_members += k->x->st.block_members; r->demoted += k->x->st.demoted; r->refused += k->x->st.refused;
+    add_ce_stats(r, k->x);
     ce_unbind(k->x); free(k->x); k->x = NULL;
   }
   const uint64_t end = core_log_clock(&c->log);
@@ -503,8 +513,9 @@ int core_run_main(int argc, char **argv, FILE *out) {
               r->steps ? 100.0 * (double)r->compiled_steps / (double)r->steps : 0.0);
       fprintf(out, "exits");
       for (int i = 1; i < CE_EXIT_COUNT; i++) fprintf(out, " %s=%llu", ce_exit_name(i), (unsigned long long)r->exits[i]);
-      fprintf(out, "\nmerged blocks %llu members %llu demoted %llu refused %llu\n", (unsigned long long)r->blocks, (unsigned long long)r->block_members,
-              (unsigned long long)r->demoted, (unsigned long long)r->refused);
+      fprintf(out, "\nmerged blocks %llu members %llu demoted %llu refused %llu cuts %llu (inside %llu) resumes %llu\n", (unsigned long long)r->blocks,
+              (unsigned long long)r->block_members, (unsigned long long)r->demoted, (unsigned long long)r->refused, (unsigned long long)r->block_cuts,
+              (unsigned long long)r->cuts_inside, (unsigned long long)r->block_resumes);
     }
     if (o.capture) {
       static const char *const cn[] = { "interrupt", "wait", "ram", "no_entry", "entry_miss", "interp_reason", "other" };

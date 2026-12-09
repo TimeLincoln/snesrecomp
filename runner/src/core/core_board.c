@@ -44,6 +44,8 @@ enum { SCPU_VERSION = 2 };   /* $4210 bits 0-3: the S-CPU's version number (bsne
 static uint32_t ev_due(const CoreBoard *b, unsigned id) { return (uint32_t)dev_entry(b->ev, id)->due; }
 /* the clock of the access being made: a read at the table's sample point, a write at its cycle's end (the bus row's length) */
 static uint64_t read_clock(const CoreBoard *b) { return b->scpu ? core_scpu_access_clock(b->scpu, ev_due(b, SCPU_E_ACCESS_SAMPLE)) : 0; }
+/* a read of SA-1 space: the S-CPU's step published up to the read's sample point first, so the SA-1 can run to it (core_scpu_publish_to_access) */
+static uint64_t sa1_read_clock(const CoreBoard *b) { return b->scpu ? core_scpu_publish_to_access(b->scpu, ev_due(b, SCPU_E_ACCESS_SAMPLE)) : 0; }
 static uint64_t write_clock(const CoreBoard *b, uint32_t a24) {
   return b->scpu ? core_scpu_access_clock(b->scpu, shape_bus_clocks(b->scpu->model, a24, b->scpu->fast)) : 0;
 }
@@ -809,7 +811,7 @@ static uint8_t board_read(void *ctx, uint32_t a) {
     uint8_t v = b->mdr;
     if (b->dry) { if (!core_sa1_cpu_peek(b->sa1, a, &v)) v = b->mdr; return b->mdr = v; }
     if (!core_sa1_timed(a)) return b->mdr = core_sa1_rom_read(b->sa1, a, b->mdr);
-    return b->mdr = core_sa1_cpu_read(b->sa1, a, b->mdr, b->bus_at ? b->bus_at : read_clock(b));
+    return b->mdr = core_sa1_cpu_read(b->sa1, a, b->mdr, b->bus_at ? b->bus_at : sa1_read_clock(b));
   }
   if (is_io(a)) return b->mdr = io_read(b, (uint16_t)a);
   const uint8_t bank = (uint8_t)(a >> 16); const uint16_t adr = (uint16_t)a;
@@ -852,9 +854,11 @@ int core_board_init(CoreBoard *b, int cart_type, const uint8_t *rom, uint32_t ro
   if (!s_refresh_ops.apply) { s_refresh_ops = core_halt_ops; s_refresh_ops.apply = refresh_apply; }
   return 1;
 }
+static void attach_cycle_readers(CoreBoard *b);
 void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
   b->scpu = c;
   if (c) { c->fast = b->memsel; b->ev = scpu_event_table_model(shape_ref_parse(c->model->name, SHAPE_REF_BSNES)); }
+  attach_cycle_readers(b);
 }
 void core_board_attach_ppu(CoreBoard *b, CorePpu *p) { b->ppu = p; if (p) p->ctx->ppuLatch = (b->wrio & 0x80) != 0; }
 static void board_saveload(void *ctx, struct SaveLoadInfo *sli);
@@ -878,7 +882,20 @@ static void sa1_irq(void *ctx, int level) {
   if (level) b->scpu->cpu->irqWanted = 1;
   else if (!((b->nmitimen & 0x30) && irq_up(b, core_log_clock(&b->scpu->log)))) b->scpu->cpu->irqWanted = 0;
 }
-void core_board_attach_sa1(CoreBoard *b, struct CoreSa1 *w) { b->sa1 = w; if (w) { w->on_irq = sa1_irq; w->on_irq_ctx = b; } }
+void core_board_attach_sa1(CoreBoard *b, struct CoreSa1 *w) {
+  b->sa1 = w;
+  if (w) { w->on_irq = sa1_irq; w->on_irq_ctx = b; }
+  attach_cycle_readers(b);
+}
+/* the S-CPU's cycles another device's interaction rules read (spec 6.15): an SA-1's contention reads them (CoreScpu.cycles_read), and an access of
+ * the SA-1's space needs the S-CPU's step (its clock, and option A's prefix): a merged block is cut before it (CoreScpu.access_cut). Set whichever
+ * is attached last. */
+static int sa1_access_cut(void *ctx, uint32_t a24) { (void)ctx; return core_sa1_space(a24) && core_sa1_timed(a24); }
+static void attach_cycle_readers(CoreBoard *b) {
+  if (!b->scpu) return;
+  b->scpu->cycles_read = b->sa1 != NULL;
+  b->scpu->access_cut = b->sa1 ? sa1_access_cut : NULL; b->scpu->access_cut_ctx = b;
+}
 
 /* ---- the board's save block (step 7; bus-wrapper.md save layout), after the S-CPU's own. Its pending events are its state: each is saved as
  * its own descriptor (pending, due, what) and rescheduled on a load with the constructor that made it (core_save.h: the owner re-derives them) ---- */

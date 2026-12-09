@@ -86,7 +86,7 @@ static int feed_until(CoreSa1 *w, uint64_t until) {
     if (w->nsc + 1 >= CORE_SA1_SCYC) { full = 1; break; }
     take_entry(w);
     if (!e.length) continue;
-    if (e.kind == QM_UNIT_INSN) {
+    if (e.kind == QM_UNIT_INSN || (e.kind == QM_UNIT_BLOCK && e.reserved != CORE_ACC_NONE)) {   /* an instruction's cycle, or a block's from its record (spec 6.15) */
       const int idle = e.reserved == CORE_ACC_IDLE;
       if (!idle) w->last_addr = e.arg & 0xffffffu;
       sc_push(w, e.start, (uint32_t)e.length, e.reserved == CORE_ACC_READ ? 0 : 1, (uint8_t)!idle, BUS_ENTRY_CYCLE, (uint16_t)e.pos, e.unit_offset != 0);

@@ -1,6 +1,7 @@
 /* core_compiled.c: see core_compiled.h. Compiled only with SNESRECOMP_NEW_CORE. */
 #include "core_build.h"
 #ifdef SNESRECOMP_NEW_CORE
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -169,6 +170,7 @@ int ce_bind(CeCtx *x, const CeModule *mod, CoreSched *s, CoreMember *m, CoreScpu
 void ce_unbind(CeCtx *x) {
   if (x->c && x->inner.read) x->c->bus = x->inner;
   free(x->gen); free(x->gen_ok); free(x->woff); free(x->code_bits); free(x->mrec); free(x->mdef_member); free(x->edge); free(x->bound);
+  core_block_record_free(&x->brec);
   x->gen = x->gen_ok = NULL; x->woff = NULL; x->code_bits = NULL; x->mrec = NULL; x->mdef_member = NULL; x->edge = NULL; x->bound = NULL; x->inner.read = NULL;
 }
 
@@ -212,6 +214,32 @@ static void publish_rec_insn(CeCtx *x, const CeMemberRec *r) {
   x->st.insns++;
 }
 
+/* ---- the current-block record (spec 6.15): on a board whose other device reads the S-CPU's cycles, a merged block is published through it, one
+ * entry per cycle with its recorded address and access kind (core_block_record_piece), so the reader's interaction rule sees the block's real
+ * accesses; the entries are copies in the log, so the record is free again once the block is published. ---- */
+static void rec_block_piece(QmUnit *u, QmSink *sink, uint64_t from, uint64_t to, uint64_t at) {
+  CeCtx *x = (CeCtx *)((char *)u - offsetof(CeCtx, blk.unit));
+  core_block_record_piece(&x->brec, u, sink, from, to, at);
+}
+static QmUnitOps s_rec_block_ops;
+static const QmUnitOps *rec_block_ops(void) {
+  if (!s_rec_block_ops.piece) { s_rec_block_ops = qm_block_default_ops; s_rec_block_ops.piece = rec_block_piece; }
+  return &s_rec_block_ops;
+}
+/* the record of members [0, count): their recorded cycles at the cost model's lengths (as each would be published alone) */
+static int record_members(CeCtx *x, unsigned count) {
+  CoreScpu *c = x->c;
+  if (!x->brec.cyc && !core_block_record_init(&x->brec, CE_MAX_BLOCK_MEMBERS, CE_MAX_BLOCK_MEMBERS * CORE_SCPU_MAX_CYCLES)) return 0;
+  core_block_record_reset(&x->brec);
+  for (unsigned i = 0; i < count; i++) {
+    const CeMemberRec *r = &x->mrec[i];
+    uint8_t len[CORE_SCPU_MAX_CYCLES];
+    for (unsigned k = 0; k < r->n; k++) len[k] = core_scpu_cycle_len(c, r->key, r->extras, r->type[k], r->addr[k], r->fast[k]);
+    if (!core_block_record_add(&x->brec, r->type, r->addr, r->fast, len, r->n)) return 0;
+  }
+  return 1;
+}
+
 /* The members finished in merged mode, published as one block by its QmBlockDef (resolved extras static in the keys), or one by one when the
  * bridge refuses the block. */
 static void publish_merged(CeCtx *x, unsigned count) {
@@ -223,7 +251,14 @@ static void publish_merged(CeCtx *x, unsigned count) {
   x->mdef = (QmBlockDef){ d->source, d->validate, d->validate_arg, x->mdef_member, (uint16_t)count };
   core_bridge_set_irq_mask(&x->br, x->mrec[0].i_start);
   core_bridge_set_memsel(&x->br, x->memsel_start);
-  if (core_bridge_publish_block(&x->br, &x->blk, &x->mdef, x->edge, x->edge_cap)) {
+  const int recorded = c->cycles_read && record_members(x, count);
+  if (c->cycles_read && !recorded) { x->st.refused++; for (unsigned i = 0; i < count; i++) publish_rec_insn(x, &x->mrec[i]); return; }
+  if (recorded ? core_bridge_publish_block_ops(&x->br, &x->blk, rec_block_ops(), &x->mdef, x->edge, x->edge_cap)
+               : core_bridge_publish_block(&x->br, &x->blk, &x->mdef, x->edge, x->edge_cap)) {
+    if (recorded) {
+      x->brec.edge = x->blk.edge; x->brec.nedge = x->blk.edge_count;
+      if (core_block_record_length(&x->brec) != x->blk.unit.base.length) { core_fail("compiled: a block's recorded cycles do not add up to its composition"); x->stop = 1; }
+    }
     /* the bridge cuts a block at an interrupt due inside it; the members after the cut have run here already, so a cut is never right. Merged
      * mode is entered only when nothing is due within the block's bound and no line is up (ce_block_try), so this does not happen. */
     if (x->blk.def->member_count != count) { core_fail("compiled: a merged block was cut at an interrupt after all its members ran"); x->stop = 1; x->fails_at_entry++; }
@@ -245,7 +280,8 @@ void ce_block_try(CeCtx *x, uint32_t block) {
   const uint64_t bound = x->bound[2 * block + (c->fast != 0)];
   const Interp816 *cpu = x->cpu;
   if (!bound || cpu->irqWanted || cpu->nmiWanted || x->exit_req || x->stop || core_bridge_due(&x->br, bound)) return;
-  x->merged = 1; x->mblock = block; x->mcount = 0; x->mleft = x->mod->block[block].members; x->memsel_start = c->fast != 0;
+  x->merged = 1; x->mblock = block; x->mcount = 0; x->mleft = x->mtotal = x->mod->block[block].members; x->memsel_start = c->fast != 0;
+  x->mhead = core_log_clock(&c->log); x->mresume = 0;
   x->nominal = shape_bus_clocks(c->model, CE_NOMINAL_DATA_ADDR, c->fast);
   c->stepping = 0;
 }
@@ -258,21 +294,57 @@ void ce_demote(CeCtx *x) {
   x->merged = 0;
   core_scpu_step_begin(c, x->s, x->key, x->extras);
   x->st.demoted++;
+  if (c->cycles_read) {   /* a cut (spec 6.15): the member in progress is a step from here; merged mode resumes after it (ce_end_slow) */
+    x->mresume = 1;
+    x->brec.cut_member = x->mtotal - x->mleft; x->brec.cut_cycle = c->nrec; x->brec.resume_member = x->brec.cut_member;
+    x->brec.cut_member_start = x->brec.cut_published = core_log_frontier(&c->log) - x->mhead;
+    x->brec.cuts++;
+  }
   limit_refresh(x);
+}
+/* after a cut's access: how far the prefix was published (the member's last edge at or before the access, or its start: the edge map's position
+ * the block resumes from) */
+static void note_cut(CeCtx *x) {
+  if (!x->mresume || x->brec.cut_cycle + 1 != x->c->nrec) return;
+  x->brec.cut_published = core_log_frontier(&x->c->log) - x->mhead;
+  if (x->brec.cut_published > x->brec.cut_member_start) x->brec.cuts_inside++;
+}
+/* merged mode again after the member a cut made a step (its unit is published): the block's next member on, when nothing is due within the
+ * block's bound from here and no line is up (ce_block_try's conditions) */
+static void resume_merged(CeCtx *x) {
+  CoreScpu *c = x->c;
+  x->mresume = 0;
+  if (--x->mleft == 0) return;
+  const uint64_t bound = x->bound[2 * x->mblock + (c->fast != 0)];
+  const Interp816 *cpu = x->cpu;
+  if (!bound || cpu->irqWanted || cpu->nmiWanted || x->exit_req || x->stop || core_bridge_due(&x->br, bound)) return;
+  x->merged = 1; x->mcount = 0; x->memsel_start = c->fast != 0;
+  x->nominal = shape_bus_clocks(c->model, CE_NOMINAL_DATA_ADDR, c->fast);
+  c->stepping = 0;
+  x->brec.resumes++;
+}
+/* merged mode ends before an access at another speed than the composition charges, or one another device's rules need the step's clock for
+ * (CoreScpu.access_cut: a cut, spec 6.15) */
+static int ends_merged(const CeCtx *x, uint32_t a) {
+  const CoreScpu *c = x->c;
+  return shape_bus_clocks(c->model, a, c->fast) != x->nominal || (c->access_cut && c->access_cut(c->access_cut_ctx, a));
 }
 uint8_t ce_rd_slow(CeCtx *x, uint32_t a) {
   CoreScpu *c = x->c;
-  if (shape_bus_clocks(c->model, a, c->fast) != x->nominal) ce_demote(x);
+  if (x->merged && ends_merged(x, a)) ce_demote(x);
   ce_rec(x, CORE_ACC_READ, a);
   core_scpu_before_access(c);   /* merged: stepping is off (nothing is due within the block's bound); demoted: the member's step */
-  return c->bus.read(c->bus.ctx, a);
+  const uint8_t v = c->bus.read(c->bus.ctx, a);
+  note_cut(x);
+  return v;
 }
 void ce_wr_slow(CeCtx *x, uint32_t a, uint8_t v) {
   CoreScpu *c = x->c;
-  if (shape_bus_clocks(c->model, a, c->fast) != x->nominal) ce_demote(x);
+  if (x->merged && ends_merged(x, a)) ce_demote(x);
   ce_rec(x, CORE_ACC_WRITE, a);
   core_scpu_before_access(c);
   c->bus.write(c->bus.ctx, a, v);
+  note_cut(x);
 }
 
 void ce_effects_slow(CeCtx *x) { core_scpu_effects_slow(x->c); }
@@ -290,6 +362,7 @@ void ce_end_slow(CeCtx *x) {
   } else {
     c->stepping = 0;
     publish_rec_insn(x, rp);
+    if (x->mresume) resume_merged(x);
   }
   if (x->hook) x->hook(x->hook_ctx, CE_HOOK_END, x->pc24);   /* the begin hook is compiled into modules built with CE_EDGE_HOOK */
   limit_refresh(x);
