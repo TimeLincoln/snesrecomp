@@ -45,7 +45,9 @@ typedef enum DevUnit {
   DEV_U_GSU_CLOCK,       /* Super FX clocks (21.477 MHz master / 1, the core's own divider) */
   DEV_U_DOT,             /* PPU dots: 4 master clocks (the two long dots excepted) */
   DEV_U_BYTE,            /* output/input bytes */
-  DEV_U_COUNT            /* a plain count (steps, bits, none of the above) */
+  DEV_U_COUNT,           /* a plain count (steps, bits, none of the above) */
+  DEV_U_FX3_CLOCK        /* FX3 clock units: 1/4 master clock exactly (MesenCE's x4 multiplier; the set's ratio is 1/4). Appended after DEV_U_COUNT so the
+                          * values of the existing units, and the pinned hashes of the existing tables, do not change. */
 } DevUnit;
 
 #define DEV_F_VARIABLE   0x01u   /* the unit's master-clock length varies per access (S-CPU cycles): `length` clocks are nominal */
@@ -86,9 +88,10 @@ typedef struct DevTable {
 void dev_table_init(DevTable *t, const char *name, DevRef ref, QmShapeClass cls, const DevEntry *e, uint32_t n);
 uint64_t dev_table_hash(const DevEntry *e, uint32_t n);
 static inline const DevEntry *dev_entry(const DevTable *t, uint32_t id) { return id < t->count ? &t->e[id] : (const DevEntry *)0; }
-/* Master clocks for `n` units of `u` (S-CPU cycles at the nominal 6, SPC cycles rounded down); the exact SPC conversion is
+/* Master clocks for `n` units of `u` (S-CPU cycles at the nominal 6, SPC cycles rounded down, FX3 units floored: use dev_fx3_units_to_master for the exact value); the exact SPC conversion is
  * dev_spc_to_master. */
 uint64_t dev_unit_clocks(DevUnit u, uint64_t n);
+uint64_t dev_fx3_units_to_master(uint64_t units, unsigned *quarters);   /* whole master clocks and the quarters left: units = 4 * whole + quarters, exact */
 uint64_t dev_spc_to_master(uint64_t spc_cycles);   /* ceil(c * 21477272 / 1025280), the old core's rtl_apu_master_of_spc_cycle */
 uint64_t dev_master_to_spc_half(uint64_t master);  /* floor(m * 2050560 / 21477272): half-cycles, the old core's rtl_apu_half_ticks_at */
 /* Standard table walk (printing for the first-difference tooling and the report): "id name anchor+due len vis" per entry. */

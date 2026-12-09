@@ -90,3 +90,15 @@ echo "=== shapes: the bsnes tables against the bsnes source (DMA/HDMA formulas, 
 "$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/dma_bsnes_source_test.c" "${COMMON[@]}" "$SH/scpu_dma_shapes.c" "$SH/halt_shapes.c" "$SH/dev_shape.c" "$SH/scpu_timing.c" "$SH/sa1_dma_shapes.c" "$SH/cx4_dma_shapes.c" "$SH/bus_timing.c" \
     "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" -o "$OUT/dma_bsnes_source_test"
 "$OUT/dma_bsnes_source_test"
+
+echo "=== shapes: device set metadata (parent, model source, experimental flag) ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/device_flags_test.c" "$SH/shape_registry.c" -o "$OUT/device_flags_test"
+"$OUT/device_flags_test"
+
+echo "=== shapes: FX3 instruction table (MesenCE rules, ratio 1:4) vs an independent model of MesenCE's accounting ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O2 "${INC[@]}" "$ROOT/tests/shapes/fx3_shapes_test.c" "$SH/fx3_shapes.c" "$SH/fx3_dev_timing.c" "$SH/superfx_dev_timing.c" "$SH/dev_shape.c" "$SH/shape_registry.c" -o "$OUT/fx3_shapes_test"
+"$OUT/fx3_shapes_test"
+
+echo "=== shapes: FX3 device event rows (start, STOP, MERGE commands, ROM/RAM rules, VCR) per MesenCE ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O2 "${INC[@]}" "$ROOT/tests/shapes/fx3_dev_timing_test.c" "$SH/fx3_dev_timing.c" "$SH/fx3_shapes.c" "$SH/superfx_dev_timing.c" "$SH/dev_shape.c" "$SH/shape_registry.c" -o "$OUT/fx3_dev_timing_test"
+"$OUT/fx3_dev_timing_test"
