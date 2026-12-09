@@ -94,7 +94,7 @@ uint64_t qm_unit_find_edge_default(const QmUnit *u, uint64_t P, QmKind event_kin
   const uint64_t base = u->base.start + u->inserted, bit = QM_EVENT_BIT(event_kind);
   for (unsigned i = 0; i < n; i++) {
     const uint64_t at = base + ed[i].offset;
-    if (at >= q && at < end && (ed[i].cut_mask & bit)) return at;
+    if (at < end && at >= q + ed[i].back && (ed[i].cut_mask & bit)) return at;
   }
   return QM_NO_EDGE;
 }
@@ -219,16 +219,19 @@ uint64_t qm_min_next_event(QmParticipant *const *parts, unsigned n, uint16_t wha
 }
 
 /* ---- merged blocks: edges composed from the members' shapes ---- */
-unsigned qm_block_compose_edges(const QmShapeTable *t, const QmBlockMember *m, unsigned n, QmEdge *out, unsigned cap, uint64_t *length) {
+unsigned qm_block_compose_edges(const QmShapeTable *t, const QmBlockDef *def, QmEdge *out, unsigned cap, uint64_t *length, QmBlockLayout *lay) {
+  const QmBlockMember *m = def->member; const unsigned n = def->member_count;
+  if (t && t->compose) return t->compose(t->table, m, n, out, cap, length, lay);
   uint64_t off = 0; unsigned k = 0;
   for (unsigned i = 0; i < n; i++) {
     if (!t || !t->length || !qm_shape_lookup(t, m[i].shape_id, 0)) return QM_COMPOSE_FAIL;
     unsigned ne = 0; const QmEdge *e = t->edges ? t->edges(t->table, m[i].shape_id, 0, &ne) : NULL;
-    if (!e) { if (k >= cap) return QM_COMPOSE_FAIL; out[k].offset = (uint32_t)off; out[k++].cut_mask = QM_ANY_EVENT; }
+    if (!e) { if (k >= cap) return QM_COMPOSE_FAIL; out[k] = (QmEdge){ (uint32_t)off, QM_ANY_EVENT, 0, 0 }; k++; }
     for (unsigned j = 0; e && j < ne; j++) {
       if (k >= cap) return QM_COMPOSE_FAIL;
-      out[k].offset = (uint32_t)(off + e[j].offset); out[k++].cut_mask = e[j].cut_mask;
+      out[k] = e[j]; out[k].offset = (uint32_t)(off + e[j].offset); k++;
     }
+    if (lay) { lay[i].first_cycle = 0; lay[i].clock_offset = (uint32_t)off; lay[i].ncycles = 0; lay[i].runtime = m[i].rt_extras != 0; }
     off += t->length(t->table, m[i].shape_id, 0);
   }
   *length = off;
@@ -246,15 +249,15 @@ const QmUnitOps qm_block_default_ops = {
   qm_unit_piece_marker, qm_block_edges, qm_unit_find_edge_default, qm_unit_publish_upto_default, qm_unit_insert_default, qm_unit_resume_default
 };
 
-int qm_block_init(QmBlockUnit *b, const QmUnitOps *ops, const QmParticipant *device, uint64_t start, const QmBlockMember *members,
-                  unsigned n, QmEdge *edge_buf, unsigned edge_cap) {
+int qm_block_init(QmBlockUnit *b, const QmUnitOps *ops, const QmParticipant *device, uint64_t start, const QmBlockDef *def,
+                  QmEdge *edge_buf, unsigned edge_cap) {
   memset(b, 0, sizeof *b);
   qm_unit_init(&b->unit, ops, QM_UNIT_BLOCK, device->base.kind, start, 0);
   qm_unit_bind_device(&b->unit, device, QM_SHAPE_INSN, 0);
   uint64_t len;
-  const unsigned ne = qm_block_compose_edges(b->unit.shape, members, n, edge_buf, edge_cap, &len);
+  const unsigned ne = qm_block_compose_edges(b->unit.shape, def, edge_buf, edge_cap, &len, NULL);
   if (ne == QM_COMPOSE_FAIL) return 0;
-  b->member = members; b->member_count = (uint16_t)n; b->edge = edge_buf; b->edge_count = ne; b->edge_cap = edge_cap;
+  b->def = def; b->edge = edge_buf; b->edge_count = ne; b->edge_cap = edge_cap;
   b->unit.base.length = len;
   return 1;
 }

@@ -95,31 +95,42 @@ typedef struct QmInsnUnit {            /* QM_UNIT_INSN */
   /* TODO(inventory): pattern lifetime (Sa1Pattern.addr is valid only during the publishing call): copy or recompute at resume. */
 } QmInsnUnit;
 
-/* A merged block's table is per game, generated with the compiled code, and holds only references: per member a shape id (the key into
- * the device's shape table) and a pc. Offsets and edges are composed from the shape table by concatenating the members' shapes, never
- * stored in the table. The composed list below is derived data (a cache the block's creator provides storage for). */
-typedef struct QmBlockMember { uint32_t shape_id; uint32_t pc; } QmBlockMember;
+/* One block definition for every tier (user decision 2026-12-08: the tiers share the same instruction shapes, blocks differ only in
+ * definition). Source: where the block's bytes come from; validation: what must still hold at entry for the definition to be valid;
+ * members: references into the device's shape table plus the pc, nothing else. A block's cycle offsets and edges are composed from the
+ * table (qm_block_compose_edges), never stored. A member with rt_extras resolves its exact shape at execution from the same table. */
+typedef enum QmBlockSource { QM_BLK_AOT_ROM = 0, QM_BLK_RAM_IMAGE, QM_BLK_L2_CACHE, QM_BLK_INTERP_BATCH } QmBlockSource;
+typedef enum QmBlockValidate {
+  QM_BLKV_NONE = 0,          /* nothing to check (the source cannot change) */
+  QM_BLKV_ROM_MAPPING,       /* the bytes still map where they did at generation (SA-1 mapping check) */
+  QM_BLKV_BYTES_COMPARE,     /* RAM image / cache: the bytes at pc..pc+arg still equal the block's copy */
+  QM_BLKV_BYTES_HASH,        /* the same, by hash (arg = the byte count; the hash is the source's) */
+  QM_BLKV_NO_WRITE_SEEN      /* no write since the block was built (a generation counter of the source) */
+} QmBlockValidate;
+typedef struct QmBlockDef {
+  QmBlockSource source;
+  QmBlockValidate validate;
+  uint32_t validate_arg;               /* byte count for the byte checks, else 0 */
+  const QmBlockMember *member;         /* in execution order */
+  uint16_t member_count;
+} QmBlockDef;
 typedef struct QmBlockUnit {           /* QM_UNIT_BLOCK */
   QmUnit unit;                         /* unit.shape: the device's QM_SHAPE_INSN table the members' shape ids are keys of */
-  const QmBlockMember *member;         /* generated table, in execution order */
-  uint16_t member_count;
+  const QmBlockDef *def;
   uint16_t member_index;               /* resume member */
   QmEdge *edge;                        /* composed edges (storage owned by the creator), edge_count of them, capacity edge_cap */
   unsigned edge_count, edge_cap;
-  /* TODO(inventory): what an interrupt may cut at a member boundary (masks come from the member shapes today); the real generated table
-   * layout (f595f0e1, 77e5a7b9); dynamic extras (AOT_X_CROSS/TAKEN) change member lengths at run time: composition assumes extras = 0. */
+  QmBlockLayout *layout;               /* optional: per member layout (the creator's storage, member_count entries) */
 } QmBlockUnit;
-/* Compose the edges of `n` members from `t`: each member's edge list (extras 0) with its offsets shifted by the lengths of the members
- * before it, concatenated in order (adjacent equal offsets, a member's end and the next's start, are kept; find_edge takes the first
- * allowed). Returns the edge count and sets *length to the block's body length; returns QM_COMPOSE_FAIL when a shape is unknown or out
- * has too few slots. A member without an edge list contributes one all-kinds edge at its start (TODO(inventory) until tables have edges). */
-#define QM_COMPOSE_FAIL (~0u)
-unsigned qm_block_compose_edges(const QmShapeTable *t, const QmBlockMember *m, unsigned n, QmEdge *out, unsigned cap, uint64_t *length);
+/* Compose the edges of a block definition from `t`: through the table's compose op when it has one (exact rules across member
+ * boundaries, runtime members marked), else the members' own edge lists concatenated. Returns the edge count and sets *length to the
+ * body length (extras resolved to none); QM_COMPOSE_FAIL when a shape is unknown or out has too few slots. */
+unsigned qm_block_compose_edges(const QmShapeTable *t, const QmBlockDef *def, QmEdge *out, unsigned cap, uint64_t *length, QmBlockLayout *lay);
 const QmEdge *qm_block_edges(const QmUnit *u, unsigned *n);   /* the edges op of a block */
 extern const QmUnitOps qm_block_default_ops;
 /* Create a block on `device` (its QM_SHAPE_INSN table), compose its edges into edge_buf and set its length; 0 on failure. */
-int qm_block_init(QmBlockUnit *b, const QmUnitOps *ops, const struct QmParticipant *device, uint64_t start, const QmBlockMember *members,
-                  unsigned n, QmEdge *edge_buf, unsigned edge_cap);
+int qm_block_init(QmBlockUnit *b, const QmUnitOps *ops, const struct QmParticipant *device, uint64_t start, const QmBlockDef *def,
+                  QmEdge *edge_buf, unsigned edge_cap);
 
 typedef struct QmDmaUnit {             /* QM_UNIT_DMA and the base of every DMA variant */
   QmUnit unit;

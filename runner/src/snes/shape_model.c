@@ -1,0 +1,87 @@
+#include "shape_model.h"
+#include <stdlib.h>
+#include <string.h>
+
+#define MAX_MODELS 16
+static ShapeModel *s_models[MAX_MODELS];
+static unsigned s_nmodels;
+static const char *s_selected;
+static int s_builtins;
+
+int shape_model_register(ShapeModel *m) {
+  for (unsigned i = 0; i < s_nmodels; i++) if (!strcmp(s_models[i]->name, m->name)) return 0;
+  if (s_nmodels == MAX_MODELS) return 0;
+  s_models[s_nmodels++] = m;
+  return 1;
+}
+static void ensure_builtins(void) { if (!s_builtins) { s_builtins = 1; shape_models_register_builtins(); } }
+ShapeModel *shape_model_find(const char *name) {
+  ensure_builtins();
+  for (unsigned i = 0; i < s_nmodels; i++) if (!strcmp(s_models[i]->name, name)) return s_models[i];
+  return NULL;
+}
+unsigned shape_model_count(void) { ensure_builtins(); return s_nmodels; }
+ShapeModel *shape_model_at(unsigned i) { ensure_builtins(); return i < s_nmodels ? s_models[i] : NULL; }
+void shape_model_select(const char *name) { s_selected = name; }
+ShapeModel *shape_model_current(void) {
+  ShapeModel *m = NULL;
+  if (s_selected) m = shape_model_find(s_selected);
+  else { const char *v = getenv("SNESRECOMP_TIMING_REF"); if (v && *v) m = shape_model_find(v); }
+  return m ? m : shape_model_find("bsnes");   /* default, and any unknown value, as timing_ref.h */
+}
+
+unsigned shape_bus_clocks(const ShapeModel *m, uint32_t a, int fast) {
+  const unsigned bank = (a >> 16) & 0xff, adr = a & 0xffff;
+  for (unsigned i = 0; i < m->nbus; i++) {
+    const ShapeBusRule *r = &m->bus[i];
+    if (bank >= r->bank_lo && bank <= r->bank_hi && adr >= r->adr_lo && adr <= r->adr_hi) return fast ? r->fast : r->slow;
+  }
+  return 8;
+}
+
+#define MAXROWS 512
+static int row_cmp(const void *a, const void *b) {
+  const QmEdge *x = a, *y = b;
+  if (x->offset != y->offset) return x->offset < y->offset ? -1 : 1;
+  if (x->back != y->back) return x->back < y->back ? -1 : 1;
+  if (x->flags != y->flags) return x->flags < y->flags ? -1 : 1;
+  return 0;
+}
+
+unsigned shape_policy_edges(const ShapeModel *m, const ShapeCyc *cyc, unsigned n, QmEdge *out, unsigned cap, uint32_t *length) {
+  QmEdge rows[MAXROWS]; unsigned k = 0;
+  uint32_t end[256];
+  uint32_t t = 0;
+  if (n > 256) return ~0u;
+  for (unsigned i = 0; i < n; i++) { t += cyc[i].len; end[i] = t; }
+  *length = t;
+#define ADD(off, bit, bk, fl) do { if (k >= MAXROWS) return ~0u; rows[k].offset = (off); rows[k].cut_mask = (bit); rows[k].back = (bk); rows[k].flags = (fl); k++; } while (0)
+  for (unsigned r = 0; r < m->nrules; r++) {
+    const ShapeCutRule *cr = &m->rules[r];
+    const uint64_t bit = QM_EVENT_BIT(cr->event_kind);
+    if (cr->checks & SHP_CHK_UNIT_END) { if (n) ADD(end[n - 1], bit, cyc[n - 1].len, 0); continue; }
+    for (unsigned j = 0; j < n; j++) {
+      if ((cr->checks & SHP_CHK_WRITE_ONLY) && !cyc[j].is_write) continue;
+      const uint32_t chk_end = end[j];
+      if (cr->lag == 0) {
+        if (cr->checks & SHP_CHK_READ_PRE && cyc[j].is_read) ADD(chk_end - 4, bit, 0, 0);
+        if (cr->checks & SHP_CHK_END)
+          ADD(chk_end, bit, 0, ((cr->checks & SHP_LAND_BEFORE_WRITE) && cyc[j].is_write) ? QM_EDGE_BEFORE_ACCESS : 0);
+      } else {
+        /* the latest check of cycle j is its end; a read's earlier check lands at the same place and is covered by it */
+        const unsigned jl = j + cr->lag;
+        if (jl >= n) continue;   /* lands in the next unit: the composition (or the next unit) resolves it */
+        ADD(end[jl], bit, end[jl] - chk_end, 0);
+      }
+    }
+  }
+  for (unsigned j = 0; j < n; j++) if (cyc[j].member_end) ADD(end[j], 0, 0, QM_EDGE_MEMBER_END);
+  qsort(rows, k, sizeof rows[0], row_cmp);
+  unsigned o = 0;
+  for (unsigned i = 0; i < k; i++) {
+    if (o && out[o - 1].offset == rows[i].offset && out[o - 1].back == rows[i].back && out[o - 1].flags == rows[i].flags) { out[o - 1].cut_mask |= rows[i].cut_mask; continue; }
+    if (o >= cap) return ~0u;
+    out[o++] = rows[i];
+  }
+  return o;
+}

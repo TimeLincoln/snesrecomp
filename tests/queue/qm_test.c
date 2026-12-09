@@ -195,10 +195,10 @@ static void test_devices(void) {
 #define R QM_EVENT_BIT(QM_EVENT_HALT_REFRESH)
 #define H QM_EVENT_BIT(QM_EVENT_HALT_HDMA)
 #define I QM_EVENT_BIT(QM_EVENT_IRQ)
-static const QmEdge e0[] = {{0, R | I}, {5, H}, {9, QM_ANY_EVENT}, {14, R}};
-static const QmEdge e1[] = {{0, QM_ANY_EVENT}, {2, R}};
-static const QmEdge e2[] = {{0, QM_ANY_EVENT}, {3, H}};
-static const QmEdge e3[] = {{1, QM_ANY_EVENT}};
+static const QmEdge e0[] = {{0, R | I, 0, 0}, {5, H, 0, 0}, {9, QM_ANY_EVENT, 0, 0}, {14, R, 0, 0}};
+static const QmEdge e1[] = {{0, QM_ANY_EVENT, 0, 0}, {2, R, 0, 0}};
+static const QmEdge e2[] = {{0, QM_ANY_EVENT, 0, 0}, {3, H, 0, 0}};
+static const QmEdge e3[] = {{1, QM_ANY_EVENT, 0, 0}};
 typedef struct EdgeTable { uint32_t len[4]; const QmEdge *e[4]; unsigned n[4]; } EdgeTable;
 static const EdgeTable tabE = {{20, 4, 6, 5}, {e0, e1, e2, e3}, {4, 2, 2, 1}};
 static const void *edge_lookup(const void *t, uint32_t key, unsigned x) { (void)x; return key < 4 ? (const char *)t + key : NULL; }
@@ -239,12 +239,27 @@ static void test_edges(void) {
   qm_set_fail_handler(NULL);
 }
 
+/* ---- a row with `back`: the event is seen at offset - back and lands at offset ---- */
+static const QmEdge eb[] = {{4, QM_EVENT_BIT(QM_EVENT_HALT_HDMA), 4, 0}, {10, QM_EVENT_BIT(QM_EVENT_HALT_HDMA), 6, 0}};
+static const QmEdge *eb_edges(const void *t, uint32_t key, unsigned x, unsigned *n) { (void)t; (void)key; (void)x; *n = 2; return eb; }
+static const QmShapeTable shBk = { .name = "fakeBk", .cls = QM_SHAPE_INSN, .count = 1, .table = &tabE, .lookup = edge_lookup, .edges = eb_edges, .length = edge_length };
+static void test_back(void) {
+  QmParticipant dev; qm_part_init(&dev, &fake_ops, QM_PART_SCPU); dev.shapes[QM_SHAPE_INSN] = &shBk;
+  QmUnit u; qm_unit_init(&u, &qm_unit_default_ops, QM_UNIT_INSN, QM_PART_SCPU, 100, 20);
+  qm_unit_bind_device(&u, &dev, QM_SHAPE_INSN, 0);
+  CHECK(qm_unit_find_edge(&u, 100, QM_EVENT_HALT_HDMA) == 104);   /* seen by 100 (= 104 - 4) */
+  CHECK(qm_unit_find_edge(&u, 101, QM_EVENT_HALT_HDMA) == 110);   /* 101 is past the first check: the next row */
+  CHECK(qm_unit_find_edge(&u, 104, QM_EVENT_HALT_HDMA) == 110);
+  CHECK(qm_unit_find_edge(&u, 105, QM_EVENT_HALT_HDMA) == QM_NO_EDGE);   /* the second row's check is 104 + 0: 110 - 6 = 104 */
+}
+
 /* ---- merged block: edges composed from the members' shapes ---- */
 static void test_block(void) {
   QmParticipant dev; qm_part_init(&dev, &fake_ops, QM_PART_SA1); dev.shapes[QM_SHAPE_INSN] = &shE;
-  const QmBlockMember mem[3] = {{1, 0x8000}, {2, 0x8002}, {3, 0x8005}};
+  const QmBlockMember mem[3] = {{1, 0x8000, 0}, {2, 0x8002, 0}, {3, 0x8005, 0}};
+  const QmBlockDef def = { QM_BLK_AOT_ROM, QM_BLKV_NONE, 0, mem, 3 };
   QmEdge buf[16]; QmBlockUnit b;
-  CHECK(qm_block_init(&b, &qm_block_default_ops, &dev, 1000, mem, 3, buf, 16));
+  CHECK(qm_block_init(&b, &qm_block_default_ops, &dev, 1000, &def, buf, 16));
   /* the concatenated member edges, offsets shifted by the lengths before them */
   QmEdge want[8]; unsigned nw = 0; uint32_t off = 0;
   for (unsigned i = 0; i < 3; i++) {
@@ -256,7 +271,7 @@ static void test_block(void) {
   for (unsigned i = 0; i < nw && i < b.edge_count; i++) CHECK(buf[i].offset == want[i].offset && buf[i].cut_mask == want[i].cut_mask);
   CHECK(buf[3].offset == 7 && buf[4].offset == 11);
   /* a block's table holds references only: its members carry a shape id and a pc, no offsets */
-  CHECK(sizeof(QmBlockMember) == 2 * sizeof(uint32_t));
+  CHECK(sizeof(QmBlockMember) == 3 * sizeof(uint32_t));
   /* it splits at the composed edges, through the shared find_edge */
   CHECK(qm_unit_find_edge(&b.unit, 1001, QM_EVENT_HALT_HDMA) == 1004 && qm_unit_find_edge(&b.unit, 1001, QM_EVENT_HALT_REFRESH) == 1002);
   CHECK(qm_unit_find_edge(&b.unit, 1005, QM_EVENT_HALT_HDMA) == 1007 && qm_unit_find_edge(&b.unit, 1012, QM_EVENT_HALT_HDMA) == QM_NO_EDGE);
@@ -266,9 +281,10 @@ static void test_block(void) {
   static int32_t c[CLK]; flatten(&r, c);
   CHECK(c[1006] == 1000 + 6 && c[1007] == 5000 && c[1010] == 1007);
   /* a failing composition (unknown shape id) is refused */
-  const QmBlockMember bad[1] = {{99, 0}};
-  CHECK(!qm_block_init(&b, &qm_block_default_ops, &dev, 0, bad, 1, buf, 16));
-  CHECK(!qm_block_init(&b, &qm_block_default_ops, &dev, 0, mem, 3, buf, 2));
+  const QmBlockMember bad[1] = {{99, 0, 0}};
+  const QmBlockDef baddef = { QM_BLK_RAM_IMAGE, QM_BLKV_BYTES_COMPARE, 4, bad, 1 };
+  CHECK(!qm_block_init(&b, &qm_block_default_ops, &dev, 0, &baddef, buf, 16));
+  CHECK(!qm_block_init(&b, &qm_block_default_ops, &dev, 0, &def, buf, 2));
 }
 
 /* ---- the downcast check ---- */
@@ -292,7 +308,7 @@ static void test_downcast(void) {
 }
 
 int main(void) {
-  test_segmented(); test_override(); test_devices(); test_edges(); test_block(); test_downcast();
+  test_segmented(); test_override(); test_devices(); test_edges(); test_back(); test_block(); test_downcast();
   if (g_fail) { fprintf(stderr, "%d failure(s)\n", g_fail); return 1; }
   puts("qm_test: ok"); return 0;
 }

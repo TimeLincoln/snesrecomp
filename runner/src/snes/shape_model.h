@@ -1,0 +1,60 @@
+/* shape_model: timing models as a registry (architecture.md "Timing models are pluggable").
+ *
+ * A model is one descriptor: a name, the bus timing rules (data), the cut rules (data: which event kinds may take the bus where, in
+ * terms of the cycles of a unit), and the tables generated under them. The switch selects one by name (SNESRECOMP_TIMING_REF, default
+ * "bsnes"; unchanged values "bsnes" and "fpga"). A new model is one more descriptor registered with shape_model_register(): the
+ * generator, the descriptors and the shared code never name a model. The 65816 tables of a model are built from its descriptor
+ * (shape65.h); the instruction cycle lists are shared by every model (they come from interp816 alone), the edges come from the
+ * model's cut rules.
+ *
+ * Cut rules say where an event takes the bus, from the cycles only. Each rule: an event kind, the check points of a cycle at which
+ * the event is seen (the end of the cycle; for reads also 4 clocks before the end), whether only a write cycle can raise it, and the
+ * lag: the number of whole cycles that run after the cycle that saw the event before it takes the bus (0 = at the check itself). A rule
+ * may instead say the event is only taken at the end of the unit (interrupts). */
+#ifndef SNES_SHAPE_MODEL_H
+#define SNES_SHAPE_MODEL_H
+#include <stdint.h>
+#include "queue/qm_base.h"
+
+/* Bus timing as data: the first matching row gives the clocks of one access (slow = MEMSEL 0, fast = MEMSEL 1). Internal cycles take
+ * `internal_clocks`. */
+typedef struct ShapeBusRule { uint8_t bank_lo, bank_hi; uint16_t adr_lo, adr_hi; uint8_t slow, fast; } ShapeBusRule;
+
+enum {
+  SHP_CHK_END = 1,           /* the event is seen at the end of a cycle */
+  SHP_CHK_READ_PRE = 2,      /* ... and, for a read cycle, 4 clocks before its end */
+  SHP_CHK_WRITE_ONLY = 4,    /* only a write cycle can raise the event (a general DMA is started by a register write) */
+  SHP_CHK_UNIT_END = 8,      /* taken only at the end of the unit, seen by the start of the last cycle (interrupts) */
+  SHP_LAND_BEFORE_WRITE = 16 /* a landing at the end of a write cycle precedes that write's bus access */
+};
+typedef struct ShapeCutRule {
+  uint8_t event_kind;        /* QmKind */
+  uint8_t checks;            /* SHP_CHK_* */
+  uint8_t lag;               /* whole cycles that run before the event takes the bus after the cycle that saw it */
+  const char *source;        /* "observed" (from interp816) or the citation of the evidence */
+} ShapeCutRule;
+
+typedef struct ShapeModel {
+  const char *name;
+  const ShapeBusRule *bus; unsigned nbus; uint8_t internal_clocks;
+  const ShapeCutRule *rules; unsigned nrules;
+  const char *notes;         /* what this model shares with others and what is not covered */
+  const void *built;         /* owned by the table generator (shape65.c): the model's tables, built on first use */
+} ShapeModel;
+
+int shape_model_register(ShapeModel *m);          /* 0 on a duplicate name; the model must outlive the registry */
+ShapeModel *shape_model_find(const char *name);
+unsigned shape_model_count(void);
+ShapeModel *shape_model_at(unsigned i);
+void shape_model_select(const char *name_or_null); /* explicit selection (tests, hosts); NULL = follow the environment */
+ShapeModel *shape_model_current(void);            /* the selected model: select(), else SNESRECOMP_TIMING_REF, else "bsnes" */
+void shape_models_register_builtins(void);        /* shape_models_builtin.c: bsnes and fpga */
+
+unsigned shape_bus_clocks(const ShapeModel *m, uint32_t addr24, int fast);
+
+/* The generic edge generator: one cycle of a unit, in order (len in master clocks). */
+typedef struct ShapeCyc { uint8_t len, is_read, is_write, member_end; } ShapeCyc;
+/* Edge rows of the cycle list under the model's cut rules, sorted, with equal rows merged. Returns the count, or ~0u when `cap` is too
+ * small. *length = the body length. */
+unsigned shape_policy_edges(const ShapeModel *m, const ShapeCyc *cyc, unsigned n, QmEdge *out, unsigned cap, uint32_t *length);
+#endif

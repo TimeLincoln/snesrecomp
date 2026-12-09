@@ -905,6 +905,17 @@ echo "=== announce channel ==="
     -o "$OUT/announce_test"
 "$OUT/announce_test"
 
+echo "=== 65816 shape table with edges, per timing model (derived from interp816) ==="
+sed -n '/^uint32_t cpu_region_speed/,/^}/p' "$ROOT/runner/src/cpu_state.c" | sed '1i #include <stdint.h>\nint g_memsel;' > "$OUT/cpu_region_speed_copy.c"
+"$CC" -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter -O1 \
+    -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" \
+    "$ROOT/tests/interp816/shape65_test.c" "$OUT/cpu_region_speed_copy.c" \
+    "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
+    "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" \
+    -o "$OUT/shape65_test"
+"$OUT/shape65_test"
+
 echo "=== queue members (Rules 9-11 interface) ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 -DQM_CHECK=1 \
     -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" \

@@ -99,7 +99,22 @@ typedef enum QmShapeClass { QM_SHAPE_INSN = 0, QM_SHAPE_DMA, QM_SHAPE_HALT, QM_S
  * computes them. Lists are sorted by offset; an edge at offset == body length is the unit's end (not a split). */
 #define QM_EVENT_BIT(kind) (1ull << ((unsigned)(kind) - 0x80u))   /* kind in the QM_EVENT_* range */
 #define QM_ANY_EVENT (~0ull)
-typedef struct QmEdge { uint32_t offset; uint64_t cut_mask; } QmEdge;
+/* An edge row: `offset` is where an event of an allowed kind takes the bus (clocks from the body start); `back` is how far before `offset` its
+ * due time may lie and still be served by this row (the check point: a request seen at a cycle's end lands after the next cycle, so
+ * back = that cycle's length; 0 = the event takes effect at the check itself, the usual case). find_edge serves a point P with the first row
+ * allowed for the kind whose offset - back >= P. `flags`: QM_EDGE_*. */
+#define QM_EDGE_MEMBER_END   1u   /* the end of a member of a merged block (an instruction boundary) */
+#define QM_EDGE_RUNTIME      2u   /* offset assumes the runtime extras of earlier members resolve to none; exact only after resolution */
+#define QM_EDGE_BEFORE_ACCESS 4u  /* the event lands before the bus access of the cycle ending here (write cycles under bsnes' step order) */
+typedef struct QmEdge { uint32_t offset; uint64_t cut_mask; uint32_t back; uint32_t flags; } QmEdge;
+
+/* A merged block's member: a reference into the device's shape table, no timing. `shape_id` is the table's key (65816: opcode, mode,
+ * static extras); `rt_extras` the mask of extras only known at execution (the member's exact shape is looked up again from the same
+ * table with them). */
+typedef struct QmBlockMember { uint32_t shape_id; uint32_t pc; uint32_t rt_extras; } QmBlockMember;
+/* Where each member landed in a composition: its first cycle index, clock offset, cycle count; runtime = it has runtime extras. */
+typedef struct QmBlockLayout { uint32_t first_cycle, clock_offset, ncycles; uint8_t runtime; } QmBlockLayout;
+#define QM_COMPOSE_FAIL (~0u)
 
 typedef struct QmShapeTable {
   const char *name;                 /* e.g. "65816" */
@@ -114,6 +129,9 @@ typedef struct QmShapeTable {
   const QmEdge *(*edges)(const void *table, uint32_t key, unsigned extras, unsigned *n);
   /* The entry's length in master clocks (the body of a unit expanded from it). Needed to compose shapes (merged blocks). */
   uint32_t (*length)(const void *table, uint32_t key, unsigned extras);
+  /* Optional: compose the edges of a block's members from the table (cycle lists in sequence, with the table's own rules across member
+   * boundaries). NULL: qm_block_compose_edges concatenates the members' own edge lists. */
+  unsigned (*compose)(const void *table, const QmBlockMember *m, unsigned n, QmEdge *out, unsigned cap, uint64_t *length, QmBlockLayout *lay);
 } QmShapeTable;
 static inline const void *qm_shape_lookup(const QmShapeTable *t, uint32_t key, unsigned extras) { return t->lookup(t->table, key, extras); }
 
