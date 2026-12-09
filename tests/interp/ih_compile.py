@@ -1,0 +1,27 @@
+"""The interp harness's compile step (tests/interp/ih_compiled.c runs it): one harness program, as the bytes the S-CPU sees at $80:8000-$80:FFBF,
+through the real analyzer (--decode-graph), the front end and the new emitter (recompiler/newcore/emit.py) to a C module. The whole window is a
+tracked range, so code outside it is handed back and a write into it is seen (spec 8.2).
+
+usage: python3 -I ih_compile.py ROOT OUTDIR NAME PC24 E M X     (OUTDIR/rom.bin holds the window's 0x7FC0 bytes; writes OUTDIR/NAME.c)
+Facts are built once per OUTDIR's parent (shape65_facts.txt) and reused."""
+import os
+import sys
+
+root, out, name, pc24, e, m, x = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4], 16), int(sys.argv[5]), int(sys.argv[6]), int(sys.argv[7])
+sys.path[:0] = [os.path.join(root, "recompiler"), os.path.join(root, "tests", "newcore")]
+from newcore import emit, program as fp, shape_facts as sf   # noqa: E402
+import synth                                                    # noqa: E402
+
+WINDOW = 0x808000
+fdir = os.path.join(os.path.dirname(os.path.abspath(out)), "facts")
+ftxt = os.path.join(fdir, "shape65_facts.txt")
+facts = sf.parse(open(ftxt).read()) if os.path.isfile(ftxt) else sf.build(out_dir=fdir, root=root)
+with open(os.path.join(out, "rom.bin"), "rb") as fh:
+    win = fh.read()
+rom = synth.lorom({0x8000: win}, reset=pc24 & 0xFFFF if (pc24 >> 16) == 0 else 0x8000)
+man, graph = synth.analyze_with_graph(out, rom, roots=[f"{pc24:06X}:{m}:{x}"])
+prog = fp.build_program(man, graph, facts, vectors=fp.Vectors(reset=0), root_e={pc24: [e]})
+mod = emit.emit_module(prog, facts, emit.EmitOptions(name=name, rom_ranges=[(WINDOW, win)]))
+with open(os.path.join(out, name + ".c"), "w") as fh:
+    fh.write(mod.c)
+print(f"{name}: {mod.labels} labels, {mod.entries} entries, {mod.blocks} blocks, {mod.flagged} with per-model bodies")

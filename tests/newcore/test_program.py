@@ -158,3 +158,12 @@ def test_wait_loop_rows(tmp_path, facts):
     _, _, prog = run(tmp_path, facts, code)
     rows = prog.wait_loops[fp.VKey(0x8000, 1, 1, 1)]
     assert [(r.head.pc24, r.close.pc24, [rd.address for rd in r.reads]) for r in rows] == [(0x8002, 0x8005, [0x4212])]
+
+
+def test_declared_e_of_a_root_outside_bank_0(tmp_path, facts):
+    # a root outside bank 0 is native only unless its E is declared (root_e): the harness's programs run at $80:8000 in emulation mode
+    code = {0x8000: bytes([NOP, 0x80, 0xFD])}
+    _, _, prog = run(tmp_path, facts, code, roots=["808000:1:1"])
+    assert fp.VKey(0x808000, 1, 1, 0) in prog.variants and fp.VKey(0x808000, 1, 1, 1) not in prog.variants
+    _, _, prog = run(tmp_path / "e", facts, code, roots=["808000:1:1"], root_e={0x808000: [1]})
+    assert fp.VKey(0x808000, 1, 1, 1) in prog.variants and fp.VKey(0x808000, 1, 1, 0) not in prog.variants

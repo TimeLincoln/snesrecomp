@@ -4,9 +4,9 @@
  * returns its trace (the published log, the bus accesses with values, the CPU state at every instruction edge). ih_tier_compare() compares two traces
  * entry by entry and edge by edge and says where the first difference is.
  *
- * Backends: the interpreted tier (the fixture: core_scpu on interp816) and the COMPILED tier, ih_backend_compiled(), which is a STUB until the new emitter
- * exists: ih_compiled_stub.c defines it as a stand-in that runs the interpreter again on a separate instance, and says so (is_stub). When the emitter's
- * backend arrives, that one file is replaced by a function that compiles the program and runs it; no test changes. Planted-difference backends (ih_plant)
+ * Backends: the interpreted tier (the fixture: core_scpu on interp816) and the COMPILED tier, ih_backend_compiled() (ih_compiled.c): the program compiled
+ * by the new emitter (recompiler/newcore/emit.py) and run as native code, the interpreter making the steps the module hands back. (Its first form was a
+ * stub that ran the interpreter again; is_stub stays for such stand-ins.) Planted-difference backends (ih_plant)
  * wrap a backend and change one thing in its trace, to prove the comparison sees it. */
 #ifndef IH_TIER_H
 #define IH_TIER_H
@@ -36,7 +36,7 @@ typedef struct IhTierBackend {
   int (*run)(const struct IhTierBackend *self, const IhProgram *prog, IhTrace *out);   /* 1 ok (also when the trace holds a core failure) */
 } IhTierBackend;
 const IhTierBackend *ih_backend_interpreted(void);
-const IhTierBackend *ih_backend_compiled(void);    /* ih_compiled_stub.c */
+const IhTierBackend *ih_backend_compiled(void);    /* ih_compiled.c: the new emitter's tier */
 void ih_trace_free(IhTrace *t);
 
 typedef struct IhDiff { int differs; char what[480]; unsigned entry, point; } IhDiff;

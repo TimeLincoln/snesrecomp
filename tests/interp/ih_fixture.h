@@ -72,6 +72,14 @@ int ih_script_halt(Ih *h, IhHalt kind, uint64_t due, unsigned work);   /* work: 
 
 int ih_step(Ih *h);                        /* one instruction or interrupt entry, published through the scheduler; 0 on a core failure */
 int ih_run(Ih *h, unsigned nsteps);
+/* A step made by another tier (the compiled one, tests/interp/ih_compiled.c): ih_step_begin at the instruction's start (its first log entry and
+ * PB:PC), ih_step_end after its publication (the log converted, the edge's point taken); 0 on a core failure since the begin. ih_step is
+ * begin + core_scpu_step + end. The core objects, for a backend that drives them itself: */
+void ih_step_begin(Ih *h);
+int ih_step_end(Ih *h);
+CoreSched *ih_sched(Ih *h);
+CoreScpu *ih_scpu(Ih *h);
+CoreMember *ih_member(Ih *h);
 int ih_run_until(Ih *h, uint64_t clock);
 
 unsigned ih_nentries(const Ih *h);

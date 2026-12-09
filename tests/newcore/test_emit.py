@@ -1,0 +1,94 @@
+"""The new emitter (recompiler/newcore/emit.py; designs/new-emitter.md). Structure only: the behavior proof is the interp harness's tier test
+(tests/interp/interp_harness_tier_test.c), which compiles programs with this emitter and compares them with the interpreter entry by entry.
+Here: the mirrored interp816 tables equal the C source, a module names no timing number and none of the old runtime, it is deterministic,
+every member is a label with an entry row, and the behavior traits cover the facts' models. Synthetic programs only."""
+import os
+import re
+import shutil
+
+import pytest
+
+from newcore import emit
+from newcore import program as fp
+from newcore import shape_facts as sf
+
+import synth
+
+ROOT = synth.ROOT
+
+
+def _c_table(name: str) -> dict:
+    src = open(os.path.join(ROOT, "runner", "src", "snes", "interp816.c")).read()
+    body = src[src.index(f"static const uint8_t {name}[256] = {{"):]
+    body = body[:body.index("};")]
+    return {int(a, 16): int(b) for a, b in re.findall(r"\[0x([0-9a-fA-F]+)\]=(\d+)", body)}
+
+
+def test_mirrored_tables_are_interp816s():
+    assert emit.IDLE_AFTER_OPCODE == _c_table("kIdleAfterOpcode")
+    assert emit.IDLE_IRQ == frozenset(k for k, v in _c_table("kIdleIrq").items() if v)
+    assert emit.IDLE_AT_END == _c_table("kIdleAtEnd")
+
+
+def test_behavior_traits_cover_the_behavior_includes():
+    inc = os.path.join(ROOT, "runner", "src", "snes")
+    for f in os.listdir(inc):
+        m = re.match(r"interp816_behavior_(\w+)\.inc$", f)
+        if m:
+            assert m.group(1) in emit.BEHAVIOR_TRAITS, f"{f}: a behavior variant the emitter has no traits for"
+
+
+@pytest.fixture(scope="module")
+def facts(tmp_path_factory):
+    return sf.build(out_dir=str(tmp_path_factory.mktemp("facts")))
+
+
+CODE = {0x8000: bytes([0x78, 0x18, 0xFB, 0xC2, 0x30, 0xA9, 0x34, 0x12, 0x20, 0x20, 0x80, 0xE2, 0x20, 0xEE, 0x00, 0x02, 0xB1, 0x10, 0x91, 0x12,
+                       0xA1, 0x05, 0x06, 0x30, 0xD0, 0xEB, 0xDB]),
+        0x8020: bytes([0xE2, 0x20, 0xA5, 0x10, 0xD0, 0x02, 0x85, 0x12, 0x06, 0x30, 0xC2, 0x20, 0x60])}
+
+
+def _module(tmp, facts, name="ce_t"):
+    man, graph = synth.analyze_with_graph(tmp, synth.lorom(CODE))
+    prog = fp.build_program(man, graph, facts, vectors=fp.Vectors(reset=0x8000))
+    return prog, emit.emit_module(prog, facts, emit.EmitOptions(name=name))
+
+
+@pytest.mark.skipif(synth.analyzer_path() is None, reason="needs the analyzer binary")
+@pytest.mark.skipif(shutil.which("gcc") is None, reason="needs gcc")
+def test_module_structure(tmp_path, facts):
+    prog, mod = _module(tmp_path / "a", facts)
+    members = sum(len(b.members) for v in prog.blocks.values() for b in v)
+    assert mod.labels == members and mod.entries > 0 and mod.blocks == sum(len(v) for v in prog.blocks.values())
+    c = mod.c
+    for n in range(mod.labels):
+        assert f"\nL{n}: " in c
+    # I1: no timing number, no clock arithmetic, no old runtime
+    for banned in ("shape_bus_clocks", "internal_clocks", "cpu_region_speed", "g_cycles", "master_clock", "ADD_CYCLES", "cpu_state", "g_cpu",
+                   "RtlRead", "RtlWrite", "WramPtr", "snes_cycles"):
+        assert banned not in c, banned
+    assert "CE_EDGE(x" in c and "ce_end(x)" in c and "core_bridge" not in c.split("const CeModule")[0].split("_run(")[1]
+    # the edge compare is the only clock read in the bodies (I8)
+    body = c[c.index("_run(CeCtx"):]
+    assert body.count("ce_clock") == 0 and body.count("CE_EDGE(") == mod.labels
+
+
+@pytest.mark.skipif(synth.analyzer_path() is None, reason="needs the analyzer binary")
+@pytest.mark.skipif(shutil.which("gcc") is None, reason="needs gcc")
+def test_deterministic_and_compiles(tmp_path, facts):
+    _, a = _module(tmp_path / "a", facts)
+    _, b = _module(tmp_path / "b", facts)
+    assert a.c == b.c
+    src = tmp_path / "m.c"
+    src.write_text(a.c)
+    inc = [f"-I{os.path.join(ROOT, 'runner', 'src', d)}" for d in ("snes", "snes/queue", "core")]
+    import subprocess
+    subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-label", "-DSNESRECOMP_NEW_CORE", *inc,
+                    "-c", str(src), "-o", str(tmp_path / "m.o")], check=True)
+
+
+def test_unknown_behavior_model_is_an_error():
+    class F:
+        models = [type("M", (), {"name": "nosuch"})()]
+    with pytest.raises(ValueError):
+        emit.emit_module(fp.Program(), F())

@@ -1,7 +1,10 @@
-/* interp harness: the tier-equality scaffold (spec I6). Programs run on the interpreted tier and on the compiled tier's backend (a STUB until the emitter
- * exists, ih_compiled_stub.c), and the traces are compared entry by entry and edge by edge. Two parts:
- *   equal     a set of programs (a hand-written stream, random instruction streams, streams with scripted IRQ/NMI/refresh/HDMA), on every model pair: the tiers
- *             agree; with the stub this is trivial and the output says so
+/* interp harness: tier equality (spec I6). Programs run on the interpreted tier and on the compiled tier (the new emitter's, ih_compiled.c), and the
+ * traces are compared entry by entry and edge by edge. Parts:
+ *   equal     a set of programs (a hand-written stream, random instruction streams, streams with scripted IRQ/NMI/refresh/HDMA), on every model pair
+ *   coverage  every opcode that is not a transfer, interrupt, wait, move or mode change, per (E, M, X) and D.l zero / nonzero, emulation-mode stack and
+ *             direct-page wraps included, on each behavior model: all of it compiled
+ *   hand-back the tiers hand over to each other at every instruction edge, both ways, and every exit path of the compiled code hands back at
+ *             the right edge with the interpreter's state and log (designs/new-emitter.md §5); the bridge's hand-overs fail loudly or refuse
  *   planted   the comparison catches a planted difference of each kind (a length, a start, an address, an access type, a dropped or extra cycle, a register, a
  *             flag, an edge clock, a bus value, the idleIRQ variant flag) at the first, a middle and the last position, and reports it at that position */
 #include <stdio.h>
@@ -9,6 +12,8 @@
 #include <string.h>
 #include "ih_tier.h"
 #include "ih_util.h"
+#include "ih_compiled.h"
+#include "core_bridge.h"
 
 static const uint8_t k_hand[] = {
   0x18, 0xfb, 0x58, 0xc2, 0x30, 0xa9, 0x34, 0x12, 0x8f, 0x00, 0x01, 0x7e, 0xa2, 0x05, 0x00, 0x9f, 0x00, 0x02, 0x7e, 0x1a, 0xca, 0xd0, 0xf8,
@@ -35,28 +40,244 @@ static void make_programs(IhProgram *pr, const char *beh, const char *tim) {
   }
 }
 
+/* ---- tier hand-back (designs/new-emitter.md §5): mixed runs at every edge, every exit path, the bridge's hand-overs ---- */
+static void place(uint8_t *buf, unsigned n, uint32_t at, const uint8_t *b, unsigned nb) { for (unsigned i = 0; i < nb && at - 0x8000 + i < n; i++) buf[at - 0x8000 + i] = b[i]; }
+/* an unproven call: the callee drops its return and returns to code the analyzer never saw ($80:9000, the background's NOPs): no entry there */
+static uint8_t g_call[0x30];
+/* a store onto tracked code: INX at $80:800A becomes INY; the compiled member must not run again */
+static const uint8_t k_write[] = { 0xa9, 0xc8, 0x8f, 0x0a, 0x80, 0x80, 0xea, 0xea, 0xea, 0xea, 0xe8, 0x80, 0xf3 };
+/* interpreter-reason code: XCE with the carry unknown to the analyzer (e_unknown: it and what follows are interpreted); SEI before it is compiled.
+ * (A loop back over the XCE would make the whole variant interpreted.) */
+static const uint8_t k_lle[] = { 0x78, 0xfb, 0xea, 0x80, 0xfe };   /* SEI; XCE; NOP; BRA * */
+/* a mode change the static successor does not have: PLP of a byte pulled from memory (native mode) */
+static const uint8_t k_plp[] = { 0xa9, 0x00, 0x48, 0x28, 0xea, 0xa9, 0x30, 0x48, 0x28, 0xea, 0x80, 0xf2 };
+
+static IhProgram exit_program(int which, const char *beh, const char *tim) {
+  IhProgram p; memset(&p, 0, sizeof p);
+  p.behavior = beh; p.timing = tim; p.regs = start_regs(); p.load_addr = 0x808000; p.nsteps = 120; p.bg_fill = 1; p.bg = 0xea;
+  switch (which) {
+  case 0: {
+    static const uint8_t main_[] = { 0x20, 0x10, 0x80, 0xe8, 0x20, 0x20, 0x80, 0x80, 0xf7 };
+    static const uint8_t sub1[] = { 0xc8, 0x60 };
+    static const uint8_t sub2[] = { 0x68, 0x68, 0xa9, 0x8f, 0x48, 0xa9, 0xff, 0x48, 0x60 };
+    memset(g_call, 0xea, sizeof g_call);
+    place(g_call, sizeof g_call, 0x8000, main_, sizeof main_); place(g_call, sizeof g_call, 0x8010, sub1, sizeof sub1); place(g_call, sizeof g_call, 0x8020, sub2, sizeof sub2);
+    p.name = "unproven call, landing without an entry"; p.code = g_call; p.ncode = sizeof g_call; break;
+  }
+  case 1: p.name = "store onto tracked code"; p.code = k_write; p.ncode = sizeof k_write; break;
+  case 2: p.name = "interpreter-reason code"; p.code = k_lle; p.ncode = sizeof k_lle; break;
+  default: p.name = "PLP of an unknown byte"; p.code = k_plp; p.ncode = sizeof k_plp; p.regs.e = false; p.regs.mf = p.regs.xf = true; break;
+  }
+  return p;
+}
+
+static int compare_runs(IhCount *cnt, const IhTierBackend *ref, const IhTierBackend *cmp, const IhProgram *p, const char *what) {
+  IhTrace a, b; IhDiff d;
+  if (!ref->run(ref, p, &a) || !cmp->run(cmp, p, &b)) { IH_DEPART(cnt, "%s (%s): backend failed: %s", p->name, what, b.err); return 0; }
+  ih_tier_compare(&a, &b, &d);
+  IH_EXPECT(cnt, !d.differs && a.err[0] == 0, "%s [%s x %s] %s: tiers differ: %s", p->name, p->behavior, p->timing, what, d.what);
+  ih_trace_free(&a); ih_trace_free(&b);
+  return !d.differs;
+}
+
+static void bridge_handovers(IhCount *cnt) {
+  /* SEI and CLI published without the I flag they started with: a loud failure; with it: published */
+  for (int op = 0; op < 2; op++) {
+    for (int handed = 0; handed < 2; handed++) {
+      Ih *h = ih_new("bsnes", "bsnes"); ih_reset(h);
+      const uint8_t code = op ? 0x58 : 0x78;
+      ih_load(h, 0x808000, &code, 1);
+      IhRegs r = start_regs(); r.i = true; ih_set_regs(h, &r);
+      CoreBridge b; core_bridge_init(&b, ih_sched(h), ih_member(h), ih_scpu(h));
+      const uint8_t type[2] = { CORE_ACC_READ, CORE_ACC_IDLE }, fast[2] = { 0, 0 }; const uint32_t addr[2] = { 0x808000, 0 };
+      if (handed) core_bridge_set_irq_mask(&b, 1);
+      const uint64_t end = core_bridge_publish_insn_cycles(&b, S65_KEY(code, 0, S65_CLS_INSN, 0), 0, type, addr, fast, 2);
+      if (handed) IH_EXPECT(cnt, end != 0 && ih_error(h)[0] == 0, "%s with the I flag handed: not published (%s)", op ? "CLI" : "SEI", ih_error(h));
+      else IH_EXPECT(cnt, end == 0 && ih_error(h)[0] != 0, "%s without the I flag handed: did not fail loudly", op ? "CLI" : "SEI");
+      ih_free(h);
+    }
+  }
+  /* a block whose MEMSEL changed since it started (a member wrote $420D) is refused, nothing published; the right MEMSEL publishes; without one the
+   * block is composed at the S-CPU's MEMSEL (the bridge contract: the compiled code always hands it, ce_end_slow / publish_merged) */
+  for (int k = 0; k < 3; k++) {
+    Ih *h = ih_new("bsnes", "bsnes"); ih_reset(h);
+    const uint8_t code = 0xea; ih_load(h, 0x808000, &code, 1);
+    IhRegs r = start_regs(); ih_set_regs(h, &r); ih_set_fast(h, 1);
+    CoreBridge b; core_bridge_init(&b, ih_sched(h), ih_member(h), ih_scpu(h));
+    QmBlockMember mem = { S65_KEY(0xea, 0, S65_CLS_INSN, 0), 0x808000, 0 };
+    QmBlockDef def = { QM_BLK_AOT_ROM, QM_BLKV_NONE, 0, &mem, 1 };
+    QmBlockUnit blk; QmEdge edge[64];
+    if (k == 0) core_bridge_set_memsel(&b, 0);
+    if (k == 1) core_bridge_set_memsel(&b, 1);
+    const size_t before = ih_scpu(h)->log.count;
+    const uint64_t end = core_bridge_publish_block(&b, &blk, &def, edge, 64);
+    if (k == 0) IH_EXPECT(cnt, end == 0 && ih_scpu(h)->log.count == before, "a block with a wrong MEMSEL handed: not refused");
+    else IH_EXPECT(cnt, end != 0, "a block with %s MEMSEL: refused", k == 1 ? "the right" : "no");
+    ih_free(h);
+  }
+}
+
+static int hand_back(const IhTierBackend *ref, const IhTierBackend *cmp) {
+  static const char *const hp[][2] = { { "bsnes", "bsnes" }, { "fpga", "fpga" }, { "mesence", "mesence" } };
+  int rc = 0;
+  /* (a) mixed runs: compiled -> interpreted and interpreted -> compiled at every edge; each equals the pure interpreted run */
+  for (unsigned pi = 0; pi < sizeof hp / sizeof *hp; pi++) {
+    if (!strcmp(hp[pi][0], "mesence") && !ih_have_mesence_behavior()) continue;
+    IhCount cnt = { 0, 0 };
+    IhProgram pr[NPROG]; make_programs(pr, hp[pi][0], hp[pi][1]);
+    for (unsigned i = 0; i < NPROG; i++) {
+      IhTrace a; ref->run(ref, &pr[i], &a);
+      unsigned bad = 0;
+      for (int dir = 0; dir < 2; dir++) {
+        for (unsigned at = 0; at <= pr[i].nsteps; at++) {
+          ih_compiled_set_mix((IhMix){ dir ? IH_MIX_INTERP_FIRST : IH_MIX_COMPILED_FIRST, at, 0 });
+          IhTrace b; IhDiff d;
+          cmp->run(cmp, &pr[i], &b);
+          ih_tier_compare(&a, &b, &d);
+          if (d.differs && bad++ < 3) IH_DEPART(&cnt, "%s [%s x %s] %s at edge %u: %s", pr[i].name, hp[pi][0], hp[pi][1], dir ? "interpreted -> compiled" : "compiled -> interpreted", at, d.what);
+          else IH_EXPECT(&cnt, !d.differs, "%s: mixed run differs", pr[i].name);
+          ih_trace_free(&b);
+        }
+      }
+      ih_trace_free(&a);
+    }
+    ih_compiled_set_mix((IhMix){ IH_MIX_NONE, 0, 0 });
+    ih_report("tier hand-back: mixed at every edge", hp[pi][0], hp[pi][1], &cnt);
+    rc |= cnt.departures != 0;
+  }
+  /* (b) every exit path: the run equals the interpreted one, and the exit was taken */
+  for (unsigned pi = 0; pi < sizeof hp / sizeof *hp; pi++) {
+    if (!strcmp(hp[pi][0], "mesence") && !ih_have_mesence_behavior()) continue;
+    IhCount cnt = { 0, 0 };
+    static const int want[4] = { CE_EXIT_NO_ENTRY, CE_EXIT_CODE_WRITE, CE_EXIT_INTERP, -1 };
+    for (int w = 0; w < 4; w++) {
+      IhProgram p = exit_program(w, hp[pi][0], hp[pi][1]);
+      ih_compiled_reset_stats();
+      compare_runs(&cnt, ref, cmp, &p, "exit path");
+      const IhCompiledStats *st = ih_compiled_stats();
+      IH_EXPECT(&cnt, st->compiled_steps > 0, "%s: nothing ran compiled", p.name);
+      if (want[w] >= 0) IH_EXPECT(&cnt, st->exits[want[w]] > 0, "%s: no \"%s\" exit", p.name, ce_exit_name(want[w]));
+      if (w == 1) IH_EXPECT(&cnt, st->no_entry > 0, "%s: the changed code was entered compiled again (generation check)", p.name);
+    }
+    /* an interrupt to take: handed back at the edge */
+    IhProgram pr[NPROG]; make_programs(pr, hp[pi][0], hp[pi][1]);
+    ih_compiled_reset_stats();
+    compare_runs(&cnt, ref, cmp, &pr[1], "interrupt");
+    IH_EXPECT(&cnt, ih_compiled_stats()->exits[CE_EXIT_INTERRUPT] > 0, "%s: no interrupt exit", pr[1].name);
+    /* merged block publication (ce_block_try) is not proven equal yet and is off (designs/new-emitter.md, build status): not tested here */
+    ih_compiled_set_mix((IhMix){ IH_MIX_NONE, 0, 0 });
+    ih_report("tier hand-back: exit paths", hp[pi][0], hp[pi][1], &cnt);
+    rc |= cnt.departures != 0;
+  }
+  /* (c) the bridge's hand-overs */
+  {
+    IhCount cnt = { 0, 0 };
+    bridge_handovers(&cnt);
+    ih_report("tier hand-back: bridge hand-overs", "bsnes", "bsnes", &cnt);
+    rc |= cnt.departures != 0;
+  }
+  return rc;
+}
+
+/* ---- opcode coverage: every opcode that is not a transfer, interrupt, wait, move or mode change, in one straight-line program per (E, M, X) and
+ * D.l zero / nonzero, entry by entry (the random streams are mostly interpreted: the analyzer keeps most of them lle_only) ---- */
+static const uint8_t k_oplen[256] = {   /* operand bytes by addressing mode (recompiler/newcore/ops65.py); 9: M-width immediate, 8: X-width */
+  1,1,1,1,1,1,1,1,0,9,0,0,2,2,2,3,1,1,1,1,1,1,1,1,0,2,0,0,2,2,2,3,2,1,3,1,1,1,1,1,0,9,0,0,2,2,2,3,1,1,1,1,1,1,1,1,0,2,0,0,2,2,2,3,0,1,1,1,2,1,1,1,0,9,0,0,2,2,2,3,
+  1,1,1,1,2,1,1,1,0,2,0,0,3,2,2,3,0,1,2,1,1,1,1,1,0,9,0,0,2,2,2,3,1,1,1,1,1,1,1,1,0,2,0,0,2,2,2,3,1,1,2,1,1,1,1,1,0,9,0,0,2,2,2,3,1,1,1,1,1,1,1,1,0,2,0,0,2,2,2,3,
+  8,1,8,1,1,1,1,1,0,9,0,0,2,2,2,3,1,1,1,1,1,1,1,1,0,2,0,0,2,2,2,3,8,1,1,1,1,1,1,1,0,9,0,0,2,2,2,3,1,1,1,1,1,1,1,1,0,2,0,0,2,2,2,3,8,1,1,1,1,1,1,1,0,9,0,0,2,2,2,3,
+  1,1,1,1,2,1,1,1,0,2,0,0,2,2,2,3 };
+static int cover_excluded(unsigned op) {
+  static const uint8_t ex[] = { 0x00, 0x02, 0xcb, 0xdb, 0xfb, 0x28, 0xc2, 0xe2, 0x44, 0x54, 0x40, 0x60, 0x6b, 0x4c, 0x6c, 0x7c, 0x5c, 0xdc, 0x20, 0xfc, 0x22,
+                                0x10, 0x30, 0x50, 0x70, 0x90, 0xb0, 0xd0, 0xf0, 0x80, 0x82 };
+  for (unsigned i = 0; i < sizeof ex; i++) if (ex[i] == op) return 1;
+  return 0;
+}
+static uint8_t g_cover[1200];
+static IhProgram cover_program(int e, int m, int x, uint16_t dp, const char *beh, const char *tim, unsigned *ninsn) {
+  IhProgram p; memset(&p, 0, sizeof p);
+  unsigned n = 0, k = 0;
+  if (!e) { g_cover[n++] = 0x18; g_cover[n++] = 0xfb; g_cover[n++] = 0xc2; g_cover[n++] = 0x30; g_cover[n++] = 0xe2; g_cover[n++] = (uint8_t)((m ? 0x20 : 0) | (x ? 0x10 : 0)); k = 4; }
+  const unsigned body = n;
+  for (unsigned op = 0; op < 256; op++) {
+    if (cover_excluded(op)) continue;
+    unsigned len = k_oplen[op];
+    if (len == 9) len = (e || m) ? 1 : 2;
+    if (len == 8) len = (e || x) ? 1 : 2;
+    g_cover[n++] = (uint8_t)op;
+    const int dpish = len == 1;
+    for (unsigned i = 0; i < len; i++) g_cover[n++] = (uint8_t)(len == 3 ? (i == 0 ? 0x00 : i == 1 ? 0x03 : 0x7e) : len == 2 ? (i == 0 ? 0x00 : 0x02) : (dpish ? 0x10 : 0));
+    k++;
+  }
+  g_cover[n++] = 0x4c; g_cover[n++] = (uint8_t)body; g_cover[n++] = 0x80;
+  k++;
+  p.name = "opcode coverage"; p.behavior = beh; p.timing = tim; p.regs = start_regs(); p.regs.dp = dp; p.regs.x = 0xf8;
+  if (e) { p.regs.sp = 0x100; if (!dp) p.regs.dp = 0x100; }   /* emulation mode: the stack wraps in page 1 and dp,X wraps in the direct page */
+  p.load_addr = 0x808000; p.code = g_cover; p.ncode = n;
+  p.bg_fill = 1; p.bg = 0x00; p.nsteps = k + 20;
+  *ninsn = k;
+  return p;
+}
+static int opcode_coverage(const IhTierBackend *ref, const IhTierBackend *cmp) {
+  static const char *const cp[][2] = { { "bsnes", "bsnes" }, { "fpga", "fpga" }, { "mesence", "mesence" } };
+  static const int modes[5][3] = { { 1, 1, 1 }, { 0, 1, 1 }, { 0, 0, 1 }, { 0, 1, 0 }, { 0, 0, 0 } };
+  int rc = 0;
+  for (unsigned pi = 0; pi < sizeof cp / sizeof *cp; pi++) {
+    if (!strcmp(cp[pi][0], "mesence") && !ih_have_mesence_behavior()) continue;
+    IhCount cnt = { 0, 0 };
+    for (unsigned md = 0; md < 5; md++) {
+      for (int d = 0; d < 2; d++) {
+        unsigned ninsn;
+        IhProgram p = cover_program(modes[md][0], modes[md][1], modes[md][2], d ? 0x0123 : 0, cp[pi][0], cp[pi][1], &ninsn);
+        ih_compiled_reset_stats();
+        IhTrace a, b; IhDiff dd;
+        ref->run(ref, &p, &a); cmp->run(cmp, &p, &b);
+        ih_tier_compare(&a, &b, &dd);
+        IH_EXPECT(&cnt, !dd.differs && a.err[0] == 0, "opcode coverage E%d M%d X%d D=%04x: tiers differ: %s (err \"%s\") at edge %u, instruction %06x", modes[md][0], modes[md][1], modes[md][2],
+                  d ? 0x123 : 0, dd.what, a.err, dd.point, dd.point < a.npoint ? a.point[dd.point].pc24 : 0);
+        IH_EXPECT(&cnt, ih_compiled_stats()->compiled_steps >= ninsn, "opcode coverage E%d M%d X%d: only %llu of %u steps compiled", modes[md][0], modes[md][1], modes[md][2],
+                  (unsigned long long)ih_compiled_stats()->compiled_steps, ninsn);
+        ih_trace_free(&a); ih_trace_free(&b);
+      }
+    }
+    ih_report("tier opcode coverage", cp[pi][0], cp[pi][1], &cnt);
+    rc |= cnt.departures != 0;
+  }
+  return rc;
+}
+
 static int run_one(const IhTierBackend *be, const IhProgram *p, IhTrace *t) { return be->run(be, p, t); }
 
 int main(void) {
-  static const char *const pairs[][2] = { { "bsnes", "bsnes" }, { "fpga", "fpga" }, { "bsnes", "fpga" }, { "fpga", "bsnes" }, { "bsnes", "mesence" } };
+  static const char *const pairs[][2] = { { "bsnes", "bsnes" }, { "fpga", "fpga" }, { "bsnes", "fpga" }, { "fpga", "bsnes" }, { "bsnes", "mesence" },
+                                          { "mesence", "mesence" } };
   const IhTierBackend *ref = ih_backend_interpreted(), *cmp = ih_backend_compiled();
   int rc = 0;
   printf("interp harness tier: reference \"%s\"; compared \"%s\"%s\n", ref->name, cmp->name, cmp->is_stub ? " [STUB: the emitter's backend is not present; equality below is trivial and proves only the scaffold]" : "");
 
   /* equal */
   for (unsigned pi = 0; pi < sizeof pairs / sizeof *pairs; pi++) {
+    if (!strcmp(pairs[pi][0], "mesence") && !ih_have_mesence_behavior()) { printf("interp harness tier equal [behavior=mesence]: skipped (no mesence behavior in this build)\n"); continue; }
     IhProgram pr[NPROG]; make_programs(pr, pairs[pi][0], pairs[pi][1]);
     IhCount cnt = { 0, 0 };
     for (unsigned i = 0; i < NPROG; i++) {
       IhTrace a, b; IhDiff d;
       if (!run_one(ref, &pr[i], &a) || !run_one(cmp, &pr[i], &b)) { IH_DEPART(&cnt, "%s: backend failed to run: %s", pr[i].name, a.err); continue; }
       ih_tier_compare(&a, &b, &d);
-      IH_EXPECT(&cnt, !d.differs && a.nentry > 100 && a.err[0] == 0, "%s [%s x %s]: tiers differ: %s (err \"%s\", %u entries)", pr[i].name, pairs[pi][0], pairs[pi][1], d.what, a.err, a.nentry);
+      /* the mesence behavior's interpreter has a gap of its own on some streams (a core failure in the reference tier): the tiers must still agree,
+       * failure included, and it is printed */
+      const int ref_gap = a.err[0] && !strcmp(pairs[pi][0], "mesence") && !d.differs;
+      if (ref_gap) printf("  note: %s [%s x %s]: the interpreted tier fails (\"%s\"); the compiled tier fails the same way\n", pr[i].name, pairs[pi][0], pairs[pi][1], a.err);
+      IH_EXPECT(&cnt, ref_gap || (!d.differs && a.nentry > 100 && a.err[0] == 0), "%s [%s x %s]: tiers differ: %s (err \"%s\", %u entries)", pr[i].name, pairs[pi][0], pairs[pi][1], d.what, a.err, a.nentry);
       ih_trace_free(&a); ih_trace_free(&b);
     }
     ih_report("tier equal", pairs[pi][0], pairs[pi][1], &cnt);
+    if (!cmp->is_stub) printf("  compiled steps %llu, interpreted (hand-back) steps %llu\n", (unsigned long long)ih_compiled_stats()->compiled_steps, (unsigned long long)ih_compiled_stats()->interp_steps);
+    ih_compiled_reset_stats();
     rc |= cnt.departures != 0;
   }
+
+  if (!cmp->is_stub) rc |= opcode_coverage(ref, cmp);
+  if (!cmp->is_stub) rc |= hand_back(ref, cmp);
 
   /* planted */
   {
@@ -68,7 +289,7 @@ int main(void) {
       const unsigned span = is_pt ? base.npoint : (k == IH_PLANT_BUSVALUE ? base.nbus : base.nentry);
       const unsigned where[3] = { 0, span / 2, span - 1 };
       for (unsigned w = 0; w < 3; w++) {
-        IhPlanted pl; ih_plant(&pl, ref, (IhPlantKind)k, where[w]);
+        IhPlanted pl; ih_plant(&pl, cmp, (IhPlantKind)k, where[w]);   /* planted into the compiled tier's trace */
         IhTrace t; IhDiff d;
         pl.base.run(&pl.base, &pr[1], &t);
         ih_tier_compare(&base, &t, &d);
