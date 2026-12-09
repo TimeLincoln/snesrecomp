@@ -14,6 +14,7 @@
 #include "core_sched.h"
 #include "snes/snes.h"
 #include "snes/cart.h"
+#include "snes/joypad.h"
 
 /* ---- the run's core_fail: the first message is kept, the run stops at the next instruction edge ---- */
 static char s_fail[200];
@@ -178,6 +179,11 @@ int core_run_field(CoreRunSession *ss) {
   }
   r->steps = r->compiled_steps + r->interp_steps;
   return !s_failed;
+}
+
+void core_run_set_input(CoreRunSession *ss, uint32_t inputs) {
+  const uint16_t w[2] = { joypad_auto_read_word((uint16_t)(inputs & 0xfff)), joypad_auto_read_word((uint16_t)(inputs >> 12 & 0xfff)) };
+  core_board_set_pads(ss->b, w, core_log_clock(&ss->c->log));
 }
 
 void core_run_close(CoreRunSession *ss) {

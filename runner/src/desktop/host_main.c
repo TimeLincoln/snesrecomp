@@ -4655,9 +4655,11 @@ static bool HostWindowCreate(const SnesDesktopHostGame *game, bool capture_mode,
  * capture) and the host clock's lockstep pacing. A field's picture arrives
  * inside the core_run_field that runs it, so the window shows that field. The capture
  * flags work as for a title (--capture-out, --exit-at-frame, ...): capture
- * mode presents to the hidden canvas, unpaced. Not yet: input to the guest,
- * audio output, save states, rewind, run-ahead, netplay, scripts, the debug
- * server, mods and Lua, the launcher (the ROM is the positional path). */
+ * mode presents to the hidden canvas, unpaced. Input: the keyboard, gamepads
+ * and --input-script build the title loop's word for pads 1 and 2, set before
+ * each field (core_run_set_input). Not yet: save states, rewind, run-ahead,
+ * netplay, Lua and debug-server input, mods, seats 3+, the launcher (the ROM
+ * is the positional path). */
 static CoreRunHostArgs g_new_core_args;
 static CoreRunResult g_new_core_result;   /* the session's result, after it closed */
 static unsigned g_new_core_picture;       /* the field whose picture is in g_my_pixels (0: none yet) */
@@ -4717,6 +4719,8 @@ static int NewCoreSessionMain(const SnesrecompHostArgs *args, bool capture_mode,
     while (running && !HeadlessCapture_Failed()) {
       SDL_Event event;
       while (SDL_PollEvent(&event)) {
+        if (HandleDeviceEvent(&event))   /* gamepads, joysticks and the mouse, as the title loop */
+          continue;
         switch (event.type) {
         case SDL_QUIT: running = false; exit_reason = "SDL_QUIT event"; break;
         case SDL_KEYDOWN:
@@ -4737,6 +4741,13 @@ static int NewCoreSessionMain(const SnesrecompHostArgs *args, bool capture_mode,
         continue;
       }
       const double started = MonotonicSeconds();
+      /* the guest's controllers: the keyboard, the gamepads and --input-script, as the title loop builds its word (seats 1 and 2: the
+       * board's two pads); set before the field, so its auto-joypad read and latches take it */
+      PollLocalControls(snesrecomp_sdl_get_keyboard_state());
+      uint32 inputs = OverlayNavInputs() | (g_gamepad[1].axis_buttons << 12);
+      inputs |= HeadlessCapture_InputWord(frame + 1);
+      HeadlessCapture_RecordInput(frame + 1, inputs);
+      core_run_set_input(s, inputs);
       if (!core_run_field(s)) { exit_reason = "core_fail"; break; }
       g_present_frame = ++frame;
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
@@ -6463,9 +6474,11 @@ static void HandleCommand(uint32 j, bool pressed) {
     switch (j) {
     case kKeys_Fullscreen: case kKeys_WindowBigger: case kKeys_WindowSmaller:
     case kKeys_DisplayPerf: case kKeys_Screenshot:
-      break; /* Presentation controls; the session has no input, audio or states yet. */
+      break; /* Presentation controls */
     default:
-      return;
+      if (j >= kKeys_Controls && j <= kKeys_ControlsP2_Last)
+        break; /* pads 1 and 2: the board's controllers (core_run_set_input) */
+      return;  /* no save states, seats 3+, or the other hotkeys in the session yet */
     }
   }
 

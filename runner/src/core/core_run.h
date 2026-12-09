@@ -104,6 +104,11 @@ CoreRunSession *core_run_open(const uint8_t *rom, size_t len, const CoreRunOpts 
  * that runs the field (the field end brings the PPU to the S-CPU's clock): a host presenting after each call shows that field, no field of
  * latency. Close draws no further field. */
 int core_run_field(CoreRunSession *s);
+/* The host's controllers from now on (the S-CPU's clock between fields; standard pads on ports 1 and 2, core_board_set_pads): `inputs` is the
+ * runner's input word, as RtlRunFrame and --input-script take it (pad 1 in bits 0-11, pad 2 in bits 12-23, each B Y Select Start Up Down Left
+ * Right A X L R from bit 0), turned into the serial order by the old runner's joypad_auto_read_word. Field N's auto-joypad read and its manual
+ * latches take the word set before the core_run_field that runs field N. */
+void core_run_set_input(CoreRunSession *s, uint32_t inputs);
 /* End the run: the PPU and the APU caught up to the end clock, the hashes and host video stats into r; r->ok when no core_fail stopped it
  * and at least o->frames fields completed. Frees the session (NULL: nothing). */
 void core_run_close(CoreRunSession *s);
