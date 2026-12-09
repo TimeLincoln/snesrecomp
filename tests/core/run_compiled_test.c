@@ -10,7 +10,7 @@
  *   - most steps run compiled, and the interrupt entries are interpreted (exits "interrupt");
  *   - merged blocks: the frame checksum, clock and step count equal the interpreted run's;
  *   - per-field trace lines are identical between the tiers, and the dump of one field lists the steps with their tier;
- *   - the CLI (--module PATH) prints the interpreted run's frame checksum and the compiled share;
+ *   - the CLI (--module PATH) prints the interpreted run's frame checksum and the compiled share; without the GPU PPU (the default build) it refuses --gpu-ppu;
  *   - host video with the compiled tier (core_run_rom_video; core_video.h): the display is on and the NMI handler sets the backdrop from the field count, so every
  *     field's picture differs; with a module (per instruction and merged) the fields drawn, each field's pixels, the picture hash and the end state
  *     equal the interpreted run's with video on, the per-line reference agrees (verify), and the CLI with --module and --dump-frame writes the
@@ -94,7 +94,7 @@ static uint8_t *make_rom(void) {
 
 /* The module of `rom` built into RC_WORK/<sub>; `cfg` (NULL: none): the text of a bank00.cfg after its bank line. */
 static const CeModule *build_module(const uint8_t *rom, char *rom_path, size_t cap, const char *sub, const char *cfg) {
-  char out[600], cmd[2000], so[700], cfgdir[600], cfgarg[700] = "";
+  char out[600], cmd[4096], so[700], cfgdir[600], cfgarg[700] = "";
   mkdir(RC_WORK, 0755);
   snprintf(rom_path, cap, "%s/rom.sfc", RC_WORK);
   FILE *f = fopen(rom_path, "wb");
@@ -237,6 +237,7 @@ static void test_video(const char *model, const uint8_t *rom, const CeModule *mo
   free(ri); free(rc); free(rm); free(pi); free(pc); free(pm);
 }
 
+#ifndef RUN_COMPILED_TEST_PARTS_ONLY   /* tests/gpu/gpu_compiled_test.c includes the ROM, the module build and the helpers */
 int main(void) {
   uint8_t *rom = make_rom();
   char rom_path[600];
@@ -246,6 +247,14 @@ int main(void) {
   if (mod) {
     for (unsigned i = 0; i < 3; i++) test_model(models[i], rom, mod, rom_path, "build");
     for (unsigned i = 0; i < 3; i++) test_video(models[i], rom, mod, rom_path);
+    /* a build without the GPU PPU (SNESRECOMP_GPU_PPU off, the default): --gpu-ppu with a module is refused, nothing runs (tests/gpu/gpu_compiled_test.c: with it) */
+    char so[700]; snprintf(so, sizeof so, "%s/build/ce_module.so", RC_WORK);
+    char *argg[] = { "core_run", "--frames", "2", "--module", so, "--gpu-ppu", "verify", rom_path, NULL };
+    FILE *og = tmpfile();
+    CHECK(og && core_run_main(8, argg, og) == 2);
+    char *g = og ? slurp(og) : NULL;
+    CHECK(g && strstr(g, "this build has no GPU PPU") && !strstr(g, "frames "));
+    free(g); if (og) fclose(og);
   }
   /* the reset and NMI entries forced interpreted by the cfg (the NMI as its execution mirror): ignored, both compiled as roots */
   const CeModule *vec = build_module(rom, rom_path, sizeof rom_path, "build-vec", "force_lle 008000\nforce_lle 80a100\n");
@@ -256,3 +265,4 @@ int main(void) {
   printf("core run (compiled): ok\n");
   return 0;
 }
+#endif
