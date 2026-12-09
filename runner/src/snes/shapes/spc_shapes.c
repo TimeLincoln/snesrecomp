@@ -69,6 +69,28 @@ void spc_shape_probe_classify(const SpcProbeLog *log, uint16_t pc, uint8_t sp, i
   out->len = (uint8_t)(maxoff + 1);
 }
 
+/* The bus calls of every opcode under bsnes (generated, spc_bsnes_steps.inc): [opcode][not taken, taken], one letter per SMP step. */
+static const char *const kBsnesSteps[256][2] = {
+#include "spc_bsnes_steps.inc"
+};
+
+/* Step rows of one entry (see the Edges note in spc_shapes.h). */
+static int build_edges(SpcEdgeList *out, const SpcShape *s, int bsnes, const char *bsnes_steps) {
+  if (bsnes && strlen(bsnes_steps) != s->cycles) return 0;   /* the step list and the core must agree on the opcode's length */
+  const uint64_t ann = QM_EVENT_BIT(QM_EVENT_ANNOUNCE);
+  unsigned n = 0;
+  for (unsigned c = 0; c < s->cycles; c++) {
+    if (n + 2 > SPC_MAX_EDGES) return 0;
+    out->e[n++] = (QmEdge){ (uint32_t)chip_to_master_floor(&spc_shape_ratio, c), c == 0 ? QM_ANY_EVENT : ann, 0, c == 0 ? QM_EDGE_MEMBER_END : 0u };
+    if (bsnes && bsnes_steps[c] == 'R') {   /* the half step of a read at $F4-$F7: the middle of the cycle, present only for such an address */
+      const ChipClockRatio half = { spc_shape_ratio.master_num, spc_shape_ratio.master_den * 2u };
+      out->e[n++] = (QmEdge){ (uint32_t)chip_to_master_floor(&half, 2ull * c + 1), 0, 0, QM_EDGE_RUNTIME };
+    }
+  }
+  out->n = (uint8_t)n;
+  return 1;
+}
+
 static int same(const SpcShape *a, const SpcShape *b) { return !memcmp(a, b, sizeof *a); }
 
 static uint64_t hash_entries(const SpcShapeTable *t) {
@@ -88,6 +110,12 @@ uint64_t spc_shape_table_hash(const SpcShapeTable *t, SnesTimingRef ref) {
   uint64_t h = hash_entries(t);
   h = chip_fnv(h, (uint8_t)t->ref[ref].timer_phase, 1);
   h = chip_fnv(h, t->ref[ref].stopped_cycles, 1);
+  for (unsigned op = 0; op < 256; op++)   /* the reference's step rows (spec 5.3 STEP EDGES) */
+    for (unsigned k = 0; k < 2; k++) {
+      const SpcEdgeList *l = &t->edge[ref][op][k];
+      h = chip_fnv(h, l->n, 1);
+      for (unsigned i = 0; i < l->n; i++) { h = chip_fnv(h, l->e[i].offset, 4); h = chip_fnv(h, l->e[i].cut_mask, 8); h = chip_fnv(h, l->e[i].back, 4); h = chip_fnv(h, l->e[i].flags, 4); }
+    }
   return h;
 }
 
@@ -134,6 +162,12 @@ SpcShapeTable *spc_shape_table_build(void) {
     t->mask[op] = nv == 2 ? SPC_X_TAKEN : 0;
   }
   apu_free(apu);
+  for (unsigned op = 0; op < 256 && ok; op++)
+    for (unsigned k = 0; k < 2 && ok; k++)
+      for (unsigned r = 0; r < 2 && ok; r++) {
+        const unsigned outcome = (k && t->mask[op]) ? 1u : 0u;
+        ok = build_edges(&t->edge[r][op][k], &t->shape[op][outcome], r == SNES_TIMING_REF_BSNES, kBsnesSteps[op][outcome]);
+      }
   if (!ok) { free(t); return NULL; }
   probe_ref(SNES_TIMING_REF_BSNES, &t->ref[SNES_TIMING_REF_BSNES]);
   probe_ref(SNES_TIMING_REF_FPGA, &t->ref[SNES_TIMING_REF_FPGA]);
@@ -155,16 +189,16 @@ const SpcShape *spc_shape_lookup(const SpcShapeTable *t, uint8_t opcode, unsigne
 
 const SpcRefParams *spc_shape_ref_params(const SpcShapeTable *t, SnesTimingRef ref) { return &t->ref[ref]; }
 
-static const QmEdge kOpcodeEdge = { 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };
 const QmEdge *spc_shape_edges(const void *table, uint32_t key, unsigned extras, unsigned *n) {
-  (void)table; (void)extras;
+  const SpcRefView *v = table;
   if (key > 255) return NULL;
-  *n = 1;
-  return &kOpcodeEdge;
+  const SpcEdgeList *l = &v->t->edge[v->ref][key][(extras & v->t->mask[key]) ? 1 : 0];
+  *n = l->n;
+  return l->e;
 }
 
 static const void *desc_lookup(const void *table, uint32_t key, unsigned extras) {
-  return key > 255 ? NULL : spc_shape_lookup(table, (uint8_t)key, extras);
+  return key > 255 ? NULL : spc_shape_lookup(((const SpcRefView *)table)->t, (uint8_t)key, extras);
 }
 static uint32_t desc_length(const void *table, uint32_t key, unsigned extras) {
   const SpcShape *s = desc_lookup(table, key, extras);
@@ -172,13 +206,15 @@ static uint32_t desc_length(const void *table, uint32_t key, unsigned extras) {
 }
 
 static QmShapeTable g_desc[2];
+static SpcRefView g_view[2];
 static void init_sets(void) {
   const SpcShapeTable *t = spc_shape_table();
   if (!t || g_desc[0].name) return;
   unsigned count = 256;
   for (unsigned op = 0; op < 256; op++) count += t->mask[op] ? 1u : 0u;
   for (unsigned r = 0; r < 2; r++) {
-    g_desc[r] = (QmShapeTable){ "spc700", QM_SHAPE_INSN, count, spc_shape_table_hash(t, (SnesTimingRef)r), t, desc_lookup, spc_shape_edges, desc_length, NULL };
+    g_view[r] = (SpcRefView){ t, (SnesTimingRef)r };
+    g_desc[r] = (QmShapeTable){ "spc700", QM_SHAPE_INSN, count, spc_shape_table_hash(t, (SnesTimingRef)r), &g_view[r], desc_lookup, spc_shape_edges, desc_length, NULL };
     }
 }
 const QmShapeTable *spc_shape_descriptor(SnesTimingRef ref) { init_sets(); return &g_desc[ref]; }

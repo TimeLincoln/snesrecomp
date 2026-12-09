@@ -79,6 +79,10 @@ uint64_t cx4_shape_table_hash(const Cx4ShapeTable *t) {
   for (unsigned op = 0; op < CX4_OPCODES; op++) { h = chip_fnv(h, t->index[op][0], 1); h = chip_fnv(h, t->index[op][1], 1); h = chip_fnv(h, t->mask[op], 1); }
   for (unsigned s = 0; s < 3; s++) for (unsigned w = 0; w < 8; w++) h = chip_fnv(h, t->ref.bus_pending[s][w], 1);
   for (unsigned w = 0; w < 8; w++) h = chip_fnv(h, t->ref.page_load[w], 2);
+  for (unsigned i = 0; i < t->nshape; i++) {   /* the step rows (spec 5.3 STEP EDGES) */
+    h = chip_fnv(h, t->nedge[i], 1);
+    for (unsigned e = 0; e < t->nedge[i]; e++) { h = chip_fnv(h, t->edge[i][e].offset, 4); h = chip_fnv(h, t->edge[i][e].cut_mask, 8); h = chip_fnv(h, t->edge[i][e].back, 4); h = chip_fnv(h, t->edge[i][e].flags, 4); }
+  }
   return h;
 }
 
@@ -152,6 +156,18 @@ Cx4ShapeTable *cx4_shape_table_build(SnesTimingRef ref) {
   }
   cx4_destroy(p->c); free(p);
   if (!ok) { free(t); return NULL; }
+  /* step rows of each entry (see the Edges note in cx4_shapes.h) */
+  for (unsigned i = 0; i < t->nshape; i++) {
+    const Cx4Shape *sh = &t->shape[i];
+    const int bsnes = ref == SNES_TIMING_REF_BSNES;
+    const unsigned steps = bsnes ? (sh->cycles > 1 ? 2u : 1u) : sh->cycles;   /* bsnes: step(1) + one extra step; fpga: one per cycle */
+    const uint64_t ann = QM_EVENT_BIT(QM_EVENT_ANNOUNCE);
+    unsigned n = 0;
+    for (unsigned k = 0; k < steps; k++)
+      t->edge[i][n++] = (QmEdge){ (uint32_t)chip_to_master_floor(&cx4_shape_ratio, k), k == 0 ? QM_ANY_EVENT : ann, 0, k == 0 ? QM_EDGE_MEMBER_END : 0u };
+    if (sh->waits_bus) t->edge[i][n++] = (QmEdge){ (uint32_t)chip_to_master_floor(&cx4_shape_ratio, 1), 0, 0, QM_EDGE_RUNTIME };   /* the stall for the pending access */
+    t->nedge[i] = (uint8_t)n;
+  }
   t->hash = cx4_shape_table_hash(t);
   return t;
 }
@@ -168,13 +184,12 @@ const Cx4Shape *cx4_shape_lookup(const Cx4ShapeTable *t, uint16_t opcode, unsign
   return &t->shape[t->index[opcode][(extras & t->mask[opcode]) ? 1 : 0]];
 }
 
-/* A chip core runs an instruction whole: the only edge is the instruction boundary (spec 5.7), in the QmEdge row format. */
-static const QmEdge kEdge = { 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };
 const QmEdge *cx4_shape_edges(const void *table, uint32_t key, unsigned extras, unsigned *n) {
-  (void)table; (void)extras;
+  const Cx4ShapeTable *t = table;
   if (key >= CX4_OPCODES) return NULL;
-  *n = 1;
-  return &kEdge;
+  const unsigned i = t->index[key][(extras & t->mask[key]) ? 1 : 0];
+  *n = t->nedge[i];
+  return t->edge[i];
 }
 static const void *desc_lookup(const void *table, uint32_t key, unsigned extras) {
   return key >= CX4_OPCODES ? NULL : cx4_shape_lookup(table, (uint16_t)key, extras);

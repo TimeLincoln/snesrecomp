@@ -10,9 +10,12 @@
  *
  * Clock: 7.6 MHz against the 21.477 MHz master clock (dsp1.c kDsp1Hz); the ratio is data (dsp1_shape_ratio).
  *
- * Edges: an instruction is one cycle, and dsp1_sync runs whole instructions until its budget is spent, so each instruction
- * boundary is a stop/resume point with identical results: one edge per entry at offset 0, open to every event kind; a program
- * is a chain of one-cycle units.
+ * Edges (spec 5.3 STEP EDGES): an edge row at every step boundary, and every instruction is exactly one step, so one row per entry at offset 0.
+ *   bsnes: NECDSP::main() is exec(), step(1), synchronizeCPU() (sfc/coprocessor/necdsp/necdsp.cpp:20-24; processor/upd96050 calls step nowhere else): one
+ *     step per instruction, and the model can switch to the S-CPU after it.
+ *   fpga: one CE per instruction, always one cycle (facts/dsp1-fpga-sim.md: JP/RT/LD all 1; rtl/chip/DSP/DSPn.vhd advances on CE only): one step.
+ * cut_mask: every event kind. The step boundary is exactly where dsp1_sync stops (it runs whole instructions until its budget is spent), so no row inside an
+ * instruction exists that the leaf core could not honor, and none is listed; a program is a chain of one-step units.
  *
  * Timing references: dsp1.c has no bsnes/fpga difference; both references get the same entries and each its own descriptor and hash
  * (the reference is part of the hash).
@@ -26,8 +29,11 @@ enum { DSP1_CLASS_OP = 0, DSP1_CLASS_RT, DSP1_CLASS_JP, DSP1_CLASS_LD, DSP1_CLAS
 
 typedef struct Dsp1Shape { uint8_t cycles; } Dsp1Shape;
 
+#define DSP1_MAX_EDGES 1
 typedef struct Dsp1ShapeTable {
   Dsp1Shape shape[DSP1_CLASSES];   /* by instruction class: opcode >> 22 */
+  uint8_t nedge[DSP1_CLASSES];     /* step rows of each class: one per step (see Edges above) */
+  QmEdge edge[DSP1_CLASSES][DSP1_MAX_EDGES];
   SnesTimingRef which;
   uint64_t hash;
 } Dsp1ShapeTable;

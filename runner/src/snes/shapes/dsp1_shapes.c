@@ -56,6 +56,10 @@ uint64_t dsp1_shape_table_hash(const Dsp1ShapeTable *t) {
   uint64_t h = CHIP_FNV_INIT;
   h = chip_fnv(h, t->which, 1);
   for (unsigned i = 0; i < DSP1_CLASSES; i++) h = chip_fnv(h, t->shape[i].cycles, 1);
+  for (unsigned i = 0; i < DSP1_CLASSES; i++) {   /* the step rows (spec 5.3 STEP EDGES) */
+    h = chip_fnv(h, t->nedge[i], 1);
+    for (unsigned e = 0; e < t->nedge[i]; e++) { h = chip_fnv(h, t->edge[i][e].offset, 4); h = chip_fnv(h, t->edge[i][e].cut_mask, 8); h = chip_fnv(h, t->edge[i][e].back, 4); h = chip_fnv(h, t->edge[i][e].flags, 4); }
+  }
   return h;
 }
 
@@ -76,6 +80,9 @@ Dsp1ShapeTable *dsp1_shape_table_build(SnesTimingRef ref) {
     const uint64_t budget = spans[2] * dsp1_shape_ratio.master_den / dsp1_shape_ratio.master_num;
     if (!insns || budget % insns) { free(t); return NULL; }
     t->shape[cls].cycles = (uint8_t)(budget / insns);
+    if (t->shape[cls].cycles != 1) { free(t); return NULL; }   /* one instruction = one step = one cycle in both models (see Edges in dsp1_shapes.h) */
+    t->nedge[cls] = 1;
+    t->edge[cls][0] = (QmEdge){ 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };
   }
   t->hash = dsp1_shape_table_hash(t);
   return t;
@@ -90,13 +97,12 @@ const Dsp1ShapeTable *dsp1_shape_table(SnesTimingRef ref) {
 }
 const Dsp1Shape *dsp1_shape_lookup(const Dsp1ShapeTable *t, uint32_t opcode) { return opcode >= 0x1000000u ? NULL : &t->shape[opcode >> 22]; }
 
-/* A chip core runs an instruction whole: the only edge is the instruction boundary (spec 5.7), in the QmEdge row format. */
-static const QmEdge kEdge = { 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };
 const QmEdge *dsp1_shape_edges(const void *table, uint32_t key, unsigned extras, unsigned *n) {
-  (void)table; (void)extras;
+  const Dsp1ShapeTable *t = table;
+  (void)extras;
   if (key >= 0x1000000u) return NULL;
-  *n = 1;
-  return &kEdge;
+  *n = t->nedge[key >> 22];
+  return t->edge[key >> 22];
 }
 static const void *desc_lookup(const void *table, uint32_t key, unsigned extras) { (void)extras; return dsp1_shape_lookup(table, key); }
 static uint32_t desc_length(const void *table, uint32_t key, unsigned extras) {
