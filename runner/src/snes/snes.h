@@ -308,6 +308,10 @@ uint64_t snes_next_beam_stall(const Snes *snes);
 bool snes_refresh_at_beam(void);
 /* The first refresh point after master clock `after`. */
 uint64_t snes_next_refresh(const Snes *snes, uint64_t after);
+/* The refresh point a refresh published at `end` (the end of the bus cycle the point falls in) was scheduled at: the first point
+ * not more than one longest cycle before `end`. (The halt placement audit; a wider look-back finds the previous line's point,
+ * which is 1360-1368 clocks earlier.) */
+uint64_t snes_refresh_point_of_cycle_end(const Snes *snes, uint64_t end);
 /* 40 when a refresh point lies from `start` to `start + lead` (an access
  * `lead` clocks into the instruction that began at `start` follows its stall,
  * which the clock only pays at the instruction's end), else 0. */

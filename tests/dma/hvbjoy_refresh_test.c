@@ -57,6 +57,13 @@ int main(void) {
   assert(snes_next_refresh(&s, 8538) == 8000 + 1364 + 538 - 4);
   s.beamMasterLast = 8004;                                   /* start & 7 = 4 */
   assert(snes_next_refresh(&s, 8004) == 8004 + 534);
+  /* A refresh published at the end of its cycle is scheduled at its own point, not at the previous line's (1360-1368 clocks
+   * earlier): lines start 8000 and 9364, points 8538 and 9898. */
+  s.beamMasterLast = 8000;
+  assert(snes_refresh_point_of_cycle_end(&s, 9898) == 9898);
+  assert(snes_refresh_point_of_cycle_end(&s, 9899) == 9898);
+  assert(snes_refresh_point_of_cycle_end(&s, 9898 + 12) == 9898);
+  assert(snes_refresh_point_of_cycle_end(&s, 8538 + 3) == 8538);
 
   puts("$4212 at the access: vblank and auto-joypad edges; refresh points PASS");
   return 0;

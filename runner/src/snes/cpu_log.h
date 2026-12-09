@@ -16,6 +16,7 @@
 #include "cart.h"
 #include "../cpu_state.h"
 #include "sa1.h"
+#include "desync.h"
 #include <stdio.h>
 
 #if defined(SNESRECOMP_LOG_CHECK) || !defined(NDEBUG)
@@ -32,6 +33,7 @@ static inline void cpu_log_append(Cart *cart, uint64_t start, uint32_t length, u
   if (cart->logLean && !cart->cycleLogHook) {
     if (kind == SA1_CPU_CYCLE_HALT || (!length && kind != SA1_CPU_CYCLE_IDLE_END)) return;
     if (kind == SA1_CPU_CYCLE_BUS) cart->logAccessStart = start;
+    else if (__builtin_expect(start < cart->logLastStart, 0) && kind == SA1_CPU_CYCLE_NEXT) desync_note(DESYNC_LOG_ORDER);
     if (kind != SA1_CPU_CYCLE_IDLE_END) { cart->logLastStart = start; cart->logEnd = g_frontier = start + length; }
     return;
   }
@@ -54,6 +56,11 @@ static inline uint64_t cpu_log_access_time(const Cart *cart) { return cart->logA
 
 /* The end of the published log (the frontier), 0 when nothing was published. */
 /* A board with no consumer that keeps history has the one global, g_frontier, which every charge and lean entry moves. */
+/* The halt placement audit's board class (desync.h). */
+static inline int cpu_log_board_class(const Cart *c) {
+  return !c ? BOARD_PLAIN : c->sa1 ? BOARD_SA1 : c->superfx ? BOARD_SUPERFX : c->cx4 ? BOARD_CX4 : c->dsp1 ? BOARD_DSP1 : c->sdd1 ? BOARD_SDD1 : BOARD_PLAIN;
+}
+
 static inline uint64_t cpu_log_frontier(const Cart *cart) { return cart->logLean && !cart->logPublishes ? g_frontier : cart->logEnd; }
 
 /* The debug-build check on the producers' clocks: the S-CPU's clock never runs ahead of the log end by more than the

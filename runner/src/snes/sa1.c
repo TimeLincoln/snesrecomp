@@ -14,6 +14,7 @@
 
 #include "sa1_compiled.h"
 #include "announce.h"
+#include "desync.h"
 #include "interp816.h"
 #include "tier2_capture.h"
 
@@ -549,6 +550,26 @@ SA1_COLD static void log_check(const Sa1 *sa1, uint32_t index) {
   }
 }
 
+#if DESYNC_CHECK_BUILD
+/* Audit mode: the two cycles and the ring's tail, with the common context. */
+static void sa1_audit_report(enum DesyncKind k, const Sa1 *sa1, uint32_t j, const Sa1CpuCycle *p, const Sa1CpuCycle *c) {
+  if (!desync_audit_report(k)) return;
+  FILE *out = desync_audit_file();
+  fprintf(out, "SA1LOG %s: ring index %u of %u: cycle kind %d start=%llu end=%llu address=%06x follows kind %d start=%llu end=%llu address=%06x\n",
+          desync_name((int)k), j, sa1->cpu_ring_count, c->kind, (unsigned long long)c->start, (unsigned long long)c->end, c->address, p->kind,
+          (unsigned long long)p->start, (unsigned long long)p->end, p->address);
+  for (uint32_t i = j >= 6 && j - 6 > sa1->cpu_ring_first ? j - 6 : sa1->cpu_ring_first; i < j + 3 && i < sa1->cpu_ring_count; i++) {
+    const Sa1CpuCycle *e = RING(i);
+    fprintf(out, "  ring %u: kind %d start=%llu end=%llu address=%06x predicted=%d\n", i, e->kind, (unsigned long long)e->start,
+            (unsigned long long)e->end, e->address, e->predicted);
+  }
+  if (rtl_timing_audit_context) rtl_timing_audit_context(out, desync_name((int)k));
+}
+#define SA1_AUDIT_REPORT(k, sa1, j, p, c) do { if (desync_audit()) sa1_audit_report(k, sa1, j, p, c); } while (0)
+#else
+#define SA1_AUDIT_REPORT(k, sa1, j, p, c) ((void)0)
+#endif
+
 /* The hole flags and the counts before each entry, from entry `from` (at least the oldest) to the end of the log, after the
  * log changed there: an entry put in or taken out, or entries moved. */
 static void ring_fix(Sa1 *sa1, uint32_t from) {
@@ -722,6 +743,11 @@ static void ring_put(Sa1 *sa1, uint32_t j, uint64_t start, uint32_t length, uint
   if (g_sa1_p0 && ring_buslike(c)) { g_p0_cpu_cycles[c->memory]++; g_p0_cpu_clocks[c->memory] += length; }
   ring_fix(sa1, j);
   if (ring_buslike(c) && sa1->cpu_ring_last_bus < (int64_t)j) sa1->cpu_ring_last_bus = j;
+  if (j > sa1->cpu_ring_first) {   /* the log_check rules, counted in release builds as well */
+    const Sa1CpuCycle *p = RING(j - 1);
+    if (__builtin_expect(p->start > c->start, 0)) { desync_note(DESYNC_SA1_UNORDERED); SA1_AUDIT_REPORT(DESYNC_SA1_UNORDERED, sa1, j, p, c); }
+    else if (__builtin_expect(p->end > c->start, 0)) { desync_note(DESYNC_SA1_OVERLAP); SA1_AUDIT_REPORT(DESYNC_SA1_OVERLAP, sa1, j, p, c); }
+  }
   if (log_check_on()) { log_check(sa1, j); if (j + 1 < n + 1) log_check(sa1, j + 1); }
 }
 
@@ -2518,7 +2544,7 @@ static uint8_t sa1_cpu_read_impl(Sa1 *sa1, uint8_t bank, uint16_t address, uint8
     const bool reg = canonical < 0x40 && address >= 0x2200 && address < 0x2400;
     const bool mem = (canonical < 0x40 && ((address >= 0x3000 && address < 0x3800) || (address >= 0x6000 && address < 0x8000))) || (bank >= 0x40 && bank < 0x50);
     /* a verified loop writes no memory: what the S-CPU reads there is the same whatever the SA-1 has run */
-    if (reg || (mem && (sa1->wq_count || !loop_cert(sa1, sa1->sync_clock)))) { s_cu_why = reg ? 4 : (s_dma_read ? 14 : 5); sa1_catch_up(sa1); }
+    if (reg || (mem && (sa1->wq_count || !loop_cert(sa1, sa1->sync_clock)))) { s_cu_why = reg ? 4 : (s_dma_read ? 14 : 5); desync_poll_catchup(4, ((uint32_t)bank << 16) | address, 0); sa1_catch_up(sa1); }
   }
   if (canonical < 0x40 && address >= 0x2200 && address < 0x2400)
     result = io_read_cpu(sa1, address, open_bus);
@@ -2623,7 +2649,7 @@ void sa1_cpu_write(Sa1 *sa1, uint8_t bank, uint16_t address, uint8_t data) {
       if (sa1->wq_count > sa1->wq_max) sa1->wq_max = sa1->wq_count;
       return;
     }
-    if (reg || (mem && (loop_scpu_hits(sa1, bank, address, false) || !loop_cert(sa1, sa1->sync_clock)))) { s_cu_why = reg ? 12 : 13; sa1_catch_up(sa1); }
+    if (reg || (mem && (loop_scpu_hits(sa1, bank, address, false) || !loop_cert(sa1, sa1->sync_clock)))) { s_cu_why = reg ? 12 : 13; desync_poll_catchup(4, ((uint32_t)bank << 16) | address, 1); sa1_catch_up(sa1); }
   }
   if (loop_scpu_hits(sa1, bank, address, false)) { sa1->loop.cert = false; sa1->ext_writes++; }   /* after the catch-up: the SA-1 instructions before the write ran before it */
   uint8_t canonical = bank & 0x7f;
@@ -4062,8 +4088,9 @@ static void sa1_wq_apply(Sa1 *sa1, const Sa1QWrite *w) {
 /* Bring the SA-1 to the latest clock the S-CPU asked for (what a sync at every instruction boundary would have done). */
 void sa1_catch_up(Sa1 *sa1) {
   if (sa1) sa1_q_drain(sa1);
-  if (!sa1 || !sa1->deferred) { s_cu_why = 0; return; }
+  if (!sa1 || !sa1->deferred) { s_cu_why = 0; desync_note(DESYNC_CATCHUP_EMPTY); return; }
   s_cu_count[s_cu_why & 15]++;
+  desync_note_if(DESYNC_CATCHUP_NOOP, !sa1->wq_count && sa1->sync_clock <= sa1->master_clock);
   sa1->deferred = false;
   if (sa1->deferred_bus_valid) { sa1->deferred_bus_valid = false; sa1_set_cpu_bus_address(sa1, sa1->deferred_bus); }
   sa1_sync_now(sa1, sa1->sync_clock);
