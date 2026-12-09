@@ -54,17 +54,22 @@ static const S65Override k_mesence_insn[] = {
  *   (SnesCpu.Shared.h:317-348) at the START of the last cycle from the sources as they are then (IrqSource set by ProcessIrqCounters, InternalRegisters.h:103+; the vblank NMI is
  *   SetNmiFlag(1), InternalRegisters.h:148: NeedNmi at the first cycle start after it). The interrupt is taken iff its flag is up by the start of the last cycle (due <= start: sample 0)
  *   and, for the two-cycle implied opcodes, IdleOrRead (SnesCpu.Shared.h:388-396) turns the idle into a read of PC under the same condition.
- *  NOT expressible as a rule here (gaps, facts/mesence-conformance.md): $4200-enable NMI is SetNmiFlag(2): two cycle starts (InternalRegisters.cpp:318); a DMA/HDMA that ran at the
- *   start of the last cycle suppresses the IRQ and delays the NMI (IrqLock, SnesCpu.Shared.h:325-347); IdleOrDummyWrite decrements the NMI counter twice. */
+ *  Interrupt counting (data, shape_model.h SHP_SAMPLE_CYCLES / SHP_LOCK_* / SHP_LOCKS_START, ShapeModel.dummy_write_starts):
+ *   the vblank NMI is SetNmiFlag(1) (InternalRegisters.h:147-149): taken when one start at or after its due time falls by the last start = SHP_SAMPLE_CYCLES(0); the $4200-enable NMI is
+ *   SetNmiFlag(2) (InternalRegisters.cpp:316-319): two starts = SHP_SAMPLE_CYCLES(1), its own kind QM_EVENT_NMI_ENABLE; IdleOrDummyWrite runs ProcessCpuCycle twice in E mode (SnesCpu.cpp:98-111):
+ *   dummy_write_starts 2; ProcessCpuCycle sets IrqLock = ProcessPendingTransfers() (SnesCpu.cpp:123-132): a DMA or HDMA that ran at a start locks it: IrqSource is not sampled there
+ *   (PrevIrqSource = 0, SHP_LOCK_SUPPRESS) and the NMI counter reaching 0 there is delayed one start (SHP_LOCK_DEFER; SnesCpu.Shared.h:325-347); the HDMA and DMA rules carry SHP_LOCKS_START (the
+ *   refresh does not: IncMasterClock40 does not touch IrqLock). */
 static const ShapeCutRule k_mesence_rules[] = {
-  { QM_EVENT_HALT_HDMA, SHP_CHK_END, 1, "MesenCE SnesDmaController.cpp:364-417, SnesCpu.cpp:123-132: seen at a cycle start (the previous cycle's end), taken one whole cycle later (the start delay)" },
-  { QM_EVENT_HALT_DMA, SHP_CHK_END | SHP_CHK_WRITE_ONLY, 1, "MesenCE SnesDmaController.cpp:422-436 + SnesMemoryManager.cpp:345-347: set after the write's clocks, taken one whole cycle later" },
+  { QM_EVENT_HALT_HDMA, SHP_CHK_END | SHP_LOCKS_START, 1, "MesenCE SnesDmaController.cpp:364-417, SnesCpu.cpp:123-132: seen at a cycle start (the previous cycle's end), taken one whole cycle later (the start delay)" },
+  { QM_EVENT_HALT_DMA, SHP_CHK_END | SHP_CHK_WRITE_ONLY | SHP_LOCKS_START, 1, "MesenCE SnesDmaController.cpp:422-436 + SnesMemoryManager.cpp:345-347: set after the write's clocks, taken one whole cycle later" },
   { QM_EVENT_HALT_REFRESH, SHP_CHK_ANY2 | SHP_LAND_BEFORE_WRITE, 0, "MesenCE SnesMemoryManager.cpp:206-242: at its own clock, inside the access in progress (any 2-clock step)" },
-  { QM_EVENT_IRQ, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE(0), 0, "MesenCE SnesCpu.Shared.h:339-345 (PrevIrqSource at the start of the last cycle), :388-396 IdleOrRead, SnesCpu.cpp:45-60" },
-  { QM_EVENT_NMI, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE(0), 0, "MesenCE SnesCpu.Shared.h:317-337 (NeedNmi at the cycle start after SetNmiFlag(1), InternalRegisters.h:148), :388-396, SnesCpu.cpp:45-60" },
+  { QM_EVENT_IRQ, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE(0) | SHP_LOCK_SUPPRESS, 0, "MesenCE SnesCpu.Shared.h:339-345 (PrevIrqSource at the start of the last cycle; 0 under IrqLock, :343-345), :388-396 IdleOrRead, SnesCpu.cpp:45-60" },
+  { QM_EVENT_NMI, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE_CYCLES(0) | SHP_LOCK_DEFER, 0, "MesenCE SnesCpu.Shared.h:317-337 (NeedNmi at the cycle start after SetNmiFlag(1), InternalRegisters.h:148; IrqLock delays it one start, :327-332), :388-396, SnesCpu.cpp:45-60" },
+  { QM_EVENT_NMI_ENABLE, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE_CYCLES(1) | SHP_LOCK_DEFER, 0, "MesenCE InternalRegisters.cpp:316-319 SetNmiFlag(2) when $4200 enables NMI in vblank: two cycle starts (SnesCpu.Shared.h:317-337), :388-396 (NmiFlagCounter == 1), IrqLock as the NMI" },
 };
 
 static ShapeModel k_mesence = { "mesence", k_mesence_bus, sizeof k_mesence_bus / sizeof k_mesence_bus[0], 6, k_mesence_rules, sizeof k_mesence_rules / sizeof k_mesence_rules[0],
                          "experimental; referee: MesenCE (nesdev-org/MesenCE 7756516, Core/SNES/, behavior only, never copied). Built from MesenCE's source, not verified against hardware, "
                          "bsnes or the fpga core; every difference from bsnes is a behavior override or timing data, listed in facts/mesence-conformance.md",
-                         0, SHM_F_EXPERIMENTAL, "MesenCE", k_mesence_insn, sizeof k_mesence_insn / sizeof k_mesence_insn[0], 0 };
+                         0, SHM_F_EXPERIMENTAL, "MesenCE", k_mesence_insn, sizeof k_mesence_insn / sizeof k_mesence_insn[0], 2 /* dummy_write_starts: SnesCpu.cpp:98-111 */ };

@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "shape65.h"
+#include "queue/qm_unit.h"
 
 #ifndef MESENCE_TABLE_HASH
 #define MESENCE_TABLE_HASH 0x177c5d326c476f83ull
@@ -50,11 +51,68 @@ static unsigned table_land(const QmEdge *rows, unsigned nr, unsigned q, QmKind k
   *ok = 0; return 0;
 }
 
+
+/* ---- interrupt sampling (item: the sample cycles, NMI-enable rule, lock flags, double-step dummy write) against a transcription of MesenCE's per-cycle-start logic (SnesCpu.cpp:123-132 ProcessCpuCycle,
+ * SnesCpu.Shared.h:317-348 DetectNmiSignalEdge: counter, IrqLock, NeedNmi, PrevIrqSource; SnesCpu.cpp:98-111 IdleOrDummyWrite: two starts in E mode). Starts in order, one per ProcessCpuCycle call. */
+#define NCY2 7
+typedef struct { unsigned len; int dbl; } Cy2;
+static int isim(const Cy2 *c, unsigned n, unsigned prevlen, int is_irq, unsigned counter, long due, const int *locked) {
+  long clk[2 * NCY2 + 2]; int lock[2 * NCY2 + 2]; unsigned ne = 0;
+  clk[ne] = -(long)prevlen; lock[ne++] = 0;
+  long s = 0;
+  for (unsigned i = 0; i < n; i++) { clk[ne] = s; lock[ne++] = locked[i]; if (c[i].dbl) { clk[ne] = s; lock[ne++] = 0; } s += c[i].len; }
+  int prev_irq = 0, need_nmi = 0; unsigned cnt = 0; int armed = 0;
+  for (unsigned e = 0; e < ne; e++) {
+    if (!armed && clk[e] >= due) { armed = 1; cnt = counter; }                                   /* SetNmiFlag(counter) at the first start at or after the due time */
+    if (armed && cnt) { cnt--; if (cnt == 0) { if (!lock[e]) need_nmi = 1; else cnt = 1; } }      /* DetectNmiSignalEdge: IrqLock delays the NMI by one start */
+    prev_irq = !lock[e] && clk[e] >= due;                                                         /* PrevIrqSource: 0 under the lock */
+  }
+  return is_irq ? prev_irq : need_nmi;
+}
+static const QmEdge *g_rows; static unsigned g_nrows;
+static const QmEdge *rows_op(const QmUnit *u, unsigned *n) { (void)u; *n = g_nrows; return g_rows; }
+static void interrupt_case(const ShapeModel *m, QmKind kind, int is_irq, unsigned counter) {
+  QmUnitOps ops = qm_unit_default_ops; ops.edges = rows_op;
+  for (unsigned it = 0; it < 500; it++) {
+    Cy2 c[NCY2]; ShapeCyc sc[NCY2]; unsigned n = 2 + rnd(NCY2 - 1), total = 0;
+    for (unsigned j = 0; j < n; j++) {
+      const unsigned lens[3] = { 6, 8, 12 };
+      c[j].len = lens[rnd(3)]; c[j].dbl = j + 1 < n && rnd(4) == 0;
+      sc[j] = (ShapeCyc){ (uint8_t)c[j].len, 0, 0, 0, (uint8_t)(c[j].dbl ? m->dummy_write_starts : 1) };
+      total += c[j].len;
+    }
+    QmEdge rows[1024]; uint32_t len;
+    const unsigned nr = shape_policy_edges(m, sc, n, rows, 1024, &len);
+    CHECK(nr != ~0u && len == total, "interrupt edges");
+    if (nr == ~0u) continue;
+    g_rows = rows; g_nrows = nr;
+    const unsigned prevlen = 6 + 2 * rnd(4);
+    QmUnit u; qm_unit_init(&u, &ops, QM_UNIT_INSN, QM_PART_SCPU, 1000, total); u.prev_cycle_len = prevlen;
+    for (unsigned mask = 0; mask < (1u << n); mask += 1 + rnd(3)) {
+      if ((mask & (mask >> 1) & (mask >> 2) & (mask >> 3)) != 0) continue;
+      int locked[NCY2]; u.nlock = 0; uint32_t off = 0;
+      for (unsigned j = 0; j < n; j++) { locked[j] = (mask >> j) & 1; if (locked[j]) qm_unit_note_lock(&u, off); off += c[j].len; }
+      for (long due = is_irq ? -(long)prevlen - 3 : -(long)prevlen + (counter == 1); due <= (long)total; due++) {
+        Cy2 cc[NCY2]; memcpy(cc, c, sizeof cc);
+        for (unsigned j = 0; j < n; j++) cc[j].dbl = c[j].dbl && m->dummy_write_starts == 2;
+        const int want = isim(cc, n, prevlen, is_irq, counter, due, locked);
+        const int got = qm_unit_interrupt_taken(&u, kind, (uint64_t)(1000 + due));
+        CHECK(want == got, "mesence %s counter %u n %u mask %x due %ld: sim %d rows %d", is_irq ? "IRQ" : "NMI", counter, n, mask, due, want, got);
+      }
+    }
+  }
+}
+
 int main(void) {
   unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_TIMING"); unsetenv("SNESRECOMP_BEHAVIOR");
   ShapeModel *m = shape_model_find("mesence");
-  CHECK(m && m->nrules == 5, "mesence has five cut rules");
+  CHECK(m && m->nrules == 6, "mesence has six cut rules (HDMA, DMA, refresh, IRQ, NMI, NMI enable)");
   if (!m) return 1;
+  CHECK(m->dummy_write_starts == 2, "an E-mode dummy write is two cycle starts (SnesCpu.cpp:98-111)");
+  CHECK(shape_model_halt_locks(m, QM_EVENT_HALT_HDMA) && shape_model_halt_locks(m, QM_EVENT_HALT_DMA) && !shape_model_halt_locks(m, QM_EVENT_HALT_REFRESH),
+        "HDMA and DMA lock the start they run at (IrqLock = ProcessPendingTransfers, SnesCpu.cpp:123-132); the refresh does not");
+  { const ShapeModel *b = shape_model_find("bsnes"); CHECK(b && !shape_model_halt_locks(b, QM_EVENT_HALT_HDMA) && b->dummy_write_starts == 0, "bsnes has neither"); }
+  interrupt_case(m, QM_EVENT_IRQ, 1, 1); interrupt_case(m, QM_EVENT_NMI, 0, 1); interrupt_case(m, QM_EVENT_NMI_ENABLE, 0, 2);
   for (unsigned it = 0; it < 4000; it++) {
     Cy c[NCY]; ShapeCyc sc[NCY];
     const unsigned n = 2 + rnd(NCY - 1);

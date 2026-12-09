@@ -116,7 +116,7 @@ echo "=== shapes: the mesence 65816 cycle lists vs an independent model of Mesen
 "$OUT/mesence_scpu_shapes_test"
 
 echo "=== shapes: the mesence cut rules (HDMA, DMA, refresh, IRQ/NMI) vs a simulation of MesenCE's mechanism ==="
-"$CC" -std=gnu11 -Wall -Wextra -O1 "${INC[@]}" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/mesence_cut_rules_test.c" "$ROOT/runner/src/snes/shape65.c" \
+"$CC" -std=gnu11 -Wall -Wextra -O1 "${INC[@]}" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/mesence_cut_rules_test.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/shape65.c" \
     "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" -o "$OUT/mesence_cut_rules_test"
 "$OUT/mesence_cut_rules_test"
 
