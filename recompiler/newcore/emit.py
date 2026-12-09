@@ -539,7 +539,7 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
         cand = [t for t in (nodes[vk][k].targets + ((nodes[vk][k].fall,) if nodes[vk][k].fall else ())) if t is not None and t.pc24 == target_pc24]
         s = []
         tk = cand[0] if cand else None
-        if tk is not None and (vk, tk, 0) in lab:
+        if tk is not None and (vk, tk, 0) in lab and labels[lab[(vk, tk, 0)]][3] == labels[lab[(vk, k, 0)]][3]:
             if guard_from is not None:
                 s.append(f"if (cpu->e != {tk.e} || cpu->mf != {1 if (tk.e or tk.m) else 0} || cpu->xf != {1 if (tk.e or tk.x) else 0}) "
                          f"return ce_exit(x, CE_EXIT_MODE, {_hex(target_pc24)});")
@@ -634,12 +634,12 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
             tgt = bank | (ins.operand[0] | ins.operand[1] << 8)
             B(f"    cpu->pc = {_hex(tgt & 0xFFFF, 4)};")
             B(END)
-            B(_far(by_mode, tgt, k))
+            B(_far(by_mode, tgt, k, labels, r))
         elif op in (0x5C, 0x22):
             tgt = ins.operand[0] | ins.operand[1] << 8 | ins.operand[2] << 16
             B(f"    cpu->k = {_hex(tgt >> 16, 2)}; cpu->pc = {_hex(tgt & 0xFFFF, 4)};")
             B(END)
-            B(_far(by_mode, tgt, k))
+            B(_far(by_mode, tgt, k, labels, r))
         elif op in DYNAMIC:
             B(END)
             B("    { const int l_ = ce_dyn(x); if (l_ < 0) return -l_; label = (uint32_t)l_; goto dispatch; }")
@@ -694,9 +694,11 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
     return Module("\n".join(out) + "\n", len(labels), len(entries), len(blocks_c), flagged, trait_only)
 
 
-def _far(by_mode: Dict[Tuple[int, int, int, int], int], tgt: int, k: IKey) -> str:
-    """A static transfer outside the variant (a call, a long jump): the module's member at the target in the same E/M/X, else the lookup."""
+def _far(by_mode: Dict[Tuple[int, int, int, int], int], tgt: int, k: IKey, labels: Sequence, src_range: int) -> str:
+    """A static transfer outside the variant (a call, a long jump): the module's member at the target in the same E/M/X, else the lookup. A goto
+    only inside the same tracked range (or between untracked code): entering another range goes through the lookup, which checks that range's
+    generation (spec 8.2: a RAM image rewritten since it was compiled is interpreted)."""
     lb = by_mode.get((tgt, k.e, 1 if (k.e or k.m) else 0, 1 if (k.e or k.x) else 0))
-    if lb is not None:
+    if lb is not None and labels[lb][3] == src_range:
         return f"    goto L{lb};"
     return "    { const int l_ = ce_dyn(x); if (l_ < 0) return -l_; label = (uint32_t)l_; goto dispatch; }"
