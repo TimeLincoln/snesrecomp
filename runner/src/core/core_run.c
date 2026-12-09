@@ -16,8 +16,10 @@
 #include "core_sa1.h"
 #include "core_sched.h"
 #include "core_save.h"
+#include "core_reftrace.h"
 #include "snes/snes.h"
 #include "snes/cart.h"
+#include "snes/sa1.h"
 #include "snes/joypad.h"
 
 /* ---- the run's core_fail: the first message is kept, the run stops at the next instruction edge ---- */
@@ -48,6 +50,7 @@ typedef struct RunCtx {
   CoreCursor *cc, *pc, *ac; unsigned want_head;
   CoreSa1 *w; CoreCursor *wc;   /* the SA-1 board's participant and its log's cursor (NULL: a plain board) */
   uint32_t prev_v; int wrapped; FILE *dump;   /* dump: the field being dumped, else NULL */
+  CoreRefTrace *rt;   /* the reference trace (core_reftrace.h), NULL off */
 } RunCtx;
 
 static FILE *dump_of(const RunCtx *k) { return k->o->dump && k->o->dump_field == k->r->frames + 1 ? k->o->dump : NULL; }
@@ -57,6 +60,16 @@ static int step_end(RunCtx *k) {
   const int wrap = bm.v < k->prev_v;
   k->prev_v = bm.v;
   return wrap;
+}
+/* the reference trace's field digest at the field end (core_reftrace.h) */
+static void ref_field(RunCtx *k, uint64_t now) {
+  CoreBeam bm; core_ppu_beam_at(k->p, now, &bm);
+  const Ppu *pp = k->p->ppu; const Cart *cart = k->b->cart;
+  const int sa1 = cart && cart_has_sa1(cart);
+  CoreRefMem m = { k->b->wram, sizeof k->b->wram, (const uint8_t *)pp->vram, sizeof pp->vram, (const uint8_t *)pp->cgram, sizeof pp->cgram,
+                   (const uint8_t *)pp->oam, sizeof pp->oam, pp->highOam, sizeof pp->highOam, cart ? cart->ram : NULL, cart ? cart->ramSize : 0,
+                   sa1 ? sa1_cpu_memory_ptr(cart->sa1, 0, 0x3000) : NULL, sa1 ? 0x800 : 0 };
+  core_reftrace_field(k->rt, &m, bm.v, (unsigned)(now - bm.line_start));
 }
 /* a field ended: the PPU and the APU are brought along to the S-CPU's clock (not observable: a catch-up never passes the frontier; the PPU has
  * then entered the field's V-blank line, so host video has the field's picture before core_run_field returns; bsnes syncs the APU every line,
@@ -69,6 +82,7 @@ static void field_end(RunCtx *k) {
   CoreLinkAck ack; core_link_catch_up(&k->a->link, &k->a->part, now, &ack);
   if (k->w) { core_sa1_bring(k->w, now); drop_all(k->wc, &k->w->log); }   /* the S-CPU's log fed and released every field */
   drain(k->cc, &k->c->log, r, k->want_head, NULL); drop_all(k->pc, &k->p->log); drop_all(k->ac, &k->a->log);
+  if (k->rt) ref_field(k, now);
   if (k->o->trace) fprintf(k->o->trace, "field %u entries %llu log %016llx wram %016llx\n", r->frames, (unsigned long long)r->log_entries,
                            (unsigned long long)r->log_hash, (unsigned long long)fnv(FNV0, k->b->wram, sizeof k->b->wram));
 }
@@ -150,6 +164,7 @@ struct CoreRunSession {
   uint8_t *cap_rom; size_t cap_len; /* with the capture: the ROM as given (its file names it), kept until close */
   int last_exit;                    /* run_loop's last compiled exit, across fields */
   int attached;                     /* the cursors are attached to the participants' logs */
+  CoreRefTrace *rt;                 /* the reference trace (SNESRECOMP_REF_TRACE, read once at open), NULL off */
 };
 
 /* the compiled context's counts, summed over the sessions of a run (a pair switch on load rebinds it); the last cut is the record's latest */
@@ -166,6 +181,7 @@ static void add_ce_stats(CoreRunResult *r, const CeCtx *x) {
 static void session_drop(CoreRunSession *ss) {
   RunCtx *k = &ss->k; CoreRunResult *r = ss->r;
   if (ss->attached) {
+    if (ss->rt) core_reftrace_detach(ss->rt);
     core_cursor_detach(&ss->cc); core_cursor_detach(&ss->pc); core_cursor_detach(&ss->ac);
     if (ss->w) core_cursor_detach(&ss->wc);
     ss->attached = 0;
@@ -187,10 +203,17 @@ static void session_free(CoreRunSession *ss) {
   core_set_fail_handler(NULL);
   session_drop(ss);
   free(ss->img); free(ss->cap_rom);
+  core_reftrace_free(ss->rt);
   core_video_destroy(ss->video);
   free(ss);
 }
 
+/* the host video's field with the reference trace on: its picture hash, then the host's own callback */
+static void ref_on_field(void *ctx, const CoreVideoFrame *f) {
+  CoreRunSession *ss = ctx;
+  core_reftrace_picture(ss->rt, f->pixels, f->width, f->height);
+  if (ss->vo && ss->vo->on_field) ss->vo->on_field(ss->vo->on_field_ctx, f);
+}
 /* Build the run under a pair: bm NULL: the pair of the options (a named model is both axes; none: the switches, core_scpu_init), else (bm, tm)
  * explicitly (a state load that switches the run to the state's pair). Every participant is built for the pair: the S-CPU's table and interpreter
  * variant, the PPU, the APU and the SA-1 (its behavior variant by the run's behavior model, its lengths by the timing model), the board's event table
@@ -212,6 +235,7 @@ static int session_build(CoreRunSession *ss, const ShapeModel *bm, const ShapeMo
   if (keep) setenv("SNESRECOMP_BEHAVIOR", keep, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
   free(keep);
   const int scpu_ok = board_ok && (bm ? core_scpu_init_pair(c, &b->bus, bm, tm) : core_scpu_init(c, &b->bus, o->model ? tm : NULL));
+  if (scpu_ok && ss->rt) { core_reftrace_wrap_bus(ss->rt, &c->bus); c->trace = ss->rt; }   /* V records on the S-CPU's bus, C and X at its step ends */
   if (!scpu_ok || !core_ppu_init(p, tm) || !core_apu_init_pair(a, (DevRef)shape_ref_parse(tm->name, SHAPE_REF_BSNES), (DevRef)shape_ref_parse(be->name, SHAPE_REF_BSNES))
       || (w && !core_sa1_init_pair(w, b->cart->sa1, &c->log, shape65_behavior(c->table), tm))) {
     snprintf(r->fail, sizeof r->fail, "the board could not be built%s%s", s_failed ? ": " : "", s_fail);
@@ -226,15 +250,17 @@ static int session_build(CoreRunSession *ss, const ShapeModel *bm, const ShapeMo
   if (w) { core_sched_add_linked(s, &w->part, &w->log, &w->link); core_sa1_attach_sched(w, s); core_board_attach_sa1(b, w); }
   core_board_attach_scpu(b, c); core_board_attach_ppu(b, p); core_board_attach_apu(b, a); core_board_attach_sched(b, s);
   if (ss->video) {
-    core_video_on_field(ss->video, vo->on_field, vo->on_field_ctx);
-    core_video_set_drawer(ss->video, vo->drawer);
-    if (vo->dump_frame && vo->dump_path) core_video_dump_at(ss->video, vo->dump_frame, vo->dump_path);
+    if (ss->rt) core_video_on_field(ss->video, ref_on_field, ss);   /* the trace's picture, then the host's callback */
+    else core_video_on_field(ss->video, vo->on_field, vo->on_field_ctx);
+    core_video_set_drawer(ss->video, vo ? vo->drawer : NULL);
+    if (vo && vo->dump_frame && vo->dump_path) core_video_dump_at(ss->video, vo->dump_frame, vo->dump_path);
     p->video = core_video_sink(ss->video);
   }
   core_cursor_attach(&ss->cc, &c->log); core_cursor_attach(&ss->pc, &p->log); core_cursor_attach(&ss->ac, &a->log);
   if (w) core_cursor_attach(&ss->wc, &w->log);
+  if (ss->rt) core_reftrace_attach(ss->rt, &c->log);   /* its own cursor on the S-CPU's log: the C records */
   ss->attached = 1;
-  ss->k = (RunCtx){ o, r, b, c, p, a, NULL, s, &ss->cc, &ss->pc, &ss->ac, o->log_head < CORE_RUN_MAX_HEAD ? o->log_head : CORE_RUN_MAX_HEAD, w, w ? &ss->wc : NULL, 0, 0, NULL };
+  ss->k = (RunCtx){ o, r, b, c, p, a, NULL, s, &ss->cc, &ss->pc, &ss->ac, o->log_head < CORE_RUN_MAX_HEAD ? o->log_head : CORE_RUN_MAX_HEAD, w, w ? &ss->wc : NULL, 0, 0, NULL, ss->rt };
   RunCtx *k = &ss->k;
   step_end(k);
   char why[600];
@@ -268,13 +294,25 @@ CoreRunSession *core_run_open(const uint8_t *rom, size_t len, const CoreRunOpts 
   if (!ss) { free(img); snprintf(r->fail, sizeof r->fail, "out of memory"); return NULL; }
   ss->o = o; ss->r = r; ss->img = img; ss->img_size = img_size; ss->m = m; ss->vo = vo;
   /* host video: only when something wants pictures */
-  ss->video = vo && (vo->dump_frame || vo->verify || vo->on_field || vo->drawer) ? core_video_create(vo->verify) : NULL;
+  char rerr[200];
+  ss->rt = core_reftrace_from_env(rerr, sizeof rerr);   /* the reference trace's switch: read here, once per session */
+  if (!ss->rt && rerr[0]) { snprintf(r->fail, sizeof r->fail, "%s", rerr); free(img); free(ss); return NULL; }
+  if (ss->rt && o->module) { snprintf(r->fail, sizeof r->fail, "ref trace: interpreted runs only (no --module)"); core_reftrace_free(ss->rt); free(img); free(ss); return NULL; }
+  ss->video = (vo && (vo->dump_frame || vo->verify || vo->on_field || vo->drawer)) || ss->rt ? core_video_create(vo && vo->verify) : NULL;
   s_failed = 0; s_fail[0] = 0;
   core_set_fail_handler(on_fail);
   r->log_hash = FNV0;
   if (o->capture && (!(ss->cap_rom = malloc(len ? len : 1)))) on_fail("capture: out of memory");
   else if (o->capture) { memcpy(ss->cap_rom, rom, len); ss->cap_len = len; }
   if (!session_build(ss, NULL, m)) { session_free(ss); return NULL; }
+  if (ss->rt) {   /* the run's pair, then the power-on images before the first instruction */
+    char h[200];
+    snprintf(h, sizeof h, "snesrecomp-newcore behavior=%s timing=%s interpreter=%s cart=%d sa1=%d", r->behavior, r->timing, r->interp, r->cart_type, ss->w != NULL);
+    core_reftrace_note(ss->rt, h);
+    Cart *cart = ss->b->cart; const int sa1 = cart && cart_has_sa1(cart);
+    core_reftrace_poweron(ss->rt, ss->b->wram, sizeof ss->b->wram, cart ? cart->ram : NULL, cart ? cart->ramSize : 0,
+                          sa1 ? sa1_cpu_memory_ptr(cart->sa1, 0, 0x3000) : NULL, sa1 ? 0x800 : 0, sa1);
+  }
   return ss;
 }
 
@@ -327,6 +365,8 @@ int core_run_load_state(CoreRunSession *ss, SaveLoadInfo *sli) {
 int core_run_field(CoreRunSession *ss) {
   RunCtx *k = &ss->k; CoreRunResult *r = ss->r;
   const unsigned target = r->frames + 1;
+  uint32_t word;
+  if (ss->rt && core_reftrace_input(ss->rt, &word)) core_run_set_input(ss, word);   /* the script's word for this field (game-frame clock) */
   /* the capturing loop, or the plain one (the capture's code compiled out of it) */
   if (ss->cap) run_loop(k, ss->cap, target, &ss->last_exit); else run_loop(k, NULL, target, &ss->last_exit);
   r->steps = r->compiled_steps + r->interp_steps;
@@ -368,6 +408,7 @@ void core_run_close(CoreRunSession *ss) {
     if (w) core_sa1_bring(w, end);
   }
   drain(&ss->cc, &c->log, r, k->want_head, NULL);
+  if (ss->rt) core_reftrace_detach(ss->rt);
   core_cursor_detach(&ss->cc); core_cursor_detach(&ss->pc); core_cursor_detach(&ss->ac);
   if (w) core_cursor_detach(&ss->wc);
   ss->attached = 0;

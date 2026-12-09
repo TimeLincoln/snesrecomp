@@ -8,6 +8,7 @@
 #include "core_scpu.h"
 #include "shapes/source_summary.h"
 #include "behavior_variant.h"
+#include "core_reftrace.h"
 
 /* ---- the recording bus interp816 runs on ---- */
 static void rec_add(CoreScpu *c, uint8_t type, uint32_t addr) {
@@ -668,6 +669,7 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
     if (cls == S65_CLS_IRQ || cls == S65_CLS_NMI) { cpu->waiting = true; if (cls == S65_CLS_IRQ || cpu->irqWanted) c->wake_left = 1; }
   }
   if (c->entry_hook && cls != S65_CLS_INSN) c->entry_hook(c->entry_ctx, cls);
+  if (c->trace) core_reftrace_edge(c->trace, cpu);   /* X: the instruction's or the entry's end state (wait cycles returned above) */
   return end;
 }
 

@@ -88,6 +88,8 @@ typedef struct CoreScpu {
    * up to its last edge at or before the access, core_scpu_publish_to_access), and merged mode resumes after it. */
   uint8_t cycles_read;
   int (*access_cut)(void *ctx, uint32_t a24); void *access_cut_ctx;
+  /* the reference trace (core_reftrace.h): NULL off (the step tests this pointer once, at its end); set by the runner when its session opens */
+  struct CoreRefTrace *trace;
 } CoreScpu;
 
 /* The index of the S-CPU cycle running now: inside a step the access being made (its place in the unit), else the next cycle. */
