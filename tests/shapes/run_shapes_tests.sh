@@ -55,8 +55,9 @@ echo "=== behavior variants: Cx4 (bsnes and mesence includes, selection, LD P, D
 for pin in BSNES MESENCE; do   # a pinned build compiles only its include (spec 6.2g)
   "$CC" -std=gnu11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_PIN_BEHAVIOR_$pin "${INC[@]}" -c "$ROOT/runner/src/snes/cx4.c" -o "$OUT/cx4_pin_$pin.o"
 done
-nm "$OUT/cx4_pin_BSNES.o" | grep -q cx4_main_bsnes && ! nm "$OUT/cx4_pin_BSNES.o" | grep -q mesence && echo "pinned bsnes build: no mesence function"
-nm "$OUT/cx4_pin_MESENCE.o" | grep -q cx4_main_mesence && ! nm "$OUT/cx4_pin_MESENCE.o" | grep -q cx4_main_bsnes && echo "pinned mesence build: no bsnes function"
+# grep without -q reads all of nm's output: grep -q exits at the first match, nm dies of SIGPIPE and pipefail fails the check (exit 141)
+nm "$OUT/cx4_pin_BSNES.o" | grep cx4_main_bsnes >/dev/null && ! nm "$OUT/cx4_pin_BSNES.o" | grep mesence >/dev/null && echo "pinned bsnes build: no mesence function"
+nm "$OUT/cx4_pin_MESENCE.o" | grep cx4_main_mesence >/dev/null && ! nm "$OUT/cx4_pin_MESENCE.o" | grep cx4_main_bsnes >/dev/null && echo "pinned mesence build: no bsnes function"
 
 echo "=== behavior variants: the chip cores' resolver equals the registry's; S-DD1 (bsnes and mesence includes, bank masks, read-through) ==="
 "$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/behavior_variant_test.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" -o "$OUT/behavior_variant_test" "$RLIB_CORE" -lm
@@ -66,7 +67,7 @@ echo "=== behavior variants: the chip cores' resolver equals the registry's; S-D
 for pin in BSNES MESENCE; do
   "$CC" -std=gnu11 -O1 -DSNESRECOMP_PIN_BEHAVIOR_$pin "${INC[@]}" -c "$ROOT/runner/src/snes/sdd1.c" -o "$OUT/sdd1_pin_$pin.o"
 done
-nm "$OUT/sdd1_pin_BSNES.o" | grep -q sdd1_read_bsnes && ! nm "$OUT/sdd1_pin_BSNES.o" | grep -q mesence && echo "pinned bsnes S-DD1: no mesence function"
+nm "$OUT/sdd1_pin_BSNES.o" | grep sdd1_read_bsnes >/dev/null && ! nm "$OUT/sdd1_pin_BSNES.o" | grep mesence >/dev/null && echo "pinned bsnes S-DD1: no mesence function"
 
 echo "=== shapes: SA-1 mesence tables (events with the model gaps, bus classes and sampled conflicts, DMA, instruction shapes with step edges) ==="
 sed -n '/^uint32_t cpu_region_speed/,/^}/p' "$ROOT/runner/src/cpu_state.c" | sed '1i #include <stdint.h>\nint g_memsel;' > "$OUT/sa1_mesence_crs.c"

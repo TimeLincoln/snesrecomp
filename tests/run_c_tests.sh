@@ -57,7 +57,7 @@ stub_wins_cc() {
     dups="$(python3 -I "$ROOT/tests/stub_wins_dups.py" "$lib" "$dir"/*.o | LC_ALL=C sort -u)"
     if [ -n "${STUB_WINS_REPORT:-}" ]; then echo "STUB_WINS $name: $(echo $dups)"; return 0; fi
     local declared
-    declared="$(grep -E "^$name:" "$ROOT/tests/stub_wins_declared.txt" | head -1 | cut -d: -f2-)"
+    declared="$(grep -m1 -E "^$name:" "$ROOT/tests/stub_wins_declared.txt" | cut -d: -f2-)"
     grep -qE "^$name:" "$ROOT/tests/stub_wins_declared.txt" || { echo "STUB_WINS $name: no declared list in tests/stub_wins_declared.txt" >&2; return 1; }
     want="$(printf '%s\n' $declared | LC_ALL=C sort -u | sed '/^$/d')"
     if [ "$dups" != "$want" ]; then
@@ -507,8 +507,9 @@ for pin in BSNES MESENCE; do   # a pinned build compiles only its variant (spec 
     "$CC" -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -O1 -DSNESRECOMP_PIN_BEHAVIOR_$pin \
         -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -c "$ROOT/runner/src/snes/interp816.c" -o "$OUT/interp816_pin_$pin.o"
 done
-nm "$OUT/interp816_pin_BSNES.o" | grep -q interp816_runOpcode_bsnes && ! nm "$OUT/interp816_pin_BSNES.o" | grep -q mesence && echo "pinned bsnes build: no mesence function"
-nm "$OUT/interp816_pin_MESENCE.o" | grep -q interp816_runOpcode_mesence && ! nm "$OUT/interp816_pin_MESENCE.o" | grep -q bsnes && echo "pinned mesence build: no bsnes function"
+# grep without -q reads all of nm's output: grep -q exits at the first match, nm dies of SIGPIPE and pipefail fails the check (exit 141)
+nm "$OUT/interp816_pin_BSNES.o" | grep interp816_runOpcode_bsnes >/dev/null && ! nm "$OUT/interp816_pin_BSNES.o" | grep mesence >/dev/null && echo "pinned bsnes build: no mesence function"
+nm "$OUT/interp816_pin_MESENCE.o" | grep interp816_runOpcode_mesence >/dev/null && ! nm "$OUT/interp816_pin_MESENCE.o" | grep bsnes >/dev/null && echo "pinned mesence build: no bsnes function"
 
 echo "=== DSP-1 bus/core shell ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
