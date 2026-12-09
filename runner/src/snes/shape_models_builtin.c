@@ -51,6 +51,18 @@ static const ShapeCutRule k_fpga_rules[] = {
   { QM_EVENT_NMI, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE(-1), 0, k_fpga_nmi_src },
 };
 
+/* The 65816 cycle list the fpga model differs in (shape65.h S65Override, a behavior override like MESENCE_WAI_ONE_FETCH; user decision, 2026-12-09): WAI. facts/wai-fpga-sim.md (GHDL MiSTer S-CPU, 754 wake rows, 0 misses): WAI's opcode fetch, then
+ * one internal cycle at whose end WAIExec rises, then 6-clock wait cycles sampling the interrupt; the internal cycle at the fetch's end never samples, so even an interrupt
+ * pending at WAI waits one wait cycle and the one more after it: the wait ends at fetch end + 18. As a unit: the fetch and three internal cycles (user, 2026-12-09), whose
+ * end row samples at the third one's start (fetch end + 12): the core's wai_after with three internals gives the measured times. interp816 records bsnes's two idles; the
+ * core pads the third (core_scpu_step, the mirror of mesence's drop). */
+static const uint8_t k_fpga_ov_wai[] = { 0xcb };
+static const S65Override k_fpga_insn[] = {
+  { "FPGA_WAI_THREE_INTERNALS", "facts/wai-fpga-sim.md (MiSTer S-CPU simulation): WAI = fetch, one internal (WAIExec at its end), then wait cycles; the internal at the fetch's end never samples",
+    "bsnes: the opcode fetch and two internal cycles before the wait, the first loop idle sampling at the fetch's end (interp816 shape FII)",
+    S65_OV_BEHAVIOR, S65_OVK_REPLACE, 0x1f, 0, k_fpga_ov_wai, sizeof k_fpga_ov_wai, "FIII", NULL },
+};
+
 static ShapeModel k_bsnes = { "bsnes", k_scpu_bus, sizeof k_scpu_bus / sizeof k_scpu_bus[0], 6, k_bsnes_rules, sizeof k_bsnes_rules / sizeof k_bsnes_rules[0],
                               "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0 };
 static ShapeModel k_fpga = { "fpga", k_scpu_bus, sizeof k_scpu_bus / sizeof k_scpu_bus[0], 6, k_fpga_rules, sizeof k_fpga_rules / sizeof k_fpga_rules[0],
@@ -60,7 +72,8 @@ static ShapeModel k_fpga = { "fpga", k_scpu_bus, sizeof k_scpu_bus / sizeof k_sc
                              "general DMA agree with the cut rules, HDMA is the start+3 rule above; this is the D3 item, still under verification by a second measurement. Assumed, not "
                              "measured: the HDMA init edge and HDMA arriving while a general DMA is pending (taken to use the same mid-cycle sampling). A start-relative check of the "
                              "previous unit's last cycle needs that cycle's length (QmUnit.prev_cycle_len): known after an interpreted/compiled instruction, unknown (0) after a "
-                             "block or a load, where such a request lands one cycle late", 0, 0, NULL, NULL, 0, 0 };
+                             "block or a load, where such a request lands one cycle late. 65816 cycle list: WAI is the fetch and three internal cycles (FPGA_WAI_THREE_INTERNALS, measured)",
+                             0, 0, NULL, k_fpga_insn, sizeof k_fpga_insn / sizeof k_fpga_insn[0], 0 };
 
 #include "mesence_model.inc"   /* k_mesence */
 

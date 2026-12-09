@@ -370,9 +370,10 @@ static uint64_t wait_cycle(CoreSched *s, CoreMember *m, CoreScpu *c, unsigned cl
   c->cycles += 1;
   return end;
 }
-/* After WAI's own unit (its fetch, then nI internal cycles: bsnes/fpga 2, the loop's first idle and the end one, the end row sampling at the last one's start;
- * mesence 0): an interrupt wanted when it started, or sampled at the start of internal cycle i < nI (that cycle's wait rows placed there), was seen by loop idle i
- * and the unit already holds the idle after it; one latched by the end row only was seen by idle nI: one wait cycle more. */
+/* After WAI's own unit (its fetch, then nI internal cycles: bsnes 2, the loop's first idle and the end one, the end row sampling at the last one's start;
+ * fpga 3, WAI's own internal cycle that never samples, the first wait cycle and the end one (facts/wai-fpga-sim.md); mesence 0): an interrupt wanted when it
+ * started, or sampled at the start of internal cycle i < nI (that cycle's wait rows placed there), was seen by loop idle i and the unit already holds the idle
+ * after it; one latched by the end row only was seen by idle nI: one wait cycle more. */
 static void wai_after(CoreScpu *c, int wanted_before, size_t first) {
   Interp816 *cpu = c->cpu;
   const S65Shape *sh = shape65_lookup(c->table, c->last_key, c->last_extras);
@@ -440,6 +441,12 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
     /* WAI/STP: interp816 records bsnes's fetch and two idles; a table with fewer (mesence WAI: the fetch; STP: fetch, idle) drops the surplus, which must be idle */
     for (unsigned i = sh->sh.n; i < c->nrec; i++) if (c->rec[i].type != CORE_ACC_IDLE) { core_fail("S-CPU: a WAI/STP cycle dropped for the table is not idle"); return core_log_clock(&c->log); }
     c->nrec = sh->sh.n;
+  }
+  if (((key >> 11) & 7) == S65_CLS_INSN && kop == 0xcb && sh && c->nrec < sh->sh.n && c->nrec <= CORE_SCPU_MAX_CYCLES) {
+    /* WAI: a table with more (fpga: the fetch and three internal cycles, FPGA_WAI_THREE_INTERNALS) pads interp816's record with internal cycles, the mirror of the drop
+     * above; a padded cycle makes no bus access, so the table's must be internal ones */
+    for (unsigned i = c->nrec; i < sh->sh.n; i++) if (sh->sh.c[i].kind != AOT_CY_INTERNAL) { core_fail("S-CPU: a WAI cycle padded for the table is not internal"); return core_log_clock(&c->log); }
+    while (c->nrec < sh->sh.n) rec_idle(c);
   }
   if (!sh || sh->sh.n != c->nrec || c->nrec > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: the recorded cycles do not match the shape table entry"); return core_log_clock(&c->log); }
 

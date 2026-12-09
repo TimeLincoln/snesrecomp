@@ -7,8 +7,8 @@
  *              WAI waits, STP stops; the next step publishes one wait cycle.
  *   wake       an IRQ (I clear and I set) and an NMI due at every clock across several wait cycles. Independent rule: the wait is a run of internal
  *              cycles from the fetch's end; the interrupt is sampled at an idle cycle's start (bsnes: due <= start, lastCycle() before idle() in
- *              instructionWait; fpga: IRQ due <= start + 4, NMI due <= start - 1, the measured sample points of an internal cycle, facts/dma-fpga-sim.md
- *              "idleIRQ"; the wait loop itself is not measured on fpga; mesence: due <= start, DetectNmiSignalEdge in ProcessCpuCycle at the cycle's
+ *              instructionWait; fpga: IRQ due <= start + 4, NMI due <= start - 1, and the wait cycles start one internal cycle after WAI's fetch
+ *              (its own internal cycle never samples), facts/wai-fpga-sim.md; mesence: due <= start, DetectNmiSignalEdge in ProcessCpuCycle at the cycle's
  *              start, SnesCpu.Shared.h:317-348); the wake follows ONE more idle cycle (bsnes: the idle() after the loop; MesenCE SnesCpu.cpp:63-86
  *              ProcessHaltedState: `over` read before the Idle()). Then the entry (IRQ open, NMI) or the next instruction (IRQ masked: it wakes, not taken).
  *              Known departure, not tested: mesence with an IRQ open or an NMI pending at WAI's own fetch start (MesenCE takes it right after the fetch).
@@ -78,35 +78,70 @@ static void steppable(void) {
   }
 }
 
-/* pending at an idle cycle starting at s */
+/* pending at a wait cycle starting at s */
 static int pending(unsigned mi, int nmi, long due, long s) {
   if (mi == 1) return due <= s + (nmi ? -1 : 4);
   return due <= s;
+}
+/* One WAI with an interrupt due at `due` (clock 0 = the start of the first instruction). pre: a NOP (fetch, internal) before the WAI, so the
+ * interrupt can be pending when WAI's fetch starts; fast: the code in bank $80 with MEMSEL set (WAI's fetch 6 clocks, not 8).
+ * Independent rule, Fe = the end of WAI's fetch:
+ *   bsnes, mesence  the wait cycles start at Fe (bsnes's first loop idle), each sampling at its start (due <= s).
+ *   fpga            facts/wai-fpga-sim.md (GHDL MiSTer S-CPU, 754 wake rows, 0 misses): WAI's own internal cycle at Fe never samples (WAIExec is
+ *                   set at its end), so the wait cycles start at Fe + 6; one at s sees an IRQ due <= s + 4 and an NMI due <= s - 1, including one
+ *                   pending at WAI's fetch or raised in its fetch or its internal cycle. So the wait ends at Fe + 18 for an IRQ due <= Fe + 10 (NMI
+ *                   <= Fe + 5; Fe + 4 is the last reachable flag), at Fe + 24 for one due by Fe + 16 (NMI Fe + 11), then every 6 clocks.
+ * Every model: the wake follows ONE more idle cycle after the one that saw it. The interrupt must reach WAI: with `pre`, one the NOP takes at its
+ * end (bsnes: due <= its last cycle's start; fpga: the idleIRQ points, IRQ <= start + 4, NMI <= start - 1) is not a WAI case and is skipped. */
+static int wake_one(unsigned mi, int kind, long due, int pre, int fast) {
+  const ShapeModel *m = shape_model_find(k_models[mi]);
+  const long ic = (long)m->internal_clocks;
+  Rig r; rig_init(&r, m, 0xcb, 1, kind == 1);
+  uint32_t base = 0x8000;
+  if (fast) { base = 0x808000; memcpy(r.pb.mem + base, r.pb.mem + 0x8000, 32); r.c.fast = 1; }
+  if (pre) { r.pb.mem[base] = 0xea; r.pb.mem[base + 1] = 0xcb; r.pb.mem[base + 2] = 0x12; }
+  core_scpu_set_pc(&r.c, base);
+  const long lb = (long)shape_bus_clocks(m, base, fast);   /* a fetch: NOP's and WAI's */
+  const long ws = pre ? lb + ic : 0, fe = ws + lb;
+  if (pre && kind != 1 && due <= ws - ic + (mi == 1 ? (kind == 2 ? -1 : 4) : 0)) { rig_free(&r); return -1; }   /* the NOP takes it */
+  CoreInterruptEvent ev; core_scpu_irq_init(&ev, &r.c, kind == 2 ? QM_EVENT_NMI : QM_EVENT_IRQ, (uint64_t)due, 1); core_sched_schedule(&r.s, &ev.irq.ev);
+  long s = mi == 1 ? fe + ic : fe;
+  while (!pending(mi, kind == 2, due, s)) s += ic;
+  const long want = s + 2 * ic;   /* the end of the idle after the one that saw it */
+  const int f0 = g_core_fails;
+  if (pre) step(&r);   /* NOP */
+  step(&r);            /* WAI */
+  for (unsigned i = 0; i < 40 && r.c.cpu->waiting; i++) step(&r);
+  const long got = r.c.cpu->waiting ? -1 : (long)core_log_clock(&r.c.log);
+  step(&r);   /* the entry, or the instruction after WAI */
+  const uint16_t after = (uint16_t)(base + (pre ? 4 : 3));   /* the instruction after WAI (ORA (dp), 2 bytes): not taken */
+  const int entry_ok = kind == 1 ? (r.c.cpu->pc == after) : (r.c.cpu->pc == 0x9000 || r.c.cpu->pc == 0x9001);
+  int bad = 0;
+  if (g_core_fails != f0 || got != want || !entry_ok) {
+    fprintf(stderr, "FAIL wake %s %s%s%s due %ld (Fe %ld): the wait ends at %ld (Fe%+ld), rule %ld (Fe%+ld); pc %04x%s%s\n", k_models[mi],
+            kind == 0 ? "IRQ" : kind == 1 ? "IRQ masked" : "NMI", pre ? " after NOP" : "", fast ? " fast" : "", due, fe, got, got - fe, want, want - fe,
+            r.c.cpu->pc, g_core_fails != f0 ? "; core failure: " : "", g_core_fails != f0 ? g_last_fail : "");
+    bad = 1;
+  }
+  rig_free(&r);
+  return bad;
 }
 static unsigned g_wake_cases;
 static void wake(void) {
   for (unsigned mi = 0; mi < 3; mi++) for (int kind = 0; kind < 3; kind++)   /* 0 IRQ open, 1 IRQ masked, 2 NMI */
     for (long due = 0; due <= 60; due++) {
       if (mi == 2 && due == 0 && kind != 1) continue;   /* the known mesence departure (header) */
-      const ShapeModel *m = shape_model_find(k_models[mi]);
-      Rig r; rig_init(&r, m, 0xcb, 1, kind == 1);
-      CoreInterruptEvent ev; core_scpu_irq_init(&ev, &r.c, kind == 2 ? QM_EVENT_NMI : QM_EVENT_IRQ, (uint64_t)due, 1); core_sched_schedule(&r.s, &ev.irq.ev);
-      const long lf = (long)shape_bus_clocks(m, 0x8000, 0);
-      long s = lf; while (!pending(mi, kind == 2, due, s)) s += (long)m->internal_clocks;
-      const long want = s + 2 * (long)m->internal_clocks;   /* the end of the idle after the one that saw it */
-      const int f0 = g_core_fails;
-      step(&r);   /* WAI */
-      for (unsigned i = 0; i < 40 && r.c.cpu->waiting; i++) step(&r);
-      const long got = r.c.cpu->waiting ? -1 : (long)core_log_clock(&r.c.log);
-      step(&r);   /* the entry, or the instruction after WAI */
-      const int entry_ok = kind == 1 ? (r.c.cpu->pc == 0x8003)   /* the instruction after WAI ($8001: ORA dp, 2 bytes), not taken */ : (r.c.cpu->pc == 0x9000 || r.c.cpu->pc == 0x9001);
-      if (g_core_fails != f0 || got != want || !entry_ok) {
-        fprintf(stderr, "FAIL wake %s %s due %ld: the wait ends at %ld, rule %ld; pc %04x%s%s\n", k_models[mi], kind == 0 ? "IRQ" : kind == 1 ? "IRQ masked" : "NMI", due, got, want,
-                r.c.cpu->pc, g_core_fails != f0 ? "; core failure: " : "", g_core_fails != f0 ? g_last_fail : "");
-        g_fail++;
-      }
-      g_wake_cases++;
-      rig_free(&r);
+      const int r = wake_one(mi, kind, due, 0, 0);
+      if (r > 0) g_fail++;
+      if (r >= 0) g_wake_cases++;
+    }
+  /* the measurement's cases (facts/wai-fpga-sim.md): pending at WAI (after a NOP), raised during WAI's fetch and its internal cycle, slow and fast ROM */
+  for (unsigned mi = 0; mi < 2; mi++) for (int fast = 0; fast < 2; fast++) for (int pre = 0; pre < 2; pre++) for (int kind = 0; kind < 3; kind++)
+    for (long due = 0; due <= 70; due++) {
+      if (!pre && !fast) continue;   /* the sweep above */
+      const int r = wake_one(mi, kind, due, pre, fast);
+      if (r > 0) g_fail++;
+      if (r >= 0) g_wake_cases++;
     }
 }
 

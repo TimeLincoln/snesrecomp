@@ -1,6 +1,6 @@
 /* Behavior-variant key detection (spec 6.2g): the 65816 keys whose ACCESS SEQUENCE differs between behavior models, found by comparing the
  * models' shape tables (shape65_variants.h). Timing never makes a variant.
- *  (A) the registered models: bsnes vs fpga: none; bsnes vs mesence: exactly mesence's four behavior overrides (mesence_model.inc,
+ *  (A) the registered models: bsnes vs fpga: WAI only (fpga's behavior override FPGA_WAI_THREE_INTERNALS, 5 modes x 8 extras; user decision 2026-12-09); bsnes vs mesence: exactly mesence's four behavior overrides (mesence_model.inc,
  *      facts/mesence-conformance.md): the E-mode 8-bit RMW dummy write (28 opcodes x 8 extras), WAI (one fetch), STP (fetch + idle) in every
  *      mode, and the idleIRQ variant entries of STP and XBA; 304 instruction keys (the conformance note's count) + 10 variant entries.
  *  (B) the timing axis is ignored: tables of mixed pairs (bsnes behavior + fpga timing, fpga + bsnes, mesence + bsnes, mesence + fpga) give
@@ -69,7 +69,8 @@ int main(void) {
 
   /* (A) */
   const unsigned nbf = keys_of(tb, tf, g_a);
-  CHECK(nbf == 0, "bsnes vs fpga: %u keys", nbf);
+  { unsigned wai = 0; for (unsigned i = 0; i < nbf; i++) wai += (g_a[i].key & 0xff) == 0xcb && ((g_a[i].key >> 11) & 7) == S65_CLS_INSN && !((g_a[i].key >> 16) & S65_X_IRQ);
+    CHECK(nbf == 5 * 8 && wai == nbf, "bsnes vs fpga: %u keys, WAI %u (want WAI x 5 modes x 8 extras: FPGA_WAI_THREE_INTERNALS)", nbf, wai); }
   const unsigned nbm = keys_of(tb, tm, g_a);
   report("bsnes", tb, "mesence", tm, g_a, nbm);
   static const uint8_t rmw8[] = { 0x04, 0x06, 0x0c, 0x0e, 0x14, 0x16, 0x1c, 0x1e, 0x26, 0x2e, 0x36, 0x3e, 0x46, 0x4e, 0x56, 0x5e, 0x66, 0x6e, 0x76, 0x7e,
@@ -99,9 +100,10 @@ int main(void) {
   { const Shape65Table *t3[3] = { tb, tf, tm };
     const unsigned n3 = shape65_variant_keys(t3, 3, g_b, CAP);
     unsigned ok = n3 == nbm;
-    for (unsigned i = 0; ok && i < n3; i++) ok = g_b[i].ngroups == 2 && g_b[i].group[0] == 0 && g_b[i].group[1] == 0 && g_b[i].group[2] == 1;
-    CHECK(ok, "three models: bsnes and fpga one group, mesence the other");
-    printf("variant keys bsnes/fpga/mesence: %u, every one bsnes = fpga != mesence\n", n3); }
+    for (unsigned i = 0; ok && i < n3; i++) ok = (g_b[i].key & 0xff) == 0xcb ? (g_b[i].ngroups == 3 && g_b[i].group[0] == 0 && g_b[i].group[1] == 1 && g_b[i].group[2] == 2)
+                                                                           : (g_b[i].ngroups == 2 && g_b[i].group[0] == 0 && g_b[i].group[1] == 0 && g_b[i].group[2] == 1);
+    CHECK(ok, "three models: bsnes and fpga one group, mesence the other; WAI three groups (FII, FIII, F)");
+    printf("variant keys bsnes/fpga/mesence: %u, every one bsnes = fpga != mesence but WAI (three groups)\n", n3); }
 
   /* (B) */
   const Shape65Table *bf = shape65_for_pair(b, f), *fb = shape65_for_pair(f, b), *mb = shape65_for_pair(me, b), *mf = shape65_for_pair(me, f);
