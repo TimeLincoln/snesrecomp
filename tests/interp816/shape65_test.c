@@ -312,7 +312,7 @@ static void check_blocks(const Shape65Table *tb) {
     const QmBlockDef def = { QM_BLK_AOT_ROM, QM_BLKV_ROM_MAPPING, 9, m, 4 };
     QmEdge out[128]; QmBlockLayout lay[4]; uint64_t len;
     const QmShapeTable *d = shape65_desc(tb);
-    const unsigned ne = qm_block_compose_edges(d, &def, out, 128, &len, lay);
+    const unsigned ne = qm_block_compose_edges(d, &def, 0, out, 128, &len, lay);
     CHECK(ne != QM_COMPOSE_FAIL && len == 16 + 14 + 14 + 24);
     CHECK(lay[0].first_cycle == 0 && lay[1].first_cycle == 2 && lay[2].first_cycle == 4 && lay[3].first_cycle == 6 && lay[1].clock_offset == 16 && lay[3].clock_offset == 44 && lay[3].runtime && !lay[0].runtime);
     /* member ends are rows */
@@ -343,17 +343,17 @@ static void check_blocks(const Shape65Table *tb) {
     memset(&ops, 0, sizeof ops);
     qm_part_init(&dev, &ops, QM_PART_SCPU); dev.shapes[QM_SHAPE_INSN] = d; g_blk_tab = d;
     QmBlockUnit bu; QmEdge buf[128];
-    CHECK(qm_block_init(&bu, &qm_block_default_ops, &dev, 1000, &def, buf, 128) && bu.unit.base.length == len && bu.def == &def);
+    CHECK(qm_block_init(&bu, &qm_block_default_ops, &dev, 1000, &def, 0, buf, 128) && bu.unit.base.length == len && bu.def == &def);
     /* every definition source is the same struct: a RAM-image block with the same members composes the same */
     const QmBlockDef rdef = { QM_BLK_RAM_IMAGE, QM_BLKV_BYTES_COMPARE, 9, m, 4 };
     QmEdge buf2[128]; QmBlockUnit bu2;
-    CHECK(qm_block_init(&bu2, &qm_block_default_ops, &dev, 0, &rdef, buf2, 128) && bu2.edge_count == bu.edge_count);
+    CHECK(qm_block_init(&bu2, &qm_block_default_ops, &dev, 0, &rdef, 0, buf2, 128) && bu2.edge_count == bu.edge_count);
     for (unsigned i = 0; i < bu.edge_count && i < bu2.edge_count; i++) CHECK(buf[i].offset == buf2[i].offset && buf[i].cut_mask == buf2[i].cut_mask && buf[i].back == buf2[i].back && buf[i].flags == buf2[i].flags);
     /* find_edge through the composed rows: an HDMA due inside member 0 lands after member 1's first cycle */
     CHECK(qm_unit_find_edge(&bu.unit, 1000 + 10, QM_EVENT_HALT_HDMA) == 1000 + 24);
     /* an unknown shape id is refused */
     QmBlockMember bad[1] = {{ S65_KEY(0, 7, 0, 0), 0, 0 }}; const QmBlockDef bdef = { QM_BLK_L2_CACHE, QM_BLKV_NO_WRITE_SEEN, 0, bad, 1 };
-    CHECK(!qm_block_init(&bu, &qm_block_default_ops, &dev, 0, &bdef, buf, 128));
+    CHECK(!qm_block_init(&bu, &qm_block_default_ops, &dev, 0, &bdef, 0, buf, 128));
 }
 
 /* ---- the bus timing rule against its copies ---- */

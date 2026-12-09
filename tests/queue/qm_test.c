@@ -259,7 +259,7 @@ static void test_block(void) {
   const QmBlockMember mem[3] = {{1, 0x8000, 0}, {2, 0x8002, 0}, {3, 0x8005, 0}};
   const QmBlockDef def = { QM_BLK_AOT_ROM, QM_BLKV_NONE, 0, mem, 3 };
   QmEdge buf[16]; QmBlockUnit b;
-  CHECK(qm_block_init(&b, &qm_block_default_ops, &dev, 1000, &def, buf, 16));
+  CHECK(qm_block_init(&b, &qm_block_default_ops, &dev, 1000, &def, 0, buf, 16));
   /* the concatenated member edges, offsets shifted by the lengths before them */
   QmEdge want[8]; unsigned nw = 0; uint32_t off = 0;
   for (unsigned i = 0; i < 3; i++) {
@@ -283,8 +283,8 @@ static void test_block(void) {
   /* a failing composition (unknown shape id) is refused */
   const QmBlockMember bad[1] = {{99, 0, 0}};
   const QmBlockDef baddef = { QM_BLK_RAM_IMAGE, QM_BLKV_BYTES_COMPARE, 4, bad, 1 };
-  CHECK(!qm_block_init(&b, &qm_block_default_ops, &dev, 0, &baddef, buf, 16));
-  CHECK(!qm_block_init(&b, &qm_block_default_ops, &dev, 0, &def, buf, 2));
+  CHECK(!qm_block_init(&b, &qm_block_default_ops, &dev, 0, &baddef, 0, buf, 16));
+  CHECK(!qm_block_init(&b, &qm_block_default_ops, &dev, 0, &def, 0, buf, 2));
 }
 
 /* ---- the downcast check ---- */

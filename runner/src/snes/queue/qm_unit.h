@@ -131,12 +131,12 @@ typedef struct QmBlockUnit {           /* QM_UNIT_BLOCK */
 } QmBlockUnit;
 /* Compose the edges of a block definition from `t`: through the table's compose op when it has one (exact rules across member
  * boundaries, runtime members marked), else the members' own edge lists concatenated. Returns the edge count and sets *length to the
- * body length (extras resolved to none); QM_COMPOSE_FAIL when a shape is unknown or out has too few slots. */
-unsigned qm_block_compose_edges(const QmShapeTable *t, const QmBlockDef *def, QmEdge *out, unsigned cap, uint64_t *length, QmBlockLayout *lay);
+ * body length (extras resolved to none) at the bus state `memsel` (MEMSEL, run-time: it is not part of the definition); QM_COMPOSE_FAIL when a shape is unknown or out has too few slots. */
+unsigned qm_block_compose_edges(const QmShapeTable *t, const QmBlockDef *def, int memsel, QmEdge *out, unsigned cap, uint64_t *length, QmBlockLayout *lay);
 const QmEdge *qm_block_edges(const QmUnit *u, unsigned *n);   /* the edges op of a block */
 extern const QmUnitOps qm_block_default_ops;
 /* Create a block on `device` (its QM_SHAPE_INSN table), compose its edges into edge_buf and set its length; 0 on failure. */
-int qm_block_init(QmBlockUnit *b, const QmUnitOps *ops, const struct QmParticipant *device, uint64_t start, const QmBlockDef *def,
+int qm_block_init(QmBlockUnit *b, const QmUnitOps *ops, const struct QmParticipant *device, uint64_t start, const QmBlockDef *def, int memsel,
                   QmEdge *edge_buf, unsigned edge_cap);
 
 typedef struct QmDmaUnit {             /* QM_UNIT_DMA and the base of every DMA variant */
