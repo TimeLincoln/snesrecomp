@@ -380,6 +380,8 @@ void core_run_set_input(CoreRunSession *ss, uint32_t inputs) {
 
 struct Dsp *core_run_audio(CoreRunSession *ss) { return ss->a->apu->dsp; }
 struct CoreApu *core_run_apu(CoreRunSession *ss) { return ss->a; }
+struct CoreScpu *core_run_scpu(CoreRunSession *ss) { return ss->c; }
+struct CoreBoard *core_run_board(CoreRunSession *ss) { return ss->b; }
 void core_run_set_audio_lock(CoreRunSession *ss, void (*lock)(int enter)) { ss->a->host_lock = lock; }
 
 void core_run_close(CoreRunSession *ss) {

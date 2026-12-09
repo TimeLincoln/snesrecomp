@@ -132,6 +132,9 @@ void core_run_set_input(CoreRunSession *s, uint32_t inputs);
 struct Dsp *core_run_audio(CoreRunSession *s);
 /* The session's APU participant (tests: what the run's pair built; rebuilt by a state load that switches the pair). */
 struct CoreApu *core_run_apu(CoreRunSession *s);
+/* The session's S-CPU participant and board (tests: the state after the reset entry, the registers and memory the run left). */
+struct CoreScpu *core_run_scpu(CoreRunSession *s);
+struct CoreBoard *core_run_board(CoreRunSession *s);
 /* lock(1) before and lock(0) after each run of the APU leaf: the ring's producer side, as the old host's RtlApuLock/RtlApuUnlock (NULL: none). */
 void core_run_set_audio_lock(CoreRunSession *s, void (*lock)(int enter));
 /* End the run: the PPU and the APU caught up to the end clock, the hashes and host video stats into r; r->ok when no core_fail stopped it
