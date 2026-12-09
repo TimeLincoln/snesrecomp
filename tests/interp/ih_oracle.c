@@ -384,7 +384,7 @@ void ih_orc_insn(const IhRegs *in, IhOrcRead rd, void *ctx, unsigned opts, IhOrc
     model_implied(op); break;
   case C_BRANCH: model_branch(op); break;
   default:
-    if (op == 0xcb || op == 0xdb) { out->wait_insn = 1; xidle(); xidle(); }   /* WAI/STP: only the fetch and two cycles; the wait is the scheduler's event */
+    if (op == 0xcb || op == 0xdb) { out->wait_insn = 1; xidle(); xidle(); }   /* WAI/STP: only the fetch and two cycles; the wait after them is wait cycles (tests/core/scpu_wait_test.c) */
     else model_special(op);
     break;
   }

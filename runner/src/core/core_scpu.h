@@ -50,6 +50,8 @@ typedef struct CoreScpu {
   uint8_t idle_armed, idle_irq_open;         /* the unit made last may become the idleIRQ variant at publication (core_scpu_idle_arm); an IRQ counts only when unmasked */
   uint8_t variant;                           /* the unit published last was re-formed as the variant (its cycle variant_cycle a read of PC) */
   uint8_t variant_cycle;                     /* the first cycle where the table's variant entry differs from the nominal one (the read of PC) */
+  uint64_t wake_due[2];                      /* due of the IRQ [0] / NMI [1] that became wanted last (wai_after places its sample) */
+  uint8_t wake_left;                         /* WAI: the wake was sampled; one more wait cycle, then the instruction or the entry (bsnes: the idle() after the loop) */
   CoreInsnUnit unit;                         /* the unit of the step in progress (one at a time per S-CPU) */
   /* the step in progress, for core_scpu_access_clock: its scheduler, start clock and shape entry (stepping: inside interp816_runOpcode) */
   CoreSched *step_sched; uint64_t step_start; uint32_t step_key; unsigned step_extras; uint8_t stepping;
