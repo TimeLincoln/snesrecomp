@@ -1,4 +1,5 @@
 /* core_scpu.c: see core_scpu.h. Compiled only with SNESRECOMP_NEW_CORE. */
+#define _POSIX_C_SOURCE 200809L
 #include "core_build.h"
 #ifdef SNESRECOMP_NEW_CORE
 #include <stdio.h>
@@ -6,6 +7,7 @@
 #include <string.h>
 #include "core_scpu.h"
 #include "shapes/source_summary.h"
+#include "behavior_variant.h"
 
 /* ---- the recording bus interp816 runs on ---- */
 static void rec_add(CoreScpu *c, uint8_t type, uint32_t addr) {
@@ -98,20 +100,45 @@ static uint64_t op_next_event(const QmParticipant *p, uint16_t what, uint64_t no
 const QmParticipantOps core_scpu_ops = { { qm_default_when, qm_default_end, qm_default_place, op_describe },
   op_reset, op_saveload, op_catch_up, op_read, op_write, op_next_event, NULL };
 
+/* The interpreter variant a behavior model runs (behavior_variant.h: fpga, and a model without a variant of its own, run the bsnes one). */
+static const char *variant_name(const ShapeModel *bm) { return bv_index((SnesBehaviorRef)shape_model_ref(bm)) ? "mesence" : "bsnes"; }
+/* interp816 takes its variant from the behavior axis when it is created (interp816_select_ops, timing_ref.h snes_behavior_ref) and keeps it per
+ * instance. The S-CPU's behavior model selects it the way the chip table generators select a chip's reference (chip_shapes.h chip_ref_env_push/pop):
+ * the axis switch set for the creation and restored after it, so the process's switches are what they were and each S-CPU holds its own variant. */
+static Interp816 *interp_for(CoreScpu *c, const ShapeModel *bm) {
+  const char *v = getenv("SNESRECOMP_BEHAVIOR");
+  char *keep = v ? strdup(v) : NULL;
+  if (v && !keep) return NULL;
+  setenv("SNESRECOMP_BEHAVIOR", bm->name, 1);
+  Interp816 *cpu = interp816_init(c, rec_read, rec_write);
+  if (keep) setenv("SNESRECOMP_BEHAVIOR", keep, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
+  free(keep);
+  return cpu;
+}
+
 int core_scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *model) {
   memset(c, 0, sizeof *c);
   insn_ops_init();
   c->bus = *bus;
+  /* A model is a (behavior, timing) pair (spec 6.2a, 6.2b, 6.2f): a named model is both axes; none: the pair the switches select (mixed pairs included). */
+  const ShapeModel *bm = model ? model : shape_behavior_current();
   c->model = model ? model : shape_model_current();
-  if (!c->model) return 0;
-  c->table = model ? shape65_for(model) : shape65_for_pair(shape_behavior_current(), c->model);   /* spec 6.2f: the behavior model's sequences timed by the timing model */
+  if (!c->model || !bm) return 0;
+  c->table = shape65_for_pair(bm, c->model);   /* spec 6.2f: the behavior model's sequences timed by the timing model; it carries no other behavior's rows */
   if (!c->table) return 0;
   if (!model) {   /* the resolved pair (the runner's path): the source attribution summary into the run log, once per process (spec 6.2h) */
     static int logged;
-    if (!logged) { char line[512]; logged = 1; shape_source_summary(shape_behavior_current(), c->model, line, sizeof line); core_info(line); }
+    if (!logged) { char line[512]; logged = 1; shape_source_summary(bm, c->model, line, sizeof line); core_info(line); }
   }
-  c->cpu = interp816_init(c, rec_read, rec_write);
+  c->cpu = interp_for(c, bm);
   if (!c->cpu) return 0;
+  /* the interpreter runs the table's behavior: a pinned interpreter build, or any other way the two could part, stops here */
+  const char *ops = c->cpu->ops ? c->cpu->ops->name : "(none)", *want = variant_name(shape65_behavior(c->table));
+  if (strcmp(ops, want)) {
+    char msg[200];
+    snprintf(msg, sizeof msg, "S-CPU: the interpreter runs the %s behavior variant, the table's behavior model %s runs the %s variant", ops, shape65_behavior(c->table)->name, want);
+    core_fail(msg); interp816_free(c->cpu); c->cpu = NULL; return 0;
+  }
   interp816_set_idle_handler(c->cpu, rec_idle);
   interp816_set_brk_hook_enabled(c->cpu, false);
   interp816_reset(c->cpu);
@@ -473,6 +500,8 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
 
   uint8_t type[CORE_SCPU_MAX_CYCLES], fast[CORE_SCPU_MAX_CYCLES]; uint32_t addr[CORE_SCPU_MAX_CYCLES];
   for (unsigned i = 0; i < c->nrec; i++) { type[i] = c->rec[i].type; addr[i] = c->rec[i].addr; fast[i] = c->rec[i].fast; }
+  /* check builds: the cycle types too, as the bridge checks them (the entry's, or its idleIRQ variant's read of PC) */
+  if (CORE_CHECK && !core_scpu_cycles_valid(c, key, extras, type, c->nrec)) { core_fail("S-CPU: the recorded cycle types do not match the shape table entry"); return core_log_clock(&c->log); }
   if (!core_scpu_make_unit_speeds(c, key, extras, type, addr, fast, c->nrec)) return core_log_clock(&c->log);
   /* idleIRQ (1b): armed here, decided at publication after the halts are placed; the variant's read of PC is the bus access interp816 made when it saw the interrupt */
   core_scpu_idle_arm(c, key, extras, irq_open);
