@@ -18,12 +18,18 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "sa1.h"
+#include "timing_ref.h"
 
 struct Interp816;
 enum { SA1_DEV_DMA_NONE, SA1_DEV_DMA_ROM_IRAM, SA1_DEV_DMA_ROM_BWRAM, SA1_DEV_DMA_IRAM_BWRAM, SA1_DEV_DMA_BWRAM_IRAM };   /* = sa1.c SA1_DMA_* */
 enum { SA1_DEV_IRQ_NONE = 0, SA1_DEV_IRQ_NMI = 1, SA1_DEV_IRQ_IRQ = 2 };   /* the interrupt kinds (= the vector kinds) */
 
 struct Interp816 *sa1_dev_cpu(Sa1 *sa1);
+/* The behavior variant (spec 6.2i: sa1_behavior_<variant>.inc) the device interface runs, chosen by the new core per device; returns its name. Unset: bsnes
+ * (today's leaf behavior). mesence: the arithmetic result after its latency (5/6 SA-1 clocks from the $2254 write, seen at the next math access), no H/V timer. */
+const char *sa1_dev_select_behavior(Sa1 *sa1, SnesBehaviorRef want);
+/* What a variant keeps beyond the leaf's own state (sa1_saveload): the pending arithmetic of mesence. */
+void sa1_dev_saveload(Sa1 *sa1, SaveLoadInfo *sli);
 /* the SA-1 side of the bus, untimed (the access's effects only: open bus, CC1 reads, bit port, register side effects) */
 uint8_t sa1_dev_read(Sa1 *sa1, uint32_t a24);
 void sa1_dev_write(Sa1 *sa1, uint32_t a24, uint8_t v);

@@ -386,6 +386,12 @@ struct Sa1 {
   Sa1Loop loop;
   /* Compiled SA-1 code (sa1_compiled.inc, designs/sa1-compile.md): NULL when none is linked. Not saved. */
   Sa1C *comp;
+#ifdef SNESRECOMP_NEW_CORE
+  /* The new core's device interface (sa1_dev.h): the behavior variant chosen by core_sa1 and the state only a non-bsnes variant keeps (saved by
+   * sa1_dev_saveload). The default build has no such member. */
+  const struct Sa1DevOps *dev_ops;
+  struct { uint64_t math_start; uint8_t math_pending; } dev;
+#endif
 };
 
 static uint8_t sa1_bus_read(void *opaque, uint32_t address);
@@ -4444,9 +4450,56 @@ void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
 /* ---- the device interface of the new core (sa1_dev.h): thin wrappers over the functions above; compiled only with the new core ---- */
 #include "sa1_dev.h"
 _Static_assert((int)SA1_DEV_DMA_ROM_IRAM == (int)SA1_DMA_ROM_IRAM && (int)SA1_DEV_DMA_ROM_BWRAM == (int)SA1_DMA_ROM_BWRAM && (int)SA1_DEV_DMA_IRAM_BWRAM == (int)SA1_DMA_IRAM_BWRAM && (int)SA1_DEV_DMA_BWRAM_IRAM == (int)SA1_DMA_BWRAM_IRAM, "sa1_dev.h DMA kinds");
+#include "behavior_variant.h"
+#include "shapes/sa1_timing.h"
+/* The behavior variants (spec 6.2i, behavior_variant.h): sa1_behavior_<variant>.inc holds what differs between execution models (a non-bsnes variant
+ * overrides only what differs; the rest is the bsnes definition, included after it). core_sa1 selects one per device (sa1_dev_select_behavior). */
+typedef struct Sa1DevOps {
+  const char *name;
+  void (*write)(Sa1 *sa1, uint32_t a24, uint8_t v);
+  uint8_t (*read)(Sa1 *sa1, uint32_t a24);
+  void (*timer_advance)(Sa1 *sa1, uint32_t clocks);
+  uint64_t (*timer_to_match)(const Sa1 *sa1);
+} Sa1DevOps;
+#if BV_HAVE_BSNES
+#define SA1_V(n) sa1_dev_##n##_bsnes
+#include "sa1_behavior_bsnes.inc"
+#undef SA1_V
+static const Sa1DevOps s_sa1_dev_bsnes = { "bsnes", sa1_dev_write_bsnes, sa1_dev_read_bsnes, sa1_dev_timer_advance_bsnes, sa1_dev_timer_to_match_bsnes };
+#endif
+#if BV_HAVE_MESENCE
+#define SA1_V(n) sa1_dev_##n##_mesence
+#include "sa1_behavior_mesence.inc"
+#include "sa1_behavior_bsnes.inc"
+#undef SA1_V
+static const Sa1DevOps s_sa1_dev_mesence = { "mesence", sa1_dev_write_mesence, sa1_dev_read_mesence, sa1_dev_timer_advance_mesence, sa1_dev_timer_to_match_mesence };
+#endif
+const char *sa1_dev_select_behavior(Sa1 *sa1, SnesBehaviorRef want) {
+#if BV_HAVE_BSNES && BV_HAVE_MESENCE
+  sa1->dev_ops = want == SNES_BEHAVIOR_MESENCE ? &s_sa1_dev_mesence : &s_sa1_dev_bsnes;
+#elif BV_HAVE_MESENCE
+  bv_note_pinned("sa1", want);
+  sa1->dev_ops = &s_sa1_dev_mesence;
+#else
+  bv_note_pinned("sa1", want);
+  sa1->dev_ops = &s_sa1_dev_bsnes;
+#endif
+  return sa1->dev_ops->name;
+}
+static const Sa1DevOps *dev_ops(const Sa1 *sa1) {
+#if BV_HAVE_BSNES
+  return sa1->dev_ops ? sa1->dev_ops : &s_sa1_dev_bsnes;
+#else
+  return sa1->dev_ops ? sa1->dev_ops : &s_sa1_dev_mesence;
+#endif
+}
+void sa1_dev_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
+  sli->func(sli, &sa1->dev.math_start, sizeof sa1->dev.math_start);
+  sli->func(sli, &sa1->dev.math_pending, sizeof sa1->dev.math_pending);
+}
 struct Interp816 *sa1_dev_cpu(Sa1 *sa1) { return sa1->cpu; }
-uint8_t sa1_dev_read(Sa1 *sa1, uint32_t a24) { return sa1_bus_read_raw(sa1, a24 & 0xffffffu); }
-void sa1_dev_write(Sa1 *sa1, uint32_t a24, uint8_t v) { sa1->writes++; sa1_bus_write_raw(sa1, a24 & 0xffffffu, v); }
+uint8_t sa1_dev_read(Sa1 *sa1, uint32_t a24) { return dev_ops(sa1)->read(sa1, a24 & 0xffffffu); }
+void sa1_dev_write(Sa1 *sa1, uint32_t a24, uint8_t v) { dev_ops(sa1)->write(sa1, a24 & 0xffffffu, v); }
 uint64_t sa1_dev_clock(const Sa1 *sa1) { return sa1->master_clock; }
 void sa1_dev_set_clock(Sa1 *sa1, uint64_t clock) { sa1->master_clock = clock; sa1->sync_clock = clock; }   /* sa1_now: the sync clock while no leaf step runs */
 uint64_t sa1_dev_instructions(const Sa1 *sa1) { return sa1->instructions; }
@@ -4466,6 +4519,6 @@ void sa1_dev_dma_byte(Sa1 *sa1, uint64_t end) {
   const Sa1DmaSlot s = { sa1->dma.clock, end, 0, 0, false };   /* the ROM word bookkeeping is the old model's timing: not kept */
   dma_byte(sa1, &s);
 }
-void sa1_dev_timer_advance(Sa1 *sa1, uint32_t clocks) { timer_advance(sa1, clocks); }
-uint64_t sa1_dev_timer_to_match(const Sa1 *sa1) { return timer_clocks_to_match(sa1); }
+void sa1_dev_timer_advance(Sa1 *sa1, uint32_t clocks) { dev_ops(sa1)->timer_advance(sa1, clocks); }
+uint64_t sa1_dev_timer_to_match(const Sa1 *sa1) { return dev_ops(sa1)->timer_to_match(sa1); }
 #endif

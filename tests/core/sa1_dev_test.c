@@ -6,7 +6,10 @@
  *   - the normal DMA ROM -> I-RAM moved one byte at a time (sa1_dev_dma_byte), the end flag raising the CPU's IRQ line with the DMA IRQ
  *     enabled (sa1_dev_raise_lines, sa1_dev_poll; the vector kind is the IRQ's);
  *   - the timer: H match at HCNT 100 (400 clocks in), sa1_dev_timer_to_match and the flag after sa1_dev_timer_advance;
- *   - the reset hold ($2200 bit 5) and the instruction count. */
+ *   - the reset hold ($2200 bit 5) and the instruction count;
+ *   - the behavior variants (sa1_dev_select_behavior; the pair is (behavior, timing n/a): the device interface takes no time): bsnes, the result at the
+ *     $2254 write and the timer running; mesence, the result only once 5 (multiply, divide) or 6 (cumulative sum) SA-1 clocks have passed since the
+ *     write, seen at the next result read, and no H/V timer (no match, no flag, $2302-$2305 open bus). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +21,51 @@ void RtlApuLock(void) {}
 void RtlApuUnlock(void) {}
 static int g_fail;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
+
+static uint32_t result32(Sa1 *s) { uint32_t r = 0; for (unsigned i = 0; i < 4; i++) r |= (uint32_t)sa1_dev_read(s, 0x002306 + i) << (8 * i); return r; }
+/* one operation, its $2254 write 10 master clocks after its first register write; the result read `after` SA-1 clocks (2 master clocks each) later;
+ * each call 100 master clocks after the last */
+static uint64_t g_at = 2000;
+static uint32_t op_after(Sa1 *s, uint8_t mode, uint16_t a, uint16_t b, unsigned after) {
+  g_at += 100;
+  sa1_dev_set_clock(s, g_at - 10);
+  sa1_dev_write(s, 0x002250, mode);
+  sa1_dev_write(s, 0x002251, (uint8_t)a); sa1_dev_write(s, 0x002252, (uint8_t)(a >> 8)); sa1_dev_write(s, 0x002253, (uint8_t)b);
+  sa1_dev_set_clock(s, g_at);
+  sa1_dev_write(s, 0x002254, (uint8_t)(b >> 8));
+  sa1_dev_set_clock(s, g_at + 2u * after);
+  return result32(s);
+}
+static void test_behavior(uint8_t *rom, uint8_t *bw) {
+  for (int m = 0; m < 2; m++) {
+    Sa1 *s = sa1_create(rom, 0x10000, bw, 0x2000);
+    const char *name = sa1_dev_select_behavior(s, m ? SNES_BEHAVIOR_MESENCE : SNES_BEHAVIOR_BSNES);
+    CHECK(!strcmp(name, m ? "mesence" : "bsnes"));
+    sa1_cpu_write(s, 0x00, 0x2200, 0x00);
+    /* multiply: bsnes at once; mesence after 5 SA-1 clocks (4: the old result, here 0) */
+    CHECK(op_after(s, 0x00, 0x1234, 0x0056, 0) == (m ? 0u : 0x1234u * 0x56u));
+    CHECK(op_after(s, 0x00, 0x0003, 0x0007, 4) == (m ? 0x1234u * 0x56u : 21u));   /* mesence: the previous operation completed at this one's first math write */
+    CHECK(op_after(s, 0x00, 0x0003, 0x0007, 5) == 21u);
+    /* divide 1000 / 7: 5 SA-1 clocks */
+    CHECK(op_after(s, 0x01, 1000, 7, 4) == (m ? 21u : (6u << 16 | 142u)));
+    CHECK(op_after(s, 0x01, 1000, 7, 5) == (6u << 16 | 142u));
+    /* cumulative sum 3 * 4: 6 SA-1 clocks (the $2250 write with bit 1 clears the sum) */
+    CHECK(op_after(s, 0x02, 3, 4, 5) == (m ? 0u : 12u));
+    CHECK(op_after(s, 0x02, 3, 4, 6) == 12u);
+    /* the timer: H match at HCNT 100 */
+    sa1_dev_write(s, 0x002212, 100); sa1_dev_write(s, 0x002213, 0x00); sa1_dev_write(s, 0x002211, 0x00); sa1_dev_write(s, 0x002210, 0x01);
+    sa1_dev_write(s, 0x00220a, 0x40);
+    CHECK(sa1_dev_timer_to_match(s) == (m ? UINT64_MAX : 400u));
+    sa1_dev_timer_advance(s, 402);
+    CHECK(sa1_dev_poll(s, false) == (m ? SA1_DEV_IRQ_NONE : SA1_DEV_IRQ_IRQ));
+    const uint8_t cfr = sa1_dev_read(s, 0x002301);
+    CHECK(((cfr & 0x40) != 0) == !m);
+    const uint8_t h = sa1_dev_read(s, 0x002302);
+    CHECK(m ? h == cfr : h == 100);   /* mesence: open bus (the value of the read before); bsnes: the latched H count, 402 clocks >> 2 */
+    printf("  [behavior %s, timing n/a] math latency and timer ok\n", name);
+    sa1_destroy(s);
+  }
+}
 
 int main(void) {
   enum { ROM_SIZE = 0x10000, BW_SIZE = 0x2000 };
@@ -90,6 +138,7 @@ int main(void) {
   sa1_dev_count_instruction(s, 0x008000);
   CHECK(sa1_dev_instructions(s) == n0 + 1);
   sa1_destroy(s);
+  test_behavior(rom, bw);
   free(rom); free(bw);
   if (g_fail) { fprintf(stderr, "sa1 device interface: %d failures\n", g_fail); return 1; }
   printf("sa1 device interface: ok\n");
