@@ -44,6 +44,25 @@ int core_sched_schedule(CoreSched *s, QmEvent *ev) {
 }
 
 void core_sched_pull(CoreSched *s, uint64_t now) { if (now < s->next) s->next = now; }
+int core_sched_cancel(CoreSched *s, QmEvent *ev) {
+  for (unsigned i = 0; i < s->npend; i++)
+    if (s->pend[i] == ev) {
+      memmove(&s->pend[i], &s->pend[i + 1], (s->npend - i - 1) * sizeof s->pend[0]); s->npend--;
+      core_sched_recompute(s);
+      return 1;
+    }
+  return 0;
+}
+void core_sched_service(CoreSched *s) {
+  const uint64_t now = core_sched_now(s);
+  for (unsigned i = 1; i < s->nmember; i++) {
+    QmParticipant *p = s->member[i].p;
+    if (s->member[i].link) continue;
+    const uint64_t t = qm_part_next_event(p, CORE_WHAT_ANY, now);
+    if (t <= now) qm_part_catch_up(p, now);
+  }
+  core_sched_recompute(s);
+}
 
 void core_part_sync(QmParticipant *p, const CoreLog *log) {
   p->clock = core_log_clock(log);

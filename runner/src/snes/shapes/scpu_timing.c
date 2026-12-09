@@ -76,6 +76,9 @@ static DevEntry s_events[SCPU_E_COUNT] = {
     "measured: scpu_timing_test (line starts); snes.c:snes_line_clocks:51"),
   E(SCPU_E_LINE_CLOCKS_SHORT, "line_clocks_short", DEV_A_LINE_START, DEV_U_MASTER, 0, DEV_F_EXACT_ONLY, 0, 1360, 0, 0, 0, 240,
     "measured: scpu_timing_test (short-line field); snes.c:snes_line_clocks:51 (line 240 of every other field, non-interlace)"),
+  E(SCPU_E_LINE_RENDER, "line_render", DEV_A_LINE_START, DEV_U_MASTER, 0, DEV_F_APPROX, 75, 0, 0, 0, 0, 0,
+    "fpga: not in facts/*fpga-sim*.md (no PPU render measurement). MiSTer rtl/PPU_PKG.vhd:67-79, PPU.vhd:901-935: the PPU works per dot (BG fetch from dot 0, first pixel out at "
+    "BG_OUT_START dot 19); the whole-line leaf takes the line at the first pixel out: dot 19 = clock 76, a write at 75 precedes it. H_CNT's alignment to the line clock is not measured"),
 };
 
 #define U(i, nm, un, fl, due_, len_, vis_, cnt_, ed, ned, src) \
@@ -127,6 +130,11 @@ static void scpu_init(void) {
   for (unsigned i = 1; i < 17; i++) { s_joy_edges_bsnes[i].offset = 128u * (3u + 2u * (i - 1u)); s_joy_edges_bsnes[i].cut_mask = ALL; }
   s_units_bsnes[SCPU_U_AUTOJOY_READ].length = 4224; s_units_bsnes[SCPU_U_AUTOJOY_READ].edges = s_joy_edges_bsnes;
   s_units_bsnes[SCPU_U_AUTOJOY_READ].source = "bsnes cpu/timing.cpp:231-264: cleared at counter 0, a bit shifted in at each odd counter 3..33 (every 256 clocks)";
+  DevEntry *lr = &s_events_bsnes[SCPU_E_LINE_RENDER];
+  lr->due = 512; lr->flags = 0;
+  lr->source = "bsnes sfc/ppu-fast/ppu.cpp:81-99 (the default PPU, configuration.hpp:38 hacks.ppu.fast = true): main() runs scanline() at the line start, step(renderCycle()), then "
+               "lines[y].cache() copies the registers for y 1..239 (line.cpp:28-38); renderCycle = 512 (configuration.hpp:42; bsnes's per-title list in target-bsnes/program/hacks.cpp is "
+               "not modeled). A register write first syncs the PPU (io.cpp:193 cpu.synchronizePPU) and the PPU yields at equal clocks (ppu.cpp:63-79), so a write at 512 still reaches the line";
   /* mesence */
   memcpy(s_events_mesence, s_events_bsnes, sizeof s_events_bsnes); memcpy(s_units_mesence, s_units_bsnes, sizeof s_units_bsnes);
   /* the mesence-only rows (SCPU_E_M_*) */
@@ -149,6 +157,9 @@ static void scpu_init(void) {
   MEV(SCPU_E_IRQ_TARGET_VONLY, 6, "MesenCE InternalRegisters.h:145-149: vCounter increments at hClock 6; with H disabled the level rises there (V = 0: SCPU_E_M_IRQ_TARGET_V0)");
   MEV(SCPU_E_IRQ_LINE, 4, "MesenCE InternalRegisters.h:89-122: _needIrq 2, SetIrqFlag at the second ProcessIrqCounters after the match: $4211 sees it 4 clocks after the match");
   MEV(SCPU_E_IRQ_SEEN, 8, "MesenCE InternalRegisters.h:110-122: SetIrqSource(Ppu) at the third call: the CPU line is up 8 clocks after the match");
+  MEV(SCPU_E_LINE_RENDER, 87, "MesenCE SnesPpu.cpp:931-985 RenderScanline: the PPU draws per dot, pixel x once GetCycle() >= x + 22 (:953-954); a register access first renders up to "
+      "the current dot (Write :1985-1989, Read :1814-1818). The whole-line leaf takes the line at pixel 0: drawn by the first render at hClock 88 (GetCycle :93-104), so a write at 87 reaches it");
+  s_events_mesence[SCPU_E_LINE_RENDER].flags = DEV_F_APPROX;
   MEV(SCPU_E_HBLANK_ON, 1098, "MesenCE InternalRegisters.cpp:263: bit 6 when hClock < 4 or > 274 * 4 (hClock is even)");
   s_events_mesence[SCPU_E_AUTOJOY_BUSY].source = "MesenCE InternalRegisters.cpp:53-150: busy (step 1 to step 34) 33 x 128 = 4224 clocks from the first multiple of 256 at or after the vblank line start + 130 (= bsnes)";
   s_events_mesence[SCPU_E_AUTOJOY_BUSY_LEGACY].source = "not used by the mesence model (the exact status model applies); bsnes row kept";
@@ -190,11 +201,12 @@ static void scpu_init(void) {
   dev_table_init(&s_un[DEV_REF_FPGA], "scpu-units/fpga", DEV_REF_FPGA, QM_SHAPE_UNIT, s_units, SCPU_U_COUNT);
   s_ready = 1;
 }
-const DevTable *scpu_event_table(DevRef r) { scpu_init(); return &s_ev[r]; }
-const DevTable *scpu_unit_table(DevRef r) { scpu_init(); return &s_un[r]; }
-/* The table of a model (SHAPE_REF_*): DevRef has no mesence value (the chip tables key on it), the mesence rows are reached through the model. */
+/* The table of a model (SHAPE_REF_*, = DevRef): the one resolution every evaluator goes through. The mesence rows live outside the per-DevRef arrays (their
+ * count differs); a value no model registers falls back to the default model, bsnes (spec 6.1: unknown -> bsnes). */
 const DevTable *scpu_event_table_model(ShapeRef m) { scpu_init(); return m == SHAPE_REF_MESENCE ? &s_ev_m : &s_ev[m == SHAPE_REF_FPGA ? DEV_REF_FPGA : DEV_REF_BSNES]; }
 const DevTable *scpu_unit_table_model(ShapeRef m) { scpu_init(); return m == SHAPE_REF_MESENCE ? &s_un_m : &s_un[m == SHAPE_REF_FPGA ? DEV_REF_FPGA : DEV_REF_BSNES]; }
+const DevTable *scpu_event_table(DevRef r) { return scpu_event_table_model((ShapeRef)r); }
+const DevTable *scpu_unit_table(DevRef r) { return scpu_unit_table_model((ShapeRef)r); }
 const QmShapeTable *scpu_event_shapes(DevRef r) { return &scpu_event_table(r)->qm; }
 const QmShapeTable *scpu_unit_shapes(DevRef r) { return &scpu_unit_table(r)->qm; }
 
@@ -225,8 +237,8 @@ unsigned scpu_latch_dot(DevRef r, unsigned h, int short_line) {
   if (short_line || h <= (unsigned)a->due) return h >> 2;
   return h <= (unsigned)b->due ? (h - a->count) >> 2 : (h - b->count) >> 2;
 }
-unsigned scpu_math_steps(DevRef r, int divide) { return scpu_unit_table(r)->e[divide ? SCPU_U_DIV : SCPU_U_MUL].count; }
-unsigned scpu_math_first_step_cycle(DevRef r, int divide) { return (unsigned)scpu_unit_table(r)->e[divide ? SCPU_U_DIV : SCPU_U_MUL].due; }
+unsigned scpu_math_steps(DevRef r, int divide) { return dev_entry(scpu_unit_table(r), divide ? SCPU_U_DIV : SCPU_U_MUL)->count; }
+unsigned scpu_math_first_step_cycle(DevRef r, int divide) { return (unsigned)dev_entry(scpu_unit_table(r), divide ? SCPU_U_DIV : SCPU_U_MUL)->due; }
 
 /* Registers the table(s) in the device's set (device_shapes.h): the EVENT class and the UNIT class. */
 int scpu_timing_register(void) {

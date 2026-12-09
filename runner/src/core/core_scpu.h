@@ -43,21 +43,35 @@ typedef struct CoreScpu {
   uint32_t prev_cycle_len;                   /* clocks of the last bus cycle published (0 unknown): edge rows of start-relative checks use it */
   int fast;                                  /* MEMSEL: fast banks run at their fast speed */
   uint32_t last_pc24;                        /* PB:PC of the last instruction run (debug/trace) */
-  struct { uint8_t type; uint32_t addr; } rec[CORE_SCPU_MAX_CYCLES + 8];   /* recording of the opcode being run */
+  struct { uint8_t type, fast; uint32_t addr; } rec[CORE_SCPU_MAX_CYCLES + 8];   /* recording of the opcode being run; fast = MEMSEL as the access starts */
   unsigned nrec;
   uint32_t last_key; unsigned last_extras;    /* shape entry of the last published unit (the compiled tier replays it by id) */
   uint8_t idle_armed, idle_irq_open;         /* the unit made last may become the idleIRQ variant at publication (core_scpu_idle_arm); an IRQ counts only when unmasked */
   uint8_t variant;                           /* the unit published last was re-formed as the variant (its last cycle a read of PC) */
   CoreInsnUnit unit;                         /* the unit of the step in progress (one at a time per S-CPU) */
+  /* the step in progress, for core_scpu_access_clock: its scheduler, start clock and shape entry (stepping: inside interp816_runOpcode) */
+  CoreSched *step_sched; uint64_t step_start; uint32_t step_key; unsigned step_extras; uint8_t stepping;
+  struct { uint32_t cycle, point; uint64_t clock; } acc[CORE_SCPU_MAX_CYCLES];   /* the clocks handed out in this step (checked after publication) */
+  unsigned nacc;
+  CoreInsnUnit prov;                         /* scratch: the provisional unit of core_scpu_access_clock */
+  uint64_t cycles;                           /* S-CPU cycles of the units published (the math unit steps once per cycle) */
+  void (*save_hook)(void *ctx, struct SaveLoadInfo *sli); void *save_ctx;   /* the board's block, after the S-CPU's own (bus-wrapper.md save layout) */
+  void (*entry_hook)(void *ctx, unsigned cls); void *entry_ctx;   /* after an interrupt entry unit is published (cls: S65_CLS_IRQ / _NMI): a level line still up re-raises */
 } CoreScpu;
 
+/* The index of the S-CPU cycle running now: inside a step the access being made (its place in the unit), else the next cycle. */
+static inline uint64_t core_scpu_cycle_now(const CoreScpu *c) { return c->cycles + (c->stepping && c->nrec ? c->nrec - 1u : 0u); }
 /* Create the S-CPU on `bus` under `model` (NULL: the selected model). Registers nothing. 0 on failure. */
 int core_scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *model);
 void core_scpu_free(CoreScpu *c);
 /* Set registers for a test or a reset: PB:PC. */
 void core_scpu_set_pc(CoreScpu *c, uint32_t pc24);
-/* Build the unit of one execution from its shape entry and per-cycle access types (CORE_ACC_*) and addresses; 0 on failure. */
+/* Build the unit of one execution from its shape entry and per-cycle access types (CORE_ACC_*) and addresses; 0 on failure. Every cycle takes
+ * MEMSEL as it is now (c->fast). */
 int core_scpu_make_unit(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, unsigned n);
+/* The same with MEMSEL per cycle (`fast[i]`, as the access started): a $420D write inside an instruction changes the speed of the accesses after
+ * it only (bsnes sfc/cpu/memory.cpp: a cycle's speed is decided before its bus write). The interpreter step records it per access. */
+int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, const uint8_t *fast, unsigned n);
 /* Publish the unit made last; returns the clock after it. */
 uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c);
 /* One instruction (or interrupt entry) published through the scheduler; returns the clock after it. */
@@ -71,6 +85,13 @@ uint64_t core_scpu_run(CoreSched *s, CoreMember *m, CoreScpu *c, uint64_t until)
  * (qm_unit_interrupt_taken: the model's sample point, locks, the end shifted by the halts placed) and re-forms the last cycle as a read of PC. Per instruction and in
  * composed blocks the choice is the same (a block that pending halts and interrupts could not both cut exactly is published member by member: core_bridge.h). */
 void core_scpu_idle_arm(CoreScpu *c, uint32_t key, unsigned extras, int irq_open);
+/* The clock of the bus access being made now (called from inside the bus during a step), at `point` clocks into its bus cycle: the step's
+ * start + the cycles recorded so far + the lengths of the scheduled halts that publication will place at an allowed edge at or before that
+ * point (spec 3.2 / bus-wrapper.md Q1: the same find_edge, on a provisional unit whose cycles after the access take placeholder lengths:
+ * edges up to the access depend only on the cycles before it). An access outside a step gets the log clock + point. In check builds
+ * the published log is compared after publication (core_fail on a difference). The caller says which point matters (a read's sample
+ * point from its event table, 0 for a cycle start); no timing number lives here. */
+uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point);
 /* Interrupt events whose take callback raises the line in interp816 (taken at the next instruction edge by the entry unit). */
 void core_scpu_irq_init(CoreInterruptEvent *e, CoreScpu *c, QmKind kind, uint64_t due, uint8_t level);
 extern const QmParticipantOps core_scpu_ops;
