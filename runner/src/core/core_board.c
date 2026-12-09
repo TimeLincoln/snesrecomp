@@ -6,6 +6,7 @@
 #include "core_board.h"
 #include "core_sched.h"
 #include "core_apu.h"
+#include "core_sa1.h"
 #include "shapes/apu_timing.h"
 
 static int is_system_bank(uint8_t bank) { return bank < 0x40 || (bank >= 0x80 && bank < 0xc0); }
@@ -76,6 +77,7 @@ static void irq_take(void *ctx, const QmInterruptEvent *ie) {
 static void entry_hook(void *ctx, unsigned cls) {
   CoreBoard *b = ctx;
   if (cls == S65_CLS_IRQ && (b->nmitimen & 0x30) && irq_up(b, core_log_clock(&b->scpu->log))) b->scpu->cpu->irqWanted = 1;
+  if (cls == S65_CLS_IRQ && b->chip_irq) b->scpu->cpu->irqWanted = 1;   /* the SA-1's line is a level too */
 }
 static void sched_nmi(CoreBoard *b, QmKind kind, uint64_t due) {
   for (unsigned i = 0; i < 2; i++) if (!b->nmi[i].busy) {
@@ -215,7 +217,7 @@ static void irq_write(CoreBoard *b, uint16_t adr, uint64_t w, uint8_t o_nmitimen
   if (!(b->nmitimen & 0x30)) {   /* IRQ disabled: the line goes down (bsnes nmitimenUpdate) */
     cancel_irq(b, 0);
     if (irq_up(b, w)) b->timeup_cleared = w;
-    b->scpu->cpu->irqWanted = 0;
+    b->scpu->cpu->irqWanted = b->chip_irq;   /* the SA-1's line stays */
     return;
   }
   if ((o_nmitimen & 0x30) == (b->nmitimen & 0x30) && o_htime == b->htime && o_vtime == b->vtime) return;
@@ -229,7 +231,7 @@ static uint8_t read_timeup(CoreBoard *b, uint64_t t) {
   if (up) {   /* the read returns the flag and clears it (SCPU_E_TIMEUP_CLEAR_READ): the line goes down, a pending event is withdrawn */
     b->timeup_cleared = t + ev_due(b, SCPU_E_TIMEUP_CLEAR_READ);
     cancel_irq_range(b, 0, b->timeup_cleared);   /* the events whose flag is up; later matches stay */
-    b->scpu->cpu->irqWanted = 0;
+    b->scpu->cpu->irqWanted = b->chip_irq;   /* the SA-1's line stays */
   }
   return (uint8_t)(up << 7 | (b->mdr & 0x7f));
 }
@@ -764,6 +766,11 @@ static uint8_t board_read(void *ctx, uint32_t a) {
   a &= 0xffffffu;
   const int w = wram_offset(a);
   if (w >= 0) return b->mdr = b->wram[w];
+  if (b->sa1 && core_sa1_space(a)) {   /* the SA-1's space: at the access's clock (a prediction only peeks) */
+    uint8_t v = b->mdr;
+    if (b->dry) { if (!core_sa1_cpu_peek(b->sa1, a, &v)) v = b->mdr; return b->mdr = v; }
+    return b->mdr = core_sa1_cpu_read(b->sa1, a, b->mdr, read_clock(b));
+  }
   if (is_io(a)) return b->mdr = io_read(b, (uint16_t)a);
   const uint8_t bank = (uint8_t)(a >> 16); const uint16_t adr = (uint16_t)a;
   if (!cart_drives(b->cart, bank, adr)) return b->mdr;
@@ -775,6 +782,7 @@ static void board_write(void *ctx, uint32_t a, uint8_t v) {
   b->mdr = v;
   const int w = wram_offset(a);
   if (w >= 0) { b->wram[w] = v; return; }
+  if (b->sa1 && core_sa1_space(a)) { if (!b->dry) core_sa1_cpu_write(b->sa1, a, v, write_clock(b, a)); return; }
   if (is_io(a)) { io_write(b, (uint16_t)a, v); return; }
   cart_write(b->cart, (uint8_t)(a >> 16), (uint16_t)a, v);
 }
@@ -784,6 +792,7 @@ static bool board_peek(void *ctx, uint32_t a, uint8_t *out) {
   a &= 0xffffffu;
   const int w = wram_offset(a);
   if (w >= 0) { *out = b->wram[w]; return true; }
+  if (b->sa1 && core_sa1_space(a)) return core_sa1_cpu_peek(b->sa1, a, out) != 0;
   if (is_io(a)) return false;
   const uint8_t bank = (uint8_t)(a >> 16); const uint16_t adr = (uint16_t)a;
   *out = cart_drives(b->cart, bank, adr) ? cart_read(b->cart, bank, adr) : b->mdr;
@@ -792,7 +801,7 @@ static bool board_peek(void *ctx, uint32_t a, uint8_t *out) {
 
 int core_board_init(CoreBoard *b, int cart_type, const uint8_t *rom, uint32_t rom_size, uint32_t ram_size) {
   memset(b, 0, sizeof *b);
-  if (cart_type != CART_LOROM && cart_type != CART_HIROM && cart_type != CART_EXHIROM && cart_type != CART_EXLOROM) { core_fail("board: not a plain cartridge map"); return 0; }
+  if (cart_type != CART_LOROM && cart_type != CART_HIROM && cart_type != CART_EXHIROM && cart_type != CART_EXLOROM && cart_type != CART_SA1) { core_fail("board: not a plain cartridge map or the SA-1"); return 0; }
   b->cart = cart_init(NULL);
   if (!b->cart) return 0;
   cart_load(b->cart, cart_type, (uint8_t *)rom, (int)rom_size, (int)ram_size);
@@ -821,6 +830,14 @@ void core_board_attach_sched(CoreBoard *b, struct CoreSched *s) {
   core_sched_recompute(s);
 }
 void core_board_attach_apu(CoreBoard *b, struct CoreApu *a) { b->apu = a; }
+/* the SA-1's line as the S-CPU consumes it (core_sched_service at its compare point): a level, ORed with the H/V IRQ */
+static void sa1_irq(void *ctx, int level) {
+  CoreBoard *b = ctx;
+  b->chip_irq = (uint8_t)(level != 0);
+  if (level) b->scpu->cpu->irqWanted = 1;
+  else if (!((b->nmitimen & 0x30) && irq_up(b, core_log_clock(&b->scpu->log)))) b->scpu->cpu->irqWanted = 0;
+}
+void core_board_attach_sa1(CoreBoard *b, struct CoreSa1 *w) { b->sa1 = w; if (w) { w->on_irq = sa1_irq; w->on_irq_ctx = b; } }
 
 /* ---- the board's save block (step 7; bus-wrapper.md save layout), after the S-CPU's own. Its pending events are its state: each is saved as
  * its own descriptor (pending, due, what) and rescheduled on a load with the constructor that made it (core_save.h: the owner re-derives them) ---- */
@@ -850,7 +867,7 @@ static void board_saveload(void *ctx, struct SaveLoadInfo *sli) {
   CoreBoard *b = ctx;
   sli->func(sli, b->wram, sizeof b->wram); SL(b->wram_adr);
   if (b->cart) cart_saveload(b->cart, sli);
-  SL(b->mdr); SL(b->memsel); SL(b->wrio); SL(b->nmitimen); SL(b->htime); SL(b->vtime);
+  SL(b->mdr); SL(b->chip_irq); SL(b->memsel); SL(b->wrio); SL(b->nmitimen); SL(b->htime); SL(b->vtime);
   SL(b->rdnmi_cleared); SL(b->timeup_cleared); sli->func(sli, b->rise, sizeof b->rise); SL(b->nrise); SL(b->planned_next);
   SL(b->alu); sli->func(sli, b->joy_reg, sizeof b->joy_reg); SL(b->joy_start); SL(b->joy_vbl); SL(b->joy_en);
   sli->func(sli, b->dma, sizeof b->dma); SL(b->hdmaen); SL(b->hdma_done); SL(b->hdma_xfer); SL(b->hdma_reset_at);

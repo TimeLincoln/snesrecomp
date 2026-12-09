@@ -11,6 +11,7 @@
 #include "core_board.h"
 #include "core_ppu.h"
 #include "core_apu.h"
+#include "core_sa1.h"
 #include "core_sched.h"
 #include "snes/snes.h"
 #include "snes/cart.h"
@@ -41,6 +42,7 @@ static void drop_all(CoreCursor *cur, CoreLog *log) { QmEntry e; while (core_cur
 typedef struct RunCtx {
   const CoreRunOpts *o; CoreRunResult *r; CoreBoard *b; CoreScpu *c; CorePpu *p; CoreApu *a; CeCtx *x;
   CoreCursor *cc, *pc, *ac; unsigned want_head;
+  CoreSa1 *w; CoreCursor *wc;   /* the SA-1 board's participant and its log's cursor (NULL: a plain board) */
   uint32_t prev_v; int wrapped; FILE *dump;   /* dump: the field being dumped, else NULL */
 } RunCtx;
 
@@ -57,6 +59,7 @@ static void field_end(RunCtx *k) {
   CoreRunResult *r = k->r;
   r->frames++;
   CoreLinkAck ack; core_link_catch_up(&k->a->link, &k->a->part, core_log_clock(&k->c->log), &ack);
+  if (k->w) { core_sa1_bring(k->w, core_log_clock(&k->c->log)); drop_all(k->wc, &k->w->log); }   /* the S-CPU's log fed and released every field */
   drain(k->cc, &k->c->log, r, k->want_head, NULL); drop_all(k->pc, &k->p->log); drop_all(k->ac, &k->a->log);
   if (k->o->trace) fprintf(k->o->trace, "field %u entries %llu log %016llx wram %016llx\n", r->frames, (unsigned long long)r->log_entries,
                            (unsigned long long)r->log_hash, (unsigned long long)fnv(FNV0, k->b->wram, sizeof k->b->wram));
@@ -80,7 +83,7 @@ static int load_cart(const uint8_t *rom, size_t len, CoreRunResult *r, uint8_t *
   else if (len > 0x7fffffff || !snes_loadRom(s, rom, (int)len)) snprintf(r->fail, sizeof r->fail, "the loader refused the ROM");
   else {
     const int t = s->cart->type;
-    if (t != CART_LOROM && t != CART_HIROM && t != CART_EXHIROM && t != CART_EXLOROM) snprintf(r->fail, sizeof r->fail, "not a plain board (cartridge type %d)", t);
+    if (t != CART_LOROM && t != CART_HIROM && t != CART_EXHIROM && t != CART_EXLOROM && t != CART_SA1) snprintf(r->fail, sizeof r->fail, "not a plain or SA-1 board (cartridge type %d)", t);
     else if (!(*img = malloc(s->cart->romSize))) snprintf(r->fail, sizeof r->fail, "out of memory");
     else { memcpy(*img, s->cart->rom, s->cart->romSize); *img_size = s->cart->romSize; r->cart_type = t; r->ram_size = s->cart->ramSize; ok = 1; }
   }
@@ -99,20 +102,22 @@ int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, con
   if (!load_cart(rom, len, r, &img, &img_size)) return 0;
   CoreBoard *b = calloc(1, sizeof *b); CoreScpu *c = calloc(1, sizeof *c); CorePpu *p = calloc(1, sizeof *p); CoreApu *a = calloc(1, sizeof *a);
   CoreSched *s = calloc(1, sizeof *s);
+  CoreSa1 *w = r->cart_type == CART_SA1 ? calloc(1, sizeof *w) : NULL;
   /* host video: only when something wants pictures */
   CoreVideo *video = vo && (vo->dump_frame || vo->verify || vo->on_field || vo->drawer) ? core_video_create(vo->verify) : NULL;
   int ran = 0;
   s_failed = 0; s_fail[0] = 0;
   core_set_fail_handler(on_fail);
-  if (!b || !c || !p || !a || !s) snprintf(r->fail, sizeof r->fail, "out of memory");
+  if (!b || !c || !p || !a || !s || (r->cart_type == CART_SA1 && !w)) snprintf(r->fail, sizeof r->fail, "out of memory");
   else if (!core_board_init(b, r->cart_type, img, img_size, r->ram_size) || !core_scpu_init(c, &b->bus, o->model ? m : NULL) || !core_ppu_init(p, m)
-           || !core_apu_init(a, (DevRef)shape_ref_parse(m->name, SHAPE_REF_BSNES)))
+           || !core_apu_init(a, (DevRef)shape_ref_parse(m->name, SHAPE_REF_BSNES)) || (w && !core_sa1_init(w, b->cart->sa1, &c->log)))
     snprintf(r->fail, sizeof r->fail, "the board could not be built%s%s", s_failed ? ": " : "", s_fail);
   else {
     ran = 1;
     /* the S-CPU came out of reset on the board's bus (interp816_reset read the vector) */
     core_sched_init(s);
     core_sched_add(s, &c->part, &c->log); core_sched_add(s, &p->part, &p->log); core_sched_add_linked(s, &a->part, &a->log, &a->link);
+    if (w) { core_sched_add_linked(s, &w->part, &w->log, &w->link); core_sa1_attach_sched(w, s); core_board_attach_sa1(b, w); }
     core_board_attach_scpu(b, c); core_board_attach_ppu(b, p); core_board_attach_apu(b, a); core_board_attach_sched(b, s);
     if (video) {
       core_video_on_field(video, vo->on_field, vo->on_field_ctx);
@@ -121,8 +126,9 @@ int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, con
       p->video = core_video_sink(video);
     }
     CoreCursor cc, pc, ac; core_cursor_attach(&cc, &c->log); core_cursor_attach(&pc, &p->log); core_cursor_attach(&ac, &a->log);
+    CoreCursor wc; if (w) core_cursor_attach(&wc, &w->log);
     r->log_hash = FNV0;
-    RunCtx k = { o, r, b, c, p, a, NULL, &cc, &pc, &ac, o->log_head < CORE_RUN_MAX_HEAD ? o->log_head : CORE_RUN_MAX_HEAD, 0, 0, NULL };
+    RunCtx k = { o, r, b, c, p, a, NULL, &cc, &pc, &ac, o->log_head < CORE_RUN_MAX_HEAD ? o->log_head : CORE_RUN_MAX_HEAD, w, w ? &wc : NULL, 0, 0, NULL };
     step_end(&k);
     if (o->module) {   /* the compiled tier: bound to the S-CPU (its bus wrapped for write tracking; the bridge on the S-CPU's member) */
       k.x = calloc(1, sizeof *k.x);
@@ -155,9 +161,11 @@ int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, con
     if (!s_failed) {
       core_ppu_catch_up(p, end);
       CoreLinkAck ack; core_link_catch_up(&a->link, &a->part, end, &ack);
+      if (w) core_sa1_bring(w, end);
     }
     drain(&cc, &c->log, r, k.want_head, NULL);
     core_cursor_detach(&cc); core_cursor_detach(&pc); core_cursor_detach(&ac);
+    if (w) core_cursor_detach(&wc);
     r->clock = end; r->pc = ((uint32_t)c->cpu->k << 16) | c->cpu->pc;
     memcpy(r->wram, b->wram, sizeof r->wram); memcpy(r->cgram, p->ppu->cgram, sizeof r->cgram);
     r->wram_hash = fnv(FNV0, b->wram, sizeof b->wram);
@@ -179,6 +187,7 @@ int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, con
     if (s_failed) snprintf(r->fail, sizeof r->fail, "%s", s_fail);
   }
   core_set_fail_handler(NULL);
+  if (w) { core_sa1_free(w); free(w); }
   if (a && a->apu) core_apu_free(a);
   if (p && p->ppu) core_ppu_free(p);
   if (c && c->cpu) core_scpu_free(c);
@@ -195,7 +204,7 @@ static int gpu_draw(void *ctx, const Ppu *origin, SnesRasterImageReadLine *read,
 }
 #endif
 
-static const char *map_name(int t) { return t == CART_LOROM ? "LoROM" : t == CART_HIROM ? "HiROM" : t == CART_EXHIROM ? "ExHiROM" : t == CART_EXLOROM ? "ExLoROM" : "?"; }
+static const char *map_name(int t) { return t == CART_LOROM ? "LoROM" : t == CART_HIROM ? "HiROM" : t == CART_EXHIROM ? "ExHiROM" : t == CART_EXLOROM ? "ExLoROM" : t == CART_SA1 ? "SA-1" : "?"; }
 static unsigned env_uint(const char *name, unsigned dflt) { const char *v = getenv(name); return v && *v ? (unsigned)strtoul(v, NULL, 10) : dflt; }
 
 int core_run_main(int argc, char **argv, FILE *out) {

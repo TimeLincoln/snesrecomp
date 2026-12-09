@@ -34,6 +34,7 @@ struct CoreBoard;
 typedef struct CoreDmaHalt { CoreHaltEvent h; struct CoreBoard *b; uint64_t len, inner; uint8_t channels, applied; } CoreDmaHalt;   /* inner: the refreshes inside it */   /* HDMA: channels = 0 init, 1 line; before it is applied its length is predicted (the S-CPU's access clock asks it placed at its edge) */
 
 struct CoreApu;
+struct CoreSa1;
 typedef struct CoreRefreshHalt { CoreHaltEvent h; struct CoreBoard *b; } CoreRefreshHalt;   /* the event first: a QmEvent * is one */
 typedef struct CoreBoard {
   uint8_t wram[0x20000];
@@ -63,6 +64,8 @@ typedef struct CoreBoard {
   uint64_t joy_start, joy_vbl;   /* this frame's auto-joypad read start (scpu_autojoy_start) and its V-blank line's start; 0 none planned */
   uint8_t joy_en;            /* 1: the read at joy_start runs ($4200 bit 0 as of joy_start), 2: not yet decided */
   struct CoreApu *apu;       /* $2140-$217F: the APU's ports on its link (NULL: open bus) */
+  struct CoreSa1 *sa1;       /* the SA-1 board (CART_SA1): its registers, I-RAM, BW-RAM and ROM through the SA-1 participant (NULL: a plain board) */
+  uint8_t chip_irq;          /* the SA-1's S-CPU IRQ line as the S-CPU last consumed it (ORed with the H/V IRQ) */
   uint8_t hdmaen;            /* $420C */
   uint8_t hdma_done, hdma_xfer;   /* per channel: bsnes hdmaCompleted, hdmaDoTransfer */
   uint64_t hdma_reset_at;    /* the line-0 init point of a frame with HDMA disabled there: its reset (bsnes hdmaReset) is applied when next consulted; 0 none */
@@ -79,7 +82,8 @@ typedef struct CoreBoard {
   struct CoreBoard *snap;   /* the snapshot buffer of predictions (allocated on first use) */
 } CoreBoard;
 
-/* A board with a plain cartridge of `cart_type` (CART_LOROM, CART_HIROM, CART_EXHIROM, CART_EXLOROM); the ROM bytes are copied. 0 on failure. */
+/* A board with a cartridge of `cart_type`: a plain map (CART_LOROM, CART_HIROM, CART_EXHIROM, CART_EXLOROM) or the SA-1 (CART_SA1: the cart leaf
+ * creates the SA-1; attach its participant with core_board_attach_sa1); the ROM bytes are copied. 0 on failure. */
 int core_board_init(CoreBoard *b, int cart_type, const uint8_t *rom, uint32_t rom_size, uint32_t ram_size);
 void core_board_attach_scpu(CoreBoard *b, CoreScpu *c);
 void core_board_attach_ppu(CoreBoard *b, CorePpu *p);
@@ -89,5 +93,8 @@ void core_board_attach_ppu(CoreBoard *b, CorePpu *p);
  * $4207-$420A, $2133). */
 void core_board_attach_apu(CoreBoard *b, struct CoreApu *a);
 void core_board_attach_sched(CoreBoard *b, struct CoreSched *s);
+/* The SA-1 participant (core_sa1.h) of a CART_SA1 board: the S-CPU's accesses to its space go to it at their clock; its IRQ line is ORed into
+ * the S-CPU's. */
+void core_board_attach_sa1(CoreBoard *b, struct CoreSa1 *w);
 void core_board_free(CoreBoard *b);
 #endif
