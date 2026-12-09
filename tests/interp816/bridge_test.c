@@ -343,6 +343,11 @@ bool snes_refresh_at_beam(void) { return g_test_refresh_point != UINT64_MAX; }
 uint64_t snes_next_refresh(const Snes *snes, uint64_t after) {
     (void)snes; return g_test_refresh_point > after ? g_test_refresh_point : UINT64_MAX;
 }
+uint64_t snes_refresh_point_of_cycle_end(const Snes *snes, uint64_t end) { return snes_next_refresh(snes, end - 13u); }   /* the halt audit's yardstick (check builds) */
+/* the signal wait's chip hookups (cart.c): this fixture has no lazy chip to wait on */
+#include "chip_wait.h"
+const ChipWaitHook *cart_wait_find(const struct Cart *cart, uint32_t adr, uint8_t *mask) { (void)cart; (void)adr; (void)mask; return NULL; }
+uint64_t cart_wait_hold(struct Cart *cart, const ChipWaitHook *h, uint64_t from, uint64_t limit) { (void)cart; (void)h; (void)from; return limit; }
 /* S32: on the first sync after an instruction, ask the bridge where a line's
  * HDMA requested at each of these clocks would take the bus. */
 bool (*g_snes_hdma_edge_hook)(uint64_t trigger, uint64_t *start, uint32_t *preempted);
