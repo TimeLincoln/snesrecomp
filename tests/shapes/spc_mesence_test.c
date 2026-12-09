@@ -155,7 +155,7 @@ int main(void) {
   memcpy(m2, mt, sizeof *m2); m2->edge[0x3F][0][3].cut_mask = 0;
   CHECK(spc_mesence_table_hash(m2) != d->hash, "edge mask mutation changes hash");
   free(m2);
-  CHECK(spc_shape_descriptor(SNES_TIMING_REF_BSNES)->hash == 0x3655c7dbb169ab65ull && spc_shape_descriptor(SNES_TIMING_REF_FPGA)->hash == 0x371ae3dbb21122afull, "bsnes/fpga hashes unchanged");
+  CHECK(spc_shape_descriptor(SNES_TIMING_REF_BSNES)->hash == 0xbe0d21ae72f0c3a9ull && spc_shape_descriptor(SNES_TIMING_REF_FPGA)->hash == 0x47e551d4ae0100b3ull, "bsnes/fpga hashes are the step-row pins of b6934599 (SPC700: step rows enter the table hashes)");
 
   /* 5. event rows: values typed from the cited MesenCE lines, and the evaluators on them */
   const DevTable *em = apu_event_table(DEV_REF_MESENCE), *eb = apu_event_table(DEV_REF_BSNES);
