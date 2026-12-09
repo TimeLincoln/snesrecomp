@@ -32,6 +32,8 @@ void core_halt_init(CoreHaltEvent *e, QmKind kind, const QmParticipant *device, 
   e->h.what = what; e->shape_key = shape_key; e->shape_extras = shape_extras;
 }
 
+void core_halt_lock_from_model(CoreHaltEvent *e, const ShapeModel *m) { if (m && shape_model_halt_locks(m, qm_kind(&e->h.ev.base))) e->h.ev.base.flags |= QM_F_LOCKS_START; }
+
 /* ---- interrupts ---- */
 static void irq_apply(QmEvent *ev, QmSink *sink) {
   (void)sink;   /* no cycles of its own: the entry sequence is a unit the participant publishes next */

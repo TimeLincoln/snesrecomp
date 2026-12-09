@@ -6,7 +6,7 @@
 
 int core_edges_end_row(const QmEdge *ed, unsigned n, uint64_t length, QmKind kind, uint32_t *back) {
   for (unsigned i = 0; ed && i < n; i++)
-    if (ed[i].offset == length && (ed[i].cut_mask & QM_EVENT_BIT(kind))) { *back = ed[i].back; return 1; }
+    if (ed[i].offset == length && (ed[i].cut_mask & QM_EVENT_BIT(kind)) && !(ed[i].flags & QM_EDGE_PREV_CYCLE)) { *back = ed[i].back; return 1; }   /* a row sampled in the previous unit needs that unit's cycle length: qm_unit_interrupt_taken */
   return 0;
 }
 int core_unit_end_row(const QmUnit *u, QmKind kind, uint32_t *back) {
@@ -37,7 +37,7 @@ uint64_t core_publish_unit(CoreSched *s, CoreMember *m, QmUnit *u) {
   for (unsigned i = 0; i < s->npend; ) {
     QmEvent *ev = s->pend[i];
     const QmKind k = qm_kind(&ev->base);
-    if ((k == QM_EVENT_IRQ || k == QM_EVENT_NMI) && ev->due < qm_unit_end(u) && qm_unit_find_edge(u, ev->base.start, k) == QM_NO_EDGE) {
+    if (qm_is_interrupt_kind(k) && ev->due < qm_unit_end(u) && qm_unit_find_edge(u, ev->base.start, k) == QM_NO_EDGE) {
       held[nheld++] = ev;
       memmove(&s->pend[i], &s->pend[i + 1], (s->npend - i - 1) * sizeof s->pend[0]); s->npend--;
     } else i++;
@@ -52,7 +52,9 @@ uint64_t core_publish_unit(CoreSched *s, CoreMember *m, QmUnit *u) {
   /* Events whose shape row is the unit end (interrupts) are applied at the boundary when seen early enough for the row. */
   for (QmEvent *ev; (ev = core_sched_peek(s, end + 1)) != NULL; ) {
     uint32_t back;
-    if (!core_unit_end_row(u, qm_kind(&ev->base), &back) || !core_event_served_at_end(ev, back, end)) break;
+    const QmKind ek = qm_kind(&ev->base);
+    /* an interrupt is taken when any of the unit's end rows for its kind serves it (sample in cycle starts, halt lock): the unit's own reader */
+    if (qm_is_interrupt_kind(ek) ? !qm_unit_interrupt_taken(u, ek, ev->due) : (!core_unit_end_row(u, ek, &back) || !core_event_served_at_end(ev, back, end))) break;
     core_sched_take(s);
     qm_place(&ev->base, core_log_frontier(m->log), ev->base.length);
     qm_event_apply(ev, &sink);

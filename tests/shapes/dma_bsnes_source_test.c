@@ -214,7 +214,7 @@ static void test_landing(void) {
     for (unsigned j = 0; j < n; j++) {
       const unsigned kind = rnd(3), lens[3] = { 6, 8, 12 };
       c[j].len = lens[rnd(3)]; c[j].rd = kind == 0; c[j].wr = kind == 1;   /* kind 2: internal (6 clocks in bsnes; the length is data here) */
-      sc[j] = (ShapeCyc){ (uint8_t)c[j].len, (uint8_t)c[j].rd, (uint8_t)c[j].wr, 0 };
+      sc[j] = (ShapeCyc){ (uint8_t)c[j].len, (uint8_t)c[j].rd, (uint8_t)c[j].wr, 0, 1 };
       total += c[j].len;
     }
     QmEdge rows[512]; uint32_t len;

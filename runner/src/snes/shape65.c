@@ -304,13 +304,14 @@ static int edge_row_cmp(const void *a, const void *b) {
   if (x->flags != y->flags) return x->flags < y->flags ? -1 : 1;
   return 0;
 }
-static void cyc_of(const AotShape *s, ShapeCyc *c, const uint8_t *len) {
+static void cyc_of(const ShapeModel *bm, const AotShape *s, ShapeCyc *c, const uint8_t *len) {
   for (unsigned i = 0; i < s->n; i++) {
     const unsigned k = s->c[i].kind;
     c[i].len = len[i];
     c[i].is_read = k == AOT_CY_FETCH_OP || k == AOT_CY_FETCH_OPERAND || k == AOT_CY_DATA_READ || k == AOT_CY_STACK_READ;
     c[i].is_write = k == AOT_CY_DATA_WRITE || k == AOT_CY_STACK_WRITE;
     c[i].member_end = 0;
+    c[i].starts = (k == AOT_CY_DATA_WRITE && s->c[i].idx == S65_DUMMY_IDX && bm->dummy_write_starts) ? bm->dummy_write_starts : 1;
   }
 }
 static void nominal_len(const ShapeModel *m, const AotShape *s, uint8_t *len) {
@@ -453,7 +454,7 @@ Shape65Table *shape65_build_pair(const ShapeModel *bm, const ShapeModel *m) {
     const AotShape *s = &b->shapes[i].sh;
     uint8_t len[AOT_SHAPE_MAX_CYCLES]; ShapeCyc cy[AOT_SHAPE_MAX_CYCLES]; QmEdge rows[256];
     const uint32_t bmk = b->shapes[i].borrowed;
-    nominal_len_pair(m, bm, s, bmk, len); cyc_of(s, cy, len);
+    nominal_len_pair(m, bm, s, bmk, len); cyc_of(bm, s, cy, len);
     uint32_t total = 0;
     const unsigned ne = policy_edges_pair(m, bm, bmk, cy, s->n, rows, 256, &total);
     if (ne == ~0u) abort();
@@ -468,7 +469,8 @@ Shape65Table *shape65_build_pair(const ShapeModel *bm, const ShapeModel *m) {
   for (const char *c = m->name; *c; c++) MIX(*c);
   MIX(m->internal_clocks);
   for (unsigned i = 0; i < m->nbus; i++) { const ShapeBusRule *r = &m->bus[i]; MIX(r->bank_lo); MIX(r->bank_hi); MIX32(r->adr_lo); MIX32(r->adr_hi); MIX(r->slow); MIX(r->fast); }
-  for (unsigned i = 0; i < m->nrules; i++) { MIX(m->rules[i].event_kind); MIX(m->rules[i].checks); MIX(m->rules[i].lag); }
+  for (unsigned i = 0; i < m->nrules; i++) { MIX(m->rules[i].event_kind); MIX(m->rules[i].checks); MIX(m->rules[i].lag); if (m->rules[i].checks >> 16) MIX32(m->rules[i].checks >> 16); }
+  if (bm->dummy_write_starts) MIX(bm->dummy_write_starts);
   for (unsigned idx = 0; idx < NIDX; idx++) {
     const unsigned sid = b->index[idx];
     const S65Shape *s = &b->shapes[sid];
@@ -544,7 +546,7 @@ unsigned shape65_used(const Shape65Table *t, uint32_t key, unsigned extras) { co
 unsigned shape65_edges_at(const Shape65Table *t, uint32_t key, unsigned extras, const uint8_t *len, QmEdge *out, unsigned cap, uint32_t *length) {
   const S65Shape *s = shape65_lookup(t, key, extras);
   if (!s) return ~0u;
-  ShapeCyc cy[AOT_SHAPE_MAX_CYCLES]; cyc_of(&s->sh, cy, len);
+  ShapeCyc cy[AOT_SHAPE_MAX_CYCLES]; cyc_of(t->behavior, &s->sh, cy, len);
   const int sid = sid_of(t, key, extras);
   return policy_edges_pair(t->model, t->behavior, sid >= 0 ? t->base->shapes[sid].borrowed : 0, cy, s->sh.n, out, cap, length);
 }
@@ -573,7 +575,7 @@ static unsigned d_compose(const void *tb, const QmBlockMember *m, unsigned n, Qm
       else if (ac->kind == AOT_CY_INTERNAL) len[c] = t->model->internal_clocks;
       else len[c] = (uint8_t)shape_bus_clocks(t->model, 0x7e0100u, 0);
     }
-    cyc_of(&s->sh, &cy[nc], len);
+    cyc_of(t->behavior, &s->sh, &cy[nc], len);
     if (lay) { lay[i].first_cycle = nc; lay[i].clock_offset = clk; lay[i].ncycles = s->sh.n; lay[i].runtime = m[i].rt_extras != 0; }
     if (m[i].rt_extras && first_rt == ~0u) first_rt = clk;
     for (unsigned c = 0; c < s->sh.n; c++) clk += len[c];

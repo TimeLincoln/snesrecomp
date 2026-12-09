@@ -29,7 +29,7 @@ const char *qm_kind_name(QmKind k) {
     case QM_UNIT_DMA_SA1: return "dma-sa1";  case QM_UNIT_DMA_SA1_CC: return "dma-sa1-cc";   case QM_UNIT_DMA_SDD1: return "dma-sdd1";
     case QM_UNIT_DMA_CX4: return "dma-cx4";  case QM_EVENT_HALT_HDMA: return "halt-hdma";    case QM_EVENT_HALT_REFRESH: return "halt-refresh";
     case QM_EVENT_HALT_DMA: return "halt-dma"; case QM_EVENT_IRQ: return "irq";      case QM_EVENT_NMI: return "nmi";
-    case QM_EVENT_ANNOUNCE: return "announce"; case QM_EVENT_WAIT: return "wait";    case QM_KIND_NONE: return "none";
+    case QM_EVENT_ANNOUNCE: return "announce"; case QM_EVENT_WAIT: return "wait"; case QM_EVENT_NMI_ENABLE: return "nmi-enable";    case QM_KIND_NONE: return "none";
     default: return "?";
   }
 }
@@ -76,7 +76,7 @@ void qm_event_init(QmEvent *ev, const QmEventOps *ops, QmKind kind, QmKind produ
 void qm_unit_place(QmBase *m, uint64_t start, uint64_t length) {
   qm_default_place(m, start, length);
   QmUnit *u = QM_CONTAINER_OF(m, QmUnit, base);
-  u->published = 0; u->inserted = 0; u->resume_pos = 0;
+  u->published = 0; u->inserted = 0; u->resume_pos = 0; u->nlock = 0;
 }
 
 const QmEdge *qm_unit_edges_default(const QmUnit *u, unsigned *n) {
@@ -97,8 +97,8 @@ uint64_t qm_unit_find_edge_default(const QmUnit *u, uint64_t P, QmKind event_kin
     uint64_t back = ed[i].back, qq = q;
     if (ed[i].flags & (QM_EDGE_PREV_CYCLE | QM_EDGE_UNCLAMPED)) qq = P;
     if (ed[i].flags & QM_EDGE_PREV_CYCLE) {   /* serves due times up to start - prev_cycle_len + (flags >> 8): back = offset + prev_cycle_len - (flags >> 8) */
-      if (!u->prev_cycle_len || u->prev_cycle_len < (ed[i].flags >> 8)) continue;
-      back = (uint64_t)ed[i].back + u->prev_cycle_len - (ed[i].flags >> 8);
+      if (!u->prev_cycle_len || u->prev_cycle_len < QM_EDGE_NN(ed[i].flags)) continue;
+      back = (uint64_t)ed[i].back + u->prev_cycle_len - QM_EDGE_NN(ed[i].flags);
     }
     if (at < end && at >= cur && at >= qq + back && (ed[i].cut_mask & bit)) return at;
   }
@@ -126,8 +126,29 @@ uint64_t qm_unit_publish_upto_default(QmUnit *u, QmSink *sink, uint64_t P) {
   return u->published;
 }
 
+void qm_unit_note_lock(QmUnit *u, uint32_t body_offset) { if (u->nlock < 8) u->lock_at[u->nlock++] = body_offset; }
+static int unit_locked_at(const QmUnit *u, uint64_t off) { for (unsigned i = 0; i < u->nlock; i++) if (u->lock_at[i] == off) return 1; return 0; }
+int qm_unit_interrupt_taken(const QmUnit *u, QmKind kind, uint64_t due) {
+  unsigned n = 0;
+  const QmEdge *ed = qm_unit_ops(u)->edges(u, &n);
+  const uint64_t end = qm_unit_end(u), bit = QM_EVENT_BIT(kind);
+  for (unsigned i = 0; ed && i < n; i++) {
+    if (ed[i].offset != u->base.length || !(ed[i].cut_mask & bit)) continue;
+    uint64_t back = ed[i].back;
+    if (ed[i].flags & QM_EDGE_PREV_CYCLE) {   /* the sample is in the previous unit's last cycle: needs its length */
+      if (!u->prev_cycle_len || u->prev_cycle_len < QM_EDGE_NN(ed[i].flags)) continue;
+      back += u->prev_cycle_len - QM_EDGE_NN(ed[i].flags);
+    }
+    if (due + back > end) continue;
+    if ((ed[i].flags & QM_EDGE_LOCK) && unit_locked_at(u, (uint64_t)ed[i].offset - QM_EDGE_LOCK_DIST(ed[i].flags))) continue;
+    return 1;
+  }
+  return 0;
+}
+
 uint64_t qm_unit_insert_default(QmUnit *u, QmSink *sink, QmEvent *ev) {
   const uint64_t cur = qm_unit_cursor(u);
+  if (ev->base.flags & QM_F_LOCKS_START) qm_unit_note_lock(u, (uint32_t)u->published);
   if (ev->base.start != cur) qm_place(&ev->base, cur, ev->base.length);   /* it lands where the unit has been published to */
   qm_event_apply(ev, sink);
   const uint64_t len = qm_event_length(ev);
@@ -239,9 +260,9 @@ unsigned qm_block_compose_edges(const QmShapeTable *t, const QmBlockDef *def, Qm
       if (k >= cap) return QM_COMPOSE_FAIL;
       out[k] = e[j]; out[k].offset = (uint32_t)(off + e[j].offset);
       if (i && (e[j].flags & QM_EDGE_PREV_CYCLE)) {   /* resolve against the previous member's last cycle */
-        const unsigned nm1 = e[j].flags >> 8;
+        const unsigned nm1 = QM_EDGE_NN(e[j].flags);
         if (!prev_last || prev_last < nm1) continue;
-        out[k].back = e[j].back + prev_last - nm1; out[k].flags = (out[k].flags & 0xffu & ~QM_EDGE_PREV_CYCLE) | QM_EDGE_UNCLAMPED;
+        out[k].back = e[j].back + prev_last - nm1; out[k].flags = (out[k].flags & ~(QM_EDGE_PREV_CYCLE | 0xff00u)) | QM_EDGE_UNCLAMPED;
       }
       k++;
     }

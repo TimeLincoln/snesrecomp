@@ -65,6 +65,7 @@ typedef enum QmKind {
   QM_EVENT_NMI,
   QM_EVENT_ANNOUNCE,              /* an announcement (announce.h: what, value, time) */
   QM_EVENT_WAIT,                  /* a wait skipped as one repeat entry (central-queue.md, gsu-irq-announce handoff) */
+  QM_EVENT_NMI_ENABLE,            /* the NMI raised by enabling it while the flag is up: its own kind because its sample rule differs (shape_model.h SHP_SAMPLE_CYCLES); appended, earlier values keep theirs */
   QM_EVENT_LAST = 0xBF
 } QmKind;
 
@@ -115,6 +116,11 @@ typedef enum QmShapeClass { QM_SHAPE_INSN = 0, QM_SHAPE_DMA, QM_SHAPE_HALT, QM_S
                                    * QM_EDGE_PREV_CYCLE rows; emitted only by models with start-relative checks; dropped from a composed list except its last one */
 #define QM_EDGE_UNCLAMPED    32u  /* the row is tested against the due time P itself, not max(P, cursor) (a start-relative row serves due times far behind the cursor) */
 #define QM_EDGE_BEFORE_ACCESS 4u  /* the event lands before the bus access of the cycle ending here (write cycles under bsnes' step order) */
+#define QM_EDGE_LOCK         64u  /* an interrupt row whose sampling start can be locked by a halt that landed there (SHP_LOCK_*): bits 16..31 = clocks from the row's offset back to that start */
+#define QM_EDGE_NN(flags)    (((flags) >> 8) & 0xffu)       /* PREV_CYCLE: the sample is N-1 clocks into the previous cycle */
+#define QM_EDGE_LOCK_DIST(flags) ((flags) >> 16)
+#define QM_F_LOCKS_START 1u       /* QmBase.flags of a halt: it runs at a cycle start and locks it (the cycle that starts where it landed) */
+static inline int qm_is_interrupt_kind(unsigned k) { return k == QM_EVENT_IRQ || k == QM_EVENT_NMI || k == QM_EVENT_NMI_ENABLE; }
 typedef struct QmEdge { uint32_t offset; uint64_t cut_mask; uint32_t back; uint32_t flags; } QmEdge;
 
 /* A merged block's member: a reference into the device's shape table, no timing. `shape_id` is the table's key (65816: opcode, mode,
@@ -164,7 +170,7 @@ typedef struct QmBase {
   uint64_t length;        /* master clocks. Participant: the published frontier (log end). Unit/event: its length. */
   uint8_t kind;           /* QmKind */
   uint8_t producer;       /* QmKind of the participant that produced it (QM_PART_*); a participant produces itself */
-  uint16_t flags;         /* TODO(inventory): none defined; the audit may need "cut", "held" */
+  uint16_t flags;         /* QM_F_*; the audit may need "cut", "held" */
 } QmBase;
 
 /* Field accessors: static inline, no dispatch. */

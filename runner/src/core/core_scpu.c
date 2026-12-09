@@ -215,7 +215,7 @@ uint64_t core_scpu_run(CoreSched *s, CoreMember *m, CoreScpu *c, uint64_t until)
 static void irq_take(void *ctx, const QmInterruptEvent *irq) {
   CoreScpu *c = ctx;
   const int on = irq->level != 0;
-  if (qm_kind(&irq->ev.base) == QM_EVENT_NMI) c->cpu->nmiWanted = on; else c->cpu->irqWanted = on;
+  if (qm_kind(&irq->ev.base) == QM_EVENT_NMI || qm_kind(&irq->ev.base) == QM_EVENT_NMI_ENABLE) c->cpu->nmiWanted = on; else c->cpu->irqWanted = on;
 }
 void core_scpu_irq_init(CoreInterruptEvent *e, CoreScpu *c, QmKind kind, uint64_t due, uint8_t level) {
   core_irq_init(e, kind, QM_PART_SCPU, due, 0, level, irq_take, c);

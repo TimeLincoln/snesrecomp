@@ -33,15 +33,26 @@ enum {
 };
 /* A request visible at clock 0..N-1 of a cycle (clock 0 = the cycle's first) is seen in that cycle; at clock N or later it is seen by the next cycle's
  * check. The row serves due times up to cycle start + N - 1. N rides in the high byte of `checks`. */
-#define SHP_CHK_START_PLUS(n) ((uint16_t)(SHP_CHK_START_BIT | ((unsigned)(n) << 8)))
+#define SHP_CHK_START_PLUS(n) ((uint32_t)(SHP_CHK_START_BIT | ((unsigned)(n) << 8)))
 /* SHP_CHK_UNIT_END rules: clocks after the START of the unit's last cycle at which the interrupt's due time is sampled (signed, in the high byte; 0 = at the
  * start, bsnes). An interrupt due at or before it is taken at this unit's end (and, with SHP_IDLE_READS_PC, makes the idleIRQ opcodes read PC). */
-#define SHP_SAMPLE(n) ((uint16_t)(((unsigned)(n) & 0xffu) << 8))
+#define SHP_SAMPLE(n) ((uint32_t)(((unsigned)(n) & 0xffu) << 8))
+/* Interrupt rule kinds (with SHP_CHK_UNIT_END), all data read by shape_policy_edges and qm_unit_interrupt_taken:
+ *  SHP_SAMPLE_CYCLES(n)  the sample is the START of the cycle n starts before the last start (n >= 0), not n clocks into it. An NMI whose counter needs k cycle starts (MesenCE SetNmiFlag(k)) is
+ *                        taken when k starts at or after its due time fall by the last start: SHP_SAMPLE_CYCLES(k - 1). A cycle that is two starts (ShapeModel.dummy_write_starts) counts twice.
+ *  SHP_LOCK_SUPPRESS     a halt that landed at the sampling start (a locking kind: SHP_LOCKS_START on the halt's rule) cancels this sample: an IRQ is not seen at that start (MesenCE IrqLock).
+ *  SHP_LOCK_DEFER        ... defers it by one start: the NMI's count completes at the next unlocked start; the rows consider the last SHP_LOCK_WINDOW + 1 starts.
+ *  SHP_LOCKS_START       on a HALT kind's rule: a halt of this kind lands at a cycle start and locks it. The event creator sets QM_F_LOCKS_START from it (shape_model_halt_locks). */
+#define SHP_SAMPLE_CYCLES(n) (SHP_SAMPLE(n) | 0x10000u)
+#define SHP_LOCK_SUPPRESS 0x20000u
+#define SHP_LOCK_DEFER 0x40000u
+#define SHP_LOCKS_START 0x80000u
+#define SHP_LOCK_WINDOW 4
 #define SHP_SAMPLE_N(checks) ((int)(int8_t)(((unsigned)(checks) >> 8) & 0xffu))
 #define SHP_START_N(checks) (((unsigned)(checks) >> 8) & 0xffu)
 typedef struct ShapeCutRule {
   uint8_t event_kind;        /* QmKind */
-  uint16_t checks;           /* SHP_CHK_* (SHP_CHK_START_PLUS(n) carries n in the high byte) */
+  uint32_t checks;           /* SHP_CHK_* (SHP_CHK_START_PLUS(n) / SHP_SAMPLE carry n in bits 8..15) and the interrupt kinds below (bits 16..) */
   uint8_t lag;               /* whole cycles that run before the event takes the bus after the cycle that saw it */
   const char *source;        /* "observed" (from interp816) or the citation of the evidence */
 } ShapeCutRule;
@@ -55,6 +66,7 @@ typedef struct ShapeModel {
   uint32_t flags;            /* SHM_F_*: data about the model, read by tools and the options list */
   const char *referee;       /* the source the model is checked against ("MesenCE"); NULL: the model's own reference (bsnes / the fpga core) */
   const struct S65Override *insn_overrides; unsigned n_insn_overrides;   /* the model's named differences in the 65816 cycle lists (shape65.h); none: the shared lists */
+  uint8_t dummy_write_starts;   /* cycle starts a dummy-write cycle (S65_OVK_DUMMY_WRITE) counts for interrupt sampling (MesenCE: 2); 0 = the model has none or counts one */
 } ShapeModel;
 /* The model is experimental: built from a third-party emulator's source (user, 2026-12-08), referee = that emulator, not verified against hardware. */
 #define SHM_F_EXPERIMENTAL 0x1u
@@ -78,11 +90,14 @@ int shape_switch_on(const char *name);            /* an on/off switch read throu
 
 /* Does the model turn the last cycle of the idleIRQ opcodes into a read of PC when an interrupt of `kind` is pending (its UNIT_END rule has SHP_IDLE_READS_PC)? */
 int shape_model_idle_reads_pc(const ShapeModel *m, QmKind kind);
+/* Does a halt of `kind` lock the cycle start it lands at (its rule has SHP_LOCKS_START)? */
+int shape_model_halt_locks(const ShapeModel *m, QmKind kind);
 
 unsigned shape_bus_clocks(const ShapeModel *m, uint32_t addr24, int fast);
 
 /* The generic edge generator: one cycle of a unit, in order (len in master clocks). */
-typedef struct ShapeCyc { uint8_t len, is_read, is_write, member_end; } ShapeCyc;
+/* starts: cycle starts the cycle counts as for interrupt sampling (0 or 1: one; a dummy write: ShapeModel.dummy_write_starts). */
+typedef struct ShapeCyc { uint8_t len, is_read, is_write, member_end, starts; } ShapeCyc;
 /* Edge rows of the cycle list under the model's cut rules, sorted, with equal rows merged. Returns the count, or ~0u when `cap` is too
  * small. *length = the body length. */
 unsigned shape_policy_edges(const ShapeModel *m, const ShapeCyc *cyc, unsigned n, QmEdge *out, unsigned cap, uint32_t *length);

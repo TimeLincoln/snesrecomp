@@ -70,7 +70,7 @@ static void test_hdma_rule(void) {
   static const unsigned lens[][4] = { { 8, 8, 8, 8 }, { 6, 6, 6, 6 }, { 12, 6, 8, 12 }, { 6, 12, 6, 8 } };
   for (unsigned c = 0; c < 4; c++) {
     ShapeCyc cy[4]; uint32_t end[4]; uint32_t t = 0;
-    for (unsigned j = 0; j < 4; j++) { cy[j] = (ShapeCyc){ (uint8_t)lens[c][j], (uint8_t)(j < 3), (uint8_t)(j == 3), 0 }; t += lens[c][j]; end[j] = t; }
+    for (unsigned j = 0; j < 4; j++) { cy[j] = (ShapeCyc){ (uint8_t)lens[c][j], (uint8_t)(j < 3), (uint8_t)(j == 3), 0, 1 }; t += lens[c][j]; end[j] = t; }
     QmEdge rows[64]; uint32_t length;
     const unsigned n = shape_policy_edges(f, cy, 4, rows, 64, &length);
     expect(n != ~0u && length == t, "fpga rows");
@@ -100,7 +100,7 @@ static void test_hdma_rule(void) {
     expect(landing(rows, n, end[0], QM_EVENT_HALT_REFRESH, &at) && at == end[0], "fpga refresh lands at the first cycle end at or after the request");
   }
   /* bsnes keeps its END + READ_PRE rule: a request at a read's last 4 clocks is seen there */
-  ShapeCyc cy[3] = { { 8, 1, 0, 0 }, { 8, 1, 0, 0 }, { 8, 1, 0, 0 } }; QmEdge rows[32]; uint32_t length;
+  ShapeCyc cy[3] = { { 8, 1, 0, 0, 1 }, { 8, 1, 0, 0, 1 }, { 8, 1, 0, 0, 1 } }; QmEdge rows[32]; uint32_t length;
   const unsigned n = shape_policy_edges(b, cy, 3, rows, 32, &length);
   uint32_t at;
   expect(landing(rows, n, 8, QM_EVENT_HALT_HDMA, &at) && at == 16 && landing(rows, n, 9, QM_EVENT_HALT_HDMA, &at) && at == 24 && landing(rows, n, 12, QM_EVENT_HALT_HDMA, &at) && at == 24,

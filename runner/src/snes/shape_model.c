@@ -58,6 +58,11 @@ int shape_model_idle_reads_pc(const ShapeModel *m, QmKind kind) {
   return 0;
 }
 
+int shape_model_halt_locks(const ShapeModel *m, QmKind kind) {
+  for (unsigned i = 0; i < m->nrules; i++) if (m->rules[i].event_kind == kind && (m->rules[i].checks & SHP_LOCKS_START)) return 1;
+  return 0;
+}
+
 #define MAXROWS 2048
 static int row_cmp(const void *a, const void *b) {
   const QmEdge *x = a, *y = b;
@@ -81,7 +86,34 @@ unsigned shape_policy_edges(const ShapeModel *m, const ShapeCyc *cyc, unsigned n
     /* Interrupts: taken at the end of an instruction, seen by the sample point of its last cycle (cr->sample clocks after its start): a row at
      * the end of every instruction of the unit (a member's end in a composed block, spec 5.4: a block's edges are its members' edges) */
     if (cr->checks & SHP_CHK_UNIT_END) {
-      for (unsigned j = 0; j < n; j++) if (j == n - 1 || cyc[j].member_end) { const int b = (int)cyc[j].len - SHP_SAMPLE_N(cr->checks); ADD(end[j], bit, b > 0 ? (uint32_t)b : 0u, 0); }
+      const int cmode = (cr->checks & SHP_SAMPLE_CYCLES(0) & ~SHP_SAMPLE(0)) != 0;   /* the sample counts cycle starts */
+      const int lockr = (cr->checks & (SHP_LOCK_SUPPRESS | SHP_LOCK_DEFER)) != 0, defer = (cr->checks & SHP_LOCK_DEFER) != 0;
+      if (!cmode && !lockr) {
+        for (unsigned j = 0; j < n; j++) if (j == n - 1 || cyc[j].member_end) { const int b = (int)cyc[j].len - SHP_SAMPLE_N(cr->checks); ADD(end[j], bit, b > 0 ? (uint32_t)b : 0u, 0); }
+        continue;
+      }
+      /* the cycle starts as entries, in order: a cycle that is two starts has two entries at one clock; only its first can see a halt that landed there */
+      unsigned ecyc[2 * 256], ne = 0; unsigned ecount[256];
+      for (unsigned i = 0; i < n && ne + 2 <= 2 * 256; i++) { ecount[i] = ne; ecyc[ne++] = i; if (cyc[i].starts > 1) for (unsigned k = 1; k < cyc[i].starts && ne < 2 * 256; k++) ecyc[ne++] = i; }
+      for (unsigned j = 0; j < n; j++) {
+        if (!(j == n - 1 || cyc[j].member_end)) continue;
+        const int last = (int)(j + 1 < n ? ecount[j + 1] : ne) - 1;   /* the last entry of cycle j */
+        const int Nn = cmode ? SHP_SAMPLE_N(cr->checks) : 0;
+        const int e0 = defer ? (last - SHP_LOCK_WINDOW > 0 ? last - SHP_LOCK_WINDOW : 0) : last;
+        for (int e = e0; e <= last; e++) {
+          const int dec = e - Nn;
+          uint32_t back, flags = 0;
+          if (!cmode) back = cyc[j].len > (unsigned)SHP_SAMPLE_N(cr->checks) ? cyc[j].len - (unsigned)SHP_SAMPLE_N(cr->checks) : 0;
+          else if (dec >= 0) back = end[j] - (ecyc[dec] ? end[ecyc[dec] - 1] : 0u);
+          else if (dec == -1) { back = end[j]; flags = QM_EDGE_PREV_CYCLE; }
+          else if (e == last) return ~0u;   /* a sample more than one start before the unit: the previous unit's cycle list is not known */
+          else continue;
+          const unsigned ec = ecyc[e];
+          const int first_entry = ecount[ec] == (unsigned)e;
+          if (lockr && first_entry) flags |= QM_EDGE_LOCK | ((end[j] - (ec ? end[ec - 1] : 0u)) << 16);
+          ADD(end[j], bit, back, flags);
+        }
+      }
       continue;
     }
     /* An event seen before this unit's first cycle (in the previous unit's last cycle, whose end is this unit's offset 0) takes the bus after `lag`

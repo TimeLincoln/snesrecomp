@@ -21,6 +21,8 @@ typedef struct QmUnit {
   uint32_t shape_key;    /* lookup key into shape (65816: opcode | mode << 8; DMA: table-defined). TODO(inventory): extras (AOT_X_*) come from the access record */
   uint32_t resume_pos;   /* resume point: kind-defined index into the body (insn: replay position; block: member index; DMA: slot/byte) */
   uint32_t prev_cycle_len;/* clocks of the last bus cycle of the unit published just before (0 = unknown): edge rows with QM_EDGE_PREV_CYCLE need it */
+  uint32_t lock_at[8];   /* body offsets where a halt flagged QM_F_LOCKS_START landed in this unit (the cycle starting there is locked); cleared by place */
+  uint8_t nlock;
   uint32_t cut_mask;     /* TODO(inventory): bit per event class the unit may be cut by (what can cut a DMA); not read by shared code yet */
 } QmUnit;
 
@@ -69,6 +71,10 @@ void qm_unit_resume_default(QmUnit *u, QmSink *sink);
 void qm_unit_piece_marker(QmUnit *u, QmSink *sink, uint64_t from, uint64_t to, uint64_t at);   /* one entry per piece */
 void qm_unit_place(QmBase *m, uint64_t start, uint64_t length);   /* qm_default_place + clears the segment state */
 extern const QmUnitOps qm_unit_default_ops;
+/* Interrupt sampling at the unit's end, from the unit's own end rows (shape_model.h SHP_SAMPLE*, SHP_LOCK_*): is an interrupt of `kind` due at `due` taken here? A row serves it when
+ * due + back <= the unit's end, and, for a lock row, when no halt landed at that start (qm_unit_note_lock). Any serving row suffices (the NMI count may complete at several starts). */
+void qm_unit_note_lock(QmUnit *u, uint32_t body_offset);
+int qm_unit_interrupt_taken(const QmUnit *u, QmKind kind, uint64_t due);
 /* Point the unit at its device's shape for `cls` (no device test: the device's header holds the pointers). */
 struct QmParticipant;
 void qm_unit_bind_device(QmUnit *u, const struct QmParticipant *device, QmShapeClass cls, uint32_t key);

@@ -11,6 +11,7 @@
 #define CORE_EVENTS_H
 #include "core_log.h"
 #include "qm_participant.h"
+#include "../snes/shape_model.h"
 
 enum { CORE_ENTRY_UNSHAPED = 0x8000 };   /* QmEntry.reserved bit of an entry whose shape table was the stub */
 
@@ -23,6 +24,8 @@ typedef struct CoreHaltEvent {
   QmHaltEvent h;
   uint32_t shape_key, shape_extras;         /* the entry of the device's halt table this halt expands */
 } CoreHaltEvent;
+/* Flags the halt as locking the cycle start it lands at when the model's rule for its kind says so (SHP_LOCKS_START): data, no device test. */
+void core_halt_lock_from_model(CoreHaltEvent *e, const ShapeModel *m);
 void core_halt_init(CoreHaltEvent *e, QmKind kind, const QmParticipant *device, uint64_t due, uint32_t what, uint32_t shape_key, unsigned shape_extras);
 extern const QmEventOps core_halt_ops;
 
