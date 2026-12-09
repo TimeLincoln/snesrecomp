@@ -79,8 +79,15 @@ typedef struct DmaDeviceNative {
   uint8_t conflict_step;          /* device clocks one conflicting test adds (SA-1: 1) */
   int8_t  access_other_adjust;    /* Cx4: added to access_base for an access that is neither cartridge ROM nor RAM (the data RAM, I/O): bsnes -1 (it costs 0), the old core and fpga 0 (it costs 1) */
 } DmaDeviceNative;
+/* (5) step rows inside a slot (spec 5.3 STEP EDGES): a slot that is several atomic model steps (MesenCE's Cx4 byte: a source Step and a destination Step) lists the boundary after step
+ * `after_step` (1-based; the boundary after the last step is the slot boundary, cut_slot) with the events that may cut there; an empty mask is "explicitly not cuttable". Absent rows
+ * (n = 0) say nothing about steps inside a slot (the old columns decide). */
+#define DMA_STEP_ROWS 4
+typedef struct DmaStepRow { uint8_t after_step; uint64_t cut_mask; } DmaStepRow;
+typedef struct DmaSlotSteps { uint8_t n; DmaStepRow row[DMA_STEP_ROWS]; } DmaSlotSteps;
 typedef struct DmaNative {
   DmaLanding landing;
+  DmaSlotSteps steps;
   DmaNested nested;
   DmaSameEdge same_edge;
   DmaDeviceNative device;

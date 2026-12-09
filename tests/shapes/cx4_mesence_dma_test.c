@@ -3,7 +3,7 @@
  *     1 + the region's wait for ROM and save RAM and 1 for any other space, converted at 20,000,000 / 21,477,270; run on the table's fields for 9 space pairs x 8 x 8 wait settings;
  *  2. the leaf core cx4.c under the bsnes reference (its charge of 1 for the data RAM equals MesenCE's rule, so the timing must agree where neither side locks);
  *  3. the lock rule: MesenCE wedges the bus when the two spaces are equal or the destination is ROM (Cx4.cpp:216-232); the leaf wedges only equal spaces. The pairs where they differ are listed
- *     (a behavior difference, needs-approval: a leaf change), the edge granularity (MesenCE yields to the target cycle after every byte, 240-242; the leaf runs the transfer whole) and the pinned hash.
+ *     (a behavior difference, now the mesence variant of cx4_behavior_mesence.inc; tests/shapes/cx4_behavior_test.c runs it), the edge granularity (MesenCE yields to the target cycle after every byte, 240-242; the leaf runs the transfer whole) and the pinned hash.
  */
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
@@ -16,7 +16,7 @@
 #include "snes/shapes/device_shapes.h"
 #include "snes/shapes/dma_shape.h"
 
-#define PIN_CX4_DMA_MESENCE_HASH 0xe54ae199080152e9ull
+#define PIN_CX4_DMA_MESENCE_HASH 0x62a1f84d9a859229ull
 
 static int fails;
 static void expect(int ok, const char *what) { if (!ok) { fprintf(stderr, "FAIL: %s\n", what); fails++; } }
@@ -69,6 +69,9 @@ int main(void) {
   expect(count == 1 && s->unit_kind == QM_UNIT_DMA_CX4 && s->clock_num == 21477270u && s->clock_den == 20000000u && (s->overrides & DMA_OV_BUS_LOCK) && (s->flags & DMA_F_OWN_CLOCK) && !(s->flags & DMA_F_HALTS_CPU), "cx4 mesence shape identity");
   expect(s->access_base == 1 && s->src_adjust_dst_ram == 0 && s->native.device.access_other_adjust == 0, "base 1, no adjustments (a non-ROM/RAM access costs 1: GetAccessDelay 262)");
   expect(s->edge_granularity == DMA_EDGE_SLOT && s->cut_slot == QM_ANY_EVENT && s->cut_setup == 0 && s->cut_end == 0, "MesenCE yields after every byte (Cx4.cpp:240-242): every event may cut at a slot boundary; nothing inside a byte's two Steps (233-236)");
+  /* step rows (spec 5.3): the byte's source and destination Steps (Cx4.cpp:233-236) are two steps; the boundary between them is listed and not cuttable, the one after the second is the slot edge (cut_slot) */
+  expect(s->native.steps.n == 1 && s->native.steps.row[0].after_step == 1 && s->native.steps.row[0].cut_mask == 0, "intra-slot step row: after step 1, empty mask");
+  { unsigned nb; const DmaShape *b = cx4_dma_shapes(SHAPE_REF_BSNES, &nb), *f = cx4_dma_shapes(SHAPE_REF_FPGA, &nb); expect(!b->native.steps.n && !f->native.steps.n, "bsnes and fpga rows have no step rows (hashes unchanged)"); }
   static const struct { enum Space src, dst; } pairs[] = { {ROM, DRAM}, {ROM, RAM}, {RAM, DRAM}, {RAM, ROM}, {DRAM, RAM}, {DRAM, ROM}, {ROM, ROM}, {RAM, RAM}, {DRAM, DRAM} };
   unsigned diff_lock = 0;
   for (unsigned p = 0; p < sizeof pairs / sizeof *pairs; p++) {
