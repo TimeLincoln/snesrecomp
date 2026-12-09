@@ -106,7 +106,8 @@ def _join(a, b):
 
 
 def build_program(manifest: dict, graph: dict, facts: Facts, *, vectors: Vectors, ram: Optional[Selection] = None,
-                  hle_pcs: Iterable[int] = (), hook_pcs: Iterable[int] = ()) -> Program:
+                  hle_pcs: Iterable[int] = (), hook_pcs: Iterable[int] = (), root_e: Optional[Dict[int, Iterable[int]]] = None) -> Program:
+    """root_e: the E values a root (by pc24) is entered with, when declared (a root outside bank 0 is otherwise native only)."""
     if manifest.get("format_version") != 3 or graph.get("format_version") != 1:
         raise ValueError("needs a format-3 manifest and a format-1 decode graph")
     if set(graph["nodes"]) != set(manifest["nodes"]):
@@ -126,6 +127,8 @@ def build_program(manifest: dict, graph: dict, facts: Facts, *, vectors: Vectors
             es.add(1)
         if not es or (bank0 and (r["pc24"] & 0xFFFF) in nat_roots):
             es.add(0)
+        if root_e and r["pc24"] in root_e:
+            es = set(root_e[r["pc24"]])
         pending += [(name, e) for e in sorted(es)]
 
     prog = Program(ram=ram)
