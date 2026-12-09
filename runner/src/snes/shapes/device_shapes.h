@@ -39,8 +39,23 @@ const DeviceShapeSet *device_shape_set_at(unsigned i);   /* the registry in crea
 /* Set the metadata of (device, reference): 0, or -1 for a NULL device or when the set is already marked with other data (idempotent for the same). */
 int device_shape_mark(const char *device, ShapeRef ref, uint32_t flags, const char *source, const char *parent);
 int device_shape_experimental(const char *device, ShapeRef ref);   /* 1 when the set exists and carries DSS_F_EXPERIMENTAL */
-/* "fx3/bsnes parent=gsu source=mesence experimental tables=insn,event": one line for tools and the options list. Returns the length written. */
+/* "fx3/bsnes parent=gsu source=mesence experimental opt-in tables=insn,event" (native / opt-in per the support row): one line for tools and the options list. Returns the length written. */
 int device_shape_describe(const DeviceShapeSet *s, char *buf, size_t n);
 void device_shape_registry_clear(void);   /* tests */
+
+/* Which models a device's table set serves (user, 2026-12-08), as DATA read by the one resolver below: `native` = the models the set was built for and is refereed
+ * under; `optin` = models it may be used under only when the switch named `optin_switch` is on, as an experimental mix with no referee. Any other model refuses the
+ * device. A device without a row is native under every model it has a set for. Shared code never tests a device name: it asks device_shape_use(). */
+typedef struct DeviceSupport { const char *device, *display; uint32_t native, optin; const char *optin_switch; } DeviceSupport;
+#define DSUP_MODEL(ref) (1u << (unsigned)(ref))
+/* 0 on success (idempotent for the same row), -1 for a different row of the same device or a full registry. `display` is the name shown to users ("FX3"). */
+int device_shape_support(const char *device, const char *display, uint32_t native, uint32_t optin, const char *optin_switch);
+const DeviceSupport *device_shape_support_of(const char *device);   /* NULL: no row */
+typedef enum DeviceUse { DEV_USE_NATIVE = 0, DEV_USE_OPTIN = 1, DEV_USE_REFUSED = 2 } DeviceUse;
+/* Can `device` run with these two axes' models? msg (when n > 0): "" for native; for opt-in the label "experimental mix (FX3 under bsnes): no referee" (the non-native
+ * model(s), joined with '+'); for a refusal a sentence naming the device, the model, the native model(s) and the switch. `optin_on`: the opt-in switch is set. */
+DeviceUse device_shape_use(const char *device, ShapeRef behavior, ShapeRef timing, int optin_on, char *msg, size_t n);
+/* The same for the models the environment selects now (shape_model.h resolver, and the device's opt-in switch read through shape_switch_on): device_use.c. */
+DeviceUse device_shape_use_current(const char *device, char *msg, size_t n);
 
 #endif

@@ -91,6 +91,11 @@ echo "=== shapes: the bsnes tables against the bsnes source (DMA/HDMA formulas, 
     "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" -o "$OUT/dma_bsnes_source_test"
 "$OUT/dma_bsnes_source_test"
 
+echo "=== shapes: the mesence model in the registry; device sets for a subset of models (FX3 native mesence, opt-in elsewhere) ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/model_registry_test.c" "$SH/fx3_shapes.c" "$SH/fx3_dev_timing.c" "$SH/superfx_dev_timing.c" "$SH/dev_shape.c" "$SH/shape_registry.c" "$SH/device_use.c" \
+    "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" -o "$OUT/model_registry_test"
+"$OUT/model_registry_test"
+
 echo "=== shapes: device set metadata (parent, model source, experimental flag) ==="
 "$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/device_flags_test.c" "$SH/shape_registry.c" -o "$OUT/device_flags_test"
 "$OUT/device_flags_test"

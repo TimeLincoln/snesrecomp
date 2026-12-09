@@ -240,20 +240,23 @@ static const Fx3Override k_over[] = {
 };
 const Fx3Override *fx3_overrides(unsigned *n) { if (n) *n = (unsigned)(sizeof k_over / sizeof *k_over); return k_over; }
 const char *fx3_model_notes(void) {
-  return "experimental: MesenCE-based, not verified against hardware or bsnes/fpga. FX3 has no bsnes or fpga model: both timing references use the one MesenCE-sourced table "
-         "(the official spec names MesenCE as the emulation reference). Subclass of the Super FX (\"gsu\"): overrides listed by fx3_overrides(). Clock ratio 1:4 (unit = 1/4 master clock).";
+  return "experimental: MesenCE-based, not verified against hardware or bsnes/fpga. FX3 has no bsnes or fpga model: it is native under the mesence model (the official spec names "
+         "MesenCE as the emulation reference); under bsnes or fpga it is refused unless SNESRECOMP_FX3_ANY_MODEL=1 (an experimental mix with no referee), and then uses the one MesenCE-sourced table. Subclass of the Super FX (\"gsu\"): overrides listed by fx3_overrides(). Clock ratio 1:4 (unit = 1/4 master clock).";
 }
 
 int fx3_shapes_register(void) {
   int bad = 0;
   const QmShapeTable *d = fx3_shape_descriptor();
-  for (int r = 0; r < SHAPE_REF_COUNT; r++) {
+  /* One MesenCE-sourced table under every model (bsnes and fpga share it with mesence); which models may use it is the support row (user, 2026-12-08): native
+   * mesence, opt-in bsnes and fpga through SNESRECOMP_FX3_ANY_MODEL. */
+  for (int r = 0; r < SHAPE_MODEL_COUNT; r++) {
     DeviceShapeSet *s = device_shape_set("fx3", (ShapeRef)r);
     if (!s) { bad = -1; continue; }
     s->ratio = fx3_shape_ratio;
     bad |= device_shape_mark("fx3", (ShapeRef)r, DSS_F_EXPERIMENTAL, "mesence", "gsu");
     bad |= device_shape_register("fx3", (ShapeRef)r, d);
-    bad |= device_shape_register("fx3", (ShapeRef)r, fx3_event_shapes((DevRef)r));
+    bad |= device_shape_register("fx3", (ShapeRef)r, fx3_event_shapes(r == (int)SHAPE_REF_FPGA ? DEV_REF_FPGA : DEV_REF_BSNES));
   }
+  bad |= device_shape_support("fx3", "FX3", DSUP_MODEL(SHAPE_REF_MESENCE), DSUP_MODEL(SHAPE_REF_BSNES) | DSUP_MODEL(SHAPE_REF_FPGA), "SNESRECOMP_FX3_ANY_MODEL");
   return bad;
 }

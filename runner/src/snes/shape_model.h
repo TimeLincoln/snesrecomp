@@ -51,7 +51,11 @@ typedef struct ShapeModel {
   const ShapeCutRule *rules; unsigned nrules;
   const char *notes;         /* what this model shares with others and what is not covered */
   const void *built;         /* owned by the table generator (shape65.c): the model's tables, built on first use */
+  uint32_t flags;            /* SHM_F_*: data about the model, read by tools and the options list */
+  const char *referee;       /* the source the model is checked against ("MesenCE"); NULL: the model's own reference (bsnes / the fpga core) */
 } ShapeModel;
+/* The model is experimental: built from a third-party emulator's source (user, 2026-12-08), referee = that emulator, not verified against hardware. */
+#define SHM_F_EXPERIMENTAL 0x1u
 
 int shape_model_register(ShapeModel *m);          /* 0 on a duplicate name; the model must outlive the registry */
 ShapeModel *shape_model_find(const char *name);
@@ -66,7 +70,9 @@ const char *shape_axis_name(ShapeAxis axis);      /* the model name the axis res
 ShapePreset shape_preset_from_env(void);          /* the pair as reference enums (a name other than "fpga" is bsnes); ignores shape_model_select */
 ShapeModel *shape_model_current(void);            /* the TIMING axis' model: bus rules, cut rules, tables */
 ShapeModel *shape_behavior_current(void);         /* the BEHAVIOR axis' model: its overrides */
-void shape_models_register_builtins(void);        /* shape_models_builtin.c: bsnes and fpga */
+void shape_models_register_builtins(void);        /* shape_models_builtin.c: bsnes, fpga, mesence */
+ShapeRef shape_model_ref(const ShapeModel *m);    /* the model's reference enum (bsnes 0, fpga 1, mesence 2; any other registered name: bsnes) */
+int shape_switch_on(const char *name);            /* an on/off switch read through the same resolver: set, non-empty and not "0" */
 
 /* Does the model turn the last cycle of the idleIRQ opcodes into a read of PC when an interrupt of `kind` is pending (its UNIT_END rule has SHP_IDLE_READS_PC)? */
 int shape_model_idle_reads_pc(const ShapeModel *m, QmKind kind);

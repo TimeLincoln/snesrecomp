@@ -38,6 +38,8 @@ static ShapeModel *axis_model(ShapeAxis axis) {
   ShapeModel *m = shape_model_find(shape_axis_name(axis));
   return m ? m : shape_model_find("bsnes");   /* default, and any unknown value, as timing_ref.h */
 }
+ShapeRef shape_model_ref(const ShapeModel *m) { return m ? shape_ref_parse(m->name, SHAPE_REF_BSNES) : SHAPE_REF_BSNES; }
+int shape_switch_on(const char *name) { const char *v = name ? getenv(name) : NULL; return v && *v && strcmp(v, "0"); }
 ShapeModel *shape_model_current(void) { return axis_model(SHAPE_AXIS_TIMING); }
 ShapeModel *shape_behavior_current(void) { return axis_model(SHAPE_AXIS_BEHAVIOR); }
 

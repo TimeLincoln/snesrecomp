@@ -17,12 +17,21 @@
 typedef SnesTimingRef ShapeRef;
 #define SHAPE_REF_BSNES SNES_TIMING_REF_BSNES
 #define SHAPE_REF_FPGA SNES_TIMING_REF_FPGA
-#define SHAPE_REF_COUNT 2
-static inline const char *shape_ref_name(ShapeRef r) { return r == SHAPE_REF_FPGA ? "fpga" : "bsnes"; }
+#define SHAPE_REF_COUNT 2   /* the references the chip cores can be probed under (SNESRECOMP_TIMING_REF = bsnes|fpga): per-reference arrays and registration loops of the chip tables */
+/* Third model (user, 2026-12-08): "mesence", a FULL model built from MesenCE's source, experimental. Its value is outside the old two-value timing_ref.h enum on purpose
+ * (the old core never reads it); SHAPE_MODEL_COUNT counts every model of the registry (shape_model.h): arrays indexed by model use it. */
+#define SHAPE_REF_MESENCE ((ShapeRef)2)
+#define SHAPE_MODEL_COUNT 3
+static inline const char *shape_ref_name(ShapeRef r) { return r == SHAPE_REF_FPGA ? "fpga" : r == SHAPE_REF_MESENCE ? "mesence" : "bsnes"; }
 /* The preset pair (spec 6.2b): the three switches resolve in ONE place, shape_model.h (shape_preset_from_env, shape_model_current,
  * shape_behavior_current). The tables of a pair: behavior fields from `behavior`, the rest from `timing`. */
 typedef struct ShapePreset { ShapeRef behavior, timing; } ShapePreset;
-static inline ShapeRef shape_ref_parse(const char *v, ShapeRef dflt) { return !v || !*v ? dflt : (v[0] == 'f' && v[1] == 'p' && v[2] == 'g' && v[3] == 'a' && !v[4]) ? SHAPE_REF_FPGA : SHAPE_REF_BSNES; }
+static inline ShapeRef shape_ref_parse(const char *v, ShapeRef dflt) {
+  if (!v || !*v) return dflt;
+  if (v[0] == 'f' && v[1] == 'p' && v[2] == 'g' && v[3] == 'a' && !v[4]) return SHAPE_REF_FPGA;
+  if (v[0] == 'm' && v[1] == 'e' && v[2] == 's' && v[3] == 'e' && v[4] == 'n' && v[5] == 'c' && v[6] == 'e' && !v[7]) return SHAPE_REF_MESENCE;
+  return SHAPE_REF_BSNES;   /* any other value */
+}
 
 /* FNV-1a, 64 bit, over the 8 little-endian bytes of v (the one hash of every table set; values are mixed field by field, never raw
  * struct bytes, so padding and layout do not enter). */
