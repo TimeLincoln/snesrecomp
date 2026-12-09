@@ -1507,3 +1507,6 @@ echo "=== DMA snapshot layouts ==="
     "$ROOT/runner/src/snes/dma.c" \
     -Wl,--gc-sections -lm -o "$OUT/dma_snapshot_test"
 "$OUT/dma_snapshot_test"
+
+echo "=== shape tables of the new timing core (DMA, halts, bus timing) vs the old core ==="
+bash "$ROOT/tests/shapes/run_shapes_tests.sh" "$ROOT" "$OUT/shapes"
