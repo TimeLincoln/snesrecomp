@@ -71,6 +71,8 @@ static void on_member(void *ctx, int phase, uint32_t pc24) {
   if (k->wrapped || s_failed) k->x->stop = 1;   /* ce_end_slow refreshes the limit after the hook: the next edge exits */
 }
 
+static void on_wram_write(void *ctx, uint32_t off, unsigned kind, uint32_t src) { (void)kind; (void)src; ce_wram_written(ctx, off); }
+
 /* the old loader's header choice on a scratch context: map, ROM image (copier header removed, as loaded), SRAM size */
 static int load_cart(const uint8_t *rom, size_t len, CoreRunResult *r, uint8_t **img, uint32_t *img_size) {
   uint8_t *ram = calloc(0x20000, 1);
@@ -127,17 +129,26 @@ int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, con
     if (o->module) {   /* the compiled tier: bound to the S-CPU (its bus wrapped for write tracking; the bridge on the S-CPU's member) */
       k.x = calloc(1, sizeof *k.x);
       if (!k.x || !ce_bind(k.x, o->module, s, &s->member[0], c)) { free(k.x); k.x = NULL; on_fail("compiled: the module could not be bound"); }
-      else { k.x->publish_blocks = o->merged != 0; k.x->hook = on_member; k.x->hook_ctx = &k; }
+      else {
+        k.x->publish_blocks = o->merged != 0; k.x->hook = on_member; k.x->hook_ctx = &k;
+        /* tracked code in WRAM: every WRAM write path of the board notifies (DMA, HDMA, the $2180 port, state load: designs/core-capture.md G1) */
+        core_board_watch_wram(b, ce_wram_code_bits(k.x), on_wram_write, k.x);
+        ce_track_wram_externally(k.x);
+      }
     }
     while (r->frames < o->frames && !s_failed) {
       k.dump = dump_of(&k);
       if (k.x && ce_can_enter(k.x)) {
         k.wrapped = 0; k.x->stop = 0;
+        const uint64_t before = r->compiled_steps;
         const int code = ce_enter(k.x);
         r->exits[code >= 0 && code < CE_EXIT_COUNT ? code : 0]++;
         if (code == CE_EXIT_FAIL && !s_failed) on_fail("compiled: a publication failed");
         if (k.wrapped) { field_end(&k); continue; }   /* the field ended at a compiled member: the module stopped at the next edge */
         if (code == CE_EXIT_STEPS || code == CE_EXIT_FAIL) continue;
+        /* G7: after a hand-back that is not an interrupt or an interpreter reason (no entry, mode, generation, code write) the state may have
+         * an entry of its own: look again before the interpreter steps (both tiers stop and start at instruction edges). Only after progress. */
+        if (code != CE_EXIT_INTERRUPT && code != CE_EXIT_INTERP && r->compiled_steps != before) continue;
       }
       /* the interpreter's step: no compiled entry here, or a hand-back (an interrupt entry, an interpreter reason, a mode or entry miss) */
       const uint32_t pc24 = ((uint32_t)c->cpu->k << 16) | c->cpu->pc;

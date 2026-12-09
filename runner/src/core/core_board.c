@@ -16,6 +16,15 @@ static int wram_offset(uint32_t a) {
   if (is_system_bank(bank) && adr < 0x2000) return adr;
   return -1;
 }
+static const uint8_t k_no_bits[0x20000 / 8];
+/* a WRAM byte written by any path: the watch test (designs/core-capture.md G1, G3) */
+static inline void wram_put(CoreBoard *b, uint32_t off, uint8_t v, unsigned kind, uint32_t src) {
+  b->wram[off] = v;
+  if (__builtin_expect(b->wbits[off >> 3] >> (off & 7) & 1, 0)) b->wfn(b->wctx, off, kind, src);
+}
+void core_board_watch_wram(CoreBoard *b, const uint8_t *bits, CoreWramNotify *fn, void *ctx) {
+  b->wbits = bits && fn ? bits : k_no_bits; b->wfn = bits ? fn : NULL; b->wctx = ctx;
+}
 static int is_io(uint32_t a) { const uint16_t adr = (uint16_t)a; return is_system_bank((uint8_t)(a >> 16)) && adr >= 0x2000 && adr < 0x6000; }
 
 /* Does the cartridge drive the data bus here: a ROM byte, or an SRAM window of its map (the leaf's own windows). */
@@ -242,7 +251,7 @@ static uint64_t apu_write_sample(const CoreBoard *b, uint64_t end) {
 
 /* ---- general DMA (step 4) ---- */
 static uint8_t board_read(void *ctx, uint32_t a);
-static void board_write(void *ctx, uint32_t a, uint8_t v);
+static void board_write_k(CoreBoard *b, uint32_t a, uint8_t v, unsigned kind, uint32_t src);
 static const DmaShape *general_shape(const CoreBoard *b) {
   unsigned n = 0; const DmaShape *set = scpu_dma_shapes(b->ppu->ref, &n);
   return dma_shape_find(set, n, QM_UNIT_DMA_GENERAL);
@@ -257,9 +266,9 @@ static uint8_t b_read(CoreBoard *b, uint8_t adr, uint64_t t) {
   if (adr >= 0x40 && adr < 0x80 && b->apu) return core_apu_read_port(b->apu, adr & 3, t);
   return b->mdr;
 }
-static void b_write(CoreBoard *b, uint8_t adr, uint8_t v, uint64_t t) {
+static void b_write(CoreBoard *b, uint8_t adr, uint8_t v, uint64_t t, unsigned kind, uint32_t src) {
   if (adr < 0x40) { if (b->ppu) core_ppu_write(b->ppu, adr, v, t); return; }
-  if (adr == 0x80) { b->wram[b->wram_adr] = v; b->wram_adr = (b->wram_adr + 1) & 0x1ffffu; return; }
+  if (adr == 0x80) { const uint32_t w = b->wram_adr; b->wram_adr = (w + 1) & 0x1ffffu; wram_put(b, w, v, kind, src); return; }
   if (adr >= 0x40 && adr < 0x80) { if (b->apu) core_apu_write_port(b->apu, adr & 3, v, apu_write_sample(b, t)); return; }
   if (adr >= 0x81 && adr <= 0x83) { const uint32_t sh = (adr - 0x81u) * 8u; b->wram_adr = ((b->wram_adr & ~(0xffu << sh)) | (uint32_t)v << sh) & 0x1ffffu; return; }
 }
@@ -270,8 +279,8 @@ static void dma_byte(CoreBoard *b, const DmaShape *s, unsigned ch, unsigned idx,
   const uint8_t adr_b = (uint8_t)(r[1] + s->b_offset[mode][idx % ub]);
   const uint32_t a = (uint32_t)r[4] << 16 | (uint32_t)r[3] << 8 | r[2];
   const int valid = adr_b != 0x80 || ((a & 0xfe0000u) != 0x7e0000u && (a & 0x40e000u) != 0);   /* WRAM to WRAM is not transferred */
-  if (!(r[0] & 0x80)) { const uint8_t v = valid_a(a) ? board_read(b, a) : 0; b->mdr = v; if (valid) b_write(b, adr_b, v, t_write); }
-  else { const uint8_t v = valid ? b_read(b, adr_b, t_read) : 0; b->mdr = v; if (valid_a(a)) board_write(b, a, v); }
+  if (!(r[0] & 0x80)) { const uint8_t v = valid_a(a) ? board_read(b, a) : 0; b->mdr = v; if (valid) b_write(b, adr_b, v, t_write, CORE_WK_DMA_PORT, a); }
+  else { const uint8_t v = valid ? b_read(b, adr_b, t_read) : 0; b->mdr = v; if (valid_a(a)) board_write_k(b, a, v, CORE_WK_DMA_A, 0x2100u | adr_b); }
   if (!(r[0] & 0x08)) { const uint16_t na = (uint16_t)((r[3] << 8 | r[2]) + ((r[0] & 0x10) ? -1 : 1)); r[2] = (uint8_t)na; r[3] = (uint8_t)(na >> 8); }
   const uint16_t das = (uint16_t)((r[6] << 8 | r[5]) - 1); r[5] = (uint8_t)das; r[6] = (uint8_t)(das >> 8);
   tap(b, QM_UNIT_DMA_GENERAL, t_write);
@@ -283,7 +292,7 @@ typedef struct BoardDmaUnit {
   uint64_t next_end; uint32_t left, idx;     /* body offset of the next byte's slot end; bytes left in channel k; its index */
   uint64_t setup, body, counted; uint32_t preempted;   /* for the tail when an HDMA runs inside (its nested charge counts in the rounding) */
   /* HDMA: the effects queued at their body offsets (the slot's end; reads were done when the halt was applied) */
-  struct { uint64_t off; uint32_t adr; uint8_t v, bus; } op[64]; unsigned nop, kop;
+  struct { uint64_t off; uint32_t adr, src; uint8_t v, bus; } op[64]; unsigned nop, kop;
   uint8_t dry;
 } BoardDmaUnit;
 static void dma_seek(BoardDmaUnit *u, uint64_t pos) {   /* from body offset `pos` (a channel's start) to its first byte */
@@ -471,8 +480,8 @@ static void hdma_reload(CoreBoard *b, unsigned c, int *terminated, int *later) {
   }
   r[8] = (uint8_t)a2; r[9] = (uint8_t)(a2 >> 8);
 }
-static void hdma_op(BoardDmaUnit *u, uint64_t off, uint32_t adr, uint8_t v, uint8_t bus) {
-  if (u->nop < sizeof u->op / sizeof u->op[0]) { u->op[u->nop].off = off; u->op[u->nop].adr = adr; u->op[u->nop].v = v; u->op[u->nop].bus = bus; u->nop++; }
+static void hdma_op(BoardDmaUnit *u, uint64_t off, uint32_t adr, uint8_t v, uint8_t bus, uint32_t src) {
+  if (u->nop < sizeof u->op / sizeof u->op[0]) { u->op[u->nop].off = off; u->op[u->nop].adr = adr; u->op[u->nop].src = src; u->op[u->nop].v = v; u->op[u->nop].bus = bus; u->nop++; }
   else core_fail("board: HDMA effects overflow");
 }
 /* run the init (line = 0) or line work now, queueing the writes at their body offsets from `pos`; returns the work in clocks */
@@ -500,8 +509,8 @@ static uint64_t hdma_work(CoreBoard *b, BoardDmaUnit *u, int line, uint64_t pos)
       const int valid = adr_b != 0x80 || ((a & 0xfe0000u) != 0x7e0000u && (a & 0x40e000u) != 0);
       t += s->slot_clocks;
       if (u->dry) continue;
-      if (!(r[0] & 0x80)) { const uint8_t v = hdma_read_a(b, a); if (valid) hdma_op(u, t, adr_b, v, 1); }
-      else { const uint8_t v = valid ? b_read(b, adr_b, u->dma.unit.base.start + t - (s->slot_clocks - rd)) : 0; b->mdr = v; if (valid_a(a)) hdma_op(u, t, a, v, 0); }
+      if (!(r[0] & 0x80)) { const uint8_t v = hdma_read_a(b, a); if (valid) hdma_op(u, t, adr_b, v, 1, a); }
+      else { const uint8_t v = valid ? b_read(b, adr_b, u->dma.unit.base.start + t - (s->slot_clocks - rd)) : 0; b->mdr = v; if (valid_a(a)) hdma_op(u, t, a, v, 0, 0x2100u | adr_b); }
     }
   }
   for (unsigned c = 0; c < 8; c++) {
@@ -520,7 +529,8 @@ static void hdma_unit_piece(QmUnit *qu, QmSink *sink, uint64_t from, uint64_t to
   qm_sink_append(sink, &e);
   for (; u->kop < u->nop && u->op[u->kop].off <= to; u->kop++) {
     const uint64_t tw = at + (u->op[u->kop].off - from);
-    if (u->op[u->kop].bus) b_write(u->b, (uint8_t)u->op[u->kop].adr, u->op[u->kop].v, tw); else board_write(u->b, u->op[u->kop].adr, u->op[u->kop].v);
+    if (u->op[u->kop].bus) b_write(u->b, (uint8_t)u->op[u->kop].adr, u->op[u->kop].v, tw, CORE_WK_HDMA_PORT, u->op[u->kop].src);
+    else board_write_k(u->b, u->op[u->kop].adr, u->op[u->kop].v, CORE_WK_HDMA_A, u->op[u->kop].src);
     tap(u->b, QM_UNIT_DMA_HDMA, tw);
   }
   qu->resume_pos = (uint32_t)to;
@@ -747,7 +757,7 @@ static void io_write(CoreBoard *b, uint16_t adr, uint8_t v) {
   }
   switch (adr) {
     case 0x4201: b->wrio = v; if (b->ppu) b->ppu->ctx->ppuLatch = (v & 0x80) != 0; break;   /* bit 7 drives the PPU's latch line */
-    case 0x2180: b->wram[b->wram_adr] = v; b->wram_adr = (b->wram_adr + 1) & 0x1ffffu; break;
+    case 0x2180: { const uint32_t w = b->wram_adr; b->wram_adr = (w + 1) & 0x1ffffu; wram_put(b, w, v, CORE_WK_CPU_PORT, 0); break; }
     case 0x2181: b->wram_adr = (b->wram_adr & 0x1ff00u) | v; break;
     case 0x2182: b->wram_adr = (b->wram_adr & 0x100ffu) | ((uint32_t)v << 8); break;
     case 0x2183: b->wram_adr = (b->wram_adr & 0x0ffffu) | ((uint32_t)(v & 1) << 16); break;
@@ -769,15 +779,15 @@ static uint8_t board_read(void *ctx, uint32_t a) {
   if (!cart_drives(b->cart, bank, adr)) return b->mdr;
   return b->mdr = cart_read(b->cart, bank, adr);
 }
-static void board_write(void *ctx, uint32_t a, uint8_t v) {
-  CoreBoard *b = ctx;
+static void board_write_k(CoreBoard *b, uint32_t a, uint8_t v, unsigned kind, uint32_t src) {
   a &= 0xffffffu;
   b->mdr = v;
   const int w = wram_offset(a);
-  if (w >= 0) { b->wram[w] = v; return; }
+  if (w >= 0) { wram_put(b, (uint32_t)w, v, kind, src); return; }
   if (is_io(a)) { io_write(b, (uint16_t)a, v); return; }
   cart_write(b->cart, (uint8_t)(a >> 16), (uint16_t)a, v);
 }
+static void board_write(void *ctx, uint32_t a, uint8_t v) { board_write_k(ctx, a, v, CORE_WK_CPU, 0); }
 /* No side effects: memory only; I/O is never peeked. */
 static bool board_peek(void *ctx, uint32_t a, uint8_t *out) {
   CoreBoard *b = ctx;
@@ -799,6 +809,7 @@ int core_board_init(CoreBoard *b, int cart_type, const uint8_t *rom, uint32_t ro
   b->cart->cpuOpenBus = &b->mdr;
   b->wrio = 0xff;   /* WRIO after reset (bsnes cpu.cpp power: io.wrio = 0xff) */
   b->bus = (CoreBus){ b, board_read, board_write, board_peek };
+  b->wbits = k_no_bits;
   if (!s_refresh_ops.apply) { s_refresh_ops = core_halt_ops; s_refresh_ops.apply = refresh_apply; }
   return 1;
 }
@@ -866,6 +877,7 @@ static void board_saveload(void *ctx, struct SaveLoadInfo *sli) {
     b->dma_ev.applied = b->hdma_init_ev.applied = b->hdma_line_ev[0].applied = b->hdma_line_ev[1].applied = 0;   /* a pending halt has not run */
     if (b->ppu) b->ppu->ctx->ppuLatch = (b->wrio & 0x80) != 0;
     if (b->scpu) b->scpu->fast = b->memsel;
+    if (b->wfn) b->wfn(b->wctx, CORE_WRAM_ALL, CORE_WK_LOAD, 0);   /* every watched byte may have changed */
   }
 }
 #undef SL
