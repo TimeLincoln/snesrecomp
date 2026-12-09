@@ -17,6 +17,18 @@ typedef enum HaltRole { HALT_ROLE_REFRESH = 0, HALT_ROLE_HDMA_INIT, HALT_ROLE_HD
 enum { HALT_PUBLISH_CYCLE_END = 0, HALT_PUBLISH_MID_READ = 1 };   /* where a halt's stall starts relative to the bus cycle holding its point */
 enum { HALT_LEN_FIXED = 0, HALT_LEN_FROM_DMA_UNIT = 1 };
 
+/* Native columns of the PPU counter and the HDMA triggers (spec 1.3a): what the timing model's source does; all zero = none. */
+typedef struct HaltNative {
+  uint16_t vdisp_normal, vdisp_overscan;   /* first V-blank line: 225, 240 with overscan (SETINI bit 2) */
+  uint8_t vdisp_live;                      /* 1: vdisp follows the register as last written (bsnes ppu/io.cpp:654); 0: latched when line 225 starts (the old core) */
+  uint16_t field_lines;                    /* lines in a field: 262 */
+  uint8_t interlace_extra_line;            /* lines added to the field whose field flag is 0 in interlace (bsnes counter-inline.hpp: 263 lines) */
+  uint8_t short_line_field;                /* the field flag value whose line short_line_v is short (1), non-interlace only */
+  uint8_t hdma_below_vdisp;                /* the HDMA line request exists only on lines < vdisp (cpu/timing.cpp:116-119) */
+  uint8_t needs_active;                    /* HDMA line: raised only when a channel is enabled and not completed at the trigger (timing.cpp:72-75) */
+  uint8_t needs_enabled;                   /* HDMA init: raised only when a channel is enabled at the trigger (timing.cpp:64-69) */
+} HaltNative;
+
 typedef struct HaltShape {
   const char *name;
   uint8_t role;                 /* HaltRole */
@@ -43,7 +55,14 @@ typedef struct HaltShape {
   /* native columns (the reference's own behavior; not in the old core where it differs) */
   uint32_t native_seen_read_lead;  /* bsnes: step<speed-4> then step<4>: seen 4 before a read's end; fpga: at the cycle boundary */
   uint32_t native_publish_rule;    /* HALT_PUBLISH_*: bsnes MID_READ, fpga CYCLE_END */
+  HaltNative native;
 } HaltShape;
+/* The native PPU counter and trigger rules (bsnes counter-inline.hpp tickScanline, cpu/timing.cpp:63-78,100-130). `field` is the field flag, `interlace` the frame's interlace bit. */
+uint32_t halt_shape_native_line_clocks(const HaltShape *s, uint32_t v, int field, int interlace);
+uint32_t halt_shape_native_field_lines(const HaltShape *s, int field, int interlace);
+uint32_t halt_shape_vdisp(const HaltShape *s, int overscan);
+int halt_shape_hdma_line_on(const HaltShape *s, uint32_t v, int overscan, int active);   /* is an HDMA line request raised on line v with `active` channels at the trigger */
+int halt_shape_hdma_init_on(const HaltShape *s, uint32_t v, int enabled);                /* is the HDMA init request raised on line v with `enabled` channels at the trigger */
 
 /* 1 when the old core's seen/publish columns equal the reference's native ones for this halt; 0: a difference the old core does not model. */
 static inline int halt_shape_native_modeled(const HaltShape *s) { return s->native_seen_read_lead == s->seen_check_read_lead && s->native_publish_rule == s->publish_rule; }

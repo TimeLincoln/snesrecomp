@@ -95,8 +95,8 @@ static void general(uint64_t begin, unsigned n0, unsigned n1, uint64_t *halt_sta
 #include "snes/shapes/halt_shapes.h"
 #include <inttypes.h>
 
-#define PIN_HALT_BSNES_HASH 0x44a1c69a00849942ull
-#define PIN_HALT_FPGA_HASH 0x30c673a81c38b1a3ull
+#define PIN_HALT_BSNES_HASH 0x6ead4965eaac9873ull
+#define PIN_HALT_FPGA_HASH 0xb554db29c6ebc28eull
 
 static const HaltShape *H(ShapeRef ref, HaltRole role) { unsigned n; const HaltShape *t = scpu_halt_shapes(ref, &n); return halt_shape_find(t, n, role); }
 static const DmaShape *D(uint8_t kind) { unsigned n; const DmaShape *t = scpu_dma_shapes(SHAPE_REF_BSNES, &n); return dma_shape_find(t, n, kind); }
@@ -186,11 +186,13 @@ static void test_hdma_halts(ShapeRef ref) {
   g_snes_hdma_edge_hook = NULL;
 }
 
-/* The HDMA init event delays a pending general DMA start (snes.c $420B handler). */
+/* The HDMA init event delays a pending general DMA start in the OLD core (snes.c $420B handler, a MesenCE measurement). bsnes has no such rule: its
+ * dmaEdge() serves a pending HDMA and a pending DMA together, HDMA first (cpu/timing.cpp:179-202), so the bsnes row carries no delay (the fpga row keeps the
+ * old core's). The old core's own values are checked here against the fpga row as the model of that rule; the departure is counted. */
 static void test_dma_start_delay(ShapeRef ref) {
-  const HaltShape *in = H(ref, HALT_ROLE_HDMA_INIT);
+  const HaltShape *in = H(ref, HALT_ROLE_HDMA_INIT), *old = H(SHAPE_REF_FPGA, HALT_ROLE_HDMA_INIT);
   g_snes_dma_edge_hook = edge_hook;
-  unsigned seen[3] = {0, 0, 0};
+  unsigned seen[3] = {0, 0, 0}, departs = 0;
   for (unsigned phase = 0; phase < 8; phase += 2)
     for (int off = -100; off < 90; off += 2) {   /* before line 0 (V=261) and after it (V=0) */
       const uint64_t line0 = 7000000u + phase, begin = line0 + (uint64_t)(int64_t)off;
@@ -199,15 +201,18 @@ static void test_dma_start_delay(ShapeRef ref) {
       snes_writeReg(&s, 0x420b, 1);
       const uint64_t start0 = begin + 24 + 6;
       const uint64_t ev = halt_shape_point_on_line(in, line0);
+      const uint32_t delay_old = halt_shape_dma_start_delay(old, ev, start0 - 6 - 6, start0 - 6, start0);
       const uint32_t delay = halt_shape_dma_start_delay(in, ev, start0 - 6 - 6, start0 - 6, start0);
-      seen[delay == 0 ? 0 : delay == 6 ? 1 : 2]++;
-      if (!(nrec && rec[0].kind == SA1_CPU_CYCLE_HALT && rec[0].start == start0 + delay)) {
-        fprintf(stderr, "phase %u off %d: old start %llu table %llu\n", phase, off, nrec ? (unsigned long long)rec[0].start : 0ull, (unsigned long long)(start0 + delay));
-        expect(0, "DMA start = write + edge + the table's init-event delay");
+      seen[delay_old == 0 ? 0 : delay_old == 6 ? 1 : 2]++;
+      if (!(nrec && rec[0].kind == SA1_CPU_CYCLE_HALT && rec[0].start == start0 + delay_old)) {
+        fprintf(stderr, "phase %u off %d: old start %llu model %llu\n", phase, off, nrec ? (unsigned long long)rec[0].start : 0ull, (unsigned long long)(start0 + delay_old));
+        expect(0, "the old core's DMA start = write + edge + its init-event delay");
       }
+      expect(delay == 0, "the bsnes table has no init-event delay");
+      if (delay != delay_old) departs++;
       dma_free(s.dma);
     }
-  fprintf(stderr, "delay grid: none %u, 6: %u, 12: %u\n", seen[0], seen[1], seen[2]);
+  fprintf(stderr, "delay grid (old core): none %u, 6: %u, 12: %u; the bsnes table differs at %u points\n", seen[0], seen[1], seen[2], departs);
   expect(seen[0] && seen[1] && seen[2], "the probe grid hits no delay, 6 and 12");
   g_snes_dma_edge_hook = NULL;
 }
@@ -237,7 +242,7 @@ static void test_descriptors(void) {
   expect(scpu_halt_shapes_hash(SHAPE_REF_BSNES) == PIN_HALT_BSNES_HASH && scpu_halt_shapes_hash(SHAPE_REF_FPGA) == PIN_HALT_FPGA_HASH, "the halt table hashes are pinned");
   /* the differences between the references, as columns */
   unsigned n; const HaltShape *tb = scpu_halt_shapes(SHAPE_REF_BSNES, &n), *tf = scpu_halt_shapes(SHAPE_REF_FPGA, &n);
-  expect(halt_shape_native_modeled(&tb[0]) == 0 && halt_shape_native_modeled(&tf[0]) == 0, "refresh: neither reference's native rule is the old core's publication (cycle end vs mid-read, check lead)");
+  expect(halt_shape_native_modeled(&tb[0]) == 1 && halt_shape_native_modeled(&tf[0]) == 0, "refresh: the bsnes row is bsnes's own rule (check lead 4, published mid-read); the fpga row keeps the old core's columns beside the fpga's native ones (check lead, publication)");
   expect(tb[2].native_seen_read_lead == tb[2].seen_check_read_lead && tf[2].native_seen_read_lead != tf[2].seen_check_read_lead, "HDMA line: the old core's 4-before-read-end check is bsnes's rule, not the fpga's");
 }
 

@@ -14,7 +14,7 @@
 #include "snes/shapes/device_shapes.h"
 #include "snes/shapes/dma_shape.h"
 
-#define PIN_CX4_DMA_BSNES_HASH 0x6c493d21b393939aull
+#define PIN_CX4_DMA_BSNES_HASH 0xaa307d2d21fdd7d2ull
 #define PIN_CX4_DMA_FPGA_HASH 0xdfcbfa5a91eb8c12ull
 
 static int fails;

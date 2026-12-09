@@ -13,9 +13,11 @@
 int g_tier2_capture_active;
 void tier2_capture_cpu_instruction(uint8_t processor, uint32_t pc, uint8_t mx, uint8_t emulation, unsigned guest_cycles) { (void)processor; (void)pc; (void)mx; (void)emulation; (void)guest_cycles; }
 
-#define PIN_SA1_DMA_HASH 0x56f71c27d5ab4febull
+#define PIN_SA1_DMA_FPGA_HASH 0x56f71c27d5ab4febull
+#define PIN_SA1_DMA_HASH 0x171c0bffdddcc3e8ull
 
-static const DmaShape *shape(uint8_t kind) { unsigned n; const DmaShape *t = sa1_dma_shapes(SHAPE_REF_BSNES, &n); return dma_shape_find(t, n, kind); }
+/* the old core's values are the fpga row (the bsnes row follows the bsnes source: dma_bsnes_source_test) */
+static const DmaShape *shape(uint8_t kind) { unsigned n; const DmaShape *t = sa1_dma_shapes(SHAPE_REF_FPGA, &n); return dma_shape_find(t, n, kind); }
 
 static long long transfer_n(uint8_t dcnt, unsigned count) {
   static uint8_t bw[BWRAM_SIZE];
@@ -86,9 +88,11 @@ int main(void) {
   device_shape_registry_clear();
   check(sa1_dma_shapes_register() == 0, "register sa1");
   const QmShapeTable *b = device_shape_find("sa1", SHAPE_REF_BSNES, QM_SHAPE_DMA), *f = device_shape_find("sa1", SHAPE_REF_FPGA, QM_SHAPE_DMA);
-  check(b && f && b != f && b->hash == f->hash && sa1_dma_shapes(SHAPE_REF_BSNES, NULL) == sa1_dma_shapes(SHAPE_REF_FPGA, NULL), "own descriptor per reference, shared storage, equal hash");
+  check(b && f && b != f && b->hash != f->hash && sa1_dma_shapes(SHAPE_REF_BSNES, NULL) != sa1_dma_shapes(SHAPE_REF_FPGA, NULL), "own descriptor and storage per reference (the bsnes row has no lead and conflict tests)");
   fprintf(stderr, "sa1 dma hash %016" PRIx64 "\n", sa1_dma_shapes_hash(SHAPE_REF_BSNES));
-  check(sa1_dma_shapes_hash(SHAPE_REF_BSNES) == PIN_SA1_DMA_HASH, "the SA-1 DMA table hash is pinned");
+  fprintf(stderr, "sa1 dma fpga hash %016" PRIx64 "\n", sa1_dma_shapes_hash(SHAPE_REF_FPGA));
+  check(sa1_dma_shapes_hash(SHAPE_REF_FPGA) == PIN_SA1_DMA_FPGA_HASH, "the SA-1 DMA fpga (old core) table hash is pinned");
+  check(sa1_dma_shapes_hash(SHAPE_REF_BSNES) == PIN_SA1_DMA_HASH, "the SA-1 DMA bsnes table hash is pinned");
   if (fails) return 1;
   printf("sa1_dma_shapes_test (%s): PASS\n", sa1_timing() == SA1_TIMING_ACCURATE ? "accurate" : sa1_timing() == SA1_TIMING_FAST ? "fast" : "hybrid");
   return 0;

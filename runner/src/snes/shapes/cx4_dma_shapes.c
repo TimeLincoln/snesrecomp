@@ -19,7 +19,9 @@ static const DmaShape s_cx4_bsnes[1] = {
     .flags = DMA_F_OWN_CLOCK, .overrides = DMA_OV_SLOT_LENGTH | DMA_OV_BUS_LOCK | DMA_OV_TRANSFER_BYTE,
     .clock_num = 21477272, .clock_den = 20000000,
     .access_base = 1, .src_adjust_dst_ram = 0, .src_adjust_min_wait = 1,
-    .cut_setup = 0, .cut_slot = 0, .cut_end = 0 },
+    .cut_setup = 0, .cut_slot = 0, .cut_end = 0,
+    /* bsnes processor/hg51b/hg51b.cpp:19-23: wait(address) is 1 + the wait register for the ROM or the cartridge RAM and 0 for any other address (the data RAM, I/O); cx4.c returns 1 */
+    .native = { .device = { .access_other_adjust = -1 }, .source = "bsnes hg51b.cpp:19-23 (an access outside ROM and RAM takes 0 Cx4 clocks; the old core charges 1)" } },
 };
 static const DmaShape s_cx4_fpga[1] = {
   { .name = "cx4.dma", .unit_kind = QM_UNIT_DMA_CX4, .edge_granularity = DMA_EDGE_NONE,

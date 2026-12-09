@@ -5,7 +5,8 @@
  *   line 1364, 1360 on V=240 short field . snes.c snes_line_clocks
  *   HDMA line request at H=1104 ......... snes.c snes_advance_beam (h == 1104u) and snes_next_beam_stall
  *   HDMA init at line 0, H = 12 + (line & 7) .. snes.c s_hdma_setup_h (bsnes CPU::scanline hdmaSetupPosition, per the comment)
- *   init event delays a pending DMA start: 2 CPU cycles of 6 clocks ... snes.c $420B handler (MesenCE measurement, comment there)
+ *   init event delays a pending DMA start: 2 CPU cycles of 6 clocks ... snes.c $420B handler (MesenCE measurement, comment there). Not a bsnes
+ *     rule: the bsnes row has none (cpu/timing.cpp:179-202 serves a pending HDMA and a pending DMA in one dmaEdge, HDMA first); the fpga row keeps it.
  *   seen at read end - 4 and at cycle ends .. interp_bridge.c bridge_hdma_place
  *   refresh published at the end of the cycle holding its point ... interp_bridge.c bridge_sa1_publish_cycle, desync.h DESYNC_LONGEST_CYCLE
  * Native columns: bsnes sees the refresh/HDMA request at the end of each step (a read is step<speed-4> + step<4>), i.e. 4 before a read's end;
@@ -23,6 +24,12 @@ uint64_t halt_shape_hash(uint64_t h, const HaltShape *s) {
                          s->seen_check_read_lead, s->publish_rule, s->publish_lookback, s->takes_bus_after_seen, s->waits_for_refresh,
                          s->init_event_cycles, s->init_event_cycle_clocks, s->native_seen_read_lead, s->native_publish_rule };
   for (unsigned i = 0; i < sizeof v / sizeof *v; i++) h = shape_hash_mix(h, v[i]);
+  static const HaltNative zero;
+  if (memcmp(&s->native, &zero, sizeof zero)) {   /* only when set: a row without native columns keeps its hash */
+    const HaltNative *n = &s->native;
+    const uint64_t w[] = { n->vdisp_normal, n->vdisp_overscan, n->vdisp_live, n->field_lines, n->interlace_extra_line, n->short_line_field, n->hdma_below_vdisp, n->needs_active, n->needs_enabled };
+    for (unsigned i = 0; i < sizeof w / sizeof *w; i++) h = shape_hash_mix(h, w[i]);
+  }
   return h;
 }
 uint64_t halt_shape_set_hash(const HaltShape *s, unsigned n) {
@@ -36,31 +43,36 @@ const HaltShape *halt_shape_find(const HaltShape *s, unsigned n, HaltRole role) 
 }
 
 #define COMMON_LINE .line_clocks = 1364, .short_line_clocks = 1360, .short_line_v = 240
-#define ROWS(NSEEN, NPUB, REFBASE, REFSIGN, INITBASE, LINEBASE) \
+/* Native PPU-counter and trigger columns, bsnes: counter-inline.hpp tickScanline (262 lines; 263 on the interlaced field whose flag is 0, vperiod += interlace && !field at V=128; NTSC non-interlace
+ * V=240 of field 1 is 1360), ppu/io.cpp:654 (vdisp from the register as written), cpu/timing.cpp:64-75,116-119 (init only if hdmaEnable() when the setup position is reached; line only if
+ * hdmaActive() at 1104 and only on lines < vdisp). fpga: ASSUMED equal (the PPU is the same hardware; facts/dma-fpga-sim.md: "Enabling HDMA mid-frame inits next frame" supports the init rule),
+ * except vdisp_live 0 (the old core's latch at line 225; the fpga core's behavior is not measured). */
+#define NATIVE(LIVE, BELOW, ACTIVE, ENABLED) .native = { 225, 240, LIVE, 262, 1, 1, BELOW, ACTIVE, ENABLED }
+#define ROWS(NSEEN, RPUB, REFBASE, REFSIGN, INITBASE, LINEBASE, INITEV, INITEVCLK, LIVE) \
   { .name = "scpu.refresh", .role = HALT_ROLE_REFRESH, .kind = QM_EVENT_HALT_REFRESH, .length_rule = HALT_LEN_FIXED, .length_clocks = 40, \
     .pos_base = REFBASE, .pos_align_mask = 7, .pos_align_sign = REFSIGN, .on_line_first = 0, COMMON_LINE, .every_line = 1, \
-    .seen_check_read_lead = 4, .publish_rule = HALT_PUBLISH_CYCLE_END, .publish_lookback = 12, .takes_bus_after_seen = 0, .waits_for_refresh = 0, \
-    .native_seen_read_lead = NSEEN, .native_publish_rule = NPUB }, \
+    .seen_check_read_lead = 4, .publish_rule = RPUB, .publish_lookback = 12, .takes_bus_after_seen = 0, .waits_for_refresh = 0, \
+    .native_seen_read_lead = NSEEN, .native_publish_rule = RPUB, NATIVE(LIVE, 0, 0, 0) }, \
   { .name = "scpu.hdma_init", .role = HALT_ROLE_HDMA_INIT, .kind = QM_EVENT_HALT_HDMA, .length_rule = HALT_LEN_FROM_DMA_UNIT, .length_unit_kind = QM_UNIT_DMA_HDMA, \
     .pos_base = INITBASE, .pos_align_mask = 7, .pos_align_sign = 1, .on_line_first = 0, COMMON_LINE, .every_line = 0, \
     .seen_check_read_lead = 4, .publish_rule = HALT_PUBLISH_CYCLE_END, .takes_bus_after_seen = 1, .waits_for_refresh = 1, \
-    .init_event_cycles = 2, .init_event_cycle_clocks = 6, \
-    .native_seen_read_lead = NSEEN, .native_publish_rule = NPUB }, \
+    .init_event_cycles = INITEV, .init_event_cycle_clocks = INITEVCLK, \
+    .native_seen_read_lead = NSEEN, .native_publish_rule = HALT_PUBLISH_CYCLE_END, NATIVE(LIVE, 0, 0, 1) }, \
   { .name = "scpu.hdma_line", .role = HALT_ROLE_HDMA_LINE, .kind = QM_EVENT_HALT_HDMA, .length_rule = HALT_LEN_FROM_DMA_UNIT, .length_unit_kind = QM_UNIT_DMA_HDMA, \
     .pos_base = LINEBASE, .pos_align_mask = 0, .pos_align_sign = 0, .on_line_first = 0, COMMON_LINE, .every_line = 1, \
     .seen_check_read_lead = 4, .publish_rule = HALT_PUBLISH_CYCLE_END, .takes_bus_after_seen = 1, .waits_for_refresh = 1, \
-    .native_seen_read_lead = NSEEN, .native_publish_rule = NPUB }, \
+    .native_seen_read_lead = NSEEN, .native_publish_rule = HALT_PUBLISH_CYCLE_END, NATIVE(LIVE, 1, 1, 0) }, \
   { .name = "scpu.dma_start", .role = HALT_ROLE_DMA_START, .kind = QM_EVENT_HALT_DMA, .length_rule = HALT_LEN_FROM_DMA_UNIT, .length_unit_kind = QM_UNIT_DMA_GENERAL, \
     COMMON_LINE, .seen_check_read_lead = 0, .publish_rule = HALT_PUBLISH_CYCLE_END, .takes_bus_after_seen = 1, \
-    .native_seen_read_lead = 0, .native_publish_rule = NPUB }
+    .native_seen_read_lead = 0, .native_publish_rule = HALT_PUBLISH_CYCLE_END, NATIVE(LIVE, 0, 0, 0) }
 
 /* fpga positions (facts/dma-fpga-sim.md): the refresh request is REFRESH_EN3 at line clock 526 + (line_start & 7) (bsnes 538 - (line_start & 7)); the HDMA
  * line request is the HBLANK rise at 1092 (bsnes 1104; the halt then starts 1104..1118 through the seen-at-cycle-start+3 rule of the model); the HDMA init
  * position is "around hclk 24-32" in the simulation and is taken as 24 + (line_start & 7): ASSUMED, the init edge was not measured.
  * bsnes: refresh and requests are seen at step ends, a read's last 4 clocks being a step of their own; the entry starts mid-read.
  * fpga: at the first CPU cycle boundary. The old core places by one convention for both (halt_shape_native_modeled tells where it differs). */
-static const HaltShape s_bsnes[4] = { ROWS(4, HALT_PUBLISH_MID_READ, 538, -1, 12, 1104) };
-static const HaltShape s_fpga[4] = { ROWS(0, HALT_PUBLISH_CYCLE_END, 526, 1, 24, 1092) };
+static const HaltShape s_bsnes[4] = { ROWS(4, HALT_PUBLISH_MID_READ, 538, -1, 12, 1104, 0, 0, 1) };
+static const HaltShape s_fpga[4] = { ROWS(0, HALT_PUBLISH_CYCLE_END, 526, 1, 24, 1092, 2, 6, 0) };
 
 const HaltShape *scpu_halt_shapes(ShapeRef ref, unsigned *n) { if (n) *n = 4; return ref == SHAPE_REF_FPGA ? s_fpga : s_bsnes; }
 uint64_t scpu_halt_shapes_hash(ShapeRef ref) { return halt_shape_set_hash(ref == SHAPE_REF_FPGA ? s_fpga : s_bsnes, 4); }
@@ -127,4 +139,20 @@ uint64_t halt_shape_seen_check(const HaltShape *s, uint64_t cycle_end, unsigned 
 uint64_t halt_shape_publish_at(const HaltShape *s, uint64_t cycle_end, unsigned cycle_len, int is_read, uint64_t point) {
   if (s->publish_rule == HALT_PUBLISH_MID_READ && is_read && cycle_len > 4 && point <= cycle_end - 4) return cycle_end - 4;
   return cycle_end;
+}
+
+uint32_t halt_shape_native_line_clocks(const HaltShape *s, uint32_t v, int field, int interlace) {
+  return v == s->short_line_v && field == s->native.short_line_field && !interlace ? s->short_line_clocks : s->line_clocks;
+}
+uint32_t halt_shape_native_field_lines(const HaltShape *s, int field, int interlace) {
+  return s->native.field_lines + (interlace && !field ? s->native.interlace_extra_line : 0u);
+}
+uint32_t halt_shape_vdisp(const HaltShape *s, int overscan) { return overscan ? s->native.vdisp_overscan : s->native.vdisp_normal; }
+int halt_shape_hdma_line_on(const HaltShape *s, uint32_t v, int overscan, int active) {
+  if (s->native.hdma_below_vdisp && v >= halt_shape_vdisp(s, overscan)) return 0;
+  return s->native.needs_active ? active != 0 : 1;
+}
+int halt_shape_hdma_init_on(const HaltShape *s, uint32_t v, int enabled) {
+  if (v != s->on_line_first) return 0;
+  return s->native.needs_enabled ? enabled != 0 : 1;
 }
