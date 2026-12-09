@@ -944,33 +944,24 @@ echo "=== queue members (Rules 9-11 interface) ==="
 echo "=== new timing core (SNESRECOMP_NEW_CORE): log, scheduler, segments, events, S-CPU, bridge, save ==="
 CORE_SRC="$ROOT/runner/src/core"
 sed -n '/^uint32_t cpu_region_speed/,/^}/p' "$ROOT/runner/src/cpu_state.c" | sed '1i #include <stdint.h>\nint g_memsel;' > "$OUT/cpu_region_speed_copy.c"
-CORE_CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_NEW_CORE -I $ROOT/runner/src/snes -I $ROOT/runner/src/snes/queue -I $CORE_SRC"
-"$CC" $CORE_CFLAGS "$ROOT/tests/core/log_test.c" "$CORE_SRC/core_log.c" \
-    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_log_test"
+CORE_CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -Wno-unused-parameter -DSNESRECOMP_NEW_CORE -I $ROOT/runner/src/snes -I $ROOT/runner/src/snes/queue -I $CORE_SRC"
+# the members of the core that need no 65816 tables
+"$CC" $CORE_CFLAGS "$ROOT/tests/core/log_test.c" "$CORE_SRC/core_log.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_log_test"
 "$OUT/core_log_test"
-"$CC" $CORE_CFLAGS "$ROOT/tests/core/sched_test.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_log.c" \
-    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_sched_test"
+"$CC" $CORE_CFLAGS "$ROOT/tests/core/sched_test.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_log.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_sched_test"
 "$OUT/core_sched_test"
-"$CC" $CORE_CFLAGS "$ROOT/tests/core/segment_test.c" "$CORE_SRC/core_segment.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_log.c" \
-    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_segment_test"
+"$CC" $CORE_CFLAGS "$ROOT/tests/core/segment_test.c" "$CORE_SRC/core_segment.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_log.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_segment_test"
 "$OUT/core_segment_test"
-"$CC" $CORE_CFLAGS "$ROOT/tests/core/events_test.c" "$CORE_SRC/core_events.c" "$CORE_SRC/core_segment.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_log.c" \
-    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_events_test"
+"$CC" $CORE_CFLAGS "$ROOT/tests/core/events_test.c" "$CORE_SRC/core_events.c" "$CORE_SRC/core_segment.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_log.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_events_test"
 "$OUT/core_events_test"
-"$CC" $CORE_CFLAGS -Wno-unused-parameter "$ROOT/tests/core/scpu_test.c" "$CORE_SRC"/core_*.c \
-    "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
-    "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" "$OUT/cpu_region_speed_copy.c" \
-    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_scpu_test"
-"$CC" $CORE_CFLAGS -Wno-unused-parameter "$ROOT/tests/core/save_test.c" "$CORE_SRC"/core_*.c \
-    "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
-    "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" "$OUT/cpu_region_speed_copy.c" \
-    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_save_test"
-"$CC" $CORE_CFLAGS -Wno-unused-parameter "$ROOT/tests/core/bridge_test.c" "$CORE_SRC"/core_*.c \
-    "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
-    "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" "$OUT/cpu_region_speed_copy.c" \
-    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_bridge_test"
-"$OUT/core_scpu_test"
-# core-tests-end
+# the S-CPU wrapper, bridge and save framework: every core file plus the 65816 tables and interp816
+for t in scpu bridge save; do
+    "$CC" $CORE_CFLAGS "$ROOT/tests/core/${t}_test.c" "$CORE_SRC"/core_*.c \
+        "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
+        "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" "$OUT/cpu_region_speed_copy.c" \
+        "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_${t}_test"
+    "$OUT/core_${t}_test"
+done
 
 echo "=== port wait (SPC700 port announcements, poll-loop plan) ==="
 for APU_NATIVE in 0 1; do
