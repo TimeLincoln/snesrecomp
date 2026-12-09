@@ -7,7 +7,7 @@
 #include "device_shapes.h"
 #include <string.h>
 
-static DmaShape s_sdd1[1];
+static DmaShape s_sdd1[1], s_sdd1_mes[1];
 static int s_built;
 static void build(void) {
   if (s_built) return;
@@ -17,10 +17,22 @@ static void build(void) {
   s_sdd1[0].name = "sdd1.dma";
   s_sdd1[0].unit_kind = QM_UNIT_DMA_SDD1;
   s_sdd1[0].overrides |= DMA_OV_BYTE_SOURCE | DMA_OV_ARM;
+  /* mesence: the S-CPU mesence general row (MesenCE's DMA, SnesDmaController.cpp:74-110) plus the same two overrides; the decompressor charges no clock (Sdd1Mmc.cpp:44-75) */
+  const DmaShape *gm = dma_shape_find(scpu_dma_shapes(SHAPE_REF_MESENCE, &n), n, QM_UNIT_DMA_GENERAL);
+  s_sdd1_mes[0] = *gm;
+  s_sdd1_mes[0].name = "sdd1.dma";
+  s_sdd1_mes[0].unit_kind = QM_UNIT_DMA_SDD1;
+  s_sdd1_mes[0].overrides |= DMA_OV_BYTE_SOURCE | DMA_OV_ARM;
   s_built = 1;
 }
-const DmaShape *sdd1_dma_shapes(ShapeRef ref, unsigned *n) { (void)ref; build(); if (n) *n = 1; return s_sdd1; }
-uint64_t sdd1_dma_shapes_hash(ShapeRef ref) { (void)ref; build(); return dma_shape_set_hash(s_sdd1, 1); }
+const DmaShape *sdd1_dma_shapes(ShapeRef ref, unsigned *n) { build(); if (n) *n = 1; return ref == SHAPE_REF_MESENCE ? s_sdd1_mes : s_sdd1; }
+uint64_t sdd1_dma_shapes_hash(ShapeRef ref) { build(); return dma_shape_set_hash(ref == SHAPE_REF_MESENCE ? s_sdd1_mes : s_sdd1, 1); }
+int sdd1_dma_shapes_register_mesence(void) {
+  static QmShapeTable tab;
+  build();
+  if (!tab.name) dma_shape_table(&tab, "sdd1.dma.mesence", s_sdd1_mes, 1, sdd1_dma_shapes_hash(SHAPE_REF_MESENCE));
+  return device_shape_register("sdd1", SHAPE_REF_MESENCE, &tab);
+}
 int sdd1_dma_shapes_register(void) {
   static QmShapeTable tab[SHAPE_REF_COUNT];
   static char name[SHAPE_REF_COUNT][24];

@@ -25,6 +25,11 @@ echo "=== shapes: S-DD1 DMA entry and the shared edge helpers ==="
     -o "$OUT/sdd1_dma_shapes_test"
 "$OUT/sdd1_dma_shapes_test" 2>&1 | grep -v "dma hash"
 
+echo "=== shapes: S-DD1 mesence rows (events, DMA) vs MesenCE's rules and the leaf's register behavior ==="
+"$CC" -std=gnu11 -Wall -Wextra -O1 "${INC[@]}" "$ROOT/tests/shapes/sdd1_mesence_test.c" "${COMMON[@]}" "$SH/scpu_dma_shapes.c" "$SH/sdd1_dma_shapes.c" "$SH/sdd1_timing.c" "$SH/dev_shape.c" \
+    "$ROOT/runner/src/snes/sdd1.c" -I "$ROOT/runner/src/snes/queue" -o "$OUT/sdd1_mesence_test" 2> "$OUT/sdd1_mesence_test.cc.log" || { cat "$OUT/sdd1_mesence_test.cc.log"; exit 1; }
+"$OUT/sdd1_mesence_test" 2>&1 | grep -v "^\[sdd1\|sdd1 mesence events"
+
 echo "=== shapes: SA-1 DMA and character conversion vs sa1.c (accurate, fast, hybrid) ==="
 "$CC" -std=gnu11 -Wall -Wextra -O1 "${INC[@]}" "$ROOT/tests/shapes/sa1_dma_shapes_test.c" "${COMMON[@]}" "$SH/sa1_dma_shapes.c" \
     "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/ram_code_track.c" -o "$OUT/sa1_dma_shapes_test"
