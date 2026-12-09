@@ -238,6 +238,12 @@ struct SpcPlayer *g_spc_player;
  * runs guest code in the middle of it). Sized for the runner's maximum
  * side-space budget. */
 static uint8_t g_my_pixels[kPpuMaxFrameWidth * 4 * 240];
+/* The new timing core's session (designs/host-video.md step B; --new-core-run
+ * without --headless): core_run draws each field into g_my_pixels and the
+ * present chain below shows it. The old machine is not built; each of its
+ * hooks on the way (the title's presenters and compositors, hi-res, HD Mode 7
+ * capture, frame blending, the non-presentation hotkeys) checks this flag. */
+static bool g_new_core_session;
 static uint8_t g_hires_pixels[kPpuMaxFrameWidth * 4 * 240];
 static int g_present_horizontal_scale = 1;
 static uint8_t *g_hires_preview;
@@ -1550,6 +1556,7 @@ static SDL_HitTestResult HitTestCallback(SDL_Window *win, const SDL_Point *pt, v
  * raster IRQ), which is why nothing else in this file may call it. */
 static void CaptureSimulationFrame(unsigned number) {
   g_enhanced_field_valid = false;
+  if (g_new_core_session) return;   /* no old machine: core_run draws the field */
   const bool pixels = PpuPixelsRequested();
   if (pixels) PreparePpuFrame();
   if (pixels && g_game->begin_sim_frame) g_game->begin_sim_frame(number);
@@ -1622,7 +1629,7 @@ static void RunaheadCapture(void *context, int for_picture) {
 }
 
 static bool HasHiresField(void) {
-  return PpuHiresFrame(g_ppu) &&
+  return !g_new_core_session && PpuHiresFrame(g_ppu) &&
       (!g_game->draw_frame || g_game->draw_hires_frame);
 }
 
@@ -1714,7 +1721,7 @@ void RtlDrawPpuFrame(uint8 *pixel_buffer, size_t pitch, uint32 render_flags) {
         g_snes_width, g_snes_height);
     return;
   }
-  if (g_game->draw_frame &&
+  if (!g_new_core_session && g_game->draw_frame &&
       g_game->draw_frame(pixel_buffer, pitch, g_my_pixels, g_snes_width,
                          g_snes_height, g_present_alpha)) {
     g_custom_frame = true;
@@ -1931,7 +1938,7 @@ static void DrawPpuFrameWithPerf(void) {
 }
 static void DrawPpuFrameWithPerfImpl(void) {
   HostProfileToken profile_start = ProfileStart();
-  if (g_game->present_frame) {
+  if (!g_new_core_session && g_game->present_frame) {
     int drawable_width, drawable_height;
     SnesDesktopPresentSurface surface = {0};
     g_renderer_funcs.GetOutputSize(&drawable_width, &drawable_height);
@@ -1970,7 +1977,8 @@ static void DrawPpuFrameWithPerfImpl(void) {
       profile_start = ProfileStart();
       g_renderer_funcs.EndDraw();
       if (!SnesSecondaryViewsPresent(g_window, g_my_pixels,
-          g_game->native_widescreen ? g_snes_width : 256, g_snes_height, g_game->secondary_view))
+          g_game->native_widescreen ? g_snes_width : 256, g_snes_height,
+          g_new_core_session ? NULL : g_game->secondary_view))
         Die("Unable to present a player view");
       ProfileEnd(kProfilePresent, profile_start);
       RecordFrameTiming(g_present_frame);
@@ -2007,7 +2015,7 @@ static void DrawPpuFrameWithPerfImpl(void) {
   bool staged = SNESRECOMP_FRAME_STAGING &&
                 frame_bytes <= sizeof(g_frame_stage);
 #if defined(SNESRECOMP_HOST_HAS_BLEND)
-  const bool blending = snesrecomp_get_frame_blend() && g_blend &&
+  const bool blending = !g_new_core_session && snesrecomp_get_frame_blend() && g_blend &&
                         frame_bytes <= sizeof(g_frame_stage);
   staged |= blending;
 #endif
@@ -2073,7 +2081,8 @@ static void DrawPpuFrameWithPerfImpl(void) {
     }
   }
   const SnesHdFrame *hd = NULL;
-  if (g_present_horizontal_scale == 1 && g_config.mode7.enabled && !snesrecomp_get_frame_blend()) {
+  if (!g_new_core_session && g_present_horizontal_scale == 1 && g_config.mode7.enabled &&
+      !snesrecomp_get_frame_blend()) {
     hd = g_game->hd_frame ? g_game->hd_frame() :
          !g_custom_frame ? SnesHdCaptureFrame(g_hd_capture) : NULL;
   }
@@ -2200,7 +2209,8 @@ static void DrawPpuFrameWithPerfImpl(void) {
   ProfileEnd(kProfilePresent, profile_start);
   RecordFrameTiming(g_present_frame);
   if (!SnesSecondaryViewsPresent(g_window, g_my_pixels,
-      g_game->native_widescreen ? g_snes_width : 256, g_snes_height, g_game->secondary_view))
+      g_game->native_widescreen ? g_snes_width : 256, g_snes_height,
+      g_new_core_session ? NULL : g_game->secondary_view))
     Die("Unable to present a player view");
 }
 
@@ -4493,6 +4503,272 @@ static void RunInGameLauncher(bool *running, const char **exit_reason) {
 #endif
 }
 
+/* Window flags, SDL, keybinds, the window size and the presenter choice: what
+ * desktop_main sets up before the ROM is loaded, shared with the new core's
+ * session. False when SDL cannot start. */
+static bool HostVideoInit(bool capture_mode, const char *program_path,
+                          int *window_width, int *window_height) {
+  if (capture_mode) {
+    g_config.fullscreen = 0;
+    g_win_flags = SDL_WINDOW_HIDDEN;
+  } else if (g_config.fullscreen == 1)
+    g_win_flags ^= SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP;
+  else if (g_config.fullscreen == 2)
+    g_win_flags ^= SDL_WINDOW_FULLSCREEN;
+  /* Unattended native checks retain the normal video/audio/controller path. */
+  const char *hidden_window = HostGetenv("WINDOW_HIDDEN");
+  if (!capture_mode && hidden_window && atoi(hidden_window)) {
+    g_config.fullscreen = 0;
+    g_win_flags &= ~(SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_FULLSCREEN);
+    g_win_flags |= SDL_WINDOW_HIDDEN;
+  }
+
+  // Window scale (1=100%, 2=200%, 3=300%, etc.)
+  g_current_window_scale = (g_config.window_scale == 0) ? 2 : IntMin(g_config.window_scale, kMaxWindowScale);
+
+  // audio_freq: Use common sampling rates (values higher than 48000 are not supported.)
+  if (g_config.audio_freq < 11025 || g_config.audio_freq > 48000)
+    g_config.audio_freq = kDefaultFreq;
+
+  // Currently, the SPC/DSP implementation only supports up to stereo.
+  if (g_config.audio_channels < 1 || g_config.audio_channels > 2)
+    g_config.audio_channels = kDefaultChannels;
+
+  // audio_samples: power of 2
+  if (g_config.audio_samples <= 0 || ((g_config.audio_samples & (g_config.audio_samples - 1)) != 0))
+    g_config.audio_samples = kDefaultSamples;
+
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+
+  // set up SDL
+  SDL_SetMainReady();
+  if (capture_mode) {
+    RendererApply(RendererChoice());
+    const bool capture_gl = g_config.output_method == kOutputMethod_OpenGL;
+    HeadlessCapture_SelectVideoDriver(capture_gl);
+    if (!capture_gl) g_config.output_method = kOutputMethod_SDLSoftware;
+  }
+  /* Return convention flipped in SDL3 (0 == success became true == success),
+   * so this MUST go through the shim. */
+  const uint32 sdl_flags = capture_mode ? SDL_INIT_VIDEO
+      : SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER;
+  if (!snesrecomp_sdl_init(sdl_flags)) {
+    host_report_breadcrumb("SDL_Init FAILED: %s", SDL_GetError());
+    printf("Failed to init SDL: %s\n", SDL_GetError());
+    return false;
+  }
+  host_report_breadcrumb("SDL init ok: video=%s audio=%s",
+                         SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "(none)",
+                         SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "(none)");
+
+  /* Load (or generate) keybinds.ini next to the executable. */
+  keybinds_init(program_path);
+
+  bool custom_size = g_config.window_width != 0 && g_config.window_height != 0;
+  *window_width = custom_size ? g_config.window_width :
+      g_current_window_scale * WindowBaseWidth(g_snes_width);
+  *window_height = custom_size ? g_config.window_height :
+      g_current_window_scale * WindowBaseHeight();
+
+  if (capture_mode)
+    HeadlessCapture_OutputSize(window_width, window_height);
+  else
+    RendererApply(RendererChoice());
+#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+  if (g_config.output_method == kOutputMethod_OpenGL) {
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    g_win_flags |= SDL_WINDOW_OPENGL;
+    snesrecomp_opengl_set_vsync(capture_mode ? 0 : VSyncInterval());
+    OpenGLRenderer_Create(&g_renderer_funcs);
+  } else
+#endif
+  {
+    /* Android: always SDL_Renderer (GLES-backed); the desktop-GL presenter
+     * is not compiled there. */
+    g_renderer_funcs = kSdlRendererFuncs;
+  }
+  return true;
+}
+
+/* The window and the presenter on it (g_window, g_renderer_funcs). `game`
+ * NULL: no title hook. False when neither can be made. */
+static bool HostWindowCreate(const SnesDesktopHostGame *game, bool capture_mode,
+                             int window_width, int window_height) {
+  /* SDL3 dropped the x/y arguments from SDL_CreateWindow. */
+  SDL_Window *window = snesrecomp_sdl_create_window(
+      g_window_title, window_width, window_height, g_win_flags);
+#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+  if (!window && !capture_mode && g_config.output_method == kOutputMethod_OpenGL) {
+    g_win_flags &= ~SDL_WINDOW_OPENGL;
+    g_config.output_method = kOutputMethod_SDL;
+    g_renderer_funcs = kSdlRendererFuncs;
+    window = snesrecomp_sdl_create_window(g_window_title, window_width, window_height, g_win_flags);
+  }
+#endif
+  if(window == NULL) {
+    host_report_breadcrumb("SDL_CreateWindow FAILED: %s", SDL_GetError());
+    printf("Failed to create window: %s\n", SDL_GetError());
+    return false;
+  }
+  g_window = window;
+  if (game && game->attach_window) game->attach_window(window);
+  SDL_SetWindowHitTest(window, HitTestCallback, NULL);
+  host_report_breadcrumb("window created: %dx%d flags=0x%x",
+                         window_width, window_height, g_win_flags);
+
+  if (!g_renderer_funcs.Initialize(window)) {
+#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+    if (!capture_mode && g_config.output_method == kOutputMethod_OpenGL) {
+      host_report_breadcrumb("desktop GL unavailable; native SDL presentation");
+      SDL_DestroyWindow(window);
+      g_win_flags &= ~SDL_WINDOW_OPENGL;
+      window = snesrecomp_sdl_create_window(g_window_title, window_width, window_height, g_win_flags);
+      g_window = window;
+      g_config.output_method = kOutputMethod_SDL;
+      g_renderer_funcs = kSdlRendererFuncs;
+      if (!window || !g_renderer_funcs.Initialize(window)) return false;
+      SDL_SetWindowHitTest(window, HitTestCallback, NULL);
+    } else
+#endif
+    {
+    host_report_breadcrumb("renderer init FAILED (output_method=%d)",
+                           g_config.output_method);
+    return false;
+    }
+  }
+  host_report_breadcrumb("renderer initialized: %s",
+      g_config.output_method == kOutputMethod_OpenGL ? "opengl" :
+      g_config.output_method == kOutputMethod_SDLSoftware ? "sdl-software" : "sdl");
+  return true;
+}
+
+#ifdef SNESRECOMP_NEW_CORE
+/* ── The new timing core's session (designs/host-video.md step B) ──────────
+ *
+ * <exe> --new-core-run [--model M] [--module PATH[:SYMBOL]] [--blocks 0|1] ROM
+ * runs the ROM on the new core (core_run.h) in this host's window: per host
+ * frame one field (core_run_field), whose picture core_run's callback puts
+ * in g_my_pixels, then the existing present chain (DrawPpuFrameWithPerf:
+ * window scale, output method, shader, aspect, OSD, screenshots, headless
+ * capture) and the host clock's lockstep pacing. A field's picture arrives
+ * during the next field, so the window shows the previous field. The capture
+ * flags work as for a title (--capture-out, --exit-at-frame, ...): capture
+ * mode presents to the hidden canvas, unpaced. Not yet: input to the guest,
+ * audio output, save states, rewind, run-ahead, netplay, scripts, the debug
+ * server, mods and Lua, the launcher (the ROM is the positional path). */
+static CoreRunHostArgs g_new_core_args;
+static CoreRunResult g_new_core_result;   /* the session's result, after it closed */
+static unsigned g_new_core_picture;       /* the field whose picture is in g_my_pixels (0: none yet) */
+
+static void NewCoreOnField(void *ctx, const CoreVideoFrame *f) {
+  (void)ctx;
+  if (f->width != 256 || f->height != 224) return;
+  memcpy(g_my_pixels, f->pixels, (size_t)f->width * f->height * 4);   /* pitch 256 * 4 */
+  g_new_core_picture = f->number;
+}
+
+static int NewCoreSessionMain(const SnesrecompHostArgs *args, bool capture_mode,
+                              const char *program_path) {
+  if (!args->rom || !args->rom[0]) {
+    fprintf(stderr, "new core session: no ROM (give its path)\n");
+    return 2;
+  }
+  size_t size = 0;
+  uint8 *rom = ReadWholeFile(args->rom, &size);
+  if (!rom) { fprintf(stderr, "new core session: cannot read the ROM\n"); return 2; }
+  CoreRunOpts o = { .frames = 0, .model = g_new_core_args.model, .merged = g_new_core_args.merged };
+  void *dl = NULL;
+  if (g_new_core_args.module) {
+    char err[512];
+    if (!(o.module = core_run_load_module(g_new_core_args.module, &dl, err, sizeof err))) {
+      fprintf(stderr, "new core session: %s\n", err);
+      free(rom);
+      return 2;
+    }
+  }
+  g_snes_width = 256; g_snes_height = 224; g_ws_extra = 0; g_ws_active = false;
+  int window_width = 0, window_height = 0;
+  if (!HostVideoInit(capture_mode, program_path, &window_width, &window_height) ||
+      !HostWindowCreate(NULL, capture_mode, window_width, window_height)) {
+    free(rom); core_run_unload_module(dl);
+    return 1;
+  }
+  CoreRunVideo video = { .on_field = NewCoreOnField };
+  memset(g_my_pixels, 0, sizeof(g_my_pixels));
+  g_new_core_picture = 0;
+  CoreRunSession *s = core_run_open(rom, size, &o, &video, &g_new_core_result);
+  free(rom);   /* the session keeps its own image */
+  int status = 0;
+  if (!s) {
+    fprintf(stderr, "new core session: refused: %s\n", g_new_core_result.fail);
+    status = 2;
+  } else {
+    host_report_breadcrumb("new core session: model %s, %s", o.model ? o.model : shape_model_current()->name,
+                           o.module ? "compiled module" : "interpreted");
+    const uint32 exit_frame = HeadlessCapture_ExitFrame();
+    const bool paced = !capture_mode && !g_config.disable_frame_delay;
+    const char *exit_reason = "loop ended";
+    SnesHostClock clock;
+    snes_host_clock_reset(&clock, MonotonicSeconds(), g_simulation_hz, g_simulation_hz);
+    uint32 frame = 0;
+    bool running = true;
+    while (running && !HeadlessCapture_Failed()) {
+      SDL_Event event;
+      while (SDL_PollEvent(&event)) {
+        switch (event.type) {
+        case SDL_QUIT: running = false; exit_reason = "SDL_QUIT event"; break;
+        case SDL_KEYDOWN:
+          HandleInput(SNESRECOMP_SDL_EVENT_KEY(event), SNESRECOMP_SDL_EVENT_MOD(event), true);
+          break;
+        case SDL_KEYUP:
+          HandleInput(SNESRECOMP_SDL_EVENT_KEY(event), SNESRECOMP_SDL_EVENT_MOD(event), false);
+          break;
+        case SDL_MOUSEWHEEL:
+          if (SDL_GetModState() & KMOD_CTRL && event.wheel.y != 0)
+            ChangeWindowScale(event.wheel.y > 0 ? 1 : -1);
+          break;
+        }
+      }
+      if (!running) break;
+      if (paced && !snes_host_clock_simulation_due(&clock, MonotonicSeconds())) {
+        WaitUntil(clock.next_simulation);
+        continue;
+      }
+      const double started = MonotonicSeconds();
+      if (!core_run_field(s)) { exit_reason = "core_fail"; break; }
+      g_present_frame = ++frame;
+#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
+      if (capture_mode && g_config.output_method == kOutputMethod_OpenGL)
+        snesrecomp_opengl_capture_frame(frame);
+#endif
+      snes_osd_note_frame();
+      g_present_alpha = 1;
+      DrawPpuFrameWithPerf();
+      if (paced)
+        snes_host_clock_simulation_done_from_start(&clock, started, MonotonicSeconds(), false, 1.0);
+      if (exit_frame && frame >= exit_frame) { running = false; exit_reason = "exit frame reached"; }
+    }
+    core_run_close(s);
+    const CoreRunResult *r = &g_new_core_result;
+    printf("new core session: %s after %u fields, clock %llu steps %llu, frame %016llx log %016llx, picture of field %u\n",
+           exit_reason, r->frames, (unsigned long long)r->clock, (unsigned long long)r->steps,
+           (unsigned long long)r->frame_hash, (unsigned long long)r->log_hash, g_new_core_picture);
+    if (!r->ok) { printf("new core session: failed: %s at pc %06x\n", r->fail, (unsigned)r->pc); status = 1; }
+    fflush(stdout);
+    host_report_breadcrumb("new core session: %s after %u fields", exit_reason, r->frames);
+  }
+  HeadlessCapture_Finish();
+  g_renderer_funcs.Destroy();
+  SDL_DestroyWindow(g_window);
+  g_window = NULL;
+  SDL_Quit();
+  core_run_unload_module(dl);
+  return status ? status : HeadlessCapture_Failed() ? 3 : 0;
+}
+#endif
+
 static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv);
 /* Shared Gameplay Diagnostics duties, then the title's own hook. */
 static void HostAfterRunFrame(const SnesDesktopHostGame *game, const SnesDesktopHostFrameStats *st) {
@@ -4508,7 +4784,8 @@ static void HostAfterRunFrame(const SnesDesktopHostGame *game, const SnesDesktop
  * matched, whichever path ended the host. */
 int snesrecomp_desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) {
 #ifdef SNESRECOMP_NEW_CORE
-  /* the new timing core's runner entry (core_run.h): --new-core-run ROM or SNESRECOMP_NEW_CORE_ROM boots the ROM there, headless, and exits */
+  /* the new timing core's runner entry (core_run.h): --new-core-run --headless ROM (or SNESRECOMP_NEW_CORE_ROM) boots the ROM there, headless,
+   * and exits; --new-core-run without --headless is the windowed session (NewCoreSessionMain) */
   { const int status = core_run_if_asked(argc, argv); if (status >= 0) return status; }
 #endif
 #ifndef SNESRECOMP_APPLICATION_ID
@@ -4615,6 +4892,10 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     SnesReplaySessionRegister(game->replay_session);
     if (!SnesReplaySessionParseArgs(&argc, argv)) return 2;
   }
+#ifdef SNESRECOMP_NEW_CORE
+  /* --new-core-run without --headless: the new core in this window (its options leave argv here) */
+  g_new_core_session = core_run_session_args(&argc, argv, &g_new_core_args) != 0;
+#endif
   SnesrecompHostArgs args;
   if (!snesrecomp_host_args_parse(&argc, &argv, &args)) return 2;
   if (args.help) { snesrecomp_host_args_usage(program_path, NULL); return 0; }
@@ -4774,6 +5055,9 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
     host_report_breadcrumb("windows: process code page is %u, not UTF-8; "
                            "paths with non-ASCII characters may fail",
                            (unsigned)GetACP());
+#endif
+#ifdef SNESRECOMP_NEW_CORE
+  if (g_new_core_session) return NewCoreSessionMain(&args, capture_mode, program_path);
 #endif
   PadGestureConfigure(&g_rewind_gesture, g_config.rewind_gesture, "Select+R3",
                       "rewind", "RewindGesture");
@@ -5060,87 +5344,9 @@ static int desktop_main(const SnesDesktopHostGame *game, int argc, char **argv) 
   g_ppu_render_flags = g_config.new_renderer * kPpuRenderFlags_NewRenderer |
     g_config.no_sprite_limits * kPpuRenderFlags_NoSpriteLimits;
 
-  if (capture_mode) {
-    g_config.fullscreen = 0;
-    g_win_flags = SDL_WINDOW_HIDDEN;
-  } else if (g_config.fullscreen == 1)
-    g_win_flags ^= SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP;
-  else if (g_config.fullscreen == 2)
-    g_win_flags ^= SDL_WINDOW_FULLSCREEN;
-  /* Unattended native checks retain the normal video/audio/controller path. */
-  const char *hidden_window = HostGetenv("WINDOW_HIDDEN");
-  if (!capture_mode && hidden_window && atoi(hidden_window)) {
-    g_config.fullscreen = 0;
-    g_win_flags &= ~(SNESRECOMP_SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_FULLSCREEN);
-    g_win_flags |= SDL_WINDOW_HIDDEN;
-  }
-
-  // Window scale (1=100%, 2=200%, 3=300%, etc.)
-  g_current_window_scale = (g_config.window_scale == 0) ? 2 : IntMin(g_config.window_scale, kMaxWindowScale);
-
-  // audio_freq: Use common sampling rates (values higher than 48000 are not supported.)
-  if (g_config.audio_freq < 11025 || g_config.audio_freq > 48000)
-    g_config.audio_freq = kDefaultFreq;
-
-  // Currently, the SPC/DSP implementation only supports up to stereo.
-  if (g_config.audio_channels < 1 || g_config.audio_channels > 2)
-    g_config.audio_channels = kDefaultChannels;
-
-  // audio_samples: power of 2
-  if (g_config.audio_samples <= 0 || ((g_config.audio_samples & (g_config.audio_samples - 1)) != 0))
-    g_config.audio_samples = kDefaultSamples;
-
-  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-
-  // set up SDL
-  SDL_SetMainReady();
-  if (capture_mode) {
-    RendererApply(RendererChoice());
-    const bool capture_gl = g_config.output_method == kOutputMethod_OpenGL;
-    HeadlessCapture_SelectVideoDriver(capture_gl);
-    if (!capture_gl) g_config.output_method = kOutputMethod_SDLSoftware;
-  }
-  /* Return convention flipped in SDL3 (0 == success became true == success),
-   * so this MUST go through the shim. */
-  const uint32 sdl_flags = capture_mode ? SDL_INIT_VIDEO
-      : SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER;
-  if (!snesrecomp_sdl_init(sdl_flags)) {
-    host_report_breadcrumb("SDL_Init FAILED: %s", SDL_GetError());
-    printf("Failed to init SDL: %s\n", SDL_GetError());
+  int window_width = 0, window_height = 0;
+  if (!HostVideoInit(capture_mode, program_path, &window_width, &window_height))
     return 1;
-  }
-  host_report_breadcrumb("SDL init ok: video=%s audio=%s",
-                         SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "(none)",
-                         SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "(none)");
-
-  /* Load (or generate) keybinds.ini next to the executable. */
-  keybinds_init(program_path);
-
-  bool custom_size = g_config.window_width != 0 && g_config.window_height != 0;
-  int window_width = custom_size ? g_config.window_width :
-      g_current_window_scale * WindowBaseWidth(g_snes_width);
-  int window_height = custom_size ? g_config.window_height :
-      g_current_window_scale * WindowBaseHeight();
-
-  if (capture_mode)
-    HeadlessCapture_OutputSize(&window_width, &window_height);
-  else
-    RendererApply(RendererChoice());
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
-  if (g_config.output_method == kOutputMethod_OpenGL) {
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
-    g_win_flags |= SDL_WINDOW_OPENGL;
-    snesrecomp_opengl_set_vsync(capture_mode ? 0 : VSyncInterval());
-    OpenGLRenderer_Create(&g_renderer_funcs);
-  } else
-#endif
-  {
-    /* Android: always SDL_Renderer (GLES-backed); the desktop-GL presenter
-     * is not compiled there. */
-    g_renderer_funcs = kSdlRendererFuncs;
-  }
 
   /* Load the SNES ROM. argv[0] is the resolved path. */
   uint8 *kRom = NULL;
@@ -5262,51 +5468,8 @@ error_reading:;
   }
 #endif
 
-  /* SDL3 dropped the x/y arguments from SDL_CreateWindow. */
-  SDL_Window *window = snesrecomp_sdl_create_window(
-      g_window_title, window_width, window_height, g_win_flags);
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
-  if (!window && !capture_mode && g_config.output_method == kOutputMethod_OpenGL) {
-    g_win_flags &= ~SDL_WINDOW_OPENGL;
-    g_config.output_method = kOutputMethod_SDL;
-    g_renderer_funcs = kSdlRendererFuncs;
-    window = snesrecomp_sdl_create_window(g_window_title, window_width, window_height, g_win_flags);
-  }
-#endif
-  if(window == NULL) {
-    host_report_breadcrumb("SDL_CreateWindow FAILED: %s", SDL_GetError());
-    printf("Failed to create window: %s\n", SDL_GetError());
+  if (!HostWindowCreate(game, capture_mode, window_width, window_height))
     return 1;
-  }
-  g_window = window;
-  if (game->attach_window) game->attach_window(window);
-  SDL_SetWindowHitTest(window, HitTestCallback, NULL);
-  host_report_breadcrumb("window created: %dx%d flags=0x%x",
-                         window_width, window_height, g_win_flags);
-
-  if (!g_renderer_funcs.Initialize(window)) {
-#if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
-    if (!capture_mode && g_config.output_method == kOutputMethod_OpenGL) {
-      host_report_breadcrumb("desktop GL unavailable; native SDL presentation");
-      SDL_DestroyWindow(window);
-      g_win_flags &= ~SDL_WINDOW_OPENGL;
-      window = snesrecomp_sdl_create_window(g_window_title, window_width, window_height, g_win_flags);
-      g_window = window;
-      g_config.output_method = kOutputMethod_SDL;
-      g_renderer_funcs = kSdlRendererFuncs;
-      if (!window || !g_renderer_funcs.Initialize(window)) return 1;
-      SDL_SetWindowHitTest(window, HitTestCallback, NULL);
-    } else
-#endif
-    {
-    host_report_breadcrumb("renderer init FAILED (output_method=%d)",
-                           g_config.output_method);
-    return 1;
-    }
-  }
-  host_report_breadcrumb("renderer initialized: %s",
-      g_config.output_method == kOutputMethod_OpenGL ? "opengl" :
-      g_config.output_method == kOutputMethod_SDLSoftware ? "sdl-software" : "sdl");
 
   g_audio_mutex = SDL_CreateMutex();
   if (!g_audio_mutex) Die("No mutex");
@@ -6244,7 +6407,7 @@ error_reading:;
 
   snesrecomp_sdl_show_cursor(true);
   g_cursor = true;
-  SDL_DestroyWindow(window);
+  SDL_DestroyWindow(g_window);
   SDL_Quit();
   SnesPresentationHistoryClear();
   /* After everything is released -- the audio device, the window, the SRAM
@@ -6296,6 +6459,15 @@ static void HandleCommand(uint32 j, bool pressed) {
   static const uint8 kKbdRemap[] = { 4, 5, 6, 7, 2, 3, 8, 0, 9, 1, 10, 11 };
   if (j < kKeys_Controls)
     return;
+  if (g_new_core_session) {
+    switch (j) {
+    case kKeys_Fullscreen: case kKeys_WindowBigger: case kKeys_WindowSmaller:
+    case kKeys_DisplayPerf: case kKeys_Screenshot:
+      break; /* Presentation controls; the session has no input, audio or states yet. */
+    default:
+      return;
+    }
+  }
 
   if (j <= kKeys_Controls_Last) {
     uint32 m = 1 << kKbdRemap[j - kKeys_Controls];
