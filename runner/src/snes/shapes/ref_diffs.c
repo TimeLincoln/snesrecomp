@@ -35,6 +35,9 @@ static const RefDiff s_diffs[] = {
     "bsnes cpu/timing.cpp:53, dma.cpp:64-69; facts/dma-fpga-sim.md (not measured)" },
   { "scpu", "scpu.hdma", "native.nested", REF_DIFF_TIMING, 1, "an HDMA inside a DMA: align step 8 - dmaCounter() (not counted), 8 + work counted, no tail", "H block 9 + work at the slot boundary: no alignment (measured), counted in the resume rounding (assumed), no tail",
     "bsnes cpu/timing.cpp:173-190, dma.cpp:35-41 (the partial copy had no align step); facts/dma-fpga-sim.md 'HDMA during general DMA' (24-25 clocks, 1 channel mode 0)" },
+  { "sa1", "sa1.dma", "lead_by_kind", REF_DIFF_TIMING, 1, "0 (the ROM read is inside the slot's step)", "2 SA-1 clocks before the first ROM-sourced byte (the old core)", "bsnes sa1/dma.cpp:20,28 (rom.readSA1 after the steps, no word fetch); sa1.c dma_slot rom_ready" },
+  { "sa1", "sa1.dma", "native.device", REF_DIFF_TIMING, 1, "conflict tests after each byte's steps: ROM->BW-RAM BW, BW; ROM->I-RAM I-RAM|ROM, I-RAM; BW<->I-RAM BW|I-RAM, BW (+1 clock each)", "none (the old core's arbitration with the S-CPU log, the hold windows of the bus table)", "bsnes sa1/dma.cpp:8-45" },
+  { "cx4", "cx4.dma", "native.device", REF_DIFF_TIMING, 1, "an access outside ROM and cartridge RAM costs 0 Cx4 clocks (access_other_adjust -1)", "1 (as the old core; not measured separately)", "bsnes processor/hg51b/hg51b.cpp:19-23; cx4.c cx4_wait returns 1" },
   /* behavior differences that live in the chips agent's tables (listed so one place has all of them) */
   { "cx4", "cx4 page load", "reads per page load", REF_DIFF_BEHAVIOR, 0, "256", "512", "cx4.c / MiSTer (chips table, feat/shapes-chips; not in this branch)" },
   { "cx4", "cx4 bus", "$2E/$2F read cost", REF_DIFF_TIMING, 0, "1 + wait", "wait", "cx4.c (chips table; not in this branch)" },

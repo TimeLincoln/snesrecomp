@@ -11,6 +11,7 @@
 #include "snes/shapes/dma_shape.h"
 #include "snes/shapes/halt_shapes.h"
 #include "snes/shapes/scpu_timing.h"
+#include "snes/shapes/bus_timing.h"
 #include "snes/shape_model.h"
 #include <inttypes.h>
 #include <stdbool.h>
@@ -530,6 +531,64 @@ static void test_joypad(void) {
   CHECK(u->length(u->table, SCPU_U_AUTOJOY_READ, 0) == 4224 && n == 17 && e[0].offset == 0 && e[1].offset == 3 * 128 && e[16].offset == 33 * 128, "bsnes read unit: 4224; the joy registers change at counter 0 (cleared) and at the odd counters 3..33 (timing.cpp:231-264)");
 }
 
+/* ------------------------------------------------------------------------------------------------------------------------------------------------
+ * (F) SA-1 DMA (sa1/dma.cpp:2-47): each byte of a normal DMA is SA-1 step()s, then conflict tests evaluated after the steps so far; the ROM read is part of the step
+ * (no word lead: rom.readSA1 is called after the steps); no S-CPU event cuts it (it runs inside the register write that starts it, in the writer's thread); character
+ * conversion (dma.cpp:49-130) calls no step(). */
+typedef struct { unsigned rom[8], bw[8], ir[8]; } CfState;   /* conflict() of each memory after n steps of this byte */
+static int cf_fn(void *ctx, unsigned steps, unsigned mask) {
+  const CfState *c = ctx;
+  return ((mask & (1u << BUS_MEM_ROM)) && c->rom[steps]) || ((mask & (1u << BUS_MEM_BWRAM)) && c->bw[steps]) || ((mask & (1u << BUS_MEM_IRAM)) && c->ir[steps]);
+}
+static unsigned model_sa1_byte(unsigned kind, const CfState *c) {   /* dma.cpp:8-45 */
+  unsigned n = 0;
+  if (kind == 2) { n = 2; if (c->bw[n]) n++; if (c->bw[n]) n++; }                                  /* ROM -> BW-RAM */
+  else if (kind == 1) { n = 1; if (c->ir[n] || c->rom[n]) n++; if (c->ir[n]) n++; }               /* ROM -> I-RAM */
+  else if (kind == 4) { n = 2; if (c->bw[n] || c->ir[n]) n++; if (c->bw[n]) n++; }                /* BW-RAM -> I-RAM */
+  else if (kind == 3) { n = 2; if (c->bw[n] || c->ir[n]) n++; if (c->bw[n]) n++; }                /* I-RAM -> BW-RAM */
+  return n;
+}
+static void test_sa1_dma(void) {
+  unsigned ns; const DmaShape *b = sa1_dma_shapes(SHAPE_REF_BSNES, &ns), *f = sa1_dma_shapes(SHAPE_REF_FPGA, &ns);
+  const DmaShape *n = dma_shape_find(b, ns, QM_UNIT_DMA_SA1), *fn = dma_shape_find(f, ns, QM_UNIT_DMA_SA1), *cc = dma_shape_find(b, ns, QM_UNIT_DMA_SA1_CC);
+  CHECK(n && fn && cc, "SA-1 DMA entries");
+  for (unsigned k = 0; k < 5; k++) CHECK(n->lead_by_kind[k] == 0, "bsnes: no first-word lead of a ROM-sourced transfer (the ROM read is inside the step, dma.cpp:20,28)");
+  CHECK(fn->lead_by_kind[1] == 2 && fn->lead_by_kind[2] == 2, "fpga row keeps the old core's lead");
+  CHECK(n->slot_by_kind[1] == 1 && n->slot_by_kind[2] == 2 && n->slot_by_kind[3] == 2 && n->slot_by_kind[4] == 2, "bsnes slots: ROM->I-RAM 1, others 2 (dma.cpp:20,12,36,28)");
+  CHECK(!memcmp(n->slot_by_kind, fn->slot_by_kind, sizeof n->slot_by_kind), "slots equal across references");
+  CHECK(n->edge_granularity == DMA_EDGE_NONE && !(n->cut_setup | n->cut_slot | n->cut_end), "no event cuts an SA-1 DMA");
+  CHECK((cc->flags & DMA_F_NO_BUS_CLOCKS) && cc->slot_clocks == 0, "conversion DMA calls no step() (dma.cpp:49-130)");
+  unsigned reach = 0;
+  for (unsigned it = 0; it < 20000; it++) {
+    CfState c; for (unsigned i = 0; i < 8; i++) { c.rom[i] = rnd(3) == 0; c.bw[i] = rnd(3) == 0; c.ir[i] = rnd(3) == 0; }
+    for (unsigned k = 1; k < 5; k++) {
+      const unsigned want = model_sa1_byte(k, &c), got = dma_shape_sa1_slot_clocks(n, k, cf_fn, &c);
+      CHECK(got == want, "SA-1 DMA byte kind %u: bsnes %u clocks, table %u", k, want, got);
+      reach += want > n->slot_by_kind[k];
+    }
+  }
+  CHECK(reach > 20000, "conflicts reached (%u)", reach);
+  /* no conflict anywhere: the conflict-free slot */
+  CfState z; memset(&z, 0, sizeof z);
+  for (unsigned k = 1; k < 5; k++) CHECK(dma_shape_sa1_slot_clocks(n, k, cf_fn, &z) == n->slot_by_kind[k], "conflict-free slot = slot_by_kind");
+  CHECK(dma_shape_sa1_slot_clocks(fn, 1, cf_fn, &z) == 1 && dma_shape_sa1_slot_clocks(fn, 1, NULL, NULL) == 1, "the fpga row has no conflict tests");
+}
+/* ------------------------------------------------------------------------------------------------------------------------------------------------
+ * (G) Cx4 DMA (processor/hg51b/hg51b.cpp:19-23,98-114): per byte step(wait(source)) then step(wait(target)); wait = 1 + the region's wait register for the cartridge ROM or RAM,
+ * 0 for any other address (the data RAM, I/O); a same-space transfer locks. Cx4 clocks at the chip's own 20 MHz. */
+static void test_cx4_dma(void) {
+  unsigned ns; const DmaShape *b = cx4_dma_shapes(SHAPE_REF_BSNES, &ns), *f = cx4_dma_shapes(SHAPE_REF_FPGA, &ns);
+  for (unsigned it = 0; it < 4000; it++) {
+    const unsigned wr = rnd(8), wa = rnd(8), src = rnd(3), dst = rnd(3);
+    if (src == dst && src != DMA_SPACE_OTHER) continue;   /* wedges */
+    const unsigned w[3] = { 0, 1 + wr, 1 + wa };
+    CHECK(dma_shape_cx4_byte_clocks(b, src, dst, wr, wa) == w[src] + w[dst], "Cx4 DMA byte src %u dst %u waits %u/%u: bsnes %u, table %u", src, dst, wr, wa, w[src] + w[dst], dma_shape_cx4_byte_clocks(b, src, dst, wr, wa));
+  }
+  CHECK(b->native.device.access_other_adjust == -1 && f->native.device.access_other_adjust == 0, "bsnes: an access outside ROM and RAM costs 0 (base 1 - 1); the old core and fpga rows cost 1");
+  CHECK(dma_shape_cx4_byte_clocks(f, DMA_SPACE_ROM, DMA_SPACE_OTHER, 3, 3) == 4 + 1 - 1 && dma_shape_cx4_byte_clocks(f, DMA_SPACE_RAM, DMA_SPACE_OTHER, 0, 0) == 1 + 1, "fpga row: other = 1, the source adjust for a data-RAM destination");
+  CHECK(b->clock_num == 21477272 && b->clock_den == 20000000 && (b->overrides & DMA_OV_BUS_LOCK) && !(b->flags & DMA_F_HALTS_CPU) && b->edge_granularity == DMA_EDGE_NONE, "own clock, bus lock, no halt of the S-CPU, no cuts");
+}
+
 int main(void) {
   test_formulas();
   test_landing();
@@ -537,6 +596,8 @@ int main(void) {
   test_new_fields();
   test_new_values();
   test_joypad();
+  test_sa1_dma();
+  test_cx4_dma();
   if (fails) { fprintf(stderr, "dma_bsnes_source_test: %d of %d checks FAILED\n", fails, checks); return 1; }
   printf("dma_bsnes_source_test: %d checks PASS\n", checks);
   return 0;

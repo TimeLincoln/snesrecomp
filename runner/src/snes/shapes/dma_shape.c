@@ -19,11 +19,14 @@ uint64_t dma_shape_hash(uint64_t h, const DmaShape *s) {
   /* the native columns enter only when set, so a table that has none keeps its hash */
   const DmaNative *n = &s->native;
   static const DmaNative zero;
-  if (memcmp(&n->landing, &zero.landing, sizeof n->landing) || memcmp(&n->nested, &zero.nested, sizeof n->nested) || memcmp(&n->same_edge, &zero.same_edge, sizeof n->same_edge)) {
+  if (memcmp(&n->landing, &zero.landing, sizeof n->landing) || memcmp(&n->nested, &zero.nested, sizeof n->nested) || memcmp(&n->same_edge, &zero.same_edge, sizeof n->same_edge) ||
+      memcmp(&n->device, &zero.device, sizeof n->device)) {
     for (unsigned k = 0; k < DMA_LK_COUNT; k++) for (unsigned i = 0; i < DMA_PARTS; i++) { h = shape_hash_mix(h, n->landing.land[k][i]); h = shape_hash_mix(h, n->landing.min_age[k][i]); }
     h = shape_hash_mix(h, n->landing.slot_step); h = shape_hash_mix(h, n->landing.channel_step);
     h = shape_hash_mix(h, n->nested.defined); h = shape_hash_mix(h, n->nested.align_grid); h = shape_hash_mix(h, n->nested.align_counts); h = shape_hash_mix(h, n->nested.setup_counts); h = shape_hash_mix(h, n->nested.tail);
     h = shape_hash_mix(h, n->same_edge.defined); h = shape_hash_mix(h, n->same_edge.rank); h = shape_hash_mix(h, n->same_edge.unaligned); h = shape_hash_mix(h, n->same_edge.realign);
+    for (unsigned k = 0; k < 5; k++) { h = shape_hash_mix(h, n->device.conflict_tests[k][0]); h = shape_hash_mix(h, n->device.conflict_tests[k][1]); }
+    h = shape_hash_mix(h, n->device.conflict_step); h = shape_hash_mix(h, (uint64_t)(int64_t)n->device.access_other_adjust);
   }
   return h;
 }
@@ -159,6 +162,23 @@ uint64_t dma_shape_halt_clocks_nested(const DmaShape *s, uint64_t start, uint64_
   if (setup_out) *setup_out = setup;
   if (tail_out) *tail_out = tail;
   return setup + body + nested_total + tail;
+}
+unsigned dma_shape_sa1_slot_clocks(const DmaShape *s, unsigned kind, DmaConflictFn conflict, void *ctx) {
+  if (kind >= 5) return 0;
+  unsigned clocks = s->slot_by_kind[kind];
+  if (!conflict) return clocks;
+  for (unsigned i = 0; i < 2; i++) {
+    const unsigned mask = s->native.device.conflict_tests[kind][i];
+    if (mask && conflict(ctx, clocks, mask)) clocks += s->native.device.conflict_step;
+  }
+  return clocks;
+}
+unsigned dma_shape_cx4_byte_clocks(const DmaShape *s, unsigned src, unsigned dst, unsigned wait_rom, unsigned wait_ram) {
+  const int other = (int)s->access_base + s->native.device.access_other_adjust;
+  int sw = src == DMA_SPACE_ROM ? (int)(s->access_base + wait_rom) : src == DMA_SPACE_RAM ? (int)(s->access_base + wait_ram) : other;
+  const int dw = dst == DMA_SPACE_ROM ? (int)(s->access_base + wait_rom) : dst == DMA_SPACE_RAM ? (int)(s->access_base + wait_ram) : other;
+  if (dst == DMA_SPACE_OTHER && s->src_adjust_dst_ram && sw > (int)s->src_adjust_min_wait) sw += s->src_adjust_dst_ram;
+  return (unsigned)(sw + dw);
 }
 uint64_t dma_shape_same_edge_halt(const DmaShape *first, uint64_t first_work, const DmaShape *host, uint64_t start, uint64_t body, uint32_t preempted) {
   const uint64_t t1 = dma_shape_nested_clocks(first, start, first_work, NULL);

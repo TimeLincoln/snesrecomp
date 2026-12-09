@@ -70,10 +70,20 @@ typedef struct DmaNested {
 typedef struct DmaSameEdge {
   uint8_t defined, rank, unaligned, realign;
 } DmaSameEdge;
+/* (4) device-specific timing data of a DMA that numbers per slot cannot hold. */
+#define DMA_CT_ROM  (1u << 1)   /* memory classes of a conflict test: the BUS_MEM_* values of bus_timing.h as bits */
+#define DMA_CT_BWRAM (1u << 2)
+#define DMA_CT_IRAM (1u << 3)
+typedef struct DmaDeviceNative {
+  uint8_t conflict_tests[5][2];   /* SA-1: per transfer kind, the memory classes tested for an S-CPU conflict (DMA_CT_* masks), in order, after the slot's conflict-free steps; each test that finds a conflict adds conflict_step clocks. 0 = none */
+  uint8_t conflict_step;          /* device clocks one conflicting test adds (SA-1: 1) */
+  int8_t  access_other_adjust;    /* Cx4: added to access_base for an access that is neither cartridge ROM nor RAM (the data RAM, I/O): bsnes -1 (it costs 0), the old core and fpga 0 (it costs 1) */
+} DmaDeviceNative;
 typedef struct DmaNative {
   DmaLanding landing;
   DmaNested nested;
   DmaSameEdge same_edge;
+  DmaDeviceNative device;
   const char *source;       /* citation and, per field, "measured" / "assumed" (not hashed) */
 } DmaNative;
 
@@ -174,6 +184,15 @@ uint64_t dma_shape_halt_clocks_nested(const DmaShape *host, uint64_t start, uint
 /* `first` (lower same-edge rank) and `host` pending at the edge at absolute clock `start`: the first runs with its nested charge, the host then realigns from where the
  * first ended; returns the total stretch. */
 uint64_t dma_shape_same_edge_halt(const DmaShape *first, uint64_t first_work, const DmaShape *host, uint64_t start, uint64_t body, uint32_t preempted);
+
+/* SA-1 normal DMA: device clocks of one byte of transfer `kind` (1 ROM->I-RAM, 2 ROM->BW-RAM, 3 I-RAM->BW-RAM, 4 BW-RAM->I-RAM): slot_by_kind plus conflict_step for each of the
+ * kind's tests for which conflict(ctx, clocks_so_far, class_mask) says some class in the mask conflicts. conflict NULL: none. */
+typedef int (*DmaConflictFn)(void *ctx, unsigned clocks_so_far, unsigned class_mask);
+unsigned dma_shape_sa1_slot_clocks(const DmaShape *s, unsigned kind, DmaConflictFn conflict, void *ctx);
+/* Cx4 DMA: Cx4 clocks of one byte: an access takes access_base + the region's wait register (ROM, cartridge RAM) or access_base + access_other_adjust (anything else); fpga takes
+ * src_adjust_dst_ram off a source wait above src_adjust_min_wait when the destination is not ROM/RAM data RAM (the data RAM is DMA_SPACE_OTHER here). */
+enum { DMA_SPACE_OTHER = 0, DMA_SPACE_ROM = 1, DMA_SPACE_RAM = 2 };
+unsigned dma_shape_cx4_byte_clocks(const DmaShape *s, unsigned src, unsigned dst, unsigned wait_rom, unsigned wait_ram);
 
 /* The slot-boundary edge list of a unit with `slots` slots of `slot` clocks after `setup_end` (DMA_EDGE_SLOT granularity; one edge per boundary,
  * cut_mask = the slot mask). Returns the count written (capped at cap). For ANY_CLOCK shapes the list is the slot boundaries too (the clock-exact

@@ -10,13 +10,15 @@
  * Edges: the transfer is cut by no event kind (the S-CPU's refresh/HDMA appear to it as bus holds in the arbitration, not as cuts).
  * Character conversion: type 1 converts when the S-CPU reads BW-RAM (dma_cc1_read), type 2 per line from the SA-1 (dma_cc2_line); neither
  * charges a clock of its own (probed: sa1->extra_cycles unchanged), so the entry carries DMA_F_NO_BUS_CLOCKS.
- * The SA-1 does not read snes_timing_ref(), so bsnes and fpga share storage. */
+ * The old core's SA-1 does not read snes_timing_ref(): its values are the fpga row. The bsnes row follows the bsnes source (sa1/dma.cpp:2-47, complete copy): the ROM read is part of the
+ * slot's step (no first-word lead: lead_by_kind 0), and each byte tests for S-CPU conflicts after its conflict-free steps (the memory classes per kind below; the conflict state is the
+ * bus table's cpu.r.mar model, bus_timing.h). The slot lengths and the absence of cuts agree. */
 #include "dma_shape.h"
 #include "device_shapes.h"
 #include <string.h>
 
 /* SA-1 transfer kinds, the order of sa1.c's enum { SA1_DMA_NONE, ROM_IRAM, ROM_BWRAM, IRAM_BWRAM, BWRAM_IRAM }. */
-static const DmaShape s_sa1[2] = {
+static const DmaShape s_sa1_fpga[2] = {
   { .name = "sa1.dma", .unit_kind = QM_UNIT_DMA_SA1, .edge_granularity = DMA_EDGE_NONE,
     .flags = DMA_F_OWN_CLOCK, .overrides = DMA_OV_SLOT_LENGTH | DMA_OV_TRANSFER_BYTE,
     .clock_num = 2, .clock_den = 1,
@@ -27,8 +29,25 @@ static const DmaShape s_sa1[2] = {
     .clock_num = 2, .clock_den = 1,
     .cut_setup = 0, .cut_slot = 0, .cut_end = 0 },
 };
-const DmaShape *sa1_dma_shapes(ShapeRef ref, unsigned *n) { (void)ref; if (n) *n = 2; return s_sa1; }
-uint64_t sa1_dma_shapes_hash(ShapeRef ref) { (void)ref; return dma_shape_set_hash(s_sa1, 2); }
+/* bsnes sa1/dma.cpp:2-47: ROM -> BW-RAM: step, step, test BW-RAM, test BW-RAM; ROM -> I-RAM: step, test I-RAM or ROM, test I-RAM; BW-RAM -> I-RAM and I-RAM -> BW-RAM: step, step, test
+ * BW-RAM or I-RAM, test BW-RAM. Kinds: 1 ROM->I-RAM, 2 ROM->BW-RAM, 3 I-RAM->BW-RAM, 4 BW-RAM->I-RAM. */
+static DmaShape s_sa1_bsnes[2];
+static int s_built;
+static void build(void) {
+  if (s_built) return;
+  memcpy(s_sa1_bsnes, s_sa1_fpga, sizeof s_sa1_fpga);
+  DmaShape *n = &s_sa1_bsnes[0];
+  for (unsigned k = 0; k < 5; k++) n->lead_by_kind[k] = 0;
+  n->native.device.conflict_step = 1;
+  n->native.device.conflict_tests[1][0] = DMA_CT_IRAM | DMA_CT_ROM; n->native.device.conflict_tests[1][1] = DMA_CT_IRAM;
+  n->native.device.conflict_tests[2][0] = DMA_CT_BWRAM;             n->native.device.conflict_tests[2][1] = DMA_CT_BWRAM;
+  n->native.device.conflict_tests[3][0] = DMA_CT_BWRAM | DMA_CT_IRAM; n->native.device.conflict_tests[3][1] = DMA_CT_BWRAM;
+  n->native.device.conflict_tests[4][0] = DMA_CT_BWRAM | DMA_CT_IRAM; n->native.device.conflict_tests[4][1] = DMA_CT_BWRAM;
+  n->native.source = "bsnes sa1/dma.cpp:2-47 (complete source); the old core's first-word lead (2) is not in bsnes";
+  s_built = 1;
+}
+const DmaShape *sa1_dma_shapes(ShapeRef ref, unsigned *n) { build(); if (n) *n = 2; return ref == SHAPE_REF_FPGA ? s_sa1_fpga : s_sa1_bsnes; }
+uint64_t sa1_dma_shapes_hash(ShapeRef ref) { build(); return dma_shape_set_hash(ref == SHAPE_REF_FPGA ? s_sa1_fpga : s_sa1_bsnes, 2); }
 int sa1_dma_shapes_register(void) {
   static QmShapeTable tab[SHAPE_REF_COUNT];
   static char name[SHAPE_REF_COUNT][24];
