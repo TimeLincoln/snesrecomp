@@ -428,6 +428,14 @@ echo "=== interp816 decode at the start of an instruction (cycles known before i
 "$OUT/decode_start_test"
 "$OUT/aot_cycle_shapes_test"
 
+echo "=== interp816 vs bsnes: bus sequence, addresses, values, registers (every opcode, every mode) ==="
+"$CC" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -Wno-unused-parameter -O1 \
+    -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/interp816/interp_bsnes_conformance_test.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    -o "$OUT/interp_bsnes_conformance_test"
+"$OUT/interp_bsnes_conformance_test"
+
 echo "=== DSP-1 bus/core shell ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
