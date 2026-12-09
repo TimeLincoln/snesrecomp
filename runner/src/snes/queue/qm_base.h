@@ -145,8 +145,9 @@ typedef struct QmShapeTable {
   /* The entry's length in master clocks (the body of a unit expanded from it). Needed to compose shapes (merged blocks). */
   uint32_t (*length)(const void *table, uint32_t key, unsigned extras);
   /* Optional: compose the edges of a block's members from the table (cycle lists in sequence, with the table's own rules across member
-   * boundaries). NULL: qm_block_compose_edges concatenates the members' own edge lists. */
-  unsigned (*compose)(const void *table, const QmBlockMember *m, unsigned n, QmEdge *out, unsigned cap, uint64_t *length, QmBlockLayout *lay);
+   * boundaries). NULL: qm_block_compose_edges concatenates the members' own edge lists. `memsel` is the run-time bus state ($420D bit 0) the
+   * members run under: the bus rows of the members' cycles are read at it, as per-instruction publication reads them. */
+  unsigned (*compose)(const void *table, const QmBlockMember *m, unsigned n, int memsel, QmEdge *out, unsigned cap, uint64_t *length, QmBlockLayout *lay);
 } QmShapeTable;
 static inline const void *qm_shape_lookup(const QmShapeTable *t, uint32_t key, unsigned extras) { return t->lookup(t->table, key, extras); }
 

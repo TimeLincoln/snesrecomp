@@ -21,6 +21,7 @@ static void issue(QmBlockTableCheck *o, int code, uint32_t block, uint32_t membe
 }
 static int same_edge(const QmEdge *a, const QmEdge *b) { return a->offset == b->offset && a->cut_mask == b->cut_mask && a->back == b->back && a->flags == b->flags; }
 
+/* Structural checks only (ids, order, concatenation, member ends, lengths): composed at MEMSEL 0, slow ROM; MEMSEL is run-time and changes no structure. */
 /* One block against one table: shape ids, then the composition. */
 static void check_block(const QmBlockTable *bt, uint32_t bi, const QmShapeTable *t, const char *name, QmEdge *comp, QmEdge *ref, QmBlockTableCheck *o) {
   const QmBlockDef *d = &bt->block[bi];
@@ -31,7 +32,7 @@ static void check_block(const QmBlockTable *bt, uint32_t bi, const QmShapeTable 
   }
   if (!shapes_ok) return;
   uint64_t len = 0;
-  const unsigned n = qm_block_compose_edges(t, d, comp, BT_EDGE_CAP, &len, NULL);
+  const unsigned n = qm_block_compose_edges(t, d, 0, comp, BT_EDGE_CAP, &len, NULL);
   if (n == QM_COMPOSE_FAIL) { issue(o, QM_BT_E_COMPOSE, bi, 0, name); return; }
   for (unsigned k = 0; k < n; k++)
     if (comp[k].offset > len || (k && comp[k].offset < comp[k - 1].offset)) { issue(o, QM_BT_E_ORDER, bi, 0, name); return; }
@@ -62,7 +63,7 @@ static void check_block(const QmBlockTable *bt, uint32_t bi, const QmShapeTable 
   for (uint32_t i = 0; i < d->member_count; i++) {
     const QmBlockDef one = { d->source, d->validate, d->validate_arg, &d->member[i], 1 };
     uint64_t l1 = 0;
-    if (qm_block_compose_edges(t, &one, ref, BT_EDGE_CAP, &l1, NULL) == QM_COMPOSE_FAIL) { issue(o, QM_BT_E_COMPOSE, bi, i, name); return; }
+    if (qm_block_compose_edges(t, &one, 0, ref, BT_EDGE_CAP, &l1, NULL) == QM_COMPOSE_FAIL) { issue(o, QM_BT_E_COMPOSE, bi, i, name); return; }
     sum += l1;
     unsigned ends = 0;
     for (; k < n && comp[k].offset <= sum; k++)

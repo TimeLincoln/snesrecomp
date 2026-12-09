@@ -65,7 +65,7 @@ static void check_step_edges(const SfxShapeTable *t, const QmShapeTable *d, Snes
   QmBlockMember mem[3] = { { key, 0, 0 }, { sfx_key(0x01, 0, 0, 0, 0), 0, 0 }, { key, 0, 0 } };   /* SBK ; NOP ; SBK */
   QmBlockDef def; memset(&def, 0, sizeof def); def.member = mem; def.member_count = 3;
   QmEdge out[64]; uint64_t len = 0;
-  const unsigned n = qm_block_compose_edges(d, &def, out, 64, &len, NULL);
+  const unsigned n = qm_block_compose_edges(d, &def, 0, out, 64, &len, NULL);
   unsigned a = 0, b = 0, c = 0; d->edges(d->table, mem[0].shape_id, 0, &a); d->edges(d->table, mem[1].shape_id, 0, &b); d->edges(d->table, mem[2].shape_id, 0, &c);
   CHECK(n == a + b + c && n != QM_COMPOSE_FAIL, "%s composed block has the members' rows (%u of %u+%u+%u)", nm, n, a, b, c);
   uint32_t off = 0; unsigned at = 0, okc = 1;

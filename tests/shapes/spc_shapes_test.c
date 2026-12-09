@@ -210,7 +210,7 @@ int main(void) {
     for (unsigned r = 0; r < 2; r++) {
       const QmShapeTable *d = r ? df : db;
       QmEdge out[256]; uint64_t blen = 0;
-      const unsigned nc = qm_block_compose_edges(d, &def, out, 256, &blen, NULL);
+      const unsigned nc = qm_block_compose_edges(d, &def, 0, out, 256, &blen, NULL);
       QmEdge cat[256]; unsigned k = 0; uint64_t off = 0;
       for (unsigned i = 0; i < sizeof kBlock; i++) {
         unsigned n = 0; const QmEdge *e = d->edges(d->table, kBlock[i], 0, &n);

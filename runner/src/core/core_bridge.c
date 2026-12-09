@@ -4,7 +4,8 @@
 #include <string.h>
 #include "core_bridge.h"
 
-void core_bridge_init(CoreBridge *b, CoreSched *s, CoreMember *m, CoreScpu *c) { b->s = s; b->m = m; b->c = c; b->irq_masked = -1; }
+void core_bridge_init(CoreBridge *b, CoreSched *s, CoreMember *m, CoreScpu *c) { b->s = s; b->m = m; b->c = c; b->irq_masked = -1; b->memsel_start = -1; }
+void core_bridge_set_memsel(CoreBridge *b, int memsel) { b->memsel_start = memsel != 0; }
 void core_bridge_set_irq_mask(CoreBridge *b, int masked) { b->irq_masked = masked; }
 /* Opcodes that change the I flag (SEI CLI PLP RTI REP SEP BRK COP) */
 static int changes_i(unsigned op) { return op == 0x78 || op == 0x58 || op == 0x28 || op == 0x40 || op == 0xc2 || op == 0xe2 || op == 0x00 || op == 0x02; }
@@ -42,7 +43,13 @@ uint64_t core_bridge_publish_insn(CoreBridge *b, uint32_t key, unsigned extras, 
 
 uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBlockDef *def, QmEdge *edge_buf, unsigned edge_cap) {
   const uint64_t start = core_log_clock(&b->c->log);
-  if (!qm_block_init(blk, &qm_block_default_ops, &b->c->part, start, def, edge_buf, edge_cap)) return 0;
+  /* MEMSEL is run-time state: the block is composed at the S-CPU's (c->fast), as a member published one by one is charged at it. It cannot change inside a block
+   * (a $420D write ends the block, or is guarded); the bridge cannot see a member's data address, so the compiled code hands the MEMSEL it started the block with and a
+   * block whose MEMSEL changed since is refused (0, nothing published): the members are published one by one, each at the MEMSEL it ran under. */
+  const int memsel = b->c->fast != 0, started = b->memsel_start;
+  b->memsel_start = -1;   /* the handed value is for this publication */
+  if (started >= 0 && started != memsel) return 0;
+  if (!qm_block_init(blk, &qm_block_default_ops, &b->c->part, start, def, memsel, edge_buf, edge_cap)) return 0;
   /* Halts due inside the block move its members' ends and its last cycles' starts, and an interrupt is taken at the first member end that serves it, as the idleIRQ
    * variant is chosen from the last cycle's start as the halts left it. Those are decided where the halts are placed, one instruction at a time (core_scpu_publish:
    * the halts first, then the choice); a block that pending halts and a pending interrupt could both cut is refused, and the caller publishes its members one by one. */
@@ -83,7 +90,7 @@ uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBloc
     const uint32_t id = b->cut_member[mk].shape_id, op = id & 0xff, mode = (id >> 8) & 7;
     if (shape65_irq_idle_reads_pc(b->c->table, (uint8_t)op, mode) && shape_model_idle_reads_pc(b->c->model, k)) b->cut_member[mk].shape_id |= (uint32_t)S65_X_IRQ << 16;
     b->cut = *def; b->cut.member = b->cut_member; b->cut.member_count = mk + 1;
-    if (!qm_block_init(blk, &qm_block_default_ops, &b->c->part, start, &b->cut, edge_buf, edge_cap)) return 0;
+    if (!qm_block_init(blk, &qm_block_default_ops, &b->c->part, start, &b->cut, memsel, edge_buf, edge_cap)) return 0;
     break;
   }
   blk->unit.prev_cycle_len = b->c->prev_cycle_len;
