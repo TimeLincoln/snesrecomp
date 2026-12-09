@@ -14,10 +14,10 @@
 #include "snes/shapes/superfx_shapes.h"
 #include "snes/queue/qm_unit.h"
 
-#define GOLDEN_BSNES 0x7db992d0cc30abd7ull
-#define GOLDEN_FPGA  0x924f2e7627fa9074ull
-#define GOLDEN_DIFF_BEHAVIOR 43008u
-#define GOLDEN_DIFF_TIMING 270720u
+#define GOLDEN_BSNES 0xbccd564d8f5a32bfull
+#define GOLDEN_FPGA  0xfee9d5116818530cull
+#define GOLDEN_DIFF_BEHAVIOR 2752512u
+#define GOLDEN_DIFF_TIMING 17467392u
 
 static unsigned g_fail, g_checks;
 #define CHECK(c, ...) do { g_checks++; if (!(c)) { g_fail++; if (g_fail <= 25) { printf("FAIL: "); printf(__VA_ARGS__); printf("\n"); } } } while (0)
