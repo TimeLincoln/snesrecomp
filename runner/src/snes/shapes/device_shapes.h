@@ -42,6 +42,11 @@ int device_shape_experimental(const char *device, ShapeRef ref);   /* 1 when the
 /* "fx3/bsnes parent=gsu source=mesence experimental opt-in tables=insn,event" (native / opt-in per the support row): one line for tools and the options list. Returns the length written. */
 int device_shape_describe(const DeviceShapeSet *s, char *buf, size_t n);
 void device_shape_registry_clear(void);   /* tests */
+/* Source attribution (spec 6.2h) of a device for the requested models: each axis comes from the source of the device's set under that model (DeviceShapeSet.source, else the model
+ * itself); kind device-borrowed when that differs from the request. A device without a set: the requested models, native. The describe line of a set carries
+ * " behavior=X timing=Y" and " device-borrowed" the same way. */
+ShapeSource device_shape_resolve(const char *device, ShapeRef behavior, ShapeRef timing);
+ShapeSource device_shape_resolve_current(const char *device);   /* for the models the environment selects (device_use.c) */
 
 /* Which models a device's table set serves (user, 2026-12-08), as DATA read by the one resolver below: `native` = the models the set was built for and is refereed
  * under; `optin` = models it may be used under only when the switch named `optin_switch` is on, as an experimental mix with no referee. Any other model refuses the

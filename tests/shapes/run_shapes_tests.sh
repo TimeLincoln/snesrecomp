@@ -141,3 +141,8 @@ echo "=== shapes: interrupt cut-rule kinds (sample in cycle starts, double-step 
 "$CC" -std=gnu11 -Wall -Wextra -O1 "${INC[@]}" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/cut_rule_kinds_test.c" "$ROOT/runner/src/snes/queue/qm_base.c" \
     "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" -o "$OUT/cut_rule_kinds_test"
 "$OUT/cut_rule_kinds_test"
+
+echo "=== shapes: source attribution (behavior_source / timing_source per entry and device; native, cycle-borrowed, device-borrowed; run-log summary) ==="
+"$CC" -std=gnu11 -Wall -Wextra -O1 "${INC[@]}" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/source_attribution_test.c" "$SH/source_summary.c" "$SH/shape_registry.c" "$SH/device_use.c" "$SH/fx3_shapes.c" "$SH/fx3_dev_timing.c" "$SH/scpu_dma_shapes.c" "$SH/dma_shape.c" "$SH/halt_shapes.c" "$SH/scpu_timing.c" "$SH/dev_shape.c" \
+    "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" -o "$OUT/source_attribution_test"
+"$OUT/source_attribution_test"

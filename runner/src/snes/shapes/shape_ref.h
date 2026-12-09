@@ -33,6 +33,13 @@ static inline ShapeRef shape_ref_parse(const char *v, ShapeRef dflt) {
   return SHAPE_REF_BSNES;   /* any other value */
 }
 
+/* Source attribution (spec 6.2h): the model each axis of a resolved entry actually came from. native: the requested models; cycle-borrowed (6.2f): the behavior model's access
+ * sequence timed by the timing model, except a cycle only the behavior model has, which took the behavior model's timing; device-borrowed: the device's set is built from another
+ * model (DeviceShapeSet.source), so both axes come from that model whatever was requested (FX3 under bsnes: mesence). */
+typedef enum ShapeSrcKind { SHAPE_SRC_NATIVE = 0, SHAPE_SRC_CYCLE_BORROWED, SHAPE_SRC_DEVICE_BORROWED } ShapeSrcKind;
+typedef struct ShapeSource { ShapeRef behavior, timing; uint8_t kind; } ShapeSource;
+static inline const char *shape_src_kind_name(unsigned k) { return k == SHAPE_SRC_CYCLE_BORROWED ? "cycle-borrowed" : k == SHAPE_SRC_DEVICE_BORROWED ? "device-borrowed" : "native"; }
+
 /* FNV-1a, 64 bit, over the 8 little-endian bytes of v (the one hash of every table set; values are mixed field by field, never raw
  * struct bytes, so padding and layout do not enter). */
 static inline uint64_t shape_hash_mix(uint64_t h, uint64_t v) {

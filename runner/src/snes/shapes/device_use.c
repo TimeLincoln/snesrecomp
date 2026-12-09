@@ -8,3 +8,4 @@ DeviceUse device_shape_use_current(const char *device, char *msg, size_t n) {
   const int on = s && s->optin_switch && shape_switch_on(s->optin_switch);
   return device_shape_use(device, shape_model_ref(shape_behavior_current()), shape_model_ref(shape_model_current()), on, msg, n);
 }
+ShapeSource device_shape_resolve_current(const char *device) { return device_shape_resolve(device, shape_model_ref(shape_behavior_current()), shape_model_ref(shape_model_current())); }

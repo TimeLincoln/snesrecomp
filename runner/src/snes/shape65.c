@@ -507,11 +507,21 @@ const char *shape65_timing_borrowed(const Shape65Table *t, uint32_t key, unsigne
   const int s = sid_of(t, key, extras);
   return s >= 0 && t->base->shapes[s].borrowed ? t->behavior->name : NULL;
 }
+ShapeSource shape65_entry_source(const Shape65Table *t, uint32_t key, unsigned extras) {
+  ShapeSource r = { shape_model_ref(t->behavior), shape_model_ref(t->model), SHAPE_SRC_NATIVE };
+  if (shape65_timing_borrowed(t, key, extras)) { r.timing = r.behavior; r.kind = SHAPE_SRC_CYCLE_BORROWED; }
+  return r;
+}
+unsigned shape65_count_borrowed(const Shape65Table *t) {
+  unsigned n = 0;
+  for (unsigned i = 0; i < NIDX; i++) n += t->base->shapes[t->base->index[i]].borrowed != 0;
+  return n;
+}
 int shape65_describe_entry(const Shape65Table *t, uint32_t key, unsigned extras, char *buf, size_t n) {
   const S65Shape *s = shape65_lookup(t, key, extras);
   if (!s) return snprintf(buf, n, "no entry");
   const char *bo = shape65_timing_borrowed(t, key, extras);
-  return bo ? snprintf(buf, n, "%u cycles, %u clocks, timing borrowed from %s", s->sh.n, shape65_length(t, key, extras), bo)
+  return bo ? snprintf(buf, n, "%u cycles, %u clocks, behavior=%s timing=%s, timing borrowed from %s", s->sh.n, shape65_length(t, key, extras), t->behavior->name, t->behavior->name, bo)
             : snprintf(buf, n, "%u cycles, %u clocks", s->sh.n, shape65_length(t, key, extras));
 }
 const Shape65Base *shape65_base(const Shape65Table *t) { return t->base; }

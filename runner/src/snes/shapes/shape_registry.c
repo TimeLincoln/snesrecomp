@@ -90,6 +90,16 @@ int device_shape_experimental(const char *device, ShapeRef ref) {
     if (s_set[i].ref == ref && !strcmp(s_set[i].device, device)) return (s_set[i].flags & DSS_F_EXPERIMENTAL) != 0;
   return 0;
 }
+static ShapeRef set_source_ref(const char *device, ShapeRef ref) {
+  for (unsigned i = 0; i < s_n; i++)
+    if (s_set[i].ref == ref && !strcmp(s_set[i].device, device)) return s_set[i].source ? shape_ref_parse(s_set[i].source, ref) : ref;
+  return ref;
+}
+ShapeSource device_shape_resolve(const char *device, ShapeRef behavior, ShapeRef timing) {
+  ShapeSource r = { set_source_ref(device, behavior), set_source_ref(device, timing), SHAPE_SRC_NATIVE };
+  if (r.behavior != behavior || r.timing != timing) r.kind = SHAPE_SRC_DEVICE_BORROWED;
+  return r;
+}
 int device_shape_describe(const DeviceShapeSet *s, char *buf, size_t n) {
   static const char *const cls[QM_SHAPE_CLASSES] = { "insn", "dma", "halt", "event", "unit", "bus" };
   if (!s || !buf || !n) return 0;
@@ -99,6 +109,8 @@ int device_shape_describe(const DeviceShapeSet *s, char *buf, size_t n) {
   if ((s->flags & DSS_F_EXPERIMENTAL) && w > 0 && (size_t)w < n) w += snprintf(buf + w, n - (size_t)w, " experimental");
   { const DeviceSupport *sup = device_shape_support_of(s->device);
     if (sup && w > 0 && (size_t)w < n) w += snprintf(buf + w, n - (size_t)w, (sup->native & DSUP_MODEL(s->ref)) ? " native" : (sup->optin & DSUP_MODEL(s->ref)) ? " opt-in(%s)" : " unsupported", sup->optin_switch ? sup->optin_switch : ""); }
+  { const ShapeSource r = device_shape_resolve(s->device, s->ref, s->ref);
+    if (w > 0 && (size_t)w < n) w += snprintf(buf + w, n - (size_t)w, " behavior=%s timing=%s%s", shape_ref_name(r.behavior), shape_ref_name(r.timing), r.kind == SHAPE_SRC_DEVICE_BORROWED ? " device-borrowed" : ""); }
   if (w > 0 && (size_t)w < n) w += snprintf(buf + w, n - (size_t)w, " tables=");
   int first = 1;
   for (int c = 0; c < QM_SHAPE_CLASSES && w > 0 && (size_t)w < n; c++)
