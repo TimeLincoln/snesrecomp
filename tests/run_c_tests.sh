@@ -1666,6 +1666,20 @@ echo "=== Super FX shape table (generated from the core with the probe hook, per
     "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
     "$ROOT/runner/src/snes/superfx.c" \
     -lm -o "$OUT/superfx_shapes_test"
+
+echo "=== Super FX: instruction table checked against the device table (the device table owns the parameters) ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O2 -DSNESRECOMP_SUPERFX_PROBE \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/shapes" \
+    "$ROOT/tests/shapes/superfx_shapes_devcheck.c" \
+    "$ROOT/runner/src/snes/shapes/superfx_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/shape_registry.c" \
+    "$ROOT/runner/src/snes/shapes/dev_shape.c" \
+    "$ROOT/runner/src/snes/shapes/superfx_dev_timing.c" \
+    "$ROOT/runner/src/snes/superfx.c" \
+    -lm -o "$OUT/superfx_shapes_devcheck"
+"$OUT/superfx_shapes_devcheck" > "$OUT/superfx_shapes_devcheck.log" || { cat "$OUT/superfx_shapes_devcheck.log"; exit 1; }
+grep -v "^ok" "$OUT/superfx_shapes_devcheck.log"
 "$OUT/superfx_shapes_test"
 
 echo "=== shape tables of the new timing core (DMA, halts, bus timing) vs the old core ==="
