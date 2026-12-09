@@ -6,7 +6,11 @@
  *   - a synthetic program on the board reads $4212 and $4210 in a loop over more than a field: each value = the table's flags at the
  *     read's sample clock (V-blank from the first V-blank line, H-blank from scpu_hblank, RDNMI set at the V-blank line + its row and
  *     cleared by the first read after it), the open-bus bits = the MDR;
- *   - $2137 latches the beam at the read's sample clock: $213C/$213D give the table's dot (scpu_latch_dot) and line.
+ *   - $2137 latches the beam at the read's sample clock: $213C/$213D give the table's dot (scpu_latch_dot) and line;
+ *   - line 0 runs the leaf's line-0 work at the line's start (bsnes sfc/ppu-fast PPU::main -> scanline() at vcounter 0, hcounter 0, which
+ *     clears io.obj.rangeOver/timeOver; the field bit flips with the counter's vcounter wrap), as the old core does (ppu_runLineState(0) at
+ *     h 0, and once at boot): $213E's range-over bit set by 128 sprites on a line is clear on the next field's first lines, $213F bit 7
+ *     alternates from field to field, starting as the old core's boot (line 0 run once: set in field 0).
  * bsnes, fpga, mesence. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -156,10 +160,41 @@ static void test_registers(const char *model) {
   core_scpu_free(c); core_ppu_free(p); core_board_free(b); free(c); free(p); free(b); free(rom); free(rd);
 }
 
+/* line 0's work (see the header): direct register traffic on the participant */
+static void test_line0(const char *model) {
+  const ShapeModel *m = shape_model_find(model);
+  CorePpu *p = calloc(1, sizeof *p);
+  CHECK(core_ppu_init(p, m));
+  uint64_t t = 1;
+  core_ppu_write(p, 0x00, 0x80, t++); core_ppu_write(p, 0x01, 0x00, t++); core_ppu_write(p, 0x02, 0x00, t++); core_ppu_write(p, 0x03, 0x00, t++);
+  for (unsigned i = 0; i < 128; i++) { core_ppu_write(p, 0x04, 0x00, t++); core_ppu_write(p, 0x04, 20, t++); core_ppu_write(p, 0x04, 0, t++); core_ppu_write(p, 0x04, 0, t++); }
+  for (unsigned i = 0; i < 32; i++) core_ppu_write(p, 0x04, 0x00, t++);
+  core_ppu_write(p, 0x2c, 0x10, t++); core_ppu_write(p, 0x00, 0x0f, t++);
+  CoreBeam b0; core_ppu_beam_at(p, 0, &b0);
+  CHECK(t < b0.line_len);   /* all in line 0 of field 0 */
+  uint8_t r3e[3][2], r3f[3];
+  for (int f = 0; f < 3; f++) {
+    CoreBeam b; uint64_t at = 0; int seen = 0;
+    for (;;) { core_ppu_beam_at(p, at, &b); if (b.v == 0) seen++; if (seen == f + 1 && b.v == 10) break; at = b.line_start + b.line_len; }
+    r3e[f][0] = core_ppu_read(p, 0x3e, b.line_start + 8);    /* before the sprite lines */
+    for (;;) { core_ppu_beam_at(p, at, &b); if (b.v == 100) break; at = b.line_start + b.line_len; }
+    r3e[f][1] = core_ppu_read(p, 0x3e, b.line_start + 8);    /* after them */
+    r3f[f] = core_ppu_read(p, 0x3f, b.line_start + 16);
+  }
+  for (int f = 0; f < 3; f++) {
+    if (!((r3e[f][1] & 0x40) && (f == 0 || !(r3e[f][0] & 0x40)))) fprintf(stderr, "  [%s] field %d: $213E line 10 %02x, line 100 %02x\n", model, f, r3e[f][0], r3e[f][1]);
+    CHECK(r3e[f][1] & 0x40);
+    if (f) CHECK(!(r3e[f][0] & 0x40));
+  }
+  if (!((r3f[0] & 0x80) && !(r3f[1] & 0x80) && (r3f[2] & 0x80))) fprintf(stderr, "  [%s] $213F fields 0-2: %02x %02x %02x\n", model, r3f[0], r3f[1], r3f[2]);
+  CHECK((r3f[0] & 0x80) && !(r3f[1] & 0x80) && (r3f[2] & 0x80));
+  core_ppu_free(p); free(p);
+}
+
 int main(void) {
   shape_models_register_builtins();
   static const char *models[] = { "bsnes", "fpga", "mesence" };
-  for (unsigned i = 0; i < 3; i++) { test_beam(models[i]); test_registers(models[i]); test_render_point(models[i]); }
+  for (unsigned i = 0; i < 3; i++) { test_beam(models[i]); test_registers(models[i]); test_render_point(models[i]); test_line0(models[i]); }
   if (g_fail) { fprintf(stderr, "core ppu: %d failures\n", g_fail); return 1; }
   printf("core ppu: ok\n"); return 0;
 }

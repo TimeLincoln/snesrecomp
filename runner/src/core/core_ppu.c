@@ -45,6 +45,15 @@ static void render_line(CorePpu *p) {
   set_ctx_beam(p, &b, b.line_start + p->render_point);
   ppu_runLineState(p->ppu, (int)b.v);
 }
+/* line 0 starts (the frontier enters it, or the PPU comes out of reset at clock 0): the leaf's line-0 work (field flag flip, range/time-over clear,
+ * mosaic start). bsnes sfc/ppu-fast: PPU::main calls scanline() at hcounter 0 of every line, and at vcounter 0 it clears io.obj.rangeOver/timeOver;
+ * the field bit flips at the counter's vcounter wrap, the same clock. The old core runs it there too (ppu_runLineState(0) at h 0, once at boot).
+ * fpga and mesence take the same point (approximate: their line-0 points are not in the tables). */
+static void start_line0(CorePpu *p) {
+  if (!p->ppu) return;
+  set_ctx_beam(p, &p->at, p->at.line_start);
+  ppu_runLineState(p->ppu, 0);
+}
 /* the line `p->at` ends: step to the next line, run the leaf's line-start calls there */
 static void end_line(CorePpu *p) {
   const CoreBeam b = p->at;
@@ -58,7 +67,7 @@ static void end_line(CorePpu *p) {
   p->rendered = 0;
   const uint32_t v = p->at.v;
   set_ctx_beam(p, &p->at, p->at.line_start);
-  if (v == 0) { p->vdisp_known = 0; p->prev_vbl_start = p->vbl_start; p->vbl_start = UINT64_MAX; p->field_start = p->at.line_start; }
+  if (v == 0) { p->vdisp_known = 0; p->prev_vbl_start = p->vbl_start; p->vbl_start = UINT64_MAX; p->field_start = p->at.line_start; start_line0(p); }
   if (v == p->lines->native.vdisp_normal) {   /* the first possible V-blank line: the field's vdisp is decided here */
     p->ov_start = (uint8_t)live_overscan(p);
     if (p->ppu) ppu_checkOverscan(p->ppu);
@@ -102,7 +111,7 @@ void core_ppu_write(CorePpu *p, uint8_t adr, uint8_t v, uint64_t t) {
 }
 
 /* ---- participant ops ---- */
-static void op_reset(QmParticipant *qp) { CorePpu *p = (CorePpu *)qp; if (p->ppu) ppu_reset(p->ppu); }
+static void op_reset(QmParticipant *qp) { CorePpu *p = (CorePpu *)qp; if (p->ppu) { ppu_reset(p->ppu); if (p->at.v == 0) start_line0(p); } }
 /* the leaf's block, its within-frame ports and counters (the rollback residue: a core save may fall anywhere in a frame), and the beam bookkeeping
  * the clock does not give (the line the frontier is in, the field's V-blank decisions) */
 static void op_saveload(QmParticipant *qp, struct SaveLoadInfo *sli) {
@@ -156,6 +165,7 @@ int core_ppu_init(CorePpu *p, const ShapeModel *model) {
   core_log_init(&p->log, 0);
   p->at = origin(p);
   p->vbl_start = p->prev_vbl_start = UINT64_MAX;
+  start_line0(p);   /* power-on is at line 0's start */
   return 1;
 }
 void core_ppu_free(CorePpu *p) {
