@@ -58,7 +58,16 @@ void core_sched_service(CoreSched *s) {
   int due = s->npend && s->pend[0]->due <= now;
   for (unsigned i = 1; i < s->nmember; i++) {
     QmParticipant *p = s->member[i].p;
-    if (s->member[i].link) continue;
+    if (s->member[i].link) {
+      /* a linked chip takes part only through its link (core_link_next_event: a RAISES route's entries due for the S-CPU, or its quiet horizon):
+       * when that has come, the chip is called up to now if its horizon says so, and the S-CPU consumes what is due (its compare point) */
+      CoreLink *l = s->member[i].link;
+      if (core_link_next_event(l, CORE_WHAT_ANY, now) > now) continue;
+      if (core_link_call_needed(l, now)) { CoreLinkAck a; core_link_catch_up(l, p, now, &a); }
+      core_link_consume(l, CORE_LINK_TO_CPU, now);
+      due = 1;
+      continue;
+    }
     const uint64_t t = qm_part_next_event(p, CORE_WHAT_ANY, now);
     if (t <= now) { qm_part_catch_up(p, now); due = 1; }
   }

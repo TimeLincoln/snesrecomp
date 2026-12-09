@@ -32,10 +32,10 @@ static const Sa1BusTiming s_sa1_fpga = {
   .sa1_iram = { { 0x40f800u, 0x000000u }, { 0x40f800u, 0x003000u } },
   .cpu_bwram = { { 0x40e000u, 0x006000u }, { 0xf00000u, 0x400000u } },
   .cpu_iram = { { 0x40f800u, 0x003000u } },
-  .rom_data = 1, .rom_word_read = 2, .rom_fetch_hit = 1, .bwram = 2, .iram = 1, .other = 1,
+  .rom_data = 1, .rom_word_read = 1, .rom_fetch_hit = 1, .bwram = 2, .iram = 1, .other = 1,
   .fast_bwram = 2, .fast_other = 1,
-  .bwram_clocks_in_a_row = 2, .rom_word_clocks_in_a_row = 2,
-  .short_cycle_clocks = 4, .hold_from_start = 4, .iram_hold_last = 4,
+  .bwram_clocks_in_a_row = 2, .rom_word_clocks_in_a_row = 0,
+  .short_cycle_clocks = 4, .hold_from_start = 4,
   .dma_slot_clocks = 8, .dma_slot_hold_from = 4, .refresh_leaves_iram_free = 1,
 };
 
@@ -61,7 +61,7 @@ static const Sa1BusTiming s_sa1_bsnes = {
  * are its mappings (cpuMappings: I-RAM 3000-3FFF, BW-RAM 6000-7FFF and banks $40-$4F, ROM as the SA-1's). Conflicts are by memory TYPE, sampled once per SA-1 instruction from the S-CPU's last access
  * (Sa1::GetSnesCpuMemoryType), and the SA-1's own class is that of its previous access (GetSa1MemoryType is set after the cycle is charged): lag 1. Charges (ProcessCpuCycle): every access 1 clock; after a
  * BW-RAM access +1 (2 in all) and a conflict +2; otherwise a conflict +1, and after an I-RAM access with the S-CPU's cycle at 6 master clocks (FastROM speed, IsSnesCpuFastRomSpeed) +1 more. Internal cycles: 1,
- * never delayed (Idle, 87-93). Jumps: IdleEndJump (98-111) +1 when the target is ROM, +1 more when the sampled S-CPU class is ROM; IdleTakeBranch (112-120) +1 for a taken branch to an odd ROM address. */
+ * never delayed (Idle, 87-93). The jump costs (IdleEndJump 98-111, IdleTakeBranch 112-120) are execution-model behavior, not this row (sa1_behavior_mesence.inc). */
 static const Sa1BusTiming s_sa1_mesence = {
   .name = "sa1.bus.mesence", .master_per_clock = 2,
   .sa1_rom = { { 0x408000u, 0x008000u }, { 0xc00000u, 0xc00000u } },
@@ -74,7 +74,6 @@ static const Sa1BusTiming s_sa1_mesence = {
   .conflict_model = BUS_CONFLICT_SAMPLED,
   .sampled_lag = 1, .sampled_fast_clocks = 6, .sampled_internal = 1,
   .sampled_base = { 1, 1, 2, 1 }, .sampled_conflict = { 0, 1, 2, 1 }, .sampled_fast_extra = { 0, 0, 0, 1 },
-  .jump_rom_extra = 1, .jump_rom_conflict_extra = 1, .branch_odd_rom_extra = 1,
 };
 
 uint64_t bus_scpu_hash(const ScpuBusTiming *t) {
@@ -94,7 +93,7 @@ uint64_t bus_sa1_hash(const Sa1BusTiming *t) {
   for (unsigned i = 0; i < 3; i++) { h = shape_hash_mix(h, t->sa1_bwram[i].mask); h = shape_hash_mix(h, t->sa1_bwram[i].value); }
   h = shape_hash_mix(h, t->cpu_iram[0].mask); h = shape_hash_mix(h, t->cpu_iram[0].value);
   const uint8_t v[] = { t->rom_data, t->rom_word_read, t->rom_fetch_hit, t->bwram, t->iram, t->other, t->fast_bwram, t->fast_other, t->bwram_clocks_in_a_row,
-                        t->rom_word_clocks_in_a_row, t->short_cycle_clocks, t->hold_from_start, t->iram_hold_last, t->dma_slot_clocks, t->dma_slot_hold_from, t->refresh_leaves_iram_free };
+                        t->rom_word_clocks_in_a_row, t->short_cycle_clocks, t->hold_from_start, t->dma_slot_clocks, t->dma_slot_hold_from, t->refresh_leaves_iram_free };
   for (unsigned i = 0; i < sizeof v; i++) h = shape_hash_mix(h, v[i]);
   if (t->conflict_model) {   /* the conflict model enters only when set: the window rows keep their hash */
     h = shape_hash_mix(h, t->conflict_model); h = shape_hash_mix(h, t->conflict_step_clocks); h = shape_hash_mix(h, t->conflict_cpu_sync_read_lead);
@@ -103,7 +102,6 @@ uint64_t bus_sa1_hash(const Sa1BusTiming *t) {
   if (t->conflict_model == BUS_CONFLICT_SAMPLED) {   /* the sampled model's rules enter only for it: the other rows keep their hashes */
     h = shape_hash_mix(h, t->sampled_lag); h = shape_hash_mix(h, t->sampled_fast_clocks); h = shape_hash_mix(h, t->sampled_internal);
     for (unsigned i = 0; i < 4; i++) { h = shape_hash_mix(h, t->sampled_base[i]); h = shape_hash_mix(h, t->sampled_conflict[i]); h = shape_hash_mix(h, t->sampled_fast_extra[i]); }
-    h = shape_hash_mix(h, t->jump_rom_extra); h = shape_hash_mix(h, t->jump_rom_conflict_extra); h = shape_hash_mix(h, t->branch_odd_rom_extra);
   }
   return h;
 }
@@ -157,11 +155,15 @@ unsigned bus_sa1_clocks(const Sa1BusTiming *t, unsigned memory, int accurate, in
     default: return t->other;
   }
 }
+/* The windows model's I-RAM rule (fpga contention, MiSTer SA1.vhd): an S-CPU cycle on I-RAM holds it from its SYSCLKR edge, 3 clocks into the cycle, to its
+ * end (measured under GHDL, facts/sa1-tables-check.md: 16,359 of 16,359 cycles of 6, 8 and 12 clocks). Execution-model contention, not table data (user
+ * decision 2026-12-09); it stays beside the other window rules until they all leave the bus row together. */
+enum { FPGA_IRAM_HOLD_FROM = 3 };
 int bus_sa1_entry_holds(const Sa1BusTiming *t, unsigned kind, unsigned memory, uint64_t start, uint64_t end, uint64_t t0, uint64_t t1) {
   if (t->conflict_model != BUS_CONFLICT_WINDOWS) return 0;   /* the conflict model has no windows: bus_sa1_access_clocks */
   if (kind == BUS_ENTRY_CYCLE) {
     const uint64_t len = end - start;
-    const uint64_t from = len <= t->short_cycle_clocks ? start : memory == BUS_MEM_IRAM ? end - t->iram_hold_last : start + t->hold_from_start;
+    const uint64_t from = len <= t->short_cycle_clocks ? start : start + (memory == BUS_MEM_IRAM ? FPGA_IRAM_HOLD_FROM : t->hold_from_start);
     return from < t1 && t0 < end;
   }
   if (kind == BUS_ENTRY_REFRESH && memory == BUS_MEM_IRAM && t->refresh_leaves_iram_free) return 0;
@@ -202,10 +204,4 @@ unsigned bus_sa1_sampled_clocks(const Sa1BusTiming *t, unsigned prev, unsigned c
     if (cpu_clocks == t->sampled_fast_clocks) clocks += t->sampled_fast_extra[prev];
   }
   return clocks;
-}
-unsigned bus_sa1_jump_extra(const Sa1BusTiming *t, unsigned jump_class, int target_in_rom, int odd_target, unsigned cpu) {
-  if (!target_in_rom) return 0;
-  if (jump_class == 1) return t->jump_rom_extra + (cpu == BUS_MEM_ROM ? t->jump_rom_conflict_extra : 0u);
-  if (jump_class == 2 && odd_target) return t->branch_odd_rom_extra;
-  return 0;
 }

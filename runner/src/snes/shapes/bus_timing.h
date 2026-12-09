@@ -30,10 +30,10 @@ typedef struct Sa1BusTiming {
   /* conflict-free access cost in SA-1 clocks (accurate model); the fast/hybrid models: fast_bwram for BW-RAM, fast_other for the rest */
   uint8_t rom_data, rom_word_read, rom_fetch_hit, bwram, iram, other;
   uint8_t fast_bwram, fast_other;
-  uint8_t bwram_clocks_in_a_row, rom_word_clocks_in_a_row;   /* SA-1 clocks the memory must be free in a row: BW-RAM access 2, a ROM word read 2 */
+  uint8_t bwram_clocks_in_a_row, rom_word_clocks_in_a_row;   /* SA-1 clocks the memory must be free in a row: BW-RAM access 2; a ROM word read (none in any row: 0) */
   /* what an S-CPU bus cycle holds against the SA-1: a cycle of at most short_cycle_clocks holds the whole cycle; longer: ROM/BW-RAM from
-   * hold_from_start clocks into it, I-RAM for its last iram_hold_last clocks */
-  uint8_t short_cycle_clocks, hold_from_start, iram_hold_last;
+   * hold_from_start clocks into it to its end. I-RAM is the windows model's own contention rule (bus_sa1_entry_holds), not a field. */
+  uint8_t short_cycle_clocks, hold_from_start;
   /* S-CPU DMA slots and DRAM refresh (8-clock slots): the second half of every slot is the S-CPU side's; refresh leaves I-RAM free */
   uint8_t dma_slot_clocks, dma_slot_hold_from, refresh_leaves_iram_free;
   /* The conflict model (spec 1.3a, per timing model). BUS_CONFLICT_WINDOWS (0): the hold windows above decide (fpga: logic analyzer / MiSTer). BUS_CONFLICT_CPU_ADDRESS: the
@@ -46,12 +46,11 @@ typedef struct Sa1BusTiming {
   /* BUS_CONFLICT_SAMPLED (mesence, MesenCE Sa1Cpu.cpp:127-150 ProcessCpuCycle): the S-CPU's memory CLASS (not its address) is sampled once per SA-1 instruction, from its last access
    * (Sa1::GetSnesCpuMemoryType); an access is charged by the class of the SA-1's PREVIOUS access, `sampled_lag` accesses back (GetSa1MemoryType is set after the cycle is charged), so the
    * charge is: base[prev]; if the sampled S-CPU class equals prev's (a conflict; never for BUS_MEM_OTHER, where MesenCE's registers are excluded) + conflict[prev], and when the S-CPU's
-   * last cycle was fast_clocks master clocks long a further fast_extra[prev] (I-RAM only). Jumps in ROM: jump_rom_extra for a jump/call/return/interrupt return whose target is ROM,
-   * plus jump_rom_conflict_extra when the sampled S-CPU class is ROM; a taken branch to an odd ROM address: branch_odd_rom_extra (Sa1Cpu.cpp:98-120). Internal cycles cost internal_cycle.
+   * last cycle was fast_clocks master clocks long a further fast_extra[prev] (I-RAM only). Internal cycles cost internal_cycle. The jump costs (IdleEndJump, IdleTakeBranch,
+   * bsnes idleJump) are not here: they are execution-model behavior (user decision 2026-12-09; sa1_behavior_*.inc jump_extra).
    * Also model gaps recorded as data: no SA-1 prefetch or hold windows, MesenCE has no SA-1 H/V timers (sa1_mesence_event_table). */
   uint8_t sampled_lag, sampled_fast_clocks, sampled_internal;
   uint8_t sampled_base[4], sampled_conflict[4], sampled_fast_extra[4];   /* by BUS_MEM_* */
-  uint8_t jump_rom_extra, jump_rom_conflict_extra, branch_odd_rom_extra;
 } Sa1BusTiming;
 enum { BUS_CONFLICT_WINDOWS = 0, BUS_CONFLICT_CPU_ADDRESS = 1, BUS_CONFLICT_SAMPLED = 2 };
 
@@ -81,8 +80,6 @@ uint32_t bus_sa1_cpu_address_at(const Sa1BusTiming *t, const BusCpuCycle *c, uns
 unsigned bus_sa1_access_clocks(const Sa1BusTiming *t, unsigned memory, int fetch, uint64_t at, const BusCpuCycle *c, unsigned n, uint32_t initial);
 /* The mesence conflict model: SA-1 clocks of one access whose preceding access (sampled_lag back) was of class `prev`, with the S-CPU's sampled class `cpu` and the clocks of its last cycle. */
 unsigned bus_sa1_sampled_clocks(const Sa1BusTiming *t, unsigned prev, unsigned cpu, unsigned cpu_clocks);
-/* The extra SA-1 clocks of a jump (jump_class 1: JMP, JML, JSR, JSL, RTS, RTL, RTI) or a taken branch (2) from the target and the sampled S-CPU class. */
-unsigned bus_sa1_jump_extra(const Sa1BusTiming *t, unsigned jump_class, int target_in_rom, int odd_target, unsigned cpu);
 /* Whether an S-CPU log entry holds `memory` at some clock of [t0, t1): kind 0 a bus cycle, 1 a DMA/HDMA slot run, 2 a refresh. start/end its span. */
 enum { BUS_ENTRY_CYCLE = 0, BUS_ENTRY_DMA = 1, BUS_ENTRY_REFRESH = 2 };
 int bus_sa1_entry_holds(const Sa1BusTiming *t, unsigned entry_kind, unsigned memory, uint64_t start, uint64_t end, uint64_t t0, uint64_t t1);

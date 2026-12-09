@@ -386,6 +386,12 @@ struct Sa1 {
   Sa1Loop loop;
   /* Compiled SA-1 code (sa1_compiled.inc, designs/sa1-compile.md): NULL when none is linked. Not saved. */
   Sa1C *comp;
+#ifdef SNESRECOMP_NEW_CORE
+  /* The new core's device interface (sa1_dev.h): the behavior variant chosen by core_sa1 and the state only a non-bsnes variant keeps (saved by
+   * sa1_dev_saveload). The default build has no such member. */
+  const struct Sa1DevOps *dev_ops;
+  struct { uint64_t math_start; uint8_t math_pending; uint8_t behavior; } dev;   /* behavior: the SnesBehaviorRef selected */
+#endif
 };
 
 static uint8_t sa1_bus_read(void *opaque, uint32_t address);
@@ -4439,3 +4445,120 @@ void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
     sa1c_restart(sa1);     /* rule 5: nothing compiled-specific is saved; on a load what the compiled tier keeps between runs starts over (never on a save) */
   }
 }
+
+#ifdef SNESRECOMP_NEW_CORE
+/* ---- the device interface of the new core (sa1_dev.h): thin wrappers over the functions above; compiled only with the new core ---- */
+#include "sa1_dev.h"
+_Static_assert((int)SA1_DEV_DMA_ROM_IRAM == (int)SA1_DMA_ROM_IRAM && (int)SA1_DEV_DMA_ROM_BWRAM == (int)SA1_DMA_ROM_BWRAM && (int)SA1_DEV_DMA_IRAM_BWRAM == (int)SA1_DMA_IRAM_BWRAM && (int)SA1_DEV_DMA_BWRAM_IRAM == (int)SA1_DMA_BWRAM_IRAM, "sa1_dev.h DMA kinds");
+#include "behavior_variant.h"
+#include "shapes/sa1_timing.h"
+#include "shapes/sa1_mesence.h"
+/* The behavior variants (spec 6.2i, behavior_variant.h): sa1_behavior_<variant>.inc holds what differs between execution models (a non-bsnes variant
+ * overrides only what differs; the rest is the bsnes definition, included after it). core_sa1 selects one per device (sa1_dev_select_behavior). */
+typedef struct Sa1DevOps {
+  const char *name;
+  void (*write)(Sa1 *sa1, uint32_t a24, uint8_t v);
+  uint8_t (*read)(Sa1 *sa1, uint32_t a24);
+  void (*timer_advance)(Sa1 *sa1, uint32_t clocks);
+  uint64_t (*timer_to_match)(const Sa1 *sa1);
+  unsigned (*jump_extra)(const Sa1 *sa1, uint8_t op, bool entry, bool taken, uint32_t target, unsigned *conflict);
+  void (*cpu_write)(Sa1 *sa1, uint8_t bank, uint16_t address, uint8_t v);   /* the S-CPU's write */
+} Sa1DevOps;
+/* A normal DMA between the same memory (I-RAM -> I-RAM, BW-RAM -> BW-RAM; source 3) started by a $2236 / $2237 write from either side: bsnes dmaNormal
+ * (dma.cpp:2-45) has no branch for it and MesenCE RunDma (Sa1.cpp:601-650) none either: no byte is copied and no clock taken; the addresses step on
+ * by the count as bsnes's loop steps them, and the transfer ends at once (its interrupt flag). Behavior (user decision 2026-12-09, measured on MesenCE,
+ * source on bsnes); the leaf copies (dma_normal). True when the write was this. */
+static bool dev_dma_same_memory(Sa1 *sa1, uint32_t a24, uint8_t v) {
+  if ((a24 & 0x40fffeu) != 0x002236u) return false;
+  Sa1Io *io = &sa1->io;
+  const bool dest_write = (a24 & 1u) ? io->dma_dest_bwram : !io->dma_dest_bwram;
+  if (!io->dma_enable || io->char_conversion_enable || !dest_write || dma_kind_of(io) != SA1_DMA_NONE) return false;
+  sa1->open_bus = v;
+  if (a24 & 1u) io->dma_dest_address = (io->dma_dest_address & 0x00ffffu) | ((uint32_t)v << 16);
+  else io->dma_dest_address = (io->dma_dest_address & 0xff00ffu) | ((uint32_t)v << 8);
+  io->dma_source_address = (io->dma_source_address + io->dma_count) & 0xffffffu;
+  io->dma_dest_address = (io->dma_dest_address + io->dma_count) & 0xffffffu;
+  io->dma_count = 0;
+  dma_finish(sa1);
+  return true;
+}
+/* the address classes the jump costs test (bsnes memory.cpp:8-9; MesenCE: the PRG ROM memory type, the same ranges) */
+static bool dev_rom_address(uint32_t a24) { return (a24 & 0x408000u) == 0x008000u || (a24 & 0xc00000u) == 0xc00000u; }
+#if BV_HAVE_BSNES
+#define SA1_V(n) sa1_dev_##n##_bsnes
+#include "sa1_behavior_bsnes.inc"
+#undef SA1_V
+static const Sa1DevOps s_sa1_dev_bsnes = { "bsnes", sa1_dev_write_bsnes, sa1_dev_read_bsnes, sa1_dev_timer_advance_bsnes, sa1_dev_timer_to_match_bsnes, sa1_dev_jump_extra_bsnes, sa1_dev_cpu_write_bsnes };
+#endif
+#if BV_HAVE_MESENCE
+#define SA1_V(n) sa1_dev_##n##_mesence
+#include "sa1_behavior_mesence.inc"
+#include "sa1_behavior_bsnes.inc"
+#undef SA1_V
+static const Sa1DevOps s_sa1_dev_mesence = { "mesence", sa1_dev_write_mesence, sa1_dev_read_mesence, sa1_dev_timer_advance_mesence, sa1_dev_timer_to_match_mesence, sa1_dev_jump_extra_mesence, sa1_dev_cpu_write_mesence };
+#endif
+const char *sa1_dev_select_behavior(Sa1 *sa1, SnesBehaviorRef want) {
+  sa1->dev.behavior = (uint8_t)want;
+#if BV_HAVE_BSNES && BV_HAVE_MESENCE
+  sa1->dev_ops = want == SNES_BEHAVIOR_MESENCE ? &s_sa1_dev_mesence : &s_sa1_dev_bsnes;
+#elif BV_HAVE_MESENCE
+  bv_note_pinned("sa1", want);
+  sa1->dev_ops = &s_sa1_dev_mesence;
+#else
+  bv_note_pinned("sa1", want);
+  sa1->dev_ops = &s_sa1_dev_bsnes;
+#endif
+  return sa1->dev_ops->name;
+}
+static const Sa1DevOps *dev_ops(const Sa1 *sa1) {
+#if BV_HAVE_BSNES
+  return sa1->dev_ops ? sa1->dev_ops : &s_sa1_dev_bsnes;
+#else
+  return sa1->dev_ops ? sa1->dev_ops : &s_sa1_dev_mesence;
+#endif
+}
+void sa1_dev_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
+  sli->func(sli, &sa1->dev.math_start, sizeof sa1->dev.math_start);
+  sli->func(sli, &sa1->dev.math_pending, sizeof sa1->dev.math_pending);
+}
+struct Interp816 *sa1_dev_cpu(Sa1 *sa1) { return sa1->cpu; }
+unsigned sa1_dev_jump_extra(const Sa1 *sa1, uint8_t op, bool entry, bool taken, uint32_t target, unsigned *conflict) {
+  *conflict = 0;
+  return dev_ops(sa1)->jump_extra(sa1, op, entry, taken, target & 0xffffffu, conflict);
+}
+uint8_t sa1_dev_read(Sa1 *sa1, uint32_t a24) { return dev_ops(sa1)->read(sa1, a24 & 0xffffffu); }
+void sa1_dev_write(Sa1 *sa1, uint32_t a24, uint8_t v) { dev_ops(sa1)->write(sa1, a24 & 0xffffffu, v); }
+void sa1_dev_cpu_write(Sa1 *sa1, uint8_t bank, uint16_t address, uint8_t v) { dev_ops(sa1)->cpu_write(sa1, bank, address, v); }
+uint64_t sa1_dev_clock(const Sa1 *sa1) { return sa1->master_clock; }
+void sa1_dev_set_clock(Sa1 *sa1, uint64_t clock) { sa1->master_clock = clock; sa1->sync_clock = clock; }   /* sa1_now: the sync clock while no leaf step runs */
+uint64_t sa1_dev_instructions(const Sa1 *sa1) { return sa1->instructions; }
+void sa1_dev_count_instruction(Sa1 *sa1, uint32_t pc24) {
+  sa1->instructions++;
+  if (__builtin_expect(g_sa1_edge_trace != NULL, 0)) sa1_edge_trace_line(sa1, pc24);
+}
+bool sa1_dev_held(const Sa1 *sa1) { return sa1->io.sa1_reset || sa1->io.sa1_ready; }
+void sa1_dev_raise_lines(Sa1 *sa1) { sa1_request_interrupt(sa1); }
+uint8_t sa1_dev_poll(const Sa1 *sa1, bool i) { return poll_interrupt(sa1, i); }
+void sa1_dev_set_vector_kind(Sa1 *sa1, uint8_t kind) { sa1->interrupt_vector_kind = kind; }
+bool sa1_dev_dma_active(const Sa1 *sa1) { return sa1->dma.active; }
+unsigned sa1_dev_dma_kind(const Sa1 *sa1) { return sa1->dma.kind; }
+uint32_t sa1_dev_dma_left(const Sa1 *sa1) { return sa1->dma.active ? sa1->dma.left : 0; }
+void sa1_dev_dma_byte(Sa1 *sa1, uint64_t end) {
+  if (!sa1->dma.active) return;
+  const Sa1DmaSlot s = { sa1->dma.clock, end, 0, 0, false };   /* the ROM word bookkeeping is the old model's timing: not kept */
+  dma_byte(sa1, &s);
+}
+uint64_t sa1_dev_dma_clock(const Sa1 *sa1, bool *first) { if (first) *first = sa1->dma.clock == sa1->dma.start; return sa1->dma.clock; }
+bool sa1_dev_peek(Sa1 *sa1, uint32_t a24, uint8_t *out) {
+  a24 &= 0xffffffu;
+  const uint8_t cb = (uint8_t)((a24 >> 16) & 0x7f); const uint16_t lo = (uint16_t)a24;
+  if (cb < 0x40 && lo >= 0x2200 && lo < 0x2400) return false;   /* registers: a read has effects */
+  const uint8_t ob = sa1->open_bus; const uint32_t ec = sa1->extra_cycles; const uint8_t vk = sa1->interrupt_vector_kind;
+  sa1->interrupt_vector_kind = 0;
+  *out = sa1_bus_read_raw(sa1, a24);
+  sa1->open_bus = ob; sa1->extra_cycles = ec; sa1->interrupt_vector_kind = vk;
+  return true;
+}
+void sa1_dev_timer_advance(Sa1 *sa1, uint32_t clocks) { dev_ops(sa1)->timer_advance(sa1, clocks); }
+uint64_t sa1_dev_timer_to_match(const Sa1 *sa1) { return dev_ops(sa1)->timer_to_match(sa1); }
+#endif

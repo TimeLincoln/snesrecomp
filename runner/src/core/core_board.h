@@ -47,6 +47,7 @@ typedef void CoreWramNotify(void *ctx, uint32_t off, unsigned kind, uint32_t src
 typedef struct CoreDmaHalt { CoreHaltEvent h; struct CoreBoard *b; uint64_t len, inner; uint8_t channels, applied; } CoreDmaHalt;   /* inner: the refreshes inside it */   /* HDMA: channels = 0 init, 1 line; before it is applied its length is predicted (the S-CPU's access clock asks it placed at its edge) */
 
 struct CoreApu;
+struct CoreSa1;
 typedef struct CoreRefreshHalt { CoreHaltEvent h; struct CoreBoard *b; } CoreRefreshHalt;   /* the event first: a QmEvent * is one */
 typedef struct CoreBoard {
   uint8_t wram[0x20000];
@@ -81,6 +82,9 @@ typedef struct CoreBoard {
   uint8_t joy_count[2];      /* per port: the pad's shift counter (bsnes Gamepad::counter; 16 and up: the pad returns 1) */
   uint16_t joy_latched[2];   /* per port: the buttons the pad took when its latch fell (bsnes Gamepad::latch), the serial order */
   struct CoreApu *apu;       /* $2140-$217F: the APU's ports on its link (NULL: open bus) */
+  struct CoreSa1 *sa1;       /* the SA-1 board (CART_SA1): its registers, I-RAM, BW-RAM and ROM through the SA-1 participant (NULL: a plain board) */
+  uint64_t bus_at;           /* a DMA byte's A-bus clock while it is made (0: the S-CPU's access clock) */
+  uint8_t chip_irq;          /* the SA-1's S-CPU IRQ line as the S-CPU last consumed it (ORed with the H/V IRQ) */
   uint8_t hdmaen;            /* $420C */
   uint8_t hdma_done, hdma_xfer;   /* per channel: bsnes hdmaCompleted, hdmaDoTransfer */
   uint64_t hdma_reset_at;    /* the line-0 init point of a frame with HDMA disabled there: its reset (bsnes hdmaReset) is applied when next consulted; 0 none */
@@ -99,7 +103,8 @@ typedef struct CoreBoard {
   struct CoreBoard *snap;   /* the snapshot buffer of predictions (allocated on first use) */
 } CoreBoard;
 
-/* A board with a plain cartridge of `cart_type` (CART_LOROM, CART_HIROM, CART_EXHIROM, CART_EXLOROM); the ROM bytes are copied. 0 on failure. */
+/* A board with a cartridge of `cart_type`: a plain map (CART_LOROM, CART_HIROM, CART_EXHIROM, CART_EXLOROM) or the SA-1 (CART_SA1: the cart leaf
+ * creates the SA-1; attach its participant with core_board_attach_sa1); the ROM bytes are copied. 0 on failure. */
 int core_board_init(CoreBoard *b, int cart_type, const uint8_t *rom, uint32_t rom_size, uint32_t ram_size);
 void core_board_attach_scpu(CoreBoard *b, CoreScpu *c);
 void core_board_attach_ppu(CoreBoard *b, CorePpu *p);
@@ -113,6 +118,9 @@ void core_board_attach_sched(CoreBoard *b, struct CoreSched *s);
  * order (bit 15 = B, Y, Select, Start, Up, Down, Left, Right, A, X, L, bit 4 = R). A read or latch already due by t takes the buttons as they
  * were; later ones take these. */
 void core_board_set_pads(CoreBoard *b, const uint16_t word[2], uint64_t t);
+/* The SA-1 participant (core_sa1.h) of a CART_SA1 board: the S-CPU's accesses to its space go to it at their clock; its IRQ line is ORed into
+ * the S-CPU's. */
+void core_board_attach_sa1(CoreBoard *b, struct CoreSa1 *w);
 void core_board_free(CoreBoard *b);
 /* Watch WRAM writes (above): bits NULL = none. Not state (a load keeps it). */
 void core_board_watch_wram(CoreBoard *b, const uint8_t *bits, CoreWramNotify *fn, void *ctx);

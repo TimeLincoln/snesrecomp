@@ -3,6 +3,8 @@
 #include "sa1_mesence.h"
 #include "bus_timing.h"
 #include "dma_shape.h"
+#include "sa1_insn_shapes.h"
+#include "../shape_model.h"
 #include <string.h>
 
 const ChipClockRatio sa1_mesence_ratio = { 2, 1 };   /* Sa1.cpp:578: the SA-1 runs to master clock / 2 */
@@ -31,9 +33,14 @@ unsigned sa1_mesence_jump_class(uint8_t op) {
   }
 }
 
+static S65Override s_ov[16];
 static void ready(void) {
   if (s_ready) return;
   s_ready = 1;
+  /* the cycle lists are MesenCE's (the mesence model's behavior-axis overrides: E-mode RMW dummy write, WAI, STP, ...), the nominal timing the SA-1's (user
+   * decision 2026-12-09: each model's SA-1 table from its own behavior's sequences) */
+  k_sa1_model.n_insn_overrides = sa1_insn_behavior_overrides("mesence", s_ov, 16);
+  k_sa1_model.insn_overrides = k_sa1_model.n_insn_overrides ? s_ov : NULL;
   s_base = shape65_for(&k_sa1_model);
   uint64_t h = shape_hash_mix(SHAPE_HASH_INIT, shape65_hash(s_base));
   for (unsigned n = 0; n <= MAX_STEPS; n++) {

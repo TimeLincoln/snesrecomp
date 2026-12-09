@@ -93,8 +93,8 @@ static void test_model(const char *model) {
   }
   free(rom);
   /* a coprocessor board is not the plain board: refused */
-  rom = make_rom(0x35);   /* ROM + coprocessor 3 (SA-1) + RAM + battery */
-  rom[0x7fd5] = 0x23;
+  rom = make_rom(0x15);   /* ROM + coprocessor 1 (Super FX) + RAM + battery: no wrapper yet (the SA-1 board has one: sa1_test.c) */
+  rom[0x7fd5] = 0x20;
   CoreRunOpts o2 = { .frames = 1, .log_head = 0, .model = model };
   CHECK(core_run_rom(rom, ROM_SIZE, &o2, &r) == 0 && !r.ok && r.fail[0]);
   free(rom);
