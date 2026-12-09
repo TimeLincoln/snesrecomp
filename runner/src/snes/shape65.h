@@ -11,11 +11,10 @@
  * M/X) and class = S65_CLS_*. Lookup `extras` (S65_X_*) are OR-ed with the key's static extras: the extras a block member resolves at
  * execution. Extras:
  *   S65_X_DL     D.l != 0                 runtime (register D)
- *   S65_X_CROSS  index page cross         runtime (index register + base)
+ *   S65_X_CROSS  index page cross         runtime (index register + base); a taken branch across a page in E mode
  *   S65_X_TAKEN  branch taken             runtime (flags), static when the compiler resolved the branch
  * Static in the key: opcode, M, X, E (E is static per code variant; today's CpuAotBlkInsn.mx does not carry it: listed in the
- * tests). Interrupt entries (IRQ/NMI) are events (runtime); WAI/STP idle entries have no cycles (the wait is an event). A branch page
- * cross in emulation mode is NOT a key bit: interp816 does not charge it (the hand models do; see the model comparison test).
+ * tests). Interrupt entries (IRQ/NMI) are events (runtime); WAI/STP idle entries have no cycles (the wait is an event). The E-mode page cross of a taken short branch (the nine branches and BRA) is the CROSS extra: bsnes adds one internal cycle there (interp816 since fix/interp-bsnes); in native modes it is not a bit.
  */
 #ifndef SNES_SHAPE65_H
 #define SNES_SHAPE65_H
@@ -56,6 +55,9 @@ unsigned shape65_extras_mask(const Shape65Table *t, uint8_t op, unsigned mode); 
 /* Observations (probed): a pending IRQ/NMI raised at any cycle boundary inside the instruction is not taken inside (1 = taken inside: never), and is taken at the next instruction. */
 bool shape65_irq_taken_inside(const Shape65Table *t, uint8_t op, unsigned mode);
 bool shape65_irq_taken_at_end(const Shape65Table *t, uint8_t op, unsigned mode);
+/* bsnes's idleIRQ: an interrupt pending in the last cycle of a 2-cycle implied opcode turns that internal cycle into a read of PC
+ * (observed; not a key bit: the request is raised between instructions today, so the table's cycle list is the one without it). */
+bool shape65_irq_idle_reads_pc(const Shape65Table *t, uint8_t op, unsigned mode);
 /* The model-independent cycle lists are shared by every model's table (same storage). */
 const void *shape65_shared_storage(const Shape65Table *t);
 

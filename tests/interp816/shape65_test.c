@@ -24,8 +24,8 @@
 
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 
-#define GOLDEN_BSNES 0xdd097bf11af2327cull   /* pinned below: update only when interp816's cycle sequences or the model's rules change on purpose */
-#define GOLDEN_FPGA  0xc4c7ee2d08689c34ull
+#define GOLDEN_BSNES 0x59172217b18817c8ull   /* pinned below: update only when interp816's cycle sequences or the model's rules change on purpose */
+#define GOLDEN_FPGA  0x0f8f916b88adc4ccull
 
 static unsigned g_fail;
 #define CHECK(c) do { if (!(c)) { g_fail++; if (g_fail <= 40) printf("    FAIL line %d: %s\n", __LINE__, #c); } } while (0)
@@ -79,7 +79,10 @@ static unsigned check_table(const Shape65Table *t, unsigned trials) {
         unsigned extras = 0;
         if (dp & 0xff) extras |= S65_X_DL;
         if (is_branch(op) && (uint16_t)cpu->pc != (uint16_t)(pc16 + 2u)) extras |= S65_X_TAKEN;
-        if (mask & S65_X_CROSS) {
+        if (is_branch(op) || op == 0x80) {
+            /* E mode: a taken branch whose target is on another page has one more cycle (bsnes idle6); the extra is CROSS */
+            if (op == 0x80 || (is_branch(op) && (uint16_t)cpu->pc != (uint16_t)(pc16 + 2u))) { if ((uint16_t)(pc16 + 2u) >> 8 != (uint16_t)cpu->pc >> 8 && mode == 0) extras |= S65_X_CROSS; }
+        } else if (mask & S65_X_CROSS) {
             int base, idx;
             if ((op & 0x1f) == 0x11) { const uint16_t pa = (uint16_t)(dp + r.code[1]); base = mem_byte(r.seed, pa) | (mem_byte(r.seed, (uint16_t)(pa + 1u)) << 8); idx = y_in; }
             else { base = r.code[1] | (r.code[2] << 8); idx = ((op & 0x1f) == 0x19 || op == 0xbe) ? y_in : x_in; }
@@ -184,7 +187,7 @@ static void check_edges(const Shape65Table *tb, const Shape65Table *tf) {
     CHECK(shape65_shared_storage(tb) == shape65_shared_storage(tf));
     CHECK(shape65_ndistinct(tb) == shape65_ndistinct(tf));
     /* the interrupt entries are entries of their own, WAI/STP idle entries have no cycles */
-    CHECK(shape65_lookup(tb, S65_KEY(0, 1, S65_CLS_IRQ, 0), 0)->sh.n == 6 && shape65_lookup(tb, S65_KEY(0, 1, S65_CLS_WAI_IDLE, 0), 0)->sh.n == 0);
+    CHECK(shape65_lookup(tb, S65_KEY(0, 1, S65_CLS_IRQ, 0), 0)->sh.n == 8 && shape65_lookup(tb, S65_KEY(0, 1, S65_CLS_WAI_IDLE, 0), 0)->sh.n == 0);
     /* extras: an index crossing adds the internal cycle to LDA abs,X; DL to LDA dp */
     const unsigned a = shape65_lookup(tb, S65_KEY(0xbd, 1, S65_CLS_INSN, 0), 0)->sh.n, b = shape65_lookup(tb, S65_KEY(0xbd, 1, S65_CLS_INSN, 0), S65_X_CROSS)->sh.n;
     CHECK(b == a + 1);
@@ -195,6 +198,41 @@ static void check_edges(const Shape65Table *tb, const Shape65Table *tf) {
     uint8_t len[4] = { 6, 6, 6, 8 }; QmEdge ex[64]; uint32_t tot;
     const unsigned ne = shape65_edges_at(tb, k, 0, len, ex, 64, &tot);
     CHECK(tot == 26 && ne != ~0u && row_find(ex, ne, 12, BIT_HDMA, 6) && row_find(ex, ne, 18, BIT_HDMA, 6) && row_find(ex, ne, 26, BIT_HDMA, 8));
+}
+
+/* ---- the entries the interpreter conformance step changed (fix/interp-bsnes): E-mode branch cross, interrupt entry shapes ---- */
+static void check_conformance_entries(const Shape65Table *t) {
+    static const uint8_t brs[] = { 0x10, 0x30, 0x50, 0x70, 0x80, 0x90, 0xb0, 0xd0, 0xf0 };
+    for (unsigned bi = 0; bi < sizeof brs; bi++) {
+        const unsigned op = brs[bi];
+        const unsigned tk = op == 0x80 ? 0 : S65_X_TAKEN;   /* BRA is always taken */
+        /* E mode: CROSS is a named extra of the branch, a taken branch across a page has one more (internal) cycle */
+        CHECK(shape65_extras_mask(t, (uint8_t)op, 0) & S65_X_CROSS);
+        const S65Shape *plain = shape65_lookup(t, S65_KEY(op, 0, S65_CLS_INSN, 0), tk), *cross = shape65_lookup(t, S65_KEY(op, 0, S65_CLS_INSN, 0), tk | S65_X_CROSS);
+        CHECK(cross->sh.n == plain->sh.n + 1 && cross->used == plain->used + 1 && cross->sh.c[cross->sh.n - 1].kind == AOT_CY_INTERNAL);
+        /* a branch not taken does not cross */
+        if (tk) CHECK(shape65_lookup(t, S65_KEY(op, 0, S65_CLS_INSN, 0), S65_X_CROSS)->sh.n == 2);
+        /* a static CROSS in the key resolves like the lookup extra */
+        CHECK(shape65_lookup(t, S65_KEY(op, 0, S65_CLS_INSN, S65_X_CROSS | tk), 0) == cross);
+        /* native modes: no such bit */
+        for (unsigned mode = 1; mode < AOT_MODES; mode++) {
+            CHECK(!(shape65_extras_mask(t, (uint8_t)op, mode) & S65_X_CROSS));
+            CHECK(shape65_lookup(t, S65_KEY(op, mode, S65_CLS_INSN, 0), tk | S65_X_CROSS) == shape65_lookup(t, S65_KEY(op, mode, S65_CLS_INSN, 0), tk));
+        }
+    }
+    /* IRQ and NMI entries: read(PC), internal, [PB], PCh, PCl, P, vector lo, vector hi: 7 cycles in E mode (no PB), 8 native */
+    for (unsigned cls = S65_CLS_IRQ; cls <= S65_CLS_NMI; cls++)
+    for (unsigned mode = 0; mode < AOT_MODES; mode++) {
+        const S65Shape *s = shape65_lookup(t, S65_KEY(0, mode, cls, 0), 0);
+        const unsigned want = mode == 0 ? 7 : 8;
+        CHECK(s->sh.n == want && s->used == want);
+        CHECK(s->sh.c[0].kind == AOT_CY_FETCH_OP && s->sh.c[1].kind == AOT_CY_INTERNAL);
+        unsigned pushes = 0, vec = 0;
+        for (unsigned i = 2; i < s->sh.n; i++) { if (s->sh.c[i].kind == AOT_CY_STACK_WRITE) pushes++; else if (s->sh.c[i].kind == AOT_CY_DATA_READ) vec++; }
+        CHECK(pushes == (mode == 0 ? 3u : 4u) && vec == 2);
+    }
+    /* the idleIRQ substitution is observed for exactly the 2-cycle implied opcodes (a read of PC in the last cycle), in every mode */
+    CHECK(shape65_irq_idle_reads_pc(t, 0xea, 1) && shape65_irq_idle_reads_pc(t, 0x0a, 0) && !shape65_irq_idle_reads_pc(t, 0xad, 1));
 }
 
 /* ---- the registry ---- */
@@ -357,9 +395,9 @@ static void compare_models(const Shape65Table *t) {
         const unsigned xs = op == 0x80 ? 0 : S65_X_TAKEN;
         const unsigned n = shape65_lookup(t, S65_KEY(op, 0, S65_CLS_INSN, 0), xs)->sh.n;
         const unsigned hp = (unsigned)snes_instr_cpu_cycles((uint8_t)op, 1, 1, 1, 0, 0, 1, 1);
-        if (hp != n) { bpage++; if (list) printf("    snes_cycles.h branch page cross in E op %02x: model %u, table %u (no such extra in interp816)\n", op, hp, n); }
+        if (hp != n) { bpage++; if (list) printf("    snes_cycles.h branch page cross in E op %02x: model %u, table %u (table: CROSS extra)\n", op, hp, n); }
     }
-    printf("  snes_cycles.h vs table: %u of %u keys disagree; branch taken+page cross in E (model adds 1, interp816 charges none): %u opcodes\n", dis, total, bpage);
+    printf("  snes_cycles.h vs table: %u of %u keys disagree; branch taken+page cross in E (table CROSS extra vs model): %u opcodes\n", dis, total, bpage);
     /* the interrupt entry formula (cpu_state.h cpu_interrupt_entry_clocks): opcode-address read, 6 clocks internal, 3 (E) or 4 (native) pushes, 2 vector bytes */
     for (unsigned mode = 0; mode < AOT_MODES; mode += 1) {
         const unsigned formula = 1 + 1 + (mode == 0 ? 3 : 4) + 2;
@@ -391,6 +429,7 @@ int main(void) {
     printf("hash pinned per reference\n");
     if (GOLDEN_BSNES) CHECK(shape65_hash(tb) == GOLDEN_BSNES);
     if (GOLDEN_FPGA) CHECK(shape65_hash(tf) == GOLDEN_FPGA);
+    printf("conformance entries (E-mode branch cross, interrupt entry shapes)\n"); check_conformance_entries(tb); check_conformance_entries(tf);
     printf("edges\n"); check_edges(tb, tf);
     printf("bus timing rule\n"); check_bus(mb); check_bus(mf);
     printf("block composition\n"); check_blocks(tb);

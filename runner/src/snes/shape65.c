@@ -25,7 +25,7 @@ struct Shape65Base {
   uint16_t index[NIDX];
   S65Shape *shapes; unsigned nshapes;
   uint8_t mask[256][AOT_MODES];
-  uint8_t irq_inside[256][AOT_MODES], irq_end[256][AOT_MODES];
+  uint8_t irq_inside[256][AOT_MODES], irq_end[256][AOT_MODES], irq_idle_read[256][AOT_MODES];
 };
 static Shape65Base *s_base;   /* shared by every model's table */
 
@@ -208,7 +208,7 @@ static Shape65Base *base_build(void) {
         if (fp != fp0) changed |= 1u << axis;
       }
     }
-    if ((changed & 8u) && !(old->mask[op][mode] & S65_X_TAKEN)) die("branch placement changes the sequence but is no named extra", op, mode);
+    if ((changed & 8u) && !(old->mask[op][mode] & (S65_X_TAKEN | S65_X_CROSS))) die("branch placement changes the sequence but is no named extra", op, mode);
     if ((changed & 0xf0u)) die("A, S, DB or memory changes the bus sequence (unnamed extra)", op, mode);
     if ((changed & 1u) && !(old->mask[op][mode] & S65_X_DL)) die("D.l changes the sequence but the mask lacks DL", op, mode);
     if ((changed & 4u) && !(old->mask[op][mode] & S65_X_TAKEN)) die("flags change the sequence but the mask lacks TAKEN", op, mode);
@@ -219,17 +219,24 @@ static Shape65Base *base_build(void) {
     St s0 = sr;
     pr_run(cpu, p, op, mode, &s0, -1, false, false);
     const unsigned n0 = p->n; Ev ref[64]; memcpy(ref, p->ev, sizeof ref);
-    bool inside = false;
+    bool inside = false, idle_irq = false;
     for (unsigned k = 0; k < n0; k++) {
       const bool flags_i = k & 1;   /* IRQ on odd, NMI on even boundaries; both are checked at the sample points */
       pr_run(cpu, p, op, mode, &s0, (int)k, flags_i, !flags_i);
-      if (p->n != n0 || memcmp(p->ev, ref, n0 * sizeof ref[0])) inside = true;       /* the sequence changed: taken inside */
+      if (p->n != n0) inside = true;                                                 /* the sequence changed length: taken inside */
+      else for (unsigned i = 0; i < n0; i++) {
+        if (!memcmp(&p->ev[i], &ref[i], sizeof ref[0])) continue;
+        /* bsnes's idleIRQ: the internal cycle that ends a 2-cycle implied opcode is a read of PC when an interrupt is pending in that
+         * cycle (the same cycle, the same length of sequence; nothing is taken). Observed, not a key: no caller raises mid-instruction. */
+        if (i == n0 - 1 && ref[i].type == EV_I && p->ev[i].type == EV_R && p->ev[i].addr == ((PPB << 16) | ((p->pc + 1u) & 0xffffu))) { idle_irq = true; continue; }
+        inside = true;                                                               /* any other change: taken inside */
+      }
       if (!(cpu->irqWanted || cpu->nmiWanted)) inside = true;                       /* consumed inside */
     }
     St se = sr; se.irq = true; se.iflag = false;
     pr_run(cpu, p, op, mode, &se, -1, false, false);
-    const bool at_end = p->n != 0 && !cpu->irqWanted && p->ev[0].type == EV_W && p->n <= 8;   /* the entry's pushes, not the opcode's fetch */
-    b->irq_inside[op][mode] = inside; b->irq_end[op][mode] = at_end;
+    const bool at_end = !cpu->irqWanted && cpu->i && p->n >= 7 && p->n <= 8;   /* the entry (read PC, internal, pushes, vector), not the opcode: it consumed the request and set I */
+    b->irq_inside[op][mode] = inside; b->irq_end[op][mode] = at_end; b->irq_idle_read[op][mode] = idle_irq;
     if (inside) die("a pending interrupt was taken inside an instruction", op, mode);
   }
   /* The interrupt entries, and the WAI/STP idle entries, as their own shapes. */
@@ -332,6 +339,7 @@ uint32_t shape65_edge_lists(const Shape65Table *t) { return t->nlists; }
 unsigned shape65_extras_mask(const Shape65Table *t, uint8_t op, unsigned mode) { return t->base->mask[op][mode]; }
 bool shape65_irq_taken_inside(const Shape65Table *t, uint8_t op, unsigned mode) { return t->base->irq_inside[op][mode]; }
 bool shape65_irq_taken_at_end(const Shape65Table *t, uint8_t op, unsigned mode) { return t->base->irq_end[op][mode]; }
+bool shape65_irq_idle_reads_pc(const Shape65Table *t, uint8_t op, unsigned mode) { return t->base->irq_idle_read[op][mode]; }
 
 static int sid_of(const Shape65Table *t, uint32_t key, unsigned extras) {
   const unsigned i = s65_index(key, extras);
