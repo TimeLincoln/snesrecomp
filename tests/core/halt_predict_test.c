@@ -22,8 +22,8 @@
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 void RtlApuLock(void) {}
 void RtlApuUnlock(void) {}
-#define PIN_EV_CALLS 432, 420, 410                                                     /* bsnes, fpga, mesence */
-#define PIN_EV_HASH 0x39993f59bbaad756ull, 0xbf99783687671074ull, 0xa8f0754364b2f60cull
+#define PIN_EV_CALLS 735, 693, 690                                                     /* bsnes, fpga, mesence */
+#define PIN_EV_HASH 0xbb62594333898056ull, 0xc3ca65fc63a1f18cull, 0xf8f45f4c7fc24aabull
 static int g_fail, g_core_fail;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
 static void on_fail(const char *m) { if (g_core_fail++ < 4) fprintf(stderr, "  core_fail: %s\n", m); }
@@ -94,7 +94,10 @@ static void run(const char *model) {
   CHECK(g_core_fail == 0);
   CHECK(k[2] >= 100 && k[0] >= 20 && k[1] >= 20);
   /* the board's snapshot (its dry hook) is taken only by a prediction that takes an event, once; the clocks those predictions hand out are
-   * pinned (measured with the snapshot taken for every prediction, before 2026-12-09's lazy snapshot) */
+   * pinned. The predictions are the access clock's walks and core_scpu_effects_slow's (spec 4.2: its walk at the access's cycle start takes the
+   * halts first and publishes the ones with bus effects as a prefix), so most events are taken by the effects walk (measured 2026-12-09 at the
+   * feat/live-window merge: access clock 65/48/49, effects 670/645/641 with an event; the pins before fix/halt-effects counted the access clock's
+   * walks alone, 432/420/410). */
   const unsigned mi = !strcmp(model, "bsnes") ? 0 : !strcmp(model, "fpga") ? 1 : 2;
   static const uint64_t pin_calls[3] = { PIN_EV_CALLS }, pin_hash[3] = { PIN_EV_HASH };
   printf("  [%s] predictions: %llu without an event (%llu snapshots), %llu with (%llu snapshots), clocks hash %016llx\n", model, (unsigned long long)c->dry_calls[0],
