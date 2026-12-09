@@ -278,13 +278,31 @@ static void check_core_behavior(void) {
   superfx_cpu_write_io(f, 0x3031, 0x60);
   agrees("C1 SFR high byte bits 13,14 read back", 0x00, superfx_cpu_read_io(f, 0x3031), "io.cpp:19 `regs.sfr >> 8`, same mask");
   superfx_destroy(f);
-  /* C2: GSU program in the RAM banks $60-$6F, $72-$7F: bsnes maps all of $60-$7F to RAM (memory.cpp:20-27, :65-69); ours only $70-$71 */
-  for (unsigned pass = 0; pass < 2; pass++) {
-    f = mk_core();
-    g_ram[0] = 0xA1; g_ram[1] = 5; g_ram[2] = 0x00;                   /* IBT R1,#5 ; STOP */
-    start(f, pass ? 0x70 : 0x60, 0x18);
+  /* C2: GSU program in the RAM banks $60-$7F: bsnes maps all of them to RAM, mirrored by the RAM size (memory.cpp:20-27, :65-69) */
+  {
+    static const unsigned pbrs[] = { 0x60, 0x6f, 0x70, 0x71, 0x72, 0x7f };
+    for (unsigned i = 0; i < sizeof pbrs / sizeof pbrs[0]; i++) {
+      f = mk_core();
+      g_ram[0] = 0xA1; g_ram[1] = 5; g_ram[2] = 0x00;                   /* IBT R1,#5 ; STOP (the 64 KiB RAM mirrors in every bank) */
+      start(f, pbrs[i], 0x18);
+      superfx_sync(f, 4000);
+      char id[64]; snprintf(id, sizeof id, "C2 program at pbr $%02x (RAM) runs", pbrs[i]);
+      agrees(id, 5, superfx_cpu_read_io(f, 0x3002), "memory.cpp:20-27 read $60-$7f:0000-ffff -> ram.read(addr & ramMask); :65-69 readOpcode");
+      superfx_destroy(f);
+    }
+  }
+  /* C2b: the RAM size mirrors (ramMask = size - 1): an 8 KiB RAM, program fetched from $65:2000 = RAM offset 0 */
+  {
+    ChipRefEnv env; chip_ref_env_push(SNES_TIMING_REF_BSNES, &env);
+    memset(g_rom, 0x01, sizeof g_rom); memset(g_ram, 0, sizeof g_ram);
+    f = superfx_create(g_rom, sizeof g_rom, g_ram, 0x2000);
+    chip_ref_env_pop(&env);
+    g_ram[0] = 0xA1; g_ram[1] = 9; g_ram[2] = 0x00;
+    superfx_cpu_write_io(f, 0x3039, 0); superfx_cpu_write_io(f, 0x3037, 0); superfx_cpu_write_io(f, 0x303a, 0x18);
+    superfx_cpu_write_io(f, 0x3038, 0); superfx_cpu_write_io(f, 0x3034, 0x65);
+    superfx_cpu_write_io(f, 0x301e, 0x00); superfx_cpu_write_io(f, 0x301f, 0x20);
     superfx_sync(f, 4000);
-    departs(pass ? "C2 control: program at $70 runs" : "C2 program at pbr $60 (RAM mirror) runs", 5, superfx_cpu_read_io(f, 0x3002), pass ? 5 : 0, "memory.cpp:20-27 read $60-$7f:0000-ffff -> ram.read(addr & ramMask); :65-69 readOpcode");
+    agrees("C2b 8 KiB RAM mirrored: program at $65:2000 runs", 9, superfx_cpu_read_io(f, 0x3002), "memory.cpp:26 ram.read(addr & ramMask), ramMask = size - 1");
     superfx_destroy(f);
   }
   /* C3: the GSU waits while SCMR.RON is clear (it cannot read the ROM): bsnes steps 6 and retries until the S-CPU sets RON */

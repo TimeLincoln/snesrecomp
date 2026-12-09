@@ -131,14 +131,14 @@ static uint8_t gsu_read(SuperFx *f, uint32_t a) {
   }
   if ((a & 0xe00000u) == 0x400000u)
     return f->rom[a & f->rom_mask];
-  if ((a & 0xfe0000u) == 0x700000u)
+  if ((a & 0xe00000u) == 0x600000u)   /* $60-$7f:0000-ffff: all RAM, mirrored by the RAM size (bsnes memory.cpp:20-27) */
     return f->ram[a & f->ram_mask];
   return 0;
 }
 
 static void gsu_write(SuperFx *f, uint32_t a, uint8_t v) {
   SFX_PROBE_MEM(f, a, 1);
-  if ((a & 0xfe0000u) == 0x700000u)
+  if ((a & 0xe00000u) == 0x600000u)   /* bsnes memory.cpp:32-41 */
     f->ram[a & f->ram_mask] = v;
 }
 
