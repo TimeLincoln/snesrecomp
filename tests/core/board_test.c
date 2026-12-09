@@ -111,10 +111,45 @@ static void run_map(const char *model, const Map *mp) {
   core_scpu_free(c); core_board_free(b); free(c); free(b); free(rom);
 }
 
+/* MEMSEL written inside an instruction (bsnes sfc/cpu/memory.cpp:48-80: a cycle's speed is decided before its bus write; io.cpp:237-239 sets
+ * fastROM at the write): the accesses after the write take the new speed, the write and the ones before the old. JSR ($8030,X) in bank $80
+ * with S = $420E pushes PCH to $420E and PCL ($23, odd) to $420D, then fetches AAH and reads the new PC from bank $80: those three are fast. */
+static void test_memsel_mid_instruction(const char *model) {
+  const ShapeModel *m = shape_model_find(model);
+  const Map *mp = &k_maps[0];
+  uint8_t *rom = calloc(mp->rom_size, 1);
+  static const uint8_t k_start[] = { 0x18, 0xfb, 0xc2, 0x30, 0xa9, 0x0e, 0x42, 0x1b, 0xa2, 0x00, 0x00, 0x5c, 0x21, 0x80, 0x80 };   /* CLC XCE REP #$30 LDA #$420E TCS LDX #0 JML $808021 */
+  memcpy(rom, k_start, sizeof k_start);
+  rom[0x21] = 0xfc; rom[0x22] = 0x30; rom[0x23] = 0x80;   /* $80:8021 JSR ($8030,X): pushes $8023 */
+  rom[0x30] = 0x40; rom[0x31] = 0x80;                     /* -> $8040 */
+  rom[0x40] = 0x80; rom[0x41] = 0xfe;                     /* BRA * */
+  CoreBoard *b = calloc(1, sizeof *b); CoreScpu *c = calloc(1, sizeof *c); CoreSched s;
+  CHECK(core_board_init(b, mp->type, rom, mp->rom_size, mp->ram_size));
+  CHECK(core_scpu_init(c, &b->bus, m));
+  core_board_attach_scpu(b, c);
+  core_sched_init(&s); core_sched_add(&s, &c->part, &c->log);
+  core_scpu_set_pc(c, 0x008000); c->cpu->sp = 0x1ff;
+  unsigned steps = 0;
+  while ((((uint32_t)c->cpu->k << 16) | c->cpu->pc) != 0x808040u && steps < 40) { core_scpu_step(&s, &s.member[0], c); steps++; }
+  CHECK(steps < 40 && b->memsel == 1);
+  int memsel = 0; unsigned bad = 0, fast_after = 0; uint64_t t = 0;
+  for (size_t i = 0; i < c->log.count; i++) {
+    const QmEntry *e = &c->log.e[i];
+    const unsigned want = e->reserved == CORE_ACC_IDLE ? m->internal_clocks : shape_bus_clocks(m, e->arg, memsel);
+    if (e->length != want || e->start != t) { if (bad++ < 3) fprintf(stderr, "  [%s] memsel mid-instruction: entry %zu adr %06x len %llu want %u\n", model, i, e->arg, (unsigned long long)e->length, want); }
+    if (memsel && e->reserved != CORE_ACC_IDLE && shape_bus_clocks(m, e->arg, 1) != shape_bus_clocks(m, e->arg, 0)) fast_after++;
+    if (e->reserved == CORE_ACC_WRITE && (e->arg & 0x40ffff) == 0x420d) memsel = 1;
+    t = e->start + e->length;
+  }
+  CHECK(bad == 0);
+  CHECK(fast_after == 3);   /* AAH and the two new-PC reads */
+  core_scpu_free(c); core_board_free(b); free(c); free(b); free(rom);
+}
+
 int main(void) {
   shape_models_register_builtins();
   static const char *models[] = { "bsnes", "fpga", "mesence" };
-  for (unsigned i = 0; i < 3; i++) for (unsigned j = 0; j < sizeof k_maps / sizeof k_maps[0]; j++) run_map(models[i], &k_maps[j]);
+  for (unsigned i = 0; i < 3; i++) { for (unsigned j = 0; j < sizeof k_maps / sizeof k_maps[0]; j++) run_map(models[i], &k_maps[j]); test_memsel_mid_instruction(models[i]); }
   if (g_fail) { fprintf(stderr, "core board: %d failures\n", g_fail); return 1; }
   printf("core board: ok\n"); return 0;
 }

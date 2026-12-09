@@ -9,7 +9,7 @@
 
 /* ---- the recording bus interp816 runs on ---- */
 static void rec_add(CoreScpu *c, uint8_t type, uint32_t addr) {
-  if (c->nrec < CORE_SCPU_MAX_CYCLES + 8) { c->rec[c->nrec].type = type; c->rec[c->nrec].addr = addr; c->nrec++; }
+  if (c->nrec < CORE_SCPU_MAX_CYCLES + 8) { c->rec[c->nrec].type = type; c->rec[c->nrec].fast = (uint8_t)(c->fast != 0); c->rec[c->nrec].addr = addr; c->nrec++; }
 }
 static uint8_t rec_read(void *mem, uint32_t a) {
   CoreScpu *c = mem;
@@ -116,12 +116,15 @@ void core_scpu_set_pc(CoreScpu *c, uint32_t pc24) { c->cpu->k = (uint8_t)(pc24 >
 /* The unit of one execution: cycle lengths from the timing model's bus rows, edges from the 65816 table's cut rules over these cycles.
  * Shared by the interpreter step and the tier bridge (a compiled instruction is the same unit, by shape id). */
 int core_scpu_make_unit(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, unsigned n) {
+  return core_scpu_make_unit_speeds(c, key, extras, type, addr, NULL, n);
+}
+int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, const uint8_t *fast, unsigned n) {
   CoreInsnUnit *u = &c->unit;
   memset(u, 0, sizeof *u);
   if (n > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: too many cycles for a unit"); return 0; }
   uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
   for (unsigned i = 0; i < n; i++) {
-    len[i] = (uint8_t)(type[i] == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, addr[i], c->fast));
+    len[i] = (uint8_t)(type[i] == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, addr[i], fast ? fast[i] : c->fast));
     u->cyc[i].type = type[i]; u->cyc[i].addr = addr[i]; u->cyc[i].len = len[i]; total += len[i];
   }
   u->ncyc = n;
@@ -222,7 +225,7 @@ uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
   const unsigned n = sh->sh.n;
   uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0, at = 0;
   for (unsigned i = 0; i < n; i++) {
-    if (i <= k) len[i] = (uint8_t)(c->rec[i].type == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, c->rec[i].addr, c->fast));
+    if (i <= k) len[i] = (uint8_t)(c->rec[i].type == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, c->rec[i].addr, c->rec[i].fast));
     else len[i] = (uint8_t)c->model->internal_clocks;   /* placeholder: no edge at or before the access depends on it */
     if (i < k) at += len[i];
     total += len[i];
@@ -295,9 +298,9 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   const S65Shape *sh = shape65_lookup(c->table, key, extras);
   if (!sh || sh->sh.n != c->nrec || c->nrec > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: the recorded cycles do not match the shape table entry"); return core_log_clock(&c->log); }
 
-  uint8_t type[CORE_SCPU_MAX_CYCLES]; uint32_t addr[CORE_SCPU_MAX_CYCLES];
-  for (unsigned i = 0; i < c->nrec; i++) { type[i] = c->rec[i].type; addr[i] = c->rec[i].addr; }
-  if (!core_scpu_make_unit(c, key, extras, type, addr, c->nrec)) return core_log_clock(&c->log);
+  uint8_t type[CORE_SCPU_MAX_CYCLES], fast[CORE_SCPU_MAX_CYCLES]; uint32_t addr[CORE_SCPU_MAX_CYCLES];
+  for (unsigned i = 0; i < c->nrec; i++) { type[i] = c->rec[i].type; addr[i] = c->rec[i].addr; fast[i] = c->rec[i].fast; }
+  if (!core_scpu_make_unit_speeds(c, key, extras, type, addr, fast, c->nrec)) return core_log_clock(&c->log);
   /* idleIRQ (1b): armed here, decided at publication after the halts are placed; the variant's read of PC is the bus access interp816 made when it saw the interrupt */
   core_scpu_idle_arm(c, key, extras, irq_open);
   const size_t first = c->log.count;

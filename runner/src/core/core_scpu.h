@@ -43,7 +43,7 @@ typedef struct CoreScpu {
   uint32_t prev_cycle_len;                   /* clocks of the last bus cycle published (0 unknown): edge rows of start-relative checks use it */
   int fast;                                  /* MEMSEL: fast banks run at their fast speed */
   uint32_t last_pc24;                        /* PB:PC of the last instruction run (debug/trace) */
-  struct { uint8_t type; uint32_t addr; } rec[CORE_SCPU_MAX_CYCLES + 8];   /* recording of the opcode being run */
+  struct { uint8_t type, fast; uint32_t addr; } rec[CORE_SCPU_MAX_CYCLES + 8];   /* recording of the opcode being run; fast = MEMSEL as the access starts */
   unsigned nrec;
   uint32_t last_key; unsigned last_extras;    /* shape entry of the last published unit (the compiled tier replays it by id) */
   uint8_t idle_armed, idle_irq_open;         /* the unit made last may become the idleIRQ variant at publication (core_scpu_idle_arm); an IRQ counts only when unmasked */
@@ -61,8 +61,12 @@ int core_scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *model);
 void core_scpu_free(CoreScpu *c);
 /* Set registers for a test or a reset: PB:PC. */
 void core_scpu_set_pc(CoreScpu *c, uint32_t pc24);
-/* Build the unit of one execution from its shape entry and per-cycle access types (CORE_ACC_*) and addresses; 0 on failure. */
+/* Build the unit of one execution from its shape entry and per-cycle access types (CORE_ACC_*) and addresses; 0 on failure. Every cycle takes
+ * MEMSEL as it is now (c->fast). */
 int core_scpu_make_unit(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, unsigned n);
+/* The same with MEMSEL per cycle (`fast[i]`, as the access started): a $420D write inside an instruction changes the speed of the accesses after
+ * it only (bsnes sfc/cpu/memory.cpp: a cycle's speed is decided before its bus write). The interpreter step records it per access. */
+int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, const uint8_t *fast, unsigned n);
 /* Publish the unit made last; returns the clock after it. */
 uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c);
 /* One instruction (or interrupt entry) published through the scheduler; returns the clock after it. */
