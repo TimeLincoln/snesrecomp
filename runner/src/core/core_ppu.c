@@ -68,10 +68,8 @@ static CorePpu *s_latching; static uint64_t s_latch_t;
 static void latch_hook(uint16_t *h_dot, uint16_t *v) {
   const CorePpu *p = s_latching;
   CoreBeam b; core_ppu_beam_at(p, s_latch_t, &b);
-  const unsigned h = (unsigned)(s_latch_t - b.line_start);
-  const DevEntry *l1 = dev_entry(p->ev, SCPU_E_LATCH_DOT_LONG1), *l2 = dev_entry(p->ev, SCPU_E_LATCH_DOT_LONG2);
-  const int short_line = b.line_len != p->lines->line_clocks;   /* scpu_latch_dot's rule over the model's rows */
-  *h_dot = (uint16_t)(short_line || h <= (unsigned)l1->due ? h >> 2 : h <= (unsigned)l2->due ? (h - l1->count) >> 2 : (h - l2->count) >> 2);
+  const int short_line = b.line_len != p->lines->line_clocks;
+  *h_dot = (uint16_t)scpu_latch_dot((DevRef)p->ref, (unsigned)(s_latch_t - b.line_start), short_line);   /* the model's latch rows */
   *v = (uint16_t)b.v;
 }
 uint8_t core_ppu_read(CorePpu *p, uint8_t adr, uint64_t t) {

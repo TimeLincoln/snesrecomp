@@ -50,7 +50,7 @@ static uint8_t read_hvbjoy(CoreBoard *b, uint64_t t) {
   CoreBeam bm; core_ppu_beam_at(p, t, &bm);
   const uint32_t h = (uint32_t)(t - bm.line_start), vdisp = core_ppu_vdisp(p);
   const int vb = bm.v > vdisp || (bm.v == vdisp && h >= ev_due(b, SCPU_E_VBLANK_ON)) || (bm.v == 0 && h < ev_due(b, SCPU_E_VBLANK_OFF));
-  const int hb = h >= ev_due(b, SCPU_E_HBLANK_ON) || h < ev_due(b, SCPU_E_HBLANK_OFF);
+  const int hb = scpu_hblank((DevRef)p->ref, h);
   return (uint8_t)(vb << 7 | hb << 6 | (b->mdr & 0x3e));
 }
 

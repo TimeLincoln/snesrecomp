@@ -190,11 +190,12 @@ static void scpu_init(void) {
   dev_table_init(&s_un[DEV_REF_FPGA], "scpu-units/fpga", DEV_REF_FPGA, QM_SHAPE_UNIT, s_units, SCPU_U_COUNT);
   s_ready = 1;
 }
-const DevTable *scpu_event_table(DevRef r) { scpu_init(); return &s_ev[r]; }
-const DevTable *scpu_unit_table(DevRef r) { scpu_init(); return &s_un[r]; }
-/* The table of a model (SHAPE_REF_*): DevRef has no mesence value (the chip tables key on it), the mesence rows are reached through the model. */
+/* The table of a model (SHAPE_REF_*, = DevRef): the one resolution every evaluator goes through. The mesence rows live outside the per-DevRef arrays (their
+ * count differs); a value no model registers falls back to the default model, bsnes (spec 6.1: unknown -> bsnes). */
 const DevTable *scpu_event_table_model(ShapeRef m) { scpu_init(); return m == SHAPE_REF_MESENCE ? &s_ev_m : &s_ev[m == SHAPE_REF_FPGA ? DEV_REF_FPGA : DEV_REF_BSNES]; }
 const DevTable *scpu_unit_table_model(ShapeRef m) { scpu_init(); return m == SHAPE_REF_MESENCE ? &s_un_m : &s_un[m == SHAPE_REF_FPGA ? DEV_REF_FPGA : DEV_REF_BSNES]; }
+const DevTable *scpu_event_table(DevRef r) { return scpu_event_table_model((ShapeRef)r); }
+const DevTable *scpu_unit_table(DevRef r) { return scpu_unit_table_model((ShapeRef)r); }
 const QmShapeTable *scpu_event_shapes(DevRef r) { return &scpu_event_table(r)->qm; }
 const QmShapeTable *scpu_unit_shapes(DevRef r) { return &scpu_unit_table(r)->qm; }
 
@@ -225,8 +226,8 @@ unsigned scpu_latch_dot(DevRef r, unsigned h, int short_line) {
   if (short_line || h <= (unsigned)a->due) return h >> 2;
   return h <= (unsigned)b->due ? (h - a->count) >> 2 : (h - b->count) >> 2;
 }
-unsigned scpu_math_steps(DevRef r, int divide) { return scpu_unit_table(r)->e[divide ? SCPU_U_DIV : SCPU_U_MUL].count; }
-unsigned scpu_math_first_step_cycle(DevRef r, int divide) { return (unsigned)scpu_unit_table(r)->e[divide ? SCPU_U_DIV : SCPU_U_MUL].due; }
+unsigned scpu_math_steps(DevRef r, int divide) { return dev_entry(scpu_unit_table(r), divide ? SCPU_U_DIV : SCPU_U_MUL)->count; }
+unsigned scpu_math_first_step_cycle(DevRef r, int divide) { return (unsigned)dev_entry(scpu_unit_table(r), divide ? SCPU_U_DIV : SCPU_U_MUL)->due; }
 
 /* Registers the table(s) in the device's set (device_shapes.h): the EVENT class and the UNIT class. */
 int scpu_timing_register(void) {

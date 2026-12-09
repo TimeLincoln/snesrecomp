@@ -97,7 +97,7 @@ static void test_registers(const char *model) {
     const uint32_t vdisp = halt_shape_vdisp(hs, 0);
     if (rd[i].reg == 0x4212) {
       const uint8_t got = b->wram[0x10000 + k12++];
-      const int want_vb = bm.v >= vdisp, want_hb = h >= (unsigned)dev_entry(ev, SCPU_E_HBLANK_ON)->due || h < (unsigned)dev_entry(ev, SCPU_E_HBLANK_OFF)->due;   /* the model's rows (scpu_hblank's formula; its DevRef has no mesence) */
+      const int want_vb = bm.v >= vdisp, want_hb = h >= (unsigned)dev_entry(ev, SCPU_E_HBLANK_ON)->due || h < (unsigned)dev_entry(ev, SCPU_E_HBLANK_OFF)->due;   /* the model's rows (scpu_hblank's formula, written out) */
       vb += want_vb; hb += want_hb;
       if (((got >> 7) & 1) != want_vb || ((got >> 6) & 1) != want_hb || (got & 0x3f) != (0x42 & 0x3e)) if (bad++ < 3)
         fprintf(stderr, "  [%s] $4212 #%u v %u h %u: %02x want vb %d hb %d\n", model, k12 - 1, bm.v, h, got, want_vb, want_hb);
