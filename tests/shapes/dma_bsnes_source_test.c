@@ -10,6 +10,7 @@
  *   (D) the uniform format's landing granularity per event kind and part, nested-unit charge and same-edge order, against a model of the complete dmaEdge. */
 #include "snes/shapes/dma_shape.h"
 #include "snes/shapes/halt_shapes.h"
+#include "snes/shapes/scpu_timing.h"
 #include "snes/shape_model.h"
 #include <inttypes.h>
 #include <stdbool.h>
@@ -496,12 +497,46 @@ static void test_new_values(void) {
   CHECK(hn->same_edge.defined && hn->same_edge.rank < g->native.same_edge.rank && hn->same_edge.unaligned && g->native.same_edge.realign, "same edge: HDMA first with the nested charge, the DMA realigns");
 }
 
+
+/* ------------------------------------------------------------------------------------------------------------------------------------------------
+ * (E) the auto-joypad busy window (cpu/timing.cpp:212-264, cpu/io.cpp:41, cpu/cpu.hpp:123): joypadEdge() runs every 128 clocks of counter.cpu (stepOnce, timing.cpp:11);
+ * on the V-blank line (vcounter == vdisp), at a counter.cpu multiple of 256 with hcounter in 130..384, autoJoypadCounter becomes 0; every later edge counts up and
+ * $4212 bit 0 is set while the counter is below 33: 33 x 128 = 4224 clocks. The counter is idle (33) otherwise. */
+static void test_joypad(void) {
+  const DevTable *tb = scpu_event_table(DEV_REF_BSNES), *tf = scpu_event_table(DEV_REF_FPGA);
+  const DevEntry *b = dev_entry(tb, SCPU_E_AUTOJOY_BUSY);
+  unsigned started = 0, none = 0;
+  for (unsigned it = 0; it < 4000; it++) {
+    const uint64_t vbl = 1000000 + 2 * (uint64_t)rnd(100000);   /* the V-blank line's first clock: any even counter.cpu */
+    /* the model: every clock pair, counter.cpu += 2; an edge every 128 */
+    unsigned counter = 33; uint64_t first = 0, last = 0;
+    for (uint64_t t = vbl; t < vbl + 1364 + 4400; t += 2) {
+      const uint64_t h = t - vbl;                 /* hcounter on the vblank line (and, beyond 1364, the next lines: vcounter != vdisp) */
+      if ((t & 127) == 0) {
+        if (h < 1364 && (t & 255) == 0 && h >= 130 && h <= 384) counter = 0; else if (counter < 33) counter++;
+      }
+      if (counter < 33) { if (!first) first = t; last = t; }
+    }
+    const uint64_t st = scpu_autojoy_start(DEV_REF_BSNES, vbl), en = scpu_autojoy_end(DEV_REF_BSNES, vbl);
+    /* the window 130..384 holds 128 even clocks of every 256: a start always exists (hcounter is even) */
+    started += first != 0;
+    CHECK(first && st == first && en == last + 2 && en - st == 4224, "auto-joypad busy: model [%" PRIu64 ", %" PRIu64 "), table [%" PRIu64 ", %" PRIu64 ")", first, last + 2, st, en);
+  }
+  CHECK(started == 4000 && none == 0, "joypad cases all start (%u)", started);
+  CHECK(b->length == 4224 && b->due == 130 && b->period == 256 && b->phase == 0 && b->count == 1, "bsnes autojoy_busy: 4224 from the first 256-multiple at or after clock 130 of the V-blank line, one line (timing.cpp:223, io.cpp:41)");
+  CHECK(dev_entry(tf, SCPU_E_AUTOJOY_BUSY)->length == 4352 && dev_entry(tf, SCPU_E_AUTOJOY_BUSY)->count == 6, "the fpga row keeps the old core's value (not changed here)");
+  const QmShapeTable *u = scpu_unit_shapes(DEV_REF_BSNES); unsigned n = 0;
+  const QmEdge *e = u->edges(u->table, SCPU_U_AUTOJOY_READ, 0, &n);
+  CHECK(u->length(u->table, SCPU_U_AUTOJOY_READ, 0) == 4224 && n == 17 && e[0].offset == 0 && e[1].offset == 3 * 128 && e[16].offset == 33 * 128, "bsnes read unit: 4224; the joy registers change at counter 0 (cleared) and at the odd counters 3..33 (timing.cpp:231-264)");
+}
+
 int main(void) {
   test_formulas();
   test_landing();
   test_fields();
   test_new_fields();
   test_new_values();
+  test_joypad();
   if (fails) { fprintf(stderr, "dma_bsnes_source_test: %d of %d checks FAILED\n", fails, checks); return 1; }
   printf("dma_bsnes_source_test: %d checks PASS\n", checks);
   return 0;

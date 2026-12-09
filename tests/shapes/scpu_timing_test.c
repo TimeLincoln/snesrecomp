@@ -18,6 +18,8 @@
 #endif
 #include <assert.h>
 #include "shapes/scpu_timing.h"
+#define PIN_SCPU_EV_BSNES 0ull   /* re-pinned in the pin commit: the bsnes auto-joypad entries changed */
+#define PIN_SCPU_UN_BSNES 0ull
 
 static uint64_t s_now;
 static int s_exact_cycles;
@@ -110,7 +112,8 @@ static void probe_flags(DevRef ref, bool parity) {
   }
   /* the auto read: busy from the computed start for `length` clocks, on the vblank line and those after */
   {
-    const uint64_t st = scpu_autojoy_start(ref, vbl), en = scpu_autojoy_end(ref, vbl);
+    /* the old core is MesenCE's auto-read under both references; the fpga row holds those values, the bsnes row is bsnes's own (dma_bsnes_source_test) */
+    const uint64_t st = scpu_autojoy_start(DEV_REF_FPGA, vbl), en = scpu_autojoy_end(DEV_REF_FPGA, vbl);
     uint64_t first = 0, last = 0;
     for (unsigned i = 0; i < span; i++) {
       const uint64_t at = T0 + i + LEAD;
@@ -118,7 +121,7 @@ static void probe_flags(DevRef ref, bool parity) {
       if (v12[i] & 1u) { if (!first) first = at; last = at; }
     }
     CHECK(first == st && last + 1u == en);
-    CHECK(en - st == dev_entry(ev, SCPU_E_AUTOJOY_BUSY)->length);
+    CHECK(en - st == dev_entry(scpu_event_table(DEV_REF_FPGA), SCPU_E_AUTOJOY_BUSY)->length);
   }
   const DevEntry *sl = dev_entry(ev, SCPU_E_LINE_CLOCKS_SHORT);
   if (parity) {   /* line 241 starts 4 clocks early after the short line 240 */
@@ -223,13 +226,15 @@ int main(int argc, char **argv) {
   unsigned n = 0;
   CHECK(u->edges(u->table, SCPU_U_MUL, 0, &n) && n == 8 && u->length(u->table, SCPU_U_MUL, 0) == 48);
   CHECK(u->edges(u->table, SCPU_U_DIV, 0, &n) && n == 16 && u->length(u->table, SCPU_U_DIV, 0) == 96);
-  CHECK(u->length(u->table, SCPU_U_AUTOJOY_READ, 0) == 4352 && u->edges(u->table, SCPU_U_AUTOJOY_READ, 0, &n)[16].offset == 4352);
-  /* both references: one table content (the old core has no S-CPU-side difference) */
-  CHECK(scpu_event_shapes(DEV_REF_BSNES)->hash == scpu_event_shapes(DEV_REF_FPGA)->hash);
-  CHECK(scpu_unit_shapes(DEV_REF_BSNES)->hash == scpu_unit_shapes(DEV_REF_FPGA)->hash);
+  { const QmShapeTable *fu = scpu_unit_shapes(DEV_REF_FPGA);   /* the old core's read (17 x 256) lives in the fpga row */
+    CHECK(fu->length(fu->table, SCPU_U_AUTOJOY_READ, 0) == 4352 && fu->edges(fu->table, SCPU_U_AUTOJOY_READ, 0, &n)[16].offset == 4352); }
+  /* the two references differ only in the auto-joypad entries (bsnes 4224, from its source) */
+  CHECK(scpu_event_shapes(DEV_REF_BSNES)->hash != scpu_event_shapes(DEV_REF_FPGA)->hash);
+  CHECK(scpu_unit_shapes(DEV_REF_BSNES)->hash != scpu_unit_shapes(DEV_REF_FPGA)->hash);
   CHECK(strcmp(scpu_event_shapes(DEV_REF_BSNES)->name, scpu_event_shapes(DEV_REF_FPGA)->name) != 0);
   printf("scpu events hash %016llx units hash %016llx\n", (unsigned long long)e->hash, (unsigned long long)u->hash);
-  CHECK(e->hash == 0xf53e62289473a546ull && u->hash == 0xa182b70dca1c66d2ull);   /* the pinned content hashes */
+  CHECK(scpu_event_shapes(DEV_REF_FPGA)->hash == 0xf53e62289473a546ull && scpu_unit_shapes(DEV_REF_FPGA)->hash == 0xa182b70dca1c66d2ull);   /* the pinned content hashes (the old core's values) */
+  CHECK(scpu_event_shapes(DEV_REF_BSNES)->hash == PIN_SCPU_EV_BSNES && scpu_unit_shapes(DEV_REF_BSNES)->hash == PIN_SCPU_UN_BSNES);
   printf("scpu timing [%s]: %d checks PASS\n", name, g_checks);
   return 0;
 }

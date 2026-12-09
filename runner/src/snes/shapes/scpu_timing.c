@@ -1,5 +1,6 @@
 #include "scpu_timing.h"
 #include "device_shapes.h"
+#include <string.h>
 
 #define ALL QM_ANY_EVENT
 #define SRC_SNES "constant: runner/src/snes/snes.c"
@@ -90,6 +91,12 @@ static DevEntry s_units[SCPU_U_COUNT] = {
     "constant: snes.c:snes_autojoy_busy_at:1681 (17 x 256, MesenCE); the bit edges are hardware structure, the old core is atomic"),
 };
 
+/* The bsnes row's own copies (spec 1.3a: the model's source is its truth; the fpga row keeps the old core's MesenCE values). Auto-joypad, bsnes cpu/timing.cpp:212-264: joypadEdge() runs
+ * every 128 clocks of counter.cpu; on the V-blank line, at a multiple of 256 with hcounter in 130..384 the counter becomes 0, and $4212 bit 0 is set while it is below 33 (io.cpp:41,
+ * cpu.hpp:123): 33 x 128 = 4224 clocks, on that line only. hcounter is even, so a start always exists. The joy registers change at counter 0 (cleared, if polling) and at the odd counters 3..33
+ * (a bit shifted in every 256 clocks, read on the even counter before it). */
+static DevEntry s_events_bsnes[SCPU_E_COUNT], s_units_bsnes[SCPU_U_COUNT];
+static QmEdge s_joy_edges_bsnes[17];
 static DevTable s_ev[DEV_REFS], s_un[DEV_REFS];
 static int s_ready;
 static void scpu_init(void) {
@@ -97,10 +104,18 @@ static void scpu_init(void) {
   for (unsigned i = 0; i < 17; i++) { s_joy_edges[i].offset = 256u * (i + 1u); s_joy_edges[i].cut_mask = ALL; }
   s_units[SCPU_U_MATH_REFRESH_CREDIT].anchor = DEV_A_NONE;
   s_units[SCPU_U_AUTOJOY_READ].anchor = DEV_A_VBLANK_LINE;
-  /* bsnes and fpga: no difference on the S-CPU side in the old core (the probe runs under both): shared entries, own descriptors. */
-  dev_table_init(&s_ev[DEV_REF_BSNES], "scpu-events/bsnes", DEV_REF_BSNES, QM_SHAPE_EVENT, s_events, SCPU_E_COUNT);
+  /* the old core has no other S-CPU-side difference between bsnes and fpga: shared entries, own descriptors, except the bsnes auto-joypad. */
+  memcpy(s_events_bsnes, s_events, sizeof s_events); memcpy(s_units_bsnes, s_units, sizeof s_units);
+  DevEntry *aj = &s_events_bsnes[SCPU_E_AUTOJOY_BUSY];
+  aj->due = 130; aj->length = 4224; aj->period = 256; aj->phase = 0; aj->count = 1;
+  aj->source = "bsnes cpu/timing.cpp:212-264 (joypadEdge: start at a counter.cpu multiple of 256 with hcounter 130..384 on vcounter == vdisp; 33 edges of 128 clocks), cpu/io.cpp:41 ($4212 bit 0 while the counter < 33)";
+  s_joy_edges_bsnes[0].offset = 0; s_joy_edges_bsnes[0].cut_mask = ALL;
+  for (unsigned i = 1; i < 17; i++) { s_joy_edges_bsnes[i].offset = 128u * (3u + 2u * (i - 1u)); s_joy_edges_bsnes[i].cut_mask = ALL; }
+  s_units_bsnes[SCPU_U_AUTOJOY_READ].length = 4224; s_units_bsnes[SCPU_U_AUTOJOY_READ].edges = s_joy_edges_bsnes;
+  s_units_bsnes[SCPU_U_AUTOJOY_READ].source = "bsnes cpu/timing.cpp:231-264: cleared at counter 0, a bit shifted in at each odd counter 3..33 (every 256 clocks)";
+  dev_table_init(&s_ev[DEV_REF_BSNES], "scpu-events/bsnes", DEV_REF_BSNES, QM_SHAPE_EVENT, s_events_bsnes, SCPU_E_COUNT);
   dev_table_init(&s_ev[DEV_REF_FPGA], "scpu-events/fpga", DEV_REF_FPGA, QM_SHAPE_EVENT, s_events, SCPU_E_COUNT);
-  dev_table_init(&s_un[DEV_REF_BSNES], "scpu-units/bsnes", DEV_REF_BSNES, QM_SHAPE_UNIT, s_units, SCPU_U_COUNT);
+  dev_table_init(&s_un[DEV_REF_BSNES], "scpu-units/bsnes", DEV_REF_BSNES, QM_SHAPE_UNIT, s_units_bsnes, SCPU_U_COUNT);
   dev_table_init(&s_un[DEV_REF_FPGA], "scpu-units/fpga", DEV_REF_FPGA, QM_SHAPE_UNIT, s_units, SCPU_U_COUNT);
   s_ready = 1;
 }
