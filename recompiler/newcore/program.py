@@ -20,6 +20,7 @@ from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 from newcore import block_table as bt
 from newcore import blocks as fb
 from newcore import ops65
+from newcore import wait_loops as wl
 from newcore.ram_images import Selection
 from newcore.shape_facts import Facts
 
@@ -57,6 +58,7 @@ class Program:
     blocks: Dict[VKey, List[fb.BlockInfo]] = field(default_factory=dict)
     reasons: Dict[str, int] = field(default_factory=dict)            # interpreted instructions per reason
     variant_reasons: Dict[str, int] = field(default_factory=dict)    # wholly interpreted variants per reason
+    wait_loops: Dict[VKey, List[wl.WaitLoop]] = field(default_factory=dict)   # spec 7.4 rows per variant (frontend.md §5)
     ram: Optional[Selection] = None
 
     def blocks_of(self, vk: VKey) -> List[fb.BlockInfo]:
@@ -234,6 +236,7 @@ def build_program(manifest: dict, graph: dict, facts: Facts, *, vectors: Vectors
 
     for vk, v in sorted(prog.variants.items()):
         prog.blocks[vk] = fb.form_blocks(v.insns, facts)
+        prog.wait_loops[vk] = wl.find_wait_loops(v.insns, facts)
     allins = [i for v in prog.variants.values() for i in v.insns]
     prog.reasons = fb.reason_counts(allins)
     prog.variant_reasons = dict(sorted(Counter(v.reason for v in prog.variants.values() if v.reason).items()))

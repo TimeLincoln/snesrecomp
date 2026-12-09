@@ -150,3 +150,11 @@ def test_deterministic(tmp_path, facts):
     _, _, a = run(tmp_path / "a", facts, code)
     _, _, b = run(tmp_path / "b", facts, code)
     assert bt.write_c(a.table(), "g") == bt.write_c(b.table(), "g")
+
+
+def test_wait_loop_rows(tmp_path, facts):
+    # CLC; XCE; loop: LDA $4212; BPL loop; STP
+    code = {0x8000: CLC_XCE + bytes([0xAD, 0x12, 0x42, 0x10, 0xFB, STP])}
+    _, _, prog = run(tmp_path, facts, code)
+    rows = prog.wait_loops[fp.VKey(0x8000, 1, 1, 1)]
+    assert [(r.head.pc24, r.close.pc24, [rd.address for rd in r.reads]) for r in rows] == [(0x8002, 0x8005, [0x4212])]
