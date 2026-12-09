@@ -1542,3 +1542,13 @@ echo "=== DSP-1 shape table (generated from the LLE core, per timing reference) 
     "$ROOT/runner/src/snes/dsp1_hle.c" \
     -lm -o "$OUT/dsp1_shapes_test"
 "$OUT/dsp1_shapes_test"
+
+echo "=== Super FX shape table (generated from the core with the probe hook, per timing reference) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O2 -DSNESRECOMP_SUPERFX_PROBE \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/shapes/superfx_shapes_test.c" \
+    "$ROOT/runner/src/snes/shapes/superfx_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
+    "$ROOT/runner/src/snes/superfx.c" \
+    -lm -o "$OUT/superfx_shapes_test"
+"$OUT/superfx_shapes_test"
