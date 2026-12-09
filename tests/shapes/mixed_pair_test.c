@@ -1,6 +1,7 @@
 /* Mixed pairs (spec 6.2f): the shape is the behavior model's access sequence timed by the timing model; a cycle the timing model has no length or edges for (one that only the behavior
  * model's named override creates) takes the behavior model's timing and the entry is marked "timing borrowed from <behavior model>".
- *  (A) a pure pair (bsnes+bsnes, fpga+fpga, mesence+mesence) is the model's own table, and bsnes behavior + fpga timing is exactly the fpga table: same hash, no entry borrowed;
+ *  (A) a pure pair (bsnes+bsnes, fpga+fpga, mesence+mesence) is the model's own table, and bsnes behavior + fpga timing is the fpga table except at fpga's own behavior-override
+ *      keys (WAI: bsnes's FII timed by fpga; user decision 2026-12-09), no entry borrowed;
  *  (B) mesence behavior + fpga timing: the E-mode RMW dummy write (and the other mesence overrides) are borrowed; every other key is the fpga entry;
  *  (C) synthetic models whose bus rows differ: the borrowed cycle is timed by the behavior model's bus rows, the others by the timing model's, interior edge rows of a borrowed cycle come
  *      from the behavior model's cut rules, the rest from the timing model's. */
@@ -26,7 +27,24 @@ int main(void) {
   /* (A) */
   const Shape65Table *pb = shape65_for_pair(b, b), *pf = shape65_for_pair(f, f), *pm = shape65_for_pair(me, me), *bf = shape65_for_pair(b, f);
   CHECK(shape65_hash(pb) == shape65_hash(shape65_for(b)) && shape65_hash(pf) == shape65_hash(shape65_for(f)) && shape65_hash(pm) == shape65_hash(shape65_for(me)), "pure pairs are the model's table");
-  CHECK(shape65_hash(bf) == shape65_hash(shape65_for(f)), "bsnes behavior + fpga timing is exactly the fpga table");
+  {   /* bsnes behavior + fpga timing is the fpga table except at fpga's own behavior-override keys (FPGA_WAI_THREE_INTERNALS: WAI), which keep bsnes's sequence timed by fpga */
+    const Shape65Table *tf = shape65_for(f), *tb = shape65_for(b);
+    unsigned same = 0, ovk = 0;
+    for (unsigned op = 0; op < 256; op++) for (unsigned mode = 0; mode < 5; mode++) {
+      int ov = 0;
+      for (unsigned i = 0; i < f->n_insn_overrides; i++) { const S65Override *o = &f->insn_overrides[i];
+        if (o->axis == S65_OV_BEHAVIOR && (o->modes >> mode & 1u)) for (unsigned k = 0; k < o->nops; k++) ov |= o->ops[k] == op; }
+      for (unsigned xs = 0; xs < 8; xs++) {
+        const uint32_t key = S65_KEY(op, mode, S65_CLS_INSN, 0);
+        const S65Shape *a = shape65_lookup(bf, key, xs), *x = shape65_lookup(ov ? tb : tf, key, xs);
+        unsigned n1, n2; const QmEdge *e1 = shape65_edges(bf, key, xs, &n1), *e2 = shape65_edges(tf, key, xs, &n2);
+        const int seq = a->sh.n == x->sh.n && !memcmp(a->sh.c, x->sh.c, sizeof(AotCycle) * a->sh.n);
+        if (ov) { ovk++; CHECK(seq && shape65_lookup(tf, key, xs)->sh.n != a->sh.n, "op %02x mode %u xs %u: fpga's override key has bsnes's sequence", op, mode, xs); }
+        else { same++; CHECK(seq && n1 == n2 && !memcmp(e1, e2, n1 * sizeof *e1) && shape65_length(bf, key, xs) == shape65_length(tf, key, xs), "op %02x mode %u xs %u: bsnes behavior + fpga timing is the fpga entry", op, mode, xs); }
+      }
+    }
+    CHECK(ovk > 0 && same > ovk, "fpga's behavior-override keys %u, the others %u", ovk, same);
+  }
   unsigned nb = 0;
   for (unsigned op = 0; op < 256; op++) for (unsigned mode = 0; mode < 5; mode++) for (unsigned xs = 0; xs < 8; xs++) {
     const uint32_t key = S65_KEY(op, mode, S65_CLS_INSN, 0);

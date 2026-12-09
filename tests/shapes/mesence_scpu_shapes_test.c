@@ -32,7 +32,20 @@ int main(void) {
   if (!me) return 1;
   const Shape65Table *tm = shape65_for(me), *tb = shape65_for(b), *tf = shape65_for(f);
   expect(me->n_insn_overrides == 4, "four named overrides, got %u", me->n_insn_overrides);
-  expect(shape65_shared_storage(tb) == shape65_shared_storage(tf) && shape65_shared_storage(tm) != shape65_shared_storage(tb), "bsnes and fpga share the base; mesence has its own copy");
+  {   /* bsnes and fpga share the base except fpga's own behavior-override keys (FPGA_WAI_THREE_INTERNALS: WAI; user decision 2026-12-09); mesence has its own copy */
+    unsigned diff = 0;
+    for (unsigned op = 0; op < 256; op++) for (unsigned mode = 0; mode < 5; mode++) {
+      int ov = 0;
+      for (unsigned i = 0; i < f->n_insn_overrides; i++) { const S65Override *o = &f->insn_overrides[i];
+        if (o->axis == S65_OV_BEHAVIOR && (o->modes >> mode & 1u)) for (unsigned k = 0; k < o->nops; k++) ov |= o->ops[k] == op; }
+      if (ov) continue;
+      for (unsigned xs = 0; xs < 8; xs++) {
+        const S65Shape *x = shape65_lookup(tb, S65_KEY(op, mode, S65_CLS_INSN, 0), xs), *y = shape65_lookup(tf, S65_KEY(op, mode, S65_CLS_INSN, 0), xs);
+        diff += !(x->sh.n == y->sh.n && x->used == y->used && !memcmp(x->sh.c, y->sh.c, sizeof(AotCycle) * x->sh.n));
+      }
+    }
+    expect(diff == 0 && shape65_shared_storage(tm) != shape65_shared_storage(tb), "bsnes and fpga share the base except fpga's override keys (%u differ); mesence has its own copy", diff);
+  }
 
   /* (A) every key against the model */
   uint64_t h = 1469598103934665603ull; unsigned ndiff = 0, nvar = 0, nkeys = 0;
@@ -92,8 +105,8 @@ int main(void) {
   }
   expect(me->insn_overrides[0].needs && me->insn_overrides[3].needs && !me->insn_overrides[1].needs, "interpreter-dependent overrides say what they need");
 
-  /* (E) the two older models are untouched */
-  expect(shape65_hash(tb) == 0xd43f0132abef46e1ull && shape65_hash(tf) == 0x198a531e4030c7c2ull, "bsnes %016llx fpga %016llx unchanged", (unsigned long long)shape65_hash(tb), (unsigned long long)shape65_hash(tf));
+  /* (E) the bsnes table is untouched; fpga re-pinned 2026-12-09 (was 0x198a531e4030c7c2) for FPGA_WAI_THREE_INTERNALS (user decision) */
+  expect(shape65_hash(tb) == 0xd43f0132abef46e1ull && shape65_hash(tf) == 0x758ab88619279621ull, "bsnes %016llx fpga %016llx unchanged", (unsigned long long)shape65_hash(tb), (unsigned long long)shape65_hash(tf));
   /* (F) pin: the cycle-list hash of the mesence table */
   printf("mesence 65816 cycle lists: %u keys, %u differ from bsnes, hash %016llx\n", nkeys, ndiff, (unsigned long long)h);
   expect(h == MESENCE_CYCLE_HASH, "cycle-list hash %016llx (pinned %016llx)", (unsigned long long)h, (unsigned long long)MESENCE_CYCLE_HASH);

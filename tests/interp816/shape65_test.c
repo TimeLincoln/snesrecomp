@@ -25,7 +25,7 @@
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 
 #define GOLDEN_BSNES 0xd43f0132abef46e1ull   /* pinned below: update only when interp816's cycle sequences or the model's rules change on purpose */
-#define GOLDEN_FPGA  0x198a531e4030c7c2ull
+#define GOLDEN_FPGA  0x758ab88619279621ull   /* re-pinned 2026-12-09 (was 0x198a531e4030c7c2): FPGA_WAI_THREE_INTERNALS, WAI = fetch + three internal cycles (user decision) */
 
 static unsigned g_fail;
 #define CHECK(c) do { if (!(c)) { g_fail++; if (g_fail <= 40) printf("    FAIL line %d: %s\n", __LINE__, #c); } } while (0)
@@ -90,6 +90,13 @@ static unsigned check_table(const Shape65Table *t, unsigned trials) {
         }
         checks++;
         const S65Shape *s = shape65_lookup(t, S65_KEY(op, mode, S65_CLS_INSN, 0), extras);
+        if (op == 0xcb && s && t == shape65_for(shape_model_find("fpga"))) {
+            /* fpga WAI (FPGA_WAI_THREE_INTERNALS, user decision 2026-12-09): the table has one internal cycle more than interp816 records (fetch, two idles); the core
+             * pads it (core_scpu_step), the mirror of mesence's drop. The recorded cycles are the table's first ones; the padded one is internal. */
+            if ((unsigned)used != r.n || s->used != r.n + 1u || s->sh.c[r.n].kind != AOT_CY_INTERNAL) { CHECK(!"count"); continue; }
+            for (unsigned i = 0; i < r.n; i++) if (kind_type(s->sh.c[i].kind) != r.ev[i].type) { CHECK(!"cycle type"); break; }
+            continue;
+        }
         if (!s || s->sh.n != r.n || (unsigned)used != r.n || s->used != r.n) { CHECK(!"count"); continue; }
         for (unsigned i = 0; i < s->sh.n; i++) if (kind_type(s->sh.c[i].kind) != r.ev[i].type) { CHECK(!"cycle type"); break; }
         AotAccess data[AOT_SHAPE_MAX_CYCLES], stack[AOT_SHAPE_MAX_CYCLES]; memset(data, 0, sizeof data); memset(stack, 0, sizeof stack);
@@ -188,10 +195,26 @@ static void check_edges(const Shape65Table *tb, const Shape65Table *tf) {
     /* the refresh at a write's end carries the before-access flag, only under bsnes */
     unsigned fl = 0; for (unsigned i = 0; i < nb; i++) if (eb[i].offset == 32 && (eb[i].cut_mask & BIT_REF) && (eb[i].flags & QM_EDGE_BEFORE_ACCESS)) fl = 1;
     CHECK(fl);
-    /* the two references differ, only in the table's rules: the hashes differ, the cycle lists are the same storage */
+    /* the two references differ in the table's rules and in fpga's own behavior overrides (FPGA_WAI_THREE_INTERNALS: WAI is FIII; user decision 2026-12-09): the
+     * hashes differ; the cycle lists are bsnes's except at the override keys, and fpga has the one shape more (FIII) */
     CHECK(shape65_hash(tb) != shape65_hash(tf));
-    CHECK(shape65_shared_storage(tb) == shape65_shared_storage(tf));
-    CHECK(shape65_ndistinct(tb) == shape65_ndistinct(tf));
+    {
+      const ShapeModel *mf = shape_model_find("fpga");
+      unsigned ovk = 0, diff = 0;
+      for (unsigned op = 0; op < 256; op++) for (unsigned mode = 0; mode < AOT_MODES; mode++) {
+        int ov = 0;
+        for (unsigned i = 0; i < mf->n_insn_overrides; i++) { const S65Override *o = &mf->insn_overrides[i];
+          if (o->axis == S65_OV_BEHAVIOR && (o->modes >> mode & 1u)) for (unsigned k = 0; k < o->nops; k++) ov |= o->ops[k] == op; }
+        for (unsigned xs = 0; xs < 8; xs++) {
+          const S65Shape *x = shape65_lookup(tb, S65_KEY(op, mode, S65_CLS_INSN, 0), xs), *y = shape65_lookup(tf, S65_KEY(op, mode, S65_CLS_INSN, 0), xs);
+          const int same = x->sh.n == y->sh.n && x->used == y->used && !memcmp(x->sh.c, y->sh.c, sizeof(AotCycle) * x->sh.n);
+          if (ov) ovk++; else diff += !same;
+        }
+      }
+      CHECK(ovk == 5 * 8 && diff == 0);
+      CHECK(shape65_shared_storage(tb) != shape65_shared_storage(tf));   /* fpga's overrides are applied to its own copy */
+      CHECK(shape65_ndistinct(tf) == shape65_ndistinct(tb) + 1);
+    }
     /* the interrupt entries are entries of their own, WAI/STP idle entries are one internal cycle (one wait cycle) */
     CHECK(shape65_lookup(tb, S65_KEY(0, 1, S65_CLS_IRQ, 0), 0)->sh.n == 8 && shape65_lookup(tb, S65_KEY(0, 1, S65_CLS_WAI_IDLE, 0), 0)->sh.n == 1);
     {   /* a wait cycle has the model's rows of an internal cycle: an interrupt end row (sampled at its start under bsnes) and the refresh at its end */

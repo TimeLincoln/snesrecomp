@@ -42,11 +42,16 @@ def test_cycle_counts_are_bus_cycle_counts(facts):
 
 
 def test_behavior_variant_keys(facts):
-    # 314 today: every one is bsnes/fpga vs mesence; bsnes and fpga are always in the same group (spec 6.2g, emitter-inventory piece 3)
+    # 314 today: every one is bsnes/fpga vs mesence; bsnes and fpga are in the same group (spec 6.2g, emitter-inventory piece 3) except WAI,
+    # fpga's own behavior override (FPGA_WAI_THREE_INTERNALS, FIII; user decision 2026-12-09): WAI's keys were already variants (mesence F),
+    # now with three groups (bsnes FII, fpga FIII, mesence F), so the count stays
     assert len(facts.variants) == 314
     i_b, i_f = [m.name for m in facts.models].index("bsnes"), [m.name for m in facts.models].index("fpga")
     for (key, extras), groups in facts.variants.items():
-        assert groups[i_b] == groups[i_f] == 0 and max(groups) >= 1
+        if key & 0xFF == 0xCB and (key >> 11) & 7 == 0:
+            assert len(set(groups)) == 3 and groups[i_b] == 0
+        else:
+            assert groups[i_b] == groups[i_f] == 0 and max(groups) >= 1
     # the E-mode RMW8 dummy write: INC abs (EE) in emulation mode, every extras combination
     for x in range(8):
         assert (sf.s65_key(0xEE, 0), x) in facts.variants
