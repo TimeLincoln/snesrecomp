@@ -72,4 +72,5 @@ static const ShapeCutRule k_mesence_rules[] = {
 static ShapeModel k_mesence = { "mesence", k_mesence_bus, sizeof k_mesence_bus / sizeof k_mesence_bus[0], 6, k_mesence_rules, sizeof k_mesence_rules / sizeof k_mesence_rules[0],
                          "experimental; referee: MesenCE (nesdev-org/MesenCE 7756516, Core/SNES/, behavior only, never copied). Built from MesenCE's source, not verified against hardware, "
                          "bsnes or the fpga core; every difference from bsnes is a behavior override or timing data, listed in facts/mesence-conformance.md",
-                         0, SHM_F_EXPERIMENTAL, "MesenCE", k_mesence_insn, sizeof k_mesence_insn / sizeof k_mesence_insn[0], 2 /* dummy_write_starts: SnesCpu.cpp:98-111 */ };
+                         0, SHM_F_EXPERIMENTAL, "MesenCE", k_mesence_insn, sizeof k_mesence_insn / sizeof k_mesence_insn[0], 2 /* dummy_write_starts: SnesCpu.cpp:98-111 */,
+                         0, 0 /* stopped: one internal cycle */ };

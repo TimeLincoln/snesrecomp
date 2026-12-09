@@ -84,8 +84,8 @@ int main(void) {
     { QM_EVENT_NMI, SHP_CHK_UNIT_END | SHP_SAMPLE_CYCLES(0) | SHP_LOCK_DEFER, 0, K },
     { QM_EVENT_NMI_ENABLE, SHP_CHK_UNIT_END | SHP_SAMPLE_CYCLES(1) | SHP_LOCK_DEFER, 0, K },
     { QM_EVENT_HALT_HDMA, SHP_CHK_END | SHP_LOCKS_START, 1, K } };
-  ShapeModel mp = { "kinds_plain", NULL, 0, 6, plain, 3, "", NULL, 0, NULL, NULL, 0, 0 };
-  ShapeModel ml = { "kinds_locked", NULL, 0, 6, locked, 4, "", NULL, 0, NULL, NULL, 0, 0 };
+  ShapeModel mp = { "kinds_plain", NULL, 0, 6, plain, 3, "", NULL, 0, NULL, NULL, 0, 0, 0, 0 };
+  ShapeModel ml = { "kinds_locked", NULL, 0, 6, locked, 4, "", NULL, 0, NULL, NULL, 0, 0, 0, 0 };
   run_case(&mp, QM_EVENT_IRQ, 1, 1, 0); run_case(&mp, QM_EVENT_NMI, 0, 1, 0); run_case(&mp, QM_EVENT_NMI_ENABLE, 0, 2, 0);
   run_case(&ml, QM_EVENT_IRQ, 1, 1, 1); run_case(&ml, QM_EVENT_NMI, 0, 1, 1); run_case(&ml, QM_EVENT_NMI_ENABLE, 0, 2, 1);
   CHECK(shape_model_halt_locks(&ml, QM_EVENT_HALT_HDMA) && !shape_model_halt_locks(&ml, QM_EVENT_HALT_REFRESH) && !shape_model_halt_locks(&mp, QM_EVENT_HALT_HDMA), "the halt kinds that lock a start are data");

@@ -143,8 +143,10 @@ int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const
   memset(u, 0, sizeof *u);
   if (n > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: too many cycles for a unit"); return 0; }
   uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
+  /* an internal cycle: the timing model's, except a stopped step (STP_IDLE), whose length is the table entry's (ShapeModel.stop_clocks: MesenCE 4) */
+  const unsigned ic = ((key >> 11) & 7) == S65_CLS_STP_IDLE ? shape65_internal_clocks(c->table, key, extras) : c->model->internal_clocks;
   for (unsigned i = 0; i < n; i++) {
-    len[i] = (uint8_t)(type[i] == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, addr[i], fast ? fast[i] : c->fast));
+    len[i] = (uint8_t)(type[i] == CORE_ACC_IDLE ? ic : shape_bus_clocks(c->model, addr[i], fast ? fast[i] : c->fast));
     u->cyc[i].type = type[i]; u->cyc[i].addr = addr[i]; u->cyc[i].len = len[i]; u->cyc[i].fast = (uint8_t)((fast ? fast[i] : c->fast) != 0); total += len[i];
   }
   u->ncyc = n; u->owner = c;
