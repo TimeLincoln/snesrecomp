@@ -5,6 +5,8 @@
  *             direct-page wraps included, on each behavior model: all of it compiled
  *   hand-back the tiers hand over to each other at every instruction edge, both ways, and every exit path of the compiled code hands back at
  *             the right edge with the interpreter's state and log (designs/new-emitter.md §5); the bridge's hand-overs fail loudly or refuse
+ *   merged    the compiled tier publishing blocks merged (one log entry per block): equal span by span (ih_tier_compare_spans) on every pair, mixed at
+ *             every edge both ways, opcode coverage; the bridge refuses a block it cannot cut exactly
  *   planted   the comparison catches a planted difference of each kind (a length, a start, an address, an access type, a dropped or extra cycle, a register, a
  *             flag, an edge clock, a bus value, the idleIRQ variant flag) at the first, a middle and the last position, and reports it at that position */
 #include <stdio.h>
@@ -245,6 +247,83 @@ static int opcode_coverage(const IhTierBackend *ref, const IhTierBackend *cmp) {
   return rc;
 }
 
+/* ---- merged block publication (spec 5.4): the tiers agree span by span (ih_tier_compare_spans), mixed runs included, and the bridge's refusals ---- */
+static int span_run(IhCount *cnt, const IhTierBackend *ref, const IhTierBackend *cmp, const IhProgram *p, const char *what) {
+  IhTrace a, b; IhDiff d;
+  ref->run(ref, p, &a); cmp->run(cmp, p, &b);
+  ih_tier_compare_spans(&a, &b, &d);
+  IH_EXPECT(cnt, !d.differs, "%s [%s x %s] %s: spans differ: %s", p->name, p->behavior, p->timing, what, d.what);
+  ih_trace_free(&a); ih_trace_free(&b);
+  return !d.differs;
+}
+static void bridge_block_refusals(IhCount *cnt) {
+  /* k 0: an IRQ (level) pending and a halt due inside the block: refused. k 1: an IRQ due inside the block, a member that changes I, the flag not handed:
+   * refused. k 2: the same block, nothing pending: published. Refused = 0 and nothing published (the caller publishes the members one by one). */
+  for (int k = 0; k < 3; k++) {
+    Ih *h = ih_new("bsnes", "bsnes"); ih_reset(h);
+    static const uint8_t code[] = { 0x58, 0xea, 0xea, 0xea };
+    ih_load(h, 0x808000, code, sizeof code);
+    IhRegs r = start_regs(); r.i = true; ih_set_regs(h, &r);
+    if (k == 0) { ih_script_irq(h, 5000, 1); ih_script_halt(h, IH_HALT_REFRESH, 10, 0); }
+    if (k == 1) ih_script_irq(h, 20, 1);
+    CoreBridge b; core_bridge_init(&b, ih_sched(h), ih_member(h), ih_scpu(h));
+    QmBlockMember mem[4];
+    for (unsigned i = 0; i < 4; i++) mem[i] = (QmBlockMember){ S65_KEY(code[i], 0, S65_CLS_INSN, 0), 0x808000 + i, 0 };
+    QmBlockDef def = { QM_BLK_AOT_ROM, QM_BLKV_NONE, 0, mem, 4 };
+    QmBlockUnit blk; QmEdge edge[128];
+    const size_t before = ih_scpu(h)->log.count;
+    const uint64_t end = core_bridge_publish_block(&b, &blk, &def, edge, 128);
+    if (k < 2) IH_EXPECT(cnt, end == 0 && ih_scpu(h)->log.count == before, "%s: the block was not refused", k ? "an IRQ due inside, a member that changes I" : "an IRQ and a halt pending");
+    else IH_EXPECT(cnt, end != 0, "a block with nothing pending: refused");
+    ih_free(h);
+  }
+}
+static int merged_groups(const IhTierBackend *ref, const IhTierBackend *cmp) {
+  static const char *const pairs[][2] = { { "bsnes", "bsnes" }, { "fpga", "fpga" }, { "bsnes", "fpga" }, { "fpga", "bsnes" }, { "bsnes", "mesence" }, { "mesence", "mesence" } };
+  static const int modes[5][3] = { { 1, 1, 1 }, { 0, 1, 1 }, { 0, 0, 1 }, { 0, 1, 0 }, { 0, 0, 0 } };
+  int rc = 0;
+  for (unsigned pi = 0; pi < sizeof pairs / sizeof *pairs; pi++) {
+    if (!strcmp(pairs[pi][0], "mesence") && !ih_have_mesence_behavior()) continue;
+    IhCount cnt = { 0, 0 };
+    ih_compiled_reset_stats();
+    IhProgram pr[NPROG]; make_programs(pr, pairs[pi][0], pairs[pi][1]);
+    for (unsigned i = 0; i < NPROG; i++) {
+      ih_compiled_set_mix((IhMix){ IH_MIX_NONE, 0, 1 });
+      span_run(&cnt, ref, cmp, &pr[i], "merged");
+      for (int dir = 0; dir < 2; dir++) {
+        unsigned bad = 0;
+        for (unsigned at = 0; at <= pr[i].nsteps; at += 1) {
+          ih_compiled_set_mix((IhMix){ dir ? IH_MIX_INTERP_FIRST : IH_MIX_COMPILED_FIRST, at, 1 });
+          IhTrace a, b; IhDiff d;
+          ref->run(ref, &pr[i], &a); cmp->run(cmp, &pr[i], &b);
+          ih_tier_compare_spans(&a, &b, &d);
+          if (d.differs && bad++ < 2) IH_DEPART(&cnt, "%s [%s x %s] merged, %s at edge %u: %s", pr[i].name, pairs[pi][0], pairs[pi][1], dir ? "interpreted -> compiled" : "compiled -> interpreted", at, d.what);
+          else IH_EXPECT(&cnt, !d.differs, "%s: merged mixed run differs", pr[i].name);
+          ih_trace_free(&a); ih_trace_free(&b);
+        }
+      }
+    }
+    for (unsigned md = 0; md < 5; md++)
+      for (int dl = 0; dl < 2; dl++) {
+        unsigned ninsn;
+        IhProgram p = cover_program(modes[md][0], modes[md][1], modes[md][2], dl ? 0x0123 : 0, pairs[pi][0], pairs[pi][1], &ninsn);
+        ih_compiled_set_mix((IhMix){ IH_MIX_NONE, 0, 1 });
+        span_run(&cnt, ref, cmp, &p, "merged opcode coverage");
+      }
+    ih_compiled_set_mix((IhMix){ IH_MIX_NONE, 0, 0 });
+    const IhCompiledStats *st = ih_compiled_stats();
+    IH_EXPECT(&cnt, st->blocks > 0 && st->block_members > st->blocks, "no block was published merged (%llu blocks)", (unsigned long long)st->blocks);
+    printf("  merged: %llu blocks (%llu members), %llu refused, %llu demoted\n", (unsigned long long)st->blocks, (unsigned long long)st->block_members,
+           (unsigned long long)st->refused, (unsigned long long)st->demoted);
+    ih_report("tier merged blocks (spans, mixed at every edge, opcode coverage)", pairs[pi][0], pairs[pi][1], &cnt);
+    rc |= cnt.departures != 0;
+  }
+  IhCount cnt = { 0, 0 };
+  bridge_block_refusals(&cnt);
+  ih_report("tier merged blocks: bridge refusals", "bsnes", "bsnes", &cnt);
+  return rc | (cnt.departures != 0);
+}
+
 static int run_one(const IhTierBackend *be, const IhProgram *p, IhTrace *t) { return be->run(be, p, t); }
 
 int main(void) {
@@ -278,6 +357,7 @@ int main(void) {
 
   if (!cmp->is_stub) rc |= opcode_coverage(ref, cmp);
   if (!cmp->is_stub) rc |= hand_back(ref, cmp);
+  if (!cmp->is_stub) rc |= merged_groups(ref, cmp);
 
   /* planted */
   {

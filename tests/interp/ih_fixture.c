@@ -147,7 +147,7 @@ static void snap(Ih *h, uint32_t pc24) {
   IhPoint *p = &h->pt[h->npt++];
   p->regs = ih_regs(h); p->clock = core_log_clock(&h->c.log); p->nentries = (unsigned)h->c.log.count; p->nbus = (unsigned)h->nrec;
   p->pc24 = pc24; p->key = h->c.last_key; p->extras = h->c.last_extras; p->variant = h->c.variant;
-  p->irq_wanted = h->c.cpu->irqWanted; p->nmi_wanted = h->c.cpu->nmiWanted;
+  p->irq_wanted = h->c.cpu->irqWanted; p->nmi_wanted = h->c.cpu->nmiWanted; p->partial = 0;
 }
 IhRegs ih_regs(const Ih *h) {
   const Interp816 *c = h->c.cpu;
@@ -221,6 +221,8 @@ int ih_step(Ih *h) {
 CoreSched *ih_sched(Ih *h) { return &h->s; }
 CoreScpu *ih_scpu(Ih *h) { return &h->c; }
 CoreMember *ih_member(Ih *h) { return &h->s.member[0]; }
+void ih_sync_log(Ih *h) { convert_new(h); }
+void ih_mark_partial(Ih *h) { if (h->npt) h->pt[h->npt - 1].partial = 1; }
 int ih_run(Ih *h, unsigned n) { for (unsigned i = 0; i < n; i++) if (!ih_step(h)) return 0; return 1; }
 int ih_run_until(Ih *h, uint64_t clock) { while (core_log_clock(&h->c.log) < clock) if (!ih_step(h)) return 0; return 1; }
 

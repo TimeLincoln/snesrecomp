@@ -43,6 +43,10 @@ typedef struct IhDiff { int differs; char what[480]; unsigned entry, point; } Ih
 /* Compares a (the reference tier) with b. differs = 0 when the logs agree entry by entry (start, length, address, access type, kind, event flag), the bus
  * accesses agree (type, address, value), and every instruction edge agrees (registers and flags, clock, entries logged, shape entry, idleIRQ variant). */
 int ih_tier_compare(const IhTrace *a, const IhTrace *b, IhDiff *d);
+/* The comparison for b published with merged blocks (one log entry per block, spec 5.4): the bus accesses agree; every instruction edge agrees in
+ * registers, PB:PC and lines; the edges b published at (not partial) agree in clock; the event entries (halts) agree in start, length and kind; the
+ * logs end at the same clock and hold the same cycle time (the sum of the instruction entries' lengths). */
+int ih_tier_compare_spans(const IhTrace *a, const IhTrace *b, IhDiff *d);
 
 typedef enum IhPlantKind { IH_PLANT_NONE = 0, IH_PLANT_LENGTH, IH_PLANT_START, IH_PLANT_ADDR, IH_PLANT_TYPE, IH_PLANT_DROP, IH_PLANT_EXTRA, IH_PLANT_REG, IH_PLANT_FLAG,
                            IH_PLANT_POINT_CLOCK, IH_PLANT_BUSVALUE, IH_PLANT_VARIANT, IH_PLANT_COUNT } IhPlantKind;

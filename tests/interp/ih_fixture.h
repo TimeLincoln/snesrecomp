@@ -39,6 +39,7 @@ typedef struct IhPoint {      /* the CPU at an instruction edge */
   uint32_t key; unsigned extras;   /* the shape entry that unit used (core_scpu last_key / last_extras) */
   uint8_t variant;            /* the unit was re-formed as the idleIRQ variant */
   uint8_t irq_wanted, nmi_wanted;  /* the lines at the CPU after the step */
+  uint8_t partial;            /* a member inside a block published merged, before the block's publication: clock and log sizes are not the edge's */
 } IhPoint;
 
 typedef enum IhHalt { IH_HALT_REFRESH = 0, IH_HALT_HDMA_LINE, IH_HALT_HDMA_INIT, IH_HALT_DMA } IhHalt;
@@ -80,6 +81,8 @@ int ih_step_end(Ih *h);
 CoreSched *ih_sched(Ih *h);
 CoreScpu *ih_scpu(Ih *h);
 CoreMember *ih_member(Ih *h);
+void ih_mark_partial(Ih *h);
+void ih_sync_log(Ih *h);                   /* convert log entries published after the last step's end (a merged block flushed at an exit) */               /* the last point is inside a merged block (IhPoint.partial) */
 int ih_run_until(Ih *h, uint64_t clock);
 
 unsigned ih_nentries(const Ih *h);

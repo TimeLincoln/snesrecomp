@@ -32,7 +32,7 @@
 
 #define IH_ENTRY_CAP(nsteps) ((nsteps) * 64u + 4096u)
 typedef struct ModCache { uint64_t hash; uint32_t entry; void *dl; const CeModule *mod; } ModCache;
-static ModCache g_cache[64]; static unsigned g_ncache;
+static ModCache g_cache[1024]; static unsigned g_ncache;   /* one per distinct window and entry state of a test process */
 static IhMix g_mix = { IH_MIX_NONE, 0, 0 };
 static IhCompiledStats g_stats;
 static char g_last_err[300];
@@ -88,6 +88,7 @@ static void hook(void *ctx, int phase, uint32_t pc24) {
   r->steps++;
   g_stats.compiled_steps++;
   if (!ih_step_end(r->h)) r->failed = 1;
+  if (r->x->merged) ih_mark_partial(r->h);   /* inside a block published merged: its clock is the block's, later */
   /* a guard: a run that does not stop fails loudly instead of growing the log (every step publishes at most a few dozen entries) */
   if (ih_nentries(r->h) > IH_ENTRY_CAP(r->nsteps)) { snprintf(g_last_err, sizeof g_last_err, "compiled run exceeded %u log entries", IH_ENTRY_CAP(r->nsteps)); r->failed = 1; }
   if (r->failed || r->steps >= r->limit) { r->x->stop = 1; r->x->limit = 0; }
@@ -124,6 +125,8 @@ int ih_compiled_drive(Ih *h, const CeModule *mod, unsigned nsteps, IhMix mix, Ce
     r.steps++;
     g_stats.interp_steps++;
   }
+  ih_sync_log(h);   /* a merged block flushed at the last exit was published after the last step's end */
+  g_stats.blocks += x->st.blocks; g_stats.block_members += x->st.block_members; g_stats.refused += x->st.refused; g_stats.demoted += x->st.demoted;
   if (st) *st = x->st;
   ce_unbind(x);
   free(x);

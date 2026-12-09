@@ -10,7 +10,7 @@ typedef struct IhMix { IhMixKind kind; unsigned at; int blocks; } IhMix;   /* th
                                                                          * publication of blocks entered at their head (else instruction by instruction) */
 void ih_compiled_set_mix(IhMix m);
 
-typedef struct IhCompiledStats { uint64_t compiled_steps, interp_steps, no_entry, exits[CE_EXIT_COUNT]; } IhCompiledStats;
+typedef struct IhCompiledStats { uint64_t compiled_steps, interp_steps, no_entry, exits[CE_EXIT_COUNT], blocks, block_members, refused, demoted; } IhCompiledStats;
 const IhCompiledStats *ih_compiled_stats(void);
 void ih_compiled_reset_stats(void);
 const char *ih_compiled_error(void);
