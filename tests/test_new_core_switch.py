@@ -34,3 +34,13 @@ def test_core_units_are_empty_without_the_switch(tmp_path):
                         '-Irunner/src/core', str(src), '-o', str(obj)], cwd=ROOT, check=True)
         out = subprocess.run(['nm', '--defined-only', str(obj)], capture_output=True, text=True, check=True).stdout
         assert out.strip() == '', f'{src.name} defines symbols without SNESRECOMP_NEW_CORE: {out}'
+
+
+def test_desktop_host_exports_the_compiled_glue_under_the_switch():
+    """`<title> --new-core-run --module PATH ROM` (the session, host_main.c) loads a compiled module that resolves the glue (ce_*) in the
+    executable, as tools/newcore_build.py's core_run_cli exports it: the desktop host's link exports it when the core is built in (ELF)."""
+    fn = re.search(r'function\(snesrecomp_target_desktop_host target\)(.*?)\nendfunction\(\)', CMAKE, re.S)
+    assert fn, 'no snesrecomp_target_desktop_host'
+    m = re.search(r'if\(SNESRECOMP_NEW_CORE\b[^)]*\)(.*?)endif\(\)', fn.group(1), re.S)
+    assert m, 'the desktop host has no SNESRECOMP_NEW_CORE link step'
+    assert '--export-dynamic-symbol=ce_*' in m.group(1)

@@ -25,9 +25,11 @@
 #include "core_run.h"
 #include "core_video.h"
 
+#ifndef CORE_VIDEO_TEST_NO_STUBS   /* tests/host/new_core_session_test.c links the host, which has these */
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 void RtlApuLock(void) {}
 void RtlApuUnlock(void) {}
+#endif
 static int g_fail;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
 

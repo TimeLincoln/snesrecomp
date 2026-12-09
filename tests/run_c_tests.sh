@@ -1120,6 +1120,36 @@ else
     "$OUT/gpu_compiled_test"
 fi
 
+echo "=== host video: the new core's session in the desktop host (SDL offscreen; designs/host-video.md step B) ==="
+# host_main.c's NewCoreSessionMain on the synthetic ROM of tests/core/video_test.c: the field picture, rendering on vs off, headless capture.
+# Needs SDL and OpenGL (the host links its GL presenter); skipped where they are absent. No window on screen, no audio device.
+NCS_CORE="$ROOT/runner/src/core"
+NCS_SHP="$ROOT/runner/src/snes/shapes"
+sed -n '/^uint32_t cpu_region_speed/,/^}/p' "$ROOT/runner/src/cpu_state.c" | sed '1i #include <stdint.h>\nint g_memsel;' > "$OUT/ncs_region_speed.c"
+NCS_SDL=""
+if pkg-config --exists sdl3 2>/dev/null; then NCS_SDL="sdl3"; NCS_BACKEND="-DSNESRECOMP_SDL3=1"
+elif pkg-config --exists sdl2 2>/dev/null; then NCS_SDL="sdl2"; NCS_BACKEND=""; fi
+if [ -n "$NCS_SDL" ] && pkg-config --exists gl 2>/dev/null; then
+    NCS_INC=(-I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$NCS_CORE" -I "$ROOT/runner/src/snes/queue" -I "$ROOT/runner/src/desktop" -I "$ROOT/tests/dma"
+             -I "$ROOT/third_party" -I "$ROOT/third_party/gl_core")
+    for d in "$ROOT"/external/shared-cores/*/include; do [ -d "$d" ] && NCS_INC+=(-I "$d"); done
+    NCS_D="$ROOT/runner/src/desktop"
+    # shellcheck disable=SC2046
+    "$CC" -std=gnu11 -O1 -w -ffunction-sections -fdata-sections -DSNESRECOMP_NEW_CORE=1 -DSDL_MAIN_HANDLED $(pkg-config --cflags "$NCS_SDL") $NCS_BACKEND "${NCS_INC[@]}" \
+        "$ROOT/tests/host/new_core_session_test.c" "$NCS_CORE"/core_*.c \
+        "$NCS_D/opengl.c" "$NCS_D/glsl_shader.c" "$NCS_D/hd_gpu.c" "$ROOT/third_party/gl_core/gl_core_3_1.c" \
+        "$NCS_D/host_clock.c" "$NCS_D/frame_views.c" "$NCS_D/secondary_views.c" "$NCS_D/presentation_history.c" "$NCS_D/config.c" \
+        "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
+        "$NCS_SHP/shape_registry.c" "$NCS_SHP/dma_shape.c" "$NCS_SHP/scpu_dma_shapes.c" "$NCS_SHP/halt_shapes.c" "$NCS_SHP/bus_timing.c" "$NCS_SHP/dev_shape.c" "$NCS_SHP/scpu_timing.c" "$NCS_SHP/apu_timing.c" \
+        "$NCS_SHP/source_summary.c" "$NCS_SHP/device_use.c" "$NCS_SHP/fx3_shapes.c" "$NCS_SHP/fx3_dev_timing.c" \
+        "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" "$OUT/ncs_region_speed.c" \
+        "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/new_core_session_test" $GC_SECTIONS_LINKER $STUB_WINS \
+        "$RLIB_CORE" $(pkg-config --libs "$NCS_SDL" gl) -lm -ldl
+    env -u DISPLAY -u WAYLAND_DISPLAY SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy "$OUT/new_core_session_test"
+else
+    echo "  (skipped: no SDL2/SDL3 or OpenGL pkg-config)"
+fi
+
 echo "=== interp harness: conformance of the S-CPU (core_scpu on interp816) against the bsnes reference, every behavior x timing pair ==="
 IH_SRC="$ROOT/runner/src/core"; IH_SHP="$ROOT/runner/src/snes/shapes"
 # the S-CPU core without the board (core_board/core_ppu/core_apu link the cart, PPU and APU leaves; core_run builds the board): the harness drives core_scpu on synthetic memory
