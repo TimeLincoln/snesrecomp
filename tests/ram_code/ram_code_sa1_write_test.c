@@ -6,7 +6,7 @@
 
 uint32_t snes_saveload_get_version(void) { return 15; }
 /* sha256.c (linked for tier2_capture.c) hashes through the mod core, which this harness does not link; no hash is used here. */
-int rmod_sha256_bytes(const void *data, size_t size, uint8_t out[32]) { (void)data; (void)size; memset(out, 0, 32); return 0; }
+__attribute__((weak)) int rmod_sha256_bytes(const void *data, size_t size, uint8_t out[32]) { (void)data; (void)size; memset(out, 0, 32); return 0; }
 
 static int fails;
 static void check(int condition, const char *text) {
