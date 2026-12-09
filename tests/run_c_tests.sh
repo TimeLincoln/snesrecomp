@@ -447,6 +447,14 @@ echo "=== interp816 decode at the start of an instruction (cycles known before i
 "$OUT/decode_start_test"
 "$OUT/aot_cycle_shapes_test"
 
+echo "=== interp816 vs bsnes: bus sequence, addresses, values, registers (every opcode, every mode) ==="
+"$CC" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -Wno-unused-parameter -O1 \
+    -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/interp816/interp_bsnes_conformance_test.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    -o "$OUT/interp_bsnes_conformance_test"
+"$OUT/interp_bsnes_conformance_test"
+
 echo "=== DSP-1 bus/core shell ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
@@ -692,6 +700,18 @@ echo "=== lazy coprocessor sync, per chip ==="
     -o "$OUT/sa1_timing_test"
 SNESRECOMP_SA1_TIMING=accurate "$OUT/sa1_timing_test"
 SNESRECOMP_SA1_TIMING=fast "$OUT/sa1_timing_test"
+
+echo "=== SA-1 interrupt entry log (pinned per timing model) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/sa1/sa1_interrupt_entry_test.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
+    -o "$OUT/sa1_interrupt_entry_test"
+SNESRECOMP_SA1_TIMING=accurate "$OUT/sa1_interrupt_entry_test"
+SNESRECOMP_SA1_TIMING=fast "$OUT/sa1_interrupt_entry_test"
+SNESRECOMP_SA1_TIMING=hybrid "$OUT/sa1_interrupt_entry_test"
 
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \

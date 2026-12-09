@@ -63,6 +63,9 @@ static bool probe_shape(Interp816 *cpu, Probe *p, uint8_t opcode, unsigned mode,
                         AotShape *out, bool *taken_out) {
     memset(p, 0, sizeof *p);
     p->code[0] = opcode; p->code[1] = 0xfe; p->code[2] = 0x12; p->code[3] = 0x41;
+    /* A short branch: with `cross` its target is on the previous page (-3 from the next instruction's address 0x9002 is
+     * 0x8fff), else on the same page (-2); a taken branch in emulation mode costs one more cycle when it crosses. */
+    if ((opcode & 0x1fu) == 0x10u || opcode == 0x80u) p->code[1] = cross ? 0xfd : 0xfe;
     memset(cpu, 0, sizeof *cpu);
     cpu->mem = p; cpu->read = probe_read; cpu->write = probe_write; cpu->idle = probe_idle;
     cpu->read_word = probe_read_word; cpu->write_word = probe_write_word;

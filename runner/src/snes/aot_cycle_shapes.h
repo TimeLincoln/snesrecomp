@@ -48,7 +48,8 @@ typedef struct {
 /* Dynamic extras (the clocks the emitter charges with cpu_add_aot_master_cycles); each may add or move internal cycles. */
 enum {
     AOT_X_DL    = 1,  /* D.l != 0 (any direct page mode) */
-    AOT_X_CROSS = 2,  /* abs,X / abs,Y / (dp),Y read crossed a page (no effect on writes or when index is 16-bit) */
+    AOT_X_CROSS = 2,  /* abs,X / abs,Y / (dp),Y read crossed a page (no effect on writes or when index is 16-bit); a taken branch
+                     in emulation mode (BRA included) whose target is on another page (one more internal cycle) */
     AOT_X_TAKEN = 4,  /* branch taken */
     AOT_X_COUNT = 8
 };

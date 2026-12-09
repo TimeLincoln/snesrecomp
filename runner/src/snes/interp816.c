@@ -108,6 +108,14 @@ static const uint8_t kIdleAfterOpcode[256] = {
   [0xba]=1,[0xbb]=1,[0xc8]=1,[0xca]=1,[0xcb]=2,[0xd8]=1,[0xda]=1,[0xdb]=2,[0xe8]=1,
   [0xea]=1,[0xeb]=2,[0xf8]=1,[0xfa]=2,[0xfb]=1,
 };
+/* The implied two-cycle opcodes whose internal cycle becomes a read of the program counter (PC not moved) when an
+ * interrupt is pending in that last cycle (bsnes idleIRQ): flag, transfer and increment/decrement operations, shifts of A,
+ * NOP and XCE. */
+static const uint8_t kIdleIrq[256] = {
+  [0x18]=1,[0x38]=1,[0x58]=1,[0x78]=1,[0xb8]=1,[0xd8]=1,[0xf8]=1,
+  [0xaa]=1,[0xa8]=1,[0x8a]=1,[0x9b]=1,[0x98]=1,[0xbb]=1,[0x5b]=1,[0x1b]=1,[0x7b]=1,[0x3b]=1,[0xba]=1,[0x9a]=1,
+  [0x1a]=1,[0x3a]=1,[0xe8]=1,[0xc8]=1,[0xca]=1,[0x88]=1,[0x0a]=1,[0x4a]=1,[0x2a]=1,[0x6a]=1,[0xea]=1,[0xfb]=1,
+};
 static const uint8_t kIdleAtEnd[256] = {
   [0x44]=2,[0x54]=2,[0x60]=1,[0x80]=1,[0x82]=1,[0xc2]=1,[0xe2]=1,
 };
@@ -463,7 +471,14 @@ int interp816_runOpcode(Interp816* cpu) {
 #ifdef SNESRECOMP_INTERP_PROFILE
   OPCODE_HIST_BEGIN();
 #endif
-  for(int i = 0; cpu->idle && i < kIdleAfterOpcode[opcode]; i++) interp816_idle(cpu);
+  for(int i = 0; cpu->idle && i < kIdleAfterOpcode[opcode]; i++) {
+    /* Pending now (an NMI, or an IRQ with I clear as it is before this opcode's effect): a request the caller raised
+     * during the instruction's cycles. One raised before the instruction is taken instead of it (interp816_runPending). */
+    if(kIdleIrq[opcode] && (cpu->nmiWanted || (!cpu->i && cpu->irqWanted)))
+      (void)interp816_read(cpu, ((uint32_t)cpu->k << 16) | cpu->pc);
+    else
+      interp816_idle(cpu);
+  }
   interp816_doOpcode(cpu, opcode);
   for(int i = 0; cpu->idle && i < kIdleAtEnd[opcode]; i++) interp816_idle(cpu);
 #ifdef SNESRECOMP_INTERP_PROFILE
@@ -594,9 +609,19 @@ static void interp816_setZN(Interp816* cpu, uint16_t value, bool byte) {
   }
 }
 
+/* A taken short branch in emulation mode that lands on another page spends one more internal cycle (bsnes idle6; the
+ * 6502 behavior). BRL has none. */
+static void interp816_branchPageCross(Interp816* cpu, uint8_t value) {
+  if(cpu->e && (uint8_t)(cpu->pc >> 8) != (uint8_t)((uint16_t)(cpu->pc + (int8_t) value) >> 8)) {
+    cpu->cyclesUsed++;
+    interp816_idle(cpu);
+  }
+}
+
 static void interp816_doBranch(Interp816* cpu, uint8_t value, bool check) {
   if(check) {
     cpu->cyclesUsed++; // taken branch: 1 extra cycle
+    interp816_branchPageCross(cpu, value);
     interp816_idle(cpu);
     cpu->pc += (int8_t) value;
   }
@@ -673,19 +698,26 @@ static void interp816_writeWord(Interp816* cpu, uint32_t adrl, uint32_t adrh, ui
   }
 }
 
+/* IRQ / NMI entry. Emulation mode (bsnes): three bytes are stacked (the program bank only when native), P goes out with
+ * the B bit (bit 4) clear, and the vector is the emulation one ($FFFA NMI, $FFFE IRQ); native mode stacks PB, PC, P and
+ * vectors through $FFEA / $FFEE. cyclesUsed is 7 for emulation mode, 8 for native mode (the caller starts it at 7).
+ * Like bsnes, the entry begins with a read of the program counter (the byte is not used; PC does not move) and an
+ * internal cycle. */
 static void interp816_doInterrupt(Interp816* cpu, bool irq) {
-  interp816_pushByte(cpu, cpu->k);
+  (void)interp816_read(cpu, ((uint32_t)cpu->k << 16) | cpu->pc);
+  interp816_idle(cpu);
+  if(!cpu->e) interp816_pushByte(cpu, cpu->k);
   interp816_pushWord(cpu, cpu->pc);
-  interp816_pushByte(cpu, interp816_getFlags(cpu));
-  cpu->cyclesUsed++; // native mode: 1 extra cycle
+  interp816_pushByte(cpu, (uint8_t)(cpu->e ? (interp816_getFlags(cpu) & ~0x10) : interp816_getFlags(cpu)));
+  if(!cpu->e) cpu->cyclesUsed++; // native mode: 1 extra cycle
   cpu->i = true;
   cpu->d = false;
   cpu->k = 0;
   if(irq) {
-    cpu->pc = interp816_readWord(cpu, 0xffee, 0xffef);
+    cpu->pc = cpu->e ? interp816_readWord(cpu, 0xfffe, 0xffff) : interp816_readWord(cpu, 0xffee, 0xffef);
   } else {
     // nmi
-    cpu->pc = interp816_readWord(cpu, 0xffea, 0xffeb);
+    cpu->pc = cpu->e ? interp816_readWord(cpu, 0xfffa, 0xfffb) : interp816_readWord(cpu, 0xffea, 0xffeb);
   }
 }
 
@@ -754,8 +786,9 @@ static uint32_t interp816_adrIdx(Interp816* cpu, uint32_t* low) {
   if(cpu->dp & 0xff) { cpu->cyclesUsed++; interp816_idle(cpu); } // dpr not 0: 1 extra cycle
   interp816_idle(cpu); // indexing
   uint32_t pl = interp816_dpAdr(cpu, adr + cpu->x), ph = interp816_dpAdr(cpu, adr + cpu->x + 1u);
-  /* Emulation mode, DL != 0: the pointer's high byte still wraps inside the page of the low byte. */
-  if(cpu->e && (cpu->dp & 0xff)) { pl = (cpu->dp + adr + cpu->x) & 0xffff; ph = (pl & 0xff00) | ((pl + 1) & 0xff); }
+  /* Emulation mode, DL != 0: the pointer's high byte still wraps inside the page of the low byte. As bsnes does it, the
+   * sum D + dp + X is not cut to 16 bits before the page is taken, so a sum past 0xffff addresses bank 1. */
+  if(cpu->e && (cpu->dp & 0xff)) { const uint32_t sum = (uint32_t)cpu->dp + adr + cpu->x; pl = sum & 0xffffffu; ph = (sum & 0xffff00u) | ((sum + 1) & 0xff); }
   uint16_t pointer = interp816_readWord(cpu, pl, ph);
   *low = (cpu->db << 16) + pointer;
   return ((cpu->db << 16) + pointer + 1) & 0xffffff;
@@ -928,7 +961,12 @@ bool interp816_decodeStart(const Interp816 *c, Interp816PeekFn peek, void *ctx, 
       case 0xd0: take = !c->z; break; case 0xf0: take = c->z; break;
       default: take = true; break;
     }
-    if (take) d->extras |= INTERP816_X_TAKEN;
+    if (take) {
+      d->extras |= INTERP816_X_TAKEN;
+      /* emulation mode: a taken branch onto another page costs one more cycle (INTERP816_X_CROSS) */
+      NEED(1);
+      if (c->e && (uint8_t)((uint16_t)(c->pc + 2u) >> 8) != (uint8_t)((uint16_t)(c->pc + 2u + (int8_t)b0) >> 8)) d->extras |= INTERP816_X_CROSS;
+    }
     break;
   }
   case D_MV: NEED(2); d->data[0].lo = ((uint32_t)b1 << 16) | c->x; d->data[1].lo = ((uint32_t)b0 << 16) | c->y; np = 2; break;
@@ -954,7 +992,7 @@ bool interp816_decodeStart(const Interp816 *c, Interp816PeekFn peek, void *ctx, 
   case D_IDX: {
     NEED(1); if (dl) d->extras |= INTERP816_X_DL;
     uint32_t pl = interp816_dpAdr(c, b0 + c->x), ph = interp816_dpAdr(c, b0 + c->x + 1u);
-    if (c->e && dl) { pl = (c->dp + b0 + c->x) & 0xffff; ph = (pl & 0xff00) | ((pl + 1) & 0xff); }
+    if (c->e && dl) { const uint32_t sum = (uint32_t)c->dp + b0 + c->x; pl = sum & 0xffffffu; ph = (sum & 0xffff00u) | ((sum + 1) & 0xff); }
     uint16_t p;
     d->data[0].lo = pl; d->data[0].hi = ph;
     if (!decode_peek16(&x, pl, ph, &p)) return false;
@@ -2281,6 +2319,7 @@ static void interp816_doOpcode(Interp816* cpu, uint8_t opcode) {
     }
     case 0x80: { // bra rel
       uint8_t offset = interp816_readOpcode(cpu);
+      interp816_branchPageCross(cpu, offset);
       cpu->pc += (int8_t) offset;
       break;
     }
