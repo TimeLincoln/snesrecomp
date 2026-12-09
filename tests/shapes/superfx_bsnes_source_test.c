@@ -304,10 +304,31 @@ static void check_core_behavior(void) {
   superfx_destroy(f);
 }
 
+/* ---- (D) bsnes rules the table's key space cannot express (GAP: reported, not fixed; the format, not a value, is missing) ---- */
+static void report_gaps(void) {
+  const SfxShapeTable *t = sfx_shape_table(SNES_TIMING_REF_BSNES);
+  /* G1: the WITH flag B is not in the key. MOVE Rn,Rs (opcode $1N with B set) assigns Rn (instructions.cpp:63-70), so MOVE R14,Rs arms the ROM
+   * buffer after the instruction (superfx.cpp:30-33); MOVES (FROM with B set) assigns DREG (instructions.cpp:327-337). The table's $1E is the
+   * TO form (B clear), which assigns nothing. */
+  for (unsigned c = 0; c < 2; c++) {
+    const SfxShape *to14 = sfx_shape_lookup(t, sfx_key(0x1e, 0, c, 0, 0), sfx_extras(SFX_FETCH_HIT, 0, 0));
+    const unsigned want = c ? 5 : 6;
+    printf("GAP G1 WITH flag B not keyed: MOVE R14,Rs (clsr %u): bsnes arms the ROM buffer (%u clocks); the table's $1E (TO, B clear) leaves %u\n", c, want, to14->rom_after);
+    CHECK(to14->rom_after == 0, "G1 pin: the table's $1E leaves no ROM buffer (a key with B would change this knowingly)");
+  }
+  printf("GAP G2 an operand fetch that crosses a 16-byte cache line is a second line fill (memory.cpp:46-53); the key has one fetch source per instruction\n");
+  printf("GAP G3 an instruction whose opcode is the last cached byte (offset 511) and whose operands are fetched uncached (memory.cpp:44-45, 60-70) mixes sources; one source per instruction here\n");
+  printf("GAP G4 a line fill with PBR >= $60 reads RAM (memory.cpp:51 read(sp++) -> :20-27); the fill context is ROM only (steps are equal, the access kind differs)\n");
+  printf("GAP G5 an S-CPU write of R14 leaves R14.modified set (io.cpp:64-68), so the first instruction after it re-arms the ROM buffer (superfx.cpp:30-33); no extras bit says so\n");
+  printf("GAP G6 RON/RAN clear: the GSU waits in read()/write() until the S-CPU sets them (memory.cpp:3-8, 12-17, 21-26, 34-39): a wait for an S-CPU write, not a length\n");
+  printf("GAP G7 edges: bsnes lets the S-CPU run after every SuperFX::step (timing.cpp:17-18), i.e. at every STEP item boundary; the table's only edge is the instruction end (the core runs whole instructions)\n");
+}
+
 int main(void) {
   check_device_table();
   check_instruction_table();
   check_core_behavior();
+  report_gaps();
   printf("superfx bsnes source: %u checks, %u failures\n", g_checks, g_fail);
   return g_fail != 0;
 }
