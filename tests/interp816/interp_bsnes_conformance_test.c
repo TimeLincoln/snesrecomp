@@ -415,17 +415,19 @@ static char g_first[260][5][400];
 
 /* Departures are grouped; a group listed as known is reported but does not fail the run, and fails it when it stops
  * occurring (the entry then has to be removed). A fix commit removes its group's entry. */
-enum { CAT_OTHER, CAT_BRANCH_XPAGE, CAT_IDX_E_QUIRK, CAT_INTERRUPT, CAT_IDLEIRQ, CAT_COUNT };
+enum { CAT_OTHER, CAT_BRANCH_XPAGE, CAT_IDX_E_QUIRK, CAT_INTERRUPT, CAT_IDLEIRQ, CAT_INT_PRE, CAT_COUNT };
 static const char *cat_name[CAT_COUNT] = {"unclassified", "E-mode taken branch across a page", "E-mode (dp,X) pointer carry out of the page",
-                                          "IRQ/NMI entry", "pending interrupt turns the last internal cycle into a read"};
+                                          "IRQ/NMI entry", "pending interrupt turns the last internal cycle into a read",
+                                          "IRQ/NMI entry starts with read(PC) and an internal cycle"};
 static const bool cat_known[CAT_COUNT] = {
-    [CAT_INTERRUPT] = true, [CAT_IDLEIRQ] = true,
+    [CAT_IDLEIRQ] = true, [CAT_INT_PRE] = true,
 };
 static unsigned g_cat_n[CAT_COUNT];
 static int g_ctx_idleirq;
 
 static int category(unsigned op, unsigned mode) {
     if (g_ctx_idleirq) return CAT_IDLEIRQ;
+    if (op == 258) return CAT_INT_PRE;
     if (op >= 256) return CAT_INTERRUPT;
     if (mode == 0) {
         switch (op) {
@@ -573,8 +575,15 @@ static void interrupt_case(bool nmi, unsigned mode) {
         uint16_t lo = xrd(vec); lo |= (uint16_t)xrd(vec + 1) << 8;
         R.pc = lo; R.k = 0; R.i = 1; R.d = 0;
         const int used = interp816_runOpcode(cpu);
+        const unsigned full = XN;
+        const bool pre = r.n >= 2 && r.ev[0].t == EV_R && r.ev[0].adr == r.pc24 && r.ev[1].t == EV_I;
+        if (!pre) {
+            /* the entry does not begin with bsnes's read of PC and internal cycle: compare the rest */
+            depart(258, mode, "no read(PC) + idle at the start of the entry (cycles used %d)", used);
+            memmove(XP, XP + 2, (XN - 2) * sizeof XP[0]); XN -= 2;
+        }
         compare(nmi ? 257 : 256, mode, &r, used, cpu, true, false);
-        if ((unsigned)used != XN) depart(nmi ? 257 : 256, mode, "interrupt cycles returned %d, bsnes %u", used, XN);
+        if ((unsigned)used != full) depart(nmi ? 257 : 256, mode, "interrupt cycles returned %d, bsnes %u", used, full);
     }
     free(cpu);
 }
@@ -667,9 +676,9 @@ int main(int argc, char **argv) {
     }
     bcd_case();
     unsigned nops = 0, rc = 0;
-    for (unsigned op = 0; op < 258; op++) for (unsigned mode = 0; mode < 5; mode++) if (g_dep_by_op[op][mode]) {
+    for (unsigned op = 0; op < 259; op++) for (unsigned mode = 0; mode < 5; mode++) if (g_dep_by_op[op][mode]) {
         nops++;
-        if (op >= 256) { printf("DEPARTURE %s mode %-3s x%-4u %s\n", op == 256 ? "irq" : "nmi", mode_name[mode], g_dep_by_op[op][mode], g_first[op][mode]); continue; }
+        if (op >= 256) { printf("DEPARTURE %s mode %-3s x%-4u %s\n", op == 256 ? "irq" : op == 257 ? "nmi" : "entry", mode_name[mode], g_dep_by_op[op][mode], g_first[op][mode]); continue; }
         printf("DEPARTURE op %02x mode %-3s x%-4u %s\n", op, mode_name[mode], g_dep_by_op[op][mode], g_first[op][mode]);
     }
     for (int c = 0; c < CAT_COUNT; c++) {

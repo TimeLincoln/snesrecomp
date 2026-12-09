@@ -683,19 +683,24 @@ static void interp816_writeWord(Interp816* cpu, uint32_t adrl, uint32_t adrh, ui
   }
 }
 
+/* IRQ / NMI entry. Emulation mode (bsnes): three bytes are stacked (the program bank only when native), P goes out with
+ * the B bit (bit 4) clear, and the vector is the emulation one ($FFFA NMI, $FFFE IRQ); native mode stacks PB, PC, P and
+ * vectors through $FFEA / $FFEE. cyclesUsed is 7 for emulation mode, 8 for native mode (the caller starts it at 7).
+ * bsnes begins with a read of the program counter and an internal cycle; those two are not made here (the caller owns
+ * them, see interp816_runPending). */
 static void interp816_doInterrupt(Interp816* cpu, bool irq) {
-  interp816_pushByte(cpu, cpu->k);
+  if(!cpu->e) interp816_pushByte(cpu, cpu->k);
   interp816_pushWord(cpu, cpu->pc);
-  interp816_pushByte(cpu, interp816_getFlags(cpu));
-  cpu->cyclesUsed++; // native mode: 1 extra cycle
+  interp816_pushByte(cpu, (uint8_t)(cpu->e ? (interp816_getFlags(cpu) & ~0x10) : interp816_getFlags(cpu)));
+  if(!cpu->e) cpu->cyclesUsed++; // native mode: 1 extra cycle
   cpu->i = true;
   cpu->d = false;
   cpu->k = 0;
   if(irq) {
-    cpu->pc = interp816_readWord(cpu, 0xffee, 0xffef);
+    cpu->pc = cpu->e ? interp816_readWord(cpu, 0xfffe, 0xffff) : interp816_readWord(cpu, 0xffee, 0xffef);
   } else {
     // nmi
-    cpu->pc = interp816_readWord(cpu, 0xffea, 0xffeb);
+    cpu->pc = cpu->e ? interp816_readWord(cpu, 0xfffa, 0xfffb) : interp816_readWord(cpu, 0xffea, 0xffeb);
   }
 }
 
