@@ -19,7 +19,7 @@
 #include "shape_ref.h"
 
 /* = ShapeRef / SnesTimingRef (timing_ref.h): one reference enum for every table */
-typedef enum DevRef { DEV_REF_BSNES = 0, DEV_REF_FPGA = 1, DEV_REFS } DevRef;
+typedef enum DevRef { DEV_REF_BSNES = 0, DEV_REF_FPGA = 1, DEV_REF_MESENCE = 2, DEV_REFS } DevRef;   /* mesence: tables built from MesenCE source (shape_ref.h SHAPE_REF_MESENCE) */
 
 /* What an entry's `due` counts from. */
 typedef enum DevAnchor {
@@ -46,8 +46,9 @@ typedef enum DevUnit {
   DEV_U_DOT,             /* PPU dots: 4 master clocks (the two long dots excepted) */
   DEV_U_BYTE,            /* output/input bytes */
   DEV_U_COUNT,           /* a plain count (steps, bits, none of the above) */
-  DEV_U_FX3_CLOCK        /* FX3 clock units: 1/4 master clock exactly (MesenCE's x4 multiplier; the set's ratio is 1/4). Appended after DEV_U_COUNT so the
+  DEV_U_FX3_CLOCK,       /* FX3 clock units: 1/4 master clock exactly (MesenCE's x4 multiplier; the set's ratio is 1/4). Appended after DEV_U_COUNT so the
                           * values of the existing units, and the pinned hashes of the existing tables, do not change. */
+  DEV_U_SPC_CYCLE_MESEN  /* SPC700 cycles of the mesence model: 21,477,270 / 1,024,000 master clocks (Spc.cpp:126, SnesConsole.cpp:214); appended for the same reason */
 } DevUnit;
 
 #define DEV_F_VARIABLE   0x01u   /* the unit's master-clock length varies per access (S-CPU cycles): `length` clocks are nominal */
@@ -93,6 +94,7 @@ static inline const DevEntry *dev_entry(const DevTable *t, uint32_t id) { return
 uint64_t dev_unit_clocks(DevUnit u, uint64_t n);
 uint64_t dev_fx3_units_to_master(uint64_t units, unsigned *quarters);   /* whole master clocks and the quarters left: units = 4 * whole + quarters, exact */
 uint64_t dev_spc_to_master(uint64_t spc_cycles);   /* ceil(c * 21477272 / 1025280), the old core's rtl_apu_master_of_spc_cycle */
+uint64_t dev_spc_mesen_to_master(uint64_t spc_cycles);   /* ceil(c * 21477270 / 1024000): the mesence SPC clock */
 uint64_t dev_master_to_spc_half(uint64_t master);  /* floor(m * 2050560 / 21477272): half-cycles, the old core's rtl_apu_half_ticks_at */
 /* Standard table walk (printing for the first-difference tooling and the report): "id name anchor+due len vis" per entry. */
 int dev_table_describe(const DevTable *t, char *buf, size_t n);
