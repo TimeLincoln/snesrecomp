@@ -33,6 +33,7 @@ typedef struct { uint8_t t, v; uint32_t adr; } Ev;
 typedef struct {
     Ev ev[MAXEV]; unsigned n;
     uint32_t seed, pc24; uint8_t code[4];
+    uint32_t ovr_adr; uint8_t ovr_val; int ovr_on;   /* the byte read at ovr_adr is ovr_val */
     Interp816 *cpu; uint32_t pend_at; int pend_kind;   /* raise a request when the read at pend_at happens */
 } Run;
 
@@ -42,6 +43,7 @@ static uint8_t mem_byte(uint32_t seed, uint32_t adr) {
 }
 static uint8_t mem_get(const Run *r, uint32_t adr) {
     adr &= 0xffffff;
+    if (r->ovr_on && adr == r->ovr_adr) return r->ovr_val;
     if ((adr >> 16) == (r->pc24 >> 16) && ((adr - r->pc24) & 0xffffu) < 4u) return r->code[(adr - r->pc24) & 3u];
     return mem_byte(r->seed, adr);
 }
@@ -415,17 +417,19 @@ static char g_first[260][5][400];
 
 /* Departures are grouped; a group listed as known is reported but does not fail the run, and fails it when it stops
  * occurring (the entry then has to be removed). A fix commit removes its group's entry. */
-enum { CAT_OTHER, CAT_BRANCH_XPAGE, CAT_IDX_E_QUIRK, CAT_INTERRUPT, CAT_IDLEIRQ, CAT_INT_PRE, CAT_COUNT };
+enum { CAT_OTHER, CAT_BRANCH_XPAGE, CAT_IDX_E_QUIRK, CAT_INTERRUPT, CAT_IDLEIRQ, CAT_INT_PRE, CAT_SEICLI, CAT_COUNT };
 static const char *cat_name[CAT_COUNT] = {"unclassified", "E-mode taken branch across a page", "E-mode (dp,X) pointer carry out of the page",
                                           "IRQ/NMI entry", "pending interrupt turns the last internal cycle into a read",
-                                          "IRQ/NMI entry starts with read(PC) and an internal cycle"};
+                                          "IRQ/NMI entry starts with read(PC) and an internal cycle",
+                                          "SEI/CLI/PLP/REP/SEP: an IRQ pending in the last cycle is taken by the I flag from before the instruction"};
 static const bool cat_known[CAT_COUNT] = {
     [CAT_OTHER] = false,   /* no departure is known: every one fails the run */
 };
 static unsigned g_cat_n[CAT_COUNT];
-static int g_ctx_idleirq;
+static int g_ctx_idleirq, g_ctx_seicli;
 
 static int category(unsigned op, unsigned mode) {
+    if (g_ctx_seicli) return CAT_SEICLI;
     if (g_ctx_idleirq) return CAT_IDLEIRQ;
     if (op == 258) return CAT_INT_PRE;
     if (op >= 256) return CAT_INTERRUPT;
@@ -616,6 +620,50 @@ static void idleirq_case(uint8_t op, unsigned mode) {
     free(cpu);
 }
 
+
+/* SEI, CLI, PLP, REP, SEP followed by an IRQ that is pending in the instruction's last cycle: bsnes (lastCycle runs before the flag changes:
+ * instructionSetFlag/ClearFlag `L idleIRQ()`, instructionPullP `L P = pull()`, instructionResetP/SetP `L idle()`; lastCycle tests I) takes it
+ * right after the instruction iff the I flag from BEFORE the instruction was clear. If it was set, the IRQ is held for one instruction (NOP
+ * here) and taken after it iff the new I is clear. The request is raised by the opcode fetch (the replay clears requests first). */
+static void seicli_case(uint8_t op, unsigned mode) {
+    static const char *nm[256] = {[0x78] = "sei", [0x58] = "cli", [0x28] = "plp", [0xc2] = "rep #$04", [0xe2] = "sep #$04"};
+    Run r; memset(&r, 0, sizeof r);
+    Interp816 *cpu = new_cpu(&r);
+    g_ctx_seicli = 1;
+    for (unsigned oldi = 0; oldi < 2; oldi++)
+    for (unsigned newi = 0; newi < 2; newi++) {
+        if ((op == 0x78 && !newi) || (op == 0x58 && newi) || (op == 0xc2 && newi) || (op == 0xe2 && !newi)) continue;
+        const uint16_t pc16 = (uint16_t)rr(0xc000, 0xc0e0);
+        memset(&r, 0, sizeof r);
+        r.pc24 = (0x80u << 16) | pc16; r.seed = rnd(); r.code[0] = op;
+        if (op == 0xc2 || op == 0xe2) { r.code[1] = 0x04; r.code[2] = 0xea; } else r.code[1] = 0xea;
+        load_state(cpu, mode, pc16, 0x80);
+        cpu->i = oldi; r.cpu = cpu; r.pend_at = r.pc24; r.pend_kind = 2;
+        if (op == 0x28) {   /* the popped P byte carries the new I */
+            r.ovr_on = 1; r.ovr_adr = cpu->e ? (0x100u | ((cpu->sp + 1u) & 0xff)) : (uint16_t)(cpu->sp + 1u);
+            r.ovr_val = (uint8_t)((rnd() & ~4u) | (newi << 2));
+        }
+        (void)interp816_replayOpcode(cpu);
+        r.pend_kind = 0; r.ovr_on = 0;
+        const bool want_after_flag = (oldi == 0);
+        if (cpu->i != (bool)newi) { depart(op, mode, "%s: test setup, I is %u after, expected %u", nm[op], cpu->i, newi); continue; }
+        if (!cpu->irqWanted) { depart(op, mode, "%s: IRQ lost", nm[op]); continue; }
+        /* second instruction: the interrupt entry when bsnes takes it, else the NOP */
+        (void)interp816_runOpcode(cpu);
+        const bool taken = !cpu->irqWanted;
+        if (taken != want_after_flag)
+            depart(op, mode, "%s with I=%u before and I=%u after, IRQ pending in the last cycle: interp %s it right after, bsnes %s it", nm[op], oldi, newi,
+                   taken ? "takes" : "holds", want_after_flag ? "takes" : "holds");
+        if (!taken) {   /* held: bsnes takes it after the NOP when the new I is clear */
+            (void)interp816_runOpcode(cpu);
+            if (!newi && cpu->irqWanted) depart(op, mode, "%s: IRQ still pending after the next instruction with I clear", nm[op]);
+            if (newi && !cpu->irqWanted) depart(op, mode, "%s: IRQ taken with I set", nm[op]);
+        }
+    }
+    g_ctx_seicli = 0;
+    free(cpu);
+}
+
 static void rti_case(unsigned mode) {
     Run r; memset(&r, 0, sizeof r);
     Interp816 *cpu = new_cpu(&r);
@@ -673,6 +721,8 @@ int main(int argc, char **argv) {
         interrupt_case(false, mode); interrupt_case(true, mode); rti_case(mode);
         static const uint8_t imp[] = {0x18,0x38,0x58,0x78,0xb8,0xd8,0xf8,0xaa,0xa8,0x8a,0x9b,0x98,0xbb,0x5b,0x1b,0x7b,0x3b,0xba,0x9a,0x1a,0x3a,0xe8,0xc8,0xca,0x88,0x0a,0x4a,0x2a,0x6a,0xea,0xfb};
         for (unsigned i = 0; i < sizeof imp; i++) idleirq_case(imp[i], mode);
+        for (unsigned t = 0; t < 8; t++) { seicli_case(0x78, mode); seicli_case(0x58, mode); }
+        for (unsigned t = 0; t < 8; t++) { seicli_case(0x28, mode); seicli_case(0xc2, mode); seicli_case(0xe2, mode); }
     }
     bcd_case();
     unsigned nops = 0, rc = 0;

@@ -78,6 +78,11 @@ struct Interp816 {
   bool brkHookEnabled;
   /* internal: cycles consumed by the last opcode (saved block ends here) */
   uint8_t cyclesUsed;
+  /* Outside the saved block. SEI/CLI (bsnes: the IRQ decision uses the I flag from before the instruction): when
+   * an IRQ is pending after the instruction, bits 31..24 = 1 (taken at the next slot) or 2 (held: I was set before)
+   * and bits 23..0 = the 24-bit address of that next slot. Consumed by the slot at that address; any other slot
+   * ignores it (a request cleared by the caller leaves no stale decision). 0 = none. */
+  uint32_t irqSample;
 };
 
 Interp816 *interp816_init(void *mem, Interp816ReadHandler read,
