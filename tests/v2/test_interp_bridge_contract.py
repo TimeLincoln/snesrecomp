@@ -51,7 +51,7 @@ def test_interp816_and_bridge_contract():
                 groups.append([
                  f'-DSNESRECOMP_INTERP_FUSED_ROM_READ={fused}',
                  'tests/interp816/bridge_test.c', 'runner/src/snes/interp816.c',
-                 'runner/src/snes/interp_bridge.c', 'runner/src/snes/aot_cycle_shapes.c',
+                 'runner/src/snes/interp_bridge.c', 'runner/src/ram_code_track.c', 'runner/src/snes/ram_code_capture.c', 'runner/src/snes/aot_cycle_shapes.c',
                  'runner/src/snes/interp_handback_stats.c',
                  'runner/src/snes/tier2_capture.c', 'runner/src/sha256.c',
                  'tests/support/rmod_sha256_shim.c',

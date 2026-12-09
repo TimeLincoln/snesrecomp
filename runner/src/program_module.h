@@ -52,6 +52,9 @@ typedef struct SnesProgramModule {
     /* Wait loops the runtime may fast-forward (docs/IDLE_POLL.md, "Table
      * loops"); NULL for older trees. */
     const IdleLoopTable *idle_loops;
+    /* RAM code images of this tree (RamImageDesc, cpu_state.h); NULL/0 for older trees. */
+    const RamImageDesc *ram_images;
+    unsigned ram_image_count;
 } SnesProgramModule;
 
 #define SNES_PROGRAM_MODULE_MAX 16

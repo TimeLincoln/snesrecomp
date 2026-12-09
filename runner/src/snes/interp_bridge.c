@@ -13,6 +13,9 @@
 #include "desync.h"
 extern bool cpu_log_check_clock(Cart *cart, uint64_t clock, uint64_t in_flight) __attribute__((weak));   /* tests link the bridge without the cart */
 #include "interp_handback_stats.h"  /* SNESRECOMP_HANDBACK_STATS hooks (off by default) */
+#include "ram_probe.h"
+#include "../ram_code_track.h"
+#include "ram_code_capture.h"
 #include "cpu_plain_rom_read.h"
 #include "interp816.h"
 #include "aot_cycle_shapes.h"
@@ -987,7 +990,7 @@ static int s_idle_poll_now;
 static uint64_t s_scpu_replayed_cycles;
 static uint64_t s_native_resumes;
 #define BRIDGE_CHARGE_REPLAYED(cpu_, n_) do { \
-        (cpu_)->cycles += (n_); s_scpu_replayed_cycles += (n_); } while (0)
+        (cpu_)->cycles += (n_); s_scpu_replayed_cycles += (n_); if (g_rp_on) rp_replayed(n_); } while (0)
 
 bool interp_bridge_set_idle_poll(uint32_t pc24) {
     const uint32_t key = pc24 & 0x7FFFFFu;
@@ -1214,7 +1217,13 @@ static void bridge_bus_write(void *mem, uint32_t adr, uint8_t val) {
           (unsigned)(uint16_t)adr,val,(unsigned long long)cpu->master_cycles);
     }
     if (is_apu_port) bridge_apu_flush(cpu);
+#if SNESRECOMP_LOG_CHECK || SNESRECOMP_TRACE
+    g_rct_ctx_interp = 1;   /* the RAM write log tells interpreted stores from compiled ones */
+#endif
     cpu_write8(cpu, (uint8)((adr >> 16) & 0xFF), (uint16)(adr & 0xFFFF), val);
+#if SNESRECOMP_LOG_CHECK || SNESRECOMP_TRACE
+    g_rct_ctx_interp = 0;
+#endif
     /* Re-sync the SPC after the port write so it can see the new data.
      * bridge_apu_flush above consumed s_apu_pending_master, so calling it
      * again would be a no-op.  Instead advance the SPC directly so the
@@ -4514,12 +4523,17 @@ static const uint8_t k_interp_op_len[256] = {
     2, 2, 2, 2, 3, 2, 2, 2, 1, 3, 1, 1, 3, 3, 3, 4,  /* F_ */
 };
 
+unsigned rp_op_len(uint8_t op, int mf, int xf);
 static unsigned interp_op_len(uint8_t op, int mf, int xf) {
     unsigned len = k_interp_op_len[op];
     if (!mf && (op & 0x1F) == 0x09) len++;          /* ORA/AND/EOR/ADC/BIT/LDA/CMP/SBC #imm */
     if (!xf && (op == 0xA0 || op == 0xA2 || op == 0xC0 || op == 0xE0)) len++;
     return len;
 }
+
+#ifdef SNESRECOMP_RAM_PROBE
+unsigned rp_op_len(uint8_t op, int mf, int xf) { return interp_op_len(op, mf, xf); }
+#endif
 
 /* Where an opcode that does not transfer control falls through to. Program
  * counter increments wrap within the bank on the 65816. */
@@ -4970,6 +4984,21 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
         if (steps >= step_cap) break;
         RtlGuestScopeCheckpoint();
         const uint32_t pc_before = ((uint32_t)in.k << 16) | in.pc;
+        if (__builtin_expect(g_rp_on, 0)) rp_scpu_begin(pc_before, in.mf, in.xf);
+        if (__builtin_expect(g_tier2_capture_active, 0) && g_snes && g_snes->ram) {
+            /* RAM-code recorder (SNESRECOMP_TIER2_CAPTURE=1): the instruction's bytes as they are before it runs */
+            const uint8_t cb = (uint8_t)(pc_before >> 16);
+            const uint16_t ca = (uint16_t)pc_before;
+            int32_t coff = -1;
+            if (cb == 0x7E) coff = ca; else if (cb == 0x7F) coff = 0x10000 + ca;
+            else if ((cb < 0x40 || (cb >= 0x80 && cb < 0xC0)) && ca < 0x2000) coff = ca;
+            if (coff >= 0) {
+                uint8_t cbytes[4];
+                for (unsigned ci = 0; ci < 4; ci++) cbytes[ci] = g_snes->ram[((uint32_t)coff + ci) & 0x1FFFFu];
+                ram_code_capture_exec(RCT_WRAM, pc_before, (uint32_t)coff, interp_op_len(cbytes[0], in.mf, in.xf), cbytes,
+                                      (uint8_t)((in.mf << 1) | in.xf), (uint8_t)in.e);
+            }
+        }
         /* Settle the DRAM refresh tax owed by clocks generated code charged
          * after its last per-block settlement: the interpreter settles after
          * each of its own opcodes, so without this the first interpreted step
@@ -6141,6 +6170,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
         if (_cyc <= 0) _cyc = 1;
         if (g_tier2_capture_active) {
             tier2_capture_instruction(pc_before, coverage_mx, coverage_e, (unsigned)_cyc);
+            ram_code_capture_cycles((unsigned)_cyc);
             static unsigned checkpoint_opcodes;
             if (!(++checkpoint_opcodes & 16383u)) Tier2CoverageTick(snes_frame_counter);
         }
@@ -6161,6 +6191,7 @@ INTERP_RUN_INLINE int _interp_run_core_body(CpuState *cpu, uint32_t entry_pc24,
             cpu->cycles        += (uint64_t)_cyc;
             s_cyc_ref = cpu->cycles; s_cyc_ref_set = 1;   /* this step's cycles are in the index already */
             if (diag && g_interp_hb_stats_on) interp_hb_stats_step(pc_before, (unsigned)_cyc, in.sp, steps == 0);
+            if (__builtin_expect(g_rp_on, 0)) rp_scpu_end(_cyc);
             interp816_account(INTERP816_DOMAIN_SCPU, (uint64_t)_cyc);
             cpu_clock_charge(cpu, _master);
             if (irq_poll_sees_old_i(op))
@@ -8058,6 +8089,10 @@ void Tier2CoverageWriteManifest(const char *path, const char *rom_title) {
             (unsigned long long)g_ram_routine_overflow);
     ram_routines_emit(f, "  ");
     fputs("],", f);
+    {
+        const uint8_t *rcc_mem[RCC_NSPACE] = { g_snes ? g_snes->ram : NULL, NULL, NULL };
+        ram_code_capture_emit(f, rcc_mem);
+    }
     tier2_capture_write_costs(f);
     fputs("\"checkpoint_complete\":true}\n", f);
     int failed = ferror(f);

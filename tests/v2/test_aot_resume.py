@@ -264,6 +264,7 @@ int cpu_entry_frame(int slot, uint16_t *entry_s, uint8_t *hrv, int *tail) {
   *entry_s = g_cpu_entry_s[slot]; *hrv = 2; *tail = 0; return slot == 0;
 }
 static int s_interp_bounce_recomp_base;
+int (*g_cpu_ram_image_state)(uint32_t pc24) = NULL;
 """
     helpers += _c_function(infra, "cpu_arm_aot_resume")
     helpers += _c_function(infra, "cpu_take_aot_resume")

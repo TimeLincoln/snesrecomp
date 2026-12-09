@@ -124,7 +124,7 @@ int main(void) {
     command = [compiler, "-std=c11", "-O1", "-DSNESRECOMP_REVERSE_DEBUG=0",
                "-ffunction-sections", "-fdata-sections", "-Irunner/src",
                "-Irunner/src/snes", "-Itests/dma", str(c_file),
-               "runner/src/snes/snes.c", "runner/src/snes/dma.c",
+               "runner/src/snes/snes.c", "runner/src/ram_code_track.c", "runner/src/snes/dma.c",
                "runner/src/snes/sdd1.c", "runner/src/snes/interp816.c", "-lm", "-o", str(exe)]
     build = subprocess.run(command, cwd=REPO, capture_output=True, text=True, timeout=60)
     assert build.returncode == 0, build.stdout + build.stderr

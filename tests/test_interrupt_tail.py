@@ -19,7 +19,7 @@ def test_interrupt_tail_ownership(tmp_path, fixture):
         '-DSNESRECOMP_TIER2_TEST=1', '-Irunner/src', '-Irunner/src/snes',
         '-Iexternal/shared-cores/recomp-mod-core/include',
         f'tests/interp816/{fixture}', 'runner/src/snes/interp816.c',
-        'runner/src/snes/interp_bridge.c', 'runner/src/snes/aot_cycle_shapes.c',
+        'runner/src/snes/interp_bridge.c', 'runner/src/ram_code_track.c', 'runner/src/snes/ram_code_capture.c', 'runner/src/snes/aot_cycle_shapes.c',
         'runner/src/snes/interp_handback_stats.c',
         'runner/src/snes/tier2_capture.c',
         'runner/src/sha256.c', 'runner/src/snes/cx4.c',

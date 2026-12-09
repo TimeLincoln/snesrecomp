@@ -2,6 +2,7 @@
 #define DEBUG_SERVER_H
 
 #include <stdint.h>
+#include "ram_code_track.h"
 
 // SNESRECOMP_TRACE gates the debug-server runtime. When 0 (Production
 // builds), every public debug_server_* function declaration below is
@@ -231,11 +232,13 @@ void debug_on_wram_write_byte(uint32_t addr, uint8_t old_val, uint8_t new_val);
 void debug_on_wram_write_word(uint32_t addr, uint16_t old_val, uint16_t new_val);
 static inline void rdb_store8(uint32_t addr, uint8_t val) {
     uint8_t old_val = g_ram[addr];
+    rct_write(RCT_WRAM, g_ram, addr, 1, val, RCT_P_DIRECT);
     g_ram[addr] = val;
     debug_on_wram_write_byte(addr, old_val, val);
 }
 static inline void rdb_store16(uint32_t addr, uint16_t val) {
     uint16_t old_val = *(uint16_t *)(g_ram + addr);
+    rct_write(RCT_WRAM, g_ram, addr, 2, val, RCT_P_DIRECT);
     *(uint16_t *)(g_ram + addr) = val;
     debug_on_wram_write_word(addr, old_val, val);
 }

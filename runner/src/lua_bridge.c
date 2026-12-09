@@ -1,5 +1,6 @@
 /* Developer scripting spike. One VM and one nonblocking loopback client;
  * everything, including socket servicing, runs on the host/game thread. */
+#include "ram_code_track.h"
 #include "lua_bridge.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -120,7 +121,7 @@ static int mem_access(lua_State *L) {
     if (writing) value = (uint32_t)luaL_checkinteger(L, 2);
     for (unsigned i = 0; i < n; ++i) {
         unsigned shift = 8 * (big ? n - 1 - i : i);
-        if (writing) ram[a + i] = (uint8_t)(value >> shift);
+        if (writing) { rct_note_range(RCT_WRAM, ram, a + i, 1, RCT_P_LOAD); ram[a + i] = (uint8_t)(value >> shift); }
         else value |= (uint32_t)(bus == 2 ? rom[a + i] : ram[a + i]) << shift;
     }
     if (writing) return 0;

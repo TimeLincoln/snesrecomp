@@ -28,7 +28,7 @@ sys.path.insert(0, str(REPO / "recompiler"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 from snes65816 import vector_table_offset  # noqa: E402
-from v2.cfg_loader import load_bank_cfg  # noqa: E402
+from v2.cfg_loader import RAM_IMAGES_CFG, load_bank_cfg, load_ram_images_cfg  # noqa: E402
 from v2.program_analysis import NodeDisposition, ProgramManifest  # noqa: E402
 from native_analyzer_identity import read_stamp, source_digest  # noqa: E402
 
@@ -108,7 +108,8 @@ def unproven_calls_enabled() -> bool:
 def build_manifest_native(*, rom_path, cfg_dir, all_cfg_roots=False,
                           additional_roots=(), executable=None,
                           max_insns=4096, max_nodes=100_000,
-                          force_lle=(), rom_data=None, unproven_calls=False):
+                          force_lle=(), rom_data=None, unproven_calls=False,
+                          ram_images=True):
     """Run the compiled analyzer and load its stable manifest contract."""
     executable = ensure_native_analyzer(executable)
     fd, temporary = tempfile.mkstemp(
@@ -137,6 +138,8 @@ def build_manifest_native(*, rom_path, cfg_dir, all_cfg_roots=False,
         command.append("--all-cfg-roots")
     if unproven_calls:
         command.append("--unproven-calls")
+    if not ram_images:
+        command.append("--no-ram-images")
     if rom_data is not None:
         command.append("--rom-stdin")
     root_values = [
@@ -186,7 +189,14 @@ def build_manifest_native(*, rom_path, cfg_dir, all_cfg_roots=False,
     return manifest, helpers, inline_args, completed.stdout.strip()
 
 
-def _load_cfgs(cfg_dir: pathlib.Path):
+def ram_images_path(cfg_dir: pathlib.Path) -> pathlib.Path:
+    """recomp/ram_images.cfg, or the file SNESRECOMP_RAM_IMAGES_CFG names (measurement and gate runs of image sets that live
+    outside the project; the Rust analyzer reads the same variable)."""
+    override = os.environ.get("SNESRECOMP_RAM_IMAGES_CFG")
+    return pathlib.Path(override) if override else cfg_dir / RAM_IMAGES_CFG
+
+
+def _load_cfgs(cfg_dir: pathlib.Path, ram_images: bool = True):
     parsed = []
     for path in sorted(cfg_dir.glob("bank*.cfg")):
         match = _BANK_CFG_RE.fullmatch(path.name)
@@ -197,6 +207,10 @@ def _load_cfgs(cfg_dir: pathlib.Path):
         raise ValueError(f"no bank*.cfg under {cfg_dir}")
     from v2.hirom_cfg import expand_hirom_cfgs
     parsed = expand_hirom_cfgs(parsed)
+    # recomp/ram_images.cfg (tools/compile_list/ram_seed.py): RAM code images, after the cfgs' own ram_routine lines
+    images = ram_images_path(cfg_dir)
+    if ram_images and images.is_file():
+        parsed[0][2].ram_routines.extend(load_ram_images_cfg(str(images)))
     from v2.decoder import set_instruction_authority
     set_instruction_authority(parsed)
     return parsed

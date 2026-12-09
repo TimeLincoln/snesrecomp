@@ -26,6 +26,7 @@ from snes65816 import (  # noqa: E402
     set_rom_image_size,
     set_rom_mapping,
 )
+from v2.cfg_loader import RAM_IMAGES_CFG, select_ram_images  # noqa: E402
 from v2.idle_skip import idle_skip_enabled  # noqa: E402
 from v2.link_closure import assert_closed  # noqa: E402
 from v2.poll_loops import beam_enabled as beam_wait_enabled  # noqa: E402
@@ -40,6 +41,7 @@ from v2.program_emit import (  # noqa: E402
     validate_module_identity,
 )
 from v2_analyze import (  # noqa: E402
+    ram_images_path,
     _load_cfgs,
     _seed_auto_vectors,
     build_manifest_native,
@@ -111,6 +113,10 @@ def _config_digest(parsed, host_alias_header=None) -> str:
         digest.update(b"\0")
         digest.update(path.read_bytes())
         digest.update(b"\0")
+    for cfg_dir in sorted(cfg_dirs):
+        images = ram_images_path(cfg_dir)
+        if images.is_file():
+            digest.update(RAM_IMAGES_CFG.encode() + b"\0" + images.read_bytes() + b"\0")
     headers = ([pathlib.Path(host_alias_header)] if host_alias_header
                else [cfg_dir / "funcs.h" for cfg_dir in sorted(cfg_dirs)])
     for header in headers:
@@ -201,14 +207,18 @@ def _install_ram_routines(rom: bytes, parsed):
     set_rom_image_size(len(rom))
     buf = bytearray(rom)
     roots = []
-    for _bank, _path, cfg in parsed:
-        for rr in getattr(cfg, "ram_routines", ()):  # noqa: B009
-            base = len(buf)
-            buf += rr.data
-            buf += b"\x00" * 8   # guard pad (outside the reloc region)
-            register_reloc_region((rr.pc24 >> 16) & 0xFF, rr.pc24 & 0xFFFF,
-                                  len(rr.data), base)
-            roots.append(VariantKey(rr.pc24, rr.entry_m, rr.entry_x))
+    accepted, _overlays = select_ram_images(
+        [rr for _bank, _path, cfg in parsed for rr in getattr(cfg, "ram_routines", ())])  # noqa: B009
+    for rr in accepted:
+        if rr.space != "wram":     # SA-1 I-RAM/BW-RAM images are tracked and verified, not decoded (the SA-1 chip compiles ROM code)
+            continue
+        base = len(buf)
+        buf += rr.data
+        buf += b"\x00" * 8   # guard pad (outside the reloc region)
+        register_reloc_region((rr.pc24 >> 16) & 0xFF, rr.pc24 & 0xFFFF,
+                              len(rr.data), base)
+        for e_pc24, e_m, e_x in rr.entry_variants():
+            roots.append(VariantKey(e_pc24, e_m, e_x))
     return bytes(buf), tuple(roots)
 
 
@@ -348,7 +358,9 @@ def _generate(args, parser, cfg_dir, *, symbol_roots=()):
     # the analyzer sees.
     rom_sha256_hex = hashlib.sha256(rom).hexdigest()
     rom_image_size = len(rom)
-    parsed = _load_cfgs(cfg_dir)
+    # RAM code images (recomp/ram_images.cfg) are compiled only in region-paced builds: the generated code then has an instruction
+    # edge after every instruction, where it leaves for the interpreter when a store has changed RAM code (design section 5).
+    parsed = _load_cfgs(cfg_dir, ram_images=args.region_paced)
     # cfg entry_mx_at/manual func overrides remain authoritative when a
     # symbol requests an AOT root at an already configured entry.
     entry_modes = {
@@ -472,7 +484,8 @@ def _generate(args, parser, cfg_dir, *, symbol_roots=()):
             executable=native_path,
             max_insns=args.max_insns,
             max_nodes=args.max_nodes,
-            unproven_calls=unproven_calls_enabled())
+            unproven_calls=unproven_calls_enabled(),
+            ram_images=args.region_paced)
     except (OSError, RuntimeError, ValueError) as exc:
         parser.error(f"native analysis failed: {exc}")
     if native_output:

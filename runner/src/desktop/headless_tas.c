@@ -1,6 +1,7 @@
 /* See headless_tas.h. The test and comparison tools of headless runs that read or write the running machine: RAM and
  * state dumps at game frames, RAM loads, exit after a game frame and the beam trace window. Kept apart from
  * headless_capture.c, which needs nothing from the runtime. */
+#include "ram_code_track.h"
 #include "headless_tas.h"
 
 #include "headless_capture.h"
@@ -238,5 +239,6 @@ void HeadlessTas_BeforeFrame(uint32_t frame) {
   }
   if (!at || frame != at) return;
   ht_load_file(wram, g_ram, 0x20000);
+  rct_bump_all();
   if (sram[0] && g_sram && g_sram_size > 0) ht_load_file(sram, g_sram, g_sram_size);
 }

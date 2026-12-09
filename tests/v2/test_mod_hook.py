@@ -654,7 +654,7 @@ def test_interpreter_tier_matches_compiled_tier(tmp_path):
                       + emit_mod_hook_table(_DECLS) + main, encoding='utf-8')
     src = _REPO / 'runner' / 'src'
     exe = _build(tmp_path, 'mod_hook_interp', [
-        c_file, src / 'snes' / 'interp816.c', src / 'snes' / 'interp_bridge.c',
+        c_file, src / 'snes' / 'interp816.c', src / 'snes' / 'interp_bridge.c', src / 'ram_code_track.c', src / 'snes' / 'ram_code_capture.c',
         src / 'snes' / 'aot_cycle_shapes.c', src / 'snes' / 'interp_handback_stats.c',
         src / 'snes' / 'tier2_capture.c', src / 'sha256.c',
         _REPO / 'tests' / 'support' / 'rmod_sha256_shim.c',

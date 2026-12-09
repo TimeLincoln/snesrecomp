@@ -224,6 +224,7 @@ echo "=== DMA / HDMA ==="
     "$ROOT/tests/dma/hdma_test.c" \
     "$ROOT/runner/src/snes/dma.c" \
     "$ROOT/runner/src/snes/sdd1.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/hdma_test"
 "$OUT/hdma_test"
 
@@ -237,6 +238,7 @@ echo "=== DMA / HDMA ==="
     "$ROOT/runner/src/snes/dma.c" \
     "$ROOT/runner/src/snes/snes.c" \
     "$ROOT/runner/src/snes/sdd1.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     $GC_SECTIONS_LINKER -o "$OUT/hdma_timing_test"
 "$OUT/hdma_timing_test"
 
@@ -247,6 +249,7 @@ echo "=== live HDMA CPU stalls and mid-field channel/table changes ==="
     "$ROOT/tests/dma/hdma_cpu_stall_test.c" \
     "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" \
     "$ROOT/runner/src/snes/sdd1.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     $GC_SECTIONS_LINKER -o "$OUT/hdma_cpu_stall_test"
 "$OUT/hdma_cpu_stall_test"
 
@@ -257,6 +260,7 @@ echo "=== general DMA halt from the write's bus cycles (fast/slow ROM, one-byte 
     "$ROOT/tests/dma/dma_edge_test.c" \
     "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" \
     "$ROOT/runner/src/snes/sdd1.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     $GC_SECTIONS_LINKER -o "$OUT/dma_edge_test"
 "$OUT/dma_edge_test"
 
@@ -267,6 +271,7 @@ echo "=== J7 filled log: DMA set-up/slots/tail, HDMA halt and refresh inside a l
     "$ROOT/tests/dma/dma_filled_log_test.c" \
     "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" \
     "$ROOT/runner/src/snes/sdd1.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     $GC_SECTIONS_LINKER -o "$OUT/dma_filled_log_test"
 "$OUT/dma_filled_log_test" plain
 for ref in bsnes fpga; do
@@ -280,6 +285,7 @@ echo "=== H/V IRQ match clock against the bsnes irqPoll reference ==="
     "$ROOT/tests/dma/irq_match_test.c" \
     "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" \
     "$ROOT/runner/src/snes/sdd1.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     $GC_SECTIONS_LINKER -o "$OUT/irq_match_test"
 "$OUT/irq_match_test"
 echo "=== last bus cycle of an instruction (widths, straddles, branches, stack) ==="
@@ -289,7 +295,7 @@ echo "=== last bus cycle of an instruction (widths, straddles, branches, stack) 
     "$ROOT/tests/dma/last_cycle_test.c" "$ROOT/runner/src/snes/last_cycle.c" \
     "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" \
     "$ROOT/runner/src/snes/sdd1.c" \
-    $GC_SECTIONS_LINKER -o "$OUT/last_cycle_test"
+    $GC_SECTIONS_LINKER "$ROOT/runner/src/ram_code_track.c" -o "$OUT/last_cycle_test"
 "$OUT/last_cycle_test"
 
 echo "=== multiply/divide latency at the access clock ==="
@@ -299,6 +305,7 @@ echo "=== multiply/divide latency at the access clock ==="
     "$ROOT/tests/dma/muldiv_latency_test.c" \
     "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" \
     "$ROOT/runner/src/snes/sdd1.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     $GC_SECTIONS_LINKER -o "$OUT/muldiv_latency_test"
 "$OUT/muldiv_latency_test"
 
@@ -308,6 +315,7 @@ echo "=== WAI wake clock (6-clock idle grid, IRQ and NMI phases) ==="
     "$ROOT/tests/frame_driver/wai_wake_test.c" \
     "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" \
     "$ROOT/runner/src/snes/sdd1.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     $GC_SECTIONS_LINKER -lm -o "$OUT/wai_wake_test"
 "$OUT/wai_wake_test" exact
 "$OUT/wai_wake_test" plain
@@ -321,6 +329,7 @@ for t in interrupt_entry_test exact_rules_test irq_approach_test irq_halt_test; 
     "$ROOT/tests/frame_driver/$t.c" \
     "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" \
     "$ROOT/runner/src/snes/sdd1.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     $GC_SECTIONS_LINKER -lm -o "$OUT/$t"
 "$OUT/$t"
 done
@@ -368,7 +377,8 @@ echo "=== interpreter and bridge ==="
     "$ROOT/runner/src/snes/interp_bridge.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
     "$ROOT/runner/src/snes/interp_handback_stats.c" \
     "$ROOT/runner/src/snes/cx4.c" \
-    -lm -o "$OUT/bridge_test"
+    "$ROOT/runner/src/ram_code_track.c" \
+    -lm "$ROOT/runner/src/snes/ram_code_capture.c" -o "$OUT/bridge_test"
 BRIDGE_TEST_NO_PATTERN=1 "$OUT/bridge_test"   # the same cases with every cycle its own entry
 "$OUT/bridge_test"
 
@@ -382,7 +392,8 @@ BRIDGE_TEST_NO_PATTERN=1 "$OUT/bridge_test"   # the same cases with every cycle 
     "$ROOT/runner/src/snes/interp_bridge.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
     "$ROOT/runner/src/snes/interp_handback_stats.c" \
     "$ROOT/runner/src/snes/cx4.c" \
-    -lm -o "$OUT/bridge_rdb_test"
+    "$ROOT/runner/src/ram_code_track.c" \
+    -lm "$ROOT/runner/src/snes/ram_code_capture.c" -o "$OUT/bridge_rdb_test"
 "$OUT/bridge_rdb_test"
 
 # And with the fused ROM read the product builds with: the step head's opcode lookup is shared with the interpreter's.
@@ -395,7 +406,8 @@ BRIDGE_TEST_NO_PATTERN=1 "$OUT/bridge_test"   # the same cases with every cycle 
     "$ROOT/runner/src/snes/interp_bridge.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
     "$ROOT/runner/src/snes/interp_handback_stats.c" \
     "$ROOT/runner/src/snes/cx4.c" \
-    -lm -o "$OUT/bridge_fused_test"
+    "$ROOT/runner/src/ram_code_track.c" \
+    -lm "$ROOT/runner/src/snes/ram_code_capture.c" -o "$OUT/bridge_fused_test"
 "$OUT/bridge_fused_test"
 
 echo "=== AOT cycle shape table (derived from interp816) ==="
@@ -451,6 +463,7 @@ echo "=== ExHiROM address mapping ==="
     "$ROOT/runner/src/snes/dsp1_hle.c" \
     "$ROOT/runner/src/snes/sa1.c" \
     "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     $GC_SECTIONS_LINKER -lm -o "$OUT/exhirom_map_test"
 
 echo "=== ExLoROM address mapping ==="
@@ -465,6 +478,7 @@ echo "=== ExLoROM address mapping ==="
     "$ROOT/runner/src/snes/dsp1_hle.c" \
     "$ROOT/runner/src/snes/sa1.c" \
     "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     $GC_SECTIONS_LINKER -lm -o "$OUT/exlorom_map_test"
 "$OUT/exlorom_map_test"
 "$OUT/exhirom_map_test"
@@ -473,6 +487,7 @@ echo "=== ExLoROM address mapping ==="
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/cart/chip_header_test.c" \
     "$ROOT/runner/src/snes/snes_other.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/chip_header_test"
 "$OUT/chip_header_test"
 
@@ -539,6 +554,7 @@ echo "=== SA-1 CPU, mapping and peripherals ==="
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/sa1/sa1_header_test.c" \
     "$ROOT/runner/src/snes/snes_other.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/sa1_header_test"
 "$OUT/sa1_header_test"
 
@@ -548,6 +564,7 @@ echo "=== SA-1 CPU, mapping and peripherals ==="
     "$ROOT/runner/src/snes/sa1.c" \
     "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
     "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/sa1_test"
 "$OUT/sa1_test"
 
@@ -558,6 +575,7 @@ echo "=== SA-1 CPU, mapping and peripherals ==="
     "$ROOT/runner/src/snes/sa1.c" \
     "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
     "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/sa1_test_native"
 "$OUT/sa1_test_native"
 
@@ -566,6 +584,7 @@ echo "=== SA-1 quiescence (cart_coproc_quiet_until) ==="
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/sa1/sa1_quiet_test.c" \
     "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/sa1_quiet_test"
 "$OUT/sa1_quiet_test"
 
@@ -574,6 +593,7 @@ echo "=== SA-1 link (two-way queue: the S-CPU's IRQ line announced at the SA-1's
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/sa1/sa1_link_test.c" \
     "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/sa1_link_test"
 "$OUT/sa1_link_test"
 
@@ -582,6 +602,7 @@ echo "=== SA-1 input queue (two-way queue: appends store, the SA-1 replays) ==="
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/sa1/sa1_queue_test.c" \
     "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/sa1_queue_test"
 "$OUT/sa1_queue_test"
 
@@ -590,6 +611,7 @@ echo "=== SA-1 run until the raise, log cut after a boundary (S-CPU block merge,
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/sa1/sa1_cut_test.c" \
     "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/sa1_cut_test"
 "$OUT/sa1_cut_test"
 
@@ -598,6 +620,7 @@ echo "=== SA-1 measurement tooling (P0 counters, trace hash) ==="
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/sa1/sa1_p0_test.c" \
     "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/sa1_p0_test"
 "$OUT/sa1_p0_test"
 
@@ -607,6 +630,7 @@ echo "=== coprocessor quiet-until, per chip ==="
     "$ROOT/tests/cart/coproc_quiet_test.c" \
     "$ROOT/runner/src/snes/dsp1_hle.c" "$ROOT/runner/src/snes/snes_other.c" \
     "$ROOT/runner/src/snes/sa1.c" "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -lm -o "$OUT/coproc_quiet_test"
 "$OUT/coproc_quiet_test"
 
@@ -616,6 +640,7 @@ echo "=== repeat entry of skipped wait-loop laps == stepped laps (log, hash, SA-
     "$ROOT/tests/cart/pattern_rep_test.c" \
     "$ROOT/runner/src/snes/dsp1_hle.c" "$ROOT/runner/src/snes/snes_other.c" \
     "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -lm -o "$OUT/pattern_rep_test"
 "$OUT/pattern_rep_test" hash
 "$OUT/pattern_rep_test" nohash
@@ -626,6 +651,7 @@ echo "=== lazy coprocessor sync, per chip ==="
     "$ROOT/tests/cart/coproc_lazy_test.c" \
     "$ROOT/runner/src/snes/dsp1_hle.c" "$ROOT/runner/src/snes/snes_other.c" \
     "$ROOT/runner/src/snes/sa1.c" "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -lm -o "$OUT/coproc_lazy_test"
 "$OUT/coproc_lazy_test"
 
@@ -634,6 +660,7 @@ echo "=== lazy coprocessor sync, per chip ==="
     "$ROOT/tests/sa1/timer_span_test.c" \
     "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
     "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/sa1_timer_span_test"
 "$OUT/sa1_timer_span_test"
 
@@ -642,6 +669,7 @@ echo "=== lazy coprocessor sync, per chip ==="
     "$ROOT/tests/sa1/sa1_timing_test.c" \
     "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
     "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/sa1_timing_test"
 SNESRECOMP_SA1_TIMING=accurate "$OUT/sa1_timing_test"
 SNESRECOMP_SA1_TIMING=fast "$OUT/sa1_timing_test"
@@ -651,6 +679,7 @@ SNESRECOMP_SA1_TIMING=fast "$OUT/sa1_timing_test"
     "$ROOT/tests/sa1/sa1_dma_test.c" \
     "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
     "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/sa1_dma_test"
 for mode in accurate fast hybrid; do
   SNESRECOMP_SA1_TIMING=$mode "$OUT/sa1_dma_test"
@@ -661,6 +690,7 @@ done
     "$ROOT/tests/sa1/sa1_filled_log_test.c" \
     "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
     "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/sa1_filled_log_test"
 for mode in accurate fast; do
   SNESRECOMP_SA1_TIMING=$mode "$OUT/sa1_filled_log_test"
@@ -672,6 +702,7 @@ echo "=== SA-1 pattern locks (the S-CPU's compiled instructions as one entry eac
     "$ROOT/tests/sa1/sa1_pattern_lock_test.c" \
     "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
     "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/sa1_pattern_lock_test"
 for mode in accurate fast; do
   SNESRECOMP_SA1_TIMING=$mode "$OUT/sa1_pattern_lock_test"
@@ -682,6 +713,7 @@ done
     "$ROOT/tests/sa1/sa1_pattern_lock_test.c" \
     "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
     "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
+ "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/sa1_pattern_lock_test_hash"
 SNESRECOMP_SA1_TIMING=accurate "$OUT/sa1_pattern_lock_test_hash"
 
@@ -691,6 +723,7 @@ echo "=== SA-1 compiled code (compiled instructions against the interpreter; des
     "$ROOT/tests/sa1/sa1_compiled_test.c" \
     "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
     "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/sa1_compiled_test"
 SNESRECOMP_SA1_TIMING=accurate "$OUT/sa1_compiled_test"
 (cd "$ROOT" && python3 -m pytest tests/v2/test_sa1_target.py -q)
@@ -727,22 +760,23 @@ echo "=== S-CPU bus-time log: the one append call ==="
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
     "$ROOT/tests/cart/cpu_log_test.c" \
     "$ROOT/runner/src/snes/cart.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     $GC_SECTIONS_LINKER -o "$OUT/cpu_log_test"
 "$CC" -std=c11 -Wall -Wextra -O1 -DNDEBUG -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
     "$ROOT/tests/cart/cpu_log_lean_test.c" \
     "$ROOT/runner/src/snes/cart.c" \
-    $GC_SECTIONS_LINKER -o "$OUT/cpu_log_lean_test"
+    $GC_SECTIONS_LINKER "$ROOT/runner/src/ram_code_track.c" -o "$OUT/cpu_log_lean_test"
 "$CC" -std=c11 -Wall -Wextra -O1 -DNDEBUG -DSNESRECOMP_POLL_PROBE=1 -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
     "$ROOT/tests/cart/desync_counter_test.c" \
     "$ROOT/runner/src/snes/cart.c" \
-    $GC_SECTIONS_LINKER -o "$OUT/desync_counter_test"
+    $GC_SECTIONS_LINKER "$ROOT/runner/src/ram_code_track.c" -o "$OUT/desync_counter_test"
 "$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_LOG_CHECK=1 -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
     "$ROOT/tests/cart/timing_audit_test.c" \
     "$ROOT/runner/src/snes/cart.c" \
-    $GC_SECTIONS_LINKER -o "$OUT/timing_audit_test"
+    $GC_SECTIONS_LINKER "$ROOT/runner/src/ram_code_track.c" -o "$OUT/timing_audit_test"
 "$OUT/timing_audit_test" 2>/dev/null
 "$OUT/desync_counter_test"
 "$OUT/cpu_log_lean_test"
@@ -753,6 +787,7 @@ echo "=== LoROM Game Pak RAM read/write symmetry ==="
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
     "$ROOT/tests/cart/cart_lorom_sram_test.c" \
     "$ROOT/runner/src/snes/cart.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     $GC_SECTIONS_LINKER -o "$OUT/cart_lorom_sram_test"
 "$OUT/cart_lorom_sram_test"
 
@@ -761,6 +796,7 @@ echo "=== header SRAM size decoding ==="
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/cart/sram_size_header_test.c" \
     "$ROOT/runner/src/snes/snes_other.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/sram_size_header_test"
 "$OUT/sram_size_header_test"
 
@@ -771,14 +807,69 @@ echo "=== unmapped cartridge reads return open bus ==="
     "$ROOT/tests/cart/cart_unmapped_read_test.c" \
     "$ROOT/runner/src/cpu_state.c" \
     "$ROOT/runner/src/snes/cart.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     $GC_SECTIONS_LINKER -o "$OUT/cart_unmapped_read_test"
 "$OUT/cart_unmapped_read_test"
+
+echo "=== RAM-code write tracking: regions, generations, the bounded write log (check build and release) ==="
+for RCT_DEF in -DSNESRECOMP_LOG_CHECK=1 -DSNESRECOMP_LOG_CHECK=0; do
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 $RCT_DEF \
+    -I "$ROOT/runner/src" \
+    "$ROOT/tests/ram_code/ram_code_track_test.c" "$ROOT/runner/src/ram_code_track.c" \
+    -o "$OUT/ram_code_track_test"
+"$OUT/ram_code_track_test" "$OUT/ram_code_track_test.log"
+done
+
+echo "=== RAM-code write tracking: S-CPU stores (cpu_write8/16, block-move byte runs, direct helpers) ==="
+"$CC" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 \
+    -ffunction-sections -fdata-sections \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" -I "$ROOT/tests/ram_code" \
+    "$ROOT/tests/ram_code/ram_code_cpu_write_test.c" \
+    "$ROOT/runner/src/cpu_state.c" \
+    "$ROOT/runner/src/snes/cart.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
+    $GC_SECTIONS_LINKER -o "$OUT/ram_code_cpu_write_test"
+"$OUT/ram_code_cpu_write_test"
+
+echo "=== RAM-code write tracking: DMA, HDMA, WMDATA, reset fill, state load (real dma.c + snes.c) ==="
+"$CC" -std=c11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 \
+    -ffunction-sections -fdata-sections \
+    -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/ram_code" \
+    "$ROOT/tests/ram_code/ram_code_snes_write_test.c" \
+    "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" \
+    "$ROOT/runner/src/snes/sdd1.c" "$ROOT/runner/src/ram_code_track.c" \
+    $GC_SECTIONS_LINKER -o "$OUT/ram_code_snes_write_test"
+"$OUT/ram_code_snes_write_test"
+
+echo "=== RAM-code write tracking: SA-1 I-RAM/BW-RAM (S-CPU port, SA-1 stores, SA-1 DMA, reset) ==="
+"$CC" -std=c11 -Wall -Wextra -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/ram_code/ram_code_sa1_write_test.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/ram_code_track.c" \
+    -o "$OUT/ram_code_sa1_write_test"
+"$OUT/ram_code_sa1_write_test"
+
+echo "=== RAM images and the wait-loop contract (ram_image_at, ram_region_gen) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" \
+    "$ROOT/tests/ram_code/ram_images_test.c" "$ROOT/runner/src/ram_images.c" "$ROOT/runner/src/ram_code_track.c" \
+    -o "$OUT/ram_images_test"
+"$OUT/ram_images_test"
+
+echo "=== RAM-code capture recorder: ranges, entries, versions, image bytes ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/ram_code/ram_code_capture_test.c" "$ROOT/runner/src/snes/ram_code_capture.c" \
+    -o "$OUT/ram_code_capture_test"
+"$OUT/ram_code_capture_test"
 
 echo "=== ROM page table equals the per-access derivation (all cart types, register writes, state load) ==="
 "$CC" -std=c11 -Wall -Wextra -Wno-unused-parameter -O1 -ffunction-sections -fdata-sections \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/cart" \
     "$ROOT/tests/cart/cart_rom_page_table_test.c" \
     "$ROOT/runner/src/snes/cart.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     $GC_SECTIONS_LINKER -o "$OUT/cart_rom_page_table_test"
 "$OUT/cart_rom_page_table_test"
 
@@ -786,6 +877,7 @@ echo "=== bus class table equals the per-access classifiers (every address, ever
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/cart/bus_class_table_test.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/bus_class_table_test"
 "$OUT/bus_class_table_test"
 
@@ -840,8 +932,26 @@ echo "=== runtime dispatch ==="
     "$ROOT/runner/src/snes/sa1.c" \
     "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
     "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     $GC_SECTIONS_LINKER -lm -o "$OUT/known_lle_entry_test"
 "$OUT/known_lle_entry_test"
+
+echo "=== RAM image dispatch ==="
+"$CC" -std=c11 -Wall -Wextra -ffunction-sections -fdata-sections \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/runtime_dispatch/ram_image_dispatch_test.c" \
+    "$ROOT/runner/src/cpu_state.c" \
+    "$ROOT/runner/src/snes/cart.c" \
+    "$ROOT/runner/src/snes/sdd1.c" \
+    "$ROOT/runner/src/snes/cx4.c" \
+    "$ROOT/runner/src/snes/dsp1.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" \
+    "$ROOT/runner/src/snes/sa1.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" "$ROOT/runner/src/ram_images.c" \
+    $GC_SECTIONS_LINKER -lm -o "$OUT/ram_image_dispatch_test"
+"$OUT/ram_image_dispatch_test"
 
 echo "=== production diagnostic gates ==="
 "$CC" -std=c11 -Wall -Wextra -Werror \
@@ -1260,6 +1370,7 @@ echo "=== program module registry ==="
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/program_module/program_module_test.c" \
     "$ROOT/runner/src/program_module.c" \
+    "$ROOT/runner/src/ram_images.c" "$ROOT/runner/src/ram_code_track.c" \
     "$ROOT/runner/src/sha256.c" \
     -o "$OUT/program_module_test"
 "$OUT/program_module_test"
@@ -1281,6 +1392,7 @@ echo "=== content variants + selector ==="
     "$ROOT/runner/src/content_variant.c" \
     "$ROOT/runner/src/variant_selector.c" \
     "$ROOT/runner/src/program_module.c" \
+    "$ROOT/runner/src/ram_images.c" "$ROOT/runner/src/ram_code_track.c" \
     "$ROOT/runner/src/rom_patch.c" \
     "$ROOT/runner/src/crc32.c" \
     "$ROOT/runner/src/sha256.c" \
@@ -1375,6 +1487,7 @@ echo "=== SA-1 window access after a DRAM refresh stall ==="
     "$ROOT/tests/sa1/sa1_access_refresh_test.c" \
     "$ROOT/runner/src/snes/snes.c" "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/sdd1.c" \
     "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
     -Wl,--gc-sections -lm -o "$OUT/sa1_access_refresh_test"
 "$OUT/sa1_access_refresh_test"
 

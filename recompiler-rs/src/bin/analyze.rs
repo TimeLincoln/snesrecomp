@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use serde_json::{json, Map, Value};
 
-use snesrecomp_analyzer::cfg::{load_bank_cfg, BankCfg, BankEntry};
+use snesrecomp_analyzer::cfg::{load_bank_cfg, load_ram_images_cfg, select_ram_images, BankCfg, BankEntry};
 use snesrecomp_analyzer::decoder::{
     analyze_function_exit_mx, analyze_function_exit_mx_modes_with_sets,
     classify_dispatch_helper_with_barrier, decode_function, detect_inline_arg_bytes_with_barrier,
@@ -259,7 +259,7 @@ fn architectural_roots(rom: &[u8]) -> BTreeSet<VariantKey> {
     roots
 }
 
-fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result<Inputs, String> {
+fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool, ram_images: bool) -> Result<Inputs, String> {
     let rom_image_size = rom.len();
     let mapping = detect_rom_mapping(rom);
     let mut paths: Vec<PathBuf> = fs::read_dir(cfg_dir)
@@ -281,6 +281,15 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result
     }
     if snesrecomp_analyzer::rom::is_hirom_family(mapping) {
         cfgs = snesrecomp_analyzer::hirom_cfg::expand_for(mapping, cfgs);
+    }
+    // recomp/ram_images.cfg (tools/compile_list/ram_seed.py): RAM code images, after the cfgs' own ram_routine lines
+    let images_path = match std::env::var_os("SNESRECOMP_RAM_IMAGES_CFG") {
+        Some(p) if !p.is_empty() => PathBuf::from(p),
+        _ => cfg_dir.join("ram_images.cfg"),
+    };
+    if ram_images && images_path.is_file() {
+        let images = load_ram_images_cfg(&images_path)?;
+        cfgs.first_mut().ok_or("no cfgs")?.ram_routines.extend(images);
     }
     expand_auto_vectors(&mut cfgs, rom.as_slice());
 
@@ -525,31 +534,39 @@ fn load_inputs(cfg_dir: &Path, rom: &mut Vec<u8>, all_cfg_roots: bool) -> Result
     for cfg in &cfgs {
         reloc_regions.extend(cfg.reloc_regions.iter().copied());
     }
-    for cfg in &cfgs {
-        for rr in &cfg.ram_routines {
-            let ram_bank = (rr.pc24 >> 16) & 0xFF;
-            let ram_addr = rr.pc24 & 0xFFFF;
-            let aligned = (rom.len() + 0x7FFF) & !0x7FFFusize;
-            rom.resize(aligned, 0);
-            let synth_bank = (aligned / 0x8000) as u32;
-            if synth_bank >= 0x80 {
-                return Err(format!(
-                    "ram_routine {:06X}: synthetic ROM bank ${synth_bank:02X} exceeds LoROM range",
-                    rr.pc24
-                ));
-            }
-            rom.extend_from_slice(&rr.bytes);
-            // Guard pad (outside the reloc region) so a decoder tail over-read
-            // near the terminator can't index past the ROM vec.
-            rom.extend_from_slice(&[0u8; 8]);
-            reloc_regions.push(RelocRegion::new(
-                ram_bank,
-                ram_addr,
-                synth_bank,
-                0x8000,
-                rr.bytes.len() as u32,
+    let all_images: Vec<_> = cfgs.iter().flat_map(|cfg| cfg.ram_routines.iter().cloned()).collect();
+    let (accepted_images, _overlay_images) = select_ram_images(&all_images);
+    for rr in accepted_images.iter().filter(|rr| rr.space == 0) {   // SA-1 I-RAM/BW-RAM images are tracked, not decoded
+        let ram_bank = (rr.pc24 >> 16) & 0xFF;
+        let ram_addr = rr.pc24 & 0xFFFF;
+        // Images are packed (16-byte aligned) into synthetic banks; one never crosses a bank end, so the decoder's linear read of
+        // (synth_bank, rom_off + i) stays inside it. A fresh image starts at the next $8000 boundary only when it does not fit.
+        let mut at = (rom.len() + 0xF) & !0xFusize;
+        if at % 0x8000 + rr.bytes.len() + 8 > 0x8000 {
+            at = (at + 0x7FFF) & !0x7FFFusize;
+        }
+        rom.resize(at, 0);
+        let synth_bank = (at / 0x8000) as u32;
+        let synth_off = 0x8000 + (at % 0x8000) as u32;
+        if synth_bank >= 0x80 {
+            return Err(format!(
+                "ram_routine {:06X}: synthetic ROM bank ${synth_bank:02X} exceeds LoROM range",
+                rr.pc24
             ));
-            roots.insert(VariantKey::new(rr.pc24, rr.entry_m, rr.entry_x));
+        }
+        rom.extend_from_slice(&rr.bytes);
+        // Guard pad (outside the reloc region) so a decoder tail over-read
+        // near the terminator can't index past the ROM vec.
+        rom.extend_from_slice(&[0u8; 8]);
+        reloc_regions.push(RelocRegion::new(
+            ram_bank,
+            ram_addr,
+            synth_bank,
+            synth_off,
+            rr.bytes.len() as u32,
+        ));
+        for (e_pc24, e_m, e_x) in rr.entry_variants() {
+            roots.insert(VariantKey::new(e_pc24, e_m, e_x));
         }
     }
 
@@ -2080,6 +2097,7 @@ fn main() {
         Path::new(&cfg_dir),
         &mut rom,
         has_arg(&args, "--all-cfg-roots"),
+        !has_arg(&args, "--no-ram-images"),
     )
     .expect("load cfgs");
     inputs.unproven_calls = has_arg(&args, "--unproven-calls");

@@ -30,7 +30,7 @@ def test_beam_events_and_midspan_sync(tmp_path):
     subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
         '-ffunction-sections', '-fdata-sections', '-Irunner/src',
         '-Irunner/src/snes', '-Itests/dma', 'tests/dma/beam_events_test.c',
-        'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
+        'runner/src/snes/snes.c', 'runner/src/ram_code_track.c', 'runner/src/snes/dma.c',
         'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     subprocess.run([str(exe)], check=True)
 
@@ -43,7 +43,7 @@ def test_live_hdma_cpu_stalls(tmp_path):
     subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
         '-ffunction-sections', '-fdata-sections', '-Irunner/src',
         '-Irunner/src/snes', '-Itests/dma', 'tests/dma/hdma_cpu_stall_test.c',
-        'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
+        'runner/src/snes/snes.c', 'runner/src/ram_code_track.c', 'runner/src/snes/dma.c',
         'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     subprocess.run([str(exe)], check=True)
 
@@ -64,7 +64,7 @@ def test_render_hdma_picture_ownership(tmp_path):
         exe=tmp_path/(name+'.exe')
         subprocess.run([cc,'-std=c11','-O1','-DSNESRECOMP_REVERSE_DEBUG=0',
             '-Irunner/src','-Irunner/src/snes','-Itests/dma',
-            'tests/dma/'+name+'.c',str(driver),'runner/src/snes/snes.c',
+            'tests/dma/'+name+'.c',str(driver),'runner/src/snes/snes.c', 'runner/src/ram_code_track.c',
             'runner/src/snes/dma.c','runner/src/snes/sdd1.c',
             'runner/src/snes/ppu.c','runner/src/snes/hd_jobs.c','runner/src/snes/ppu_legacy.c','-lm','-o',str(exe)],cwd=ROOT,check=True)
         subprocess.run([str(exe)],check=True)
@@ -79,7 +79,7 @@ def test_short_line(tmp_path, mode):
     subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
         '-ffunction-sections', '-fdata-sections', '-Irunner/src',
         '-Irunner/src/snes', '-Itests/dma', 'tests/dma/short_line_test.c',
-        'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
+        'runner/src/snes/snes.c', 'runner/src/ram_code_track.c', 'runner/src/snes/dma.c',
         'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     subprocess.run([str(exe), mode], check=True)
 
@@ -93,7 +93,7 @@ def test_beam_pos_jumps(tmp_path, mode):
     subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
         '-ffunction-sections', '-fdata-sections', '-Irunner/src',
         '-Irunner/src/snes', '-Itests/dma', 'tests/dma/beam_pos_test.c',
-        'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
+        'runner/src/snes/snes.c', 'runner/src/ram_code_track.c', 'runner/src/snes/dma.c',
         'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     subprocess.run([str(exe), mode], check=True)
 
@@ -116,7 +116,7 @@ def test_exact_rules(tmp_path, test, extra):
     subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
         '-ffunction-sections', '-fdata-sections', '-Irunner/src',
         '-Irunner/src/snes', '-Itests/dma', 'tests/' + test, *extra,
-        'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
+        'runner/src/snes/snes.c', 'runner/src/ram_code_track.c', 'runner/src/snes/dma.c',
         'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     subprocess.run([str(exe)], check=True)
 
@@ -130,7 +130,7 @@ def test_beam_status_next_change(tmp_path, ref):
     subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
         '-ffunction-sections', '-fdata-sections', '-Irunner/src',
         '-Irunner/src/snes', '-Itests/dma', 'tests/dma/beam_status_test.c',
-        'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
+        'runner/src/snes/snes.c', 'runner/src/ram_code_track.c', 'runner/src/snes/dma.c',
         'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     subprocess.run([str(exe), ref], check=True)
 
@@ -144,7 +144,7 @@ def test_field_end_short_line(tmp_path, mode):
     subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
         '-ffunction-sections', '-fdata-sections', '-Irunner/src',
         '-Irunner/src/snes', '-Itests/dma', 'tests/frame_driver/field_end_test.c',
-        'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
+        'runner/src/snes/snes.c', 'runner/src/ram_code_track.c', 'runner/src/snes/dma.c',
         'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     subprocess.run([str(exe), mode], check=True)
 
@@ -158,7 +158,7 @@ def test_wai_wake_clock(tmp_path, mode):
     subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
         '-ffunction-sections', '-fdata-sections', '-Irunner/src',
         '-Irunner/src/snes', '-Itests/dma', 'tests/frame_driver/wai_wake_test.c',
-        'runner/src/snes/snes.c', 'runner/src/snes/dma.c',
+        'runner/src/snes/snes.c', 'runner/src/ram_code_track.c', 'runner/src/snes/dma.c',
         'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     subprocess.run([str(exe), mode], check=True)
 
@@ -177,7 +177,7 @@ def test_refresh_charge(tmp_path, mode):
     exe = tmp_path / 'refresh.exe'
     subprocess.run([cc, '-std=c11', '-O1', '-DSNESRECOMP_REVERSE_DEBUG=0',
         '-Irunner/src', '-Irunner/src/snes', '-Itests/dma',
-        'tests/dma/refresh_charge_test.c', str(charge), 'runner/src/snes/snes.c',
+        'tests/dma/refresh_charge_test.c', str(charge), 'runner/src/snes/snes.c', 'runner/src/ram_code_track.c',
         'runner/src/snes/dma.c', 'runner/src/snes/sdd1.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     subprocess.run([str(exe), mode], check=True)
 
@@ -203,7 +203,7 @@ def test_register_access_settles_refresh_in_block(tmp_path):
         '-Irunner/src/desktop', '-Irunner/src', '-Irunner/src/snes', '-Itests/dma',
         '-Iexternal/shared-cores/recomp-persistence-core/include',
         'tests/dma/refresh_access_settle_test.c', str(charge),
-        'runner/src/snes/snes.c', 'runner/src/snes/dma.c', 'runner/src/snes/sdd1.c',
+        'runner/src/snes/snes.c', 'runner/src/ram_code_track.c', 'runner/src/snes/dma.c', 'runner/src/snes/sdd1.c',
         'runner/src/snes/dsp.c', 'runner/src/snes/dsp_clock.c', 'runner/src/audio_trace.c',
         '-Wl,--gc-sections', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     subprocess.run([str(exe)], check=True)

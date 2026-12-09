@@ -22,6 +22,6 @@ def test_plain_rom_read_bus_contract():
         flags += ['-Wl,-dead_strip'] if sys.platform == 'darwin' else ['-Wl,--gc-sections']
         subprocess.run([compiler, *flags,
                         'tests/runtime_dispatch/cart_cpu_bus_latch_test.c',
-                        'runner/src/cpu_state.c', '-o', str(exe)],
+                        'runner/src/cpu_state.c', 'runner/src/ram_code_track.c', '-o', str(exe)],
                        cwd=repo, check=True, timeout=120)
         subprocess.run([str(exe)], cwd=directory, check=True, timeout=30)

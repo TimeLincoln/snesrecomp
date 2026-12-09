@@ -28,6 +28,8 @@
  */
 
 #include "cpu_state.h"
+#include "snes/ram_probe.h"
+#include "ram_code_track.h"
 #include "cpu_plain_rom_read.h"
 #include "common_rtl.h"
 #include "cpu_trace.h"
@@ -603,7 +605,9 @@ void cpu_write8(CpuState *cpu, uint8 bank, uint16 addr, uint8 v) {
     int off = cpu_wram_offset(bank, addr);
     if (off >= 0) {
         uint8 old = cpu->ram[off];
+        rct_write(RCT_WRAM, cpu->ram, (uint32_t)off, 1, v, RCT_P_STORE);
         cpu->ram[off] = v;
+        if (g_rp_on) rp_cpu_write((uint32_t)off, v);
         /* Optional title hook for game-specific stage-window tracking. */
         if (g_stage_window_store_hook) {
             if (off >= 0x1E72 && off <= 0x1E79)
@@ -694,8 +698,10 @@ void cpu_write16(CpuState *cpu, uint8 bank, uint16 addr, uint16 v) {
     if (off >= 0 && off + 1 < 0x20000) {
         uint16 old = (uint16)cpu->ram[off]
                    | ((uint16)cpu->ram[off + 1] << 8);
+        rct_write(RCT_WRAM, cpu->ram, (uint32_t)off, 2, v, RCT_P_STORE);
         cpu->ram[off]     = (uint8)(v & 0xFF);
         cpu->ram[off + 1] = (uint8)(v >> 8);
+        if (g_rp_on) { rp_cpu_write((uint32_t)off, (uint8)v); rp_cpu_write((uint32_t)(off + 1), (uint8)(v >> 8)); }
         cpu->open_bus = (uint8)(v >> 8);
         if (g_stage_window_store_hook) {
             if ((off >= 0x1E72 && off <= 0x1E79) ||
@@ -834,6 +840,11 @@ extern uint64_t interp_bridge_edge_due(const CpuState *cpu) __attribute__((weak)
 extern uint64_t interp_bridge_blk_due(const CpuState *cpu) __attribute__((weak));
 extern uint64_t interp_bridge_blk_irq_due(const CpuState *cpu) __attribute__((weak));
 extern uint64_t interp_bridge_blk_beam_due(const CpuState *cpu) __attribute__((weak));
+/* The program's RAM image table (ram_images.c sets this when a program with images is selected): 1 = a compiled image covers the
+ * $7E/$7F pc (or its $0000-$1FFF mirror) and the live bytes still equal it (one generation compare), 0 = the interpreter must run
+ * the live bytes, -1 = no table (older trees: the FNV guard below stays in force). */
+int (*g_cpu_ram_image_state)(uint32_t pc24) = NULL;
+
 uint32_t g_cpu_aot_edge_pc24;
 uint64_t g_cpu_aot_edge_master;
 uint64_t g_cpu_aot_edge_due;
@@ -876,6 +887,18 @@ int cpu_aot_edge_slow(CpuState *cpu, uint16_t pc16) {
         return 0;
     }
     if (interp_bridge_lle_master_deadline_reached && interp_bridge_lle_master_deadline_reached(cpu)) return 1;
+    /* A store hit tracked RAM code (ram_code_track.c forces this edge): RAM code in compiled form stops here, the interpreter
+     * goes on with the live bytes. The next verified entry clears the flag. */
+    if (__builtin_expect(g_rct_exit_pending, 0)) {
+        const unsigned pb = cpu->PB;
+        if (pb == 0x7E || pb == 0x7F || ram_pc_is_mirror(((uint32)pb << 16) | pc16)) {
+            g_rct_exit_pending = 0;
+            g_cpu_aot_edge_due = interp_bridge_edge_due ? interp_bridge_edge_due(cpu) : 0;
+            g_cpu_aot_blk_due = interp_bridge_blk_due ? interp_bridge_blk_due(cpu) : 0;
+            g_cpu_aot_blk_irq_due = interp_bridge_blk_irq_due ? interp_bridge_blk_irq_due(cpu) : 0;
+            return 1;
+        }
+    }
     /* the poll may have taken a stop in place (a later deadline, an IRQ handled): the time moves with it */
     g_cpu_aot_edge_due = interp_bridge_edge_due ? interp_bridge_edge_due(cpu) : 0;
     if (interp_bridge_blk_dues_refresh) interp_bridge_blk_dues_refresh(cpu);
@@ -1193,6 +1216,22 @@ static uint64 _ram_guard_note(uint32 pc24) {
 static int _ram_guard_blocks(CpuState *cpu, uint32 pc24) {
     pc24 &= 0xFFFFFFu;
     uint8 bank = (uint8)((pc24 >> 16) & 0xFF);
+    if (g_cpu_ram_image_state && (bank == 0x7E || bank == 0x7F || ram_pc_is_mirror(pc24))) {
+        const int st = g_cpu_ram_image_state(ram_pc_canonical(pc24));
+        if (st > 0) {
+            g_rct_exit_pending = 0;   /* the image was verified now: a store since then is already accounted for */
+            return 0;
+        }
+        if (st == 0) {
+            uint64 c = _ram_guard_note(pc24);
+            if ((c & (c - 1)) == 0) {
+                fprintf(stderr, "[ram-image] $%06X: no valid compiled RAM image for the live bytes; running the interpreter [x%llu]\n",
+                        pc24, (unsigned long long)c);
+                fflush(stderr);
+            }
+            return 1;
+        }
+    }
     if (bank != 0x7E && bank != 0x7F) return 0;   /* ROM target: never guarded */
     const RamRoutineGuard *g = _ram_guard_find(pc24);
     if (g == NULL) {
@@ -1299,6 +1338,10 @@ const char *cpu_dispatch_entry_reason(uint32_t pc24, uint8_t mx) {
     if (!row) return "missing_entry";
     if (!row->variant[mx & 3]) return "missing_exact_variant";
     unsigned bank = pc24 >> 16;
+    if (g_cpu_ram_image_state && (bank == 0x7E || bank == 0x7F)) {
+        const int st = g_cpu_ram_image_state(pc24);
+        if (st >= 0) return st ? "compiled_entry_available_check_policy" : "ram_image_invalid";
+    }
     if (bank == 0x7E || bank == 0x7F) {
         const RamRoutineGuard *guard = _ram_guard_find(pc24);
         if (!guard) return "ram_guard_missing";
@@ -1314,6 +1357,11 @@ const char *cpu_dispatch_entry_reason(uint32_t pc24, uint8_t mx) {
 
 static RecompReturn (*_cpu_dispatch_lookup(CpuState *cpu, uint32 pc24))(CpuState *) {
     const DispatchEntry *row = _cpu_dispatch_find(pc24);
+    /* A pc in the low-RAM mirror finds the compiled image under its canonical $7E address. */
+    if (row == NULL && g_cpu_ram_image_state && ram_pc_is_mirror(pc24)) {
+        pc24 = ram_pc_canonical(pc24);
+        row = _cpu_dispatch_find(pc24);
+    }
     if (row != NULL) {
         unsigned idx = (unsigned)(((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1));
         RecompReturn (*fp)(CpuState *) = row->variant[idx];
@@ -1334,13 +1382,18 @@ RecompReturn cpu_dispatch_pc_from(CpuState *cpu, uint32 pc24,
     int known_entry = 0;
     const DispatchEntry *row = _cpu_dispatch_find(pc24);
     RecompReturn (*fp)(CpuState *) = NULL;
+    uint32 guard_pc24 = pc24;
+    if (row == NULL && g_cpu_ram_image_state && ram_pc_is_mirror(pc24)) {   /* canonical $7E alias of a low-RAM pc */
+        guard_pc24 = ram_pc_canonical(pc24);
+        row = _cpu_dispatch_find(guard_pc24);
+    }
     if (row != NULL) {
         known_entry = 1;
         fp = row->variant[mx_idx];
         /* WRAM body: only if the live bytes still match the snapshot. On a
          * mismatch fp drops to NULL but known_entry stays 1, so the popped-
          * return interpreter floor below runs the real (current) bytes. */
-        if (fp != NULL && _ram_guard_blocks(cpu, pc24)) fp = NULL;
+        if (fp != NULL && _ram_guard_blocks(cpu, guard_pc24)) fp = NULL;
     }
     if (fp == NULL) {
         /* LoROM bank-mirror fallback: $00-$3F and $80-$BF share bytes.
@@ -1538,8 +1591,15 @@ static RecompReturn (*aot_resume_find(CpuState *cpu, uint32 pc24,
     pc24 &= 0xFFFFFFu;
     const uint8 bank = (uint8)(pc24 >> 16);
     /* Entries belong to the selected image, just like dispatch and guards. */
-    if (!cpu_aot_resume_count() || cpu->emulation || bank == 0x7E || bank == 0x7F)
+    if (!cpu_aot_resume_count() || cpu->emulation)
         return NULL;
+    if (bank == 0x7E || bank == 0x7F || (g_cpu_ram_image_state && ram_pc_is_mirror(pc24))) {
+        /* RAM: only a compiled image whose live bytes still equal it (one compare), keyed by the canonical $7E address. */
+        if (!g_cpu_ram_image_state) return NULL;
+        pc24 = ram_pc_canonical(pc24);
+        if (g_cpu_ram_image_state(pc24) != 1) return NULL;
+        return aot_resume_lookup(pc24, (unsigned)(((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)), want);
+    }
     const unsigned mx = (unsigned)(((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1));
     RecompReturn (*fn)(CpuState *) = aot_resume_lookup(pc24, mx, want);
     if (!fn && dispatch_has_rom_mirror(pc24))
@@ -1567,6 +1627,11 @@ static void aot_resume_bits_build(void) {
         const uint32 a = entries[i].pc24 & 0xFFFFFFu, b = a ^ 0x800000u;
         s_resume_bits[a >> 3] |= (uint8_t)(1u << (a & 7));
         s_resume_bits[b >> 3] |= (uint8_t)(1u << (b & 7));
+        if ((a >> 16) == 0x7E && (a & 0xFFFFu) < 0x2000u) {   /* low RAM is also reached as $00:xxxx and $80:xxxx */
+            const uint32 m0 = a & 0xFFFFu, m1 = 0x800000u | m0;
+            s_resume_bits[m0 >> 3] |= (uint8_t)(1u << (m0 & 7));
+            s_resume_bits[m1 >> 3] |= (uint8_t)(1u << (m1 & 7));
+        }
     }
     s_resume_bits_for = entries;
     s_resume_bits_n = n;
@@ -1639,6 +1704,7 @@ uint8 cpu_dispatch_inline_arg_bytes(uint32 pc24) {
 }
 
 void cpu_state_init(CpuState *cpu, uint8 *ram) {
+    g_rct_edge_due = &g_cpu_aot_edge_due;
     cpu->A = 0;
     /* No cpu->B init — B is derived from (A >> 8) and has no separate state. */
     cpu->X = 0;
