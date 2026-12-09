@@ -45,6 +45,15 @@ echo "=== shapes: Cx4 mesence DMA vs MesenCE's ProcessDma rules and the leaf cor
     "$ROOT/runner/src/snes/cx4.c" -lm -o "$OUT/cx4_mesence_dma_test"
 "$OUT/cx4_mesence_dma_test" 2>&1 | grep -v "dma .* hash\|^\[cx4"
 
+echo "=== behavior variants: Cx4 (bsnes and mesence includes, selection, LD P, DMA lock and cut, savestate) ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/cx4_behavior_test.c" -lm -o "$OUT/cx4_behavior_test"
+"$OUT/cx4_behavior_test"
+for pin in BSNES MESENCE; do   # a pinned build compiles only its include (spec 6.2g)
+  "$CC" -std=gnu11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_PIN_BEHAVIOR_$pin "${INC[@]}" -c "$ROOT/runner/src/snes/cx4.c" -o "$OUT/cx4_pin_$pin.o"
+done
+nm "$OUT/cx4_pin_BSNES.o" | grep -q cx4_main_bsnes && ! nm "$OUT/cx4_pin_BSNES.o" | grep -q mesence && echo "pinned bsnes build: no mesence function"
+nm "$OUT/cx4_pin_MESENCE.o" | grep -q cx4_main_mesence && ! nm "$OUT/cx4_pin_MESENCE.o" | grep -q cx4_main_bsnes && echo "pinned mesence build: no bsnes function"
+
 echo "=== shapes: S-CPU halts (refresh, HDMA init and line, DMA-start delay) vs snes.c/dma.c ==="
 "$CC" -std=gnu11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 -ffunction-sections -fdata-sections -I "$ROOT/tests/dma" "${INC[@]}" \
     "$ROOT/tests/shapes/halt_shapes_test.c" "${COMMON[@]}" "$SH/scpu_dma_shapes.c" "$SH/halt_shapes.c" \
