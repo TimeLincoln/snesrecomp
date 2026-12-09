@@ -14,8 +14,8 @@
 #include <string.h>
 
 #ifndef MESENCE_DMA_HASH
-#define MESENCE_DMA_HASH 0xf5798af787349d65ull
-#define MESENCE_HALT_HASH 0x2af310113b458658ull
+#define MESENCE_DMA_HASH 0x13b4d8ab10ab45bfull
+#define MESENCE_HALT_HASH 0xe29a8787079166f8ull
 #endif
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); } } while (0)

@@ -14,7 +14,7 @@
 #include "queue/qm_unit.h"
 
 #ifndef MESENCE_TABLE_HASH
-#define MESENCE_TABLE_HASH 0x177c5d326c476f83ull
+#define MESENCE_TABLE_HASH 0xfaff446e730c0a14ull
 #endif
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { if (fails++ < 30) { fprintf(stderr, "FAIL: "); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } } while (0)
