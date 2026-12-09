@@ -1710,6 +1710,19 @@ echo "=== DSP-1 shape table (generated from the LLE core, per timing reference) 
     "$ROOT/runner/src/snes/dsp1.c" \
     "$ROOT/runner/src/snes/dsp1_hle.c" \
     -lm -o "$OUT/dsp1_shapes_test"
+
+echo "=== DSP-1 mesence table (rules of NecDsp::Run) vs a model of its target-cycle loop and the probed tables ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/shapes/dsp1_mesence_test.c" \
+    "$ROOT/runner/src/snes/shapes/dsp1_mesence.c" \
+    "$ROOT/runner/src/snes/shapes/dsp1_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/shape_registry.c" \
+    "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
+    "$ROOT/runner/src/snes/dsp1.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" \
+    -lm -o "$OUT/dsp1_mesence_test"
+"$OUT/dsp1_mesence_test"
 "$OUT/dsp1_shapes_test"
 
 echo "=== Super FX shape table (generated from the core with the probe hook, per timing reference) ==="
