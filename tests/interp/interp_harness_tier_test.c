@@ -372,6 +372,32 @@ static int pinned_builds(const IhTierBackend *ref, const IhTierBackend *cmp) {
   return cnt.departures != 0;
 }
 
+/* ---- live operands (C42): LDA # whose operand the loop rewrites (INC A; STA $80:8001), declared live: it stays compiled and equal ---- */
+static const uint8_t k_live[] = { 0xa9, 0x05, 0x1a, 0x8f, 0x01, 0x80, 0x80, 0xea, 0x80, 0xf6 };
+static int live_operands(const IhTierBackend *ref, const IhTierBackend *cmp) {
+  static const char *const models[3] = { "bsnes", "fpga", "mesence" };
+  IhCount cnt = { 0, 0 };
+  for (int mi = 0; mi < 3; mi++) {
+    if (mi == 2 && !ih_have_mesence_behavior()) continue;
+    for (int blocks = 0; blocks < 2; blocks++) {
+      IhProgram p; memset(&p, 0, sizeof p);
+      p.name = "live operand"; p.behavior = p.timing = models[mi]; p.regs = start_regs(); p.load_addr = 0x808000; p.code = k_live; p.ncode = sizeof k_live;
+      p.bg_fill = 1; p.bg = 0xea; p.nsteps = 120;
+      ih_compiled_set_live("808000"); ih_compiled_set_mix((IhMix){ IH_MIX_NONE, 0, blocks }); ih_compiled_reset_stats();
+      IhTrace a, b; IhDiff d;
+      ref->run(ref, &p, &a); cmp->run(cmp, &p, &b);
+      ih_compiled_set_live(NULL); ih_compiled_set_mix((IhMix){ IH_MIX_NONE, 0, 0 });
+      if (blocks) ih_tier_compare_spans(&a, &b, &d); else ih_tier_compare(&a, &b, &d);
+      IH_EXPECT(&cnt, !d.differs && a.err[0] == 0, "live operand [%s]%s: tiers differ: %s", models[mi], blocks ? " merged" : "", d.what);
+      IH_EXPECT(&cnt, ih_compiled_stats()->compiled_steps >= 110, "live operand [%s]%s: only %llu of 120 steps compiled (the operand write was taken for a code write)",
+                models[mi], blocks ? " merged" : "", (unsigned long long)ih_compiled_stats()->compiled_steps);
+      ih_trace_free(&a); ih_trace_free(&b);
+    }
+  }
+  ih_report("tier live operands", "all", "same", &cnt);
+  return cnt.departures != 0;
+}
+
 static int run_one(const IhTierBackend *be, const IhProgram *p, IhTrace *t) { return be->run(be, p, t); }
 
 int main(void) {
@@ -407,6 +433,7 @@ int main(void) {
   if (!cmp->is_stub) rc |= hand_back(ref, cmp);
   if (!cmp->is_stub) rc |= merged_groups(ref, cmp);
   if (!cmp->is_stub) rc |= pinned_builds(ref, cmp);
+  if (!cmp->is_stub) rc |= live_operands(ref, cmp);
 
   /* planted */
   {

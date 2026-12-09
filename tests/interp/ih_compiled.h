@@ -13,6 +13,8 @@ void ih_compiled_set_mix(IhMix m);
 void ih_compiled_set_ram(const char *cfg);
 /* Build the next modules with -DCE_PIN_BEHAVIOR=<pin> (the index of a behavior model in the module's list), or -1: not pinned. */
 void ih_compiled_set_pin(int pin);
+/* live_operand sites of the next programs (comma-separated 24-bit hex PCs, NULL none). */
+void ih_compiled_set_live(const char *pcs);
 
 typedef struct IhCompiledStats { uint64_t compiled_steps, interp_steps, no_entry, exits[CE_EXIT_COUNT], blocks, block_members, refused, demoted; } IhCompiledStats;
 const IhCompiledStats *ih_compiled_stats(void);

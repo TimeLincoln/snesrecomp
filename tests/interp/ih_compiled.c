@@ -40,6 +40,8 @@ static char g_last_err[300];
 void ih_compiled_set_mix(IhMix m) { g_mix = m; }
 static char g_ram[1024];
 static int g_pin = -1;
+static char g_live[256];
+void ih_compiled_set_live(const char *pcs) { snprintf(g_live, sizeof g_live, "%s", pcs ? pcs : ""); }
 void ih_compiled_set_pin(int pin) { g_pin = pin; }
 void ih_compiled_set_ram(const char *cfg) { snprintf(g_ram, sizeof g_ram, "%s", cfg ? cfg : ""); }
 const IhCompiledStats *ih_compiled_stats(void) { return &g_stats; }
@@ -52,10 +54,10 @@ const CeModule *ih_compiled_module(Ih *h, uint32_t pc24, int e, int m, int x) {
   uint8_t *win = malloc(WIN_LEN);
   for (uint32_t i = 0; i < WIN_LEN; i++) win[i] = ih_peek(h, WIN_BASE + i);
   const uint32_t ent = (pc24 << 3) | (uint32_t)(e << 2 | m << 1 | x);
-  const uint64_t hash = fnv((const uint8_t *)g_ram, strlen(g_ram), fnv(win, WIN_LEN, 1469598103934665603ull ^ ent)) ^ (uint64_t)(g_pin + 1) * 0x9e3779b97f4a7c15ull;
+  const uint64_t hash = fnv((const uint8_t *)g_live, strlen(g_live), fnv((const uint8_t *)g_ram, strlen(g_ram), fnv(win, WIN_LEN, 1469598103934665603ull ^ ent))) ^ (uint64_t)(g_pin + 1) * 0x9e3779b97f4a7c15ull;
   for (unsigned i = 0; i < g_ncache; i++) if (g_cache[i].hash == hash && g_cache[i].entry == ent) { free(win); return g_cache[i].mod; }
   if (g_ncache == sizeof g_cache / sizeof *g_cache) { free(win); snprintf(g_last_err, sizeof g_last_err, "module cache full"); return NULL; }
-  char dir[512], path[700], cmd[2400], name[40];
+  char dir[512], path[700], cmd[3000], name[40];
   snprintf(name, sizeof name, "ce_m%016llx", (unsigned long long)hash);
   mkdir(IH_WORK, 0755);
   snprintf(dir, sizeof dir, "%s/%s", IH_WORK, name);
@@ -70,9 +72,11 @@ const CeModule *ih_compiled_module(Ih *h, uint32_t pc24, int e, int m, int x) {
     FILE *rf = fopen(path, "w");
     if (!rf) { snprintf(g_last_err, sizeof g_last_err, "cannot write %s", path); return NULL; }
     fputs(g_ram, rf); fclose(rf);
-    snprintf(ramarg, sizeof ramarg, " %s", path);
+    snprintf(ramarg, sizeof ramarg, " --ram %s", path);
   }
-  snprintf(cmd, sizeof cmd, "python3 -I %s/tests/interp/ih_compile.py %s %s %s %06X %d %d %d%s > %s/compile.log 2>&1", IH_ROOT, IH_ROOT, dir, name, pc24, e, m, x, ramarg, dir);
+  char livearg[300] = "";
+  if (g_live[0]) snprintf(livearg, sizeof livearg, " --live %s", g_live);
+  snprintf(cmd, sizeof cmd, "python3 -I %s/tests/interp/ih_compile.py %s %s %s %06X %d %d %d%s%s > %s/compile.log 2>&1", IH_ROOT, IH_ROOT, dir, name, pc24, e, m, x, ramarg, livearg, dir);
   if (system(cmd) != 0) { snprintf(g_last_err, sizeof g_last_err, "compile failed: see %s/compile.log", dir); return NULL; }
   char pinarg[40] = "";
   if (g_pin >= 0) snprintf(pinarg, sizeof pinarg, " -DCE_PIN_BEHAVIOR=%d", g_pin);
