@@ -137,3 +137,14 @@ def test_sa1_images_are_tracked_never_decoded(tmp_path):
     rows = re.findall(r"^    \{ (\d), 0x([0-9A-F]{5})u, (\d+)u, 0x[0-9A-F]{16}ull, \w+, (\w+), (\d+)u \},", table, re.M)
     assert [(r[0], r[1], r[4]) for r in rows] == [("0", "02000", "1"), ("1", "00100", "0"), ("2", "02000", "0")]
     assert everything.count("RecompReturn bank_7E_2000_M1X1(CpuState *cpu) {") == 1
+
+
+def test_branch_or_fall_through_out_of_an_image_continues_in_the_interpreter(tmp_path):
+    """An image holds only the bytes a capture saw. A branch to bytes outside it (or running off its end) must hand the pc to the
+    interpreter, never abandon the call (that skips the rest of the routine's effects)."""
+    code = bytes.fromhex("a510d00ca511")      # LDA $10 ; BNE +12 (target past the image) ; LDA $11 (falls off the end)
+    cfg = fixture(tmp_path, [line(0x7E2000, code, "7E2000:M1X1")])
+    _, everything = emit(tmp_path, cfg)
+    body = everything.split("bank_7E_2000_M1X1(CpuState *cpu) {", 1)[1].split("\nRecompReturn ", 1)[0]
+    assert "cpu_unresolved_abandon_balanced" not in body, body
+    assert body.count("interp_tier_dispatch_tail") >= 2, body

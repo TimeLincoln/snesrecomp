@@ -1716,6 +1716,15 @@ def emit_function(rom: bytes, bank: int, start: int,
                 prefix=prefix,
             )
 
+        # RAM image body: an image holds only the bytes a capture saw, so a branch to bytes outside it is a normal exit of the
+        # compiled region, not an unresolvable jump. The interpreter continues at the target on the live bytes (exact); abandoning
+        # the call here would skip the rest of the routine's effects.
+        if _SAME_BANK in (0x7E, 0x7F):
+            return _lle_tail_stmt(
+                target_pc24, src_pc24,
+                f"/* {label} outside the RAM image -> interpreter at the target */",
+                prefix=prefix)
+
         # Unresolvable cross-function jump.
         #
         # With the inline-cross-fn-blocks model (2026-05-02), the decoder
