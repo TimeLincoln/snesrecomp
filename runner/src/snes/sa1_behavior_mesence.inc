@@ -5,6 +5,7 @@
 #define SA1_OVERRIDE_read 1
 #define SA1_OVERRIDE_timer_advance 1
 #define SA1_OVERRIDE_timer_to_match 1
+#define SA1_OVERRIDE_jump_extra 1
 
 /* ProcessMathOp (Sa1.cpp:720-733): a started operation completes at the first math register access or result read once its latency has passed since
  * the $2254 write (5 SA-1 clocks for multiply and divide, 6 for the cumulative sum, 726-727); before that the result registers hold the old value.
@@ -46,3 +47,13 @@ static uint8_t SA1_V(read)(Sa1 *sa1, uint32_t a24) {
  * event table's timer rows are DEV_F_NOT_MODELED). */
 static void SA1_V(timer_advance)(Sa1 *sa1, uint32_t clocks) { (void)sa1; (void)clocks; }
 static uint64_t SA1_V(timer_to_match)(const Sa1 *sa1) { (void)sa1; return UINT64_MAX; }
+/* The jump costs (Sa1Cpu.cpp:98-120): IdleEndJump (JMP/JML/JSR/JSL/RTS/RTL/RTI, the END_JUMP class) +1 when the new PC is in ROM, +1 more when the
+ * S-CPU's sampled class is ROM (*conflict); IdleTakeBranch +1 for a taken branch (Bcc, BRA, BRL) to an odd ROM address, no conflict step. The
+ * interrupt entry has none. */
+static unsigned SA1_V(jump_extra)(const Sa1 *sa1, uint8_t op, bool entry, bool taken, uint32_t target, unsigned *conflict) {
+  (void)sa1;
+  if (entry || !dev_rom_address(target)) return 0;
+  const unsigned jc = sa1_mesence_jump_class(op);
+  if (jc == SA1_JC_END_JUMP) { *conflict = 1; return 1; }
+  return jc == SA1_JC_BRANCH && taken && (target & 1u) ? 1u : 0u;
+}

@@ -61,7 +61,7 @@ static const Sa1BusTiming s_sa1_bsnes = {
  * are its mappings (cpuMappings: I-RAM 3000-3FFF, BW-RAM 6000-7FFF and banks $40-$4F, ROM as the SA-1's). Conflicts are by memory TYPE, sampled once per SA-1 instruction from the S-CPU's last access
  * (Sa1::GetSnesCpuMemoryType), and the SA-1's own class is that of its previous access (GetSa1MemoryType is set after the cycle is charged): lag 1. Charges (ProcessCpuCycle): every access 1 clock; after a
  * BW-RAM access +1 (2 in all) and a conflict +2; otherwise a conflict +1, and after an I-RAM access with the S-CPU's cycle at 6 master clocks (FastROM speed, IsSnesCpuFastRomSpeed) +1 more. Internal cycles: 1,
- * never delayed (Idle, 87-93). Jumps: IdleEndJump (98-111) +1 when the target is ROM, +1 more when the sampled S-CPU class is ROM; IdleTakeBranch (112-120) +1 for a taken branch to an odd ROM address. */
+ * never delayed (Idle, 87-93). The jump costs (IdleEndJump 98-111, IdleTakeBranch 112-120) are execution-model behavior, not this row (sa1_behavior_mesence.inc). */
 static const Sa1BusTiming s_sa1_mesence = {
   .name = "sa1.bus.mesence", .master_per_clock = 2,
   .sa1_rom = { { 0x408000u, 0x008000u }, { 0xc00000u, 0xc00000u } },
@@ -74,7 +74,6 @@ static const Sa1BusTiming s_sa1_mesence = {
   .conflict_model = BUS_CONFLICT_SAMPLED,
   .sampled_lag = 1, .sampled_fast_clocks = 6, .sampled_internal = 1,
   .sampled_base = { 1, 1, 2, 1 }, .sampled_conflict = { 0, 1, 2, 1 }, .sampled_fast_extra = { 0, 0, 0, 1 },
-  .jump_rom_extra = 1, .jump_rom_conflict_extra = 1, .branch_odd_rom_extra = 1,
 };
 
 uint64_t bus_scpu_hash(const ScpuBusTiming *t) {
@@ -103,7 +102,6 @@ uint64_t bus_sa1_hash(const Sa1BusTiming *t) {
   if (t->conflict_model == BUS_CONFLICT_SAMPLED) {   /* the sampled model's rules enter only for it: the other rows keep their hashes */
     h = shape_hash_mix(h, t->sampled_lag); h = shape_hash_mix(h, t->sampled_fast_clocks); h = shape_hash_mix(h, t->sampled_internal);
     for (unsigned i = 0; i < 4; i++) { h = shape_hash_mix(h, t->sampled_base[i]); h = shape_hash_mix(h, t->sampled_conflict[i]); h = shape_hash_mix(h, t->sampled_fast_extra[i]); }
-    h = shape_hash_mix(h, t->jump_rom_extra); h = shape_hash_mix(h, t->jump_rom_conflict_extra); h = shape_hash_mix(h, t->branch_odd_rom_extra);
   }
   return h;
 }
@@ -202,10 +200,4 @@ unsigned bus_sa1_sampled_clocks(const Sa1BusTiming *t, unsigned prev, unsigned c
     if (cpu_clocks == t->sampled_fast_clocks) clocks += t->sampled_fast_extra[prev];
   }
   return clocks;
-}
-unsigned bus_sa1_jump_extra(const Sa1BusTiming *t, unsigned jump_class, int target_in_rom, int odd_target, unsigned cpu) {
-  if (!target_in_rom) return 0;
-  if (jump_class == 1) return t->jump_rom_extra + (cpu == BUS_MEM_ROM ? t->jump_rom_conflict_extra : 0u);
-  if (jump_class == 2 && odd_target) return t->branch_odd_rom_extra;
-  return 0;
 }

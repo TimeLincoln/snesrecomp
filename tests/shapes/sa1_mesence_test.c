@@ -1,6 +1,7 @@
 /* The SA-1 tables of the mesence model (shapes/sa1_mesence.c, bus_timing.c, sa1_dma_shapes.c) against independent models of MesenCE's rules (Sa1Cpu.cpp, Sa1.cpp, SnesCpu.Instructions.h):
  *  1. events: arithmetic latency 5 (multiply, divide) and 6 (sum) SA-1 clocks; every other row equals the bsnes row except the H/V timer rows, which are model gaps (NOT_MODELED);
- *  2. bus: the I-RAM class (0000-0FFF, 3000-3FFF, so the 0800 half too), the sampled conflict rule for every (previous class, S-CPU class, S-CPU speed), jump and branch costs;
+ *  2. bus: the I-RAM class (0000-0FFF, 3000-3FFF, so the 0800 half too), the sampled conflict rule for every (previous class, S-CPU class, S-CPU speed) (the jump and
+ *     branch costs are execution-model behavior: sa1_behavior_mesence.inc, tests/core/sa1_dev_test.c);
  *  3. DMA: the cost of a byte for every transfer kind and sampled S-CPU class against RunDma (Sa1.cpp:596-650), cut after every byte;
  *  4. instruction table: every key's length is 2 clocks per cycle, the edge rows, the jump classes, the hash pins;
  *  5. registration under ("sa1", mesence). */
@@ -28,13 +29,6 @@ static unsigned mc_cycle(unsigned prev, unsigned cpu, unsigned cpu_speed) {
   const int conflict = cpu == prev && prev != OTHER;
   if (prev == BW) { c += 1; if (conflict) c += 2; }
   else if (conflict) { c += 1; if (prev == IR && cpu_speed == 6) c += 1; }
-  return c;
-}
-/* IdleEndJump / IdleTakeBranch */
-static unsigned mc_jump(int end_jump, int target_rom, int odd, unsigned cpu) {
-  unsigned c = 0;
-  if (end_jump) { if (target_rom) { c += 1; if (cpu == ROM) c += 1; } }
-  else if (odd && target_rom) c += 1;
   return c;
 }
 /* RunDma, per byte beyond the conflict-free slot: kind 1 ROM->I-RAM, 2 ROM->BW-RAM, 3 I-RAM->BW-RAM, 4 BW-RAM->I-RAM */
@@ -76,8 +70,6 @@ int main(void) {
   for (unsigned prev = 0; prev < 4; prev++) for (unsigned cpu = 0; cpu < 4; cpu++) for (unsigned sp = 6; sp <= 12; sp += 2)
     EXPECT(bus_sa1_sampled_clocks(t, prev, cpu, sp) == mc_cycle(prev, cpu, sp), "sampled access cost equals ProcessCpuCycle");
   EXPECT(bus_sa1_sampled_clocks(t, IR, IR, 6) == 3 && bus_sa1_sampled_clocks(t, IR, IR, 8) == 2 && bus_sa1_sampled_clocks(t, BW, BW, 8) == 4 && bus_sa1_sampled_clocks(t, BW, OTHER, 8) == 2, "spot values: I-RAM conflict +1 (+2 at S-CPU speed 6), BW-RAM after BW-RAM 2 (4 in conflict)");
-  for (unsigned cls = 1; cls <= 2; cls++) for (int rom = 0; rom < 2; rom++) for (int odd = 0; odd < 2; odd++) for (unsigned cpu = 0; cpu < 4; cpu++)
-    EXPECT(bus_sa1_jump_extra(t, cls, rom, odd, cpu) == mc_jump(cls == SA1_JC_END_JUMP, rom, odd, cpu), "jump extras equal IdleEndJump / IdleTakeBranch");
   EXPECT(t->sampled_internal == 1, "internal cycles are not delayed (Sa1Cpu.cpp:87-93)");
   fprintf(stderr, "sa1 mesence bus hash %016" PRIx64 "\n", sa1_bus_timing_hash(SHAPE_REF_MESENCE));
   EXPECT(sa1_bus_timing_hash(SHAPE_REF_MESENCE) != sa1_bus_timing_hash(SHAPE_REF_BSNES), "bus hashes differ");

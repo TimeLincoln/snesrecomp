@@ -30,6 +30,10 @@ struct Interp816 *sa1_dev_cpu(Sa1 *sa1);
 const char *sa1_dev_select_behavior(Sa1 *sa1, SnesBehaviorRef want);
 /* What a variant keeps beyond the leaf's own state (sa1_saveload): the pending arithmetic of mesence. */
 void sa1_dev_saveload(Sa1 *sa1, SaveLoadInfo *sli);
+/* The SA-1 clocks a jump costs past its cycle list (execution-model behavior: bsnes idleJump, MesenCE IdleEndJump / IdleTakeBranch; fpga none), for the
+ * instruction `op` (or the interrupt entry) that ended with PC = `target` (`taken`: a branch taken). Returns the unconditional clocks; *conflict: the
+ * clocks added when the S-CPU is on ROM, as the timing model's conflict model sees it after them. */
+unsigned sa1_dev_jump_extra(const Sa1 *sa1, uint8_t op, bool entry, bool taken, uint32_t target, unsigned *conflict);
 /* the SA-1 side of the bus, untimed (the access's effects only: open bus, CC1 reads, bit port, register side effects) */
 uint8_t sa1_dev_read(Sa1 *sa1, uint32_t a24);
 void sa1_dev_write(Sa1 *sa1, uint32_t a24, uint8_t v);
@@ -51,6 +55,9 @@ bool sa1_dev_dma_active(const Sa1 *sa1);
 unsigned sa1_dev_dma_kind(const Sa1 *sa1);
 uint32_t sa1_dev_dma_left(const Sa1 *sa1);
 void sa1_dev_dma_byte(Sa1 *sa1, uint64_t end);
+uint64_t sa1_dev_dma_clock(const Sa1 *sa1, bool *first);   /* where the next byte's slot starts (the end of the last one); *first: no byte moved yet */
+/* a byte of the SA-1's side of the bus without a bus access (no side effect, the ROM's vectors): false for the registers */
+bool sa1_dev_peek(Sa1 *sa1, uint32_t a24, uint8_t *out);
 /* the timers ($2210-$2215): `clocks` master clocks on; master clocks to the next match (UINT64_MAX none, 0 outside the period) */
 void sa1_dev_timer_advance(Sa1 *sa1, uint32_t clocks);
 uint64_t sa1_dev_timer_to_match(const Sa1 *sa1);

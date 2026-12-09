@@ -36,6 +36,40 @@ static uint32_t op_after(Sa1 *s, uint8_t mode, uint16_t a, uint16_t b, unsigned 
   sa1_dev_set_clock(s, g_at + 2u * after);
   return result32(s);
 }
+/* The jump costs per behavior against the references as written (independent of the includes):
+ *  bsnes memory.cpp:6-19 idleJump (into ROM: a step, a step more on rom.conflict()), idleBranch (odd target: idleJump); called by JMP/JML/JSR/JSL/RTS/RTL/RTI
+ *  (instructions-pc.cpp), taken branches and BRL, and interrupt() (instruction.cpp:13);
+ *  MesenCE Sa1Cpu.cpp:98-120 IdleEndJump (into ROM +1, +1 more when the S-CPU's class is ROM), IdleTakeBranch (odd ROM target +1); no entry cost;
+ *  fpga (MiSTer RTL): none. */
+static const uint8_t k_end_jump[] = { 0x4c, 0x5c, 0x6c, 0x7c, 0xdc, 0x20, 0x22, 0xfc, 0x60, 0x6b, 0x40 };
+static const uint8_t k_branch[] = { 0x10, 0x30, 0x50, 0x70, 0x90, 0xb0, 0xd0, 0xf0, 0x80, 0x82 };
+static int in_list(const uint8_t *l, unsigned n, uint8_t op) { for (unsigned i = 0; i < n; i++) if (l[i] == op) return 1; return 0; }
+static void test_jumps(uint8_t *rom, uint8_t *bw) {
+  static const uint32_t targets[] = { 0x008000, 0x008001, 0x80ffff, 0xc01234, 0xc01235, 0x003001, 0x003000, 0x006001, 0x400001, 0x000101, 0x7e0001 };
+  for (int b = 0; b < 3; b++) {
+    const SnesBehaviorRef ref = b == 0 ? SNES_BEHAVIOR_BSNES : b == 1 ? SNES_BEHAVIOR_MESENCE : SNES_BEHAVIOR_FPGA;
+    Sa1 *s = sa1_create(rom, 0x10000, bw, 0x2000);
+    sa1_dev_select_behavior(s, ref);
+    unsigned checked = 0, nonzero = 0;
+    for (int entry = 0; entry < 2; entry++) for (unsigned op = 0; op < 256; op++) for (int taken = 0; taken < 2; taken++)
+      for (unsigned ti = 0; ti < sizeof targets / sizeof *targets; ti++) {
+        if (entry && op) continue;
+        const uint32_t t = targets[ti];
+        const int rom_t = (t & 0x408000) == 0x008000 || (t & 0xc00000) == 0xc00000;
+        const int ej = in_list(k_end_jump, sizeof k_end_jump, (uint8_t)op), br = in_list(k_branch, sizeof k_branch, (uint8_t)op);
+        unsigned want_base = 0, want_conf = 0;
+        if (b == 0 && rom_t && (entry || ej || (br && taken && (t & 1)))) { want_base = 1; want_conf = 1; }
+        if (b == 1 && rom_t && !entry && ej) { want_base = 1; want_conf = 1; }
+        if (b == 1 && rom_t && !entry && br && taken && (t & 1)) want_base = 1;
+        unsigned conf = 99;
+        const unsigned base = sa1_dev_jump_extra(s, (uint8_t)op, entry, taken, t, &conf);
+        CHECK(base == want_base && conf == want_conf);
+        checked++; nonzero += base != 0;
+      }
+    printf("  [behavior %s, timing n/a] jump costs: %u cases, %u with a cost\n", b == 0 ? "bsnes" : b == 1 ? "mesence" : "fpga", checked, nonzero);
+    sa1_destroy(s);
+  }
+}
 static void test_behavior(uint8_t *rom, uint8_t *bw) {
   for (int m = 0; m < 2; m++) {
     Sa1 *s = sa1_create(rom, 0x10000, bw, 0x2000);
@@ -139,6 +173,7 @@ int main(void) {
   CHECK(sa1_dev_instructions(s) == n0 + 1);
   sa1_destroy(s);
   test_behavior(rom, bw);
+  test_jumps(rom, bw);
   free(rom); free(bw);
   if (g_fail) { fprintf(stderr, "sa1 device interface: %d failures\n", g_fail); return 1; }
   printf("sa1 device interface: ok\n");
