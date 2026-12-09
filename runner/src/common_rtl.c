@@ -3254,6 +3254,11 @@ static void rtl_render_native(Dsp *dsp, int16 *out, int frames) {
   }
 }
 
+/* The ring the consumer reads: the old machine's S-DSP, or the one a host set (the new core's session: core_run_audio). */
+static Dsp *s_audio_source;
+void RtlSetAudioSource(Dsp *dsp) { s_audio_source = dsp; }
+Dsp *RtlAudioSource(void) { return s_audio_source ? s_audio_source : g_snes && g_snes->apu ? g_snes->apu->dsp : NULL; }
+
 void RtlRenderAudio(int16 *audio_buffer, int samples, int channels) {
   assert(channels == 2);
 
@@ -3263,7 +3268,9 @@ void RtlRenderAudio(int16 *audio_buffer, int samples, int channels) {
    * schedule a second, competing emulation clock and is what let audio drift
    * behind visuals after turbo. */
   RtlApuLock();
-  rtl_render_native(g_snes->apu->dsp, audio_buffer, samples);
+  Dsp *source = RtlAudioSource();
+  if (source) rtl_render_native(source, audio_buffer, samples);
+  else rtl_render_wait(audio_buffer, samples);
   /* Mix MSU-1 streaming audio on top of the S-DSP block. Inert (no-op)
    * unless a pack is armed and a track is playing. Runs under the APU
    * lock we already hold, which serialises it against MSU register

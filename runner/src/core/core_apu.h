@@ -27,6 +27,8 @@ typedef struct CoreApu {
   DevRef ref;
   uint64_t posted;          /* the time of the last TO_CPU entry (entries go in start order) */
   uint8_t shown[4];         /* the value last posted per port */
+  void (*host_lock)(int enter);   /* host audio: called with 1 before and 0 after each run of the leaf (its S-DSP output ring is the host's
+                                   * producer side: RtlApuLock's contract, apu.h); NULL: none. Host state, not saved. */
 } CoreApu;
 
 int core_apu_init(CoreApu *a, DevRef ref);   /* 0 on failure; the APU reset, its clock 0 */

@@ -296,6 +296,11 @@ void RtlSaveLoad(int cmd, int slot);
 void RtlApuLock();
 void RtlApuUnlock();
 void RtlRenderAudio(int16 *audio_buffer, int samples, int channels);
+/* The S-DSP output ring RtlRenderAudio and the host's mixer read: by default the old machine's (g_snes->apu->dsp); a host running another
+ * machine sets its own (the new core's session: core_run_audio), NULL goes back to the default. RtlAudioSource: the ring now (NULL: none). */
+struct Dsp;
+void RtlSetAudioSource(struct Dsp *dsp);
+struct Dsp *RtlAudioSource(void);
 /* Report the rate the host actually opened the audio device at, so the consumer
  * can convert the SPC's native 32040 Hz onto it. MUST be called from host audio
  * init (before the device is unpaused) by any host whose rate is configurable —

@@ -186,6 +186,9 @@ void core_run_set_input(CoreRunSession *ss, uint32_t inputs) {
   core_board_set_pads(ss->b, w, core_log_clock(&ss->c->log));
 }
 
+struct Dsp *core_run_audio(CoreRunSession *ss) { return ss->a->apu->dsp; }
+void core_run_set_audio_lock(CoreRunSession *ss, void (*lock)(int enter)) { ss->a->host_lock = lock; }
+
 void core_run_close(CoreRunSession *ss) {
   if (!ss) return;
   RunCtx *k = &ss->k; CoreRunResult *r = ss->r; CoreBoard *b = ss->b; CoreScpu *c = ss->c; CorePpu *p = ss->p; CoreApu *a = ss->a;

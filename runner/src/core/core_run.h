@@ -5,7 +5,7 @@
  * headless (a frame = a PPU field: it ends when the beam enters line 0 of the next field) and reports what a comparison needs:
  *   - the frame checksum: FNV-1a 64 over WRAM, VRAM, CGRAM, OAM (+ high OAM) after the PPU and the APU are caught up to the end clock;
  *   - the S-CPU log: its hash over every entry (start, length, kind, address, access type) and its first entries (the head).
- * No audio device is opened: the run is silent by construction. Nothing is drawn unless asked (host video, core_video.h): a field callback, a
+ * No audio device is opened: the run is silent by construction (a host plays the APU's samples: core_run_audio). Nothing is drawn unless asked (host video, core_video.h): a field callback, a
  * frame dump or verify mode draw the fields after they end; the emulation and every hash above are the same either way. The map and SRAM size come from the old loader's header
  * choice (snes_loadRom on a scratch context), so both cores see the same cartridge; a board with a coprocessor is refused (plain board only).
  * A core_fail ends the run at the next instruction edge with its message (CoreRunResult.fail).
@@ -109,6 +109,12 @@ int core_run_field(CoreRunSession *s);
  * Right A X L R from bit 0), turned into the serial order by the old runner's joypad_auto_read_word. Field N's auto-joypad read and its manual
  * latches take the word set before the core_run_field that runs field N. */
 void core_run_set_input(CoreRunSession *s, uint32_t inputs);
+/* Host audio: the APU leaf's S-DSP. Its output ring (dsp.h: dsp_available, dsp_peek, dsp_advance; stereo at the native 32040 Hz) fills as the
+ * APU runs; each field end brings the APU to the S-CPU's clock, so after core_run_field the ring holds the field's samples (when drained: it
+ * keeps the newest 8192 pairs' room and drops what does not fit). The old host's consumer (RtlRenderAudio) reads it. */
+struct Dsp *core_run_audio(CoreRunSession *s);
+/* lock(1) before and lock(0) after each run of the APU leaf: the ring's producer side, as the old host's RtlApuLock/RtlApuUnlock (NULL: none). */
+void core_run_set_audio_lock(CoreRunSession *s, void (*lock)(int enter));
 /* End the run: the PPU and the APU caught up to the end clock, the hashes and host video stats into r; r->ok when no core_fail stopped it
  * and at least o->frames fields completed. Frees the session (NULL: nothing). */
 void core_run_close(CoreRunSession *s);

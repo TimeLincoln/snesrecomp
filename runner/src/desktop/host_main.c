@@ -1880,9 +1880,9 @@ static void PaceNote(char kind, unsigned frame, double a, double b, double c) {
     AudioTraceStats audio;
     audio_trace_get_stats(&audio);
     r->underflows = (uint32_t)audio.output_underflows;
-    if (g_snes && g_snes->apu) {
+    if (RtlAudioSource()) {
       RtlApuLock();
-      r->native_fill = dsp_available(g_snes->apu->dsp);
+      r->native_fill = dsp_available(RtlAudioSource());
       RtlApuUnlock();
     }
 #if SNESRECOMP_SDL3
@@ -3164,12 +3164,13 @@ void RtlApuUnlock(void) {
 }
 
 static void HostWaitForAudioProducer(void) {
-  if (!g_audio_producer_active || !g_snes || !g_snes->apu) return;
+  Dsp *source = RtlAudioSource();
+  if (!g_audio_producer_active || !source) return;
   uint32_t start = (uint32_t)SDL_GetTicks();
   for (;;) {
     RtlApuLock();
-    uint32_t queued = dsp_available(g_snes->apu->dsp);
-    uint32_t read = g_snes->apu->dsp->sampleRead;
+    uint32_t queued = dsp_available(source);
+    uint32_t read = source->sampleRead;
     RtlApuUnlock();
     if (queued <= HOST_AUDIO_HIGH_WATER) {
       g_audio_consumer_stalled = false;
@@ -3197,9 +3198,10 @@ static void FillAudioBuffer(Uint8 *stream, int len) {
   if (SDL_AtomicCAS(&first_cb, 0, 1))
     host_report_breadcrumb("first audio callback (len=%d)", len);
   if (!snesrecomp_sdl_lock_mutex(g_audio_mutex)) Die("Mutex lock failed!");
+  Dsp *source = RtlAudioSource();
   while (len != 0) {
     if (g_audiobuffer_end - g_audiobuffer_cur == 0) {
-      uint32_t available = dsp_available(g_snes->apu->dsp);
+      uint32_t available = source ? dsp_available(source) : 0;
       if (!g_audio_primed && available < HOST_AUDIO_PREFILL) {
         /* Startup/save-load starvation needs a cushion before playback
          * resumes. Retain all native PCM; count the undelivered output just
@@ -3209,7 +3211,7 @@ static void FillAudioBuffer(Uint8 *stream, int len) {
       } else {
         g_audio_primed = true;
         RtlRenderAudio((int16 *)g_audiobuffer, g_frames_per_block, g_audio_channels);
-        if (dsp_available(g_snes->apu->dsp) < 4)
+        if (dsp_available(source) < 4)
           g_audio_primed = false;
       }
       g_audiobuffer_cur = g_audiobuffer;
@@ -3270,6 +3272,103 @@ static void SetAudioPaused(bool paused) {
 #else
   if (g_audio_device) SDL_PauseAudioDevice(g_audio_device, paused);
 #endif
+}
+
+/* The audio output (the title's and the new core's session): in capture mode none (the mixer is pulled per frame), else the SDL device
+ * with the consumer's rate and the producer's backpressure. Returns the output rate (0: audio off), or -1 when the device could not open. */
+static int HostAudioOpen(bool capture_mode) {
+  int audio_output_rate = 0;
+  if (capture_mode) {
+    /* No audio device: the mixer is pulled once per simulated frame instead,
+     * so the capture is deterministic, unpaced and sample-aligned. */
+    g_audio_channels = 2;
+    RtlSetAudioOutputRate(HeadlessCapture_AudioRate());
+    audio_output_rate = HeadlessCapture_AudioRate();
+    host_report_breadcrumb("capture mode: audio mixed per frame at %d Hz",
+                           audio_output_rate);
+  } else if (g_config.enable_audio) {
+    /* Enumerate output devices into the breadcrumb ring: which device
+     * SDL picks (and what else was available) is exactly the per-machine
+     * variable a non-reproducible audio/boot crash report needs. */
+    {
+#if SNESRECOMP_SDL3
+      int ndev = 0;
+      SDL_AudioDeviceID *devices = SDL_GetAudioPlaybackDevices(&ndev);
+      host_report_breadcrumb("audio outputs: %d device(s)", ndev);
+      for (int i = 0; i < ndev && i < 8; i++)
+        host_report_breadcrumb("audio output[%d]: %s", i,
+                               SDL_GetAudioDeviceName(devices[i]));
+      SDL_free(devices);
+#else
+      int ndev = SDL_GetNumAudioDevices(0);
+      host_report_breadcrumb("audio outputs: %d device(s)", ndev);
+      for (int i = 0; i < ndev && i < 8; i++)
+        host_report_breadcrumb("audio output[%d]: %s", i,
+                               SDL_GetAudioDeviceName(i, 0));
+#endif
+    }
+    SDL_AudioSpec want = { 0 }, have;
+    want.freq = g_config.audio_freq;
+    want.format = AUDIO_S16;
+    want.channels = 2;
+#if SNESRECOMP_SDL3
+    /* SDL3 has no `samples`/`callback` in SDL_AudioSpec: the device is opened
+     * as a stream and the callback is supplied separately. */
+    have = want;
+    g_audio_stream = SDL_OpenAudioDeviceStream(
+        SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want, AudioStreamCallback, NULL);
+    if (g_audio_stream) {
+      g_audio_device = SDL_GetAudioStreamDevice(g_audio_stream);
+      SDL_GetAudioStreamFormat(g_audio_stream, &have, NULL);
+    }
+#else
+    want.samples = g_config.audio_samples;
+    want.callback = &AudioCallback;
+    g_audio_device = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+#endif
+    if (g_audio_device == 0) {
+      host_report_breadcrumb("audio device open FAILED: %s", SDL_GetError());
+      printf("Failed to open audio device: %s\n", SDL_GetError());
+      return -1;
+    }
+    g_audio_channels = 2;
+    RtlAudioSetProducerWait(HostWaitForAudioProducer);
+    /* The SPC's native rate is 32040 Hz (1.024 MHz / 32), not 32000. The
+     * consumer converts onto the device rate and cannot infer it. */
+    RtlSetAudioOutputRate(have.freq);
+    audio_output_rate = have.freq;
+    g_frames_per_block = (534 * have.freq + 32040 / 2) / 32040;
+    g_audiobuffer = (uint8 *)calloc(g_frames_per_block * have.channels * sizeof(int16), 1);
+    host_report_breadcrumb(
+        "audio device opened: freq=%d (want %d) ch=%d samples=%d frames_per_block=%d",
+        have.freq, want.freq, have.channels,
+#if SNESRECOMP_SDL3
+        g_config.audio_samples,
+#else
+        have.samples,
+#endif
+        g_frames_per_block);
+  } else {
+    host_report_breadcrumb("audio disabled in config");
+  }
+  return audio_output_rate;
+}
+
+/* The audio output's teardown (after HostAudioOpen and the mutex). */
+static void HostAudioClose(void) {
+  SetAudioPaused(true);
+#if SNESRECOMP_SDL3
+  /* Destroying the stream closes the device it was opened against. */
+  SDL_DestroyAudioStream(g_audio_stream);
+  g_audio_stream = NULL;
+#else
+  SDL_CloseAudioDevice(g_audio_device);
+#endif
+  g_audio_device = 0;
+  SDL_DestroyMutex(g_audio_mutex);
+  g_audio_mutex = NULL;
+  free(g_audiobuffer);
+  g_audiobuffer = NULL;
 }
 
 /* ── SDL_Renderer presenter ───────────────────────────────────────────────── */
@@ -4657,12 +4756,19 @@ static bool HostWindowCreate(const SnesDesktopHostGame *game, bool capture_mode,
  * flags work as for a title (--capture-out, --exit-at-frame, ...): capture
  * mode presents to the hidden canvas, unpaced. Input: the keyboard, gamepads
  * and --input-script build the title loop's word for pads 1 and 2, set before
- * each field (core_run_set_input). Not yet: save states, rewind, run-ahead,
+ * each field (core_run_set_input). Sound: the APU leaf's samples go to the
+ * title's output (FillAudioBuffer / RtlRenderAudio through RtlSetAudioSource,
+ * its resampling and pacing; capture mode: --capture-wav per frame). Not yet: save states, rewind, run-ahead,
  * netplay, Lua and debug-server input, mods, seats 3+, the launcher (the ROM
  * is the positional path). */
 static CoreRunHostArgs g_new_core_args;
 static CoreRunResult g_new_core_result;   /* the session's result, after it closed */
 static unsigned g_new_core_picture;       /* the field whose picture is in g_my_pixels (0: none yet) */
+
+/* the APU leaf's runs inside the session: the ring's producer side, as the title's APU catch-ups (RtlApuUnlock waits for the consumer when the
+ * ring is past its high water and the loop is paced) */
+static void NewCoreAudioLock(int enter) { if (enter) RtlApuLock(); else RtlApuUnlock(); }
+static uint64_t g_new_core_audio_consumed;   /* natives the output consumed (the ring's read cursor) when the session closed */
 
 static void NewCoreOnField(void *ctx, const CoreVideoFrame *f) {
   (void)ctx;
@@ -4697,6 +4803,14 @@ static int NewCoreSessionMain(const SnesrecompHostArgs *args, bool capture_mode,
     free(rom); core_run_unload_module(dl);
     return 1;
   }
+  /* sound: the title's output (the SDL device and the consumer's resampling and pacing; capture mode: mixed per frame into --capture-wav) */
+  g_audio_mutex = SDL_CreateMutex();
+  if (!g_audio_mutex) Die("No mutex");
+  if (HostAudioOpen(capture_mode) < 0) {
+    free(rom); core_run_unload_module(dl);
+    return 1;
+  }
+  g_new_core_audio_consumed = 0;
   CoreRunVideo video = { .on_field = NewCoreOnField };
   memset(g_my_pixels, 0, sizeof(g_my_pixels));
   g_new_core_picture = 0;
@@ -4709,6 +4823,9 @@ static int NewCoreSessionMain(const SnesrecompHostArgs *args, bool capture_mode,
   } else {
     host_report_breadcrumb("new core session: model %s, %s", o.model ? o.model : shape_model_current()->name,
                            o.module ? "compiled module" : "interpreted");
+    RtlSetAudioSource(core_run_audio(s));
+    core_run_set_audio_lock(s, NewCoreAudioLock);
+    SetAudioPaused(false);
     const uint32 exit_frame = HeadlessCapture_ExitFrame();
     const bool paced = !capture_mode && !g_config.disable_frame_delay;
     const char *exit_reason = "loop ended";
@@ -4748,8 +4865,18 @@ static int NewCoreSessionMain(const SnesrecompHostArgs *args, bool capture_mode,
       inputs |= HeadlessCapture_InputWord(frame + 1);
       HeadlessCapture_RecordInput(frame + 1, inputs);
       core_run_set_input(s, inputs);
-      if (!core_run_field(s)) { exit_reason = "core_fail"; break; }
+      g_audio_producer_active = paced && g_audio_device != 0;
+      const int ran = core_run_field(s);
+      g_audio_producer_active = false;
+      if (!ran) { exit_reason = "core_fail"; break; }
       g_present_frame = ++frame;
+      if (capture_mode && HeadlessCapture_AudioEnabled()) {   /* the field's sound, as the title loop mixes it */
+        static int16 capture_audio[4096 * 2];
+        int n = HeadlessCapture_AudioFramesFor(frame);
+        if (n > 4096) n = 4096;
+        RtlRenderAudio(capture_audio, n, 2);
+        HeadlessCapture_Audio(capture_audio, n, frame);
+      }
 #if !defined(__ANDROID__) && !SNESRECOMP_SDL_GLES2_ONLY
       if (capture_mode && g_config.output_method == kOutputMethod_OpenGL)
         snesrecomp_opengl_capture_frame(frame);
@@ -4761,16 +4888,26 @@ static int NewCoreSessionMain(const SnesrecompHostArgs *args, bool capture_mode,
         snes_host_clock_simulation_done_from_start(&clock, started, MonotonicSeconds(), false, 1.0);
       if (exit_frame && frame >= exit_frame) { running = false; exit_reason = "exit frame reached"; }
     }
+    SetAudioPaused(true);   /* the device's callback no longer runs */
+    core_run_set_audio_lock(s, NULL);
+    RtlApuLock();
+    g_new_core_audio_consumed = core_run_audio(s)->sampleRead;
+    RtlSetAudioSource(NULL);
+    RtlApuUnlock();
     core_run_close(s);
     const CoreRunResult *r = &g_new_core_result;
     printf("new core session: %s after %u fields, clock %llu steps %llu, frame %016llx log %016llx, picture of field %u\n",
            exit_reason, r->frames, (unsigned long long)r->clock, (unsigned long long)r->steps,
            (unsigned long long)r->frame_hash, (unsigned long long)r->log_hash, g_new_core_picture);
+    printf("new core session: audio %s, %llu native samples played\n",
+           capture_mode ? (HeadlessCapture_AudioEnabled() ? "to the capture WAV" : "off (capture)") : g_audio_device ? "to the device" : "off",
+           (unsigned long long)g_new_core_audio_consumed);
     if (!r->ok) { printf("new core session: failed: %s at pc %06x\n", r->fail, (unsigned)r->pc); status = 1; }
     fflush(stdout);
     host_report_breadcrumb("new core session: %s after %u fields", exit_reason, r->frames);
   }
   HeadlessCapture_Finish();
+  HostAudioClose();
   g_renderer_funcs.Destroy();
   SDL_DestroyWindow(g_window);
   g_window = NULL;
@@ -5493,80 +5630,9 @@ error_reading:;
     }
   }
 
-  int audio_output_rate = 0;
-  if (capture_mode) {
-    /* No audio device: the mixer is pulled once per simulated frame instead,
-     * so the capture is deterministic, unpaced and sample-aligned. */
-    g_audio_channels = 2;
-    RtlSetAudioOutputRate(HeadlessCapture_AudioRate());
-    audio_output_rate = HeadlessCapture_AudioRate();
-    host_report_breadcrumb("capture mode: audio mixed per frame at %d Hz",
-                           audio_output_rate);
-  } else if (g_config.enable_audio) {
-    /* Enumerate output devices into the breadcrumb ring: which device
-     * SDL picks (and what else was available) is exactly the per-machine
-     * variable a non-reproducible audio/boot crash report needs. */
-    {
-#if SNESRECOMP_SDL3
-      int ndev = 0;
-      SDL_AudioDeviceID *devices = SDL_GetAudioPlaybackDevices(&ndev);
-      host_report_breadcrumb("audio outputs: %d device(s)", ndev);
-      for (int i = 0; i < ndev && i < 8; i++)
-        host_report_breadcrumb("audio output[%d]: %s", i,
-                               SDL_GetAudioDeviceName(devices[i]));
-      SDL_free(devices);
-#else
-      int ndev = SDL_GetNumAudioDevices(0);
-      host_report_breadcrumb("audio outputs: %d device(s)", ndev);
-      for (int i = 0; i < ndev && i < 8; i++)
-        host_report_breadcrumb("audio output[%d]: %s", i,
-                               SDL_GetAudioDeviceName(i, 0));
-#endif
-    }
-    SDL_AudioSpec want = { 0 }, have;
-    want.freq = g_config.audio_freq;
-    want.format = AUDIO_S16;
-    want.channels = 2;
-#if SNESRECOMP_SDL3
-    /* SDL3 has no `samples`/`callback` in SDL_AudioSpec: the device is opened
-     * as a stream and the callback is supplied separately. */
-    have = want;
-    g_audio_stream = SDL_OpenAudioDeviceStream(
-        SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want, AudioStreamCallback, NULL);
-    if (g_audio_stream) {
-      g_audio_device = SDL_GetAudioStreamDevice(g_audio_stream);
-      SDL_GetAudioStreamFormat(g_audio_stream, &have, NULL);
-    }
-#else
-    want.samples = g_config.audio_samples;
-    want.callback = &AudioCallback;
-    g_audio_device = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-#endif
-    if (g_audio_device == 0) {
-      host_report_breadcrumb("audio device open FAILED: %s", SDL_GetError());
-      printf("Failed to open audio device: %s\n", SDL_GetError());
-      return 1;
-    }
-    g_audio_channels = 2;
-    RtlAudioSetProducerWait(HostWaitForAudioProducer);
-    /* The SPC's native rate is 32040 Hz (1.024 MHz / 32), not 32000. The
-     * consumer converts onto the device rate and cannot infer it. */
-    RtlSetAudioOutputRate(have.freq);
-    audio_output_rate = have.freq;
-    g_frames_per_block = (534 * have.freq + 32040 / 2) / 32040;
-    g_audiobuffer = (uint8 *)calloc(g_frames_per_block * have.channels * sizeof(int16), 1);
-    host_report_breadcrumb(
-        "audio device opened: freq=%d (want %d) ch=%d samples=%d frames_per_block=%d",
-        have.freq, want.freq, have.channels,
-#if SNESRECOMP_SDL3
-        g_config.audio_samples,
-#else
-        have.samples,
-#endif
-        g_frames_per_block);
-  } else {
-    host_report_breadcrumb("audio disabled in config");
-  }
+  const int audio_output_rate = HostAudioOpen(capture_mode);
+  if (audio_output_rate < 0)
+    return 1;
 
   PreparePpuFrame();
 
@@ -6400,17 +6466,7 @@ error_reading:;
   g_present_horizontal_scale = 1;
 
   // clean sdl
-  SetAudioPaused(true);
-#if SNESRECOMP_SDL3
-  /* Destroying the stream closes the device it was opened against. */
-  SDL_DestroyAudioStream(g_audio_stream);
-  g_audio_stream = NULL;
-#else
-  SDL_CloseAudioDevice(g_audio_device);
-#endif
-  SDL_DestroyMutex(g_audio_mutex);
-  g_audio_mutex = NULL;
-  free(g_audiobuffer);
+  HostAudioClose();
 
   g_renderer_funcs.Destroy();
   SnesHdCaptureDestroy(g_hd_capture); g_hd_capture = NULL;
