@@ -85,3 +85,8 @@ echo "=== shapes: the fpga tables take the fpga core's values (set-up, refresh a
 "$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/fpga_values_test.c" "${COMMON[@]}" "$SH/scpu_dma_shapes.c" "$SH/halt_shapes.c" \
     "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" -o "$OUT/fpga_values_test"
 "$OUT/fpga_values_test"
+
+echo "=== shapes: the bsnes tables against the bsnes source (DMA/HDMA formulas, halt landing, field citations, gaps) ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/dma_bsnes_source_test.c" "${COMMON[@]}" "$SH/scpu_dma_shapes.c" "$SH/halt_shapes.c" \
+    "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" -o "$OUT/dma_bsnes_source_test"
+"$OUT/dma_bsnes_source_test"

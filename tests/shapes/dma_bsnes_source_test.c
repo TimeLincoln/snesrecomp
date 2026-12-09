@@ -1,0 +1,310 @@
+/* The bsnes model's DMA, HDMA, refresh and halt tables against the bsnes SOURCE (spec 1.3a: each model's source is its truth), not against the old core.
+ * The expectation is a small re-expression of bsnes's CPU timing written from its behavior (cpu/timing.cpp step(), dmaEdge(); cpu/dma.cpp; cpu/memory.cpp;
+ * the cites say which lines; nothing is copied). Facts/dma-bsnes-conformance.md has the per-rule table.
+ *   (A) formulas: a model of dmaEdge + dmaRun / hdmaSetup / hdmaRun, run over random channel states, equals the table's formulas (set-up, alignment, counter
+ *       reads, indirect reads, terminated counters, the tail to the preempted cycle's grid, a refresh inside the stretch not counting in the tail).
+ *   (B) landing: for random cycle lists, the edge rows the bsnes model's cut rules generate land an HDMA request, a general DMA and a refresh exactly where the
+ *       model's step checks do (a read is two steps, the last 4 clocks being the second; DMA/HDMA take the bus at the start of the cycle after the one after).
+ *   (C) fields: every number of the bsnes rows with the bsnes line that defines it; the refresh publication (mid-read), the HDMA/DMA rows' publication (cycle
+ *       start, through dmaEdge), no init-event delay (bsnes has none).
+ *   (D) GAP lines: bsnes rules the table and edge format cannot express (printed, never failing): they are listed in facts/dma-bsnes-conformance.md. */
+#include "snes/shapes/dma_shape.h"
+#include "snes/shapes/halt_shapes.h"
+#include "snes/shape_model.h"
+#include <inttypes.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int fails, checks;
+#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); } } while (0)
+static uint64_t rng = 0x9e3779b97f4a7c15ull;
+static uint32_t rnd(uint32_t n) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return (uint32_t)((rng >> 11) % n); }
+
+static const DmaShape *D(uint8_t kind) { unsigned n; const DmaShape *t = scpu_dma_shapes(SHAPE_REF_BSNES, &n); return dma_shape_find(t, n, kind); }
+static const HaltShape *H(HaltRole r) { unsigned n; const HaltShape *t = scpu_halt_shapes(SHAPE_REF_BSNES, &n); return halt_shape_find(t, n, r); }
+
+/* ------------------------------------------------------------------------------------------------------------------------------------------------
+ * The model. counter.cpu counts every clock stepped (cpu/timing.cpp stepOnce adds 2 per call); counter.dma is only added to by the DMA's own steps and
+ * assigned by dmaEdge (cpu/dma.cpp:17,29,36,47; cpu/timing.cpp:184,197), never by the refresh's steps (timing.cpp:56-60 call step<6,0>/step<2,0> directly).
+ * The refresh runs inside step(), after the step in which hcounter() >= dramRefreshPosition (timing.cpp:53). */
+typedef struct { int dmaEnable, hdmaEnable, completed, doTransfer, indirect; unsigned mode, lineCounter, addr; uint8_t tab[96]; } Ch;
+static Ch ch[8];
+static uint64_t cnt_cpu, cnt_dma, line_start, refresh_pos, refresh_at;   /* refresh_at: when the refresh began (0: not yet) */
+static int refresh_done, refresh_on;
+static void step(unsigned n) {
+  cnt_cpu += n;
+  if (refresh_on && !refresh_done && cnt_cpu - line_start >= refresh_pos) { refresh_done = 1; refresh_at = cnt_cpu; cnt_cpu += 40; }   /* 5 x (6 + 2) */
+}
+static void chstep(unsigned n) { cnt_dma += n; step(n); }
+static uint8_t readA(Ch *c) { chstep(4); chstep(4); return c->tab[c->addr % sizeof c->tab]; }   /* dma.cpp:64-69: step<4>, read, step<4> */
+static int finished(unsigned i) { for (unsigned j = i + 1; j < 8; j++) if (ch[j].hdmaEnable && !ch[j].completed) return 0; return 1; }   /* dma.cpp:127-134 */
+/* hdmaReload dma.cpp:151-170: the counter byte is read EVERY time, the address bytes only on a reload */
+static void reload(unsigned i) {
+  Ch *c = &ch[i];
+  uint8_t data = readA(c);
+  if ((c->lineCounter & 0x7f) == 0) {
+    c->lineCounter = data; c->addr++;
+    c->completed = c->lineCounter == 0; c->doTransfer = !c->completed;
+    if (c->indirect) {
+      readA(c); c->addr++;
+      if (c->completed && finished(i)) return;
+      readA(c); c->addr++;
+    }
+  }
+}
+static const unsigned lengths[8] = { 1, 2, 2, 4, 4, 4, 2, 4 };   /* dma.cpp:177 */
+static unsigned s_work;   /* what the table's formulas say, accumulated beside the model (flags read from the model's own state at that moment) */
+static const DmaShape *hd;
+static unsigned tr_flag[8], rl_flag[8], tm_flag[8], ll_flag[8];
+static void hdma_setup(void) {   /* cpu/dma.cpp:28-33, Channel::hdmaSetup 141-149 */
+  cnt_dma += 8; step(8);
+  s_work = 0;
+  for (unsigned i = 0; i < 8; i++) ch[i].completed = 0;   /* hdmaReset, dma.cpp:24-26 and 136-139 */
+  for (unsigned i = 0; i < 8; i++) {
+    Ch *c = &ch[i];
+    c->doTransfer = 1;
+    if (!c->hdmaEnable) continue;
+    c->addr = 0; c->lineCounter = 0;
+    const unsigned later = !finished(i);
+    const uint8_t first = c->tab[0];
+    reload(i);
+    s_work += dma_shape_hdma_init_work(hd, c->indirect, first == 0, later);
+  }
+}
+static void hdma_run(void) {   /* cpu/dma.cpp:35-41, hdmaTransfer 172-182, hdmaAdvance 184-189 */
+  cnt_dma += 8; step(8);
+  for (unsigned i = 0; i < 8; i++) {
+    Ch *c = &ch[i];
+    tr_flag[i] = c->hdmaEnable && !c->completed && c->doTransfer;
+    if (!(c->hdmaEnable && !c->completed) || !c->doTransfer) continue;
+    for (unsigned k = 0; k < lengths[c->mode]; k++) { readA(c); c->addr++; }
+  }
+  for (unsigned i = 0; i < 8; i++) {
+    Ch *c = &ch[i];
+    rl_flag[i] = 0; tm_flag[i] = 0; ll_flag[i] = 0;
+    if (!(c->hdmaEnable && !c->completed)) continue;
+    c->lineCounter--; c->doTransfer = (c->lineCounter & 0x80) != 0;
+    rl_flag[i] = (c->lineCounter & 0x7f) == 0;
+    tm_flag[i] = rl_flag[i] && c->tab[c->addr % sizeof c->tab] == 0;
+    ll_flag[i] = !finished(i);
+    reload(i);
+  }
+}
+static void random_channels(unsigned nlive) {
+  memset(ch, 0, sizeof ch);
+  for (unsigned i = 0; i < 8; i++) {
+    for (unsigned k = 0; k < sizeof ch[i].tab; k++) ch[i].tab[k] = (uint8_t)rnd(256);
+    ch[i].mode = rnd(8); ch[i].indirect = rnd(2);
+    ch[i].hdmaEnable = i < nlive && rnd(4) != 0;
+    /* counters: small, repeat bit random, an occasional terminator; the byte after a reload's counter is data or the next header: left random */
+    for (unsigned k = 0; k < sizeof ch[i].tab; k += 1 + rnd(3)) ch[i].tab[k] = rnd(5) == 0 ? 0 : (uint8_t)(rnd(3) + 1 + (rnd(2) ? 0x80 : 0));
+  }
+}
+
+/* the dmaEdge call that runs a pending HDMA with no DMA enabled (timing.cpp:179-202) */
+static uint64_t hdma_edge(int init, unsigned cc) {
+  const uint64_t t0 = cnt_cpu;
+  cnt_dma = 8 - (cnt_cpu & 7); step((unsigned)cnt_dma);              /* step(counter.dma = 8 - dmaCounter()), timing.cpp:184 */
+  if (init) hdma_setup(); else hdma_run();
+  step((unsigned)(cc - cnt_dma % cc));                               /* timing.cpp:188 */
+  return cnt_cpu - t0;
+}
+static void test_formulas(void) {
+  hd = D(QM_UNIT_DMA_HDMA);
+  const DmaShape *g = D(QM_UNIT_DMA_GENERAL);
+  const unsigned ccs[3] = { 6, 8, 12 };
+  refresh_on = 0;
+  /* general DMA: dmaEdge, dmaRun (dma.cpp:16-22), Channel::dmaRun (107-121) */
+  for (unsigned it = 0; it < 4000; it++) {
+    const unsigned cc = ccs[rnd(3)], nch = 1 + rnd(4);
+    uint32_t bytes[4]; for (unsigned c = 0; c < nch; c++) bytes[c] = rnd(8) == 0 ? 0 : 1 + rnd(40);
+    cnt_cpu = 1000000 + 2 * rnd(4000); const uint64_t t0 = cnt_cpu, start = cnt_cpu;
+    cnt_dma = 8 - (cnt_cpu & 7); step((unsigned)cnt_dma);
+    cnt_dma += 8; step(8);
+    for (unsigned c = 0; c < nch; c++) { chstep(8); for (uint32_t b = 0; b < (bytes[c] ? bytes[c] : 65536u); b++) { chstep(4); chstep(4); } }
+    step((unsigned)(cc - cnt_dma % cc));
+    CHECK(cnt_cpu - t0 == dma_shape_halt_clocks(g, start, dma_shape_body_clocks(g, nch, bytes), cc, NULL, NULL), "general DMA halt: start %" PRIu64 " cc %u nch %u", start, cc, nch);
+  }
+  /* a refresh inside the stretch adds 40 and does not count in the tail (timing.cpp:56-60 step<> calls do not touch counter.dma) */
+  refresh_on = 1;
+  for (unsigned it = 0; it < 4000; it++) {
+    const unsigned cc = ccs[rnd(3)], nch = 1 + rnd(2);
+    uint32_t bytes[2]; for (unsigned c = 0; c < nch; c++) bytes[c] = 1 + rnd(60);
+    line_start = 2000000 + 4 * rnd(2) + 8 * rnd(100); refresh_pos = 538 - (line_start & 7); refresh_done = 0;
+    cnt_cpu = line_start + 100 + 2 * rnd(300); const uint64_t t0 = cnt_cpu, start = cnt_cpu;
+    cnt_dma = 8 - (cnt_cpu & 7); step((unsigned)cnt_dma);
+    cnt_dma += 8; step(8);
+    for (unsigned c = 0; c < nch; c++) { chstep(8); for (uint32_t b = 0; b < bytes[c]; b++) { chstep(4); chstep(4); } }
+    step((unsigned)(cc - cnt_dma % cc));
+    const uint64_t plain = dma_shape_halt_clocks(g, start, dma_shape_body_clocks(g, nch, bytes), cc, NULL, NULL);
+    CHECK(cnt_cpu - t0 == plain + (refresh_done ? 40 : 0), "DMA with a refresh inside: %" PRIu64 " vs %" PRIu64 " + %d", cnt_cpu - t0, plain, refresh_done ? 40 : 0);
+  }
+  refresh_on = 0;
+  /* HDMA init and line over random channel states: the counter read is unconditional, indirect address reads only on a reload, a terminating counter reads one
+   * address byte when no later channel is live and two when one is (dma.cpp:151-170) */
+  for (unsigned it = 0; it < 3000; it++) {
+    const unsigned cc = ccs[rnd(3)];
+    random_channels(1 + rnd(8));
+    cnt_cpu = 3000000 + 2 * rnd(3000);
+    const uint64_t start = cnt_cpu;
+    /* init */
+    uint64_t t_init = hdma_edge(1, cc);
+    CHECK(t_init == dma_shape_halt_clocks(hd, start, s_work, cc, NULL, NULL), "HDMA init halt: sim %" PRIu64 " table %" PRIu64 " (work %u)", t_init, dma_shape_halt_clocks(hd, start, s_work, cc, NULL, NULL), s_work);
+    /* lines */
+    for (unsigned line = 0; line < 12; line++) {
+      cnt_cpu += 2 * rnd(400); const uint64_t s0 = cnt_cpu;
+      bool any = false; for (unsigned i = 0; i < 8; i++) if (ch[i].hdmaEnable && !ch[i].completed) any = true;
+      if (!any) break;
+      /* flags from the state before the line, the later-live flag as the model sees it when that channel's advance runs: computed inside hdma_run on the fly */
+      Ch snap[8]; memcpy(snap, ch, sizeof ch);
+      const uint64_t total = hdma_edge(0, cc);
+      /* table side, from the snapshot and the recorded flags */
+      unsigned work = 0;
+      for (unsigned i = 0; i < 8; i++) {
+        if (!(snap[i].hdmaEnable && !snap[i].completed)) continue;
+        work += dma_shape_hdma_line_work(hd, snap[i].mode, snap[i].indirect, tr_flag[i], rl_flag[i], tm_flag[i], ll_flag[i]);
+      }
+      CHECK(total == dma_shape_halt_clocks(hd, s0, work, cc, NULL, NULL), "HDMA line halt: sim %" PRIu64 " table %" PRIu64 " (work %u)", total, dma_shape_halt_clocks(hd, s0, work, cc, NULL, NULL), work);
+    }
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------------------------------------------------------
+ * (B) landing. Check points: the end of every step. A read cycle is step<len-4> then step<4> (cpu/memory.cpp:15,20,26,31,36 and 41: the data read, then
+ * step<4,0>); everything else is one step. HDMA/DMA pending is set at a check (timing.cpp:63-78; a $420B write sets dmaPending after its step, io.cpp:236),
+ * the next cycle's dmaEdge makes it active, the cycle after that runs it: it takes the bus at the end of the cycle after the one that saw it. The refresh runs
+ * at the check itself, before a write's bus.write. */
+#define NCY 8
+typedef struct { unsigned len; int rd, wr; } Cy;
+static unsigned model_land(const Cy *c, unsigned n, unsigned q, int refresh, int dma_by_write, unsigned *ok) {
+  unsigned e = 0;
+  for (unsigned j = 0; j < n; j++) {
+    const unsigned s = e; e += c[j].len;
+    unsigned chk[2], nc = 0;
+    if (c[j].rd) chk[nc++] = e - 4;
+    chk[nc++] = e;
+    (void)s;
+    for (unsigned k = 0; k < nc; k++) {
+      if (chk[k] < q) continue;
+      if (dma_by_write && (!c[j].wr || chk[k] != e || q != e)) continue;   /* only a write cycle raises the DMA, at its end */
+      if (refresh) { *ok = 1; return chk[k]; }
+      if (j + 1 >= n) { *ok = 0; return 0; }
+      *ok = 1; return e + c[j + 1].len;
+    }
+  }
+  *ok = 0; return 0;
+}
+static unsigned table_land(const QmEdge *rows, unsigned nr, unsigned q, QmKind kind, unsigned *ok) {
+  for (unsigned i = 0; i < nr; i++)
+    if ((rows[i].cut_mask & QM_EVENT_BIT(kind)) && (int64_t)rows[i].offset - (int64_t)rows[i].back >= (int64_t)q) { *ok = 1; return rows[i].offset; }
+  *ok = 0; return 0;
+}
+static void test_landing(void) {
+  ShapeModel *m = shape_model_find("bsnes");
+  CHECK(m != NULL, "the bsnes model exists");
+  if (!m) return;
+  for (unsigned it = 0; it < 6000; it++) {
+    Cy c[NCY]; ShapeCyc sc[NCY];
+    const unsigned n = 1 + rnd(NCY);
+    unsigned total = 0;
+    for (unsigned j = 0; j < n; j++) {
+      const unsigned kind = rnd(3), lens[3] = { 6, 8, 12 };
+      c[j].len = lens[rnd(3)]; c[j].rd = kind == 0; c[j].wr = kind == 1;   /* kind 2: internal (6 clocks in bsnes; the length is data here) */
+      sc[j] = (ShapeCyc){ (uint8_t)c[j].len, (uint8_t)c[j].rd, (uint8_t)c[j].wr, 0 };
+      total += c[j].len;
+    }
+    QmEdge rows[512]; uint32_t len;
+    const unsigned nr = shape_policy_edges(m, sc, n, rows, 512, &len);
+    if (nr == ~0u) { CHECK(0, "edges"); continue; }
+    for (unsigned q = 1; q <= total; q++) {
+      unsigned mo, to;
+      unsigned ml = model_land(c, n, q, 0, 0, &mo), tl = table_land(rows, nr, q, QM_EVENT_HALT_HDMA, &to);
+      CHECK(mo == to && (!mo || ml == tl), "HDMA request at %u (n %u): model %u/%u, rows %u/%u", q, n, mo, ml, to, tl);
+      ml = model_land(c, n, q, 1, 0, &mo); tl = table_land(rows, nr, q, QM_EVENT_HALT_REFRESH, &to);
+      CHECK(mo == to && (!mo || ml == tl), "refresh point at %u (n %u): model %u/%u, rows %u/%u", q, n, mo, ml, to, tl);
+    }
+    unsigned e = 0;
+    for (unsigned j = 0; j < n; j++) {
+      e += c[j].len;
+      if (!c[j].wr) continue;
+      unsigned mo, to;
+      const unsigned ml = model_land(c, n, e, 0, 1, &mo), tl = table_land(rows, nr, e, QM_EVENT_HALT_DMA, &to);
+      CHECK(mo == to && (!mo || ml == tl), "DMA raised by the write ending at %u (n %u): model %u/%u, rows %u/%u", e, n, mo, ml, to, tl);
+    }
+  }
+}
+
+/* ------------------------------------------------------------------------------------------------------------------------------------------------
+ * (C) the numbers and rules of the bsnes rows, each with the bsnes line that defines it */
+static void test_fields(void) {
+  const DmaShape *g = D(QM_UNIT_DMA_GENERAL), *h = D(QM_UNIT_DMA_HDMA);
+  /* cpu/dma.cpp:17-18 and 29-30: counter.dma += 8; step<8,0>() */
+  CHECK(g->setup_clocks == 8 && h->setup_clocks == 8, "set-up 8 (dma.cpp:17, 29, 36)");
+  /* cpu/timing.cpp:184, 197: step(counter.dma = 8 - dmaCounter()), dmaCounter() = counter.cpu & 7 (timing.cpp:3): 1..8, a reached boundary costs 8 */
+  CHECK(g->align_grid == 8 && h->align_grid == 8 && g->align_offset == 0 && h->align_offset == 0, "alignment to counter.cpu & 7 == 0 (timing.cpp:3, 184, 197)");
+  /* cpu/dma.cpp:110 Channel::dmaRun step<8,0>() per channel; readA/readB 4 + 4 per byte (64-76) */
+  CHECK(g->channel_clocks == 8 && g->slot_clocks == 8, "per channel 8, per byte 8 (dma.cpp:110, 64-76)");
+  /* HDMA: the counter read every live line (dma.cpp:152), 8 per transferred byte */
+  CHECK(h->channel_clocks == 8 && h->slot_clocks == 8, "HDMA counter read 8, per byte 8 (dma.cpp:152, 64-76)");
+  CHECK(h->reload_indirect_clocks == 16 && h->terminated_reads_alone == 1 && h->terminated_reads_later == 2, "indirect address 2 x 8; terminating counter 1 read alone, 2 with a later live channel (dma.cpp:162-167)");
+  /* timing.cpp:188, 199: step(clockCount - counter.dma % clockCount): 1..clockCount; refresh steps do not add to counter.dma (timing.cpp:56-60) */
+  CHECK(g->end_grid_preempted == 1 && h->end_grid_preempted == 1 && g->refresh_in_resume_rounding == 0 && h->refresh_in_resume_rounding == 0, "tail to the preempted cycle's grid, refresh excluded");
+  { static const uint8_t len[8] = { 1, 2, 2, 4, 4, 4, 2, 4 };   /* dma.cpp:177 */
+    static const uint8_t off[8][4] = { {0,0,0,0}, {0,1,0,1}, {0,0,0,0}, {0,0,1,1}, {0,1,2,3}, {0,1,0,1}, {0,0,0,0}, {0,0,1,1} };   /* dma.cpp:89-92 */
+    int ok = 1; for (unsigned i = 0; i < 8; i++) { if (g->unit_bytes[i] != len[i] || memcmp(g->b_offset[i], off[i], 4)) ok = 0; }
+    CHECK(ok, "unit lengths and B-bus offsets (dma.cpp:177, 87-92)"); }
+  /* the refresh: five times (6 + 2) clocks (timing.cpp:56-60); position 530 + 8 - dmaCounter() = 538 - (counter.cpu & 7) at the line start (timing.cpp:113,
+   * cpu.cpp:129); once per line (timing.cpp:114) */
+  const HaltShape *r = H(HALT_ROLE_REFRESH), *in = H(HALT_ROLE_HDMA_INIT), *ln = H(HALT_ROLE_HDMA_LINE), *dm = H(HALT_ROLE_DMA_START);
+  CHECK(r->length_clocks == 40 && r->pos_base == 538 && r->pos_align_sign == -1 && r->pos_align_mask == 7 && r->every_line == 1, "refresh: 40 clocks at 538 - (line & 7) every line");
+  /* HDMA init: 12 + dmaCounter() at line 0 (timing.cpp:106, 104); line request 1104 on visible lines (timing.cpp:117-119) */
+  CHECK(in->pos_base == 12 && in->pos_align_sign == 1 && in->pos_align_mask == 7 && in->on_line_first == 0 && in->every_line == 0, "HDMA init at 12 + (line 0 & 7)");
+  CHECK(ln->pos_base == 1104 && ln->every_line == 1, "HDMA line request at 1104");
+  CHECK(r->line_clocks == 1364, "line 1364 (cpu.cpp:128)");
+  /* seen: a request is checked at every step end; a read's last step is 4 clocks (cpu-memory.cpp:15-20, 41); a write or internal cycle is one step */
+  CHECK(r->seen_check_read_lead == 4 && r->native_seen_read_lead == 4 && in->seen_check_read_lead == 4 && ln->seen_check_read_lead == 4 && in->native_seen_read_lead == 4 && ln->native_seen_read_lead == 4, "seen 4 before a read's end and at every cycle end");
+  CHECK(dm->seen_check_read_lead == 0 && dm->native_seen_read_lead == 0, "a general DMA is raised by a write (io.cpp:236): seen at the write's end only");
+  /* HDMA/DMA take the bus at dmaEdge(), the start of a cycle, one cycle after the one that saw them (timing.cpp:179-209); the refresh runs inside step() */
+  CHECK(in->takes_bus_after_seen == 1 && ln->takes_bus_after_seen == 1 && dm->takes_bus_after_seen == 1 && r->takes_bus_after_seen == 0, "lag: HDMA/DMA after the next cycle, refresh at its check");
+}
+
+/* ------------------------------------------------------------------------------------------------------------------------------------------------
+ * (D) bsnes rules the table and the edge format cannot express. Printed as GAP lines with the first difference; they never fail. */
+static void test_gaps(void) {
+  const DmaShape *g = D(QM_UNIT_DMA_GENERAL), *h = D(QM_UNIT_DMA_HDMA);
+  /* GAP1: an HDMA that runs inside a general DMA (nested dmaEdge, timing.cpp:179-186: dmaEnable() is true, so no alignment step and no tail): 8 + work only */
+  { const unsigned work = 16; uint64_t su, tl;
+    const uint64_t placed = dma_shape_halt_clocks(h, 1000, work, 8, &su, &tl);
+    printf("GAP nested-HDMA: bsnes length %u (8 + work, no alignment, no tail), table placed %" PRIu64 " (align + 8 + work + tail), unplaced %u: no per-context length in the format (halt_overhead is one field)\n",
+           8 + work, placed, dma_shape_hdma_halt_unplaced(h, work)); }
+  /* GAP2: a refresh inside a general DMA lands at the first 4-clock step end at or after its point (steps: align, 8, then 4 + 4 per byte): the table's edge is the point itself */
+  { unsigned off = 0, tot = 0;
+    for (unsigned it = 0; it < 400; it++) {
+      refresh_on = 1; refresh_done = 0;
+      line_start = 5000000 + 8 * rnd(100) + 4 * rnd(2); refresh_pos = 538 - (line_start & 7);
+      cnt_cpu = line_start + 200 + 2 * rnd(300);
+      cnt_dma = 8 - (cnt_cpu & 7); step((unsigned)cnt_dma); cnt_dma += 8; step(8); chstep(8);
+      for (unsigned b = 0; b < 200 && !refresh_done; b++) { chstep(4); chstep(4); }
+      refresh_on = 0;
+      const uint64_t point = line_start + refresh_pos, want = refresh_at;
+      tot++; if (want != point) off++;
+    }
+    printf("GAP refresh-in-DMA: bsnes lands at the next step end, so %u of %u refresh points inside a slot run are not an edge (e.g. point + 2); table edge granularity ANY_CLOCK serves the point itself\n", off, tot); }
+  /* GAP3: an HDMA request inside a general DMA lands at the next slot boundary (nested dmaEdge after the set-up step, each channel's step<8> and each byte: dma.cpp:19,111,117) */
+  { const uint64_t e = dma_shape_find_edge(g, 3, 20, 100, 200, QM_EVENT_HALT_HDMA);
+    printf("GAP HDMA-in-DMA: bsnes lands a request at offset 3 (set-up 0..20) at the end of the set-up step (20); table edge gives %" PRIu64 " (granularity is per shape, not per event kind)\n", e); }
+  /* GAP4 */
+  printf("GAP same-edge-order: HDMA pending and DMA pending at one dmaEdge: HDMA runs first without its own alignment or tail, the DMA then aligns again (timing.cpp:181-202); the table has no ordering or nested-length field\n");
+}
+
+int main(void) {
+  test_formulas();
+  test_landing();
+  test_fields();
+  test_gaps();
+  if (fails) { fprintf(stderr, "dma_bsnes_source_test: %d of %d checks FAILED\n", fails, checks); return 1; }
+  printf("dma_bsnes_source_test: %d checks PASS\n", checks);
+  return 0;
+}
