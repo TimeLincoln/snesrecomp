@@ -88,6 +88,8 @@ typedef struct CoreScpu {
 static inline uint64_t core_scpu_cycle_now(const CoreScpu *c) { return c->cycles + (c->stepping && c->nrec ? c->nrec - 1u : 0u); }
 /* Create the S-CPU on `bus` under `model` (NULL: the selected model). Registers nothing. 0 on failure. */
 int core_scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *model);
+/* The same under an explicit (behavior, timing) pair (a state load that switches the run to the state's pair, core_run.h). */
+int core_scpu_init_pair(CoreScpu *c, const CoreBus *bus, const ShapeModel *behavior, const ShapeModel *timing);
 void core_scpu_free(CoreScpu *c);
 /* Set registers for a test or a reset: PB:PC. */
 void core_scpu_set_pc(CoreScpu *c, uint32_t pc24);

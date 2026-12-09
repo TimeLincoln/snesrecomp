@@ -10,6 +10,20 @@
 #include "saveload.h"
 
 int core_sched_saveload(CoreSched *s, SaveLoadInfo *sli);
+
+/* The pair a state was saved under (spec I10, 6.14; DECIDED (user, 2026-12-09) §13 Q2): written before the scheduler's walk. The names of the run's
+ * behavior (execution) and timing (cost) models, the SA-1's behavior model when the board has one, the hash of the S-CPU's 65816 table for the pair
+ * (the compiled module's key) and the hash over every member's shape tables (core_sched_tables_hash). A load under another pair is not an error: the
+ * runner switches the run to the state's pair (core_run_load_state). */
+#define CORE_STATE_MAGIC 0x31505343u   /* "CSP1" */
+typedef struct CoreStatePair {
+  char behavior[24], timing[24], sa1_behavior[24];   /* sa1_behavior "": no SA-1 */
+  uint64_t insn_hash, tables_hash;
+} CoreStatePair;
+/* Saves or loads the pair block; 0 on a load that is not a state with a pair (the fail handler is called). */
+int core_state_pair_saveload(CoreStatePair *p, SaveLoadInfo *sli);
+/* FNV-1a over every member's kind and its shape tables' names and hashes (QmParticipant.shapes): the tables the run's pair built. */
+uint64_t core_sched_tables_hash(const CoreSched *s);
 /* One line per member (qm_describe plus the member's own describe), for traces and audits; returns the characters written. */
 int core_sched_describe(const CoreSched *s, char *buf, size_t n);
 #endif

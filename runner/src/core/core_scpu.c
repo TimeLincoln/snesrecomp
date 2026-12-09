@@ -119,17 +119,21 @@ static Interp816 *interp_for(CoreScpu *c, const ShapeModel *bm) {
   return cpu;
 }
 
+static int scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *bm, const ShapeModel *tm, int resolved);
 int core_scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *model) {
+  /* A model is a (behavior, timing) pair (spec 6.2a, 6.2b, 6.2f): a named model is both axes; none: the pair the switches select (mixed pairs included). */
+  return scpu_init(c, bus, model ? model : shape_behavior_current(), model ? model : shape_model_current(), !model);
+}
+int core_scpu_init_pair(CoreScpu *c, const CoreBus *bus, const ShapeModel *behavior, const ShapeModel *timing) { return scpu_init(c, bus, behavior, timing, 0); }
+static int scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *bm, const ShapeModel *tm, int resolved) {
   memset(c, 0, sizeof *c);
   insn_ops_init();
   c->bus = *bus;
-  /* A model is a (behavior, timing) pair (spec 6.2a, 6.2b, 6.2f): a named model is both axes; none: the pair the switches select (mixed pairs included). */
-  const ShapeModel *bm = model ? model : shape_behavior_current();
-  c->model = model ? model : shape_model_current();
+  c->model = tm;
   if (!c->model || !bm) return 0;
   c->table = shape65_for_pair(bm, c->model);   /* spec 6.2f: the behavior model's sequences timed by the timing model; it carries no other behavior's rows */
   if (!c->table) return 0;
-  if (!model) {   /* the resolved pair (the runner's path): the source attribution summary into the run log, once per process (spec 6.2h) */
+  if (resolved) {   /* the resolved pair (the runner's path): the source attribution summary into the run log, once per process (spec 6.2h) */
     static int logged;
     if (!logged) { char line[512]; logged = 1; shape_source_summary(bm, c->model, line, sizeof line); core_info(line); }
   }

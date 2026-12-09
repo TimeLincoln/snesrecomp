@@ -15,6 +15,7 @@
 #define RUN_COMPILED_TEST_PARTS_ONLY
 #include "run_compiled_test.c"
 #include "core_scpu.h"
+#include "state_pair.h"
 
 static const uint8_t k_rig[] = { 0xe6, 0x10, 0xee, 0x00, 0x03, 0x4c, 0x00, 0x80 };   /* 8000: INC $10  INC $0300  JMP $8000 (emulation mode: reset leaves E=1) */
 
@@ -180,6 +181,14 @@ int main(void) {
   CHECK(mod != NULL);
   if (mod) {
     test_binding(mod, rom);
+    /* a state loaded under another pair: the run switches to the state's pair (its tables, interpreter variant, the module bound again) and equals
+     * the run that stayed under it (spec I10, 6.14, §13 Q2) */
+    state_pair_switch("(fpga, fpga) state", "fpga", "fpga", "fpga", "bsnes", mod, rom, ROM_SIZE, 3, 2, 3);
+    state_pair_switch("(mesence, mesence) state", "mesence", "mesence", "mesence", "fpga", mod, rom, ROM_SIZE, 2, 3, 2);
+    setenv("SNESRECOMP_BEHAVIOR", "bsnes", 1); setenv("SNESRECOMP_TIMING", "mesence", 1);   /* a mixed pair, by the switches */
+    state_pair_switch("(bsnes, mesence) state", NULL, "bsnes", "mesence", "fpga", mod, rom, ROM_SIZE, 2, 2, 3);
+    if (keep) setenv("SNESRECOMP_BEHAVIOR", keep, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
+    unsetenv("SNESRECOMP_TIMING");
     for (unsigned i = 0; i < 3; i++) test_run(models[i], models[i], models[i], rom, mod, rom_path);
     const char *after = getenv("SNESRECOMP_BEHAVIOR");
     CHECK((!keep && !after) || (keep && after && !strcmp(keep, after)));   /* the named models left the process's switch as it was */
