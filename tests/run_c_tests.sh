@@ -968,6 +968,55 @@ for t in scpu bridge save; do
     "$OUT/core_${t}_test"
 done
 
+echo "=== device shape tables: S-CPU (math unit, H/V IRQ, NMI, beam flags, auto-joypad, latch) at both timing references ==="
+"$CC" -std=gnu11 -O1 -Wall -Wextra -DSNESRECOMP_REVERSE_DEBUG=0 -ffunction-sections -fdata-sections \
+    -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" -I "$ROOT/runner/src/snes/shapes" \
+    "$ROOT/tests/shapes/scpu_timing_test.c" "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/scpu_timing.c" \
+    "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" "$ROOT/runner/src/snes/sdd1.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
+    $GC_SECTIONS_LINKER -lm -o "$OUT/scpu_timing_test"
+"$OUT/scpu_timing_test" bsnes
+"$OUT/scpu_timing_test" fpga
+
+echo "=== device shape tables: SA-1 (arithmetic, bit port, timer, message/IRQ registers) ==="
+for REF in bsnes fpga; do
+"$CC" -std=gnu11 -O1 -Wall -Wextra \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" -I "$ROOT/runner/src/snes/shapes" \
+    "$ROOT/tests/shapes/sa1_timing_test.c" "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/sa1_timing.c" \
+    "$ROOT/runner/src/snes/tier2_capture.c" "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/ram_code_track.c" \
+    -o "$OUT/sa1_timing_shapes_test"
+"$OUT/sa1_timing_shapes_test" $REF
+done
+
+echo "=== device shape tables: S-DD1 decompressor rate ==="
+"$CC" -std=gnu11 -O1 -Wall -Wextra \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" -I "$ROOT/runner/src/snes/shapes" \
+    "$ROOT/tests/shapes/sdd1_timing_test.c" "$ROOT/runner/src/snes/sdd1.c" \
+    "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/sdd1_timing.c" \
+    -o "$OUT/sdd1_timing_shapes_test"
+"$OUT/sdd1_timing_shapes_test" bsnes
+"$OUT/sdd1_timing_shapes_test" fpga
+
+echo "=== device shape tables: Super FX device side (start, code cache, buffers, pixel flush, STOP/IRQ) ==="
+for REF in bsnes fpga; do
+"$CC" -std=gnu11 -O1 -Wall -Wextra -Wno-unused-function -Wno-unused-variable \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" -I "$ROOT/runner/src/snes/shapes" \
+    "$ROOT/tests/shapes/superfx_dev_timing_test.c" "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/superfx_dev_timing.c" \
+    "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/ram_code_track.c" \
+    -o "$OUT/superfx_dev_timing_test"
+"$OUT/superfx_dev_timing_test" $REF
+done
+
+echo "=== device shape tables: MSU-1 (no busy timing, 44.1 kHz source) ==="
+for REF in bsnes fpga; do
+"$CC" -std=gnu11 -O1 -Wall -Wextra \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" -I "$ROOT/runner/src/snes/shapes" \
+    "$ROOT/tests/shapes/msu1_timing_test.c" "$ROOT/runner/src/snes/msu1.c" \
+    "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/msu1_timing.c" \
+    -o "$OUT/msu1_timing_shapes_test"
+"$OUT/msu1_timing_shapes_test" $REF
+done
+
 echo "=== port wait (SPC700 port announcements, poll-loop plan) ==="
 for APU_NATIVE in 0 1; do
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_APU_NATIVE=$APU_NATIVE \
@@ -1532,6 +1581,16 @@ echo "=== APU port word writes on the master-clock timeline ==="
     "$ROOT/runner/src/snes/apu.c" "$ROOT/runner/src/snes/spc.c" \
     -Wl,--gc-sections -lm -o "$OUT/audio_apu_word_write_test"
 "$OUT/audio_apu_word_write_test"
+
+echo "=== device shape tables: APU (timers, DSP sample clock, port visibility) at both timing references ==="
+for REF in bsnes fpga; do
+"$CC" $RTL_UNIT_FLAGS -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/apu_timing_test.c" \
+    "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
+    "$ROOT/runner/src/snes/apu.c" "$ROOT/runner/src/snes/spc.c" \
+    "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/apu_timing.c" \
+    -Wl,--gc-sections -lm -o "$OUT/apu_timing_shapes_test"
+"$OUT/apu_timing_shapes_test" $REF
+done
 
 echo "=== master-clock APU timeline default and opt-out ==="
 "$CC" $RTL_UNIT_FLAGS "$ROOT/tests/apu_master_clock_default_test.c" \
