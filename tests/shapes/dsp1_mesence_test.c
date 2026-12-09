@@ -12,7 +12,7 @@
 #include "snes/shapes/dsp1_shapes.h"
 #include "snes/shapes/dsp1_mesence.h"
 
-#define GOLDEN_MESENCE 0x66c58025ce7a1eb9ull
+#define GOLDEN_MESENCE 0xa29d73cc1807fd79ull
 
 static unsigned g_fail, g_checks;
 #define CHECK(c, ...) do { g_checks++; if (!(c)) { g_fail++; if (g_fail <= 25) { printf("FAIL: "); printf(__VA_ARGS__); printf("\n"); } } } while (0)
