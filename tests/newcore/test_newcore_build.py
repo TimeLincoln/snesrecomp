@@ -84,3 +84,23 @@ def test_deterministic(tmp_path):
 def test_refuses_missing_rom(tmp_path):
     r = subprocess.run([sys.executable, "-I", SCRIPT, "--rom", str(tmp_path / "none.sfc"), "--out-dir", str(tmp_path / "o")], capture_output=True, text=True)
     assert r.returncode != 0 and "newcore_build:" in r.stderr
+
+
+def test_analyzer_args_pass_through(tmp_path):
+    """--analyzer-arg=ARG reaches the analyzer: --all-cfg-roots makes a cfg func (code no vector reaches) a root, compiled."""
+    cfg = "func Orphan 8060\n"
+    global CODE
+    saved = CODE
+    CODE = {**saved, 0x8060: bytes([0xE2, 0x30, 0xA9, 0x01, 0x85, 0x30, RTS])}
+    try:
+        plain = build(tmp_path / "a", "--no-so", cfg=cfg)
+        roots = build(tmp_path / "b", "--no-so", "--analyzer-arg=--all-cfg-roots", cfg=cfg)
+    finally:
+        CODE = saved
+    assert plain[0].returncode == 0 and roots[0].returncode == 0, roots[0].stderr
+    a = json.load(open(os.path.join(plain[1], "build.json")))
+    b = json.load(open(os.path.join(roots[1], "build.json")))
+    assert b["analyzer_args"] == ["--all-cfg-roots"] and a["analyzer_args"] == []
+    assert b["frontend"]["manifest"]["roots"] == a["frontend"]["manifest"]["roots"] + 1
+    assert "008060" not in open(os.path.join(plain[1], "ce_module.c")).read()
+    assert "008060" in open(os.path.join(roots[1], "ce_module.c")).read()

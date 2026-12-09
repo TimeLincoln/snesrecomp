@@ -156,13 +156,14 @@ def run(rom_path: str, cfg_dir: str, out_dir: str, *, symbol: str = "g_block_tab
 
 
 def build(rom_path: str, cfg_dir: str, out_dir: str, *, symbol: str = "g_block_table", ram_images: bool = True, build_analyzer: bool = True,
-          analyzer: Optional[str] = None):
-    """run(), returning (report, program, facts, directives): what the emitter needs (tools/newcore_build.py)."""
+          analyzer: Optional[str] = None, analyzer_args: Optional[List[str]] = None):
+    """run(), returning (report, program, facts, directives): what the emitter needs (tools/newcore_build.py). analyzer_args: extra analyzer
+    options (e.g. --all-cfg-roots, --unproven-calls), passed through."""
     with open(rom_path, "rb") as fh:
         rom = strip_copier_header(fh.read())
     os.makedirs(out_dir, exist_ok=True)
     exe = analyzer or locate_analyzer(build=build_analyzer)
-    manifest, graph, _ = run_analyzer(exe, rom_path, cfg_dir, out_dir, ram_images)
+    manifest, graph, _ = run_analyzer(exe, rom_path, cfg_dir, out_dir, ram_images, analyzer_args)
     off = vector_table_offset(rom)
     if off + 0x20 > len(rom):
         raise ValueError(f"the ROM ends before its vector table at 0x{off:X}")

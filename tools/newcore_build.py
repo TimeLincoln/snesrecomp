@@ -1,7 +1,7 @@
 """newcore_build.py: the new compiler's pipeline on one ROM, end to end (designs/new-emitter.md, designs/frontend.md; spec 1.4).
 
     python3 -I tools/newcore_build.py --rom ROM --out-dir OUT [--cfg-dir DIR] [--name NAME] [--no-so] [--cc CC] [--opt FLAG]
-                                      [--cli] [--runner-lib DIR]
+                                      [--cli] [--runner-lib DIR] [--analyzer-arg=ARG ...]
 
 ROM -> the analyzer (--decode-graph) -> the front end (recompiler/newcore/frontend.py: block table, report) -> the emitter
 (recompiler/newcore/emit.py) -> OUT/NAME.c -> OUT/NAME.so (gcc -shared, the module's symbol NAME: a CeModule, core_compiled.h). The runner entry
@@ -9,8 +9,10 @@ ROM -> the analyzer (--decode-graph) -> the front end (recompiler/newcore/fronte
 empty bank file, the analyzer's defaults). The cfg's live_operand and mod_operand sites are read at run time (C42). Nothing of the ROM is copied: the
 analyzer reads it in place, the outputs hold code, tables, counts and hashes.
 
+--analyzer-arg=ARG passes an option to the analyzer (repeatable, the = form; e.g. --all-cfg-roots: every cfg func is a root, --unproven-calls: calls whose
+callee exit is unproven are compiled with the return checked at run time).
 Outputs in OUT: NAME.c, NAME.so (unless --no-so), build.json (format 1: the front end's report under "frontend", the module's counts under
-"module", the cfg dir and the number of live operand PCs), the front end's block_table.c / report.json / analysis/ / facts/.
+"module", the cfg dir, the analyzer options and the number of live operand PCs), the front end's block_table.c / report.json / analysis/ / facts/.
 --cli: also OUT/core_run_cli, the runner entry's command line (core_run_main) linked from this tree's sources and the runner library (--runner-lib
 DIR, built there by tests/build_runner_lib.sh when missing), exporting the glue (ce_*) the module resolves when it is loaded.
 """
@@ -74,7 +76,7 @@ def build_cli(out_dir: str, lib_dir: str, cc: str) -> str:
 
 
 def run(rom: str, out_dir: str, cfg_dir: str | None = None, name: str = "ce_module", so: bool = True, cc: str = "gcc", opt: str = "-O1",
-        cli: bool = False, runner_lib: str | None = None) -> dict:
+        cli: bool = False, runner_lib: str | None = None, analyzer_args=()) -> dict:
     if not os.path.isfile(rom):
         raise FileNotFoundError(f"no ROM at {rom}")
     if not name.isidentifier():
@@ -86,7 +88,7 @@ def run(rom: str, out_dir: str, cfg_dir: str | None = None, name: str = "ce_modu
         os.makedirs(cfg, exist_ok=True)
         with open(os.path.join(cfg, "bank00.cfg"), "w") as fh:
             fh.write("bank = 00\n")
-    rep, prog, facts, d = frontend.build(rom, cfg, out_dir)
+    rep, prog, facts, d = frontend.build(rom, cfg, out_dir, analyzer_args=list(analyzer_args))
     live = frozenset(d.live_operand | d.mod_operand)
     mod = emit.emit_module(prog, facts, emit.EmitOptions(name=name, rom_ranges=(), live_pcs=live))
     c_path = os.path.join(out_dir, name + ".c")
@@ -96,7 +98,7 @@ def run(rom: str, out_dir: str, cfg_dir: str | None = None, name: str = "ce_modu
     if so:
         so_path = os.path.join(out_dir, name + ".so")
         compile_so(c_path, so_path, cc, opt)
-    out = {"format_version": BUILD_VERSION, "cfg_dir": cfg_dir, "live_pcs": len(live), "frontend": rep,
+    out = {"format_version": BUILD_VERSION, "cfg_dir": cfg_dir, "analyzer_args": list(analyzer_args), "live_pcs": len(live), "frontend": rep,
            "module": {"name": name, "labels": mod.labels, "entries": mod.entries, "blocks": mod.blocks, "flagged": mod.flagged,
                       "trait_only": mod.trait_only, "c_file": name + ".c", "c_bytes": len(mod.c), "so_file": os.path.basename(so_path) if so_path else None}}
     if cli:
@@ -118,9 +120,10 @@ def main(argv=None) -> int:
     ap.add_argument("--opt", default="-O1", help="optimization flag for the module")
     ap.add_argument("--cli", action="store_true", help="also link OUT/core_run_cli (the runner entry that loads the module)")
     ap.add_argument("--runner-lib", default=None, help="dir of libsnesrecomp_runner_core.a for --cli (built there when missing)")
+    ap.add_argument("--analyzer-arg", action="append", default=[], help="an option passed to the analyzer (repeatable; write --analyzer-arg=--all-cfg-roots)")
     a = ap.parse_args(argv)
     try:
-        r = run(a.rom, a.out_dir, a.cfg_dir, a.name, not a.no_so, a.cc, a.opt, a.cli, a.runner_lib)
+        r = run(a.rom, a.out_dir, a.cfg_dir, a.name, not a.no_so, a.cc, a.opt, a.cli, a.runner_lib, a.analyzer_arg)
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as e:
         print(f"newcore_build: {e}", file=sys.stderr)
         return 1
