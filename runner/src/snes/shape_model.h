@@ -67,6 +67,9 @@ typedef struct ShapeModel {
   const char *referee;       /* the source the model is checked against ("MesenCE"); NULL: the model's own reference (bsnes / the fpga core) */
   const struct S65Override *insn_overrides; unsigned n_insn_overrides;   /* the model's named differences in the 65816 cycle lists (shape65.h); none: the shared lists */
   uint8_t dummy_write_starts;   /* cycle starts a dummy-write cycle (S65_OVK_DUMMY_WRITE) counts for interrupt sampling (MesenCE: 2); 0 = the model has none or counts one */
+  /* The stopped CPU (after STP; the 65816 table's STP_IDLE entry, one step per publication), timing data: */
+  uint8_t stop_clocks;          /* the clocks of one stopped step when it is not an internal cycle (MesenCE: 4); 0 = one internal cycle (internal_clocks) */
+  uint64_t stop_blocked;        /* QM_EVENT_BIT()s of the event kinds that never land while stopped (MesenCE: HDMA and DMA); 0 = the internal cycle's rows */
 } ShapeModel;
 /* The model is experimental: built from a third-party emulator's source (user, 2026-12-08), referee = that emulator, not verified against hardware. */
 #define SHM_F_EXPERIMENTAL 0x1u

@@ -143,8 +143,11 @@ int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const
   memset(u, 0, sizeof *u);
   if (n > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: too many cycles for a unit"); return 0; }
   uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
+  /* an internal cycle: the timing model's; a wait cycle (WAI_IDLE) or a stopped step (STP_IDLE) takes the table entry's (ShapeModel.stop_clocks: MesenCE 4) */
+  const unsigned kcls = (key >> 11) & 7;
+  const unsigned ic = kcls == S65_CLS_STP_IDLE || kcls == S65_CLS_WAI_IDLE ? shape65_internal_clocks(c->table, key, extras) : c->model->internal_clocks;
   for (unsigned i = 0; i < n; i++) {
-    len[i] = (uint8_t)(type[i] == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, addr[i], fast ? fast[i] : c->fast));
+    len[i] = (uint8_t)(type[i] == CORE_ACC_IDLE ? ic : shape_bus_clocks(c->model, addr[i], fast ? fast[i] : c->fast));
     u->cyc[i].type = type[i]; u->cyc[i].addr = addr[i]; u->cyc[i].len = len[i]; u->cyc[i].fast = (uint8_t)((fast ? fast[i] : c->fast) != 0); total += len[i];
   }
   u->ncyc = n; u->owner = c;
@@ -365,7 +368,18 @@ static uint64_t wait_cycle(CoreSched *s, CoreMember *m, CoreScpu *c, unsigned cl
   if (!sh || sh->sh.n != 1 || sh->sh.c[0].kind != AOT_CY_INTERNAL) { core_fail("S-CPU: the wait entry is not one internal cycle"); return core_log_clock(&c->log); }
   const uint8_t type = CORE_ACC_IDLE; const uint32_t addr = 0;
   c->last_pc24 = ((uint32_t)c->cpu->k << 16) | c->cpu->pc;
+  /* A halt that locks the cycle start it runs at (QM_F_LOCKS_START, from the timing model's SHP_LOCKS_START: MesenCE IrqLock) and landed at the previous unit's end
+   * ran at THIS cycle's start: the wait cycle is one cycle, so its sample start is its own start (offset 0), which the unit's own lock notes never reach. */
+  const QmUnit *pu = &c->unit.insn.unit;
+  int locked = 0;
+  if (pu->nlock) {   /* the previous unit is the last S-CPU unit in the log (only halts after it) and a lock was noted at its end */
+    size_t i = c->log.count;
+    while (i && c->log.e[i - 1].kind >= QM_EVENT_HALT_HDMA && c->log.e[i - 1].kind <= QM_EVENT_HALT_LAST) i--;
+    if (i && c->log.e[i - 1].kind == QM_UNIT_INSN && c->log.e[i - 1].start + c->log.e[i - 1].length == qm_unit_end(pu))
+      for (unsigned k = 0; k < pu->nlock; k++) locked |= pu->lock_at[k] == pu->base.length;
+  }
   if (!core_scpu_make_unit(c, key, 0, &type, &addr, 1)) return core_log_clock(&c->log);
+  if (locked) qm_unit_note_lock(&c->unit.insn.unit, 0);
   const uint64_t end = core_scpu_publish(s, m, c);
   c->cycles += 1;
   return end;
@@ -407,8 +421,15 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   if (cpu->stopped) return wait_cycle(s, m, c, S65_CLS_STP_IDLE);
   if (cpu->waiting) {
     const uint64_t end = wait_cycle(s, m, c, S65_CLS_WAI_IDLE);
-    if (c->wake_left) { c->wake_left = 0; cpu->waiting = false; }   /* the idle after the one that saw the interrupt: awake (interp816 runPending clears it the same) */
-    else if (cpu->irqWanted || cpu->nmiWanted) c->wake_left = 1;
+    if (c->wake_left) {   /* the idle after the one that saw the interrupt: awake (interp816 runPending clears it the same) */
+      c->wake_left = 0; cpu->waiting = false;
+      /* The end-of-wait check takes the IRQ sampled at this last cycle's start (MesenCE ProcessHaltedState -> CheckForInterrupts: PrevIrqSource). A lock there (the
+       * IRQ row's SHP_LOCK_SUPPRESS: an HDMA ran at that start) cancels the sample: the instruction after WAI runs first and its own end samples the IRQ again
+       * (facts/mesence-wai-render.md D2). An NMI is not affected (NeedNmi survives the lock). Models without lock rows never get here with a lock. */
+      const QmUnit *u = &c->unit.insn.unit;
+      if (u->nlock && cpu->irqWanted && !cpu->nmiWanted && interp816_irqOpen(cpu) && !qm_unit_interrupt_taken(u, QM_EVENT_IRQ, 0))
+        cpu->irqSample = (2u << 24) | (((uint32_t)cpu->k << 16) | cpu->pc);
+    } else if (cpu->irqWanted || cpu->nmiWanted) c->wake_left = 1;
     return end;
   }
 
@@ -463,8 +484,21 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   if (CORE_CHECK) for (unsigned i = 0; i < c->npred; i++) if (!c->pred[i].placed) core_fail("S-CPU: a halt predicted for an access is not placed in its unit");
   c->npred = 0;
   if (c->variant) c->bus.read(c->bus.ctx, c->unit.cyc[c->variant_cycle].addr);
-  if (((key >> 11) & 7) == S65_CLS_INSN && kop == 0xcb && cpu->waiting) wai_after(c, wanted_before, first);
-  if (c->entry_hook && ((key >> 11) & 7) != S65_CLS_INSN) c->entry_hook(c->entry_ctx, (key >> 11) & 7);
+  const unsigned cls = (key >> 11) & 7;
+  if (cls == S65_CLS_INSN && kop == 0xcb && cpu->waiting) {
+    wai_after(c, wanted_before, first);
+    /* A behavior whose interrupt entry leaves the wait state (interp816_entry_ends_wait: mesence) has WAI's own end-of-instruction check: an interrupt WAI's
+     * end rows took (an NMI, an IRQ with I clear) is entered next, before any wait cycle, the CPU still waiting (facts/mesence-wai-render.md D1). wake_left 2
+     * marks that entry; the wait goes on after it (below). */
+    if (cpu->waiting && !interp816_entry_ends_wait(cpu) && (cpu->nmiWanted || (cpu->irqWanted && interp816_irqOpen(cpu)))) { cpu->waiting = false; c->wake_left = 2; }
+  } else if (c->wake_left == 2) {
+    /* the entry WAI's check took: the CPU is waiting again. An IRQ source is up during the entry's cycles (MesenCE DetectNmiSignalEdge sets _waiOver), so the wake
+     * is already sampled: one wait cycle, then the handler. After an NMI entry (NeedNmi consumed, _waiOver cleared by WAI) the CPU waits for the next interrupt,
+     * unless an IRQ is up too. */
+    c->wake_left = 0;
+    if (cls == S65_CLS_IRQ || cls == S65_CLS_NMI) { cpu->waiting = true; if (cls == S65_CLS_IRQ || cpu->irqWanted) c->wake_left = 1; }
+  }
+  if (c->entry_hook && cls != S65_CLS_INSN) c->entry_hook(c->entry_ctx, cls);
   return end;
 }
 

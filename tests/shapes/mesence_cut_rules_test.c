@@ -14,7 +14,7 @@
 #include "queue/qm_unit.h"
 
 #ifndef MESENCE_TABLE_HASH
-#define MESENCE_TABLE_HASH 0x9e6f8ab960e8e058ull
+#define MESENCE_TABLE_HASH 0x0e6b38d7f079d2cfull   /* re-pinned 2026-12-09 (was 0x9e6f8ab960e8e058): the stopped step (STP_IDLE) is 4 clocks with no HDMA/DMA rows (facts/mesence-wai-render.md) */
 #endif
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { if (fails++ < 30) { fprintf(stderr, "FAIL: "); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } } while (0)

@@ -36,7 +36,9 @@ extern const S65Extra s65_extras[3];
 
 /* One shape: the bus cycles in order as interp816 performs them, and what interp816 reports as its cycle count (differs from n for
  * the interrupt entries: the interpreter reports the entry's cycles but makes no bus access for the two internal ones). */
-typedef struct S65Shape { AotShape sh; uint8_t used; uint32_t borrowed; /* mixed pairs: cycles timed by the behavior model (bit per cycle); 0 in every pure table */ } S65Shape;
+typedef struct S65Shape { AotShape sh; uint8_t used;
+                          uint8_t stop;      /* the STP_IDLE entry under a timing model with a stopped-step row (ShapeModel.stop_clocks / stop_blocked); 0 elsewhere */
+                          uint32_t borrowed; /* mixed pairs: cycles timed by the behavior model (bit per cycle); 0 in every pure table */ } S65Shape;
 
 /* A model's named difference in the 65816 cycle lists (spec 6.2a: an access-sequence difference is a BEHAVIOR override owned by the model, small and explicit). The base
  * lists come from interp816 (bsnes behavior); shape65_build applies a model's overrides (ShapeModel.insn_overrides) to a private copy, in order, so the shared lists are never
@@ -103,4 +105,6 @@ const void *shape65_shared_storage(const Shape65Table *t);
 unsigned shape65_edges_at(const Shape65Table *t, uint32_t key, unsigned extras, const uint8_t *len, QmEdge *out, unsigned cap, uint32_t *length);
 /* The cycle count of the entry as the interpreter reports it. */
 unsigned shape65_used(const Shape65Table *t, uint32_t key, unsigned extras);
+/* The clocks of an internal cycle of the entry: the timing model's internal_clocks, or its stopped step (ShapeModel.stop_clocks) for STP_IDLE. */
+unsigned shape65_internal_clocks(const Shape65Table *t, uint32_t key, unsigned extras);
 #endif

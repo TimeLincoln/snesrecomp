@@ -1173,14 +1173,14 @@ static void interp816_stz(Interp816* cpu, uint32_t low, uint32_t high) {
 #include "interp816_behavior_bsnes.inc"
 #include "interp816_core.inc"
 #undef I816_V
-static const Interp816Ops s_interp816_ops_bsnes = { "bsnes", interp816_runOpcode_bsnes, interp816_replayOpcode_bsnes };
+static const Interp816Ops s_interp816_ops_bsnes = { "bsnes", interp816_runOpcode_bsnes, interp816_replayOpcode_bsnes, interp816_entryEndsWait_bsnes };
 #endif
 #if BV_HAVE_MESENCE
 #define I816_V(n) interp816_##n##_mesence
 #include "interp816_behavior_mesence.inc"
 #include "interp816_core.inc"
 #undef I816_V
-static const Interp816Ops s_interp816_ops_mesence = { "mesence", interp816_runOpcode_mesence, interp816_replayOpcode_mesence };
+static const Interp816Ops s_interp816_ops_mesence = { "mesence", interp816_runOpcode_mesence, interp816_replayOpcode_mesence, interp816_entryEndsWait_mesence };
 #endif
 
 /* The variant the behavior axis names, chosen once at init (a pinned build has one: bv_note_pinned says so when the other is asked for). The fpga model has no
@@ -1205,4 +1205,5 @@ static inline const Interp816Ops *interp816_ops_of(Interp816* cpu) {
   return cpu->ops;
 }
 int interp816_runOpcode(Interp816* cpu) { return interp816_ops_of(cpu)->run(cpu); }
+bool interp816_entry_ends_wait(Interp816* cpu) { return interp816_ops_of(cpu)->entry_ends_wait(); }
 int interp816_replayOpcode(Interp816* cpu) { return interp816_ops_of(cpu)->replay(cpu); }

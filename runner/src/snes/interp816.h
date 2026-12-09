@@ -30,6 +30,7 @@ typedef struct Interp816Ops {
   const char *name;
   int (*run)(Interp816 *cpu);
   int (*replay)(Interp816 *cpu);
+  bool (*entry_ends_wait)(void);   /* the variant's I816_V(entryEndsWait): interp816_entry_ends_wait */
 } Interp816Ops;
 
 /* Caller-supplied memory bus. `mem` is opaque to the core. */
@@ -99,6 +100,10 @@ void     interp816_free(Interp816 *cpu);
 /* Whether an IRQ is taken at the instruction slot the CPU is at: the I flag as sampled at the last cycle of the previous instruction (SEI, CLI, PLP, REP, SEP
  * sample the value from before they change it; bsnes), else the current I. */
 bool     interp816_irqOpen(const Interp816 *cpu);
+/* The behavior variant's answer to: does an interrupt entry end the wait state WAI set? bsnes: yes (an entry is never taken in it). mesence: no (MesenCE's
+ * ProcessInterrupt leaves StopState): the entry WAI's own end-of-instruction check takes leaves the CPU waiting. Read by the new core (core_scpu.c); the
+ * interpreter's own step is unchanged (runPending's wake clears `waiting` in every variant). */
+bool     interp816_entry_ends_wait(Interp816 *cpu);
 void     interp816_reset(Interp816 *cpu);
 void     interp816_set_brk_hook_enabled(Interp816 *cpu, bool enabled);
 void     interp816_set_idle_handler(Interp816 *cpu, void (*idle)(void *mem));
