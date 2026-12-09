@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "core_run.h"
+#include "core_capture.h"
 #include "core_board.h"
 #include "core_ppu.h"
 #include "core_apu.h"
@@ -39,7 +40,7 @@ static void drop_all(CoreCursor *cur, CoreLog *log) { QmEntry e; while (core_cur
 
 /* what the run loop and the compiled tier's member-end hook share: the beam's line at the last step end (a field ends when it goes down) */
 typedef struct RunCtx {
-  const CoreRunOpts *o; CoreRunResult *r; CoreBoard *b; CoreScpu *c; CorePpu *p; CoreApu *a; CeCtx *x;
+  const CoreRunOpts *o; CoreRunResult *r; CoreBoard *b; CoreScpu *c; CorePpu *p; CoreApu *a; CeCtx *x; CoreSched *s;
   CoreCursor *cc, *pc, *ac; unsigned want_head;
   uint32_t prev_v; int wrapped; FILE *dump;   /* dump: the field being dumped, else NULL */
 } RunCtx;
@@ -72,6 +73,40 @@ static void on_member(void *ctx, int phase, uint32_t pc24) {
 }
 
 static void on_wram_write(void *ctx, uint32_t off, unsigned kind, uint32_t src) { (void)kind; (void)src; ce_wram_written(ctx, off); }
+
+/* The run loop: compiled where the module has an entry, the interpreter's step elsewhere. Instantiated twice (always inlined): with the capture,
+ * and without it (cap = NULL: every capture line is compiled out, the plain loop as it was; Rule 6). */
+static inline __attribute__((always_inline)) void run_loop(RunCtx *kp, CoreCapture *cap) {
+  RunCtx *k = kp;   /* the member-end hook writes through the same context (wrapped) */
+  const CoreRunOpts *o = k->o; CoreRunResult *r = k->r; CoreScpu *c = k->c; CoreSched *s = k->s;
+  int last_exit = 0;
+  while (r->frames < o->frames && !s_failed) {
+    k->dump = dump_of(k);
+    if (k->x && ce_can_enter(k->x)) {
+      k->wrapped = 0; k->x->stop = 0;
+      const uint64_t before = r->compiled_steps;
+      const int code = ce_enter(k->x);
+      r->exits[code >= 0 && code < CE_EXIT_COUNT ? code : 0]++;
+      if (cap && r->compiled_steps != before) core_capture_compiled(cap);
+      last_exit = code;
+      if (code == CE_EXIT_FAIL && !s_failed) on_fail("compiled: a publication failed");
+      if (k->wrapped) { field_end(k); continue; }   /* the field ended at a compiled member: the module stopped at the next edge */
+      if (code == CE_EXIT_STEPS || code == CE_EXIT_FAIL) continue;
+      /* G7: after a hand-back that is not an interrupt or an interpreter reason (no entry, mode, generation, code write) the state may have
+       * an entry of its own: look again before the interpreter steps (both tiers stop and start at instruction edges). Only after progress. */
+      if (code != CE_EXIT_INTERRUPT && code != CE_EXIT_INTERP && r->compiled_steps != before) continue;
+    }
+    /* the interpreter's step: no compiled entry here, or a hand-back (an interrupt entry, an interpreter reason, a mode or entry miss) */
+    const uint32_t pc24 = ((uint32_t)c->cpu->k << 16) | c->cpu->pc;
+    if (cap) core_capture_before(cap, last_exit, r->frames + 1);
+    core_scpu_step(s, &s->member[0], c);
+    if (cap) core_capture_after(cap);
+    last_exit = 0;
+    r->interp_steps++;
+    if (k->dump) { fprintf(k->dump, "S i %06x\n", (unsigned)pc24); drain(k->cc, &c->log, r, k->want_head, k->dump); }
+    if (step_end(k)) field_end(k);
+  }
+}
 
 /* the old loader's header choice on a scratch context: map, ROM image (copier header removed, as loaded), SRAM size */
 static int load_cart(const uint8_t *rom, size_t len, CoreRunResult *r, uint8_t **img, uint32_t *img_size) {
@@ -124,7 +159,7 @@ int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, con
     }
     CoreCursor cc, pc, ac; core_cursor_attach(&cc, &c->log); core_cursor_attach(&pc, &p->log); core_cursor_attach(&ac, &a->log);
     r->log_hash = FNV0;
-    RunCtx k = { o, r, b, c, p, a, NULL, &cc, &pc, &ac, o->log_head < CORE_RUN_MAX_HEAD ? o->log_head : CORE_RUN_MAX_HEAD, 0, 0, NULL };
+    RunCtx k = { o, r, b, c, p, a, NULL, s, &cc, &pc, &ac, o->log_head < CORE_RUN_MAX_HEAD ? o->log_head : CORE_RUN_MAX_HEAD, 0, 0, NULL };
     step_end(&k);
     if (o->module) {   /* the compiled tier: bound to the S-CPU (its bus wrapped for write tracking; the bridge on the S-CPU's member) */
       k.x = calloc(1, sizeof *k.x);
@@ -136,28 +171,21 @@ int core_run_rom_video(const uint8_t *rom, size_t len, const CoreRunOpts *o, con
         ce_track_wram_externally(k.x);
       }
     }
-    while (r->frames < o->frames && !s_failed) {
-      k.dump = dump_of(&k);
-      if (k.x && ce_can_enter(k.x)) {
-        k.wrapped = 0; k.x->stop = 0;
-        const uint64_t before = r->compiled_steps;
-        const int code = ce_enter(k.x);
-        r->exits[code >= 0 && code < CE_EXIT_COUNT ? code : 0]++;
-        if (code == CE_EXIT_FAIL && !s_failed) on_fail("compiled: a publication failed");
-        if (k.wrapped) { field_end(&k); continue; }   /* the field ended at a compiled member: the module stopped at the next edge */
-        if (code == CE_EXIT_STEPS || code == CE_EXIT_FAIL) continue;
-        /* G7: after a hand-back that is not an interrupt or an interpreter reason (no entry, mode, generation, code write) the state may have
-         * an entry of its own: look again before the interpreter steps (both tiers stop and start at instruction edges). Only after progress. */
-        if (code != CE_EXIT_INTERRUPT && code != CE_EXIT_INTERP && r->compiled_steps != before) continue;
-      }
-      /* the interpreter's step: no compiled entry here, or a hand-back (an interrupt entry, an interpreter reason, a mode or entry miss) */
-      const uint32_t pc24 = ((uint32_t)c->cpu->k << 16) | c->cpu->pc;
-      core_scpu_step(s, &s->member[0], c);
-      r->interp_steps++;
-      if (k.dump) { fprintf(k.dump, "S i %06x\n", (unsigned)pc24); drain(&cc, &c->log, r, k.want_head, k.dump); }
-      if (step_end(&k)) field_end(&k);
+    CoreCapture *cap = NULL;
+    if (o->capture) {   /* the capture (core_capture.h): every WRAM write watched and recorded, then passed on to the tracking */
+      if (!(cap = core_capture_new(b, c, k.x))) on_fail("capture: out of memory");
+      else core_board_watch_wram(b, core_capture_all_bits(), core_capture_on_wram, cap);
     }
+    if (cap) run_loop(&k, cap); else run_loop(&k, NULL);   /* the capturing loop, or the plain one (the capture's code compiled out of it) */
     r->steps = r->compiled_steps + r->interp_steps;
+    if (cap) {
+      FILE *cf = fopen(o->capture, "w");
+      if (!cf || !core_capture_write(cap, cf, rom, len, o->module ? o->module->name : NULL, m->name, r->frames, r->compiled_steps, r->interp_steps)) on_fail("capture: the file could not be written");
+      if (cf) fclose(cf);
+      r->capture_classes[0] = 0;
+      for (unsigned i = 0; i < CAP_C_COUNT && i < CORE_RUN_CAPTURE_CLASSES; i++) r->capture_classes[i] = core_capture_class(cap, i);
+      core_capture_free(cap);
+    }
     if (k.x) {
       r->blocks = k.x->st.blocks; r->block_members = k.x->st.block_members; r->demoted = k.x->st.demoted; r->refused = k.x->st.refused;
       ce_unbind(k.x); free(k.x);
@@ -214,6 +242,7 @@ int core_run_main(int argc, char **argv, FILE *out) {
   CoreRunOpts o = { .frames = env_uint("SNESRECOMP_NEW_CORE_FRAMES", 60), .log_head = env_uint("SNESRECOMP_NEW_CORE_LOG_HEAD", 16) };
   const char *path = getenv("SNESRECOMP_NEW_CORE_ROM");
   const char *module = NULL, *dump_path = NULL;
+  o.capture = getenv("SNESRECOMP_CAPTURE") && *getenv("SNESRECOMP_CAPTURE") ? getenv("SNESRECOMP_CAPTURE") : NULL;
   CoreRunVideo vo = { env_uint("SNESRECOMP_NEW_CORE_DUMP_FRAME", 0), getenv("SNESRECOMP_NEW_CORE_DUMP_OUT"), 0, NULL, NULL, NULL };
   const char *gpu_mode = getenv("SNESRECOMP_GPU_PPU");
   int gpu_arg = 0;
@@ -225,6 +254,7 @@ int core_run_main(int argc, char **argv, FILE *out) {
     else if (!strcmp(argv[i], "--module") && i + 1 < argc) module = argv[++i];
     else if (!strcmp(argv[i], "--blocks") && i + 1 < argc) o.merged = atoi(argv[++i]) != 0;
     else if (!strcmp(argv[i], "--trace")) o.trace = out;
+    else if (!strcmp(argv[i], "--capture") && i + 1 < argc) o.capture = argv[++i];
     else if (!strcmp(argv[i], "--dump-field") && i + 2 < argc) { o.dump_field = (unsigned)strtoul(argv[++i], NULL, 10); dump_path = argv[++i]; }
     else if (!strcmp(argv[i], "--dump-frame") && i + 1 < argc) vo.dump_frame = (unsigned)strtoul(argv[++i], NULL, 10);
     else if (!strcmp(argv[i], "--dump-out") && i + 1 < argc) vo.dump_path = argv[++i];
@@ -296,6 +326,12 @@ int core_run_main(int argc, char **argv, FILE *out) {
       for (int i = 1; i < CE_EXIT_COUNT; i++) fprintf(out, " %s=%llu", ce_exit_name(i), (unsigned long long)r->exits[i]);
       fprintf(out, "\nmerged blocks %llu members %llu demoted %llu refused %llu\n", (unsigned long long)r->blocks, (unsigned long long)r->block_members,
               (unsigned long long)r->demoted, (unsigned long long)r->refused);
+    }
+    if (o.capture) {
+      static const char *const cn[] = { "interrupt", "wait", "ram", "no_entry", "entry_miss", "interp_reason", "other" };
+      fprintf(out, "capture %s:", o.capture);
+      for (unsigned i = 0; i < sizeof cn / sizeof *cn; i++) fprintf(out, " %s=%llu", cn[i], (unsigned long long)r->capture_classes[i]);
+      fprintf(out, "\n");
     }
     if (vo.dump_frame)
       fprintf(out, "dump %u %s: %s picture %016llx\n", vo.dump_frame, vo.dump_path, r->dumped > 0 ? "written" : r->dumped < 0 ? "failed" : "not reached",

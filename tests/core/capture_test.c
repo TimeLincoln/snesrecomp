@@ -12,6 +12,11 @@
  * Mirror-bank image (G4): a trampoline run at $00:0100 (exec=00) compiles there; rewritten through $7E:0101 it runs interpreted.
  * Re-entry (G7): an image that stores onto itself (the same value) exits "code write" at the next edge, where its entry is valid: that edge runs
  * compiled, not one interpreter step.
+ * Capture (§1): with the capture on (CoreRunOpts.capture) every run is bit-identical to the same run with it off (frame checksum, log hash
+ * and entries, clock, steps, per-field trace), interpreted and compiled, for every ROM here and tests/newcore/capture_roms.py's capture ROM
+ * (copies by DMA, MVN and a store loop, generated and self-modifying code, dispatch the analysis cannot follow, entry misses), under the three
+ * models; the file is written and its classes add up to the interpreted steps. Its contents and the capture-to-compile loop:
+ * tests/newcore/test_newcore_capture.py.
  * IH_ROOT (the tree) and RC_WORK (a work directory) come from the build; the harness exports the glue (ce_*) the module resolves. */
 #include <dlfcn.h>
 #include <stdio.h>
@@ -23,6 +28,9 @@
 #include "core_compiled.h"
 #include "core_board.h"
 #include "core_save.h"
+#ifndef CAPTURE_TEST_BEFORE
+#include "core_capture.h"
+#endif
 
 #ifndef IH_ROOT
 #error "IH_ROOT (the source tree) must be defined"
@@ -73,6 +81,7 @@ static void finish(uint8_t *rom, const char *title) {
 }
 
 /* the module of `rom` built into RC_WORK/<sub> with a cfg dir holding `ram_images` (ram_images.cfg) */
+static const char *s_build_args = "";   /* extra newcore_build options (the capture ROM: the gates' analyzer options) */
 static const CeModule *build(const uint8_t *rom, const char *sub, const char *ram_images, char *rom_path, size_t cap) {
   char dir[600], path[700], cmd[3000];
   mkdir(RC_WORK, 0755);
@@ -84,7 +93,7 @@ static const CeModule *build(const uint8_t *rom, const char *sub, const char *ra
   snprintf(path, sizeof path, "%s/cfg", dir); mkdir(path, 0755);
   snprintf(path, sizeof path, "%s/cfg/bank00.cfg", dir); f = fopen(path, "w"); if (!f) return NULL; fputs("bank = 00\n", f); fclose(f);
   snprintf(path, sizeof path, "%s/cfg/ram_images.cfg", dir); f = fopen(path, "w"); if (!f) return NULL; fputs(ram_images ? ram_images : "", f); fclose(f);
-  snprintf(cmd, sizeof cmd, "python3 -I %s/tools/newcore_build.py --rom %s --out-dir %s/build --cfg-dir %s/cfg > %s/build.log 2>&1", IH_ROOT, rom_path, dir, dir, dir);
+  snprintf(cmd, sizeof cmd, "python3 -I %s/tools/newcore_build.py --rom %s --out-dir %s/build --cfg-dir %s/cfg %s > %s/build.log 2>&1", IH_ROOT, rom_path, dir, dir, s_build_args, dir);
   if (system(cmd) != 0) { fprintf(stderr, "build failed: see %s/build.log\n", dir); return NULL; }
   snprintf(path, sizeof path, "%s/build/ce_module.so", dir);
   void *dl = dlopen(path, RTLD_NOW | RTLD_LOCAL);
@@ -233,7 +242,94 @@ static void test_mirror_and_reentry(void) {
   free(rom);
 }
 
-#ifndef CAPTURE_TEST_BEFORE   /* the failing-before build (the core as it was) has none of the watch API */
+#ifndef CAPTURE_TEST_BEFORE   /* the failing-before builds (the core as it was) have none of the watch or capture API */
+/* ---- capture on vs off ---- */
+static int same_run(const CoreRunResult *a, const CoreRunResult *b) {
+  return a->ok && b->ok && a->frame_hash == b->frame_hash && a->log_hash == b->log_hash && a->log_entries == b->log_entries && a->clock == b->clock &&
+         a->steps == b->steps && a->compiled_steps == b->compiled_steps && a->interp_steps == b->interp_steps;
+}
+static void on_off(const uint8_t *rom, size_t len, const CeModule *mod, const char *what) {
+  for (unsigned m = 0; m < 3; m++)
+    for (int compiled = 0; compiled < 2; compiled++) {
+      if (compiled && !mod) continue;
+      CoreRunResult *off = calloc(1, sizeof *off), *on = calloc(1, sizeof *on);
+      FILE *t0 = tmpfile(), *t1 = tmpfile();
+      char path[700]; snprintf(path, sizeof path, "%s/cap-%s-%s-%d.json", RC_WORK, what, k_models[m], compiled);
+      CoreRunOpts o0 = { .frames = 6, .model = k_models[m] }; o0.module = compiled ? mod : NULL; o0.trace = t0;
+      CoreRunOpts o1 = o0; o1.trace = t1; o1.capture = path;
+      CHECK(core_run_rom(rom, len, &o0, off) == 1 && core_run_rom(rom, len, &o1, on) == 1);
+      char *a = slurp(t0), *b = slurp(t1);
+      const int same = same_run(off, on) && a && b && a[0] && !strcmp(a, b);
+      if (!same) fprintf(stderr, "  [capture on/off %s %s %s] differ: %s\n", what, k_models[m], compiled ? "compiled" : "interpreted", on->fail);
+      CHECK(same);
+      uint64_t sum = 0; for (unsigned i = 0; i < CAP_C_COUNT; i++) sum += on->capture_classes[i];
+      CHECK(sum == on->interp_steps);
+      struct stat st; CHECK(stat(path, &st) == 0 && st.st_size > 100);
+      FILE *f = fopen(path, "r"); char head[64] = ""; if (f) { if (!fgets(head, sizeof head, f)) head[0] = 0; fclose(f); }
+      CHECK(!strncmp(head, "{\"classes\": {", 13));
+      free(a); free(b); fclose(t0); fclose(t1); free(off); free(on);
+    }
+}
+static uint8_t *load(const char *path, size_t *len) {
+  FILE *f = fopen(path, "rb"); if (!f) return NULL;
+  fseek(f, 0, SEEK_END); const long n = ftell(f); fseek(f, 0, SEEK_SET);
+  uint8_t *b = malloc((size_t)n);
+  if (!b || fread(b, 1, (size_t)n, f) != (size_t)n) { free(b); b = NULL; }
+  fclose(f); *len = (size_t)n;
+  return b;
+}
+static void test_capture_on_off(void) {
+  char rom_path[700], lines[600], l2[400], cmd[1400];
+  image_line(lines, sizeof lines, 0x7e2000, k_img_i, sizeof k_img_i, NULL);
+  image_line(l2, sizeof l2, 0x7e3000, k_img_j, sizeof k_img_j, NULL);
+  strncat(lines, l2, sizeof lines - strlen(lines) - 1);
+  for (int path = 0; path < P_N; path++) {
+    uint8_t *rom = track_rom(path);
+    char sub[32]; snprintf(sub, sizeof sub, "track%d", path);
+    on_off(rom, ROM_SIZE, build(rom, sub, lines, rom_path, sizeof rom_path), sub);
+    free(rom);
+  }
+  image_line(lines, sizeof lines, 0x7e0100, k_tramp, sizeof k_tramp, "00");
+  image_line(l2, sizeof l2, 0x7e2400, k_self, sizeof k_self, NULL);
+  strncat(lines, l2, sizeof lines - strlen(lines) - 1);
+  uint8_t *rom = mirror_rom();
+  on_off(rom, ROM_SIZE, build(rom, "mirror", lines, rom_path, sizeof rom_path), "mirror");
+  free(rom);
+  /* the capture ROM (Python-assembled), built without images: its RAM code is interpreted and captured */
+  snprintf(cmd, sizeof cmd, "python3 -I %s/tests/newcore/capture_roms.py %s/caprom > %s/caprom.log 2>&1", IH_ROOT, RC_WORK, RC_WORK);
+  mkdir(RC_WORK, 0755);
+  CHECK(system(cmd) == 0);
+  char p2[700]; snprintf(p2, sizeof p2, "%s/caprom/capture.sfc", RC_WORK);
+  size_t n = 0; uint8_t *cr = load(p2, &n);
+  CHECK(cr && n == ROM_SIZE);
+  if (cr) {
+    /* with the roots a capture finds for its entry misses (not the E=1 one, $C220 INC dp; RTS: held back until fix/model-pair pairs a named
+     * model's table with its behavior) */
+    char roots[700], args[1000]; snprintf(roots, sizeof roots, "%s/caprom-roots.txt", RC_WORK);
+    FILE *rf = fopen(roots, "w"); CHECK(rf != NULL);
+    if (rf) { fputs("80C210:1:1:0\n00C200:0:1:0\n", rf); fclose(rf); }
+    snprintf(args, sizeof args, "--analyzer-arg=--all-cfg-roots --analyzer-arg=--unproven-calls --roots %s", roots);
+    s_build_args = args;
+    const CeModule *mod = build(cr, "caprom-build", "", rom_path, sizeof rom_path);
+    s_build_args = "";
+    CHECK(mod != NULL);
+    for (unsigned m = 0; m < 3 && mod; m++) {   /* compiled == interpreted */
+      Pair p = run_pair(cr, mod, k_models[m], 8, 5, "caprom");
+      if (!p.equal) fprintf(stderr, "  [caprom %s] compiled != interpreted: %s\n", k_models[m], p.rc->fail);
+      CHECK(p.equal && p.rc->compiled_steps > 0);
+      pair_free(&p);
+    }
+    on_off(cr, n, mod, "caprom");
+    /* the program ran every part: its counters moved */
+    CoreRunResult *ri = calloc(1, sizeof *ri);
+    CoreRunOpts oi = { .frames = 8, .model = "bsnes" };
+    CHECK(core_run_rom(cr, n, &oi, ri) == 1 && ri->ok);
+    for (unsigned a = 0x40; a <= 0x4c; a++) if (a != 0x49) { if (ri->wram[a] < 3) fprintf(stderr, "  caprom: $%02x = %u\n", a, ri->wram[a]); CHECK(ri->wram[a] >= 3); }
+    free(ri); free(cr);
+  }
+}
+
+/* ---- a state load notifies the watcher; (the core as it was) has none of the watch API */
 /* ---- a state load notifies the watcher; ce_wram_written(ALL) bumps every range ---- */
 typedef struct Buf { SaveLoadInfo sli; uint8_t *p; size_t n, cap, pos; } Buf;
 static void buf_func(SaveLoadInfo *s, void *d, size_t n) {
@@ -288,6 +384,9 @@ int main(void) {
 #endif
   test_tracking();
   test_mirror_and_reentry();
+#ifndef CAPTURE_TEST_BEFORE
+  test_capture_on_off();
+#endif
   if (g_fail) { fprintf(stderr, "core capture: %d failures\n", g_fail); return 1; }
   printf("core capture: ok\n");
   return 0;

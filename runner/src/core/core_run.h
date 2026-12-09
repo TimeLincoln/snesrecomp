@@ -31,7 +31,9 @@
  * merged; 0 (default) publishes every member as an instruction: the log is then comparable with the interpreted run entry by entry.
  * CLI output adds "compiled steps C interpreted I share P%" and the exit counts. Debug output (both tiers): --trace (per field: "field F entries E
  * log H wram H", to stdout), --dump-field F FILE (the steps of field F, 1-based: "S c|i PC" per step, then "E start length kind address acc" per
- * log entry published since). */
+ * log entry published since). --capture FILE (or SNESRECOMP_CAPTURE=FILE): the runtime capture (core_capture.h) written to FILE at the end, and a
+ * line "capture FILE: interrupt=N wait=N ram=N no_entry=N entry_miss=N interp_reason=N other=N" (interpreted steps per class); the run's results
+ * are the same with it on. */
 #ifndef CORE_RUN_H
 #define CORE_RUN_H
 #include <stddef.h>
@@ -42,6 +44,7 @@
 #include "core_video.h"
 
 #define CORE_RUN_MAX_HEAD 64
+#define CORE_RUN_CAPTURE_CLASSES 8
 
 typedef struct CoreRunOpts {
   unsigned frames;        /* fields to run */
@@ -52,6 +55,7 @@ typedef struct CoreRunOpts {
   FILE *trace;            /* NULL, or per field one line: "field F entries E log H wram H" */
   unsigned dump_field;    /* 0: none; else the field (1-based) whose steps and log entries are written to dump */
   FILE *dump;
+  const char *capture;    /* NULL: off; else the runtime capture is written to this file at the end (core_capture.h) */
 } CoreRunOpts;
 
 /* Host video for core_run_rom_video (core_video.h); zero = off */
@@ -81,6 +85,7 @@ typedef struct CoreRunResult {
   uint64_t verify_lines, verify_mismatch_lines; unsigned verify_first_field, verify_first_line;
   unsigned drawer_fields, drawer_failed; uint64_t drawer_verify_lines, drawer_mismatch_lines;
   unsigned drawer_first_field, drawer_first_line, drawer_first_x; uint32_t drawer_first_software, drawer_first_drawer;
+  uint64_t capture_classes[CORE_RUN_CAPTURE_CLASSES];   /* with the capture: interpreted steps per class (core_capture.h CAP_C_*) */
   uint8_t wram[0x20000];
   uint16_t cgram[0x100];
 } CoreRunResult;
