@@ -20,7 +20,7 @@
  *   SNESRECOMP_NEW_CORE_LOG_HEAD (K, default 16), SNESRECOMP_NEW_CORE_DUMP_FRAME and SNESRECOMP_NEW_CORE_DUMP_OUT (the dump: field N's picture
  *   as a 256x224 RGB PNG; the first field is 1).
  * Output lines: "core run: ... behavior B timing T interpreter V" (the pair that ran: the S-CPU table's models and the interpreter's variant), "frames N clock C steps S", "frame H wram H ppu H log H entries E", "head i: start length kind address acc", and
- * "dump N PATH: written|failed|not reached" when a dump was asked, "sa1 instructions I clock C catch-ups K accesses A" on an SA-1 board, and
+ * "dump N PATH: written|failed|not reached" when a dump was asked, "sa1 instructions I clock C catch-ups K accesses A writes-early W" on an SA-1 board, and
  * "failed: <message> at clock C pc P" when a core_fail stopped it. Exit status 0 (N frames, no core_fail), 1 (stopped by a core_fail), 2 (bad
  * arguments, unreadable ROM, not a plain board, a module that cannot be loaded).
  *
@@ -76,7 +76,7 @@ typedef struct CoreRunResult {
   uint64_t compiled_steps, interp_steps;   /* steps = their sum; a compiled step is a member published (or merged) by the module */
   uint64_t exits[CE_EXIT_COUNT];           /* the module's exits by code */
   uint64_t blocks, block_members, demoted, refused;   /* merged publication (CeStats) */
-  uint64_t sa1_instructions, sa1_clock, sa1_catch_ups, sa1_accesses;   /* the SA-1 board: the leaf's instructions and frontier, the participant's calls */
+  uint64_t sa1_instructions, sa1_clock, sa1_catch_ups, sa1_accesses, sa1_writes_early;   /* the SA-1 board: the leaf's instructions and frontier, the participant's calls, S-CPU writes applied before the SA-1 reached their clock */
   QmEntry head[CORE_RUN_MAX_HEAD]; unsigned nhead;
   /* host video (zero when off) */
   unsigned fields_drawn; uint64_t picture_hash; int dumped;

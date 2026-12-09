@@ -37,7 +37,8 @@
 
 struct CoreSched;
 struct ShapeModel;
-enum { CORE_SA1_TO_CPU_IRQ = 0 };   /* route id: the SA-1's S-CPU IRQ line */
+enum { CORE_SA1_TO_CPU_IRQ = 0,      /* route id: the SA-1's S-CPU IRQ line */
+       CORE_SA1_TO_CHIP_WRITE = 1 };  /* route id: an S-CPU write into the SA-1's space (registers, I-RAM, BW-RAM); aux = the address, value = the byte */
 #define CORE_SA1_MAX_CYCLES 24
 #define CORE_SA1_SCYC 8192           /* S-CPU cycles held for the SA-1's cost lookups */
 
@@ -91,17 +92,20 @@ typedef struct CoreSa1 {
   CoreSched sched;            /* the SA-1's own scheduler: its log's member, the segment driver's events */
   /* link */
   uint64_t posted;            /* the time of the last TO_CPU entry */
+  uint64_t release_at;        /* a write that released the SA-1 from reset/ready took effect here: the SA-1 stays held (idle) up to it */
   struct CoreSched *cpu_sched;/* a posted line change pulls the S-CPU's next-event value */
   void (*on_irq)(void *ctx, int level); void *on_irq_ctx;   /* the board: the S-CPU's IRQ line from the SA-1 */
   /* statistics (not state) */
   uint64_t accesses, catch_ups, instructions, declined, mismatches, idle_clocks, dma_bytes;
+  uint64_t writes_early;      /* S-CPU writes applied before the SA-1 reached their clock (the S-CPU observed the SA-1 first, the SA-1 within one instruction of the frontier) */
 } CoreSa1;
 
 /* `sa1`: the cart's SA-1 (Cart.sa1); `cpu_log`: the S-CPU's log; `timing`: the timing model (the behavior is snes_behavior_ref()). 0 on failure. */
 int core_sa1_init(CoreSa1 *w, Sa1 *sa1, CoreLog *cpu_log, const struct ShapeModel *timing);   /* timing NULL: the current timing model */
 void core_sa1_free(CoreSa1 *w);
 void core_sa1_attach_sched(CoreSa1 *w, struct CoreSched *s);
-/* the S-CPU's side: an access to the SA-1's space at clock t (the access's clock) */
+/* the S-CPU's side: an access to the SA-1's space at clock t (the access's clock). A write takes effect at t: a TO_CHIP link entry the SA-1 applies when it
+ * reaches t (a release from reset/ready ends the hold there); a read and a catch-up apply the writes due by their clock first, so the S-CPU sees its own writes. */
 uint8_t core_sa1_cpu_read(CoreSa1 *w, uint32_t a24, uint8_t open_bus, uint64_t t);
 void core_sa1_cpu_write(CoreSa1 *w, uint32_t a24, uint8_t v, uint64_t t);
 int core_sa1_cpu_peek(CoreSa1 *w, uint32_t a24, uint8_t *out);   /* no side effects; 0 where nothing can be given (registers) */

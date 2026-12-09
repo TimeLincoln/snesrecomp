@@ -21,9 +21,24 @@ static void apply_irq(void *ctx, const CoreLinkEntry *e) {
   CoreSa1 *w = ctx;
   if (w->on_irq) w->on_irq(w->on_irq_ctx, e->value != 0);
 }
+/* TO_CHIP: an S-CPU write takes effect at its own clock (the entry's time), when the SA-1 reaches it: the device sees it stamped with that clock. A write that
+ * releases the SA-1 from reset or ready ends the hold there (release_at). */
+static void apply_cpu_write(void *ctx, const CoreLinkEntry *e) {
+  CoreSa1 *w = ctx;
+  const int held = sa1_dev_held(w->sa1);
+  if (core_log_clock(&w->log) < e->time) w->writes_early++;
+  sa1_dev_set_clock(w->sa1, e->time);
+  sa1_dev_cpu_write(w->sa1, (uint8_t)(e->aux >> 16), (uint16_t)e->aux, (uint8_t)e->value);
+  if (held && !sa1_dev_held(w->sa1) && e->time > w->release_at) w->release_at = e->time;
+}
 static const CoreLinkDecl k_decl[] = {
   { CORE_LINK_TO_CPU, CORE_LINK_LINE, CORE_SA1_TO_CPU_IRQ, CORE_LINK_LEVEL | CORE_LINK_RAISES, "sa1_irq", apply_irq },
+  { CORE_LINK_TO_CHIP, CORE_LINK_RESOURCE, CORE_SA1_TO_CHIP_WRITE, CORE_LINK_WAKES, "sa1_cpu_write", apply_cpu_write },
 };
+/* the S-CPU's writes due by `t` (each at its own clock) */
+static void deliver(CoreSa1 *w, uint64_t t) {
+  if (core_link_due(&w->link, CORE_LINK_TO_CHIP) <= t) core_link_consume(&w->link, CORE_LINK_TO_CHIP, t);
+}
 
 int core_sa1_space(uint32_t a24) {
   const uint8_t bank = (uint8_t)(a24 >> 16), cb = bank & 0x7f; const uint16_t adr = (uint16_t)a24;
@@ -230,6 +245,7 @@ static uint8_t rec_read(void *mem, uint32_t a) {
   const unsigned k = w->nrec;
   rec_add(w, CORE_ACC_READ, a);
   if (w->in_entry && k == 0) return 0;   /* the entry's read of PC: no value taken, no effect (interp816 drops it) */
+  deliver(w, access_end(w, k));          /* the S-CPU's writes by the access's clock are seen */
   sa1_dev_set_clock(w->sa1, access_end(w, k));
   return sa1_dev_read(w->sa1, a);
 }
@@ -239,6 +255,7 @@ static void rec_write(void *mem, uint32_t a, uint8_t v) {
   if (!w->stepping) { sa1_dev_write(w->sa1, a, v); return; }
   const unsigned k = w->nrec;
   rec_add(w, CORE_ACC_WRITE, a);
+  deliver(w, access_end(w, k));
   sa1_dev_set_clock(w->sa1, access_end(w, k));   /* a register write is stamped with its cycle's end (the clock a DMA starts at, a line change is announced at) */
   sa1_dev_write(w->sa1, a, v);
 }
@@ -365,6 +382,13 @@ static int step(CoreSa1 *w, uint64_t limit) {
   Interp816 *c = w->cpu;
   const uint64_t now = core_log_clock(&w->log), cyc = w->mpc;
   if (now + cyc > limit) return 0;
+  deliver(w, now);
+  if (now < w->release_at) {   /* released by a write at release_at: held up to it (the first cycle starts at the write's clock, or the first SA-1 clock after it) */
+    uint64_t k = (w->release_at - now + cyc - 1) / cyc;
+    if (now + k * cyc > limit) k = (limit - now) / cyc;
+    idle_for(w, k * cyc);
+    return 1;
+  }
   if (sa1_dev_dma_active(sa1)) {   /* the CPU is stalled for the transfer (sequential DMA): one byte */
     const unsigned kind = sa1_dev_dma_kind(sa1) & 7u;
     const uint64_t len = (uint64_t)dma_byte_clocks(w, now) * cyc;
@@ -376,8 +400,11 @@ static int step(CoreSa1 *w, uint64_t limit) {
     w->dma_bytes++;
     return 1;
   }
-  if (sa1_dev_held(sa1)) {   /* reset or ready: no cycle of the CPU's; the timer runs. Until the S-CPU releases it (an access: the catch-up stops there) */
-    idle_for(w, (limit - now) / cyc * cyc);
+  if (sa1_dev_held(sa1)) {   /* reset or ready: no cycle of the CPU's; the timer runs. Until the S-CPU releases it (a write: idle up to its clock, it applies there) */
+    const uint64_t due = core_link_due(&w->link, CORE_LINK_TO_CHIP);
+    uint64_t k = (limit - now) / cyc;
+    if (due < limit) { const uint64_t kd = (due - now + cyc - 1) / cyc; if (kd < k) k = kd; }
+    idle_for(w, k * cyc);
     return 1;
   }
   sa1_dev_raise_lines(sa1);
@@ -395,6 +422,8 @@ static int step(CoreSa1 *w, uint64_t limit) {
     if (!c->stopped) {
       const uint64_t m = sa1_dev_timer_to_match(sa1);
       if (m != UINT64_MAX) { const uint64_t km = m ? (m + cyc - 1) / cyc : 1; if (km < k) k = km; }
+      const uint64_t due = core_link_due(&w->link, CORE_LINK_TO_CHIP);   /* an S-CPU write can wake it (an interrupt to the SA-1) */
+      if (due < limit) { const uint64_t kd = (due - now + cyc - 1) / cyc; if (kd < k) k = kd; }
     }
     idle_for(w, k * cyc);
     return k != 0;
@@ -457,6 +486,7 @@ static int step(CoreSa1 *w, uint64_t limit) {
   const uint64_t end = core_log_clock(&w->log);
   sa1_dev_timer_advance(sa1, (uint32_t)(end - now));
   sa1_dev_set_vector_kind(sa1, 0);
+  sa1_dev_set_clock(sa1, end);   /* the device clock at the edge after the instruction (the edge trace's clock, as the leaf's) */
   sa1_dev_count_instruction(sa1, pc0);
   w->instructions++;
   w->in_entry = 0;
@@ -499,20 +529,23 @@ static uint64_t horizon(const CoreSa1 *w, uint64_t end) {
   if (sa1_irq_line_now(w->sa1)) return end;
   return 0;
 }
-static void access_sync(CoreSa1 *w, uint64_t t) {
+uint8_t core_sa1_cpu_read(CoreSa1 *w, uint32_t a24, uint8_t open_bus, uint64_t t) {
   w->accesses++;
   run_to(w, t);
-  sa1_dev_set_clock(w->sa1, t);   /* an S-CPU register write is stamped with its own clock */
-}
-uint8_t core_sa1_cpu_read(CoreSa1 *w, uint32_t a24, uint8_t open_bus, uint64_t t) {
-  access_sync(w, t);
+  deliver(w, t);                  /* the S-CPU reads what it wrote before: its writes by t apply now even when the SA-1 is not there yet (writes_early) */
+  sa1_dev_set_clock(w->sa1, t);
   const uint8_t v = sa1_cpu_read(w->sa1, (uint8_t)(a24 >> 16), (uint16_t)a24, open_bus);
   post_lines(w);
   return v;
 }
+/* the write takes effect at t: the SA-1 runs to t (as far as the S-CPU's frontier lets it), the write is a TO_CHIP entry at t, applied when the SA-1
+ * reaches t (deliver: before its first access at or after t, at a step's start, or where the S-CPU observes the SA-1 next) */
 void core_sa1_cpu_write(CoreSa1 *w, uint32_t a24, uint8_t v, uint64_t t) {
-  access_sync(w, t);
-  sa1_dev_cpu_write(w->sa1, (uint8_t)(a24 >> 16), (uint16_t)a24, v);
+  w->accesses++;
+  run_to(w, t);
+  if (core_link_post(&w->link, CORE_LINK_RESOURCE, CORE_SA1_TO_CHIP_WRITE, v, a24 & 0xffffffu, t) != CORE_LINK_POSTED) { core_fail("SA-1: an S-CPU write could not be posted"); return; }
+  const uint64_t now = core_log_clock(&w->log);
+  if (now >= t) deliver(w, t);
   post_lines(w);
 }
 int core_sa1_cpu_peek(CoreSa1 *w, uint32_t a24, uint8_t *out) {
@@ -525,6 +558,7 @@ int core_sa1_cpu_peek(CoreSa1 *w, uint32_t a24, uint8_t *out) {
 uint64_t core_sa1_catch_up(CoreSa1 *w, uint64_t target) {
   w->catch_ups++;
   run_to(w, target);
+  deliver(w, target);   /* the S-CPU is at target: its writes by then apply (early when the SA-1 stopped short, writes_early) */
   post_lines(w);
   const uint64_t end = core_log_clock(&w->log);
   core_part_sync(&w->part, &w->log);
@@ -532,7 +566,7 @@ uint64_t core_sa1_catch_up(CoreSa1 *w, uint64_t target) {
   return end;
 }
 
-static void op_reset(QmParticipant *p) { CoreSa1 *w = (CoreSa1 *)p; sa1_reset(w->sa1); w->pending = 0; w->polled = 0; memset(&w->tm, 0, sizeof w->tm); }
+static void op_reset(QmParticipant *p) { CoreSa1 *w = (CoreSa1 *)p; sa1_reset(w->sa1); w->pending = 0; w->polled = 0; w->release_at = 0; memset(&w->tm, 0, sizeof w->tm); }
 /* The leaf's state is in the cart's block (the board saves the cart: cart_saveload -> sa1_saveload); here the wrapper's own: the step's poll, the
  * timing state, the S-CPU's cycles the SA-1 has not passed yet (the cursor restarts at the S-CPU's restored log end), the posting clock, and what
  * the behavior variant keeps (sa1_dev_saveload). */
@@ -541,6 +575,7 @@ static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) {
   sli->func(sli, &w->pending, sizeof w->pending); sli->func(sli, &w->polled, sizeof w->polled);
   sli->func(sli, &w->tm, sizeof w->tm);
   sli->func(sli, &w->last_addr, sizeof w->last_addr); sli->func(sli, &w->posted, sizeof w->posted); sli->func(sli, &w->fed, sizeof w->fed);
+  sli->func(sli, &w->release_at, sizeof w->release_at);
   sli->func(sli, &w->sc_mar, sizeof w->sc_mar);
   uint32_t n = w->nsc;
   sli->func(sli, &n, sizeof n);

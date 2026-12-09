@@ -8,7 +8,10 @@
  *   - catch_up(T): whole instructions, never past T nor the S-CPU's published frontier (spec 4.6);
  *   - the sequential DMA: the CPU stalls; one unit per byte, each the timing model's slot (sa1_dma_shapes, read here as data) with the S-CPU on WRAM;
  *   - save/load in the middle of an exchange: the state saved after a catch-up, the run continued, the state loaded and the same run made again:
- *     the same SA-1 log. */
+ *     the same SA-1 log;
+ *   - an S-CPU write takes effect at its own clock (the link's TO_CHIP entry): written in the middle of an S-CPU instruction (after the S-CPU's
+ *     published frontier), the SA-1's reads before that clock see the old value and the first read at or after it the new one; the release from
+ *     reset ($2200) likewise: the SA-1's first instruction starts at the write's clock, not where the held SA-1 stood. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,6 +68,14 @@ static uint8_t *make_rom(void) {
     0xea, 0x80, 0xfd,                                               /* NOP; BRA to the NOP */
   };
   memcpy(rom + 0x0200, dma, sizeof dma);
+  /* $8300: poll a flag in I-RAM the S-CPU writes, then a loop */
+  static const uint8_t poll[] = {
+    0xad, 0x00, 0x30,   /* LDA $3000 */
+    0xf0, 0xfb,         /* BEQ back to the LDA */
+    0x8d, 0x02, 0x30,   /* STA $3002 */
+    0x80, 0xfe,         /* BRA to itself */
+  };
+  memcpy(rom + 0x0300, poll, sizeof poll);
   for (unsigned i = 0; i < 16; i++) rom[0x1000 + i] = (uint8_t)(i * 13 + 7);
   return rom;
 }
@@ -256,7 +267,7 @@ static void test_save(const char *model) {
   core_sa1_cpu_write(r.w, 0x002209, 0x80, 5004);   /* an exchange in flight: the S-CPU raises the SA-1's IRQ (not enabled: the flag only) */
   { uint64_t c = 0; (void)log_hash(&r.out, &c); }
   Buf b = { { save_fn, NULL, false }, NULL, 0, 0, 0 };
-  sa1_saveload(r.sa1, &b.sli); core_sa1_ops.saveload(&r.w->part, &b.sli);
+  sa1_saveload(r.sa1, &b.sli); core_sa1_ops.saveload(&r.w->part, &b.sli); core_link_saveload(&r.w->link, &b.sli);   /* the link: the scheduler's walk saves it */
   const uint64_t clock0 = core_sa1_clock(r.w), cpu0 = core_log_frontier(&r.cpu);
   cpu_cycles(&r.cpu, 0x008000, 8, 12000);
   core_sa1_catch_up(r.w, 11000);
@@ -264,7 +275,7 @@ static void test_save(const char *model) {
   /* back: the leaf and the wrapper's state, the SA-1's log back to the saved clock (a fresh log from there) */
   b.at = 0; b.sli.loading = true;
   core_log_restart(&r.cpu, cpu0);   /* the load restarts every member's log at its saved end (core_sched_saveload), the S-CPU's first */
-  sa1_saveload(r.sa1, &b.sli); core_sa1_ops.saveload(&r.w->part, &b.sli);
+  sa1_saveload(r.sa1, &b.sli); core_sa1_ops.saveload(&r.w->part, &b.sli); core_link_saveload(&r.w->link, &b.sli);
   core_cursor_detach(&r.out); core_log_restart(&r.w->log, clock0); core_part_sync(&r.w->part, &r.w->log);   /* as core_save does */
   core_cursor_attach(&r.out, &r.w->log);
   cpu_cycles(&r.cpu, 0x008000, 8, 12000);   /* the S-CPU runs the same again */
@@ -275,6 +286,50 @@ static void test_save(const char *model) {
   printf("  [behavior %s, timing %s] save/load mid-exchange: %llu entries after the load, the same log\n", model, model, (unsigned long long)n2);
   free(b.p);
   rig_free(&r);
+}
+
+/* the S-CPU's write at its own clock: the flag written after the S-CPU's published frontier (an S-CPU instruction in flight) */
+static void test_write_at_clock(const char *model) {
+  Rig r; rig_init(&r, model, ORG + 0x300);
+  cpu_cycles(&r.cpu, 0x7e0000, 8, 3000);
+  core_sa1_catch_up(r.w, 3000);
+  const uint64_t t = 3000 + 40;   /* the write's clock: five 8-clock cycles into the S-CPU's instruction after the frontier */
+  core_sa1_cpu_write(r.w, 0x003000, 0x5a, t);
+  cpu_cycles(&r.cpu, 0x7e0000, 8, 6000);
+  core_sa1_catch_up(r.w, 6000);
+  QmEntry e; uint64_t prev_end = 0, last_end = 0; unsigned reads = 0, stores = 0;
+  while (core_cursor_next(&r.out, &e)) {
+    if (e.kind == QM_UNIT_INSN && e.reserved == CORE_ACC_READ && e.arg == 0x003000) { prev_end = last_end; last_end = e.start + e.length; reads++; }
+    if (e.kind == QM_UNIT_INSN && e.reserved == CORE_ACC_WRITE && e.arg == 0x003002) stores++;   /* the loop ended: the STA after it */
+  }
+  /* the last read of the flag is the one that saw it (the loop ends there): at or after the write's clock; the one before it, before */
+  if (!(reads > 10 && last_end >= t && prev_end < t))
+    fprintf(stderr, "  [%s] flag written at %llu: %u reads, the one that saw it ends at %llu, the one before at %llu\n", model, (unsigned long long)t, reads,
+            (unsigned long long)last_end, (unsigned long long)prev_end);
+  CHECK(reads > 10 && last_end >= t && prev_end < t && stores == 1);
+  rig_free(&r);
+  /* the release: the held SA-1 starts at the write's clock */
+  Rig q; memset(&q, 0, sizeof q);
+  q.rom = make_rom(); q.bw = calloc(BW_SIZE, 1);
+  q.sa1 = sa1_create(q.rom, ROM_SIZE, q.bw, BW_SIZE); sa1_reset(q.sa1);
+  core_log_init(&q.cpu, 0);
+  q.w = calloc(1, sizeof *q.w);
+  CHECK(core_sa1_init(q.w, q.sa1, &q.cpu, shape_model_find(model)));
+  core_cursor_attach(&q.out, &q.w->log);
+  core_sa1_cpu_write(q.w, 0x002203, 0x00, 0); core_sa1_cpu_write(q.w, 0x002204, 0x83, 0);
+  cpu_cycles(&q.cpu, 0x7e0000, 8, 1000);
+  core_sa1_catch_up(q.w, 1000);
+  core_sa1_cpu_write(q.w, 0x002200, 0x00, 1030);   /* in the S-CPU's instruction after the frontier */
+  cpu_cycles(&q.cpu, 0x7e0000, 8, 3000);
+  core_sa1_catch_up(q.w, 3000);
+  uint64_t first = UINT64_MAX;
+  while (core_cursor_next(&q.out, &e)) if (e.kind == QM_UNIT_INSN && first == UINT64_MAX) first = e.start;
+  if (first != 1030) fprintf(stderr, "  [%s] released at 1030: the first instruction starts at %llu\n", model, (unsigned long long)first);
+  CHECK(first == 1030);
+  printf("  [behavior %s, timing %s] S-CPU writes take effect at their clock: the flag written at %llu is first seen by the read ending at %llu (the one before ends at %llu); "
+         "released at 1030, the first instruction starts at %llu\n", model, model, (unsigned long long)t, (unsigned long long)last_end, (unsigned long long)prev_end,
+         (unsigned long long)first);
+  rig_free(&q);
 }
 
 int main(void) {
@@ -290,6 +345,7 @@ int main(void) {
     test_frontier(models[m]);
     test_dma(models[m]);
     test_save(models[m]);
+    test_write_at_clock(models[m]);
   }
   printf("core sa1 wrapper: %s\n", g_fail ? "FAILED" : "ok");
   return g_fail != 0;
