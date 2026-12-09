@@ -155,6 +155,17 @@ static void scpu_init(void) {
   s_events_mesence[SCPU_E_AUTOJOY_DATA].source = "MesenCE InternalRegisters.cpp:100-125: the joy registers are cleared at busy start and shifted at steps 4,6..34; valid at busy end (= bsnes). bsnes row kept";
   for (unsigned i = 0; i < SCPU_E_COUNT; i++) if (!strncmp(s_events_mesence[i].source, "measured", 8) || !strncmp(s_events_mesence[i].source, "constant", 8) || !strncmp(s_events_mesence[i].source, "bsnes", 5))
     if (i != SCPU_E_AUTOJOY_BUSY) s_events_mesence[i].source = "NOT re-derived from MesenCE (GAP): the bsnes row's value is kept";
+#define MSRC(id, src_) s_events_mesence[id].source = (src_)
+  MSRC(SCPU_E_ACCESS_SAMPLE, "MesenCE SnesMemoryManager.cpp:267-288 Read: speed - 4 clocks run, then the handler reads, then 4 more: a 6-clock register read samples 2 clocks into its cycle (the joypad ports, 12 clocks: 8); = the old core's value");
+  MSRC(SCPU_E_SLHV_LATCH, "MesenCE SnesPpu.cpp:1833-1840,1769-1774: a $2137 read latches the beam at the access's own sample clock (only when $4201 bit 7 is set); $213C/$213D read the latched counters (:1905-1935)");
+  MSRC(SCPU_E_LATCH_DOT_LONG1, "MesenCE SnesPpu.cpp:93-104 GetCycle: hClock <= 1292 -> hClock >> 2; shift 2 above (= the bsnes thresholds, transcribed in tests/shapes/mesence_events_test.c)");
+  MSRC(SCPU_E_LATCH_DOT_LONG2, "MesenCE SnesPpu.cpp:93-104 GetCycle: hClock <= 1310 -> (hClock - 2) >> 2; (hClock - 4) >> 2 above");
+  MSRC(SCPU_E_LATCH_FLIP_RESET, "MesenCE SnesPpu.cpp:1949-1966: a $213F read resets both toggles (:1965-1966) and clears the latched flag only when $4201 bit 7 is set (:1960-1962); a $2137 latch does not reset the toggles");
+  MSRC(SCPU_E_WRAM_PORT, "MesenCE RegisterHandlerB.cpp:31-36,65-74: $2180 reads and writes the work RAM at the access with no timing beyond the bus cycle (the position register increments on a write); not modeled, as bsnes");
+  MSRC(SCPU_E_LINE_CLOCKS, "MesenCE SnesPpu.cpp:407-409 ProcessEndOfScanline: a line ends at hClock 1364");
+  MSRC(SCPU_E_LINE_CLOCKS_SHORT, "MesenCE SnesPpu.cpp:409: hClock 1360 ends line 240 of the odd frame in non-interlace");
+  MSRC(SCPU_E_RDNMI_CLEAR_READ, "MesenCE InternalRegisters.cpp:231-243: a $4210 read clears the flag, except at clocks 2..5 of the NMI line (SCPU_E_M_RDNMI_KEEP)");
+  MSRC(SCPU_E_TIMEUP_CLEAR_READ, "MesenCE InternalRegisters.cpp:253-260: a $4211 read returns the flag and clears it unless _needIrq is still up (SCPU_E_M_TIMEUP_KEEP); before the flag it returns 0");
   s_units_mesence[SCPU_U_MUL].due = 2; s_units_mesence[SCPU_U_MUL].length = 9;
   s_units_mesence[SCPU_U_MUL].source = "MesenCE AluMulDiv.cpp:15-52,76-95: 8 steps, one per CPU cycle counted from the write's cycle; a read runs to its cycle - 1: step k is visible at the k+1th cycle after the write";
   s_units_mesence[SCPU_U_DIV].due = 2; s_units_mesence[SCPU_U_DIV].length = 17;

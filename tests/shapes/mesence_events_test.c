@@ -187,6 +187,23 @@ int main(void) {
       CHECK(TK->due == LN->due && K->due == set->due, "keep windows start at the flag clocks");
     }
   }
+
+  /* ---- the counter-latch, WRAM-port and line-length rows, re-derived from MesenCE (each cites file:line; the values are checked against a transcription of GetCycle, SnesPpu.cpp:93-104) */
+  {
+    const DevEntry *L1 = dev_entry(ev, SCPU_E_LATCH_DOT_LONG1), *L2 = dev_entry(ev, SCPU_E_LATCH_DOT_LONG2);
+    for (unsigned h = 0; h < 1364; h++) {
+      const unsigned want = h <= 1292 ? h >> 2 : h <= 1310 ? (h - 2) >> 2 : (h - 4) >> 2;          /* SnesPpu::GetCycle */
+      const unsigned got = h <= (unsigned)L1->due ? h >> 2 : h <= (unsigned)L2->due ? (h - L1->count) >> 2 : (h - L2->count) >> 2;
+      CHECK(want == got, "latch dot at %u: sim %u rows %u", h, want, got);
+    }
+    static const int rows[] = { SCPU_E_ACCESS_SAMPLE, SCPU_E_SLHV_LATCH, SCPU_E_LATCH_DOT_LONG1, SCPU_E_LATCH_DOT_LONG2, SCPU_E_LATCH_FLIP_RESET, SCPU_E_WRAM_PORT, SCPU_E_LINE_CLOCKS, SCPU_E_LINE_CLOCKS_SHORT,
+                                SCPU_E_IRQ_BLOCK_LAST_DOT, SCPU_E_IRQ_SHORT_END, SCPU_E_RDNMI_CLEAR_READ, SCPU_E_TIMEUP_CLEAR_READ };
+    for (unsigned i = 0; i < sizeof rows / sizeof *rows; i++) {
+      const char *src = dev_entry(ev, (uint32_t)rows[i])->source;
+      CHECK(!strstr(src, "NOT re-derived") && strstr(src, "MesenCE") && (strstr(src, ".cpp:") || strstr(src, ".h:")), "row %s cites MesenCE file:line, got: %.60s", dev_entry(ev, (uint32_t)rows[i])->name, src);
+    }
+    CHECK(dev_entry(ev, SCPU_E_ACCESS_SAMPLE)->due == 2 && dev_entry(ev, SCPU_E_WRAM_PORT)->due == 0, "a 6-clock register read samples at speed - 4 = 2 (SnesMemoryManager.cpp:267-288); the WRAM port has no timing of its own");
+  }
   /* the bsnes rows are untouched */
   CHECK(dev_entry(evb, SCPU_E_IRQ_LINE)->due == 10 && dev_entry(evb, SCPU_E_HBLANK_ON)->due == 1096, "bsnes rows unchanged");
   /* registration */
