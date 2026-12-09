@@ -1559,3 +1559,48 @@ echo "=== DMA snapshot layouts ==="
     "$ROOT/runner/src/snes/dma.c" \
     -Wl,--gc-sections -lm -o "$OUT/dma_snapshot_test"
 "$OUT/dma_snapshot_test"
+
+echo "=== SPC700 shape table (generated from the core, per timing reference) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -Wno-error=unknown-pragmas -Wno-error=comment \
+    -DSNESRECOMP_SPC_BUS_LOG \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/spc" \
+    "$ROOT/tests/shapes/spc_shapes_test.c" \
+    "$ROOT/runner/src/snes/shapes/spc_shapes.c" \
+    "$ROOT/runner/src/snes/apu.c" \
+    "$ROOT/runner/src/snes/spc.c" \
+    "$ROOT/runner/src/snes/dsp.c" \
+    "$ROOT/runner/src/snes/dsp_clock.c" \
+    -o "$OUT/spc_shapes_test"
+"$OUT/spc_shapes_test"
+
+echo "=== Cx4 shape table (generated from the core, per timing reference) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O2 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/shapes/cx4_shapes_test.c" \
+    "$ROOT/runner/src/snes/shapes/cx4_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
+    "$ROOT/runner/src/snes/cx4.c" \
+    -lm -o "$OUT/cx4_shapes_test"
+"$OUT/cx4_shapes_test"
+
+echo "=== DSP-1 shape table (generated from the LLE core, per timing reference) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/shapes/dsp1_shapes_test.c" \
+    "$ROOT/runner/src/snes/shapes/dsp1_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
+    "$ROOT/runner/src/snes/dsp1.c" \
+    "$ROOT/runner/src/snes/dsp1_hle.c" \
+    -lm -o "$OUT/dsp1_shapes_test"
+"$OUT/dsp1_shapes_test"
+
+echo "=== Super FX shape table (generated from the core with the probe hook, per timing reference) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O2 -DSNESRECOMP_SUPERFX_PROBE \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/shapes/superfx_shapes_test.c" \
+    "$ROOT/runner/src/snes/shapes/superfx_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
+    "$ROOT/runner/src/snes/superfx.c" \
+    -lm -o "$OUT/superfx_shapes_test"
+"$OUT/superfx_shapes_test"
