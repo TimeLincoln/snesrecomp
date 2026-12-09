@@ -36,4 +36,5 @@ const QmShapeTable *sa1_event_shapes(DevRef ref);
 
 /* Master clocks from a counter reset ($2211) to the first IRQ flag for the given mode (evaluated from the table). */
 uint64_t sa1_timer_first_match(DevRef ref, int h_en, int v_en, unsigned hcnt, unsigned vcnt, int linear);
+int sa1_timing_register(void);   /* registers into the device's DeviceShapeSet: 0, or -1 when a class slot is taken by another table */
 #endif

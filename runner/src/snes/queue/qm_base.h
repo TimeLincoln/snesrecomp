@@ -92,7 +92,11 @@ static inline void qm_sink_append(QmSink *s, const QmEntry *e) { s->append(s->ct
  * and pinned by hash) and never written by hand. The descriptor wraps the table; `lookup` is the table's own accessor (key and extras
  * are table-defined; for the 65816: key = opcode | mode << 8, extras = AOT_X_*). Units and events reach their shape through their
  * device (qm_shape_of in qm_participant.h), never by a device test in shared code. */
-typedef enum QmShapeClass { QM_SHAPE_INSN = 0, QM_SHAPE_DMA, QM_SHAPE_HALT, QM_SHAPE_CLASSES } QmShapeClass;
+/* The one class list of a device's table set (device_shapes.h): INSN = instruction cycles; DMA = the uniform DMA shapes of the device;
+ * HALT = halts the device takes the bus with (refresh, HDMA, DMA start); EVENT = timed device events and latencies (IRQ, math unit result,
+ * timers, port visibility, buffers); UNIT = timed device units that span time and can be cut (math unit run, auto-joypad read);
+ * BUS = region/memory access timing. */
+typedef enum QmShapeClass { QM_SHAPE_INSN = 0, QM_SHAPE_DMA, QM_SHAPE_HALT, QM_SHAPE_EVENT, QM_SHAPE_UNIT, QM_SHAPE_BUS, QM_SHAPE_CLASSES } QmShapeClass;
 /* Edges (architecture.md Rule 11, "Single source of timing", "Edges in shapes"): a shape also defines where an event may split its
  * unit. Per shape entry an edge list: `offset` in master clocks from the start of the unit's body, and `cut_mask`: the event kinds
  * allowed to cut there (bit QM_EVENT_BIT(kind); e.g. a DMA only before a read). The generic code takes edges from here and never

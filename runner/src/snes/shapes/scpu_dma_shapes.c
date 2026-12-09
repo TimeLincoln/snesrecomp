@@ -13,6 +13,7 @@
  * sets share storage and carry the same hash. The FPGA's measured set-up (2 clocks, not 8) and refresh-in-tail rule are NOT in the old core
  * (facts/dma-fpga-sim.md); they are listed in the report as bsnes/fpga differences the old core does not model. */
 #include "dma_shape.h"
+#include "device_shapes.h"
 #include <string.h>
 
 #define CUT_HALTS (QM_EVENT_BIT(QM_EVENT_HALT_HDMA) | QM_EVENT_BIT(QM_EVENT_HALT_REFRESH))
@@ -46,12 +47,15 @@ const DmaShape *scpu_dma_shapes(ShapeRef ref, unsigned *n) { (void)ref; if (n) *
 uint64_t scpu_dma_shapes_hash(ShapeRef ref) { (void)ref; return dma_shape_set_hash(s_scpu, 2); }
 
 int scpu_dma_shapes_register(void) {
+  static QmShapeTable tab[SHAPE_REF_COUNT];
+  static char name[SHAPE_REF_COUNT][24];
   int bad = 0;
   for (int r = 0; r < SHAPE_REF_COUNT; r++) {
-    static char name[SHAPE_REF_COUNT][24];
-    strcpy(name[r], r == SHAPE_REF_FPGA ? "scpu.dma.fpga" : "scpu.dma.bsnes");
-    const ShapeSetDesc d = { "scpu", (ShapeRef)r, SHAPE_TBL_DMA, name[r], 2, scpu_dma_shapes_hash((ShapeRef)r), s_scpu };
-    bad |= shape_register(&d);
+    if (!tab[r].name) {
+      strcpy(name[r], r == SHAPE_REF_FPGA ? "scpu.dma.fpga" : "scpu.dma.bsnes");
+      dma_shape_table(&tab[r], name[r], scpu_dma_shapes((ShapeRef)r, NULL), 2, scpu_dma_shapes_hash((ShapeRef)r));
+    }
+    bad |= device_shape_register("scpu", (ShapeRef)r, &tab[r]);
   }
   return bad;
 }

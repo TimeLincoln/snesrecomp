@@ -102,10 +102,10 @@ static void check_ref(SnesTimingRef ref, unsigned long long golden) {
   const QmShapeTable *d = cx4_shape_descriptor(ref);
   CHECK(d && d->hash == t->hash && d->cls == QM_SHAPE_INSN && !strcmp(d->name, "cx4") && d->table == t, "%s descriptor", nm);
   unsigned ne = 0; const QmEdge *e = d->edges(d->table, 0x6400, 0, &ne);
-  CHECK(e && ne == 1 && e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT, "edges");
+  CHECK(e && ne == 1 && e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT && e[0].back == 0 && e[0].flags == QM_EDGE_MEMBER_END, "edges");
   CHECK(d->lookup(d->table, 0x10000, 0) == NULL, "lookup out of range");
   CHECK(d->length(d->table, 0x0000, 0) == chip_to_master_floor(&cx4_shape_ratio, 1), "length of NOP");
-  ChipShapeSet *set = cx4_shape_set(ref);
+  DeviceShapeSet *set = cx4_shape_set(ref);
   CHECK(set->tables[QM_SHAPE_INSN] == d && set->ref == ref, "set");
 }
 

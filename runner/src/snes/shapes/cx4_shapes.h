@@ -18,7 +18,7 @@
  * nothing visible; the only point where the chip can stop and resume with identical results is the instruction boundary: one edge per
  * entry at offset 0, open to every event kind. The same holds for a page load (one atomic step: cx4_fill_page).
  *
- * Not in this table (other agents / not shapes): the Cx4 DMA entry registers in the same ChipShapeSet under QM_SHAPE_DMA; the
+ * Not in this table (other agents / not shapes): the Cx4 DMA entry registers in the same DeviceShapeSet under QM_SHAPE_DMA; the
  * $7F48 refill, suspend, lock and idle steps are chip-state steps with no opcode.
  */
 #ifndef SNES_SHAPES_CX4_SHAPES_H
@@ -65,7 +65,7 @@ unsigned cx4_shape_probe_starts(SnesTimingRef ref, const uint16_t *prog, unsigne
 
 extern const ChipClockRatio cx4_shape_ratio;   /* master clocks per Cx4 cycle: 21477272 / 20000000 */
 const QmShapeTable *cx4_shape_descriptor(SnesTimingRef ref);
-ChipShapeSet *cx4_shape_set(SnesTimingRef ref);   /* the device's table set; the DMA table registers into it */
+DeviceShapeSet *cx4_shape_set(SnesTimingRef ref);   /* the device's table set; the DMA table registers into it */
 const QmEdge *cx4_shape_edges(const void *table, uint32_t key, unsigned extras, unsigned *n);
 
 #endif

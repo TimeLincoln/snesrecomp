@@ -1,4 +1,4 @@
-/* shape_ref.h: timing references and the registry of per-device shape table sets (designs/architecture.md: "Timing models are
+/* shape_ref.h: timing references and the hash helpers of the shape tables (the per-device table sets are in device_shapes.h) (designs/architecture.md: "Timing models are
  * pluggable", "Shapes", "Single source of timing").
  *
  * One table set per (device, timing reference). Storage is shared where the reference makes no difference: two descriptors then
@@ -11,27 +11,18 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "../queue/qm_base.h"
+#include "../timing_ref.h"
 
-typedef enum ShapeRef { SHAPE_REF_BSNES = 0, SHAPE_REF_FPGA = 1, SHAPE_REF_COUNT } ShapeRef;
+/* One reference enum for every table: the timing_ref.h one (bsnes = 0, fpga = 1). */
+typedef SnesTimingRef ShapeRef;
+#define SHAPE_REF_BSNES SNES_TIMING_REF_BSNES
+#define SHAPE_REF_FPGA SNES_TIMING_REF_FPGA
+#define SHAPE_REF_COUNT 2
 static inline const char *shape_ref_name(ShapeRef r) { return r == SHAPE_REF_FPGA ? "fpga" : "bsnes"; }
-/* The preset pair (spec 6.2b): SNESRECOMP_TIMING_REF is the combined switch; SNESRECOMP_BEHAVIOR and SNESRECOMP_TIMING override it per axis.
- * A value other than "fpga" (or none) is bsnes. The tables of a pair: behavior fields from `behavior`, the rest from `timing`. */
+/* The preset pair (spec 6.2b): the three switches resolve in ONE place, shape_model.h (shape_preset_from_env, shape_model_current,
+ * shape_behavior_current). The tables of a pair: behavior fields from `behavior`, the rest from `timing`. */
 typedef struct ShapePreset { ShapeRef behavior, timing; } ShapePreset;
 static inline ShapeRef shape_ref_parse(const char *v, ShapeRef dflt) { return !v || !*v ? dflt : (v[0] == 'f' && v[1] == 'p' && v[2] == 'g' && v[3] == 'a' && !v[4]) ? SHAPE_REF_FPGA : SHAPE_REF_BSNES; }
-ShapePreset shape_preset_from_env(void);
-
-/* Table kinds beyond QmShapeClass (insn, DMA, halt): bus timing is data the instruction shapes read through the device. */
-typedef enum ShapeTableKind { SHAPE_TBL_DMA = 0, SHAPE_TBL_HALT, SHAPE_TBL_BUS, SHAPE_TBL_KINDS } ShapeTableKind;
-
-typedef struct ShapeSetDesc {
-  const char *device;       /* "scpu", "sa1", "sdd1", "cx4": the device descriptor name the set registers under */
-  ShapeRef ref;
-  ShapeTableKind kind;
-  const char *name;         /* e.g. "scpu.dma.bsnes" */
-  uint32_t count;           /* entries */
-  uint64_t hash;            /* pinned (computed from the table, compared with the pin by the test and by shape_set_verify) */
-  const void *table;        /* the entries (DmaShape[], HaltShape[], BusTiming*) */
-} ShapeSetDesc;
 
 /* FNV-1a, 64 bit, over the 8 little-endian bytes of v (the one hash of every table set; values are mixed field by field, never raw
  * struct bytes, so padding and layout do not enter). */
@@ -42,10 +33,4 @@ static inline uint64_t shape_hash_mix(uint64_t h, uint64_t v) {
 #define SHAPE_HASH_INIT 0xcbf29ce484222325ull
 static inline uint64_t shape_hash_str(uint64_t h, const char *s) { while (*s) h = shape_hash_mix(h, (uint8_t)*s++); return h; }
 
-/* The registry: the device's table-set files add their descriptors; consumers (the new core's device classes) look them up by
- * (device, reference, kind). Not thread safe; filled once at startup. */
-int shape_register(const ShapeSetDesc *d);                       /* 0 on success; -1 when full or a duplicate (device, ref, kind) */
-const ShapeSetDesc *shape_find(const char *device, ShapeRef ref, ShapeTableKind kind);
-unsigned shape_registered(void);
-void shape_registry_clear(void);                                 /* tests */
 #endif

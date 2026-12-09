@@ -1,4 +1,5 @@
 #include "superfx_dev_timing.h"
+#include "device_shapes.h"
 
 /* Entry layout: the value is `length` (master clocks, or a flag/count for the rows marked DEV_U_COUNT). Rows are per-reference
  * arrays because the two references differ in most of them; entries equal in both are listed with equal values. */
@@ -67,9 +68,18 @@ static DevTable s_t[DEV_REFS];
 static int s_ready;
 static void init(void) {
   if (s_ready) return;
-  dev_table_init(&s_t[DEV_REF_BSNES], "superfx-device/bsnes", DEV_REF_BSNES, QM_SHAPE_HALT, s_bsnes, SFX_E_COUNT);
-  dev_table_init(&s_t[DEV_REF_FPGA], "superfx-device/fpga", DEV_REF_FPGA, QM_SHAPE_HALT, s_fpga, SFX_E_COUNT);
+  dev_table_init(&s_t[DEV_REF_BSNES], "superfx-device/bsnes", DEV_REF_BSNES, QM_SHAPE_EVENT, s_bsnes, SFX_E_COUNT);
+  dev_table_init(&s_t[DEV_REF_FPGA], "superfx-device/fpga", DEV_REF_FPGA, QM_SHAPE_EVENT, s_fpga, SFX_E_COUNT);
   s_ready = 1;
 }
 const DevTable *sfx_event_table(DevRef r) { init(); return &s_t[r]; }
 const QmShapeTable *sfx_event_shapes(DevRef r) { return &sfx_event_table(r)->qm; }
+
+/* Registers the table(s) in the device's set (device_shapes.h): the EVENT class. */
+int sfx_timing_register(void) {
+  int bad = 0;
+  for (int r = 0; r < SHAPE_REF_COUNT; r++) {
+    bad |= device_shape_register("gsu", (ShapeRef)r, sfx_event_shapes((DevRef)r));
+  }
+  return bad;
+}

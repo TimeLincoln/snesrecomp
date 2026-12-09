@@ -1,13 +1,14 @@
 #include "scpu_timing.h"
+#include "device_shapes.h"
 
 #define ALL QM_ANY_EVENT
 #define SRC_SNES "constant: runner/src/snes/snes.c"
 
 static const QmEdge s_mul_edges[8] = {
-  {6, ALL}, {12, ALL}, {18, ALL}, {24, ALL}, {30, ALL}, {36, ALL}, {42, ALL}, {48, ALL} };
+  {6, ALL, 0, 0}, {12, ALL, 0, 0}, {18, ALL, 0, 0}, {24, ALL, 0, 0}, {30, ALL, 0, 0}, {36, ALL, 0, 0}, {42, ALL, 0, 0}, {48, ALL, 0, 0} };
 static const QmEdge s_div_edges[16] = {
-  {6, ALL}, {12, ALL}, {18, ALL}, {24, ALL}, {30, ALL}, {36, ALL}, {42, ALL}, {48, ALL},
-  {54, ALL}, {60, ALL}, {66, ALL}, {72, ALL}, {78, ALL}, {84, ALL}, {90, ALL}, {96, ALL} };
+  {6, ALL, 0, 0}, {12, ALL, 0, 0}, {18, ALL, 0, 0}, {24, ALL, 0, 0}, {30, ALL, 0, 0}, {36, ALL, 0, 0}, {42, ALL, 0, 0}, {48, ALL, 0, 0},
+  {54, ALL, 0, 0}, {60, ALL, 0, 0}, {66, ALL, 0, 0}, {72, ALL, 0, 0}, {78, ALL, 0, 0}, {84, ALL, 0, 0}, {90, ALL, 0, 0}, {96, ALL, 0, 0} };
 static QmEdge s_joy_edges[17];   /* every 256 clocks: filled once (bit boundaries of the 17 x 256 read) */
 
 #define E(i, nm, anc, un, kind, fl, due_, len_, vis_, per_, ph_, cnt_, src) \
@@ -97,10 +98,10 @@ static void scpu_init(void) {
   s_units[SCPU_U_MATH_REFRESH_CREDIT].anchor = DEV_A_NONE;
   s_units[SCPU_U_AUTOJOY_READ].anchor = DEV_A_VBLANK_LINE;
   /* bsnes and fpga: no difference on the S-CPU side in the old core (the probe runs under both): shared entries, own descriptors. */
-  dev_table_init(&s_ev[DEV_REF_BSNES], "scpu-events/bsnes", DEV_REF_BSNES, QM_SHAPE_HALT, s_events, SCPU_E_COUNT);
-  dev_table_init(&s_ev[DEV_REF_FPGA], "scpu-events/fpga", DEV_REF_FPGA, QM_SHAPE_HALT, s_events, SCPU_E_COUNT);
-  dev_table_init(&s_un[DEV_REF_BSNES], "scpu-units/bsnes", DEV_REF_BSNES, QM_SHAPE_INSN, s_units, SCPU_U_COUNT);
-  dev_table_init(&s_un[DEV_REF_FPGA], "scpu-units/fpga", DEV_REF_FPGA, QM_SHAPE_INSN, s_units, SCPU_U_COUNT);
+  dev_table_init(&s_ev[DEV_REF_BSNES], "scpu-events/bsnes", DEV_REF_BSNES, QM_SHAPE_EVENT, s_events, SCPU_E_COUNT);
+  dev_table_init(&s_ev[DEV_REF_FPGA], "scpu-events/fpga", DEV_REF_FPGA, QM_SHAPE_EVENT, s_events, SCPU_E_COUNT);
+  dev_table_init(&s_un[DEV_REF_BSNES], "scpu-units/bsnes", DEV_REF_BSNES, QM_SHAPE_UNIT, s_units, SCPU_U_COUNT);
+  dev_table_init(&s_un[DEV_REF_FPGA], "scpu-units/fpga", DEV_REF_FPGA, QM_SHAPE_UNIT, s_units, SCPU_U_COUNT);
   s_ready = 1;
 }
 const DevTable *scpu_event_table(DevRef r) { scpu_init(); return &s_ev[r]; }
@@ -137,3 +138,13 @@ unsigned scpu_latch_dot(DevRef r, unsigned h, int short_line) {
 }
 unsigned scpu_math_steps(DevRef r, int divide) { return scpu_unit_table(r)->e[divide ? SCPU_U_DIV : SCPU_U_MUL].count; }
 unsigned scpu_math_first_step_cycle(DevRef r, int divide) { return (unsigned)scpu_unit_table(r)->e[divide ? SCPU_U_DIV : SCPU_U_MUL].due; }
+
+/* Registers the table(s) in the device's set (device_shapes.h): the EVENT class and the UNIT class. */
+int scpu_timing_register(void) {
+  int bad = 0;
+  for (int r = 0; r < SHAPE_REF_COUNT; r++) {
+    bad |= device_shape_register("scpu", (ShapeRef)r, scpu_event_shapes((DevRef)r));
+    bad |= device_shape_register("scpu", (ShapeRef)r, scpu_unit_shapes((DevRef)r));
+  }
+  return bad;
+}

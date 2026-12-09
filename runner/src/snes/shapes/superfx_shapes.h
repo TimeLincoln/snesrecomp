@@ -86,7 +86,7 @@ int sfx_probe_run(SfxProbe *p, SfxItem *items, unsigned cap, unsigned *n, unsign
 
 extern const ChipClockRatio sfx_shape_ratio;   /* master clocks per GSU clock unit: 1 / 1 */
 const QmShapeTable *sfx_shape_descriptor(SnesTimingRef ref);
-ChipShapeSet *sfx_shape_set(SnesTimingRef ref);
+DeviceShapeSet *sfx_shape_set(SnesTimingRef ref);
 const QmEdge *sfx_shape_edges(const void *table, uint32_t key, unsigned extras, unsigned *n);
 
 #endif

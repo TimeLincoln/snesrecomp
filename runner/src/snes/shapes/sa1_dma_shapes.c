@@ -12,6 +12,7 @@
  * charges a clock of its own (probed: sa1->extra_cycles unchanged), so the entry carries DMA_F_NO_BUS_CLOCKS.
  * The SA-1 does not read snes_timing_ref(), so bsnes and fpga share storage. */
 #include "dma_shape.h"
+#include "device_shapes.h"
 #include <string.h>
 
 /* SA-1 transfer kinds, the order of sa1.c's enum { SA1_DMA_NONE, ROM_IRAM, ROM_BWRAM, IRAM_BWRAM, BWRAM_IRAM }. */
@@ -29,12 +30,15 @@ static const DmaShape s_sa1[2] = {
 const DmaShape *sa1_dma_shapes(ShapeRef ref, unsigned *n) { (void)ref; if (n) *n = 2; return s_sa1; }
 uint64_t sa1_dma_shapes_hash(ShapeRef ref) { (void)ref; return dma_shape_set_hash(s_sa1, 2); }
 int sa1_dma_shapes_register(void) {
+  static QmShapeTable tab[SHAPE_REF_COUNT];
+  static char name[SHAPE_REF_COUNT][24];
   int bad = 0;
   for (int r = 0; r < SHAPE_REF_COUNT; r++) {
-    static char name[SHAPE_REF_COUNT][24];
-    strcpy(name[r], r == SHAPE_REF_FPGA ? "sa1.dma.fpga" : "sa1.dma.bsnes");
-    const ShapeSetDesc d = { "sa1", (ShapeRef)r, SHAPE_TBL_DMA, name[r], 2, sa1_dma_shapes_hash((ShapeRef)r), s_sa1 };
-    bad |= shape_register(&d);
+    if (!tab[r].name) {
+      strcpy(name[r], r == SHAPE_REF_FPGA ? "sa1.dma.fpga" : "sa1.dma.bsnes");
+      dma_shape_table(&tab[r], name[r], sa1_dma_shapes((ShapeRef)r, NULL), 2, sa1_dma_shapes_hash((ShapeRef)r));
+    }
+    bad |= device_shape_register("sa1", (ShapeRef)r, &tab[r]);
   }
   return bad;
 }

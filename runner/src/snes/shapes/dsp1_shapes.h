@@ -44,7 +44,7 @@ uint64_t dsp1_shape_probe_run(const uint32_t *words, unsigned n, const uint64_t 
 
 extern const ChipClockRatio dsp1_shape_ratio;   /* master clocks per DSP cycle: 21477272 / 7600000 */
 const QmShapeTable *dsp1_shape_descriptor(SnesTimingRef ref);
-ChipShapeSet *dsp1_shape_set(SnesTimingRef ref);
+DeviceShapeSet *dsp1_shape_set(SnesTimingRef ref);
 const QmEdge *dsp1_shape_edges(const void *table, uint32_t key, unsigned extras, unsigned *n);
 
 #endif

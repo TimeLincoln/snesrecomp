@@ -1,4 +1,5 @@
 #include "apu_timing.h"
+#include "device_shapes.h"
 
 #define E(i, nm, anc, un, fl, due_, len_, vis_, per_, ph_, cnt_, src) \
   [i] = { (i), (anc), (un), 0, (fl), 0, (due_), (len_), (vis_), (per_), (ph_), (cnt_), 0, 0, (nm), (src) }
@@ -46,8 +47,8 @@ static DevTable s_t[DEV_REFS];
 static int s_ready;
 static void init(void) {
   if (s_ready) return;
-  dev_table_init(&s_t[DEV_REF_BSNES], "apu-events/bsnes", DEV_REF_BSNES, QM_SHAPE_HALT, s_bsnes, APU_E_COUNT);
-  dev_table_init(&s_t[DEV_REF_FPGA], "apu-events/fpga", DEV_REF_FPGA, QM_SHAPE_HALT, s_fpga, APU_E_COUNT);
+  dev_table_init(&s_t[DEV_REF_BSNES], "apu-events/bsnes", DEV_REF_BSNES, QM_SHAPE_EVENT, s_bsnes, APU_E_COUNT);
+  dev_table_init(&s_t[DEV_REF_FPGA], "apu-events/fpga", DEV_REF_FPGA, QM_SHAPE_EVENT, s_fpga, APU_E_COUNT);
   s_ready = 1;
 }
 const DevTable *apu_event_table(DevRef r) { init(); return &s_t[r]; }
@@ -69,4 +70,13 @@ uint64_t apu_port_read_last(DevRef r, uint64_t sample) {
 uint64_t apu_spc_cycle_master(DevRef r, uint64_t c) {
   (void)r;
   return dev_spc_to_master(c);
+}
+
+/* Registers the table(s) in the device's set (device_shapes.h): the EVENT class. */
+int apu_timing_register(void) {
+  int bad = 0;
+  for (int r = 0; r < SHAPE_REF_COUNT; r++) {
+    bad |= device_shape_register("apu", (ShapeRef)r, apu_event_shapes((DevRef)r));
+  }
+  return bad;
 }

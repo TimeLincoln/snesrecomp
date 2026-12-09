@@ -155,7 +155,7 @@ const SpcShape *spc_shape_lookup(const SpcShapeTable *t, uint8_t opcode, unsigne
 
 const SpcRefParams *spc_shape_ref_params(const SpcShapeTable *t, SnesTimingRef ref) { return &t->ref[ref]; }
 
-static const QmEdge kOpcodeEdge = { 0, QM_ANY_EVENT };
+static const QmEdge kOpcodeEdge = { 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };
 const QmEdge *spc_shape_edges(const void *table, uint32_t key, unsigned extras, unsigned *n) {
   (void)table; (void)extras;
   if (key > 255) return NULL;
@@ -172,16 +172,23 @@ static uint32_t desc_length(const void *table, uint32_t key, unsigned extras) {
 }
 
 static QmShapeTable g_desc[2];
-static ChipShapeSet g_set[2];
 static void init_sets(void) {
   const SpcShapeTable *t = spc_shape_table();
   if (!t || g_desc[0].name) return;
   unsigned count = 256;
   for (unsigned op = 0; op < 256; op++) count += t->mask[op] ? 1u : 0u;
   for (unsigned r = 0; r < 2; r++) {
-    g_desc[r] = (QmShapeTable){ "spc700", QM_SHAPE_INSN, count, spc_shape_table_hash(t, (SnesTimingRef)r), t, desc_lookup, spc_shape_edges, desc_length };
-    g_set[r] = (ChipShapeSet){ "spc700", (SnesTimingRef)r, { 44671u, 2136u }, { &g_desc[r], NULL, NULL } };
-  }
+    g_desc[r] = (QmShapeTable){ "spc700", QM_SHAPE_INSN, count, spc_shape_table_hash(t, (SnesTimingRef)r), t, desc_lookup, spc_shape_edges, desc_length, NULL };
+    }
 }
 const QmShapeTable *spc_shape_descriptor(SnesTimingRef ref) { init_sets(); return &g_desc[ref]; }
-const ChipShapeSet *spc_shape_set(SnesTimingRef ref) { init_sets(); return &g_set[ref]; }
+static const char *const k_device = "apu";
+static const ChipClockRatio k_ratio = { 44671u, 2136u };
+/* The device's table set: the instruction table registers under QM_SHAPE_INSN (idempotent), other classes are added by their own modules. */
+DeviceShapeSet *spc_shape_set(SnesTimingRef ref) {
+  init_sets();
+  DeviceShapeSet *s = device_shape_set(k_device, ref);
+  s->ratio = k_ratio;
+  device_shape_register(k_device, ref, &g_desc[ref]);
+  return s;
+}

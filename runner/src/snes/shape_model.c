@@ -23,12 +23,23 @@ ShapeModel *shape_model_find(const char *name) {
 unsigned shape_model_count(void) { ensure_builtins(); return s_nmodels; }
 ShapeModel *shape_model_at(unsigned i) { ensure_builtins(); return i < s_nmodels ? s_models[i] : NULL; }
 void shape_model_select(const char *name) { s_selected = name; }
-ShapeModel *shape_model_current(void) {
-  ShapeModel *m = NULL;
-  if (s_selected) m = shape_model_find(s_selected);
-  else { const char *v = getenv("SNESRECOMP_TIMING_REF"); if (v && *v) m = shape_model_find(v); }
+const char *shape_axis_name(ShapeAxis axis) {
+  if (s_selected) return s_selected;
+  const char *v = getenv(axis == SHAPE_AXIS_BEHAVIOR ? "SNESRECOMP_BEHAVIOR" : "SNESRECOMP_TIMING");
+  if (!v || !*v) v = getenv("SNESRECOMP_TIMING_REF");
+  return v && *v ? v : "bsnes";
+}
+ShapePreset shape_preset_from_env(void) {
+  const ShapeRef both = shape_ref_parse(getenv("SNESRECOMP_TIMING_REF"), SHAPE_REF_BSNES);
+  ShapePreset p = { shape_ref_parse(getenv("SNESRECOMP_BEHAVIOR"), both), shape_ref_parse(getenv("SNESRECOMP_TIMING"), both) };
+  return p;
+}
+static ShapeModel *axis_model(ShapeAxis axis) {
+  ShapeModel *m = shape_model_find(shape_axis_name(axis));
   return m ? m : shape_model_find("bsnes");   /* default, and any unknown value, as timing_ref.h */
 }
+ShapeModel *shape_model_current(void) { return axis_model(SHAPE_AXIS_TIMING); }
+ShapeModel *shape_behavior_current(void) { return axis_model(SHAPE_AXIS_BEHAVIOR); }
 
 unsigned shape_bus_clocks(const ShapeModel *m, uint32_t a, int fast) {
   const unsigned bank = (a >> 16) & 0xff, adr = a & 0xffff;

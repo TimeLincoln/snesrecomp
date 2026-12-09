@@ -75,7 +75,7 @@ uint64_t dma_shape_find_edge(const DmaShape *s, uint64_t p, uint64_t setup_end, 
 }
 unsigned dma_shape_slot_edges(const DmaShape *s, uint64_t setup_end, unsigned slots, uint32_t slot, QmEdge *out, unsigned cap) {
   unsigned n = 0;
-  for (unsigned i = 0; i <= slots && n < cap; i++) out[n++] = (QmEdge){ (uint32_t)(setup_end + (uint64_t)i * slot), s->cut_slot };
+  for (unsigned i = 0; i <= slots && n < cap; i++) out[n++] = (QmEdge){ (uint32_t)(setup_end + (uint64_t)i * slot), s->cut_slot, 0, 0 };
   return n;
 }
 

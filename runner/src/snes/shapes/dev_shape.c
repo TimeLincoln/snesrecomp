@@ -13,7 +13,8 @@ uint64_t dev_table_hash(const DevEntry *e, uint32_t n) {
     h = fnv(h, e[i].id, 2); h = fnv(h, e[i].anchor, 1); h = fnv(h, e[i].unit, 1); h = fnv(h, e[i].qm_kind, 1); h = fnv(h, e[i].flags, 1);
     h = fnv(h, (uint32_t)e[i].due, 4); h = fnv(h, e[i].length, 4); h = fnv(h, (uint32_t)e[i].visible, 4);
     h = fnv(h, e[i].period, 4); h = fnv(h, e[i].phase, 4); h = fnv(h, e[i].count, 4); h = fnv(h, e[i].nedges, 4);
-    for (uint32_t k = 0; k < e[i].nedges; k++) { h = fnv(h, e[i].edges[k].offset, 4); h = fnv(h, e[i].edges[k].cut_mask, 8); }
+    for (uint32_t k = 0; k < e[i].nedges; k++) { h = fnv(h, e[i].edges[k].offset, 4); h = fnv(h, e[i].edges[k].cut_mask, 8);
+      h = fnv(h, e[i].edges[k].back, 4); h = fnv(h, e[i].edges[k].flags, 4); }
     for (const char *s = e[i].name; s && *s; s++) h = fnv(h, (uint8_t)*s, 1);
   }
   return h;

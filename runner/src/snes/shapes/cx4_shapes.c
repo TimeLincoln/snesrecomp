@@ -168,7 +168,8 @@ const Cx4Shape *cx4_shape_lookup(const Cx4ShapeTable *t, uint16_t opcode, unsign
   return &t->shape[t->index[opcode][(extras & t->mask[opcode]) ? 1 : 0]];
 }
 
-static const QmEdge kEdge = { 0, QM_ANY_EVENT };
+/* A chip core runs an instruction whole: the only edge is the instruction boundary (spec 5.7), in the QmEdge row format. */
+static const QmEdge kEdge = { 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };
 const QmEdge *cx4_shape_edges(const void *table, uint32_t key, unsigned extras, unsigned *n) {
   (void)table; (void)extras;
   if (key >= CX4_OPCODES) return NULL;
@@ -184,14 +185,21 @@ static uint32_t desc_length(const void *table, uint32_t key, unsigned extras) {
 }
 
 static QmShapeTable g_desc[2];
-static ChipShapeSet g_set[2];
 static void init_sets(SnesTimingRef ref) {
   const Cx4ShapeTable *t = cx4_shape_table(ref);
   if (!t || g_desc[ref].name) return;
   unsigned count = 0;
   for (unsigned op = 0; op < CX4_OPCODES; op++) count += 1u + (t->mask[op] ? 1u : 0u);
-  g_desc[ref] = (QmShapeTable){ "cx4", QM_SHAPE_INSN, count, t->hash, t, desc_lookup, cx4_shape_edges, desc_length };
-  g_set[ref] = (ChipShapeSet){ "cx4", ref, { 21477272u, 20000000u }, { &g_desc[ref], NULL, NULL } };
+  g_desc[ref] = (QmShapeTable){ "cx4", QM_SHAPE_INSN, count, t->hash, t, desc_lookup, cx4_shape_edges, desc_length, NULL };
 }
 const QmShapeTable *cx4_shape_descriptor(SnesTimingRef ref) { init_sets(ref); return &g_desc[ref]; }
-ChipShapeSet *cx4_shape_set(SnesTimingRef ref) { init_sets(ref); return &g_set[ref]; }
+static const char *const k_device = "cx4";
+static const ChipClockRatio k_ratio = { 21477272u, 20000000u };
+/* The device's table set: the instruction table registers under QM_SHAPE_INSN (idempotent), other classes are added by their own modules. */
+DeviceShapeSet *cx4_shape_set(SnesTimingRef ref) {
+  init_sets(ref);
+  DeviceShapeSet *s = device_shape_set(k_device, ref);
+  s->ratio = k_ratio;
+  device_shape_register(k_device, ref, &g_desc[ref]);
+  return s;
+}

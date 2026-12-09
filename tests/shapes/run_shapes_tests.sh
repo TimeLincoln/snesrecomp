@@ -72,5 +72,11 @@ sys.exit(1 if bad else 0)' "$ROOT/recompiler"
 
 echo "=== shapes: behavior and timing axes (compose, difference list, per-axis switches) ==="
 "$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/axes_test.c" "${COMMON[@]}" "$SH/ref_diffs.c" "$SH/scpu_dma_shapes.c" "$SH/sa1_dma_shapes.c" \
-    "$SH/sdd1_dma_shapes.c" "$SH/cx4_dma_shapes.c" "$SH/halt_shapes.c" -o "$OUT/axes_test"
+    "$SH/sdd1_dma_shapes.c" "$SH/cx4_dma_shapes.c" "$SH/halt_shapes.c" \
+    "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" -o "$OUT/axes_test"
 "$OUT/axes_test"
+
+echo "=== shapes: one table set per device keyed by class (S-CPU, S-DD1) ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/device_sets_test.c" "${COMMON[@]}" "$SH/scpu_dma_shapes.c" "$SH/sdd1_dma_shapes.c" \
+    "$SH/halt_shapes.c" "$SH/bus_timing.c" "$SH/dev_shape.c" "$SH/scpu_timing.c" "$SH/sdd1_timing.c" -I "$OUT" -o "$OUT/device_sets_test"
+"$OUT/device_sets_test"

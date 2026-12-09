@@ -90,7 +90,8 @@ const Dsp1ShapeTable *dsp1_shape_table(SnesTimingRef ref) {
 }
 const Dsp1Shape *dsp1_shape_lookup(const Dsp1ShapeTable *t, uint32_t opcode) { return opcode >= 0x1000000u ? NULL : &t->shape[opcode >> 22]; }
 
-static const QmEdge kEdge = { 0, QM_ANY_EVENT };
+/* A chip core runs an instruction whole: the only edge is the instruction boundary (spec 5.7), in the QmEdge row format. */
+static const QmEdge kEdge = { 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };
 const QmEdge *dsp1_shape_edges(const void *table, uint32_t key, unsigned extras, unsigned *n) {
   (void)table; (void)extras;
   if (key >= 0x1000000u) return NULL;
@@ -105,12 +106,19 @@ static uint32_t desc_length(const void *table, uint32_t key, unsigned extras) {
 }
 
 static QmShapeTable g_desc[2];
-static ChipShapeSet g_set[2];
 static void init_sets(SnesTimingRef ref) {
   const Dsp1ShapeTable *t = dsp1_shape_table(ref);
   if (!t || g_desc[ref].name) return;
-  g_desc[ref] = (QmShapeTable){ "dsp1", QM_SHAPE_INSN, DSP1_CLASSES, t->hash, t, desc_lookup, dsp1_shape_edges, desc_length };
-  g_set[ref] = (ChipShapeSet){ "dsp1", ref, { 21477272u, 7600000u }, { &g_desc[ref], NULL, NULL } };
+  g_desc[ref] = (QmShapeTable){ "dsp1", QM_SHAPE_INSN, DSP1_CLASSES, t->hash, t, desc_lookup, dsp1_shape_edges, desc_length, NULL };
 }
 const QmShapeTable *dsp1_shape_descriptor(SnesTimingRef ref) { init_sets(ref); return &g_desc[ref]; }
-ChipShapeSet *dsp1_shape_set(SnesTimingRef ref) { init_sets(ref); return &g_set[ref]; }
+static const char *const k_device = "dsp1";
+static const ChipClockRatio k_ratio = { 21477272u, 7600000u };
+/* The device's table set: the instruction table registers under QM_SHAPE_INSN (idempotent), other classes are added by their own modules. */
+DeviceShapeSet *dsp1_shape_set(SnesTimingRef ref) {
+  init_sets(ref);
+  DeviceShapeSet *s = device_shape_set(k_device, ref);
+  s->ratio = k_ratio;
+  device_shape_register(k_device, ref, &g_desc[ref]);
+  return s;
+}

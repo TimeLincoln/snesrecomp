@@ -5,6 +5,7 @@
 #define main sa1_dma_main
 #include "../sa1/sa1_dma_test.c"
 #undef main
+#include "snes/shapes/device_shapes.h"
 #include "snes/shapes/dma_shape.h"
 #include <inttypes.h>
 
@@ -82,10 +83,10 @@ int main(void) {
   check(!(n->flags & DMA_F_HALTS_CPU) && (n->flags & DMA_F_OWN_CLOCK) && n->clock_num == 2 && n->clock_den == 1 && n->edge_granularity == DMA_EDGE_NONE, "SA-1 DMA: own clock, no S-CPU halt, 2 master clocks per clock, no event cuts");
   check(!(n->cut_slot | n->cut_setup | n->cut_end | cc->cut_slot), "no event kind cuts an SA-1 transfer");
   /* descriptors */
-  shape_registry_clear();
+  device_shape_registry_clear();
   check(sa1_dma_shapes_register() == 0, "register sa1");
-  const ShapeSetDesc *b = shape_find("sa1", SHAPE_REF_BSNES, SHAPE_TBL_DMA), *f = shape_find("sa1", SHAPE_REF_FPGA, SHAPE_TBL_DMA);
-  check(b && f && b != f && b->hash == f->hash && b->table == f->table, "own descriptor per reference, shared storage, equal hash");
+  const QmShapeTable *b = device_shape_find("sa1", SHAPE_REF_BSNES, QM_SHAPE_DMA), *f = device_shape_find("sa1", SHAPE_REF_FPGA, QM_SHAPE_DMA);
+  check(b && f && b != f && b->hash == f->hash && sa1_dma_shapes(SHAPE_REF_BSNES, NULL) == sa1_dma_shapes(SHAPE_REF_FPGA, NULL), "own descriptor per reference, shared storage, equal hash");
   fprintf(stderr, "sa1 dma hash %016" PRIx64 "\n", sa1_dma_shapes_hash(SHAPE_REF_BSNES));
   check(sa1_dma_shapes_hash(SHAPE_REF_BSNES) == PIN_SA1_DMA_HASH, "the SA-1 DMA table hash is pinned");
   if (fails) return 1;

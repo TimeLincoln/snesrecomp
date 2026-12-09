@@ -8,15 +8,18 @@
  * core at each reference (the test harness is the probe) or are constants with a citation (`source`). The tables are consumed through
  * the device's QmShapeTable descriptor (qm_base.h), never by a device test in shared code.
  *
- * Classes (qm_base.h has no event class yet): event tables use QM_SHAPE_HALT (their QmEvent::shape), timed-unit tables QM_SHAPE_INSN,
- * the S-DD1 rate table QM_SHAPE_DMA (data the DMA variant reads). TODO(inventory): a QM_SHAPE_EVENT class would say it better. */
+ * Classes (qm_base.h, the one list): event tables use QM_SHAPE_EVENT, timed-unit tables (the math unit, the auto-joypad read) QM_SHAPE_UNIT,
+ * and the S-DD1 rate table QM_SHAPE_EVENT too (the S-DD1's QM_SHAPE_DMA slot holds its DMA entry). Each device's tables are registered in
+ * its DeviceShapeSet (device_shapes.h). */
 #ifndef SNES_SHAPES_DEV_SHAPE_H
 #define SNES_SHAPES_DEV_SHAPE_H
 #include <stddef.h>
 #include <stdint.h>
-#include "qm_base.h"
+#include "../queue/qm_base.h"
+#include "shape_ref.h"
 
-typedef enum DevRef { DEV_REF_BSNES = 0, DEV_REF_FPGA = 1, DEV_REFS } DevRef;   /* = SnesTimingRef (timing_ref.h) */
+/* = ShapeRef / SnesTimingRef (timing_ref.h): one reference enum for every table */
+typedef enum DevRef { DEV_REF_BSNES = 0, DEV_REF_FPGA = 1, DEV_REFS } DevRef;
 
 /* What an entry's `due` counts from. */
 typedef enum DevAnchor {

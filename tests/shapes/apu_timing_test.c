@@ -147,7 +147,7 @@ int main(int argc, char **argv) {
   probe_timers(ref);
   probe_ports(ref);
   const QmShapeTable *q = apu_event_shapes(ref);
-  CHECK(q->cls == QM_SHAPE_HALT && q->count == APU_E_COUNT && !qm_shape_lookup(q, APU_E_COUNT, 0));
+  CHECK(q->cls == QM_SHAPE_EVENT && q->count == APU_E_COUNT && !qm_shape_lookup(q, APU_E_COUNT, 0));
   /* the one difference: the prescaler phase */
   const DevTable *b = apu_event_table(DEV_REF_BSNES), *f = apu_event_table(DEV_REF_FPGA);
   unsigned diff = 0;

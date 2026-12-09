@@ -19,4 +19,5 @@ const DevTable *sdd1_rate_table(DevRef ref);
 const QmShapeTable *sdd1_rate_shapes(DevRef ref);
 /* Master clocks until `bytes` decoded bytes are available after the DMA start (from the table). */
 uint64_t sdd1_bytes_ready_clocks(DevRef ref, uint32_t bytes);
+int sdd1_timing_register(void);   /* registers into the device's DeviceShapeSet: 0, or -1 when a class slot is taken by another table */
 #endif

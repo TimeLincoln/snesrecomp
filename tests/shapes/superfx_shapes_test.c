@@ -77,9 +77,9 @@ static void check_ref(SnesTimingRef ref, unsigned long long golden) {
   const QmShapeTable *d = sfx_shape_descriptor(ref);
   CHECK(d && d->hash == t->hash && d->cls == QM_SHAPE_INSN && !strcmp(d->name, "gsu") && d->table == t, "%s descriptor", nm);
   unsigned ne = 0; const QmEdge *e = d->edges(d->table, sfx_key(0x10, 0, 0, 0, 0), 0, &ne);
-  CHECK(e && ne == 1 && e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT, "%s edges", nm);
+  CHECK(e && ne == 1 && e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT && e[0].back == 0 && e[0].flags == QM_EDGE_MEMBER_END, "%s edges", nm);
   CHECK(d->lookup(d->table, SFX_KEYS, 0) == NULL, "%s lookup out of range", nm);
-  ChipShapeSet *set = sfx_shape_set(ref);
+  DeviceShapeSet *set = sfx_shape_set(ref);
   CHECK(set->tables[QM_SHAPE_INSN] == d && set->ref == ref, "%s set", nm);
 
   /* a mutated step changes the hash */

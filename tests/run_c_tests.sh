@@ -971,7 +971,7 @@ done
 echo "=== device shape tables: S-CPU (math unit, H/V IRQ, NMI, beam flags, auto-joypad, latch) at both timing references ==="
 "$CC" -std=gnu11 -O1 -Wall -Wextra -DSNESRECOMP_REVERSE_DEBUG=0 -ffunction-sections -fdata-sections \
     -I "$ROOT/tests/dma" -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" -I "$ROOT/runner/src/snes/shapes" \
-    "$ROOT/tests/shapes/scpu_timing_test.c" "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/scpu_timing.c" \
+    "$ROOT/tests/shapes/scpu_timing_test.c" "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/shape_registry.c" "$ROOT/runner/src/snes/shapes/scpu_timing.c" \
     "$ROOT/runner/src/snes/dma.c" "$ROOT/runner/src/snes/snes.c" "$ROOT/runner/src/snes/sdd1.c" \
     "$ROOT/runner/src/ram_code_track.c" \
     $GC_SECTIONS_LINKER -lm -o "$OUT/scpu_timing_test"
@@ -982,7 +982,7 @@ echo "=== device shape tables: SA-1 (arithmetic, bit port, timer, message/IRQ re
 for REF in bsnes fpga; do
 "$CC" -std=gnu11 -O1 -Wall -Wextra \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" -I "$ROOT/runner/src/snes/shapes" \
-    "$ROOT/tests/shapes/sa1_timing_test.c" "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/sa1_timing.c" \
+    "$ROOT/tests/shapes/sa1_timing_test.c" "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/shape_registry.c" "$ROOT/runner/src/snes/shapes/sa1_timing.c" \
     "$ROOT/runner/src/snes/tier2_capture.c" "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/sa1_timing_shapes_test"
 "$OUT/sa1_timing_shapes_test" $REF
@@ -992,7 +992,7 @@ echo "=== device shape tables: S-DD1 decompressor rate ==="
 "$CC" -std=gnu11 -O1 -Wall -Wextra \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" -I "$ROOT/runner/src/snes/shapes" \
     "$ROOT/tests/shapes/sdd1_timing_test.c" "$ROOT/runner/src/snes/sdd1.c" \
-    "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/sdd1_timing.c" \
+    "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/shape_registry.c" "$ROOT/runner/src/snes/shapes/sdd1_timing.c" \
     -o "$OUT/sdd1_timing_shapes_test"
 "$OUT/sdd1_timing_shapes_test" bsnes
 "$OUT/sdd1_timing_shapes_test" fpga
@@ -1001,7 +1001,7 @@ echo "=== device shape tables: Super FX device side (start, code cache, buffers,
 for REF in bsnes fpga; do
 "$CC" -std=gnu11 -O1 -Wall -Wextra -Wno-unused-function -Wno-unused-variable \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" -I "$ROOT/runner/src/snes/shapes" \
-    "$ROOT/tests/shapes/superfx_dev_timing_test.c" "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/superfx_dev_timing.c" \
+    "$ROOT/tests/shapes/superfx_dev_timing_test.c" "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/shape_registry.c" "$ROOT/runner/src/snes/shapes/superfx_dev_timing.c" \
     "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/ram_code_track.c" \
     -o "$OUT/superfx_dev_timing_test"
 "$OUT/superfx_dev_timing_test" $REF
@@ -1012,7 +1012,7 @@ for REF in bsnes fpga; do
 "$CC" -std=gnu11 -O1 -Wall -Wextra \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" -I "$ROOT/runner/src/snes/shapes" \
     "$ROOT/tests/shapes/msu1_timing_test.c" "$ROOT/runner/src/snes/msu1.c" \
-    "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/msu1_timing.c" \
+    "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/shape_registry.c" "$ROOT/runner/src/snes/shapes/msu1_timing.c" \
     -o "$OUT/msu1_timing_shapes_test"
 "$OUT/msu1_timing_shapes_test" $REF
 done
@@ -1587,7 +1587,7 @@ for REF in bsnes fpga; do
 "$CC" $RTL_UNIT_FLAGS -I "$ROOT/runner/src/snes" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/apu_timing_test.c" \
     "$ROOT/runner/src/snes/dsp.c" "$ROOT/runner/src/snes/dsp_clock.c" "$ROOT/runner/src/audio_trace.c" \
     "$ROOT/runner/src/snes/apu.c" "$ROOT/runner/src/snes/spc.c" \
-    "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/apu_timing.c" \
+    "$ROOT/runner/src/snes/shapes/dev_shape.c" "$ROOT/runner/src/snes/shapes/shape_registry.c" "$ROOT/runner/src/snes/shapes/apu_timing.c" \
     -Wl,--gc-sections -lm -o "$OUT/apu_timing_shapes_test"
 "$OUT/apu_timing_shapes_test" $REF
 done
@@ -1626,6 +1626,7 @@ echo "=== SPC700 shape table (generated from the core, per timing reference) ===
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/spc" \
     "$ROOT/tests/shapes/spc_shapes_test.c" \
     "$ROOT/runner/src/snes/shapes/spc_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/shape_registry.c" \
     "$ROOT/runner/src/snes/apu.c" \
     "$ROOT/runner/src/snes/spc.c" \
     "$ROOT/runner/src/snes/dsp.c" \
@@ -1638,6 +1639,7 @@ echo "=== Cx4 shape table (generated from the core, per timing reference) ==="
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/shapes/cx4_shapes_test.c" \
     "$ROOT/runner/src/snes/shapes/cx4_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/shape_registry.c" \
     "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
     "$ROOT/runner/src/snes/cx4.c" \
     -lm -o "$OUT/cx4_shapes_test"
@@ -1648,6 +1650,7 @@ echo "=== DSP-1 shape table (generated from the LLE core, per timing reference) 
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/shapes/dsp1_shapes_test.c" \
     "$ROOT/runner/src/snes/shapes/dsp1_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/shape_registry.c" \
     "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
     "$ROOT/runner/src/snes/dsp1.c" \
     "$ROOT/runner/src/snes/dsp1_hle.c" \
@@ -1659,6 +1662,7 @@ echo "=== Super FX shape table (generated from the core with the probe hook, per
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/shapes/superfx_shapes_test.c" \
     "$ROOT/runner/src/snes/shapes/superfx_shapes.c" \
+    "$ROOT/runner/src/snes/shapes/shape_registry.c" \
     "$ROOT/runner/src/snes/shapes/chip_shapes.c" \
     "$ROOT/runner/src/snes/superfx.c" \
     -lm -o "$OUT/superfx_shapes_test"

@@ -68,10 +68,10 @@ int spc_shape_probe_run(Apu *apu, int general, SpcProbeLog *log);
 void spc_shape_probe_classify(const SpcProbeLog *log, uint16_t pc, uint8_t sp, int cycles, SpcShape *out);
 
 /* Descriptors (QmShapeTable): key = opcode, extras = SPC_X_TAKEN. One per timing reference, sharing the table storage; the
- * class tables of the device are in the ChipShapeSet (insn filled; DMA and halt NULL for the SPC700). */
+ * class tables of the device are in the DeviceShapeSet (insn filled; DMA and halt NULL for the SPC700). */
 extern const ChipClockRatio spc_shape_ratio;   /* master clocks per SPC cycle */
 const QmShapeTable *spc_shape_descriptor(SnesTimingRef ref);
-const ChipShapeSet *spc_shape_set(SnesTimingRef ref);
+DeviceShapeSet *spc_shape_set(SnesTimingRef ref);
 const QmEdge *spc_shape_edges(const void *table, uint32_t key, unsigned extras, unsigned *n);
 const SpcRefParams *spc_shape_ref_params(const SpcShapeTable *t, SnesTimingRef ref);
 

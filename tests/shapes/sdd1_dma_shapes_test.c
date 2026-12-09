@@ -5,6 +5,7 @@
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
+#include "snes/shapes/device_shapes.h"
 #include "snes/shapes/dma_shape.h"
 
 #define PIN_SDD1_DMA_HASH 0xf070840fd6ff8c7bull
@@ -36,8 +37,8 @@ int main(void) {
   QmShapeTable t;
   dma_shape_table(&t, "sdd1.dma", d, ns, sdd1_dma_shapes_hash(SHAPE_REF_BSNES));
   expect(t.cls == QM_SHAPE_DMA && t.count == 1 && qm_shape_lookup(&t, QM_UNIT_DMA_SDD1, 0) == d && !qm_shape_lookup(&t, QM_UNIT_DMA_SA1, 0), "QmShapeTable lookup by unit kind");
-  shape_registry_clear();
-  expect(sdd1_dma_shapes_register() == 0 && shape_find("sdd1", SHAPE_REF_FPGA, SHAPE_TBL_DMA), "register sdd1");
+  device_shape_registry_clear();
+  expect(sdd1_dma_shapes_register() == 0 && device_shape_find("sdd1", SHAPE_REF_FPGA, QM_SHAPE_DMA), "register sdd1");
   fprintf(stderr, "sdd1 dma hash %016" PRIx64 "\n", sdd1_dma_shapes_hash(SHAPE_REF_BSNES));
   expect(sdd1_dma_shapes_hash(SHAPE_REF_BSNES) == PIN_SDD1_DMA_HASH, "the S-DD1 DMA table hash is pinned");
   if (fails) return 1;

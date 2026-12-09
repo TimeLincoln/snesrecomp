@@ -1,4 +1,5 @@
 #include "sa1_timing.h"
+#include "device_shapes.h"
 
 #define E(i, nm, anc, un, fl, due_, len_, vis_, per_, ph_, cnt_, src) \
   [i] = { (i), (anc), (un), 0, (fl), 0, (due_), (len_), (vis_), (per_), (ph_), (cnt_), 0, 0, (nm), (src) }
@@ -52,8 +53,8 @@ static DevTable s_t[DEV_REFS];
 static int s_ready;
 static void sa1_init(void) {
   if (s_ready) return;
-  dev_table_init(&s_t[DEV_REF_BSNES], "sa1-events/bsnes", DEV_REF_BSNES, QM_SHAPE_HALT, s_events, SA1_E_COUNT);
-  dev_table_init(&s_t[DEV_REF_FPGA], "sa1-events/fpga", DEV_REF_FPGA, QM_SHAPE_HALT, s_events, SA1_E_COUNT);
+  dev_table_init(&s_t[DEV_REF_BSNES], "sa1-events/bsnes", DEV_REF_BSNES, QM_SHAPE_EVENT, s_events, SA1_E_COUNT);
+  dev_table_init(&s_t[DEV_REF_FPGA], "sa1-events/fpga", DEV_REF_FPGA, QM_SHAPE_EVENT, s_events, SA1_E_COUNT);
   s_ready = 1;
 }
 const DevTable *sa1_event_table(DevRef r) { sa1_init(); return &s_t[r]; }
@@ -70,4 +71,13 @@ uint64_t sa1_timer_first_match(DevRef r, int h_en, int v_en, unsigned hcnt, unsi
   if (!h_en) return (uint64_t)(vcnt ? vcnt : lines) * line;   /* V only: H == 0 on line VCNT (line 0: a whole field later) */
   if (!v_en) return hpos ? hpos : line;
   return hpos ? (uint64_t)vcnt * line + hpos : (uint64_t)(vcnt ? vcnt : lines) * line;
+}
+
+/* Registers the table(s) in the device's set (device_shapes.h): the EVENT class. */
+int sa1_timing_register(void) {
+  int bad = 0;
+  for (int r = 0; r < SHAPE_REF_COUNT; r++) {
+    bad |= device_shape_register("sa1", (ShapeRef)r, sa1_event_shapes((DevRef)r));
+  }
+  return bad;
 }

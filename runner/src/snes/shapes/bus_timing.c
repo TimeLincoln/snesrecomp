@@ -8,6 +8,7 @@
  *          holds ROM/BW-RAM from 4 clocks in and I-RAM for its last 4, a cycle of 4 or fewer wholly; DMA slots and refresh hold the second
  *          half of each 8-clock slot, refresh leaves I-RAM free; logic-analyzer captures and MiSTer SA1.vhd WINDOW per that comment). */
 #include "bus_timing.h"
+#include "device_shapes.h"
 #include <string.h>
 
 static const ScpuBusTiming s_scpu = {
@@ -64,13 +65,16 @@ const Sa1BusTiming *sa1_bus_timing(ShapeRef ref) { (void)ref; return &s_sa1; }
 uint64_t scpu_bus_timing_hash(ShapeRef ref) { return bus_scpu_hash(scpu_bus_timing(ref)); }
 uint64_t sa1_bus_timing_hash(ShapeRef ref) { return bus_sa1_hash(sa1_bus_timing(ref)); }
 
+static const void *bus_lookup(const void *table, uint32_t key, unsigned extras) { (void)extras; return key == 0 ? table : NULL; }
 static int reg(const char *dev, const char *base, ShapeRef r, const void *tbl, uint64_t hash) {
+  static QmShapeTable tab[8];
   static char names[8][32];
   static unsigned used;
+  for (unsigned i = 0; i < used; i++) if (tab[i].table == tbl && !strncmp(names[i], base, strlen(base)) && !strcmp(names[i] + strlen(base), r == SHAPE_REF_FPGA ? ".fpga" : ".bsnes")) return device_shape_register(dev, r, &tab[i]);
   if (used >= 8) return -1;
   strcpy(names[used], base); strcat(names[used], r == SHAPE_REF_FPGA ? ".fpga" : ".bsnes");
-  const ShapeSetDesc d = { dev, r, SHAPE_TBL_BUS, names[used++], 1, hash, tbl };
-  return shape_register(&d);
+  tab[used] = (QmShapeTable){ names[used], QM_SHAPE_BUS, 1, hash, tbl, bus_lookup, NULL, NULL, NULL };
+  return device_shape_register(dev, r, &tab[used++]);
 }
 int scpu_bus_timing_register(void) { int b = 0; for (int r = 0; r < SHAPE_REF_COUNT; r++) b |= reg("scpu", "scpu.bus", (ShapeRef)r, scpu_bus_timing((ShapeRef)r), scpu_bus_timing_hash((ShapeRef)r)); return b; }
 int sa1_bus_timing_register(void) { int b = 0; for (int r = 0; r < SHAPE_REF_COUNT; r++) b |= reg("sa1", "sa1.bus", (ShapeRef)r, sa1_bus_timing((ShapeRef)r), sa1_bus_timing_hash((ShapeRef)r)); return b; }

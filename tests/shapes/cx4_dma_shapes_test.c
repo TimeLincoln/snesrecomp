@@ -11,6 +11,7 @@
 #include <string.h>
 #include "snes/cx4.h"
 #include "snes/timing_ref.h"
+#include "snes/shapes/device_shapes.h"
 #include "snes/shapes/dma_shape.h"
 
 #define PIN_CX4_DMA_BSNES_HASH 0x5635077b32ebed1aull
@@ -91,10 +92,10 @@ int main(void) {
   expect(cx4_dma_shapes_hash(SHAPE_REF_BSNES) != cx4_dma_shapes_hash(SHAPE_REF_FPGA), "bsnes and fpga differ");
   expect(cx4_dma_shapes_hash(SHAPE_REF_BSNES) == PIN_CX4_DMA_BSNES_HASH, "cx4 bsnes hash pinned");
   expect(cx4_dma_shapes_hash(SHAPE_REF_FPGA) == PIN_CX4_DMA_FPGA_HASH, "cx4 fpga hash pinned");
-  shape_registry_clear();
+  device_shape_registry_clear();
   expect(cx4_dma_shapes_register() == 0, "register cx4");
-  const ShapeSetDesc *b = shape_find("cx4", SHAPE_REF_BSNES, SHAPE_TBL_DMA), *f = shape_find("cx4", SHAPE_REF_FPGA, SHAPE_TBL_DMA);
-  expect(b && f && b->table != f->table && b->hash != f->hash, "cx4: own tables, own hashes");
+  const QmShapeTable *b = device_shape_find("cx4", SHAPE_REF_BSNES, QM_SHAPE_DMA), *f = device_shape_find("cx4", SHAPE_REF_FPGA, QM_SHAPE_DMA);
+  expect(b && f && cx4_dma_shapes(SHAPE_REF_BSNES, NULL) != cx4_dma_shapes(SHAPE_REF_FPGA, NULL) && b->hash != f->hash, "cx4: own tables, own hashes");
   if (fails) return 1;
   puts("cx4_dma_shapes_test: PASS");
   return 0;

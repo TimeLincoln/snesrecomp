@@ -91,6 +91,7 @@ static void general(uint64_t begin, unsigned n0, unsigned n1, uint64_t *halt_sta
   dma_free(s.dma);
 }
 
+#include "snes/shapes/device_shapes.h"
 #include "snes/shapes/halt_shapes.h"
 #include <inttypes.h>
 
@@ -228,10 +229,10 @@ static void test_refresh_in_dma(ShapeRef ref) {
 }
 
 static void test_descriptors(void) {
-  shape_registry_clear();
+  device_shape_registry_clear();
   expect(scpu_halt_shapes_register() == 0, "register scpu halts");
-  const ShapeSetDesc *b = shape_find("scpu", SHAPE_REF_BSNES, SHAPE_TBL_HALT), *f = shape_find("scpu", SHAPE_REF_FPGA, SHAPE_TBL_HALT);
-  expect(b && f && b->hash == scpu_halt_shapes_hash(SHAPE_REF_BSNES) && f->hash == scpu_halt_shapes_hash(SHAPE_REF_FPGA) && b->hash != f->hash && b->table != f->table, "own descriptor, table and hash per reference");
+  const QmShapeTable *b = device_shape_find("scpu", SHAPE_REF_BSNES, QM_SHAPE_HALT), *f = device_shape_find("scpu", SHAPE_REF_FPGA, QM_SHAPE_HALT);
+  expect(b && f && b->hash == scpu_halt_shapes_hash(SHAPE_REF_BSNES) && f->hash == scpu_halt_shapes_hash(SHAPE_REF_FPGA) && b->hash != f->hash && scpu_halt_shapes(SHAPE_REF_BSNES, NULL) != scpu_halt_shapes(SHAPE_REF_FPGA, NULL), "own descriptor, table and hash per reference");
   fprintf(stderr, "halt hashes bsnes %016" PRIx64 " fpga %016" PRIx64 "\n", scpu_halt_shapes_hash(SHAPE_REF_BSNES), scpu_halt_shapes_hash(SHAPE_REF_FPGA));
   expect(scpu_halt_shapes_hash(SHAPE_REF_BSNES) == PIN_HALT_BSNES_HASH && scpu_halt_shapes_hash(SHAPE_REF_FPGA) == PIN_HALT_FPGA_HASH, "the halt table hashes are pinned");
   /* the differences between the references, as columns */

@@ -217,7 +217,7 @@ int main(int argc, char **argv) {
   probe_latch(ref);
   /* descriptors */
   const QmShapeTable *e = scpu_event_shapes(ref), *u = scpu_unit_shapes(ref);
-  CHECK(e->cls == QM_SHAPE_HALT && u->cls == QM_SHAPE_INSN && e->count == SCPU_E_COUNT && u->count == SCPU_U_COUNT);
+  CHECK(e->cls == QM_SHAPE_EVENT && u->cls == QM_SHAPE_UNIT && e->count == SCPU_E_COUNT && u->count == SCPU_U_COUNT);
   CHECK(qm_shape_lookup(e, SCPU_E_IRQ_LINE, 0) == dev_entry(scpu_event_table(ref), SCPU_E_IRQ_LINE));
   CHECK(qm_shape_lookup(e, SCPU_E_COUNT, 0) == NULL);
   unsigned n = 0;
@@ -229,7 +229,7 @@ int main(int argc, char **argv) {
   CHECK(scpu_unit_shapes(DEV_REF_BSNES)->hash == scpu_unit_shapes(DEV_REF_FPGA)->hash);
   CHECK(strcmp(scpu_event_shapes(DEV_REF_BSNES)->name, scpu_event_shapes(DEV_REF_FPGA)->name) != 0);
   printf("scpu events hash %016llx units hash %016llx\n", (unsigned long long)e->hash, (unsigned long long)u->hash);
-  CHECK(e->hash == 0xf53e62289473a546ull && u->hash == 0x28e2bc9aa9f42912ull);   /* the pinned content hashes */
+  CHECK(e->hash == 0xf53e62289473a546ull && u->hash == 0xa182b70dca1c66d2ull);   /* the pinned content hashes */
   printf("scpu timing [%s]: %d checks PASS\n", name, g_checks);
   return 0;
 }

@@ -18,4 +18,5 @@ enum Msu1Entry {
 };
 const DevTable *msu1_event_table(DevRef ref);
 const QmShapeTable *msu1_event_shapes(DevRef ref);
+int msu1_timing_register(void);   /* registers into the device's DeviceShapeSet: 0, or -1 when a class slot is taken by another table */
 #endif

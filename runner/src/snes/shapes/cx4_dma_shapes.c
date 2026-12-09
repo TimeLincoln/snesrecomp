@@ -11,6 +11,7 @@
  * differences, bus access cost `wait` vs `1 + wait` for $2E/$2F reads and the 512-byte page loads, are instruction/bus costs for the chips
  * agent's table, not DMA.) */
 #include "dma_shape.h"
+#include "device_shapes.h"
 #include <string.h>
 
 static const DmaShape s_cx4_bsnes[1] = {
@@ -30,12 +31,15 @@ static const DmaShape s_cx4_fpga[1] = {
 const DmaShape *cx4_dma_shapes(ShapeRef ref, unsigned *n) { if (n) *n = 1; return ref == SHAPE_REF_FPGA ? s_cx4_fpga : s_cx4_bsnes; }
 uint64_t cx4_dma_shapes_hash(ShapeRef ref) { return dma_shape_set_hash(ref == SHAPE_REF_FPGA ? s_cx4_fpga : s_cx4_bsnes, 1); }
 int cx4_dma_shapes_register(void) {
+  static QmShapeTable tab[SHAPE_REF_COUNT];
+  static char name[SHAPE_REF_COUNT][24];
   int bad = 0;
   for (int r = 0; r < SHAPE_REF_COUNT; r++) {
-    static char name[SHAPE_REF_COUNT][24];
-    strcpy(name[r], r == SHAPE_REF_FPGA ? "cx4.dma.fpga" : "cx4.dma.bsnes");
-    const ShapeSetDesc d = { "cx4", (ShapeRef)r, SHAPE_TBL_DMA, name[r], 1, cx4_dma_shapes_hash((ShapeRef)r), cx4_dma_shapes((ShapeRef)r, NULL) };
-    bad |= shape_register(&d);
+    if (!tab[r].name) {
+      strcpy(name[r], r == SHAPE_REF_FPGA ? "cx4.dma.fpga" : "cx4.dma.bsnes");
+      dma_shape_table(&tab[r], name[r], cx4_dma_shapes((ShapeRef)r, NULL), 1, cx4_dma_shapes_hash((ShapeRef)r));
+    }
+    bad |= device_shape_register("cx4", (ShapeRef)r, &tab[r]);
   }
   return bad;
 }

@@ -5,6 +5,7 @@
  *    reproduce the pure sets (hash-identical);
  *  - the per-axis environment switches override the combined one. */
 #include "snes/shapes/dma_shape.h"
+#include "snes/shape_model.h"
 #include "snes/shapes/halt_shapes.h"
 #include <stdio.h>
 #include <stdlib.h>

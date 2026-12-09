@@ -4,6 +4,7 @@
  * with a $C0-$FF source window, dma.c dma_startDma). Copied from the S-CPU's entry at registration time so the two cannot drift: a test pins
  * the equality of every numeric field. */
 #include "dma_shape.h"
+#include "device_shapes.h"
 #include <string.h>
 
 static DmaShape s_sdd1[1];
@@ -21,13 +22,16 @@ static void build(void) {
 const DmaShape *sdd1_dma_shapes(ShapeRef ref, unsigned *n) { (void)ref; build(); if (n) *n = 1; return s_sdd1; }
 uint64_t sdd1_dma_shapes_hash(ShapeRef ref) { (void)ref; build(); return dma_shape_set_hash(s_sdd1, 1); }
 int sdd1_dma_shapes_register(void) {
+  static QmShapeTable tab[SHAPE_REF_COUNT];
+  static char name[SHAPE_REF_COUNT][24];
   int bad = 0;
   build();
   for (int r = 0; r < SHAPE_REF_COUNT; r++) {
-    static char name[SHAPE_REF_COUNT][24];
-    strcpy(name[r], r == SHAPE_REF_FPGA ? "sdd1.dma.fpga" : "sdd1.dma.bsnes");
-    const ShapeSetDesc d = { "sdd1", (ShapeRef)r, SHAPE_TBL_DMA, name[r], 1, sdd1_dma_shapes_hash((ShapeRef)r), s_sdd1 };
-    bad |= shape_register(&d);
+    if (!tab[r].name) {
+      strcpy(name[r], r == SHAPE_REF_FPGA ? "sdd1.dma.fpga" : "sdd1.dma.bsnes");
+      dma_shape_table(&tab[r], name[r], sdd1_dma_shapes((ShapeRef)r, NULL), 1, sdd1_dma_shapes_hash((ShapeRef)r));
+    }
+    bad |= device_shape_register("sdd1", (ShapeRef)r, &tab[r]);
   }
   return bad;
 }

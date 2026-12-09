@@ -64,4 +64,5 @@ int scpu_hblank(DevRef ref, unsigned h);
 unsigned scpu_latch_dot(DevRef ref, unsigned h, int short_line);
 unsigned scpu_math_steps(DevRef ref, int divide);                  /* steps (one per S-CPU cycle) */
 unsigned scpu_math_first_step_cycle(DevRef ref, int divide);       /* cycles after the starting write's before the first step */
+int scpu_timing_register(void);   /* registers into the device's DeviceShapeSet: 0, or -1 when a class slot is taken by another table */
 #endif

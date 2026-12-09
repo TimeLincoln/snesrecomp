@@ -40,7 +40,7 @@ int main(int argc, char **argv) {
   CHECK(!sdd1_dma_active(s, 3));
   sdd1_destroy(s);
   const QmShapeTable *q = sdd1_rate_shapes(ref);
-  CHECK(q->cls == QM_SHAPE_DMA && q->count == SDD1_E_COUNT && !qm_shape_lookup(q, SDD1_E_COUNT, 0));
+  CHECK(q->cls == QM_SHAPE_EVENT && q->count == SDD1_E_COUNT && !qm_shape_lookup(q, SDD1_E_COUNT, 0));
   CHECK(sdd1_rate_shapes(DEV_REF_BSNES)->hash == sdd1_rate_shapes(DEV_REF_FPGA)->hash);
   printf("sdd1 hash %016llx\n", (unsigned long long)q->hash);
   CHECK(q->hash == 0x3cb0297cacf57c37ull);   /* pinned */

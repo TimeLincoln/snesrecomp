@@ -1,4 +1,5 @@
 #include "sdd1_timing.h"
+#include "device_shapes.h"
 
 #define E(i, nm, anc, un, fl, due_, len_, vis_, cnt_, src) \
   [i] = { (i), (anc), (un), 0, (fl), 0, (due_), (len_), (vis_), 0, 0, (cnt_), 0, 0, (nm), (src) }
@@ -19,8 +20,8 @@ static DevTable s_t[DEV_REFS];
 static int s_ready;
 static void init(void) {
   if (s_ready) return;
-  dev_table_init(&s_t[DEV_REF_BSNES], "sdd1-rate/bsnes", DEV_REF_BSNES, QM_SHAPE_DMA, s_entries, SDD1_E_COUNT);
-  dev_table_init(&s_t[DEV_REF_FPGA], "sdd1-rate/fpga", DEV_REF_FPGA, QM_SHAPE_DMA, s_entries, SDD1_E_COUNT);
+  dev_table_init(&s_t[DEV_REF_BSNES], "sdd1-rate/bsnes", DEV_REF_BSNES, QM_SHAPE_EVENT, s_entries, SDD1_E_COUNT);
+  dev_table_init(&s_t[DEV_REF_FPGA], "sdd1-rate/fpga", DEV_REF_FPGA, QM_SHAPE_EVENT, s_entries, SDD1_E_COUNT);
   s_ready = 1;
 }
 const DevTable *sdd1_rate_table(DevRef r) { init(); return &s_t[r]; }
@@ -31,4 +32,13 @@ uint64_t sdd1_bytes_ready_clocks(DevRef r, uint32_t bytes) {
   uint64_t c = dev_entry(t, SDD1_E_FIRST_BYTE)->due;
   if (rate->count && rate->length) c += ((uint64_t)bytes * rate->length + rate->count - 1) / rate->count;   /* unbounded: nothing added */
   return c;
+}
+
+/* Registers the table(s) in the device's set (device_shapes.h): the EVENT class. */
+int sdd1_timing_register(void) {
+  int bad = 0;
+  for (int r = 0; r < SHAPE_REF_COUNT; r++) {
+    bad |= device_shape_register("sdd1", (ShapeRef)r, sdd1_rate_shapes((DevRef)r));
+  }
+  return bad;
 }

@@ -15,6 +15,7 @@
 #define SNES_SHAPE_MODEL_H
 #include <stdint.h>
 #include "queue/qm_base.h"
+#include "shapes/shape_ref.h"
 
 /* Bus timing as data: the first matching row gives the clocks of one access (slow = MEMSEL 0, fast = MEMSEL 1). Internal cycles take
  * `internal_clocks`. */
@@ -47,7 +48,14 @@ ShapeModel *shape_model_find(const char *name);
 unsigned shape_model_count(void);
 ShapeModel *shape_model_at(unsigned i);
 void shape_model_select(const char *name_or_null); /* explicit selection (tests, hosts); NULL = follow the environment */
-ShapeModel *shape_model_current(void);            /* the selected model: select(), else SNESRECOMP_TIMING_REF, else "bsnes" */
+/* The one resolver of the three switches (spec 6.2b), all defaulting to bsnes; an unknown value is bsnes:
+ *   SNESRECOMP_TIMING_REF  the combined switch (both axes);   SNESRECOMP_BEHAVIOR  the behavior axis only;   SNESRECOMP_TIMING  the timing axis only.
+ * An axis switch, when set, overrides the combined one for its axis. shape_model_select(name) (tests, hosts) sets both axes. */
+typedef enum ShapeAxis { SHAPE_AXIS_BEHAVIOR = 0, SHAPE_AXIS_TIMING = 1 } ShapeAxis;
+const char *shape_axis_name(ShapeAxis axis);      /* the model name the axis resolves to */
+ShapePreset shape_preset_from_env(void);          /* the pair as reference enums (a name other than "fpga" is bsnes); ignores shape_model_select */
+ShapeModel *shape_model_current(void);            /* the TIMING axis' model: bus rules, cut rules, tables */
+ShapeModel *shape_behavior_current(void);         /* the BEHAVIOR axis' model: its overrides */
 void shape_models_register_builtins(void);        /* shape_models_builtin.c: bsnes and fpga */
 
 unsigned shape_bus_clocks(const ShapeModel *m, uint32_t addr24, int fast);

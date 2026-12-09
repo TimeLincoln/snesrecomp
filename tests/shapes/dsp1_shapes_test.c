@@ -53,11 +53,11 @@ static void check_ref(SnesTimingRef ref, unsigned long long golden) {
     const Dsp1Shape *s = d->lookup(d->table, w, 0);
     CHECK(s && s == &t->shape[w >> 22], "lookup %06X", w);
     unsigned ne = 0; const QmEdge *e = d->edges(d->table, w, 0, &ne);
-    CHECK(e && ne == 1 && e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT, "edges");
+    CHECK(e && ne == 1 && e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT && e[0].back == 0 && e[0].flags == QM_EDGE_MEMBER_END, "edges");
     CHECK(d->length(d->table, w, 0) == chip_to_master_floor(&dsp1_shape_ratio, 1), "length");
   }
   CHECK(d->lookup(d->table, 0x1000000u, 0) == NULL, "out of range");
-  ChipShapeSet *set = dsp1_shape_set(ref);
+  DeviceShapeSet *set = dsp1_shape_set(ref);
   CHECK(set->tables[QM_SHAPE_INSN] == d && set->ref == ref && !set->tables[QM_SHAPE_DMA], "set");
 }
 

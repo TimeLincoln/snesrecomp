@@ -8,6 +8,7 @@
 #define main sa1_dma_main
 #include "../sa1/sa1_dma_test.c"
 #undef main
+#include "snes/shapes/device_shapes.h"
 #include "snes/shapes/bus_timing.h"
 #include "snes/aot_cycle_shapes.h"
 #include "snes/snes_cycles.h"
@@ -137,9 +138,9 @@ int main(int argc, char **argv) {
   test_sa1_access(ref);
   test_sa1_windows(ref);
   test_sa1_slots(ref);
-  shape_registry_clear();
+  device_shape_registry_clear();
   expect(scpu_bus_timing_register() == 0 && sa1_bus_timing_register() == 0, "register bus tables");
-  const ShapeSetDesc *a = shape_find("scpu", ref, SHAPE_TBL_BUS), *b = shape_find("sa1", ref, SHAPE_TBL_BUS);
+  const QmShapeTable *a = device_shape_find("scpu", ref, QM_SHAPE_BUS), *b = device_shape_find("sa1", ref, QM_SHAPE_BUS);
   expect(a && b && a->hash == scpu_bus_timing_hash(ref) && b->hash == sa1_bus_timing_hash(ref), "descriptors per device and reference");
   fprintf(stderr, "bus hashes scpu %016" PRIx64 " sa1 %016" PRIx64 "\n", scpu_bus_timing_hash(ref), sa1_bus_timing_hash(ref));
   expect(scpu_bus_timing_hash(SHAPE_REF_BSNES) == PIN_SCPU_BUS_HASH && sa1_bus_timing_hash(SHAPE_REF_BSNES) == PIN_SA1_BUS_HASH, "the bus table hashes are pinned");

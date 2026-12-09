@@ -134,7 +134,7 @@ int main(int argc, char **argv) {
   probe_timer(ref);
   probe_messages(ref);
   const QmShapeTable *q = sa1_event_shapes(ref);
-  CHECK(q->cls == QM_SHAPE_HALT && q->count == SA1_E_COUNT && qm_shape_lookup(q, SA1_E_TIMER_FLAG, 0) && !qm_shape_lookup(q, SA1_E_COUNT, 0));
+  CHECK(q->cls == QM_SHAPE_EVENT && q->count == SA1_E_COUNT && qm_shape_lookup(q, SA1_E_TIMER_FLAG, 0) && !qm_shape_lookup(q, SA1_E_COUNT, 0));
   CHECK(sa1_event_shapes(DEV_REF_BSNES)->hash == sa1_event_shapes(DEV_REF_FPGA)->hash);
   printf("sa1 events hash %016llx\n", (unsigned long long)q->hash);
   CHECK(q->hash == 0x0befa6836478f8d9ull);   /* pinned */

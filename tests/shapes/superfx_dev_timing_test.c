@@ -116,7 +116,7 @@ int main(int argc, char **argv) {
   probe_ref(ref, name);
   probe_variants();
   const QmShapeTable *q = sfx_event_shapes(ref);
-  CHECK(q->cls == QM_SHAPE_HALT && q->count == SFX_E_COUNT && !qm_shape_lookup(q, SFX_E_COUNT, 0));
+  CHECK(q->cls == QM_SHAPE_EVENT && q->count == SFX_E_COUNT && !qm_shape_lookup(q, SFX_E_COUNT, 0));
   const DevTable *b = sfx_event_table(DEV_REF_BSNES), *f = sfx_event_table(DEV_REF_FPGA);
   CHECK(b->hash != f->hash);
   printf("superfx device hash bsnes %016llx fpga %016llx\n", (unsigned long long)b->hash, (unsigned long long)f->hash);

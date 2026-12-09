@@ -13,6 +13,7 @@
  * both references, so under bsnes its publication is 4 clocks late for a refresh in the first part of a read, and under fpga its placement
  * walk checks 4 early (the walk's outputs do not depend on it: see the 4-clock probe). */
 #include "halt_shapes.h"
+#include "device_shapes.h"
 #include <string.h>
 
 uint64_t halt_shape_hash(uint64_t h, const HaltShape *s) {
@@ -60,13 +61,25 @@ static const HaltShape s_fpga[4] = { ROWS(0, HALT_PUBLISH_CYCLE_END) };
 
 const HaltShape *scpu_halt_shapes(ShapeRef ref, unsigned *n) { if (n) *n = 4; return ref == SHAPE_REF_FPGA ? s_fpga : s_bsnes; }
 uint64_t scpu_halt_shapes_hash(ShapeRef ref) { return halt_shape_set_hash(ref == SHAPE_REF_FPGA ? s_fpga : s_bsnes, 4); }
+/* The QmShapeTable view of a halt set: key = HaltRole, lookup returns the HaltShape. */
+typedef struct { const HaltShape *s; unsigned n; } HaltView;
+static HaltView s_view[SHAPE_REF_COUNT];
+static const void *halt_lookup(const void *table, uint32_t key, unsigned extras) {
+  (void)extras;
+  const HaltView *v = table;
+  return key < HALT_ROLE_COUNT ? halt_shape_find(v->s, v->n, (HaltRole)key) : NULL;
+}
 int scpu_halt_shapes_register(void) {
+  static QmShapeTable tab[SHAPE_REF_COUNT];
+  static char name[SHAPE_REF_COUNT][24];
   int bad = 0;
   for (int r = 0; r < SHAPE_REF_COUNT; r++) {
-    static char name[SHAPE_REF_COUNT][24];
-    strcpy(name[r], r == SHAPE_REF_FPGA ? "scpu.halt.fpga" : "scpu.halt.bsnes");
-    const ShapeSetDesc d = { "scpu", (ShapeRef)r, SHAPE_TBL_HALT, name[r], 4, scpu_halt_shapes_hash((ShapeRef)r), scpu_halt_shapes((ShapeRef)r, NULL) };
-    bad |= shape_register(&d);
+    if (!tab[r].name) {
+      strcpy(name[r], r == SHAPE_REF_FPGA ? "scpu.halt.fpga" : "scpu.halt.bsnes");
+      s_view[r].s = scpu_halt_shapes((ShapeRef)r, &s_view[r].n);
+      tab[r] = (QmShapeTable){ name[r], QM_SHAPE_HALT, s_view[r].n, scpu_halt_shapes_hash((ShapeRef)r), &s_view[r], halt_lookup, NULL, NULL, NULL };
+    }
+    bad |= device_shape_register("scpu", (ShapeRef)r, &tab[r]);
   }
   return bad;
 }

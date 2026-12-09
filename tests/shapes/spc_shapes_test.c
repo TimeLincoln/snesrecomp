@@ -122,12 +122,12 @@ int main(void) {
     const SpcShape *s = db->lookup(db->table, op, SPC_X_TAKEN);
     CHECK(s && s == spc_shape_lookup(t, (uint8_t)op, SPC_X_TAKEN), "lookup %02X", op);
     unsigned n = 9; const QmEdge *e = db->edges(db->table, op, 0, &n);
-    CHECK(e && n == 1 && e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT, "edges %02X", op);
+    CHECK(e && n == 1 && e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT && e[0].back == 0 && e[0].flags == QM_EDGE_MEMBER_END, "edges %02X", op);
     const uint32_t len = db->length(db->table, op, 0);
     CHECK(len == chip_to_master_floor(&spc_shape_ratio, t->shape[op][0].cycles), "length %02X", op);
   }
   CHECK(db->lookup(db->table, 256, 0) == NULL, "lookup out of range");
-  const ChipShapeSet *set = spc_shape_set(SNES_TIMING_REF_FPGA);
+  const DeviceShapeSet *set = spc_shape_set(SNES_TIMING_REF_FPGA);
   CHECK(set->tables[QM_SHAPE_INSN] == df && !set->tables[QM_SHAPE_DMA] && !set->tables[QM_SHAPE_HALT] && set->ref == SNES_TIMING_REF_FPGA, "set");
 
   /* 6. mutations are caught (the checks above compare every field) */
