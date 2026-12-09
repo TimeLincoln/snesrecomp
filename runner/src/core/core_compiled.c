@@ -46,7 +46,7 @@ int ce_bind(CeCtx *x, const CeModule *mod, CoreSched *s, CoreMember *m, CoreScpu
   memset(x, 0, sizeof *x);
   if (!mod || mod->abi != CE_ABI) return 0;
   x->mod = mod; x->s = s; x->mem = m; x->c = c; x->cpu = c->cpu;
-  x->publish_blocks = 0;   /* merged publication is not proven equal yet (designs/new-emitter.md, build status): instruction by instruction */
+  x->publish_blocks = 1;   /* blocks entered at their head publish merged (tier test: equal span by span on every pair) */
   core_bridge_init(&x->br, s, m, c);
   const char *beh = c->cpu->ops ? c->cpu->ops->name : "bsnes";
   x->bm = -1;
@@ -135,6 +135,9 @@ static void publish_merged(CeCtx *x, unsigned count) {
   core_bridge_set_irq_mask(&x->br, x->mrec[0].i_start);
   core_bridge_set_memsel(&x->br, x->memsel_start);
   if (core_bridge_publish_block(&x->br, &x->blk, &x->mdef, x->edge, x->edge_cap)) {
+    /* the bridge cuts a block at an interrupt due inside it; the members after the cut have run here already, so a cut is never right. Merged
+     * mode is entered only when nothing is due within the block's bound and no line is up (ce_block_try), so this does not happen. */
+    if (x->blk.def->member_count != count) { core_fail("compiled: a merged block was cut at an interrupt after all its members ran"); x->stop = 1; x->fails_at_entry++; }
     c->cycles += ncyc; x->st.blocks++; x->st.block_members += count;
     return;
   }

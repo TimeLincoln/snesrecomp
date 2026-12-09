@@ -69,7 +69,7 @@ typedef struct CeCtx {
   const CeModule *mod;
   int bm;                             /* the active behavior model's index in mod->model */
   uint64_t limit;                     /* what the one compare reads: the scheduler's next value, or 0 when the next edge must look */
-  int publish_blocks;                 /* 1: blocks entered at their head may run merged; 0 (default): every member is published as an instruction */
+  int publish_blocks;                 /* 1 (default): blocks entered at their head may run merged; 0: every member is published as an instruction */
   /* the member in progress */
   uint32_t key, pc24; uint8_t extras, i_start;
   /* merged mode */
