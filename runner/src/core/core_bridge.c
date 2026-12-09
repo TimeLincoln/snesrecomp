@@ -41,7 +41,7 @@ uint64_t core_bridge_publish_block(CoreBridge *b, QmBlockUnit *blk, const QmBloc
   for (unsigned i = 0; i < b->s->npend; i++) {
     const QmEvent *ev = b->s->pend[i];
     const QmKind k = qm_kind(&ev->base);
-    if ((k != QM_EVENT_IRQ && k != QM_EVENT_NMI) || !((const QmInterruptEvent *)ev)->level) continue;
+    if (!qm_is_interrupt_kind(k) || !((const QmInterruptEvent *)ev)->level) continue;   /* IRQ, NMI, and the NMI raised by enabling it */
     const uint64_t edge = qm_unit_find_edge(&blk->unit, ev->due, k);
     unsigned mk = ~0u, seen = 0;        /* the member that takes the interrupt at its end */
     if (edge == QM_NO_EDGE) {           /* not before the block's end: served by the end row (the last member), or not at all (carried to the next unit) */

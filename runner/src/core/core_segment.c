@@ -15,15 +15,16 @@ int core_unit_end_row(const QmUnit *u, QmKind kind, uint32_t *back) {
   return core_edges_end_row(ed, n, u->base.length, kind, back);
 }
 int core_event_served_at_end(const QmEvent *ev, uint32_t back, uint64_t end) { return ev->due + back <= end; }
-const QmEvent *core_sched_interrupt_at_end(const CoreSched *s, QmKind *kind_out, uint32_t back_irq, uint32_t back_nmi, int has_irq_row, int has_nmi_row, uint64_t end, int irq_open) {
+const QmEvent *core_sched_interrupt_at_end(const CoreSched *s, QmKind *kind_out, const uint32_t back[3], const int has_row[3], uint64_t end, int irq_open) {
   for (unsigned i = 0; i < s->npend; i++) {
     const QmEvent *ev = s->pend[i];
     const QmKind k = qm_kind(&ev->base);
-    if (k != QM_EVENT_IRQ && k != QM_EVENT_NMI) continue;
+    if (!qm_is_interrupt_kind(k)) continue;
     if (!((const QmInterruptEvent *)ev)->level) continue;
     if (k == QM_EVENT_IRQ && !irq_open) continue;
-    if (!(k == QM_EVENT_IRQ ? has_irq_row : has_nmi_row)) continue;
-    if (core_event_served_at_end(ev, k == QM_EVENT_IRQ ? back_irq : back_nmi, end)) { *kind_out = k; return ev; }
+    const unsigned x = k == QM_EVENT_IRQ ? 0u : k == QM_EVENT_NMI ? 1u : 2u;
+    if (!has_row[x]) continue;
+    if (core_event_served_at_end(ev, back[x], end)) { *kind_out = k; return ev; }
   }
   return NULL;
 }

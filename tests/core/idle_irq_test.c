@@ -75,15 +75,15 @@ static void sweep(const char *model, uint32_t pc24, int fast, unsigned l0, int i
 }
 
 /* A composed block == the same members published one by one, for a sweep of the due time of an IRQ. */
-static void block_vs_insn(const char *model) {
+static void block_vs_insn(const char *model, QmKind kind) {
   const ShapeModel *m = shape_model_find(model);
   const uint8_t code[] = { 0xea, 0xe8, 0x18, 0xaa, 0xea, 0xea, 0xea, 0xea };
   const unsigned mode = 1;   /* native M8 X8 */
   for (long due = 0; due < 90; due++) {
     Rig a, b; CHECK(rig_init(&a, m, 0x8000, code, sizeof code, 0, 0)); CHECK(rig_init(&b, m, 0x8000, code, sizeof code, 0, 0));
     CoreInterruptEvent ea, eb;
-    core_scpu_irq_init(&ea, &a.c, QM_EVENT_IRQ, (uint64_t)due, 1); core_sched_schedule(&a.s, &ea.irq.ev);
-    core_scpu_irq_init(&eb, &b.c, QM_EVENT_IRQ, (uint64_t)due, 1); core_sched_schedule(&b.s, &eb.irq.ev);
+    core_scpu_irq_init(&ea, &a.c, kind, (uint64_t)due, 1); core_sched_schedule(&a.s, &ea.irq.ev);
+    core_scpu_irq_init(&eb, &b.c, kind, (uint64_t)due, 1); core_sched_schedule(&b.s, &eb.irq.ev);
     QmBlockMember bm[5]; for (unsigned i = 0; i < 5; i++) bm[i] = (QmBlockMember){ S65_KEY(code[i], mode, S65_CLS_INSN, 0), 0x8000u + i, 0 };
     QmBlockDef def = { QM_BLK_AOT_ROM, QM_BLKV_NONE, 0, bm, 5 };
     QmBlockUnit blk; QmEdge edges[128];
@@ -107,7 +107,7 @@ static void block_vs_insn(const char *model) {
       const QmEntry *x = &a.c.log.e[ca + i], *y = &b.c.log.e[cb + i];
       if (x->start != y->start || x->length != y->length || x->arg != y->arg || x->reserved != y->reserved || x->kind != y->kind) bad++;
     }
-    if (bad) fprintf(stderr, "  %s block vs insn due %ld: %u entries differ (%u members)\n", model, due, bad, done);
+    if (bad) fprintf(stderr, "  %s %s block vs insn due %ld: %u entries differ (%u members)\n", model, qm_kind_name(kind), due, bad, done);
     CHECK(bad == 0);
     CHECK(core_log_clock(&a.c.log) == core_log_clock(&b.c.log));
     /* the taking member is the one whose last cycle starts at or after the sample point; the variant read is in the block's extent: 16 clocks, not 14, for it */
@@ -149,8 +149,10 @@ int main(void) {
     const char *model = mi ? "fpga" : "bsnes";
     sweep(model, 0x008000, 0, 8, 0, 0); sweep(model, 0x808000, 1, 6, 0, 0); sweep(model, 0x7e0200, 0, 8, 0, 0);
     sweep(model, 0x008000, 0, 8, 1, 0); sweep(model, 0x808000, 1, 6, 1, 0); sweep(model, 0x008000, 0, 8, 0, 1);
-    block_vs_insn(model);
+    block_vs_insn(model, QM_EVENT_IRQ);
   }
+  /* mesence: IRQ, NMI and the NMI raised by enabling it (SetNmiFlag(2): its own kind) cut a composed block at the same member as the instructions published one by one */
+  block_vs_insn("mesence", QM_EVENT_IRQ); block_vs_insn("mesence", QM_EVENT_NMI); block_vs_insn("mesence", QM_EVENT_NMI_ENABLE);
   slow_rom_length(); refresh_at_read_end();
   CHECK(core_events_unshaped() == 0);
   if (g_fail) { fprintf(stderr, "idle irq: %d failures\n", g_fail); return 1; }

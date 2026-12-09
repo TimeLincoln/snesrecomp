@@ -153,8 +153,8 @@ unsigned core_scpu_idle_irq(const CoreSched *s, const CoreScpu *c, uint32_t key,
   if (((key >> 11) & 7) != S65_CLS_INSN) return 0;
   const unsigned op = key & 0xff, mode = (key >> 8) & 7;
   if (!shape65_irq_idle_reads_pc(c->table, (uint8_t)op, mode)) return 0;
-  const int irq_does = shape_model_idle_reads_pc(c->model, QM_EVENT_IRQ), nmi_does = shape_model_idle_reads_pc(c->model, QM_EVENT_NMI);
-  if (!irq_does && !nmi_does) return 0;
+  const int does[3] = { shape_model_idle_reads_pc(c->model, QM_EVENT_IRQ), shape_model_idle_reads_pc(c->model, QM_EVENT_NMI), shape_model_idle_reads_pc(c->model, QM_EVENT_NMI_ENABLE) };
+  if (!does[0] && !does[1] && !does[2]) return 0;
   const S65Shape *sh = shape65_lookup(c->table, key, extras);
   if (!sh || sh->sh.n < 1 || sh->sh.n > 8) return 0;
   uint8_t len[8];
@@ -162,9 +162,10 @@ unsigned core_scpu_idle_irq(const CoreSched *s, const CoreScpu *c, uint32_t key,
   QmEdge ed[16]; uint32_t length = 0;
   const unsigned ne = shape65_edges_at(c->table, key, extras, len, ed, 16, &length);
   if (ne == ~0u) return 0;
-  uint32_t bi = 0, bn = 0;
-  const int hi = irq_does && core_edges_end_row(ed, ne, length, QM_EVENT_IRQ, &bi), hn = nmi_does && core_edges_end_row(ed, ne, length, QM_EVENT_NMI, &bn);
-  const QmEvent *ev = core_sched_interrupt_at_end(s, kind, bi, bn, hi, hn, core_log_clock(&c->log) + length, irq_open);
+  static const QmKind kinds[3] = { QM_EVENT_IRQ, QM_EVENT_NMI, QM_EVENT_NMI_ENABLE };
+  uint32_t back[3] = { 0, 0, 0 }; int has[3];
+  for (unsigned x = 0; x < 3; x++) has[x] = does[x] && core_edges_end_row(ed, ne, length, kinds[x], &back[x]);
+  const QmEvent *ev = core_sched_interrupt_at_end(s, kind, back, has, core_log_clock(&c->log) + length, irq_open);
   return ev ? S65_X_IRQ : 0;
 }
 
@@ -192,7 +193,7 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   /* 2. run it on the recording bus: the access list in bus order (the variant: interp816 sees the interrupt from its last cycle, as bsnes's idleIRQ) */
   c->nrec = 0;
   const bool sv_irq = cpu->irqWanted, sv_nmi = cpu->nmiWanted;
-  c->raise = var ? (pend_kind == QM_EVENT_NMI ? 2 : 1) : 0;
+  c->raise = var ? (pend_kind == QM_EVENT_NMI || pend_kind == QM_EVENT_NMI_ENABLE ? 2 : 1) : 0;
   interp816_runOpcode(cpu);
   c->raise = 0;
   if (var) { cpu->irqWanted = sv_irq; cpu->nmiWanted = sv_nmi; }   /* the event applies at the unit's end, not before */

@@ -23,8 +23,9 @@ int core_edges_end_row(const QmEdge *ed, unsigned n, uint64_t length, QmKind kin
  * due <= end - back (the row's sample point is the start of the last cycle plus the model's sample offset). The one predicate of publication
  * (core_publish_unit) and of the idleIRQ variant selection (the interrupt that is taken at an instruction's end is the one pending at its last cycle). */
 int core_event_served_at_end(const QmEvent *ev, uint32_t back, uint64_t end);
-/* The first pending interrupt event (IRQ or NMI, line high; an IRQ only when `irq_open`) that the end row `back` of a unit ending at `end` serves; NULL when none. */
-const QmEvent *core_sched_interrupt_at_end(const CoreSched *s, QmKind *kind_out, uint32_t back_irq, uint32_t back_nmi, int has_irq_row, int has_nmi_row, uint64_t end, int irq_open);
+/* The first pending interrupt event (IRQ, NMI or the NMI raised by enabling it; line high; an IRQ only when `irq_open`) that the end row of its kind of a unit ending at `end` serves; NULL when none.
+ * back[] / has_row[]: the end row per kind, indexed IRQ 0, NMI 1, NMI_ENABLE 2. */
+const QmEvent *core_sched_interrupt_at_end(const CoreSched *s, QmKind *kind_out, const uint32_t back[3], const int has_row[3], uint64_t end, int irq_open);
 /* Publish `u` (its start must be at or after the member log's end) and return the clock after it (the unit end, shifted by what was inserted). */
 uint64_t core_publish_unit(CoreSched *s, CoreMember *m, QmUnit *u);
 #endif
