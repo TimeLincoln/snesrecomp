@@ -22,6 +22,13 @@ static unsigned g_selected_count;
 static const RamRoutineGuard *g_selected_guards;
 static unsigned g_selected_guard_count;
 static int g_select_calls;
+static const AotResumeEntry *g_selected_resumes;
+static unsigned g_selected_resume_count;
+/* Selecting a module also selects its resume entries (cpu_state.c); stubbed with cpu_select_program, which owns them. */
+void cpu_select_program_resumes(const AotResumeEntry *entries, unsigned count) {
+  g_selected_resumes = entries;
+  g_selected_resume_count = count;
+}
 
 void cpu_select_program(const DispatchEntry *dispatch, unsigned count,
                         const RamRoutineGuard *guards, unsigned guard_count) {
@@ -96,6 +103,7 @@ int main(void) {
   CHECK(snes_program_module_active() == &b);
   CHECK(g_selected_dispatch == kDispatchB && g_selected_count == 2);
   CHECK(g_selected_guards == kGuardsB && g_selected_guard_count == 1);
+  CHECK(g_selected_resumes == b.resumes && g_selected_resume_count == b.resume_count);
   snes_program_module_select(&a);
   CHECK(g_selected_dispatch == kDispatchA && g_selected_count == 1);
   CHECK(g_selected_guards == NULL && g_selected_guard_count == 0);

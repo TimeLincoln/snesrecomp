@@ -39,6 +39,8 @@ void cpu_select_program(const DispatchEntry *dispatch, unsigned count,
   (void)guards; (void)guard_count;
   s_dispatch = dispatch; s_dispatch_count = count;
 }
+/* Selecting a module also selects its resume entries (cpu_state.c); stubbed with cpu_select_program, which owns them. */
+void cpu_select_program_resumes(const AotResumeEntry *entries, unsigned count) { (void)entries; (void)count; }
 /* Selecting a module also selects its idle-loop table (interp_bridge.c). */
 void interp_bridge_select_idle_loops(const IdleLoopTable *table) { (void)table; }
 static SnesGenericBootPolicy s_policy;
