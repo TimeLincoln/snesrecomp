@@ -1507,3 +1507,17 @@ echo "=== DMA snapshot layouts ==="
     "$ROOT/runner/src/snes/dma.c" \
     -Wl,--gc-sections -lm -o "$OUT/dma_snapshot_test"
 "$OUT/dma_snapshot_test"
+
+echo "=== SPC700 shape table (generated from the core, per timing reference) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -Wno-error=unknown-pragmas -Wno-error=comment \
+    -DSNESRECOMP_SPC_BUS_LOG \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" -I "$ROOT/tests/spc" \
+    "$ROOT/tests/shapes/spc_shapes_test.c" \
+    "$ROOT/runner/src/snes/shapes/spc_shapes.c" \
+    "$ROOT/runner/src/snes/apu.c" \
+    "$ROOT/runner/src/snes/spc.c" \
+    "$ROOT/runner/src/snes/dsp.c" \
+    "$ROOT/runner/src/snes/dsp_clock.c" \
+    -o "$OUT/spc_shapes_test"
+"$OUT/spc_shapes_test"
