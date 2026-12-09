@@ -222,7 +222,7 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   const unsigned mode = aot_shape_mode(cpu->e, cpu->mf, cpu->xf);
   uint32_t key; unsigned extras = 0;
   if (cpu->nmiWanted) key = S65_KEY(0, mode, S65_CLS_NMI, 0);
-  else if (cpu->irqWanted && !cpu->i) key = S65_KEY(0, mode, S65_CLS_IRQ, 0);
+  else if (cpu->irqWanted && interp816_irqOpen(cpu)) key = S65_KEY(0, mode, S65_CLS_IRQ, 0);
   else {
     uint8_t op; Interp816Decode d;
     if (!interp816_decodeStart(cpu, rec_peek, c, &op, &d)) { core_fail("S-CPU: instruction cycles not known at its start (skeleton)"); return core_log_clock(&c->log); }

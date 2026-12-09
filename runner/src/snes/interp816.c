@@ -404,6 +404,11 @@ static inline uint32_t interp816_pendingWord(const Interp816* cpu) {
 
 /* The old per-flag prologue, run only when the pending word is not zero. Returns true with *ret set when the
  * opcode slot was used up (stopped, still waiting, or an interrupt taken); false to run the opcode. */
+bool interp816_irqOpen(const Interp816* cpu) {
+  const uint32_t here = ((uint32_t)cpu->k << 16) | cpu->pc;
+  return (cpu->irqSample & 0xffffffu) == here && cpu->irqSample ? (cpu->irqSample >> 24) == 1 : !cpu->i;
+}
+
 static bool interp816_runPending(Interp816* cpu, int* ret) {
   if(cpu->stopped) { *ret = 1; return true; }
 
@@ -420,8 +425,7 @@ static bool interp816_runPending(Interp816* cpu, int* ret) {
     *ret = cpu->cyclesUsed;
     return true;
   }
-  const uint32_t here = ((uint32_t)cpu->k << 16) | cpu->pc;
-  const bool irqOpen = (cpu->irqSample & 0xffffffu) == here && cpu->irqSample ? (cpu->irqSample >> 24) == 1 : !cpu->i;
+  const bool irqOpen = interp816_irqOpen(cpu);
   cpu->irqSample = 0;
   if(irqOpen && cpu->irqWanted) {
     cpu->irqWanted = false;
