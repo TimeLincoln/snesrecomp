@@ -13,8 +13,8 @@
 #include "snes/shapes/cx4_shapes.h"
 #include "snes/queue/qm_unit.h"
 
-#define GOLDEN_BSNES 0x818f93e7d84b7ee8ull
-#define GOLDEN_FPGA  0xe39e2b26b3e1ce67ull
+#define GOLDEN_BSNES 0xc746689cfbf173c0ull
+#define GOLDEN_FPGA  0xc944f481f8f51492ull
 
 static unsigned g_fail, g_checks;
 #define CHECK(c, ...) do { g_checks++; if (!(c)) { g_fail++; if (g_fail <= 25) { printf("FAIL: "); printf(__VA_ARGS__); printf("\n"); } } } while (0)
@@ -160,6 +160,21 @@ static void check_ref(SnesTimingRef ref, unsigned long long golden) {
     CHECK(nc == k && blen == off && k > nm_, "%s block: %u composed rows, %u concatenated, length %llu vs %llu", nm, nc, k, (unsigned long long)blen, (unsigned long long)off);
     for (unsigned i = 0; i < nc && i < k; i++) CHECK(!memcmp(&out[i], &cat[i], sizeof out[i]), "%s block row %u differs", nm, i); }
   CHECK(d->edges(d->table, CX4_OPCODES, 0, &(unsigned){ 0 }) == NULL, "edges out of range");
+
+  /* the rows are part of the pinned hash: any change to a row's offset, mask, back, flags or the row count moves it */
+  { Cx4ShapeTable *m = malloc(sizeof *m); if (!m) return;
+    const unsigned w = t->index[0x1c00][0], j = t->index[0x0810][1];   /* WAIT, taken JMP */
+    memcpy(m, t, sizeof *m); m->edge[j][1].offset++;
+    CHECK(cx4_shape_table_hash(m) != t->hash, "%s edge offset mutation changes the hash", nm);
+    memcpy(m, t, sizeof *m); m->edge[j][1].cut_mask = 0;
+    CHECK(cx4_shape_table_hash(m) != t->hash, "%s edge cut_mask mutation changes the hash", nm);
+    memcpy(m, t, sizeof *m); m->edge[w][1].flags = 0;
+    CHECK(cx4_shape_table_hash(m) != t->hash, "%s edge flags mutation changes the hash", nm);
+    memcpy(m, t, sizeof *m); m->edge[j][0].back = 1;
+    CHECK(cx4_shape_table_hash(m) != t->hash, "%s edge back mutation changes the hash", nm);
+    memcpy(m, t, sizeof *m); m->nedge[j]--;
+    CHECK(cx4_shape_table_hash(m) != t->hash, "%s row count mutation changes the hash", nm);
+    free(m); }
   CHECK(d->lookup(d->table, 0x10000, 0) == NULL, "lookup out of range");
   CHECK(d->length(d->table, 0x0000, 0) == chip_to_master_floor(&cx4_shape_ratio, 1), "length of NOP");
   DeviceShapeSet *set = cx4_shape_set(ref);

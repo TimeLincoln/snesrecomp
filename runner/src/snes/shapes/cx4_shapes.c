@@ -79,6 +79,10 @@ uint64_t cx4_shape_table_hash(const Cx4ShapeTable *t) {
   for (unsigned op = 0; op < CX4_OPCODES; op++) { h = chip_fnv(h, t->index[op][0], 1); h = chip_fnv(h, t->index[op][1], 1); h = chip_fnv(h, t->mask[op], 1); }
   for (unsigned s = 0; s < 3; s++) for (unsigned w = 0; w < 8; w++) h = chip_fnv(h, t->ref.bus_pending[s][w], 1);
   for (unsigned w = 0; w < 8; w++) h = chip_fnv(h, t->ref.page_load[w], 2);
+  for (unsigned i = 0; i < t->nshape; i++) {   /* the step rows (spec 5.3 STEP EDGES) */
+    h = chip_fnv(h, t->nedge[i], 1);
+    for (unsigned e = 0; e < t->nedge[i]; e++) { h = chip_fnv(h, t->edge[i][e].offset, 4); h = chip_fnv(h, t->edge[i][e].cut_mask, 8); h = chip_fnv(h, t->edge[i][e].back, 4); h = chip_fnv(h, t->edge[i][e].flags, 4); }
+  }
   return h;
 }
 
