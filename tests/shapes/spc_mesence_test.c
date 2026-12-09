@@ -28,7 +28,7 @@
 #include "snes/shapes/dev_shape.h"
 #include "spc_host_stubs.h"
 
-#define GOLDEN_MESENCE 0x132b675fcea8537cull
+#define GOLDEN_MESENCE 0x011ee434f79bc41eull
 #define GOLDEN_EVENTS_MESENCE 0x679a1bcd4a2a5512ull
 
 static unsigned g_fail, g_checks;
@@ -129,8 +129,13 @@ int main(void) {
   for (unsigned op = 0; d && op < 256; op++) {
     const SpcShape *s = d->lookup(d->table, op, SPC_X_TAKEN);
     CHECK(s == spc_mesence_lookup(mt, (uint8_t)op, SPC_X_TAKEN), "lookup %02X", op);
-    unsigned n = 9; const QmEdge *e = d->edges(d->table, op, 0, &n);
-    CHECK(e && n == 1 && e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT && e[0].back == 0 && e[0].flags == QM_EDGE_MEMBER_END, "edges %02X", op);
+    for (unsigned tk = 0; tk < 2; tk++) {   /* step edges (spec 5.3): one row per bus cycle boundary, every event may cut, the first is the instruction start */
+      unsigned n = 99; const QmEdge *e = d->edges(d->table, op, tk ? SPC_X_TAKEN : 0, &n);
+      const SpcShape *sh = spc_mesence_lookup(mt, (uint8_t)op, tk ? SPC_X_TAKEN : 0);
+      CHECK(e && n == sh->cycles, "edges %02X/%u: %u rows for %u cycles", op, tk, n, sh->cycles);
+      for (unsigned c = 0; e && c < n && c < sh->cycles; c++)
+        CHECK(e[c].offset == (uint32_t)(c * 2147727ull / 102400ull) && e[c].cut_mask == QM_ANY_EVENT && e[c].back == 0 && e[c].flags == (c ? 0u : QM_EDGE_MEMBER_END), "edge %02X/%u row %u", op, tk, c);
+    }
     CHECK(d->length(d->table, op, 0) == (uint32_t)chip_to_master_floor(&spc_mesence_ratio, mt->shape[op][0].cycles), "length %02X", op);
   }
   CHECK(d->lookup(d->table, 256, 0) == NULL, "lookup out of range");
@@ -147,6 +152,8 @@ int main(void) {
   CHECK(spc_mesence_table_hash(m2) != d->hash, "access mutation changes hash");
   memcpy(m2, mt, sizeof *m2); m2->shape[0][0].cycles++;
   CHECK(spc_mesence_table_hash(m2) != d->hash, "cycle mutation changes hash");
+  memcpy(m2, mt, sizeof *m2); m2->edge[0x3F][0][3].cut_mask = 0;
+  CHECK(spc_mesence_table_hash(m2) != d->hash, "edge mask mutation changes hash");
   free(m2);
   CHECK(spc_shape_descriptor(SNES_TIMING_REF_BSNES)->hash == 0x3655c7dbb169ab65ull && spc_shape_descriptor(SNES_TIMING_REF_FPGA)->hash == 0x371ae3dbb21122afull, "bsnes/fpga hashes unchanged");
 

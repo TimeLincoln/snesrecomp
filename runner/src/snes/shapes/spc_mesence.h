@@ -8,6 +8,10 @@
  * spc_mesence_ops.inc maps the 256 opcodes to (addressing, operation) with the dispatch line. The table composes them; a branch's taken outcome appends the
  * `|` part (Branch: two idle cycles, 1646-1657).
  *
+ * Step edges (spec 5.3): one row per step boundary. A step is one call of Spc::ProcessCycle, i.e. one bus cycle (a case number without a body is no step); Spc::Run stops
+ * whenever Cycle >= target - 1 after a step (Spc.Instructions.cpp:6-17), so every boundary is cuttable by every kind of event: cut_mask QM_ANY_EVENT. Row k sits at the master
+ * clocks of k cycles (floor of the ratio); row 0, the instruction start, carries QM_EDGE_MEMBER_END. Wait states (TEST register) lengthen a step; offsets are the nominal ones.
+ *
  * The entries use the SpcShape format of spc_shapes.h (cycles, length, accesses with cycle, read/write and class), the same edges (one per opcode, at offset 0,
  * open to every event) and the 4-field QmEdge. Dummy reads of the program counter (token D) are not accesses of the table (they never reach a port or a register
  * that has a side effect on the data bus the chips share), as in the bsnes table. The chip keeps its own clock: ratio 21,477,270 : 1,024,000 master clocks per cycle
@@ -20,8 +24,11 @@
 #define SNES_SHAPES_SPC_MESENCE_H
 #include "spc_shapes.h"
 
+#define SPC_MESENCE_MAX_STEPS 12   /* the longest opcode (DIV, 12 cycles) */
 typedef struct SpcMesenceTable {
   SpcShape shape[256][2];   /* [opcode][taken] */
+  QmEdge edge[256][2][SPC_MESENCE_MAX_STEPS];   /* a row at EVERY step boundary (spec 5.3 STEP EDGES): see spc_mesence.c */
+  uint8_t nedge[256][2];
   uint8_t mask[256];        /* SPC_X_TAKEN where the outcome matters */
   uint64_t hash;            /* FNV-1a over the entries and the clock ratio */
 } SpcMesenceTable;

@@ -55,6 +55,8 @@ uint64_t spc_mesence_table_hash(const SpcMesenceTable *t) {
     h = chip_fnv(h, t->mask[op], 1);
     for (unsigned k = 0; k < 2; k++) {
       const SpcShape *s = &t->shape[op][k];
+      h = chip_fnv(h, t->nedge[op][k], 1);
+      for (unsigned e = 0; e < t->nedge[op][k]; e++) { h = chip_fnv(h, t->edge[op][k][e].offset, 4); h = chip_fnv(h, t->edge[op][k][e].cut_mask, 8); h = chip_fnv(h, t->edge[op][k][e].back, 4); h = chip_fnv(h, t->edge[op][k][e].flags, 4); }
       h = chip_fnv(h, s->cycles, 1); h = chip_fnv(h, s->len, 1); h = chip_fnv(h, s->n_acc, 1);
       for (unsigned i = 0; i < s->n_acc; i++) { h = chip_fnv(h, s->acc[i].cycle, 1); h = chip_fnv(h, s->acc[i].write, 1); h = chip_fnv(h, s->acc[i].cls, 1); }
     }
@@ -72,6 +74,13 @@ const SpcMesenceTable *spc_mesence_table(void) {
     const SpcOpRow *r = &kOps[i];
     if (r->op != i || build_shape(&g_t.shape[i][0], r->addr, r->opn, 0) || build_shape(&g_t.shape[i][1], r->addr, r->opn, 1)) { g_built = -1; return NULL; }
     g_t.mask[i] = g_t.shape[i][0].cycles != g_t.shape[i][1].cycles ? SPC_X_TAKEN : 0;
+    for (unsigned k = 0; k < 2; k++) {
+      const unsigned n = g_t.shape[i][k].cycles;
+      if (n > SPC_MESENCE_MAX_STEPS) { g_built = -1; return NULL; }
+      for (unsigned c = 0; c < n; c++)   /* the boundary before step c: the start of the opcode, then after each bus cycle */
+        g_t.edge[i][k][c] = (QmEdge){ (uint32_t)chip_to_master_floor(&spc_mesence_ratio, c), QM_ANY_EVENT, 0, c == 0 ? QM_EDGE_MEMBER_END : 0u };
+      g_t.nedge[i][k] = (uint8_t)n;
+    }
   }
   g_t.hash = spc_mesence_table_hash(&g_t);
   g_built = 1;
@@ -79,6 +88,13 @@ const SpcMesenceTable *spc_mesence_table(void) {
 }
 const SpcShape *spc_mesence_lookup(const SpcMesenceTable *t, uint8_t opcode, unsigned extras) { return &t->shape[opcode][(extras & t->mask[opcode]) ? 1 : 0]; }
 
+static const QmEdge *desc_edges(const void *table, uint32_t key, unsigned extras, unsigned *n) {
+  const SpcMesenceTable *t = table;
+  if (key > 255) return NULL;
+  const unsigned k = (extras & t->mask[key]) ? 1u : 0u;
+  *n = t->nedge[key][k];
+  return t->edge[key][k];
+}
 static const void *desc_lookup(const void *table, uint32_t key, unsigned extras) { return key > 255 ? NULL : spc_mesence_lookup(table, (uint8_t)key, extras); }
 static uint32_t desc_length(const void *table, uint32_t key, unsigned extras) {
   const SpcShape *s = desc_lookup(table, key, extras);
@@ -91,7 +107,7 @@ const QmShapeTable *spc_mesence_descriptor(void) {
   if (!g_desc.name) {
     unsigned count = 256;
     for (unsigned op = 0; op < 256; op++) count += t->mask[op] ? 1u : 0u;
-    g_desc = (QmShapeTable){ "spc700", QM_SHAPE_INSN, count, t->hash, t, desc_lookup, spc_shape_edges, desc_length, NULL };
+    g_desc = (QmShapeTable){ "spc700", QM_SHAPE_INSN, count, t->hash, t, desc_lookup, desc_edges, desc_length, NULL };
   }
   return &g_desc;
 }
