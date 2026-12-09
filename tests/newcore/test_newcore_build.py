@@ -104,3 +104,18 @@ def test_analyzer_args_pass_through(tmp_path):
     assert b["frontend"]["manifest"]["roots"] == a["frontend"]["manifest"]["roots"] + 1
     assert "008060" not in open(os.path.join(plain[1], "ce_module.c")).read()
     assert "008060" in open(os.path.join(roots[1], "ce_module.c")).read()
+
+
+def test_shards_part_labels_and_build_measures(tmp_path):
+    """--part-labels / --shards: the module as several C functions in several translation units, compiled in parallel (--jobs) and linked into one
+    shared object; build.json lists the files, the parts and cross-function transfers, the compile's wall time and its largest child's peak RSS."""
+    r, out, _ = build(tmp_path, "--part-labels", "2", "--shards", "3", "--jobs", "2")
+    assert r.returncode == 0, r.stderr + r.stdout
+    rep = json.load(open(os.path.join(out, "build.json")))
+    m = rep["module"]
+    assert m["c_files"] == ["ce_module.c", "ce_module_part0.c", "ce_module_part1.c", "ce_module_part2.c"]
+    assert all(os.path.isfile(os.path.join(out, f)) for f in m["c_files"])
+    assert m["parts"] >= 3 and m["cross"] > 0 and m["part_labels"] == 2
+    assert m["compile_seconds"] >= 0 and m["max_child_rss_kb"] > 0
+    syms = subprocess.run(["nm", "-D", "--defined-only", os.path.join(out, "ce_module.so")], capture_output=True, text=True, check=True).stdout.split()
+    assert "ce_module" in syms

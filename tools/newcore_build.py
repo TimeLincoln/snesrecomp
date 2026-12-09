@@ -1,10 +1,12 @@
 """newcore_build.py: the new compiler's pipeline on one ROM, end to end (designs/new-emitter.md, designs/frontend.md; spec 1.4).
 
-    python3 -I tools/newcore_build.py --rom ROM --out-dir OUT [--cfg-dir DIR] [--name NAME] [--no-so] [--cc CC] [--opt FLAG]
+    python3 -I tools/newcore_build.py --rom ROM --out-dir OUT [--cfg-dir DIR] [--name NAME] [--no-so] [--cc CC] [--opt=FLAG]
+                                      [--part-labels N] [--shards N] [--jobs N]
                                       [--cli] [--runner-lib DIR] [--analyzer-arg=ARG ...]
 
 ROM -> the analyzer (--decode-graph) -> the front end (recompiler/newcore/frontend.py: block table, report) -> the emitter
-(recompiler/newcore/emit.py) -> OUT/NAME.c -> OUT/NAME.so (gcc -shared, the module's symbol NAME: a CeModule, core_compiled.h). The runner entry
+(recompiler/newcore/emit.py: the module as C functions of at most --part-labels labels, spread over --shards files) -> OUT/NAME.c (tables,
+router) and OUT/NAME_partK.c -> objects, --jobs at a time -> OUT/NAME.so (gcc -shared, the module's symbol NAME: a CeModule, core_compiled.h). The runner entry
 (core_run.h: --module OUT/NAME.so) loads it and runs it bound to the plain board's S-CPU. Generic: no game knowledge; the cfg dir is optional (none: an
 empty bank file, the analyzer's defaults). The cfg's live_operand and mod_operand sites are read at run time (C42). Nothing of the ROM is copied: the
 analyzer reads it in place, the outputs hold code, tables, counts and hashes.
@@ -21,16 +23,19 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import resource
 import shlex
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "recompiler"))
 from newcore import emit, frontend  # noqa: E402
 
 BUILD_VERSION = 1
-CFLAGS = ["-std=c11", "-fPIC", "-shared", "-w", "-DSNESRECOMP_NEW_CORE"]
+CFLAGS = ["-std=c11", "-fPIC", "-w", "-DSNESRECOMP_NEW_CORE"]
 
 
 def includes() -> list:
@@ -38,11 +43,19 @@ def includes() -> list:
             "-I", os.path.join(ROOT, "runner", "src", "core")]
 
 
-def compile_so(c_path: str, so_path: str, cc: str, opt: str) -> None:
-    cmd = [*shlex.split(cc), *CFLAGS, opt, *includes(), c_path, "-o", so_path]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+def compile_so(c_paths, so_path: str, cc: str, opt: str, jobs: int = 8) -> None:
+    """Each translation unit to an object (jobs at a time), then the shared object."""
+    def one(c):
+        o = c[:-2] + ".o"
+        r = subprocess.run([*shlex.split(cc), *CFLAGS, opt, *includes(), "-c", c, "-o", o], capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"C compile of {os.path.basename(c)} failed: {r.stderr.strip()[:2000]}")
+        return o
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as ex:
+        objs = list(ex.map(one, c_paths))
+    r = subprocess.run([*shlex.split(cc), "-shared", *objs, "-o", so_path], capture_output=True, text=True)
     if r.returncode != 0:
-        raise RuntimeError(f"C compile failed: {r.stderr.strip()[:2000]}")
+        raise RuntimeError(f"link failed: {r.stderr.strip()[:2000]}")
 
 
 def build_cli(out_dir: str, lib_dir: str, cc: str) -> str:
@@ -76,7 +89,7 @@ def build_cli(out_dir: str, lib_dir: str, cc: str) -> str:
 
 
 def run(rom: str, out_dir: str, cfg_dir: str | None = None, name: str = "ce_module", so: bool = True, cc: str = "gcc", opt: str = "-O1",
-        cli: bool = False, runner_lib: str | None = None, analyzer_args=()) -> dict:
+        cli: bool = False, runner_lib: str | None = None, analyzer_args=(), part_labels: int = 2048, shards: int = 32, jobs: int = 8) -> dict:
     if not os.path.isfile(rom):
         raise FileNotFoundError(f"no ROM at {rom}")
     if not name.isidentifier():
@@ -90,17 +103,24 @@ def run(rom: str, out_dir: str, cfg_dir: str | None = None, name: str = "ce_modu
             fh.write("bank = 00\n")
     rep, prog, facts, d = frontend.build(rom, cfg, out_dir, analyzer_args=list(analyzer_args))
     live = frozenset(d.live_operand | d.mod_operand)
-    mod = emit.emit_module(prog, facts, emit.EmitOptions(name=name, rom_ranges=(), live_pcs=live))
-    c_path = os.path.join(out_dir, name + ".c")
-    with open(c_path, "w") as fh:
-        fh.write(mod.c)
-    so_path = None
+    mod = emit.emit_module(prog, facts, emit.EmitOptions(name=name, rom_ranges=(), live_pcs=live, part_labels=part_labels, shards=shards))
+    c_paths = []
+    for fname, text in mod.files:
+        c_paths.append(os.path.join(out_dir, fname))
+        with open(c_paths[-1], "w") as fh:
+            fh.write(text)
+    so_path, secs = None, None
     if so:
         so_path = os.path.join(out_dir, name + ".so")
-        compile_so(c_path, so_path, cc, opt)
+        t0 = time.monotonic()
+        compile_so(c_paths, so_path, cc, opt, jobs)
+        secs = round(time.monotonic() - t0, 2)
     out = {"format_version": BUILD_VERSION, "cfg_dir": cfg_dir, "analyzer_args": list(analyzer_args), "live_pcs": len(live), "frontend": rep,
            "module": {"name": name, "labels": mod.labels, "entries": mod.entries, "blocks": mod.blocks, "flagged": mod.flagged,
-                      "trait_only": mod.trait_only, "c_file": name + ".c", "c_bytes": len(mod.c), "so_file": os.path.basename(so_path) if so_path else None}}
+                      "trait_only": mod.trait_only, "c_file": name + ".c", "c_files": [f for f, _ in mod.files], "c_bytes": len(mod.c),
+                      "parts": mod.parts, "cross": mod.cross, "part_labels": part_labels, "compile_seconds": secs,
+                      "max_child_rss_kb": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
+                      "so_file": os.path.basename(so_path) if so_path else None}}
     if cli:
         out["cli"] = os.path.basename(build_cli(out_dir, runner_lib or os.path.join(out_dir, "runner-lib"), cc))
     with open(os.path.join(out_dir, "build.json"), "w") as fh:
@@ -120,15 +140,20 @@ def main(argv=None) -> int:
     ap.add_argument("--opt", default="-O1", help="optimization flag for the module")
     ap.add_argument("--cli", action="store_true", help="also link OUT/core_run_cli (the runner entry that loads the module)")
     ap.add_argument("--runner-lib", default=None, help="dir of libsnesrecomp_runner_core.a for --cli (built there when missing)")
+    ap.add_argument("--part-labels", type=int, default=2048, help="labels per C function (0: one function)")
+    ap.add_argument("--shards", type=int, default=32, help="translation units the functions are spread over")
+    ap.add_argument("--jobs", type=int, default=8, help="compiles at once")
     ap.add_argument("--analyzer-arg", action="append", default=[], help="an option passed to the analyzer (repeatable; write --analyzer-arg=--all-cfg-roots)")
     a = ap.parse_args(argv)
     try:
-        r = run(a.rom, a.out_dir, a.cfg_dir, a.name, not a.no_so, a.cc, a.opt, a.cli, a.runner_lib, a.analyzer_arg)
+        r = run(a.rom, a.out_dir, a.cfg_dir, a.name, not a.no_so, a.cc, a.opt, a.cli, a.runner_lib, a.analyzer_arg, a.part_labels, a.shards, a.jobs)
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as e:
         print(f"newcore_build: {e}", file=sys.stderr)
         return 1
     m, v = r["module"], r["frontend"]["variants"]
-    print(f"newcore_build: {m['name']}: {m['labels']} labels, {m['entries']} entries, {m['blocks']} blocks, {m['flagged']} with per-model bodies; "
+    print(f"newcore_build: {m['name']}: {m['labels']} labels, {m['entries']} entries, {m['blocks']} blocks in {m['parts']} functions over "
+          f"{len(m['c_files'])} files ({m['cross']} cross-function transfers), compile {m['compile_seconds']}s, max child RSS {m['max_child_rss_kb']} KB, "
+          f"{m['flagged']} with per-model bodies; "
           f"variants {v['compiled']} compiled, {v['interpreted']} interpreted; reasons {r['frontend']['reasons']['instructions']}")
     return 0
 
