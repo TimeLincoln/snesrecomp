@@ -54,6 +54,9 @@ static const uint8_t k_lle[] = { 0x78, 0xfb, 0xea, 0x80, 0xfe };   /* SEI; XCE; 
 /* a mode change the static successor does not have: PLP of a byte pulled from memory (native mode) */
 static const uint8_t k_plp[] = { 0xa9, 0x00, 0x48, 0x28, 0xea, 0xa9, 0x30, 0x48, 0x28, 0xea, 0x80, 0xf2 };
 
+/* a mode guard: PHP, the pushed byte overwritten on the stack (STA $01,S), PLP: the analyzer's PHP/PLP context predicts the pushed widths, the run has M=X=0 */
+static const uint8_t k_guard[] = { 0x08, 0xa9, 0x00, 0x83, 0x01, 0x28, 0xea, 0xea, 0x80, 0xfe };
+
 static IhProgram exit_program(int which, const char *beh, const char *tim) {
   IhProgram p; memset(&p, 0, sizeof p);
   p.behavior = beh; p.timing = tim; p.regs = start_regs(); p.load_addr = 0x808000; p.nsteps = 120; p.bg_fill = 1; p.bg = 0xea;
@@ -68,6 +71,7 @@ static IhProgram exit_program(int which, const char *beh, const char *tim) {
   }
   case 1: p.name = "store onto tracked code"; p.code = k_write; p.ncode = sizeof k_write; break;
   case 2: p.name = "interpreter-reason code"; p.code = k_lle; p.ncode = sizeof k_lle; break;
+  case 4: p.name = "mode guard after PLP"; p.code = k_guard; p.ncode = sizeof k_guard; p.regs.e = false; p.regs.mf = p.regs.xf = true; break;
   default: p.name = "PLP of an unknown byte"; p.code = k_plp; p.ncode = sizeof k_plp; p.regs.e = false; p.regs.mf = p.regs.xf = true; break;
   }
   return p;
@@ -151,8 +155,8 @@ static int hand_back(const IhTierBackend *ref, const IhTierBackend *cmp) {
   for (unsigned pi = 0; pi < sizeof hp / sizeof *hp; pi++) {
     if (!strcmp(hp[pi][0], "mesence") && !ih_have_mesence_behavior()) continue;
     IhCount cnt = { 0, 0 };
-    static const int want[4] = { CE_EXIT_NO_ENTRY, CE_EXIT_CODE_WRITE, CE_EXIT_INTERP, -1 };
-    for (int w = 0; w < 4; w++) {
+    static const int want[5] = { CE_EXIT_NO_ENTRY, CE_EXIT_CODE_WRITE, CE_EXIT_INTERP, -1, CE_EXIT_MODE };
+    for (int w = 0; w < 5; w++) {
       IhProgram p = exit_program(w, hp[pi][0], hp[pi][1]);
       ih_compiled_reset_stats();
       compare_runs(&cnt, ref, cmp, &p, "exit path");
