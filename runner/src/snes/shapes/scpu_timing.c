@@ -109,7 +109,7 @@ static DevTable s_ev[DEV_REFS], s_un[DEV_REFS];
  *   4224 clocks from the first multiple of 256 at or after the vblank line start + 130 (InternalRegisters.cpp:53-150): the bsnes numbers; the old core's 4352 is the whole read including the
  *   128-clock strobe step. ALU: one step per CPU CYCLE counted from the write's cycle, a read sees the steps of the cycles before its own (AluMulDiv.cpp:15-52, SnesCpu.cpp:123-132):
  *   first step visible one cycle later than bsnes, a refresh adds no steps. Not re-derived (bsnes value kept, GAP): the counter latch rows ($2137/$213C/$213D/$213F), the WRAM port. */
-static DevEntry s_events_mesence[SCPU_E_COUNT], s_units_mesence[SCPU_U_COUNT];
+static DevEntry s_events_mesence[SCPU_E_M_COUNT], s_units_mesence[SCPU_U_COUNT];
 static QmEdge s_mul_edges_m[8], s_div_edges_m[16], s_joy_edges_m[17];
 static DevTable s_ev_m, s_un_m;
 static int s_ready;
@@ -129,14 +129,24 @@ static void scpu_init(void) {
   s_units_bsnes[SCPU_U_AUTOJOY_READ].source = "bsnes cpu/timing.cpp:231-264: cleared at counter 0, a bit shifted in at each odd counter 3..33 (every 256 clocks)";
   /* mesence */
   memcpy(s_events_mesence, s_events_bsnes, sizeof s_events_bsnes); memcpy(s_units_mesence, s_units_bsnes, sizeof s_units_bsnes);
+  /* the mesence-only rows (SCPU_E_M_*) */
+#define MX(ix, nm, anc, kind, due_, len_, cnt_, src_) do { DevEntry *x = &s_events_mesence[ix]; memset(x, 0, sizeof *x); x->id = (ix); x->anchor = (anc); x->unit = DEV_U_MASTER; x->qm_kind = (kind); \
+    x->due = (due_); x->length = (len_); x->count = (cnt_); x->name = (nm); x->source = (src_); } while (0)
+  MX(SCPU_E_M_IRQ_TARGET_H0, "irq_target_h0", DEV_A_LINE_START, QM_EVENT_IRQ, 6, 0, 0, "MesenCE InternalRegisters.h:103-170: HTIME 0 matches at hClock 6 (_hCounter = 0 there) and the level rise at 6 takes three ticks (:84-86 _needIrq = 3)");
+  MX(SCPU_E_M_IRQ_LINE_H0, "irq_line_h0", DEV_A_IRQ_MATCH, QM_EVENT_IRQ, 8, 0, 0, "MesenCE InternalRegisters.h:84-86,110-122: _needIrq 3: SetIrqFlag at the third call after the rise: $4211 sees it 8 clocks after the match");
+  MX(SCPU_E_M_IRQ_SEEN_H0, "irq_seen_h0", DEV_A_IRQ_MATCH, QM_EVENT_IRQ, 12, 0, 0, "MesenCE InternalRegisters.h:110-122: SetIrqSource(Ppu) at the fourth call: the CPU line is up 12 clocks after the match");
+  MX(SCPU_E_M_IRQ_TARGET_V0, "irq_target_v0", DEV_A_LINE_START, QM_EVENT_IRQ, 2, 0, 0, "MesenCE InternalRegisters.h:158-165: the V counter is reset to 0 at hClock 2 of line 0, where VTIME 0 (H disabled) matches (V >= 1 matches at 6, :145-149)");
+  MX(SCPU_E_M_IRQ_V0_H339, "irq_v0_h339", DEV_A_FIELD_START, QM_EVENT_IRQ, 2, 0, 0, "MesenCE InternalRegisters.h:155-165: at hClock 2 of line 0 the H counter reaches 339 and the V counter is reset to 0 in the same call: HTIME 339 with VTIME 0 matches there (and again at clock 2 of line 1, while the V counter is still 0)");
+  MX(SCPU_E_M_RDNMI_KEEP, "rdnmi_keep", DEV_A_VBLANK_LINE, 0, 2, 4, 0, "MesenCE InternalRegisters.cpp:231-243: a $4210 read clears the flag unless hClock < 6 on the NMI line (the flag is set at clock 2): clocks 2..5 keep it");
+  MX(SCPU_E_M_TIMEUP_KEEP, "timeup_keep", DEV_A_IRQ_MATCH, 0, 4, 4, 0, "MesenCE InternalRegisters.cpp:253-260: a $4211 read clears the flag only when _needIrq is 0: from the flag (match + 4) until the CPU line comes up (4 clocks later; with HTIME 0 from match + 8)");
 #define MEV(id, due_, src_) do { s_events_mesence[id].due = (due_); s_events_mesence[id].source = (src_); } while (0)
   MEV(SCPU_E_RDNMI_SET, 2, "MesenCE InternalRegisters.h:166-170: _nmiFlag set in ProcessIrqCounters at hClock 2 of the NMI line; a read sees it from clock 2");
   MEV(SCPU_E_RDNMI_CLEAR_FIELD, 2, "MesenCE InternalRegisters.h:166-172: cleared at hClock 2 of line 0");
   MEV(SCPU_E_NMI_LINE, 6, "MesenCE InternalRegisters.h:147-149: SetNmiFlag(1) at hClock 6 of the NMI line (when $4200.7)");
   MEV(SCPU_E_NMI_SEEN, 6, "MesenCE SnesCpu.Shared.h:317-337: NeedNmi at the first cycle start after SetNmiFlag(1) (counter 1): the cut rule samples at the start of the last cycle");
-  MEV(SCPU_E_IRQ_TARGET_H, 10, "MesenCE InternalRegisters.h:103-170: hCounter == HTIME at hClock 10 + 4 * HTIME (HTIME 0: GAP, match at 6 with three ticks)");
+  MEV(SCPU_E_IRQ_TARGET_H, 10, "MesenCE InternalRegisters.h:103-170: hCounter == HTIME at hClock 10 + 4 * HTIME (HTIME 0: SCPU_E_M_IRQ_TARGET_H0)");
   s_events_mesence[SCPU_E_IRQ_TARGET_H].period = 4;
-  MEV(SCPU_E_IRQ_TARGET_VONLY, 6, "MesenCE InternalRegisters.h:145-149: vCounter increments at hClock 6; with H disabled the level rises there (GAP: V = 0 rises at clock 2)");
+  MEV(SCPU_E_IRQ_TARGET_VONLY, 6, "MesenCE InternalRegisters.h:145-149: vCounter increments at hClock 6; with H disabled the level rises there (V = 0: SCPU_E_M_IRQ_TARGET_V0)");
   MEV(SCPU_E_IRQ_LINE, 4, "MesenCE InternalRegisters.h:89-122: _needIrq 2, SetIrqFlag at the second ProcessIrqCounters after the match: $4211 sees it 4 clocks after the match");
   MEV(SCPU_E_IRQ_SEEN, 8, "MesenCE InternalRegisters.h:110-122: SetIrqSource(Ppu) at the third call: the CPU line is up 8 clocks after the match");
   MEV(SCPU_E_HBLANK_ON, 1098, "MesenCE InternalRegisters.cpp:263: bit 6 when hClock < 4 or > 274 * 4 (hClock is even)");
@@ -157,7 +167,11 @@ static void scpu_init(void) {
   for (unsigned i = 0; i < 17; i++) s_joy_edges_m[i] = s_joy_edges_bsnes[i];
   s_units_mesence[SCPU_U_AUTOJOY_READ].edges = s_joy_edges_m;
   s_units_mesence[SCPU_U_AUTOJOY_READ].source = "MesenCE InternalRegisters.cpp:100-125: cleared at busy start, shifted at steps 4,6..34 (offsets 384 + 256 i from busy start) = bsnes";
-  dev_table_init(&s_ev_m, "scpu-events/mesence", DEV_REF_BSNES, QM_SHAPE_EVENT, s_events_mesence, SCPU_E_COUNT);
+  s_events_mesence[SCPU_E_IRQ_BLOCK_LAST_DOT].due = 1366; s_events_mesence[SCPU_E_IRQ_BLOCK_LAST_DOT].length = 1;
+  s_events_mesence[SCPU_E_IRQ_BLOCK_LAST_DOT].source = "MesenCE InternalRegisters.h:155-165,92-94: HTIME 339 reaches its match at clock 2 of the NEXT line, in the call that resets the V counter on line 0: with H and V both enabled the last line (261, or 262 in the long field; length 1 = the field's last line) has no match";
+  s_events_mesence[SCPU_E_IRQ_SHORT_END].due = -1; s_events_mesence[SCPU_E_IRQ_SHORT_END].count = 241;
+  s_events_mesence[SCPU_E_IRQ_SHORT_END].source = "MesenCE InternalRegisters.h:151-170, SnesPpu.cpp:409: no match: on the 1360-clock line 240 the H counter reaches only 338 at clock 2 of line 241 (HTIME 338 matches there, the linear formula), HTIME 339 does not exist (due < 0)";
+  dev_table_init(&s_ev_m, "scpu-events/mesence", DEV_REF_BSNES, QM_SHAPE_EVENT, s_events_mesence, SCPU_E_M_COUNT);
   dev_table_init(&s_un_m, "scpu-units/mesence", DEV_REF_BSNES, QM_SHAPE_UNIT, s_units_mesence, SCPU_U_COUNT);
   dev_table_init(&s_ev[DEV_REF_BSNES], "scpu-events/bsnes", DEV_REF_BSNES, QM_SHAPE_EVENT, s_events_bsnes, SCPU_E_COUNT);
   dev_table_init(&s_ev[DEV_REF_FPGA], "scpu-events/fpga", DEV_REF_FPGA, QM_SHAPE_EVENT, s_events, SCPU_E_COUNT);

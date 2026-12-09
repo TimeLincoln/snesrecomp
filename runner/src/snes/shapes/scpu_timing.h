@@ -37,7 +37,16 @@ enum ScpuEvent {
   SCPU_E_WRAM_PORT,             /* $2180-$2183: no timing of its own in the old core */
   SCPU_E_LINE_CLOCKS,           /* a line lasts 1364 clocks */
   SCPU_E_LINE_CLOCKS_SHORT,     /* line 240 of every other field (non-interlace): 1360 */
-  SCPU_E_COUNT
+  SCPU_E_COUNT,
+  /* rows only the mesence table has (its count is SCPU_E_M_COUNT; the bsnes and fpga tables stop at SCPU_E_COUNT, so their hash is unchanged): MesenCE's edge cases */
+  SCPU_E_M_IRQ_TARGET_H0 = SCPU_E_COUNT, /* HTIME 0: the comparator matches at clock 6 of the line (the H counter resets there), three ticks before the flag */
+  SCPU_E_M_IRQ_LINE_H0,                  /* ... $4211 line up 8 clocks after that match */
+  SCPU_E_M_IRQ_SEEN_H0,                  /* ... the CPU's interrupt logic sees it 12 clocks after */
+  SCPU_E_M_IRQ_TARGET_V0,                /* V only with VTIME 0: the V counter is reset at clock 2 of line 0 */
+  SCPU_E_M_IRQ_V0_H339,                  /* H and V with HTIME 339, VTIME 0: also matches at clock 2 of line 0 (the H counter 339 meets the reset V counter), besides the line-1 clock 2 of the linear formula */
+  SCPU_E_M_RDNMI_KEEP,                   /* a $4210 read inside [due, due + length) of the NMI line returns the flag and does NOT clear it */
+  SCPU_E_M_TIMEUP_KEEP,                  /* a $4211 read inside [due, due + length) after the match returns the flag and does NOT clear it (the flag is up, the CPU line is not yet) */
+  SCPU_E_M_COUNT
 };
 
 enum ScpuUnit {

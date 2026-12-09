@@ -1,6 +1,6 @@
 /* The mesence S-CPU event and unit rows against transcriptions of MesenCE's InternalRegisters::ProcessIrqCounters / UpdateIrqLevel (InternalRegisters.h:89-170, SnesMemoryManager.cpp:215-221), the $4212 read
  * (InternalRegisters.cpp:263), AluMulDiv::Run/Write (AluMulDiv.cpp) and the auto-joypad step table (InternalRegisters.cpp:53-150). Behavior only; the transcription is minimal and independent of the tables.
- * Not covered (GAP, labeled in the rows): HTIME 0, V = 0, the last-dot edge cases, the $4210/$4211 read exceptions, the counter-latch rows. Pin: the hash of the mesence event and unit tables. */
+ * Also (gaps 7, 8): HTIME 0, V = 0, HTIME 337-339 (the short line, the last line) and the $4210/$4211 read exceptions against a whole-field simulation of the same counters. Pin: the hash of the mesence event and unit tables. */
 #include "snes/shapes/scpu_timing.h"
 #include "snes/shapes/device_shapes.h"
 #include "snes/shape_model.h"
@@ -106,6 +106,87 @@ int main(void) {
   }
   CHECK(dev_entry(un, SCPU_U_MATH_REFRESH_CREDIT)->count == 0, "a refresh adds no ALU steps (counted in CPU cycles)");
   CHECK(dev_entry(ev, SCPU_E_LINE_CLOCKS)->length == 1364 && dev_entry(ev, SCPU_E_LINE_CLOCKS_SHORT)->length == 1360 && dev_entry(ev, SCPU_E_LINE_CLOCKS_SHORT)->count == 240, "line lengths 1364 / 1360 (SnesPpu.cpp:409)");
+
+  /* ---- gap 7: the H/V timer rows over two whole fields (lines of 1364, line 240 of 1360 when `short240`), every HTIME 0..339 edge and V = 0, 1, middle, 239..241, last ------------------------- */
+  {
+    const DevEntry *T = dev_entry(ev, SCPU_E_IRQ_TARGET_H), *VO = dev_entry(ev, SCPU_E_IRQ_TARGET_VONLY), *LN = dev_entry(ev, SCPU_E_IRQ_LINE), *SN = dev_entry(ev, SCPU_E_IRQ_SEEN);
+    const DevEntry *H0 = dev_entry(ev, SCPU_E_M_IRQ_TARGET_H0), *H0L = dev_entry(ev, SCPU_E_M_IRQ_LINE_H0), *H0S = dev_entry(ev, SCPU_E_M_IRQ_SEEN_H0);
+    const DevEntry *V0 = dev_entry(ev, SCPU_E_M_IRQ_TARGET_V0), *X339 = dev_entry(ev, SCPU_E_M_IRQ_V0_H339), *BL = dev_entry(ev, SCPU_E_IRQ_BLOCK_LAST_DOT), *SE = dev_entry(ev, SCPU_E_IRQ_SHORT_END);
+    CHECK(H0 && H0L && H0S && V0 && X339 && BL && SE, "mesence has the gap-7 rows");
+    const unsigned Hs[] = { 0, 1, 2, 100, 335, 336, 337, 338, 339 }, Vs[] = { 0, 1, 100, 224, 225, 239, 240, 241, 260, 261 };
+    unsigned checked = 0;
+    if (H0 && H0L && H0S && V0 && X339 && BL && SE)
+    for (unsigned mode = 0; mode < 3; mode++) for (unsigned short240 = 0; short240 < 2; short240++)
+    for (unsigned hi = 0; hi < sizeof Hs / sizeof *Hs; hi++) for (unsigned vi = 0; vi < sizeof Vs / sizeof *Vs; vi++) {
+      const unsigned H = Hs[hi], V = Vs[vi]; const int enH = mode != 1, enV = mode != 0;   /* mode 0: H only, 1: V only, 2: H and V */
+      if ((mode == 0 && vi) || (mode == 1 && hi)) continue;
+      uint64_t ls[3][262]; uint64_t t = 0; unsigned len[262];
+      for (unsigned f = 0; f < 3; f++) for (unsigned l = 0; l < 262; l++) { ls[f][l] = t; len[l] = (short240 && l == 240) ? 1360 : 1364; t += len[l]; }
+      const uint64_t b0 = ls[1][0], c0 = ls[2][0];
+      /* the simulation: ProcessIrqCounters at hClock = 2 mod 4 below the line's length; the CPU line is read when needIrq reaches 0 */
+      Irq s; memset(&s, 0, sizeof s); s.enH = enH; s.enV = enV; s.hTimer = H; s.vTimer = V; s.hCounter = 339; s.vCounter = 261;
+      uint64_t sm[600], sf[600], sc[600]; unsigned ns = 0; int cur = -1;
+      for (unsigned f = 0; f < 3; f++) for (unsigned l = 0; l < 262; l++) for (unsigned h = 2; h < len[l]; h += 4) {
+        const int lvl0 = s.level, n0 = s.needIrq, fl0 = s.irqFlag; const uint64_t at = ls[f][l] + h;
+        process_irq(&s, h, (int)l, 225);
+        if (!lvl0 && s.level) { if (ns < 600) { sm[ns] = at; sf[ns] = sc[ns] = 0; cur = (int)ns++; } }
+        if (s.needIrq == 1 && n0 > 1 && cur >= 0) sf[cur] = at;
+        if (s.needIrq == 0 && n0 == 1 && cur >= 0) { sc[cur] = at; s.irqFlag = 0; }
+        (void)fl0;
+      }
+      /* the table's prediction: the matches whose time falls in [b0, c0) */
+      uint64_t pm[600], pf[600], pc[600]; unsigned np = 0;
+      for (unsigned f = 0; f < 3; f++) for (unsigned l = 0; l < 262; l++) {
+        int want = 0; int64_t off = 0, loff = LN->due, soff = SN->due;
+        if (enH && !enV) { want = 1; }
+        else if (!enH && enV) { want = l == V; }
+        else { want = l == V; }
+        if (!want) continue;
+        if (enH) { off = H == 0 ? H0->due : T->due + (int64_t)H * T->period; if (H == 0) { loff = H0L->due; soff = H0S->due; } }
+        else off = V == 0 ? V0->due : VO->due;
+        if (enH && H == 339) {                                       /* the match falls in the next line: absent on the short line, and with V blocked on the field's last line */
+          if (enV && l == (unsigned)BL->count) continue;
+          if (len[l] == 1360 && SE->due < 0) continue;
+        }
+        const uint64_t m = ls[f][l] + (uint64_t)off;
+        if (m >= b0 && m < c0 && np < 600) { pm[np] = m; pf[np] = m + (uint64_t)loff; pc[np] = m + (uint64_t)soff; np++; }
+      }
+      if (enH && enV && H == 339 && V == 0 && np < 600) { const uint64_t m = b0 + (uint64_t)X339->due; pm[np] = m; pf[np] = m + (uint64_t)LN->due; pc[np] = m + (uint64_t)SN->due; np++; }
+      /* sort both by time (the extra row comes last) and compare, ignoring simulated events outside [b0, c0) */
+      for (unsigned i = 1; i < np; i++) for (unsigned j = i; j > 0 && pm[j] < pm[j - 1]; j--) { uint64_t x = pm[j]; pm[j] = pm[j - 1]; pm[j - 1] = x; x = pf[j]; pf[j] = pf[j - 1]; pf[j - 1] = x; x = pc[j]; pc[j] = pc[j - 1]; pc[j - 1] = x; }
+      uint64_t qm[600], qf[600], qc[600]; unsigned nq = 0;
+      for (unsigned i = 0; i < ns; i++) if (sm[i] >= b0 && sm[i] < c0) { qm[nq] = sm[i]; qf[nq] = sf[i]; qc[nq] = sc[i]; nq++; }
+      int ok = np == nq; for (unsigned i = 0; ok && i < np; i++) ok = pm[i] == qm[i] && pf[i] == qf[i] && pc[i] == qc[i];
+      CHECK(ok, "IRQ mode %u short %u H %u V %u: sim %u matches (first %llu flag %llu cpu %llu) table %u (first %llu flag %llu cpu %llu)", mode, short240, H, V, nq, (unsigned long long)(nq ? qm[0] : 0), (unsigned long long)(nq ? qf[0] : 0),
+            (unsigned long long)(nq ? qc[0] : 0), np, (unsigned long long)(np ? pm[0] : 0), (unsigned long long)(np ? pf[0] : 0), (unsigned long long)(np ? pc[0] : 0));
+      checked++;
+    }
+    CHECK(checked > 200, "gap 7 cases %u", checked);
+  }
+  /* ---- gap 8: the $4210/$4211 read exceptions (InternalRegisters.cpp:231-260). A $4210 read clears the flag unless it is the NMI line before clock 6; a $4211 read clears it unless _needIrq != 0
+   * (the flag was set by the call that left needIrq at 1: the window is the 4 clocks until the CPU line comes up). */
+  {
+    const DevEntry *K = dev_entry(ev, SCPU_E_M_RDNMI_KEEP), *TK = dev_entry(ev, SCPU_E_M_TIMEUP_KEEP), *LN = dev_entry(ev, SCPU_E_IRQ_LINE), *L0 = dev_entry(ev, SCPU_E_M_IRQ_LINE_H0), *S = dev_entry(ev, SCPU_E_IRQ_SEEN), *S0 = dev_entry(ev, SCPU_E_M_IRQ_SEEN_H0);
+    CHECK(K && TK && L0 && S0, "mesence has the read-exception rows");
+    if (K && TK && L0 && S0) {
+      const DevEntry *set = dev_entry(ev, SCPU_E_RDNMI_SET);
+      for (unsigned r = 0; r < 20; r += 2) {                            /* a read at hClock r of the NMI line, the flag set at clock 2 */
+        const int flag = r >= (unsigned)set->due, clears = flag && r >= 6;   /* Read(): `_nmiFlag && (hClock >= 6 || scanline != nmiScanline)` */
+        const int table = flag && !((int)r >= K->due && (int)r < K->due + (int)K->length);
+        CHECK(clears == table, "$4210 read at %u on the NMI line: sim clears %d table %d", r, clears, table);
+      }
+      for (int h0 = 0; h0 < 2; h0++) {                                  /* a read at +r after the match: the flag set at the flag clock, needIrq reaches 0 at the CPU clock */
+        const int fl = h0 ? L0->due : LN->due, se = h0 ? S0->due : S->due;
+        for (int r = 0; r < 20; r += 2) {
+          const int flag = r >= fl, need = r < se, clears = flag && !need;   /* `_irqFlag && !_needIrq` */
+          const int table = flag && !(r >= fl && r < fl + (int)TK->length);
+          CHECK(clears == table, "$4211 read at match + %d (%s): sim clears %d table %d", r, h0 ? "HTIME 0" : "plain", clears, table);
+        }
+        CHECK(se - fl == (int)TK->length, "the keep window is the time between the flag and the CPU line (%s)", h0 ? "HTIME 0" : "plain");
+      }
+      CHECK(TK->due == LN->due && K->due == set->due, "keep windows start at the flag clocks");
+    }
+  }
   /* the bsnes rows are untouched */
   CHECK(dev_entry(evb, SCPU_E_IRQ_LINE)->due == 10 && dev_entry(evb, SCPU_E_HBLANK_ON)->due == 1096, "bsnes rows unchanged");
   /* registration */
