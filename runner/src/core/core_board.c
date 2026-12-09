@@ -123,13 +123,29 @@ static uint64_t irq_match_on(const CoreBoard *b, const CoreBeam *ln) {
   if (h_en && ln->v == blk->count && off == (uint64_t)blk->due) return UINT64_MAX;
   return ln->line_start + off;
 }
+static int is_pending(const CoreBoard *b, const QmEvent *ev) { for (unsigned i = 0; i < b->sched->npend; i++) if (b->sched->pend[i] == ev) return 1; return 0; }
+/* the line's DRAM refresh: a halt of the S-CPU at the refresh row's point, its length from the halt table (the segment driver lands it at the model's edge) */
+static void plan_refresh(CoreBoard *b, const CoreBeam *ln) {
+  const uint64_t pt = halt_shape_point_on_line(b->ppu->lines, ln->line_start);
+  if (pt == UINT64_MAX) return;
+  for (unsigned i = 0; i < 4; i++) if (!is_pending(b, &b->refresh[i].h.ev)) {
+    core_halt_init(&b->refresh[i], QM_EVENT_HALT_REFRESH, &b->scpu->part, pt, ln->v, HALT_ROLE_REFRESH, 0);
+    core_halt_lock_from_model(&b->refresh[i], b->scpu->model);
+    if (!core_sched_schedule(b->sched, &b->refresh[i].h.ev)) core_fail("board: the scheduler is full");
+    tap(b, QM_EVENT_HALT_REFRESH, pt);
+    return;
+  }
+  core_fail("board: no free refresh event");
+}
+enum { PLAN_NMI = 1, PLAN_IRQ = 2, PLAN_REFRESH = 4, PLAN_ALL = 7 };
 /* plan line `ln`'s events due after `from` */
-static void plan_line(CoreBoard *b, const CoreBeam *ln, uint64_t from) {
-  if ((b->nmitimen & 0x80) && ln->v == core_ppu_vdisp(b->ppu)) {
+static void plan_line(CoreBoard *b, const CoreBeam *ln, uint64_t from, unsigned what) {
+  if (what & PLAN_REFRESH) plan_refresh(b, ln);
+  if ((what & PLAN_NMI) && (b->nmitimen & 0x80) && ln->v == core_ppu_vdisp(b->ppu)) {
     const uint64_t due = ln->line_start + ev_due(b, SCPU_E_NMI_SEEN);
     if (due > from) sched_nmi(b, QM_EVENT_NMI, due);
   }
-  const uint64_t m = irq_match_on(b, ln);
+  const uint64_t m = (what & PLAN_IRQ) ? irq_match_on(b, ln) : UINT64_MAX;
   if (m != UINT64_MAX && m >= from) sched_irq(b, m);
 }
 /* the PPU entered line p->at: plan the line after it */
@@ -137,19 +153,16 @@ static void on_line(void *ctx, CorePpu *p) {
   CoreBoard *b = ctx;
   CoreBeam nx; core_ppu_beam_at(p, p->at.line_start + p->at.line_len, &nx);
   if (nx.line_start < b->planned_next) return;
-  plan_line(b, &nx, 0);
+  plan_line(b, &nx, 0, PLAN_ALL);
   b->planned_next = nx.line_start + nx.line_len;
 }
 /* re-plan the lines from the one holding `w` through the last planned one (their events after `w`) */
 static void replan(CoreBoard *b, uint64_t w, int nmi, int irq) {
   if (nmi) cancel_nmi(b, w);
   if (irq) cancel_irq(b, w);
-  const uint8_t keep = b->nmitimen;
-  if (!nmi) b->nmitimen &= (uint8_t)~0x80u;
-  if (!irq) b->nmitimen &= (uint8_t)~0x30u;
+  const unsigned what = (nmi ? PLAN_NMI : 0u) | (irq ? PLAN_IRQ : 0u);
   CoreBeam ln; core_ppu_beam_at(b->ppu, w, &ln);
-  while (ln.line_start < b->planned_next) { plan_line(b, &ln, w); core_ppu_beam_at(b->ppu, ln.line_start + ln.line_len, &ln); }
-  b->nmitimen = keep;
+  while (ln.line_start < b->planned_next) { plan_line(b, &ln, w, what); core_ppu_beam_at(b->ppu, ln.line_start + ln.line_len, &ln); }
 }
 /* the H/V condition at clock `at` (bsnes irqPoll's irqValid; the counters read SCPU_E_IRQ_LINE behind): V-only holds the whole line VTIME */
 static int irq_condition(const CoreBoard *b, uint8_t nmitimen, uint16_t htime, uint16_t vtime, uint64_t at) {
@@ -294,7 +307,7 @@ void core_board_attach_sched(CoreBoard *b, struct CoreSched *s) {
   b->ppu->on_line = on_line; b->ppu->on_line_ctx = b;
   b->planned_next = b->ppu->at.line_start;
   CoreBeam ln = b->ppu->at;
-  for (int i = 0; i < 2; i++) { plan_line(b, &ln, 0); b->planned_next = ln.line_start + ln.line_len; core_ppu_beam_at(b->ppu, b->planned_next, &ln); }
+  for (int i = 0; i < 2; i++) { plan_line(b, &ln, 0, PLAN_ALL); b->planned_next = ln.line_start + ln.line_len; core_ppu_beam_at(b->ppu, b->planned_next, &ln); }
   core_sched_recompute(s);
 }
 void core_board_free(CoreBoard *b) { if (b->cart) cart_free(b->cart); b->cart = NULL; }

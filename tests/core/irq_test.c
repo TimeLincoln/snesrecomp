@@ -104,9 +104,10 @@ static void test_nmi_enable(const char *model) {
   rig_run(r, 262ull * 1364 - 1364);
   const uint64_t wr = write_clock(r, 0x4200, 0);
   CHECK(wr != 0 && r->b->wram[0x10] == 1);
-  const QmKind k = r->nrec ? r->rec[0].kind : 0;
-  CHECK(r->nrec >= 1 && (k == QM_EVENT_NMI || k == QM_EVENT_NMI_ENABLE) && r->rec[0].due == wr);
-  if (r->nrec) if (r->rec[0].due != wr) fprintf(stderr, "  [%s] NMI enable due %llu want %llu\n", model, (unsigned long long)r->rec[0].due, (unsigned long long)wr);
+  const Rec *nr = NULL;
+  for (unsigned i = 0; i < r->nrec && !nr; i++) if (r->rec[i].kind == QM_EVENT_NMI || r->rec[i].kind == QM_EVENT_NMI_ENABLE) nr = &r->rec[i];
+  CHECK(nr && nr->due == wr);
+  if (nr && nr->due != wr) fprintf(stderr, "  [%s] NMI enable due %llu want %llu\n", model, (unsigned long long)nr->due, (unsigned long long)wr);
   rig_free(r); free(r);
 }
 
@@ -179,6 +180,47 @@ static void test_irq_reeval(const char *model) {
   rig_free(r); free(r);
 }
 
+/* DRAM refresh (step 3): one QM_EVENT_HALT_REFRESH per line at the refresh row's point (halt_shape_point_on_line), every line of two fields; in the
+ * S-CPU log one refresh entry per line, of the halt table's length, landing at or after its point and inside the cycle that holds it
+ * (the cut rules: at most one bus cycle later, or the row's read lead earlier); the S-CPU's clock is its cycles plus the refreshes. */
+static void test_refresh(const char *model) {
+  Asm a = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb);
+  const uint16_t l = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x2137); e3(&a, 0x8d, 0x0100); e1(&a, 0xea); e2(&a, 0x80, (uint8_t)(l - (0x8000 + a.n + 2)));   /* LDA $2137 STA $0100 NOP BRA */
+  Rig *r = calloc(1, sizeof *r); rig_init(r, model, &a, NULL, NULL);
+  unsigned n = 0; const HaltShape *hset = scpu_halt_shapes(r->ref, &n), *hs = halt_shape_find(hset, n, HALT_ROLE_REFRESH);
+  const uint64_t until = 2ull * 262 * 1364;
+  rig_run(r, until);
+  unsigned planned = 0, bad = 0, lines = 0, entries = 0;
+  uint64_t t = 0;
+  CoreBeam bm;
+  for (core_ppu_beam_at(r->p, 0, &bm); bm.line_start + bm.line_len <= until - 2000; core_ppu_beam_at(r->p, bm.line_start + bm.line_len, &bm)) {
+    const uint64_t pt = halt_shape_point_on_line(hs, bm.line_start);
+    lines++;
+    unsigned k = 0;
+    for (unsigned i = 0; i < r->nrec; i++) if (r->rec[i].kind == QM_EVENT_HALT_REFRESH && r->rec[i].due == pt) k++;
+    planned += k == 1;
+    unsigned got = 0;
+    for (size_t i = 0; i < r->c->log.count; i++) {
+      const QmEntry *e = &r->c->log.e[i];
+      if (e->kind != QM_EVENT_HALT_REFRESH || e->start < bm.line_start || e->start >= bm.line_start + bm.line_len) continue;
+      got++;
+      if (e->length != hs->length_clocks || e->start + hs->native_seen_read_lead < pt || e->start > pt + 12) if (bad++ < 3)
+        fprintf(stderr, "  [%s] refresh on line %u at %llu len %llu, point %llu\n", model, bm.v, (unsigned long long)e->start, (unsigned long long)e->length, (unsigned long long)pt);
+    }
+    if (got != 1 && bad++ < 3) fprintf(stderr, "  [%s] line %u: %u refresh entries\n", model, bm.v, got);
+    entries += got;
+  }
+  CHECK(planned == lines && bad == 0 && lines > 500);
+  if (planned != lines) fprintf(stderr, "  [%s] refresh planned on %u of %u lines\n", model, planned, lines);
+  /* the account: every entry follows the one before */
+  unsigned gaps = 0;
+  for (size_t i = 0; i < r->c->log.count; i++) { const QmEntry *e = &r->c->log.e[i]; if (e->start != t) gaps++; t = e->start + e->length; }
+  CHECK(gaps == 0 && entries == lines);
+  rig_free(r); free(r);
+}
+
 int main(void) {
   shape_models_register_builtins();
   static const char *models[] = { "bsnes", "fpga", "mesence" };
@@ -189,6 +231,7 @@ int main(void) {
     test_irq(models[i], 0x20, 0, 10);
     test_irq(models[i], 0x10, 200, 0);
     test_irq_reeval(models[i]);
+    test_refresh(models[i]);
   }
   if (g_fail) { fprintf(stderr, "core irq: %d failures\n", g_fail); return 1; }
   printf("core irq: ok\n"); return 0;

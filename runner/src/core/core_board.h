@@ -7,6 +7,7 @@
  *   I/O: $2100-$21FF (B bus), $4016/$4017, $4200-$43FF; the register devices are attached by later steps; until then such reads are open bus.
  *   Open bus: the MDR, the last value on the data bus (every read and write sets it).
  *   MEMSEL ($420D bit 0): written into the S-CPU wrapper (CoreScpu.fast).
+ *   Refresh: one QM_EVENT_HALT_REFRESH per line at the refresh row's point (halt_shape_point_on_line), planned with the interrupts.
  *   Interrupts: NMI ($4200 bit 7) and the H/V IRQ ($4200 bits 4-5, HTIME, VTIME, $4211 TIMEUP) as interrupt events of the scheduler (core_board_attach_sched).
  *   PPU ($2100-$213F) through the PPU participant at the access's clock (core_scpu_access_clock: a read at its sample point from the event
  *   table, a write at its cycle's end); $4210 RDNMI and $4212 V-blank/H-blank from the event table's rows over the PPU's beam; $4201 WRIO
@@ -38,6 +39,7 @@ typedef struct CoreBoard {
   uint8_t nmitimen;         /* $4200 */
   uint16_t htime, vtime;    /* $4207-$420A (9 bits) */
   struct { CoreInterruptEvent e; uint64_t rise; uint8_t busy; } nmi[2], irq[4];   /* pending events; irq rise = the $4211 flag's rise */
+  CoreHaltEvent refresh[4];  /* DRAM refresh halts planned (step 3): one per line, at the refresh row's point */
   uint64_t rise[8]; unsigned nrise;   /* the flag rises planned (ring): TIMEUP at t = a rise in (timeup_cleared, t] */
   uint64_t timeup_cleared;  /* the clock the flag was last cleared ($4211 read, IRQ disabled) */
   uint64_t planned_next;    /* the start of the first line not planned yet */
