@@ -682,6 +682,18 @@ echo "=== lazy coprocessor sync, per chip ==="
 SNESRECOMP_SA1_TIMING=accurate "$OUT/sa1_timing_test"
 SNESRECOMP_SA1_TIMING=fast "$OUT/sa1_timing_test"
 
+echo "=== SA-1 interrupt entry log (pinned per timing model) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/sa1/sa1_interrupt_entry_test.c" \
+    "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    "$ROOT/runner/src/ram_code_track.c" \
+    -o "$OUT/sa1_interrupt_entry_test"
+SNESRECOMP_SA1_TIMING=accurate "$OUT/sa1_interrupt_entry_test"
+SNESRECOMP_SA1_TIMING=fast "$OUT/sa1_interrupt_entry_test"
+SNESRECOMP_SA1_TIMING=hybrid "$OUT/sa1_interrupt_entry_test"
+
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
     "$ROOT/tests/sa1/sa1_dma_test.c" \
