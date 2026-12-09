@@ -34,9 +34,7 @@ static int add_shape(Cx4ShapeTable *t, Cx4Shape s) {
   return (int)t->nshape++;
 }
 
-static Cx4ShapeTable *build(void) {
-  Cx4ShapeTable *t = calloc(1, sizeof *t);
-  if (!t) return NULL;
+static Cx4ShapeTable *build(Cx4ShapeTable *t) {
   t->which = (SnesTimingRef)2;   /* SHAPE_REF_MESENCE (outside the old two-value enum on purpose) */
   /* parameters: a started access leaves max(wait, 1) for a WAIT (Cx4.cpp:108-128); a page load is 512 reads of 1 + ROM wait (187-203, 251-263) */
   for (unsigned ws = 0; ws < 8; ws++) {
@@ -61,7 +59,7 @@ static Cx4ShapeTable *build(void) {
       }
     }
     const int a = add_shape(t, sh[0]), b = add_shape(t, sh[1]);
-    if (a < 0 || b < 0) { free(t); return NULL; }
+    if (a < 0 || b < 0) return NULL;
     t->index[op][0] = (uint8_t)a; t->index[op][1] = (uint8_t)b;
     t->mask[op] = sh[0].cycles != sh[1].cycles ? CX4_X_TAKEN : 0;
   }
@@ -69,13 +67,45 @@ static Cx4ShapeTable *build(void) {
   return t;
 }
 
-static Cx4ShapeTable *g_t;
-static int g_tried;
-const Cx4ShapeTable *cx4_mesence_table(void) {
-  if (!g_tried) { g_tried = 1; g_t = build(); }
-  return g_t;
+uint64_t cx4_mesence_hash(const Cx4MesenceTable *t) {
+  uint64_t h = cx4_shape_table_hash(&t->base);
+  for (unsigned i = 0; i < t->base.nshape; i++) {
+    h = chip_fnv(h, t->nedge[i], 1);
+    for (unsigned e = 0; e < t->nedge[i]; e++) { h = chip_fnv(h, t->edge[i][e].offset, 4); h = chip_fnv(h, t->edge[i][e].cut_mask, 8); h = chip_fnv(h, t->edge[i][e].back, 4); h = chip_fnv(h, t->edge[i][e].flags, 4); }
+  }
+  h = chip_fnv(h, cx4_mesence_ratio.master_num, 8); h = chip_fnv(h, cx4_mesence_ratio.master_den, 8);
+  return h;
 }
+static Cx4MesenceTable g_t;
+static int g_state;   /* 0 not built, 1 ok, -1 failed */
+const Cx4MesenceTable *cx4_mesence_full(void) {
+  if (!g_state) {
+    memset(&g_t, 0, sizeof g_t);
+    if (!build(&g_t.base)) g_state = -1;
+    else {
+      for (unsigned i = 0; i < g_t.base.nshape; i++) {
+        const Cx4Shape *s = &g_t.base.shape[i];
+        unsigned n = 0;
+        g_t.edge[i][n++] = (QmEdge){ 0, QM_ANY_EVENT, 0, QM_EDGE_MEMBER_END };   /* the instruction start: Run() tests the target here */
+        if (s->cycles > 1) g_t.edge[i][n++] = (QmEdge){ (uint32_t)chip_to_master_floor(&cx4_mesence_ratio, (uint64_t)s->cycles - 1u), 0, 0, 0 };   /* between the extra Step and Exec's own Step(1): inside Exec */
+        if (s->waits_bus) g_t.edge[i][n++] = (QmEdge){ 0, 0, 0, QM_EDGE_RUNTIME };   /* after WAIT's Step(pending delay): where depends on the access still pending */
+        g_t.nedge[i] = (uint8_t)n;
+      }
+      g_t.hash = cx4_mesence_hash(&g_t);
+      g_state = 1;
+    }
+  }
+  return g_state > 0 ? &g_t : NULL;
+}
+const Cx4ShapeTable *cx4_mesence_table(void) { const Cx4MesenceTable *t = cx4_mesence_full(); return t ? &t->base : NULL; }
 
+static const QmEdge *desc_edges(const void *table, uint32_t key, unsigned extras, unsigned *n) {
+  const Cx4MesenceTable *t = table;
+  if (key >= CX4_OPCODES) return NULL;
+  const unsigned i = t->base.index[key][(extras & t->base.mask[key]) ? 1 : 0];
+  *n = t->nedge[i];
+  return t->edge[i];
+}
 static const void *desc_lookup(const void *table, uint32_t key, unsigned extras) { return key >= CX4_OPCODES ? NULL : cx4_shape_lookup(table, (uint16_t)key, extras); }
 static uint32_t desc_length(const void *table, uint32_t key, unsigned extras) {
   const Cx4Shape *s = desc_lookup(table, key, extras);
@@ -83,12 +113,12 @@ static uint32_t desc_length(const void *table, uint32_t key, unsigned extras) {
 }
 static QmShapeTable g_desc;
 const QmShapeTable *cx4_mesence_descriptor(void) {
-  const Cx4ShapeTable *t = cx4_mesence_table();
-  if (!t) return NULL;
+  const Cx4MesenceTable *w = cx4_mesence_full();
+  if (!w) return NULL;
   if (!g_desc.name) {
     unsigned count = 0;
-    for (unsigned op = 0; op < CX4_OPCODES; op++) count += 1u + (t->mask[op] ? 1u : 0u);
-    g_desc = (QmShapeTable){ "cx4", QM_SHAPE_INSN, count, t->hash, t, desc_lookup, cx4_shape_edges, desc_length, NULL };
+    for (unsigned op = 0; op < CX4_OPCODES; op++) count += 1u + (w->base.mask[op] ? 1u : 0u);
+    g_desc = (QmShapeTable){ "cx4", QM_SHAPE_INSN, count, w->hash, w, desc_lookup, desc_edges, desc_length, NULL };
   }
   return &g_desc;
 }

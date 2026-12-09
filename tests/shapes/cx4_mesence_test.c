@@ -15,7 +15,7 @@
 #include "snes/shapes/cx4_shapes.h"
 #include "snes/shapes/cx4_mesence.h"
 
-#define GOLDEN_MESENCE 0x9c4a92e3e8db8f3eull
+#define GOLDEN_MESENCE 0x9927ca08bf7b3008ull
 
 static unsigned g_fail, g_checks;
 #define CHECK(c, ...) do { g_checks++; if (!(c)) { g_fail++; if (g_fail <= 30) { printf("FAIL: "); printf(__VA_ARGS__); printf("\n"); } } } while (0)
@@ -150,8 +150,17 @@ int main(void) {
   CHECK(d && d->cls == QM_SHAPE_INSN && !strcmp(d->name, "cx4"), "descriptor");
   for (unsigned op = 0; d && op < CX4_OPCODES; op += 97) {
     CHECK(d->lookup(d->table, op, CX4_X_TAKEN) == cx4_shape_lookup(mt, (uint16_t)op, CX4_X_TAKEN), "lookup %04X", op);
-    unsigned n = 9; const QmEdge *e = d->edges(d->table, op, 0, &n);
-    CHECK(e && n == 1 && e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT && e[0].back == 0 && e[0].flags == QM_EDGE_MEMBER_END, "edges %04X", op);
+    for (unsigned tk = 0; tk < 2; tk++) {   /* step edges: the instruction start (any event), a "not cuttable" row inside an instruction with an extra Step, WAIT's runtime row */
+      unsigned n = 99; const QmEdge *e = d->edges(d->table, op, tk ? CX4_X_TAKEN : 0, &n);
+      const Cx4Shape *sh = cx4_shape_lookup(mt, (uint16_t)op, tk ? CX4_X_TAKEN : 0);
+      const unsigned want = 1u + (sh->cycles > 1) + ((op >> 10) == 7);
+      CHECK(e && n == want, "edges %04X/%u: %u rows, want %u", op, tk, n, want);
+      if (!e || n != want) continue;
+      unsigned i = 0;
+      CHECK(e[0].offset == 0 && e[0].cut_mask == QM_ANY_EVENT && e[0].back == 0 && e[0].flags == QM_EDGE_MEMBER_END, "edge %04X row 0", op); i++;
+      if (sh->cycles > 1) { CHECK(e[i].offset == (uint32_t)((sh->cycles - 1u) * 21477270ull / 20000000ull) && e[i].cut_mask == 0 && e[i].flags == 0, "edge %04X inside-instruction row", op); i++; }
+      if ((op >> 10) == 7) CHECK(e[i].cut_mask == 0 && e[i].flags == QM_EDGE_RUNTIME, "edge %04X WAIT runtime row", op);
+    }
     CHECK(d->length(d->table, op, 0) == (uint32_t)chip_to_master_floor(&cx4_mesence_ratio, cx4_shape_lookup(mt, (uint16_t)op, 0)->cycles), "length %04X", op);
   }
   CHECK(d->lookup(d->table, CX4_OPCODES, 0) == NULL, "lookup out of range");
@@ -162,7 +171,7 @@ int main(void) {
   CHECK(set->tables[QM_SHAPE_INSN] == d && (set->flags & DSS_F_EXPERIMENTAL) && set->source && !strcmp(set->source, "mesence"), "set");
   CHECK(set->ratio.master_num == 21477270u && set->ratio.master_den == 20000000u, "set ratio");
   CHECK(device_shape_find("cx4", SHAPE_REF_BSNES, QM_SHAPE_INSN) == NULL && device_shape_find("cx4", SHAPE_REF_FPGA, QM_SHAPE_INSN) == NULL, "other models untouched");
-  CHECK(d->hash == GOLDEN_MESENCE, "hash %#llx", (unsigned long long)d->hash);
+  CHECK(cx4_mesence_hash(cx4_mesence_full()) == d->hash && d->hash == GOLDEN_MESENCE, "hash %#llx", (unsigned long long)d->hash);
   Cx4ShapeTable *m2 = malloc(sizeof *m2); memcpy(m2, mt, sizeof *m2);
   m2->ref.page_load[3]++;
   CHECK(cx4_shape_table_hash(m2) != mt->hash, "page load mutation changes hash");
@@ -171,6 +180,10 @@ int main(void) {
   memcpy(m2, mt, sizeof *m2); m2->index[0x2800][0] = m2->index[0x0000][0];
   CHECK(cx4_shape_table_hash(m2) != mt->hash, "index mutation changes hash");
   free(m2);
+  { Cx4MesenceTable *w = malloc(sizeof *w); memcpy(w, cx4_mesence_full(), sizeof *w);
+    w->edge[w->base.index[0x0800][0]][1].cut_mask = QM_ANY_EVENT;
+    CHECK(cx4_mesence_hash(w) != d->hash, "edge mask mutation changes hash");
+    free(w); }
   printf("cx4 mesence: %u checks, %u failures\n", g_checks, g_fail);
   return g_fail != 0;
 }

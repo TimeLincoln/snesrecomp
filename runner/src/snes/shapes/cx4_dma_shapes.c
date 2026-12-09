@@ -39,7 +39,7 @@ static const DmaShape s_cx4_mesence[1] = {
     .flags = DMA_F_OWN_CLOCK, .overrides = DMA_OV_SLOT_LENGTH | DMA_OV_BUS_LOCK | DMA_OV_TRANSFER_BYTE,
     .clock_num = 21477270, .clock_den = 20000000,
     .access_base = 1, .src_adjust_dst_ram = 0, .src_adjust_min_wait = 1,
-    .cut_setup = 0, .cut_slot = 0, .cut_end = 0,
+    .cut_setup = 0, .cut_slot = QM_ANY_EVENT, .cut_end = 0,   /* step edges (spec 5.3): the target is tested after every byte (cut_slot); the boundary between a byte's source and destination Step, and the set-up and end, are not cuttable (0) */
     .native = { .device = { .access_other_adjust = 0 }, .source = "MesenCE Cx4.cpp:251-263 GetAccessDelay (1 + wait for ROM and save RAM, else 1), ProcessDma 216-249" } },
 };
 static const DmaShape *cx4_rows(ShapeRef ref) { return ref == SHAPE_REF_FPGA ? s_cx4_fpga : ref == SHAPE_REF_MESENCE ? s_cx4_mesence : s_cx4_bsnes; }

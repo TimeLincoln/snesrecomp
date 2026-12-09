@@ -16,7 +16,7 @@
 #include "snes/shapes/device_shapes.h"
 #include "snes/shapes/dma_shape.h"
 
-#define PIN_CX4_DMA_MESENCE_HASH 0x9b05492fc3a81171ull
+#define PIN_CX4_DMA_MESENCE_HASH 0xe54ae199080152e9ull
 
 static int fails;
 static void expect(int ok, const char *what) { if (!ok) { fprintf(stderr, "FAIL: %s\n", what); fails++; } }
@@ -68,7 +68,7 @@ int main(void) {
   unsigned count; const DmaShape *s = cx4_dma_shapes(SHAPE_REF_MESENCE, &count);
   expect(count == 1 && s->unit_kind == QM_UNIT_DMA_CX4 && s->clock_num == 21477270u && s->clock_den == 20000000u && (s->overrides & DMA_OV_BUS_LOCK) && (s->flags & DMA_F_OWN_CLOCK) && !(s->flags & DMA_F_HALTS_CPU), "cx4 mesence shape identity");
   expect(s->access_base == 1 && s->src_adjust_dst_ram == 0 && s->native.device.access_other_adjust == 0, "base 1, no adjustments (a non-ROM/RAM access costs 1: GetAccessDelay 262)");
-  expect(s->edge_granularity == DMA_EDGE_SLOT, "MesenCE yields after every byte: slot-boundary edges");
+  expect(s->edge_granularity == DMA_EDGE_SLOT && s->cut_slot == QM_ANY_EVENT && s->cut_setup == 0 && s->cut_end == 0, "MesenCE yields after every byte (Cx4.cpp:240-242): every event may cut at a slot boundary; nothing inside a byte's two Steps (233-236)");
   static const struct { enum Space src, dst; } pairs[] = { {ROM, DRAM}, {ROM, RAM}, {RAM, DRAM}, {RAM, ROM}, {DRAM, RAM}, {DRAM, ROM}, {ROM, ROM}, {RAM, RAM}, {DRAM, DRAM} };
   unsigned diff_lock = 0;
   for (unsigned p = 0; p < sizeof pairs / sizeof *pairs; p++) {
