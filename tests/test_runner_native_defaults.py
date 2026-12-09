@@ -15,21 +15,23 @@ CMAKE = os.environ.get('CMAKE') or shutil.which('cmake')
 class NativeDefaultsTest(unittest.TestCase):
     def configure(self, windows=False, processor='x86_64', pointer=8, options=()):
         production = (ROOT / 'runner/runner.cmake').read_text(encoding='utf-8')
-        # Evaluate the real selection/validation statements; the remaining
-        # runner adds unrelated SDL/net dependencies and source lists.
-        providers = production[:production.index('set(SNESRECOMP_INTERP_READ_IMPL')]
-        start = production.index('set(SNESRECOMP_EXECUTION_DEFAULT ')
-        end = production.index('# The TCP debug server', start)
-        policy = production[start:end]
+        # Evaluate the real profile macro and the runner statements that
+        # consume it; the remaining runner adds unrelated SDL/net dependencies
+        # and source lists. Since e4dd8994 the named engine path (hle, lle,
+        # qa-stop) in cmake/SnesBuildProfile.cmake fixes every selector.
+        head = production[:production.index('set(SNESRECOMP_INTERP_READ_IMPL')]
+        head = head[head.index('# AUTO selects a declared game compositor'):]
         with tempfile.TemporaryDirectory(prefix='snes-native-defaults-') as folder:
             work = Path(folder)
             (work / 'CMakeLists.txt').write_text(
                 'cmake_minimum_required(VERSION 3.20)\nproject(defaults NONE)\n'
-                f'set(WIN32 {"TRUE" if windows else "FALSE"})\n'
+                f'set(WIN32 {"TRUE" if windows else "FALSE"})\nset(MINGW {"TRUE" if windows else "FALSE"})\n'
                 f'set(CMAKE_SYSTEM_PROCESSOR {processor})\nset(CMAKE_SIZEOF_VOID_P {pointer})\n'
-                + providers + policy + '\nfile(WRITE "${CMAKE_BINARY_DIR}/selected.txt" '
+                f'include({(ROOT / "cmake/SnesBuildProfile.cmake").as_posix()})\n'
+                'snesrecomp_configure_build_profile()\n'
+                + head + '\nfile(WRITE "${CMAKE_BINARY_DIR}/selected.txt" '
                 '"${SNESRECOMP_FRAME_IMPL};${SNESRECOMP_APU_TIME_IMPL};'
-                '${SNESRECOMP_DSP_MIX_IMPL};${_SNESRECOMP_EXEC_DEFAULT};${_SNESRECOMP_CRC_DEFAULT}")\n',
+                '${SNESRECOMP_DSP_MIX_IMPL};${SNESRECOMP_EXECUTION_DEFAULT};${SNESRECOMP_CRC32_IMPL}")\n',
                 encoding='utf-8')
             run = subprocess.run([CMAKE, '-S', str(work), '-B', str(work / 'build'), *options],
                                  capture_output=True, text=True)
@@ -37,25 +39,28 @@ class NativeDefaultsTest(unittest.TestCase):
             return run, selected.read_text().split(';') if selected.exists() else None
 
     def test_fresh_native_choices(self):
-        for windows, processor, pointer, crc in ((True, 'AMD64', 8, 'SLICE8'),
-                (False, 'x86_64', 8, 'BYTE'), (False, 'aarch64', 8, 'BYTE'),
-                (False, 'armv7', 4, 'BYTE'), (True, 'x86', 4, 'BYTE')):
+        # Native providers are the default on every host (037d51cc, e4dd8994).
+        for windows, processor, pointer in ((True, 'AMD64', 8), (False, 'x86_64', 8),
+                (False, 'aarch64', 8), (False, 'armv7', 4), (True, 'x86', 4)):
             with self.subTest(windows=windows, processor=processor):
                 run, selected = self.configure(windows, processor, pointer)
                 self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                self.assertEqual(selected, ['AUTO', 'NATIVE', 'NATIVE', 'on', crc])
+                self.assertEqual(selected, ['AUTO', 'NATIVE', 'NATIVE', 'on', 'SLICE8'])
 
-    def test_explicit_reference_selections_are_preserved(self):
-        run, selected = self.configure(options=('-DSNESRECOMP_FRAME_IMPL=REFERENCE',
-            '-DSNESRECOMP_APU_TIME_IMPL=LLE', '-DSNESRECOMP_DSP_MIX_IMPL=LLE',
-            '-DSNESRECOMP_EXECUTION_DEFAULT=off'))
+    def test_lle_engine_path_selects_reference_providers(self):
+        run, selected = self.configure(options=('-DSNESRECOMP_ENGINE_PATH=lle',))
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertEqual(selected, ['REFERENCE', 'LLE', 'LLE', 'off', 'BYTE'])
 
-    def test_invalid_backend_is_rejected(self):
-        run, selected = self.configure(options=('-DSNESRECOMP_DSP_MIX_IMPL=unknown',))
+    def test_engine_path_overrides_individual_selectors(self):
+        run, selected = self.configure(options=('-DSNESRECOMP_DSP_MIX_IMPL=LLE',))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(selected, ['AUTO', 'NATIVE', 'NATIVE', 'on', 'SLICE8'])
+
+    def test_invalid_engine_path_is_rejected(self):
+        run, selected = self.configure(options=('-DSNESRECOMP_ENGINE_PATH=unknown',))
         self.assertNotEqual(run.returncode, 0)
-        self.assertIn('SNESRECOMP_DSP_MIX_IMPL must be LLE or NATIVE', run.stderr)
+        self.assertIn('SNESRECOMP_ENGINE_PATH must be hle, lle or qa-stop', run.stderr)
         self.assertIsNone(selected)
 
 
