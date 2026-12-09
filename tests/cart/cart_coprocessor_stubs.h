@@ -81,7 +81,6 @@ uint32_t sdd1_lorom_window_offset(Sdd1 *s, uint8_t b, uint16_t a) {
 uint32_t sdd1_mmc_offset(Sdd1 *s, uint32_t a) { STUB_UNUSED(s); STUB_UNUSED(a); return 0; }
 uint8_t sdd1_mmc_read(Sdd1 *s, uint32_t a) { STUB_UNUSED(s); STUB_UNUSED(a); return 0; }
 uint8_t sdd1_read(Sdd1 *s, uint16_t a) { STUB_UNUSED(s); STUB_UNUSED(a); return 0; }
-uint8_t sdd1_read_open(Sdd1 *s, uint16_t a, uint8_t o) { STUB_UNUSED(s); STUB_UNUSED(a); return o; }
 void sdd1_sync(Sdd1 *s, uint64_t t) { STUB_UNUSED(s); STUB_UNUSED(t); }
 void sdd1_write(Sdd1 *s, uint16_t a, uint8_t v) { STUB_UNUSED(s); STUB_UNUSED(a); STUB_UNUSED(v); }
 
