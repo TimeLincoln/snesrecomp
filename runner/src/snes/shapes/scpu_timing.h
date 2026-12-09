@@ -49,6 +49,8 @@ enum ScpuUnit {
 };
 
 const DevTable *scpu_event_table(DevRef ref);
+const DevTable *scpu_event_table_model(ShapeRef m);   /* by model: reaches the mesence rows too */
+const DevTable *scpu_unit_table_model(ShapeRef m);
 const DevTable *scpu_unit_table(DevRef ref);
 const QmShapeTable *scpu_event_shapes(DevRef ref);   /* the descriptors (QM_SHAPE_HALT, QM_SHAPE_INSN) */
 const QmShapeTable *scpu_unit_shapes(DevRef ref);

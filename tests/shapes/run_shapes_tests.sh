@@ -96,6 +96,11 @@ echo "=== shapes: the mesence S-CPU DMA/HDMA/halt/PPU-counter tables vs a simula
     "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" -o "$OUT/mesence_dma_test"
 "$OUT/mesence_dma_test"
 
+echo "=== shapes: the mesence S-CPU event and unit rows (IRQ, NMI, \$4212, auto-joypad, ALU) vs transcriptions of MesenCE's counters ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/mesence_events_test.c" "${COMMON[@]}" "$SH/scpu_dma_shapes.c" "$SH/halt_shapes.c" "$SH/dev_shape.c" "$SH/scpu_timing.c" "$SH/sa1_dma_shapes.c" "$SH/cx4_dma_shapes.c" "$SH/bus_timing.c" \
+    "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" -o "$OUT/mesence_events_test"
+"$OUT/mesence_events_test"
+
 echo "=== shapes: the mesence model in the registry; device sets for a subset of models (FX3 native mesence, opt-in elsewhere) ==="
 "$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" "$ROOT/tests/shapes/model_registry_test.c" "$SH/fx3_shapes.c" "$SH/fx3_dev_timing.c" "$SH/superfx_dev_timing.c" "$SH/dev_shape.c" "$SH/shape_registry.c" "$SH/device_use.c" \
     "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" -o "$OUT/model_registry_test"
