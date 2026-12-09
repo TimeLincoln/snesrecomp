@@ -92,3 +92,19 @@ def test_unknown_behavior_model_is_an_error():
         models = [type("M", (), {"name": "nosuch"})()]
     with pytest.raises(ValueError):
         emit.emit_module(fp.Program(), F())
+
+
+@pytest.mark.skipif(synth.analyzer_path() is None, reason="needs the analyzer binary")
+@pytest.mark.skipif(shutil.which("gcc") is None, reason="needs gcc")
+def test_live_operand_sites(tmp_path, facts):
+    # C42: a live operand is an immediate read at run time; its bytes are masked out of the tracked range. A site without an immediate is an error.
+    code = bytes([0x18, 0xFB, 0xC2, 0x30, 0xA9, 0x34, 0x12, 0x80, 0xFE])                  # CLC; XCE; REP #$30; LDA #$1234; BRA *
+    man, graph = synth.analyze_with_graph(tmp_path, synth.lorom({0x8000: code}))
+    prog = fp.build_program(man, graph, facts, vectors=fp.Vectors(reset=0x8000))
+    rom = [(0x008000, code)]
+    mod = emit.emit_module(prog, facts, emit.EmitOptions(name="ce_l", rom_ranges=rom, live_pcs=frozenset({0x8004})))
+    assert "ce_l_live0[" in mod.c
+    live = mod.c[mod.c.index("ce_l_live0["):].split("{")[1].split("}")[0].split(",")
+    assert [i for i, v in enumerate(live) if v.strip() == "1"] == [5, 6]
+    with pytest.raises(ValueError):
+        emit.emit_module(prog, facts, emit.EmitOptions(name="ce_l", rom_ranges=rom, live_pcs=frozenset({0x8000})))         # CLC
