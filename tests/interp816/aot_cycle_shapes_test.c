@@ -17,7 +17,9 @@
 
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 
-#define GOLDEN_HASH 0xa0e1504c91acec53ull  /* update only when interp816's cycle sequences change on purpose */
+/* Update only when interp816's cycle sequences change on purpose. 35ddbe19..: the E-mode taken-branch page-cross cycle
+ * (bsnes idle6) is a CROSS extra of the branch opcodes; was a0e1504c91acec53. */
+#define GOLDEN_HASH 0x35ddbe1945a3faa3ull
 
 static uint64_t rng_s = 0x9e3779b97f4a7c15ull;
 static uint32_t rnd(void) { rng_s ^= rng_s << 13; rng_s ^= rng_s >> 7; rng_s ^= rng_s << 17; return (uint32_t)(rng_s >> 16); }
@@ -84,7 +86,11 @@ static void check_table(const AotShapeTable *t, unsigned trials) {
         unsigned extras = 0;
         if (dp & 0xff) extras |= AOT_X_DL;
         if (is_branch(op) && (uint16_t)cpu->pc != (uint16_t)(pc16 + 2u)) extras |= AOT_X_TAKEN;
-        if (mask & AOT_X_CROSS) {
+        if ((mask & AOT_X_CROSS) && (is_branch(op) || op == 0x80)) {
+            /* E mode: a taken branch onto another page; the target is computed from the operand like the core does */
+            if (e && ((is_branch(op) && (extras & AOT_X_TAKEN)) || op == 0x80) &&
+                (uint8_t)((uint16_t)(pc16 + 2u) >> 8) != (uint8_t)((uint16_t)(pc16 + 2u + (int8_t)r.code[1]) >> 8)) extras |= AOT_X_CROSS;
+        } else if (mask & AOT_X_CROSS) {
             int base;
             int idx;
             if ((op & 0x1f) == 0x11) {
@@ -170,7 +176,8 @@ int main(void) {
         const unsigned mk = t->mask[op][mode];
         if ((mk & AOT_X_TAKEN) && !is_branch(op)) { printf("    FAIL: op %02x TAKEN\n", op); fails++; }
         if (is_branch(op) && op != 0x80 && !(mk & AOT_X_TAKEN)) { printf("    FAIL: branch %02x lacks TAKEN\n", op); fails++; }
-        if ((mk & AOT_X_CROSS) && !((op & 0x1f) == 0x11 || (op & 0x1f) == 0x19 || op == 0xbe || (op & 0x1f) == 0x1d || (op & 0x1f) == 0x1e || (op & 0x1f) == 0x1c || op == 0xbc)) { printf("    FAIL: op %02x CROSS\n", op); fails++; }
+        if ((is_branch(op) || op == 0x80) && ((mk & AOT_X_CROSS) != 0) != (mode == 0)) { printf("    FAIL: branch %02x mode %u CROSS mask %u (only E mode has the page-cross cycle)\n", op, mode, mk & AOT_X_CROSS); fails++; }
+        if ((mk & AOT_X_CROSS) && !(is_branch(op) || op == 0x80 || (op & 0x1f) == 0x11 || (op & 0x1f) == 0x19 || op == 0xbe || (op & 0x1f) == 0x1d || (op & 0x1f) == 0x1e || (op & 0x1f) == 0x1c || op == 0xbc)) { printf("    FAIL: op %02x CROSS\n", op); fails++; }
     }
 
     printf("a changed sequence is caught\n");
