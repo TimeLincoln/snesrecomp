@@ -29,6 +29,7 @@ uint64_t halt_shape_hash(uint64_t h, const HaltShape *s) {
     const HaltNative *n = &s->native;
     const uint64_t w[] = { n->vdisp_normal, n->vdisp_overscan, n->vdisp_live, n->field_lines, n->interlace_extra_line, n->short_line_field, n->hdma_below_vdisp, n->needs_active, n->needs_enabled };
     for (unsigned i = 0; i < sizeof w / sizeof *w; i++) h = shape_hash_mix(h, w[i]);
+    if (n->vdisp_latch_line0) h = shape_hash_mix(h, 0x1a7c800000ull + n->vdisp_latch_line0);   /* only when set: the other models keep their hash */
   }
   return h;
 }
@@ -82,13 +83,13 @@ static const HaltShape s_fpga[4] = { ROWS(0, HALT_PUBLISH_CYCLE_END, 526, 1, 24,
  *   channel is enabled (InitHdmaChannels :109-178). The init event delays a pending general DMA start: it sets _dmaStartDelay, consumed by one ProcessPendingTransfers call: the old core's 2 x 6 rule
  *   (measured from MesenCE per the old core's note) is kept: init_event_cycles 2 x 6.
  *  PPU counter: 262 lines, 263 on the interlaced field whose odd-frame flag is 0 (SnesPpu.cpp:558-574, evaluated at line 0); line 240 of the odd frame is 1360 in non-interlace (:409); vdisp 225/240 from
- *   $2133.2 as latched at the end of line 0 (:412-421, :587), not as written (bsnes) and not at 225 (the old core): vdisp_live 0 with the latch point a GAP. */
+ *   $2133.2 as latched at the end of line 0 (:412-421, :587), not as written (bsnes) and not at the V-blank line (the old core): vdisp_live 0, vdisp_latch_line0 1. */
 static HaltShape s_mesence[4];
 static int s_mesence_built;
 static void build_mesence(void) {
   if (s_mesence_built) return;
   memcpy(s_mesence, s_bsnes, sizeof s_bsnes);
-  for (unsigned i = 0; i < 4; i++) { s_mesence[i].native_seen_read_lead = 0; s_mesence[i].native.vdisp_live = 0; }
+  for (unsigned i = 0; i < 4; i++) { s_mesence[i].native_seen_read_lead = 0; s_mesence[i].native.vdisp_live = 0; s_mesence[i].native.vdisp_latch_line0 = 1; }   /* gap 8: SnesPpu.cpp:412-421,587 */
   s_mesence[0].native_publish_rule = HALT_PUBLISH_AT_POINT;
   s_mesence[1].init_event_cycles = 2; s_mesence[1].init_event_cycle_clocks = 6;
   s_mesence_built = 1;
@@ -171,6 +172,9 @@ uint32_t halt_shape_native_line_clocks(const HaltShape *s, uint32_t v, int field
 }
 uint32_t halt_shape_native_field_lines(const HaltShape *s, int field, int interlace) {
   return s->native.field_lines + (interlace && !field ? s->native.interlace_extra_line : 0u);
+}
+uint32_t halt_shape_vdisp_for(const HaltShape *s, int live, int at_line0_end, int at_start) {
+  return halt_shape_vdisp(s, s->native.vdisp_latch_line0 ? at_line0_end : s->native.vdisp_live ? live : at_start);
 }
 uint32_t halt_shape_vdisp(const HaltShape *s, int overscan) { return overscan ? s->native.vdisp_overscan : s->native.vdisp_normal; }
 int halt_shape_hdma_line_on(const HaltShape *s, uint32_t v, int overscan, int active) {

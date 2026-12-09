@@ -27,6 +27,7 @@ typedef struct HaltNative {
   uint8_t hdma_below_vdisp;                /* the HDMA line request exists only on lines < vdisp (cpu/timing.cpp:116-119) */
   uint8_t needs_active;                    /* HDMA line: raised only when a channel is enabled and not completed at the trigger (timing.cpp:72-75) */
   uint8_t needs_enabled;                   /* HDMA init: raised only when a channel is enabled at the trigger (timing.cpp:64-69) */
+  uint8_t vdisp_latch_line0;               /* 1: vdisp is the register as it is when line 0 ENDS, for the whole field (MesenCE SnesPpu.cpp:412-421, 587); 0: live or latched at the V-blank line (vdisp_live). Hashed only when set */
 } HaltNative;
 
 typedef struct HaltShape {
@@ -61,6 +62,8 @@ typedef struct HaltShape {
 uint32_t halt_shape_native_line_clocks(const HaltShape *s, uint32_t v, int field, int interlace);
 uint32_t halt_shape_native_field_lines(const HaltShape *s, int field, int interlace);
 uint32_t halt_shape_vdisp(const HaltShape *s, int overscan);
+/* The first V-blank line the model uses, from the overscan bit as of three moments: now (the last write), the end of line 0, the start of the V-blank line: latch_line0 takes the second, vdisp_live the first, else the third. */
+uint32_t halt_shape_vdisp_for(const HaltShape *s, int overscan_live, int overscan_at_line0_end, int overscan_at_vdisp_start);
 int halt_shape_hdma_line_on(const HaltShape *s, uint32_t v, int overscan, int active);   /* is an HDMA line request raised on line v with `active` channels at the trigger */
 int halt_shape_hdma_init_on(const HaltShape *s, uint32_t v, int enabled);                /* is the HDMA init request raised on line v with `enabled` channels at the trigger */
 

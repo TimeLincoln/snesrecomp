@@ -160,6 +160,16 @@ int main(void) {
     CHECK(halt_shape_native_field_lines(r, 0, 0) == 262 && halt_shape_native_field_lines(r, 1, 0) == 262 && halt_shape_native_field_lines(r, 0, 1) == 263 && halt_shape_native_field_lines(r, 1, 1) == 262, "262 lines, 263 on the interlaced field 0 (SnesPpu.cpp:558-574)");
     CHECK(halt_shape_native_line_clocks(r, 240, 1, 0) == 1360 && halt_shape_native_line_clocks(r, 240, 0, 0) == 1364 && halt_shape_native_line_clocks(r, 240, 1, 1) == 1364 && halt_shape_native_line_clocks(r, 239, 1, 0) == 1364, "short line only on 240, odd frame, non-interlace");
     CHECK(halt_shape_vdisp(r, 0) == 225 && halt_shape_vdisp(r, 1) == 240 && !r->native.vdisp_live, "vdisp 225/240, latched (SnesPpu.cpp:412-421,587)");
+    /* gap 8: which value of $2133.2 decides the first V-blank line. MesenCE: UpdateNmiScanline runs when line 0 ends (SnesPpu.cpp:412-421, 587): _vblankStartScanline = OverscanMode then, for the whole
+     * field; a write later in the field changes nothing until the next line 0. bsnes: the register as last written (live). */
+    { unsigned nb; const HaltShape *bs = halt_shape_find(scpu_halt_shapes(SHAPE_REF_BSNES, &nb), nb, HALT_ROLE_REFRESH);
+      for (unsigned it = 0; it < 4000; it++) {
+        const int at_line0_end = (int)rnd(2), at_vdisp_start = (int)rnd(2), live = (int)rnd(2);
+        const uint32_t sim = at_line0_end ? 240 : 225;                                             /* the transcription: the latch at the end of line 0 */
+        CHECK(halt_shape_vdisp_for(r, live, at_line0_end, at_vdisp_start) == sim, "mesence vdisp: line-0 latch %d live %d start %d", at_line0_end, live, at_vdisp_start);
+        CHECK(halt_shape_vdisp_for(bs, live, at_line0_end, at_vdisp_start) == (live ? 240u : 225u), "bsnes vdisp follows the register as written");
+      }
+      CHECK(r->native.vdisp_latch_line0 == 1 && bs->native.vdisp_latch_line0 == 0, "vdisp_latch_line0: mesence 1, bsnes 0"); }
     CHECK(halt_shape_hdma_line_on(ln, 224, 0, 1) && !halt_shape_hdma_line_on(ln, 225, 0, 1) && !halt_shape_hdma_line_on(ln, 100, 0, 0), "HDMA line: before vblank and only with an active channel (:235-242, SnesDmaController.cpp:364-371)");
     CHECK(halt_shape_hdma_init_on(in, 0, 1) && !halt_shape_hdma_init_on(in, 0, 0) && !halt_shape_hdma_init_on(in, 1, 1), "HDMA init: line 0 with a channel enabled");
   }
