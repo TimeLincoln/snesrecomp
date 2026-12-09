@@ -3,9 +3,11 @@
  *   - lines and fields from the timing model's halt table native rows (halt_shape_native_line_clocks / _field_lines: line length, the
  *     short line, the interlace extra line) and the first V-blank line (halt_shape_vdisp_for over the overscan bit as written live, as at
  *     the end of line 0, as at the start of the first possible V-blank line);
- *   - catch_up(T) renders the lines that end at or before T (ppu_runLineState for the displayed lines) and runs the leaf's line-start calls
- *     (ppu_checkOverscan at the first possible V-blank line, ppu_handleVblank at the V-blank line); each line is one log entry (the
- *     account: the frontier is the last line end);
+ *   - catch_up(T) takes each displayed line's state (ppu_runLineState) once T passes the model's line render point (SCPU_E_LINE_RENDER, user
+ *     ruling 2026-12-09: bsnes at 512 clocks into the line; the per-dot models at their first pixel, flagged approximate), so a write at a
+ *     clock <= the point reaches the line; it ends the lines that end at or before T and runs the leaf's line-start calls (ppu_checkOverscan
+ *     at the first possible V-blank line, ppu_handleVblank at the V-blank line); each line is one log entry (the account: the frontier is
+ *     the last line end);
  *   - register accesses go to the leaf at the access's clock after a catch-up to it; $2137 latches through the leaf's latch hook with
  *     the dot from the S-CPU event table's latch rows.
  * The leaf's context is a Snes struct used only as that (ppu pointer, ppuLatch, hPos/vPos set from the beam before each access).
@@ -36,6 +38,8 @@ typedef struct CorePpu {
   uint32_t vdisp;            /* the field's first V-blank line, once decided */
   uint64_t vbl_start;        /* the clock the field's V-blank line started, UINT64_MAX before it */
   uint64_t prev_vbl_start, field_start;   /* the previous field's, and the clock the current field started */
+  uint32_t render_point;     /* the model's line render point (SCPU_E_LINE_RENDER), clocks from the line start */
+  uint8_t rendered;          /* the line `at` has had its state taken */
 } CorePpu;
 
 int core_ppu_init(CorePpu *p, const ShapeModel *model);

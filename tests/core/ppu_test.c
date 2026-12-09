@@ -45,6 +45,37 @@ static void test_beam(const char *model) {
   core_ppu_free(p); free(p);
 }
 
+/* The line render point (user ruling 2026-12-09: from the model, SCPU_E_LINE_RENDER): a PPU register write at clock t of a displayed line v
+ * reaches line v's state when t <= the line's start + the row's due, else the next line's. Observed through the leaf's write journal
+ * (ppu_wlog_position: the line a write made now belongs to, = the last line whose state was taken + 1). Writes swept around the point on
+ * lines 2..vdisp-2, through core_ppu_write at the write's clock. */
+static void test_render_point(const char *model) {
+  const ShapeModel *m = shape_model_find(model);
+  const ShapeRef ref = shape_ref_parse(m->name, SHAPE_REF_BSNES);
+  const DevEntry *r = dev_entry(scpu_event_table_model(ref), SCPU_E_LINE_RENDER);
+  CHECK(r && r->anchor == DEV_A_LINE_START);
+  if (!r) return;
+  CorePpu *p = calloc(1, sizeof *p);
+  CHECK(core_ppu_init(p, m));
+  const uint32_t vdisp = core_ppu_vdisp(p);
+  unsigned bad = 0, n = 0;
+  for (uint32_t v = 2; v + 2 < vdisp; v += 7) {   /* from line 2: line 1 is the first whose state a fresh PPU takes */
+    CoreBeam b; uint64_t t = 0;
+    for (;;) { core_ppu_beam_at(p, t, &b); if (b.v == v) break; t = b.line_start + b.line_len; }
+    static const int k_off[] = { -40, -4, -1, 0, 1, 4, 40 };
+    for (unsigned k = 0; k < sizeof k_off / sizeof k_off[0]; k++) {
+      const uint64_t at = b.line_start + (uint64_t)((int64_t)r->due + k_off[k]);
+      core_ppu_write(p, 0x00, 0x0f, at);
+      int16_t line = 0; ppu_wlog_position(NULL, &line);
+      const int want = (int)v + (k_off[k] > 0);
+      n++;
+      if (line != want) if (bad++ < 4) fprintf(stderr, "  [%s] write at line %u h %d (render point %d): filed on line %d, want %d\n", model, v, r->due + k_off[k], r->due, line, want);
+    }
+  }
+  CHECK(bad == 0 && n > 100);
+  core_ppu_free(p); free(p);
+}
+
 /* a tiny assembler */
 typedef struct Asm { uint8_t b[128]; unsigned n; } Asm;
 static void e1(Asm *a, uint8_t x) { a->b[a->n++] = x; }
@@ -128,7 +159,7 @@ static void test_registers(const char *model) {
 int main(void) {
   shape_models_register_builtins();
   static const char *models[] = { "bsnes", "fpga", "mesence" };
-  for (unsigned i = 0; i < 3; i++) { test_beam(models[i]); test_registers(models[i]); }
+  for (unsigned i = 0; i < 3; i++) { test_beam(models[i]); test_registers(models[i]); test_render_point(models[i]); }
   if (g_fail) { fprintf(stderr, "core ppu: %d failures\n", g_fail); return 1; }
   printf("core ppu: ok\n"); return 0;
 }

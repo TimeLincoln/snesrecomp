@@ -36,16 +36,26 @@ static void set_ctx_beam(CorePpu *p, const CoreBeam *b, uint64_t t) {
   g_snes = p->ctx;
 }
 
-/* the line `p->at` ends: render it, step to the next line, run the leaf's line-start calls there */
+/* the line `p->at` reaches the model's render point: the leaf takes its state (sprites, windows; pixels are the host's, PpuBeginDrawing, as in the
+ * old core) for a displayed line */
+static void render_line(CorePpu *p) {
+  const CoreBeam b = p->at;
+  p->rendered = 1;
+  if (b.v < 1 || b.v >= core_ppu_vdisp(p) || !p->ppu) return;
+  set_ctx_beam(p, &b, b.line_start + p->render_point);
+  ppu_runLineState(p->ppu, (int)b.v);
+}
+/* the line `p->at` ends: step to the next line, run the leaf's line-start calls there */
 static void end_line(CorePpu *p) {
   const CoreBeam b = p->at;
+  if (!p->rendered) render_line(p);
   set_ctx_beam(p, &b, b.line_start);
   if (b.v == 0) p->ov_line0 = (uint8_t)live_overscan(p);
-  if (b.v >= 1 && b.v < core_ppu_vdisp(p) && p->ppu) ppu_runLineState(p->ppu, (int)b.v);   /* the line's state (sprites, windows); pixels are the host's (PpuBeginDrawing), as in the old core */
   QmEntry e = { b.line_start, b.line_len, 0, b.v, b.field, QM_PART_PPU, QM_PART_PPU, 0 };
   core_log_append(&p->log, &e);
   core_log_trim(&p->log);
   next_line(p, &p->at);
+  p->rendered = 0;
   const uint32_t v = p->at.v;
   set_ctx_beam(p, &p->at, p->at.line_start);
   if (v == 0) { p->vdisp_known = 0; p->prev_vbl_start = p->vbl_start; p->vbl_start = UINT64_MAX; p->field_start = p->at.line_start; }
@@ -57,8 +67,14 @@ static void end_line(CorePpu *p) {
   if (p->vdisp_known && v == p->vdisp) { p->vbl_start = p->at.line_start; if (p->ppu) ppu_handleVblank(p->ppu); }
 }
 
+/* A write at the render point itself still reaches the line (SCPU_E_LINE_RENDER: writes at clocks <= line start + due): the state is taken once
+ * the target passes the point. */
 uint64_t core_ppu_catch_up(CorePpu *p, uint64_t T) {
-  while (p->at.line_start + p->at.line_len <= T) end_line(p);
+  for (;;) {
+    if (!p->rendered && p->at.line_start + p->render_point < T) render_line(p);
+    if (p->at.line_start + p->at.line_len > T) break;
+    end_line(p);
+  }
   core_part_sync(&p->part, &p->log);
   return core_log_frontier(&p->log);
 }
@@ -108,7 +124,9 @@ int core_ppu_init(CorePpu *p, const ShapeModel *model) {
   const HaltShape *hs = scpu_halt_shapes(p->ref, &n);
   p->lines = hs ? halt_shape_find(hs, n, HALT_ROLE_REFRESH) : NULL;
   p->ev = scpu_event_table_model(p->ref);
-  if (!p->lines || !p->ev) { core_fail("PPU: the model has no line rows"); return 0; }
+  const DevEntry *rp = p->ev ? dev_entry(p->ev, SCPU_E_LINE_RENDER) : NULL;
+  if (!p->lines || !rp) { core_fail("PPU: the model has no line rows"); return 0; }
+  p->render_point = (uint32_t)rp->due;
   p->ppu = ppu_init();
   p->ctx = calloc(1, sizeof *p->ctx);
   if (!p->ppu || !p->ctx) return 0;
