@@ -1026,6 +1026,7 @@ int main(void) {
       sa1_destroy(chip);
       chip = boot(bwram, 0x7e0000);
       chip->cpu->i = false;
+      chip->cpu->e = false;                  /* native mode: four pushes (PB too); the emulation-mode entry stacks three and takes 7 */
       io_write_sa1(chip, 0x220a, 0x80);
       sa1_cpu_write(chip, 0, 0x2200, 0x80);
       uint64_t t = 0, entry = 0;
