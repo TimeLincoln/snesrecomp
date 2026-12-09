@@ -1379,6 +1379,7 @@ fn analyze(
         HashMap<(u32, u8, u8), Vec<(u8, u8)>>,
         HashMap<u32, String>,
         HashMap<u32, i32>,
+        BTreeMap<VariantKey, Arc<FunctionDecodeGraph>>,
     ),
     String,
 > {
@@ -1407,6 +1408,8 @@ fn analyze(
     for _round in 1..=128 {
         let mut pending = inputs.roots.clone();
         let mut nodes = BTreeMap::new();
+        // `--decode-graph`: the graph each node's summary was made from (the emitted decode).
+        let mut graphs: BTreeMap<VariantKey, Arc<FunctionDecodeGraph>> = BTreeMap::new();
         let mut round_exact = BTreeMap::new();
         let mut round_sets = BTreeMap::new();
         let mut round_equations = BTreeMap::new();
@@ -1476,6 +1479,7 @@ fn analyze(
                 cache.get_or_decode_local(rom, bank, pc, key.m, key.x, end, &env)
             }));
             let Ok(mut graph) = decoded else {
+                graphs.insert(key, Arc::new(FunctionDecodeGraph::default()));
                 nodes.insert(
                     key,
                     NodeSummary {
@@ -1618,6 +1622,7 @@ fn analyze(
             // itself and no dynamic or unresolved edge. Its demands and extent replace the truncated ones, so the
             // callees of the continuation get nodes of their own.
             let mut summary = summary;
+            let mut emitted_graph = graph.clone();
             if inputs.unproven_calls
                 && summary.disposition == "aot_eligible"
                 && summary.reasons.iter().any(|r| r == "unproven_callee_exit")
@@ -1643,6 +1648,7 @@ fn analyze(
                         && probe.unresolved_indirects.is_empty()
                         && probe.suppressed_indirect_calls.is_empty();
                     if clean {
+                        emitted_graph = Arc::new(probe.clone());
                         summary.demands = ps.demands;
                         summary.instruction_count = ps.instruction_count;
                         summary.min_pc24 = ps.min_pc24;
@@ -1756,6 +1762,7 @@ fn analyze(
                     }
                 }
             }
+            graphs.insert(key, emitted_graph);
             nodes.insert(key, summary);
         }
 
@@ -1980,7 +1987,7 @@ fn analyze(
                     );
                 }
             }
-            return Ok((nodes, active_exact, active_sets, helpers, inline_args));
+            return Ok((nodes, active_exact, active_sets, helpers, inline_args, graphs));
         }
     }
     Err("program analysis failed to converge within 128 rounds".to_string())
@@ -2036,6 +2043,66 @@ fn manifest_json(
             ).collect::<BTreeMap<_, _>>(),
         },
     })
+}
+
+/// `--decode-graph FILE` (additive; the manifest is unchanged): the exact per-instruction decode of every manifest node, the graph its
+/// summary was made from, for the new compiler's front end (one decoder). Per instruction: decode key (pc24, M, X, PHP/PLP stack), opcode,
+/// mnemonic, mode, length, the instruction's bytes (through reloc regions, so RAM images too), successors (decode keys), the constant-Z
+/// fold ("jump" / "fall" / null), dispatch annotations and terminal_jsr. A node the decoder gave up on has no entry graph (empty insns).
+/// E is not tracked here: the analyzer decodes in native mode; the front end derives E (designs/frontend.md 1.2).
+fn decode_graph_json(
+    graphs: &BTreeMap<VariantKey, Arc<FunctionDecodeGraph>>,
+    rom: &[u8],
+    mapping: RomMapping,
+    reloc: &[snesrecomp_analyzer::rom::RelocRegion],
+) -> Value {
+    let dkey = |k: &snesrecomp_analyzer::decoder::DecodeKey| {
+        json!({"pc24": k.pc & 0xFFFFFF, "m": k.m, "x": k.x,
+               "p_stack": k.p_stack.iter().map(|&(m, x)| json!([m, x])).collect::<Vec<_>>()})
+    };
+    let mut nodes = Map::new();
+    for (key, graph) in graphs {
+        let folds: HashMap<u32, &str> = graph
+            .const_z_folds
+            .iter()
+            .map(|f| (f.branch_pc24 & 0xFFFFFF, f.taken_kind.as_str()))
+            .collect();
+        let insns: Vec<Value> = graph
+            .insns()
+            .iter()
+            .map(|d| {
+                let i = &d.insn;
+                let pc24 = i.addr & 0xFFFFFF;
+                let off = addr_to_rom_offset(mapping, pc24 >> 16, pc24 & 0xFFFF, reloc);
+                let bytes: String = rom[off..off + i.length as usize].iter().map(|b| format!("{b:02x}")).collect();
+                json!({
+                    "pc24": pc24, "m": d.key.m, "x": d.key.x,
+                    "p_stack": d.key.p_stack.iter().map(|&(m, x)| json!([m, x])).collect::<Vec<_>>(),
+                    "opcode": i.opcode, "mnem": i.mnem, "mode": i.mode.as_str(), "length": i.length, "bytes": bytes,
+                    "successors": d.successors.iter().map(dkey).collect::<Vec<_>>(),
+                    "const_z_fold": folds.get(&pc24).copied(),
+                    "dispatch_kind": i.dispatch_kind,
+                    "dispatch_entries": i.dispatch_entries,
+                    "dispatch_local_goto": i.dispatch_local_goto,
+                    "dispatch_call": i.dispatch_call,
+                    "dispatch_runtime": i.dispatch_runtime,
+                    "terminal_jsr": i.terminal_jsr,
+                })
+            })
+            .collect();
+        nodes.insert(
+            key.manifest_key(),
+            json!({
+                "entry": key.json(),
+                "insns": insns,
+                "boundary_exits": graph.boundary_exits.iter().map(|(site, k)| json!({"site": site & 0xFFFFFF, "target": dkey(k)})).collect::<Vec<_>>(),
+                "unknown_callee_exit_sites": graph.unknown_callee_exit_sites.iter()
+                    .map(|&(site, target, m, x)| json!({"site": site & 0xFFFFFF, "target": target & 0xFFFFFF, "m": m, "x": x}))
+                    .collect::<Vec<_>>(),
+            }),
+        );
+    }
+    json!({"format_version": 1, "nodes": nodes})
 }
 
 fn parse_root(value: &str) -> Result<VariantKey, String> {
@@ -2122,9 +2189,13 @@ fn main() {
     inputs
         .roots
         .retain(|key| !inputs.force_lle.contains(&key.pc24));
-    let (nodes, exact, sets, helpers, inline_args) =
+    let (nodes, exact, sets, helpers, inline_args, graphs) =
         analyze(&inputs, &rom, max_insns, max_nodes).expect("native analysis");
     let manifest = manifest_json(&inputs, &nodes, &exact, &sets, &helpers, &inline_args);
+    if let Some(path) = arg_value(&args, "--decode-graph") {
+        let graph = decode_graph_json(&graphs, &rom, mapping, &inputs.reloc_regions);
+        fs::write(&path, serde_json::to_string(&graph).expect("serialize decode graph") + "\n").expect("write decode graph");
+    }
     let text = serde_json::to_string_pretty(&manifest).expect("serialize manifest") + "\n";
     fs::write(&manifest_path, text).expect("write manifest");
     let edge_count: usize = nodes.values().map(|node| node.demands.len()).sum();
@@ -2153,6 +2224,39 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decode_graph_json_lists_every_decoded_instruction() {
+        // REP #$20; LDA #$1234; BNE +1 (folded: Z is known clear); NOP (dead); RTS
+        let mut rom = vec![0u8; 0x8000];
+        rom[..9].copy_from_slice(&[0xC2, 0x20, 0xA9, 0x34, 0x12, 0xD0, 0x01, 0xEA, 0x60]);
+        let env = DecodeEnv {
+            stop_on_unknown_callee_exit: true,
+            ..DecodeEnv::default()
+        };
+        let graph = decode_function(&rom, 0, 0x8000, 1, 1, None, &env);
+        let key = VariantKey::new(0x8000, 1, 1);
+        let graphs = BTreeMap::from([(key, Arc::new(graph.clone()))]);
+        let v = decode_graph_json(&graphs, &rom, RomMapping::LoRom, &[]);
+        assert_eq!(v["format_version"], 1);
+        let node = &v["nodes"]["008000:M1X1"];
+        assert_eq!(node["entry"], json!({"pc24": 0x8000, "m": 1, "x": 1}));
+        let insns = node["insns"].as_array().unwrap();
+        assert_eq!(insns.len(), graph.len());
+        let at = |pc: u32| insns.iter().find(|i| i["pc24"] == pc).unwrap();
+        assert_eq!(at(0x8000)["opcode"], 0xC2);
+        assert_eq!(at(0x8000)["bytes"], "c220");
+        assert_eq!(at(0x8002)["m"], 0);
+        assert_eq!(at(0x8002)["length"], 3);
+        assert_eq!(at(0x8002)["bytes"], "a93412");
+        assert_eq!(at(0x8002)["successors"], json!([{"pc24": 0x8005, "m": 0, "x": 1, "p_stack": []}]));
+        let bne = at(0x8005);
+        assert_eq!(bne["const_z_fold"], "jump");
+        assert_eq!(bne["successors"], json!([{"pc24": 0x8008, "m": 0, "x": 1, "p_stack": []}]));
+        assert!(insns.iter().all(|i| i["pc24"] != 0x8007));
+        assert_eq!(at(0x8008)["mnem"], "RTS");
+        assert_eq!(at(0x8008)["successors"], json!([]));
+    }
 
     #[test]
     fn nonterminal_call_leaf_is_not_aot_safe() {
@@ -2430,7 +2534,7 @@ mod tests {
                 },
             );
         }
-        let (nodes, exact, sets, _, _) = analyze(&inputs, &rom, 32, 32)
+        let (nodes, exact, sets, _, _, _) = analyze(&inputs, &rom, 32, 32)
             .expect("closed recursive no-return component must converge");
         assert!(nodes.contains_key(&VariantKey::new(0x008100, 0, 0)));
         assert!(!exact.contains_key(&(0x008000, 0, 0)));
@@ -2465,7 +2569,7 @@ mod tests {
             roots: BTreeSet::from([VariantKey::new(0x008000, 0, 0)]),
             ..Inputs::default()
         };
-        let (_, exact, sets, _, _) = analyze(&inputs, &rom, 32, 32).expect("returning SCC");
+        let (_, exact, sets, _, _, _) = analyze(&inputs, &rom, 32, 32).expect("returning SCC");
         for pc in [0x008000, 0x008100] {
             assert_eq!(exact.get(&(pc, 0, 0)), Some(&(0, 0)));
             assert!(!sets.contains_key(&(pc, 0, 0)));
