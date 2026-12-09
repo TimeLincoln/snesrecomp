@@ -141,7 +141,7 @@ static inline void ce_begin(CeCtx *x, uint32_t key, unsigned extras, uint32_t pc
 #endif
   CoreScpu *c = x->c;
   x->key = key; x->extras = (uint8_t)extras; x->pc24 = pc24; x->i_start = x->cpu->i;
-  c->nrec = 0; c->nacc = 0; c->last_pc24 = pc24;
+  c->nrec = 0; c->nacc = 0; c->npred = 0; c->last_pc24 = pc24;   /* as core_scpu_step's step start: the access clocks' halt predictions are per step */
   if (!x->merged) { c->step_sched = x->s; c->step_start = core_log_clock(&c->log); c->step_key = key; c->step_extras = extras; c->stepping = 1; }
 }
 /* An extra known only after an access of the member (the (dp),Y page cross after its pointer read). */

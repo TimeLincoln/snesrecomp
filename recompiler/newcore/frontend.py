@@ -152,11 +152,18 @@ def _report(rom: bytes, off: int, manifest: dict, prog: fp.Program, table: bt.Bl
 def run(rom_path: str, cfg_dir: str, out_dir: str, *, symbol: str = "g_block_table", ram_images: bool = True, build_analyzer: bool = True,
         analyzer: Optional[str] = None) -> dict:
     """The whole front end on one ROM; writes OUT/block_table.c and OUT/report.json, returns the report."""
+    return build(rom_path, cfg_dir, out_dir, symbol=symbol, ram_images=ram_images, build_analyzer=build_analyzer, analyzer=analyzer)[0]
+
+
+def build(rom_path: str, cfg_dir: str, out_dir: str, *, symbol: str = "g_block_table", ram_images: bool = True, build_analyzer: bool = True,
+          analyzer: Optional[str] = None, analyzer_args: Optional[List[str]] = None):
+    """run(), returning (report, program, facts, directives): what the emitter needs (tools/newcore_build.py). analyzer_args: extra analyzer
+    options (e.g. --all-cfg-roots, --unproven-calls), passed through."""
     with open(rom_path, "rb") as fh:
         rom = strip_copier_header(fh.read())
     os.makedirs(out_dir, exist_ok=True)
     exe = analyzer or locate_analyzer(build=build_analyzer)
-    manifest, graph, _ = run_analyzer(exe, rom_path, cfg_dir, out_dir, ram_images)
+    manifest, graph, _ = run_analyzer(exe, rom_path, cfg_dir, out_dir, ram_images, analyzer_args)
     off = vector_table_offset(rom)
     if off + 0x20 > len(rom):
         raise ValueError(f"the ROM ends before its vector table at 0x{off:X}")
@@ -171,7 +178,7 @@ def run(rom_path: str, cfg_dir: str, out_dir: str, *, symbol: str = "g_block_tab
     with open(os.path.join(out_dir, "report.json"), "w") as fh:
         json.dump(rep, fh, indent=1, sort_keys=True)
         fh.write("\n")
-    return rep
+    return rep, prog, facts, d
 
 
 def main(argv: Optional[List[str]] = None) -> int:

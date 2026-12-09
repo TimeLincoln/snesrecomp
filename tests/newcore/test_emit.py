@@ -108,3 +108,63 @@ def test_live_operand_sites(tmp_path, facts):
     assert [i for i, v in enumerate(live) if v.strip() == "1"] == [5, 6]
     with pytest.raises(ValueError):
         emit.emit_module(prog, facts, emit.EmitOptions(name="ce_l", rom_ranges=rom, live_pcs=frozenset({0x8000})))         # CLC
+
+
+def _functions(c: str) -> dict:
+    """The module's code functions (name -> text up to the next one): the parts and the router."""
+    starts = [(m.start(), m.group(1)) for m in re.finditer(r"^int (\w+)\(CeCtx \*x, uint32_t label\) \{$", c, re.M)]
+    return {name: c[s:(starts[i + 1][0] if i + 1 < len(starts) else len(c))] for i, (s, name) in enumerate(starts)}
+
+
+def _split_module(tmp, facts, **opts):
+    man, graph = synth.analyze_with_graph(tmp, synth.lorom(CODE))
+    prog = fp.build_program(man, graph, facts, vectors=fp.Vectors(reset=0x8000))
+    return prog, emit.emit_module(prog, facts, emit.EmitOptions(name="ce_s", **opts))
+
+
+@pytest.mark.skipif(synth.analyzer_path() is None, reason="needs the analyzer binary")
+@pytest.mark.skipif(shutil.which("gcc") is None, reason="needs gcc")
+def test_split_into_functions_gotos_stay_local(tmp_path, facts):
+    """A module is many C functions (parts of whole blocks, at most part_labels labels unless one variant is larger); every goto names a label of
+    its own function; a transfer to another part is a tail call; every label is in exactly one part and the router knows its part."""
+    prog, one = _split_module(tmp_path / "a", facts, part_labels=0)
+    _, tiny = _split_module(tmp_path / "b", facts, part_labels=1)
+    assert one.parts == 1 and tiny.parts == tiny.blocks and tiny.blocks > 1
+    for mod in (one, tiny):
+        fns = _functions(mod.c)
+        parts = {k: v for k, v in fns.items() if re.match(r"ce_s_p\d+$", k)}
+        assert len(parts) == mod.parts and "ce_s_run" in fns
+        seen = set()
+        for name, text in parts.items():
+            defined = set(int(n) for n in re.findall(r"^L(\d+): ", text, re.M))
+            assert defined and not defined & seen
+            seen |= defined
+            for t in re.findall(r"goto L(\d+);", text):
+                assert int(t) in defined, f"{name}: goto L{t} leaves the function"
+        assert seen == set(range(mod.labels))
+    assert tiny.cross > 0 and one.cross == 0 and "CE_TAIL(ce_s_p" in tiny.c
+    assert tiny.c.count("CE_EDGE(") == one.c.count("CE_EDGE(") == one.labels
+
+
+@pytest.mark.skipif(synth.analyzer_path() is None, reason="needs the analyzer binary")
+@pytest.mark.skipif(shutil.which("gcc") is None, reason="needs gcc")
+def test_shards_compile_and_link(tmp_path, facts):
+    """shards=N: the same module as N+1 translation units (the tables and the router, then the parts), compiled apart and linked as one shared
+    object exporting the module; the single text (Module.c) is their concatenation's equivalent."""
+    import subprocess
+    _, mod = _split_module(tmp_path / "a", facts, part_labels=1, shards=3)
+    assert len(mod.files) == 4 and mod.files[0][0] == "ce_s.c" and all(n.startswith("ce_s_part") for n, _ in mod.files[1:])
+    inc = [f"-I{os.path.join(ROOT, 'runner', 'src', d)}" for d in ("snes", "snes/queue", "core")]
+    objs = []
+    for name, text in mod.files:
+        (tmp_path / name).write_text(text)
+        o = str(tmp_path / (name + ".o"))
+        subprocess.run(["gcc", "-std=c11", "-fPIC", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-label", "-DSNESRECOMP_NEW_CORE",
+                        *inc, "-c", str(tmp_path / name), "-o", o], check=True)
+        objs.append(o)
+    so = str(tmp_path / "m.so")
+    subprocess.run(["gcc", "-shared", *objs, "-o", so], check=True)
+    syms = subprocess.run(["nm", "-D", "--defined-only", so], capture_output=True, text=True, check=True).stdout.split()
+    assert "ce_s" in syms
+    _, again = _split_module(tmp_path / "b", facts, part_labels=1, shards=3)
+    assert again.files == mod.files

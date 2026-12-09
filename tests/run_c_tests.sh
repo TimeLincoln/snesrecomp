@@ -1060,6 +1060,19 @@ for t in board ppu irq apu state halt_predict run; do
         "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_${t}_test" $GC_SECTIONS_LINKER $STUB_WINS "$RLIB_CORE" -lm
     "$OUT/core_${t}_test"
 done
+# the compiled tier's glue (core_compiled.c) comes from the runner library alone: no core source on the command line
+"$CC" -ffunction-sections -fdata-sections $CORE_CFLAGS "$ROOT/tests/core/compiled_link_test.c" -o "$OUT/core_compiled_link_test" $GC_SECTIONS_LINKER "$RLIB_CORE" -lm
+"$OUT/core_compiled_link_test"
+# the runner entry with the compiled tier: a synthetic ROM through tools/newcore_build.py (analyzer, front end, emitter, gcc -shared), loaded and run
+# against the interpreted run (-rdynamic: the module resolves the glue in the harness)
+"$CC" -ffunction-sections -fdata-sections $CORE_CFLAGS -Wl,--export-dynamic-symbol='ce_*' -DIH_ROOT="\"$ROOT\"" -DRC_WORK="\"$OUT/run_compiled\"" -I "$ROOT/runner/src" -I "$ROOT/tests/dma" \
+    "$ROOT/tests/core/run_compiled_test.c" "$CORE_SRC"/core_*.c \
+    "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
+    "$SHP/shape_registry.c" "$SHP/dma_shape.c" "$SHP/scpu_dma_shapes.c" "$SHP/halt_shapes.c" "$SHP/bus_timing.c" "$SHP/dev_shape.c" "$SHP/scpu_timing.c" "$SHP/apu_timing.c" \
+    "$SHP/source_summary.c" "$SHP/device_use.c" "$SHP/fx3_shapes.c" "$SHP/fx3_dev_timing.c" \
+    "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" "$OUT/cpu_region_speed_copy.c" \
+    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_run_compiled_test" $GC_SECTIONS_LINKER $STUB_WINS "$RLIB_CORE" -lm -ldl
+"$OUT/core_run_compiled_test"
 
 echo "=== interp harness: conformance of the S-CPU (core_scpu on interp816) against the bsnes reference, every behavior x timing pair ==="
 IH_SRC="$ROOT/runner/src/core"; IH_SHP="$ROOT/runner/src/snes/shapes"

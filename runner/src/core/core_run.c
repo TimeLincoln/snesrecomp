@@ -1,6 +1,10 @@
 /* core_run.c: see core_run.h. Compiled only with SNESRECOMP_NEW_CORE. */
 #include "core_build.h"
 #ifdef SNESRECOMP_NEW_CORE
+#if defined(__unix__) || defined(__APPLE__)
+#include <dlfcn.h>
+#define CORE_RUN_DLOPEN 1
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include "core_run.h"
@@ -19,11 +23,12 @@ static void on_fail(const char *m) { if (!s_failed) snprintf(s_fail, sizeof s_fa
 #define FNV0 0xcbf29ce484222325ull
 static uint64_t fnv(uint64_t h, const void *p, size_t n) { const uint8_t *b = p; for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ull; return h; }
 
-/* the S-CPU log since the last call: hashed, the head kept, then trimmed (the run keeps memory bounded) */
-static void drain(CoreCursor *cur, CoreLog *log, CoreRunResult *r, unsigned want_head) {
+/* the S-CPU log since the last call: hashed, the head kept, written to `dump` when not NULL, then trimmed (the run keeps memory bounded) */
+static void drain(CoreCursor *cur, CoreLog *log, CoreRunResult *r, unsigned want_head, FILE *dump) {
   QmEntry e;
   while (core_cursor_next(cur, &e)) {
     if (r->nhead < want_head) r->head[r->nhead++] = e;
+    if (dump) fprintf(dump, "E %llu %llu %02x %06x %u\n", (unsigned long long)e.start, (unsigned long long)e.length, (unsigned)e.kind, (unsigned)e.arg, (unsigned)e.reserved);
     const uint64_t f[5] = { e.start, e.length, e.kind, e.arg, e.reserved };
     r->log_hash = fnv(r->log_hash, f, sizeof f);
     r->log_entries++;
@@ -31,6 +36,40 @@ static void drain(CoreCursor *cur, CoreLog *log, CoreRunResult *r, unsigned want
   core_log_trim(log);
 }
 static void drop_all(CoreCursor *cur, CoreLog *log) { QmEntry e; while (core_cursor_next(cur, &e)) {} core_log_trim(log); }
+
+/* what the run loop and the compiled tier's member-end hook share: the beam's line at the last step end (a field ends when it goes down) */
+typedef struct RunCtx {
+  const CoreRunOpts *o; CoreRunResult *r; CoreBoard *b; CoreScpu *c; CorePpu *p; CoreApu *a; CeCtx *x;
+  CoreCursor *cc, *pc, *ac; unsigned want_head;
+  uint32_t prev_v; int wrapped; FILE *dump;   /* dump: the field being dumped, else NULL */
+} RunCtx;
+
+static FILE *dump_of(const RunCtx *k) { return k->o->dump && k->o->dump_field == k->r->frames + 1 ? k->o->dump : NULL; }
+/* after every step (either tier): 1 when the beam entered the next field */
+static int step_end(RunCtx *k) {
+  CoreBeam bm; core_ppu_beam_at(k->p, core_log_clock(&k->c->log), &bm);
+  const int wrap = bm.v < k->prev_v;
+  k->prev_v = bm.v;
+  return wrap;
+}
+/* a field ended: the APU is brought along (bsnes syncs it every line; not observable, it bounds the leaf's port queue), the logs drained */
+static void field_end(RunCtx *k) {
+  CoreRunResult *r = k->r;
+  r->frames++;
+  CoreLinkAck ack; core_link_catch_up(&k->a->link, &k->a->part, core_log_clock(&k->c->log), &ack);
+  drain(k->cc, &k->c->log, r, k->want_head, NULL); drop_all(k->pc, &k->p->log); drop_all(k->ac, &k->a->log);
+  if (k->o->trace) fprintf(k->o->trace, "field %u entries %llu log %016llx wram %016llx\n", r->frames, (unsigned long long)r->log_entries,
+                           (unsigned long long)r->log_hash, (unsigned long long)fnv(FNV0, k->b->wram, sizeof k->b->wram));
+}
+/* the compiled tier's member end (CeCtx.hook): counted; a field end or a core_fail stops the module at the next edge */
+static void on_member(void *ctx, int phase, uint32_t pc24) {
+  RunCtx *k = ctx;
+  if (phase != CE_HOOK_END) return;
+  k->r->compiled_steps++;
+  if (k->dump && !k->x->merged) { fprintf(k->dump, "S c %06x\n", (unsigned)pc24); drain(k->cc, &k->c->log, k->r, k->want_head, k->dump); }
+  if (step_end(k)) k->wrapped = 1;
+  if (k->wrapped || s_failed) k->x->stop = 1;   /* ce_end_slow refreshes the limit after the hook: the next edge exits */
+}
 
 /* the old loader's header choice on a scratch context: map, ROM image (copier header removed, as loaded), SRAM size */
 static int load_cart(const uint8_t *rom, size_t len, CoreRunResult *r, uint8_t **img, uint32_t *img_size) {
@@ -73,26 +112,41 @@ int core_run_rom(const uint8_t *rom, size_t len, const CoreRunOpts *o, CoreRunRe
     core_board_attach_scpu(b, c); core_board_attach_ppu(b, p); core_board_attach_apu(b, a); core_board_attach_sched(b, s);
     CoreCursor cc, pc, ac; core_cursor_attach(&cc, &c->log); core_cursor_attach(&pc, &p->log); core_cursor_attach(&ac, &a->log);
     r->log_hash = FNV0;
-    const unsigned want_head = o->log_head < CORE_RUN_MAX_HEAD ? o->log_head : CORE_RUN_MAX_HEAD;
-    CoreBeam bm; core_ppu_beam_at(p, core_log_clock(&c->log), &bm);
-    uint32_t prev_v = bm.v;
+    RunCtx k = { o, r, b, c, p, a, NULL, &cc, &pc, &ac, o->log_head < CORE_RUN_MAX_HEAD ? o->log_head : CORE_RUN_MAX_HEAD, 0, 0, NULL };
+    step_end(&k);
+    if (o->module) {   /* the compiled tier: bound to the S-CPU (its bus wrapped for write tracking; the bridge on the S-CPU's member) */
+      k.x = calloc(1, sizeof *k.x);
+      if (!k.x || !ce_bind(k.x, o->module, s, &s->member[0], c)) { free(k.x); k.x = NULL; on_fail("compiled: the module could not be bound"); }
+      else { k.x->publish_blocks = o->merged != 0; k.x->hook = on_member; k.x->hook_ctx = &k; }
+    }
     while (r->frames < o->frames && !s_failed) {
-      core_scpu_step(s, &s->member[0], c);
-      r->steps++;
-      core_ppu_beam_at(p, core_log_clock(&c->log), &bm);
-      if (bm.v < prev_v) {   /* a field ended: the APU is brought along (bsnes syncs it every line; not observable, it bounds the leaf's port queue) */
-        r->frames++;
-        CoreLinkAck ack; core_link_catch_up(&a->link, &a->part, core_log_clock(&c->log), &ack);
-        drain(&cc, &c->log, r, want_head); drop_all(&pc, &p->log); drop_all(&ac, &a->log);
+      k.dump = dump_of(&k);
+      if (k.x && ce_can_enter(k.x)) {
+        k.wrapped = 0; k.x->stop = 0;
+        const int code = ce_enter(k.x);
+        r->exits[code >= 0 && code < CE_EXIT_COUNT ? code : 0]++;
+        if (code == CE_EXIT_FAIL && !s_failed) on_fail("compiled: a publication failed");
+        if (k.wrapped) { field_end(&k); continue; }   /* the field ended at a compiled member: the module stopped at the next edge */
+        if (code == CE_EXIT_STEPS || code == CE_EXIT_FAIL) continue;
       }
-      prev_v = bm.v;
+      /* the interpreter's step: no compiled entry here, or a hand-back (an interrupt entry, an interpreter reason, a mode or entry miss) */
+      const uint32_t pc24 = ((uint32_t)c->cpu->k << 16) | c->cpu->pc;
+      core_scpu_step(s, &s->member[0], c);
+      r->interp_steps++;
+      if (k.dump) { fprintf(k.dump, "S i %06x\n", (unsigned)pc24); drain(&cc, &c->log, r, k.want_head, k.dump); }
+      if (step_end(&k)) field_end(&k);
+    }
+    r->steps = r->compiled_steps + r->interp_steps;
+    if (k.x) {
+      r->blocks = k.x->st.blocks; r->block_members = k.x->st.block_members; r->demoted = k.x->st.demoted; r->refused = k.x->st.refused;
+      ce_unbind(k.x); free(k.x);
     }
     const uint64_t end = core_log_clock(&c->log);
     if (!s_failed) {
       core_ppu_catch_up(p, end);
       CoreLinkAck ack; core_link_catch_up(&a->link, &a->part, end, &ack);
     }
-    drain(&cc, &c->log, r, want_head);
+    drain(&cc, &c->log, r, k.want_head, NULL);
     core_cursor_detach(&cc); core_cursor_detach(&pc); core_cursor_detach(&ac);
     r->clock = end; r->pc = ((uint32_t)c->cpu->k << 16) | c->cpu->pc;
     memcpy(r->wram, b->wram, sizeof r->wram); memcpy(r->cgram, p->ppu->cgram, sizeof r->cgram);
@@ -118,26 +172,49 @@ static unsigned env_uint(const char *name, unsigned dflt) { const char *v = gete
 
 int core_run_main(int argc, char **argv, FILE *out) {
   if (!out) out = stdout;
-  CoreRunOpts o = { env_uint("SNESRECOMP_NEW_CORE_FRAMES", 60), env_uint("SNESRECOMP_NEW_CORE_LOG_HEAD", 16), NULL };
+  CoreRunOpts o = { .frames = env_uint("SNESRECOMP_NEW_CORE_FRAMES", 60), .log_head = env_uint("SNESRECOMP_NEW_CORE_LOG_HEAD", 16) };
   const char *path = getenv("SNESRECOMP_NEW_CORE_ROM");
+  const char *module = NULL, *dump_path = NULL;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--new-core-run")) continue;
     if (!strcmp(argv[i], "--frames") && i + 1 < argc) o.frames = (unsigned)strtoul(argv[++i], NULL, 10);
     else if (!strcmp(argv[i], "--log-head") && i + 1 < argc) o.log_head = (unsigned)strtoul(argv[++i], NULL, 10);
     else if (!strcmp(argv[i], "--model") && i + 1 < argc) o.model = argv[++i];
+    else if (!strcmp(argv[i], "--module") && i + 1 < argc) module = argv[++i];
+    else if (!strcmp(argv[i], "--blocks") && i + 1 < argc) o.merged = atoi(argv[++i]) != 0;
+    else if (!strcmp(argv[i], "--trace")) o.trace = out;
+    else if (!strcmp(argv[i], "--dump-field") && i + 2 < argc) { o.dump_field = (unsigned)strtoul(argv[++i], NULL, 10); dump_path = argv[++i]; }
     else if (argv[i][0] != '-') path = argv[i];
     else { fprintf(out, "core run: unknown argument %s\n", argv[i]); return 2; }
   }
   if (!path || !*path) { fprintf(out, "core run: no ROM (give a path or SNESRECOMP_NEW_CORE_ROM)\n"); return 2; }
+  void *dl = NULL;
+  if (module) {   /* PATH[:SYMBOL] (default ce_module, tools/newcore_build.py's) */
+#ifdef CORE_RUN_DLOPEN
+    char file[1024]; const char *sym = "ce_module";
+    snprintf(file, sizeof file, "%s", module);
+    char *colon = strrchr(file, ':');
+    if (colon && !strchr(colon, '/')) { *colon = 0; sym = colon + 1; }
+    dl = dlopen(file, RTLD_NOW | RTLD_LOCAL);
+    if (!dl) { fprintf(out, "core run: cannot load the module: %s\n", dlerror()); return 2; }
+    o.module = dlsym(dl, sym);
+    if (!o.module || o.module->abi != CE_ABI) { fprintf(out, "core run: the module has no %s of ABI %u\n", sym, CE_ABI); dlclose(dl); return 2; }
+#else
+    fprintf(out, "core run: --module needs dlopen (not on this host)\n"); return 2;
+#endif
+  }
+  FILE *dump = NULL;
+  if (dump_path && !(dump = fopen(dump_path, "w"))) { fprintf(out, "core run: cannot write the dump\n"); return 2; }
+  o.dump = dump;
   FILE *f = fopen(path, "rb");
   if (!f) { fprintf(out, "core run: cannot open the ROM\n"); return 2; }
   fseek(f, 0, SEEK_END); const long n = ftell(f); fseek(f, 0, SEEK_SET);
   uint8_t *rom = n > 0 ? malloc((size_t)n) : NULL;
   const int got = rom && fread(rom, 1, (size_t)n, f) == (size_t)n;
   fclose(f);
-  if (!got) { free(rom); fprintf(out, "core run: cannot read the ROM\n"); return 2; }
+  if (!got) { free(rom); if (dump) fclose(dump); fprintf(out, "core run: cannot read the ROM\n"); return 2; }
   CoreRunResult *r = calloc(1, sizeof *r);
-  if (!r) { free(rom); return 2; }
+  if (!r) { free(rom); if (dump) fclose(dump); return 2; }
   const int ran = core_run_rom(rom, (size_t)n, &o, r);
   free(rom);
   int status = 2;
@@ -151,10 +228,22 @@ int core_run_main(int argc, char **argv, FILE *out) {
       const QmEntry *e = &r->head[i];
       fprintf(out, "head %u: %llu %llu %02x %06x %u\n", i, (unsigned long long)e->start, (unsigned long long)e->length, (unsigned)e->kind, (unsigned)e->arg, (unsigned)e->reserved);
     }
+    if (o.module) {
+      fprintf(out, "compiled steps %llu interpreted %llu share %.2f%%\n", (unsigned long long)r->compiled_steps, (unsigned long long)r->interp_steps,
+              r->steps ? 100.0 * (double)r->compiled_steps / (double)r->steps : 0.0);
+      fprintf(out, "exits");
+      for (int i = 1; i < CE_EXIT_COUNT; i++) fprintf(out, " %s=%llu", ce_exit_name(i), (unsigned long long)r->exits[i]);
+      fprintf(out, "\nmerged blocks %llu members %llu demoted %llu refused %llu\n", (unsigned long long)r->blocks, (unsigned long long)r->block_members,
+              (unsigned long long)r->demoted, (unsigned long long)r->refused);
+    }
     if (!r->ok) fprintf(out, "failed: %s at clock %llu pc %06x\n", r->fail[0] ? r->fail : "frames not reached", (unsigned long long)r->clock, (unsigned)r->pc);
     status = r->ok ? 0 : 1;
   }
   free(r);
+  if (dump) fclose(dump);
+#ifdef CORE_RUN_DLOPEN
+  if (dl) dlclose(dl);
+#endif
   return status;
 }
 

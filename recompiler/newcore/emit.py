@@ -3,8 +3,12 @@
 Input: the front end's Program (variants of (pc24, M, X, E), instructions, blocks of QmBlockDef members, behavior groups) and the shape-table
 facts. Output: one C translation unit, a module for runner/src/core/core_compiled.h:
 
-    int <name>_run(CeCtx *x, uint32_t label)   every compiled member is a label; static successors are gotos, dynamic transfers go through
-                                               the entry table (ce_dyn) and `dispatch`
+    int <name>_run(CeCtx *x, uint32_t label)   the router: a label to the C function (part) holding it
+    int <name>_p<q>(CeCtx *x, uint32_t label)  the parts: whole blocks, at most EmitOptions.part_labels labels (a variant kept whole when it
+                                               fits); every compiled member is a label; static successors in the part are gotos, in another
+                                               part a tail call (CE_TAIL: musttail where the compiler has it); dynamic transfers go through the
+                                               entry table (ce_dyn) and the part's `dispatch` (another part's label: the router). With
+                                               EmitOptions.shards > 1 the parts are spread over that many translation units (Module.files).
     entry table   (pc24, E, M, X) -> label for every member edge (resume rows), sorted
     block table   block_table.write_c (QmBlockDefs), with per block its first label and member count, per label its pc and tracked range
     model list    the facts' behavior models; a member whose behavior differs between models has one body per group and a switch on x->bm
@@ -65,6 +69,8 @@ class EmitOptions:
     name: str = "ce_mod"
     rom_ranges: Sequence[Tuple[int, bytes]] = ()     # tracked code ranges for ROM blocks (tests: synthetic memory that can be written)
     live_pcs: frozenset = frozenset()                 # cfg live_operand: the operand is the byte fetched at run time (C42)
+    part_labels: int = 2048                           # labels per C function (whole blocks; a variant is kept whole when it fits); 0: one function
+    shards: int = 1                                   # translation units for the parts (Module.files); 1: one
 
 
 @dataclass
@@ -75,6 +81,9 @@ class Module:
     blocks: int
     flagged: int                                      # members with more than one body
     trait_only: int                                   # of those, members the facts' variant list does not flag (address-only differences)
+    parts: int = 1                                    # C functions holding the members
+    cross: int = 0                                    # static transfers between two of them (tail calls)
+    files: Tuple[Tuple[str, str], ...] = ()           # (file name, text): the module as translation units (the tables and router first)
 
 
 def _hex(v: int, w: int = 6) -> str:
@@ -507,6 +516,44 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
         if mi != len(b.members):
             raise ValueError(f"block {bi}: {len(b.members)} members but {mi} labels")
         blocks_c.append((first, mi, r))
+    # the C functions (parts): whole blocks in table order; a variant's blocks stay together when they fit in part_labels, else they are packed
+    # block by block. Static transfers inside a part are gotos, between parts tail calls (CE_TAIL); dynamic ones go through the entry table.
+    cap = opts.part_labels
+    part_of_block: List[int] = []
+    units: List[List[int]] = []
+    if cap > 0:
+        i = 0
+        while i < len(order):
+            j = i
+            while j < len(order) and order[j][0] == order[i][0]:
+                j += 1
+            if sum(blocks_c[b][1] for b in range(i, j)) <= cap:
+                units.append(list(range(i, j)))
+            else:
+                units += [[b] for b in range(i, j)]
+            i = j
+    else:
+        units = [list(range(len(order)))] if order else []
+    cur, size = 0, 0
+    part_of_block = [0] * len(order)
+    for u in units:
+        un = sum(blocks_c[b][1] for b in u)
+        if cap > 0 and size and size + un > cap:
+            cur, size = cur + 1, 0
+        for b in u:
+            part_of_block[b] = cur
+        size += un
+    nparts = cur + 1 if order else 0
+    part_of_label = [part_of_block[bi] for (vk, k, pc24, r, bi, mi) in labels]
+    cross = 0
+
+    def jump(src: int, tgt: int) -> str:
+        nonlocal cross
+        if part_of_label[src] == part_of_label[tgt]:
+            return f"goto L{tgt};"
+        cross += 1
+        return f"CE_TAIL({name}_p{part_of_label[tgt]}(x, {tgt}u));"
+
     # live operands (C42): immediates only (the key stays the immediate opcode's, frontend.md); their bytes are masked out of the tracked ranges
     live_bytes: Dict[int, set] = {}
     for (vk, k, pc24, r, bi, mi) in labels:
@@ -537,15 +584,9 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
     w(bt.write_c(tbl, f"{name}_block_table"))
     w(f"static const char *const {name}_models[{len(models)}] = {{ {', '.join(chr(34) + m + chr(34) for m in models)} }};")
     w(f"static const char *const {name}_variants[{len(models)}] = {{ {', '.join(chr(34) + str(BEHAVIOR_TRAITS[m]['interp']) + chr(34) for m in models)} }};")
-    w("#ifdef CE_PIN_BEHAVIOR")
-    w("#define CE_BM CE_PIN_BEHAVIOR")
-    w("#else")
-    w("#define CE_BM (x->bm)")
-    w("#endif")
     flagged = trait_only = 0
-    group_tables: List[str] = []
-    body: List[str] = []
-    B = body.append
+    part_groups: List[List[str]] = [[] for _ in range(nparts)]
+    part_body: List[List[str]] = [[] for _ in range(nparts)]
 
     def succ_static(vk, k: IKey, target_pc24: int, guard_from: Optional[IKey]) -> List[str]:
         """Go to the member at `target_pc24` in this variant (or the module's entry for it, or hand back)."""
@@ -556,7 +597,7 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
             if guard_from is not None:
                 s.append(f"if (cpu->e != {tk.e} || cpu->mf != {1 if (tk.e or tk.m) else 0} || cpu->xf != {1 if (tk.e or tk.x) else 0}) "
                          f"return ce_exit(x, CE_EXIT_MODE, {_hex(target_pc24)});")
-            s.append(f"goto L{lab[(vk, tk, 0)]};")
+            s.append(jump(lab[(vk, k, 0)], lab[(vk, tk, 0)]))
             return s
         if tk is not None and tk in nodes[vk] and nodes[vk][tk].lle is not None:
             return [f"return ce_exit(x, CE_EXIT_INTERP, {_hex(target_pc24)});"]
@@ -564,6 +605,7 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
 
     for n, (vk, k, pc24, r, bi, mi) in enumerate(labels):
         ins = nodes[vk][k]
+        B = part_body[part_of_label[n]].append
         first_of_block = blocks_c[bi][0] == n
         if mi == 1 and ins.opcode == 0x00:      # the RTI member of a brk_rti round trip
             rins = Insn(IKey(pc24, k.e, k.m, k.x), 0x40, b"")
@@ -605,7 +647,7 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
             flagged += 1
             trait_only += 0 if any(fgroups) else 1
             g = f"{name}_g{n}"
-            group_tables.append(f"static const uint8_t {g}[{len(models)}] = {{ {', '.join(str(v) for v in groups)} }};")
+            part_groups[part_of_label[n]].append(f"static const uint8_t {g}[{len(models)}] = {{ {', '.join(str(v) for v in groups)} }};")
             B(f"    switch ({g}[CE_BM]) {{")
             for gi, tr in enumerate(reps):
                 B(f"    case {gi}: {{" if gi < len(reps) - 1 else "    default: {")
@@ -647,12 +689,12 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
             tgt = bank | (ins.operand[0] | ins.operand[1] << 8)
             B(f"    cpu->pc = {_hex(tgt & 0xFFFF, 4)};")
             B(END)
-            B(_far(by_mode, tgt, k, labels, r))
+            B(_far(by_mode, tgt, k, labels, r, lambda t: jump(n, t)))
         elif op in (0x5C, 0x22):
             tgt = ins.operand[0] | ins.operand[1] << 8 | ins.operand[2] << 16
             B(f"    cpu->k = {_hex(tgt >> 16, 2)}; cpu->pc = {_hex(tgt & 0xFFFF, 4)};")
             B(END)
-            B(_far(by_mode, tgt, k, labels, r))
+            B(_far(by_mode, tgt, k, labels, r, lambda t: jump(n, t)))
         elif op in DYNAMIC:
             B(END)
             B("    { const int l_ = ce_dyn(x); if (l_ < 0) return -l_; label = (uint32_t)l_; goto dispatch; }")
@@ -667,7 +709,7 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
             vec = ins.brk_rti_vector
             B(END)
             B(f"    if ((((uint32_t)cpu->k << 16) | cpu->pc) != {_hex(vec)}) return ce_exit(x, CE_EXIT_NO_ENTRY, ((uint32_t)cpu->k << 16) | cpu->pc);")
-            B(f"    goto L{nl};")
+            B(f"    {jump(n, nl)}")
         else:
             B(f"    cpu->pc = {_hex(fall_pc24 & 0xFFFF, 4)};")
             B(END)
@@ -678,15 +720,37 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
                     B("    " + s)
         B("  }")
 
-    out += group_tables
+    head = list(out)                                   # the comment, include, block table, models: the main unit's start
+    pre = [f"/* generated by recompiler/newcore/emit.py: the compiled module {name}. */", '#include "core_compiled_ops.h"',
+           "#ifdef CE_PIN_BEHAVIOR", "#define CE_BM CE_PIN_BEHAVIOR", "#else", "#define CE_BM (x->bm)", "#endif",
+           "/* a transfer to a member of another part: a tail call (guaranteed where the compiler has musttail, so loops across parts keep the C stack flat) */",
+           "#if defined(__has_attribute)", "#if __has_attribute(musttail)", "#define CE_TAIL(call) __attribute__((musttail)) return call", "#endif", "#endif",
+           "#ifndef CE_TAIL", "#define CE_TAIL(call) return call", "#endif"]
+    protos = [f"int {name}_run(CeCtx *x, uint32_t label);"] + [f"int {name}_p{q}(CeCtx *x, uint32_t label);" for q in range(nparts)]
+    part_text: List[List[str]] = []
+    for q in range(nparts):
+        t = list(part_groups[q])
+        t.append(f"int {name}_p{q}(CeCtx *x, uint32_t label) {{")
+        t.append("  Interp816 *const cpu = x->cpu;")
+        t.append("  (void)cpu;")
+        t.append("dispatch:")
+        t.append("  switch (label) {")
+        t += [f"  case {n}: goto L{n};" for n in range(len(labels)) if part_of_label[n] == q]
+        t.append(f"  default: CE_TAIL({name}_run(x, label));")
+        t.append("  }")
+        t += part_body[q]
+        t.append("}")
+        part_text.append(t)
+    tbl_out: List[str] = []
+    w = tbl_out.append
     w(f"static const CeEntry {name}_entry[{max(1, len(entries))}] = {{")
-    out += [f"  {{ 0x{ek:08X}u, {lb}u }}," for ek, lb in sorted(entries.items())] or ["  { 0, 0 },"]
+    tbl_out += [f"  {{ 0x{ek:08X}u, {lb}u }}," for ek, lb in sorted(entries.items())] or ["  { 0, 0 },"]
     w("};")
     w(f"static const CeLabel {name}_label[{max(1, len(labels))}] = {{")
-    out += [f"  {{ {_hex(pc24)}, {r}, {mi} }}," for (vk, k, pc24, r, bi, mi) in labels] or ["  { 0, -1, 0 },"]
+    tbl_out += [f"  {{ {_hex(pc24)}, {r}, {mi} }}," for (vk, k, pc24, r, bi, mi) in labels] or ["  { 0, -1, 0 },"]
     w("};")
     w(f"static const CeBlock {name}_block[{max(1, len(blocks_c))}] = {{")
-    out += [f"  {{ {f}u, {mc}u, {r} }}," for (f, mc, r) in blocks_c] or ["  { 0, 0, -1 },"]
+    tbl_out += [f"  {{ {f}u, {mc}u, {r} }}," for (f, mc, r) in blocks_c] or ["  { 0, 0, -1 },"]
     w("};")
     for n, (b, d) in enumerate(ranges):
         w(f"static const uint8_t {name}_range{n}[{max(1, len(d))}] = {{ {', '.join(str(v) for v in d) or '0'} }};")
@@ -694,16 +758,20 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
             mask = [1 if (b + i) in live_bytes[n] else 0 for i in range(len(d))]
             w(f"static const uint8_t {name}_live{n}[{max(1, len(d))}] = {{ {', '.join(str(v) for v in mask)} }};")
     w(f"static const CeRange {name}_range[{max(1, len(ranges))}] = {{")
-    out += [f"  {{ {_hex(b)}, {len(d)}u, {name}_range{n}, {name + '_live' + str(n) if n in live_bytes else '0'} }}," for n, (b, d) in enumerate(ranges)] or ["  { 0, 0, 0, 0 },"]
+    tbl_out += [f"  {{ {_hex(b)}, {len(d)}u, {name}_range{n}, {name + '_live' + str(n) if n in live_bytes else '0'} }}," for n, (b, d) in enumerate(ranges)] or ["  { 0, 0, 0, 0 },"]
     w("};")
-    w(f"static int {name}_run(CeCtx *x, uint32_t label) {{")
-    w("  Interp816 *const cpu = x->cpu;")
-    w("dispatch:")
-    w("  switch (label) {")
-    out += [f"  case {n}: goto L{n};" for n in range(len(labels))]
-    w("  default: return ce_exit(x, CE_EXIT_NO_ENTRY, ((uint32_t)cpu->k << 16) | cpu->pc);")
+    w(f"static const uint32_t {name}_part_of[{max(1, len(labels))}] = {{ {', '.join(str(v) for v in part_of_label) or '0'} }};")
+    w("/* the router: a label to its part */")
+    w(f"int {name}_run(CeCtx *x, uint32_t label) {{")
+    if labels:
+        w(f"  if (label >= {len(labels)}u) return ce_exit(x, CE_EXIT_NO_ENTRY, ((uint32_t)x->cpu->k << 16) | x->cpu->pc);")
+    else:                                              # no member: every label is a miss (no comparison that is always true)
+        w("  (void)label; (void)" + name + "_part_of;")
+        w("  return ce_exit(x, CE_EXIT_NO_ENTRY, ((uint32_t)x->cpu->k << 16) | x->cpu->pc);")
+    w(f"  switch ({name}_part_of[label]) {{")
+    tbl_out.extend(f"  case {q}: CE_TAIL({name}_p{q}(x, label));" for q in range(nparts))
+    w("  default: return ce_exit(x, CE_EXIT_NO_ENTRY, ((uint32_t)x->cpu->k << 16) | x->cpu->pc);")
     w("  }")
-    out += body
     w("}")
     w("#ifdef CE_PIN_BEHAVIOR")
     w("#define CE_PIN_VALUE CE_PIN_BEHAVIOR")
@@ -712,14 +780,25 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
     w("#endif")
     w(f"const CeModule {name} = {{ CE_ABI, \"{name}\", {name}_run, {name}_entry, {len(entries)}u, {name}_label, {len(labels)}u, &{name}_block_table, "
       f"{name}_block, {name}_range, {len(ranges)}u, {name}_models, {name}_variants, {len(models)}u, CE_PIN_VALUE }};")
-    return Module("\n".join(out) + "\n", len(labels), len(entries), len(blocks_c), flagged, trait_only)
+    single = "\n".join(pre + head[2:] + protos + [ln for t in part_text for ln in t] + tbl_out) + "\n"
+    files: List[Tuple[str, str]] = []
+    ns = min(max(1, opts.shards), max(1, nparts))
+    if opts.shards > 1 and nparts:
+        files.append((f"{name}.c", "\n".join(pre + head[2:] + protos + tbl_out) + "\n"))
+        for k_ in range(ns):
+            mine = [q for q in range(nparts) if q * ns // nparts == k_]
+            files.append((f"{name}_part{k_}.c", "\n".join(pre + protos + [ln for q in mine for ln in part_text[q]]) + "\n"))
+    else:
+        files.append((f"{name}.c", single))
+    return Module(single, len(labels), len(entries), len(blocks_c), flagged, trait_only, nparts, cross, tuple(files))
 
 
-def _far(by_mode: Dict[Tuple[int, int, int, int], int], tgt: int, k: IKey, labels: Sequence, src_range: int) -> str:
+
+def _far(by_mode: Dict[Tuple[int, int, int, int], int], tgt: int, k: IKey, labels: Sequence, src_range: int, jump) -> str:
     """A static transfer outside the variant (a call, a long jump): the module's member at the target in the same E/M/X, else the lookup. A goto
     only inside the same tracked range (or between untracked code): entering another range goes through the lookup, which checks that range's
     generation (spec 8.2: a RAM image rewritten since it was compiled is interpreted)."""
     lb = by_mode.get((tgt, k.e, 1 if (k.e or k.m) else 0, 1 if (k.e or k.x) else 0))
     if lb is not None and labels[lb][3] == src_range:
-        return f"    goto L{lb};"
+        return f"    {jump(lb)}"
     return "    { const int l_ = ce_dyn(x); if (l_ < 0) return -l_; label = (uint32_t)l_; goto dispatch; }"

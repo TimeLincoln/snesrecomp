@@ -53,6 +53,9 @@ static uint64_t publish_made(CoreBridge *b, uint32_t key, unsigned extras) {
   }
   core_scpu_idle_arm(b->c, key, extras, irq_open != 0);
   const uint64_t end = core_scpu_publish(b->s, b->m, b->c);
+  /* the access clocks' halt predictions are per instruction, as in core_scpu_step: each placed by this publication (check builds), then cleared */
+  if (CORE_CHECK) for (unsigned i = 0; i < b->c->npred; i++) if (!b->c->pred[i].placed) core_fail("bridge: a halt predicted for an access is not placed in its unit");
+  b->c->npred = 0;
   if (end) core_scpu_irq_sample_start(b->c, key, irq_open, ((uint32_t)b->c->cpu->k << 16) | b->c->cpu->pc);   /* an IRQ raised at its end is decided by the I flag it started with, as in core_scpu_step */
   if (end) b->irq_masked = -1;   /* the handed flag was for this publication */
   return end;
