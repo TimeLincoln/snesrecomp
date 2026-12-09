@@ -937,6 +937,10 @@ CORE_SRC="$ROOT/runner/src/core"
 CORE_CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -DSNESRECOMP_NEW_CORE -I $ROOT/runner/src/snes -I $ROOT/runner/src/snes/queue -I $CORE_SRC"
 "$CC" $CORE_CFLAGS "$ROOT/tests/core/log_test.c" "$CORE_SRC/core_log.c" \
     "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_log_test"
+"$CC" $CORE_CFLAGS "$ROOT/tests/core/sched_test.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_log.c" \
+    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_sched_test"
+"$OUT/core_sched_test"
+# core-tests-end
 "$OUT/core_log_test"
 
 echo "=== port wait (SPC700 port announcements, poll-loop plan) ==="
