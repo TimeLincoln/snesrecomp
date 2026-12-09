@@ -998,7 +998,7 @@ CORE_CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -Wno-unused-parameter -DSNESRECO
 "$OUT/core_link_test"
 "$OUT/core_events_test"
 # the S-CPU wrapper, bridge and save framework: every core file plus the 65816 tables and interp816
-for t in scpu bridge bridge_irq save idle_irq startup_log; do
+for t in scpu bridge bridge_irq save idle_irq startup_log block_table; do
     "$CC" $CORE_CFLAGS "$ROOT/tests/core/${t}_test.c" "$CORE_SRC"/core_*.c \
         "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
         "$SHP/shape_registry.c" "$SHP/dma_shape.c" "$SHP/scpu_dma_shapes.c" "$SHP/halt_shapes.c" "$SHP/bus_timing.c" "$SHP/dev_shape.c" "$SHP/scpu_timing.c" \
