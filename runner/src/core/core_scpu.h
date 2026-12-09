@@ -16,6 +16,11 @@
 #include "core_segment.h"
 #include "interp816.h"
 #include "shape65.h"
+#include "shapes/device_shapes.h"
+#include "shapes/dma_shape.h"
+#include "shapes/halt_shapes.h"
+#include "shapes/bus_timing.h"
+#include "shapes/scpu_timing.h"
 
 #define CORE_SCPU_MAX_CYCLES 24
 #define CORE_SCPU_MAX_EDGES 64

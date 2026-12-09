@@ -46,7 +46,7 @@ done; done
 
 echo "=== shapes: the 4-clock question (refresh publication and HDMA placement) vs interp_bridge.c ==="
 "$CC" -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -D_POSIX_C_SOURCE=200809L -DSNESRECOMP_TIER2_TEST=1 "${INC[@]}" \
-    "$ROOT/tests/shapes/halt_edge_test.c" "$SH/halt_shapes.c" "$SH/shape_registry.c" \
+    "$ROOT/tests/shapes/halt_edge_test.c" "$SH/halt_shapes.c" "$SH/shape_registry.c" "$SH/dma_shape.c" "$SH/scpu_dma_shapes.c" \
     "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/sha256.c" "$ROOT/runner/src/snes/tier2_capture.c" "$ROOT/runner/src/snes/interp_bridge.c" \
     "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp_handback_stats.c" "$ROOT/runner/src/snes/cx4.c" "$ROOT/runner/src/ram_code_track.c" \
     "$ROOT/runner/src/snes/ram_code_capture.c" -lm -o "$OUT/halt_edge_test"

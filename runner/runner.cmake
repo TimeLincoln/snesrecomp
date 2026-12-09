@@ -400,6 +400,13 @@ if(SNESRECOMP_NEW_CORE)
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shape65.c
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shape_model.c
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shape_models_builtin.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/shape_registry.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/dma_shape.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/scpu_dma_shapes.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/halt_shapes.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/bus_timing.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/dev_shape.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/scpu_timing.c
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/queue/qm_base.c
     )
     include_directories(${SNESRECOMP_RUNNER_ROOT}/src/core ${SNESRECOMP_RUNNER_ROOT}/src/snes/queue)

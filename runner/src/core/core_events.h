@@ -3,9 +3,10 @@
  * QmEvent. Numbers are data; the effect is the apply override.
  *
  * No timing constant lives here (spec I1). A halt's length is read from the halt shape of the device it belongs to
- * (QmParticipant.shapes[QM_SHAPE_HALT], looked up by the event's shape key). Until the generated halt tables arrive a device points
- * at core_halt_shape_stub: an empty table, so a stubbed halt has length 0, is counted (core_events_unshaped) and its log entry is
- * marked unshaped; nothing is invented. */
+ * (QmParticipant.shapes[QM_SHAPE_HALT], looked up by the event's shape key: for the S-CPU a HaltRole, extras = the work of a DMA-taking halt).
+ * A device without a generated halt table points at core_halt_shape_stub: an empty table, so a stubbed halt has length 0, is counted
+ * (core_events_unshaped) and its log entry is marked unshaped; nothing is invented. The S-CPU is wired to its real tables (core_scpu_init):
+ * core_events_unshaped() stays 0 in the core tests. */
 #ifndef CORE_EVENTS_H
 #define CORE_EVENTS_H
 #include "core_log.h"

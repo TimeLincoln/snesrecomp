@@ -948,6 +948,7 @@ echo "=== queue members (Rules 9-11 interface) ==="
 
 echo "=== new timing core (SNESRECOMP_NEW_CORE): log, scheduler, segments, events, S-CPU, bridge, save ==="
 CORE_SRC="$ROOT/runner/src/core"
+SHP="$ROOT/runner/src/snes/shapes"
 sed -n '/^uint32_t cpu_region_speed/,/^}/p' "$ROOT/runner/src/cpu_state.c" | sed '1i #include <stdint.h>\nint g_memsel;' > "$OUT/cpu_region_speed_copy.c"
 CORE_CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -Wno-unused-parameter -DSNESRECOMP_NEW_CORE -I $ROOT/runner/src/snes -I $ROOT/runner/src/snes/queue -I $CORE_SRC"
 # the members of the core that need no 65816 tables
@@ -963,6 +964,7 @@ CORE_CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -Wno-unused-parameter -DSNESRECO
 for t in scpu bridge save; do
     "$CC" $CORE_CFLAGS "$ROOT/tests/core/${t}_test.c" "$CORE_SRC"/core_*.c \
         "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
+        "$SHP/shape_registry.c" "$SHP/dma_shape.c" "$SHP/scpu_dma_shapes.c" "$SHP/halt_shapes.c" "$SHP/bus_timing.c" "$SHP/dev_shape.c" "$SHP/scpu_timing.c" \
         "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" "$OUT/cpu_region_speed_copy.c" \
         "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_${t}_test"
     "$OUT/core_${t}_test"

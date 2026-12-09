@@ -99,21 +99,17 @@ static void test_equals_interp(const char *model, unsigned nsteps) {
 }
 
 /* Halts (an HDMA-like and a refresh-like) cut instructions at their shape edges: take the halt entries out and every other entry is the
- * reference's, shifted by the halts' lengths before it; the halts' lengths are the test table's. */
-static const uint32_t k_hl[3] = { 0, 20, 40 };
-static const void *h_lookup(const void *t, uint32_t key, unsigned x) { (void)x; return key >= 1 && key <= 2 ? (const char *)t + key : NULL; }
-static uint32_t h_length(const void *t, uint32_t key, unsigned x) { (void)x; return ((const uint32_t *)t)[key]; }
-static const QmShapeTable k_halts = { "test-halts", QM_SHAPE_HALT, 2, 0, k_hl, h_lookup, NULL, h_length, NULL };
+ * reference's, shifted by the halts' lengths before it; the halts' lengths are the device's own halt table (refresh 40; an HDMA line with 8 clocks of work: 8 + 18). */
 
 static void test_halts(const char *model) {
   const ShapeModel *m = shape_model_find(model);
   Ref ref; Interp816 *rc; ref_run_init(&ref, &rc, m);
   const unsigned nsteps = 60;
   for (unsigned i = 0; i < nsteps; i++) interp816_runOpcode(rc);
-  Rig r; CHECK(rig_init(&r, m)); r.c.part.shapes[QM_SHAPE_HALT] = &k_halts;
+  Rig r; CHECK(rig_init(&r, m)); 
   CoreHaltEvent h[6]; unsigned nh = 0;
   static const uint64_t due[6] = { 37, 61, 300, 301, 512, 700 };
-  for (unsigned i = 0; i < 6; i++) { core_halt_init(&h[nh], i & 1 ? QM_EVENT_HALT_REFRESH : QM_EVENT_HALT_HDMA, &r.c.part, due[i], 0, i & 1 ? 2 : 1, 0); core_sched_schedule(&r.s, &h[nh].h.ev); nh++; }
+  for (unsigned i = 0; i < 6; i++) { core_halt_init(&h[nh], i & 1 ? QM_EVENT_HALT_REFRESH : QM_EVENT_HALT_HDMA, &r.c.part, due[i], 0, i & 1 ? HALT_ROLE_REFRESH : HALT_ROLE_HDMA_LINE, i & 1 ? 0 : 8); core_sched_schedule(&r.s, &h[nh].h.ev); nh++; }
   for (unsigned i = 0; i < nsteps; i++) core_scpu_step(&r.s, &r.s.member[0], &r.c);
   uint64_t shift = 0, covered = 0; unsigned bi = 0, taken = 0, bad = 0;
   for (unsigned i = 0; i < r.c.log.count; i++) {
@@ -128,7 +124,7 @@ static void test_halts(const char *model) {
     if (covered == ref.e[bi].len) { bi++; covered = 0; } else if (covered > ref.e[bi].len) bad++;
   }
   CHECK(taken == 6 && bad == 0 && bi == ref.n && covered == 0);
-  CHECK(core_log_clock(&r.c.log) == ref.t + shift && shift == 20 * 3 + 40 * 3);
+  CHECK(core_log_clock(&r.c.log) == ref.t + shift && shift == 26 * 3 + 40 * 3);
   rig_free(&r); interp816_free(rc); core_plain_bus_free(&ref.pb); free(ref.e);
 }
 
@@ -164,6 +160,7 @@ int main(void) {
   test_equals_interp("bsnes", 150); test_equals_interp("fpga", 150);
   test_halts("bsnes"); test_halts("fpga");
   test_irq_row("bsnes"); test_irq_row("fpga");
+  CHECK(core_events_unshaped() == 0);   /* every halt length came from the real halt table */
   if (g_fail) { fprintf(stderr, "core scpu: %d failures\n", g_fail); return 1; }
   printf("core scpu: ok\n"); return 0;
 }

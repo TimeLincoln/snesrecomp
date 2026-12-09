@@ -29,10 +29,6 @@ static void rig_init(Rig *r, const ShapeModel *m) {
 }
 static void rig_free(Rig *r) { core_scpu_free(&r->c); core_plain_bus_free(&r->pb); }
 
-static const uint32_t k_hl[3] = { 0, 20, 40 };
-static const void *h_lookup(const void *t, uint32_t key, unsigned x) { (void)x; return key >= 1 && key <= 2 ? (const char *)t + key : NULL; }
-static uint32_t h_length(const void *t, uint32_t key, unsigned x) { (void)x; return ((const uint32_t *)t)[key]; }
-static const QmShapeTable k_halts = { "test-halts", QM_SHAPE_HALT, 2, 0, k_hl, h_lookup, NULL, h_length, NULL };
 
 static int same_entry(const QmEntry *x, const QmEntry *y) {   /* field by field: the struct has trailing padding */
   return x->start == y->start && x->length == y->length && x->unit_offset == y->unit_offset && x->pos == y->pos && x->arg == y->arg &&
@@ -44,11 +40,10 @@ static int same_entry(const QmEntry *x, const QmEntry *y) {   /* field by field:
 static void test_insn_equals_interp(const char *model, int with_events) {
   const ShapeModel *m = shape_model_find(model);
   Rig a, b; rig_init(&a, m); rig_init(&b, m);
-  a.c.part.shapes[QM_SHAPE_HALT] = &k_halts; b.c.part.shapes[QM_SHAPE_HALT] = &k_halts;
   CoreHaltEvent ha[4], hb[4]; static const uint64_t due[4] = { 25, 90, 91, 260 };
   if (with_events) for (unsigned i = 0; i < 4; i++) {
-    core_halt_init(&ha[i], i & 1 ? QM_EVENT_HALT_REFRESH : QM_EVENT_HALT_HDMA, &a.c.part, due[i], 0, i & 1 ? 2 : 1, 0); core_sched_schedule(&a.s, &ha[i].h.ev);
-    core_halt_init(&hb[i], i & 1 ? QM_EVENT_HALT_REFRESH : QM_EVENT_HALT_HDMA, &b.c.part, due[i], 0, i & 1 ? 2 : 1, 0); core_sched_schedule(&b.s, &hb[i].h.ev);
+    core_halt_init(&ha[i], i & 1 ? QM_EVENT_HALT_REFRESH : QM_EVENT_HALT_HDMA, &a.c.part, due[i], 0, i & 1 ? HALT_ROLE_REFRESH : HALT_ROLE_HDMA_LINE, i & 1 ? 0 : 8); core_sched_schedule(&a.s, &ha[i].h.ev);
+    core_halt_init(&hb[i], i & 1 ? QM_EVENT_HALT_REFRESH : QM_EVENT_HALT_HDMA, &b.c.part, due[i], 0, i & 1 ? HALT_ROLE_REFRESH : HALT_ROLE_HDMA_LINE, i & 1 ? 0 : 8); core_sched_schedule(&b.s, &hb[i].h.ev);
   }
   for (unsigned i = 0; i < 40; i++) {
     core_scpu_step(&a.s, &a.s.member[0], &a.c);                       /* interpreter tier */
@@ -87,8 +82,7 @@ static void test_block_equals_members(const char *model) {
   static const uint64_t dues[] = { 1000, 0, 5, 8, 20, 27, 40, 47, 48, 55, 63, 90 };
   for (unsigned k = 0; k < sizeof dues / sizeof *dues; k++) {
     Rig a, b; rig_init(&a, m); rig_init(&b, m);
-    a.c.part.shapes[QM_SHAPE_HALT] = &k_halts; b.c.part.shapes[QM_SHAPE_HALT] = &k_halts;
-    CoreHaltEvent ea, eb; core_halt_init(&ea, QM_EVENT_HALT_HDMA, &a.c.part, dues[k], 0, 1, 0); core_halt_init(&eb, QM_EVENT_HALT_HDMA, &b.c.part, dues[k], 0, 1, 0);
+      CoreHaltEvent ea, eb; core_halt_init(&ea, QM_EVENT_HALT_HDMA, &a.c.part, dues[k], 0, HALT_ROLE_HDMA_LINE, 8); core_halt_init(&eb, QM_EVENT_HALT_HDMA, &b.c.part, dues[k], 0, HALT_ROLE_HDMA_LINE, 8);
     core_sched_schedule(&a.s, &ea.h.ev); core_sched_schedule(&b.s, &eb.h.ev);
     for (unsigned i = 0; i < 5; i++) CHECK(core_bridge_publish_insn(&a.br, bm[i].shape_id, 0, mem[i].addr, mem[i].ncyc) != 0);
     QmBlockUnit blk; QmEdge edges[128];
@@ -132,6 +126,7 @@ int main(void) {
   test_insn_equals_interp("bsnes", 0); test_insn_equals_interp("bsnes", 1); test_insn_equals_interp("fpga", 1);
   test_block_equals_members("bsnes"); test_block_equals_members("fpga");
   test_next_compare(); test_handback();
+  CHECK(core_events_unshaped() == 0);
   if (g_fail) { fprintf(stderr, "core bridge: %d failures\n", g_fail); return 1; }
   printf("core bridge: ok\n"); return 0;
 }

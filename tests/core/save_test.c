@@ -97,6 +97,7 @@ static void test_describe(void) {
 int main(void) {
   shape_models_register_builtins();
   test_log_restart(); test_roundtrip(); test_mismatch_and_inflight(); test_describe();
+  CHECK(core_events_unshaped() == 0);
   if (g_fail) { fprintf(stderr, "core save: %d failures\n", g_fail); return 1; }
   printf("core save: ok\n"); return 0;
 }

@@ -91,9 +91,17 @@ int core_scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *model) {
   interp816_set_brk_hook_enabled(c->cpu, false);
   interp816_reset(c->cpu);
   qm_part_init(&c->part, &core_scpu_ops, QM_PART_SCPU);
-  c->part.shapes[QM_SHAPE_INSN] = shape65_desc(c->table);   /* the 65816 table of this model, reached through the device */
-  c->part.shapes[QM_SHAPE_DMA] = &core_halt_shape_stub;     /* TODO(shape tables): the S-CPU's general DMA/HDMA tables (feat/shapes-dma) */
-  c->part.shapes[QM_SHAPE_HALT] = &core_halt_shape_stub;    /* TODO(shape tables): refresh and HDMA halt tables (feat/shapes-dma) */
+  /* The S-CPU's table set (device_shapes.h), reached through the device: the model's 65816 table and the generated tables of the model's
+   * reference (a model without tables of its own, a test model, uses the bsnes ones). Registration is idempotent. */
+  const ShapeRef ref = shape_ref_parse(c->model->name, SHAPE_REF_BSNES);
+  if (scpu_dma_shapes_register() || scpu_halt_shapes_register() || scpu_bus_timing_register() || scpu_timing_register()) { core_fail("S-CPU: shape table registration failed"); return 0; }
+  device_shape_register("scpu", ref, shape65_desc(c->table));   /* refused (-1) when another model's table holds the slot: ignored, the part below is authoritative */
+  c->part.shapes[QM_SHAPE_INSN] = shape65_desc(c->table);
+  c->part.shapes[QM_SHAPE_DMA] = device_shape_find("scpu", ref, QM_SHAPE_DMA);
+  c->part.shapes[QM_SHAPE_HALT] = device_shape_find("scpu", ref, QM_SHAPE_HALT);
+  c->part.shapes[QM_SHAPE_EVENT] = device_shape_find("scpu", ref, QM_SHAPE_EVENT);
+  c->part.shapes[QM_SHAPE_UNIT] = device_shape_find("scpu", ref, QM_SHAPE_UNIT);
+  c->part.shapes[QM_SHAPE_BUS] = device_shape_find("scpu", ref, QM_SHAPE_BUS);
   core_log_init(&c->log, 0);
   return 1;
 }

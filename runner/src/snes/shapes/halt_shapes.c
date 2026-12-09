@@ -61,13 +61,25 @@ static const HaltShape s_fpga[4] = { ROWS(0, HALT_PUBLISH_CYCLE_END) };
 
 const HaltShape *scpu_halt_shapes(ShapeRef ref, unsigned *n) { if (n) *n = 4; return ref == SHAPE_REF_FPGA ? s_fpga : s_bsnes; }
 uint64_t scpu_halt_shapes_hash(ShapeRef ref) { return halt_shape_set_hash(ref == SHAPE_REF_FPGA ? s_fpga : s_bsnes, 4); }
-/* The QmShapeTable view of a halt set: key = HaltRole, lookup returns the HaltShape. */
-typedef struct { const HaltShape *s; unsigned n; } HaltView;
+/* The QmShapeTable view of a halt set: key = HaltRole, lookup returns the HaltShape; length(key, extras) is the halt's length in master clocks:
+ * a fixed one (refresh) from the row, or, for the roles that take their work from a DMA unit shape (HDMA init, HDMA line, a general DMA start),
+ * the UNPLACED length of that unit: extras = the work in master clocks (HDMA: dma_shape_hdma_*_work; DMA: the body), the unit's own overhead on top.
+ * The placed length (alignment to the set-up grid, the tail) depends on the landing clock and belongs to the DMA unit (dma_shape_halt_clocks). */
+typedef struct { const HaltShape *s; unsigned n; const DmaShape *dma; unsigned ndma; } HaltView;
 static HaltView s_view[SHAPE_REF_COUNT];
 static const void *halt_lookup(const void *table, uint32_t key, unsigned extras) {
   (void)extras;
   const HaltView *v = table;
   return key < HALT_ROLE_COUNT ? halt_shape_find(v->s, v->n, (HaltRole)key) : NULL;
+}
+static uint32_t halt_length(const void *table, uint32_t key, unsigned extras) {
+  const HaltView *v = table;
+  const HaltShape *s = key < HALT_ROLE_COUNT ? halt_shape_find(v->s, v->n, (HaltRole)key) : NULL;
+  if (!s) return 0;
+  if (s->length_rule == HALT_LEN_FIXED) return s->length_clocks;
+  const DmaShape *d = dma_shape_find(v->dma, v->ndma, s->length_unit_kind);
+  if (!d) return 0;
+  return s->role == HALT_ROLE_DMA_START ? (uint32_t)dma_shape_halt_unplaced(d, extras) : dma_shape_hdma_halt_unplaced(d, extras);
 }
 int scpu_halt_shapes_register(void) {
   static QmShapeTable tab[SHAPE_REF_COUNT];
@@ -77,7 +89,8 @@ int scpu_halt_shapes_register(void) {
     if (!tab[r].name) {
       strcpy(name[r], r == SHAPE_REF_FPGA ? "scpu.halt.fpga" : "scpu.halt.bsnes");
       s_view[r].s = scpu_halt_shapes((ShapeRef)r, &s_view[r].n);
-      tab[r] = (QmShapeTable){ name[r], QM_SHAPE_HALT, s_view[r].n, scpu_halt_shapes_hash((ShapeRef)r), &s_view[r], halt_lookup, NULL, NULL, NULL };
+      s_view[r].dma = scpu_dma_shapes((ShapeRef)r, &s_view[r].ndma);
+      tab[r] = (QmShapeTable){ name[r], QM_SHAPE_HALT, s_view[r].n, scpu_halt_shapes_hash((ShapeRef)r), &s_view[r], halt_lookup, NULL, halt_length, NULL };
     }
     bad |= device_shape_register("scpu", (ShapeRef)r, &tab[r]);
   }
