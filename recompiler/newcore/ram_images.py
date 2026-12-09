@@ -1,0 +1,141 @@
+"""RAM images of the new front end (designs/frontend.md §4; spec 8.1, 8.4; checklist B43-B47).
+
+`ram_routine` lines (the cfg's own and recomp/ram_images.cfg) parsed with the analyzer's rules (recompiler-rs/src/cfg.rs), selected with
+its rule (select_ram_images: in file order, an image whose range overlaps an accepted image of the same space is merged when base and
+bytes are equal, else it is an overlay and stays interpreted). An image's key is (space, base, length, FNV-1a 64 of the bytes) =
+QmRamImageKey. Order: WRAM, then SA-1 I-RAM, then BW-RAM, each in file order (B45). Only WRAM images are compiled (B47); the others are
+listed for write tracking.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import List, Optional, Sequence, Tuple
+
+from newcore import block_table as bt
+
+_SPACES = {"wram": bt.SPACE_WRAM, "iram": bt.SPACE_SA1_IRAM, "bwram": bt.SPACE_SA1_BWRAM}
+_SPACE_BYTES = {bt.SPACE_SA1_IRAM: 0x800, bt.SPACE_SA1_BWRAM: 0x20_0000}
+_ORDER = (bt.SPACE_WRAM, bt.SPACE_SA1_IRAM, bt.SPACE_SA1_BWRAM)
+
+
+@dataclass(frozen=True)
+class RamRoutine:
+    space: int
+    base: int
+    data: bytes
+    hash64: int
+    entries: Tuple[Tuple[int, int, int], ...]     # (pc24 or space offset, M, X)
+
+
+@dataclass(frozen=True)
+class RamImage:
+    space: int
+    base: int
+    data: bytes
+    hash64: int
+    entries: Tuple[Tuple[int, int, int], ...]
+
+    @property
+    def key(self) -> Tuple[int, int, int, int]:
+        return (self.space, self.base, len(self.data), self.hash64)
+
+    @property
+    def compiled(self) -> bool:
+        return self.space == bt.SPACE_WRAM
+
+
+def _mx(tok: str) -> Tuple[int, int]:
+    t = tok.lower()
+    if len(t) != 4 or t[0] != "m" or t[2] != "x" or t[1] not in "01" or t[3] not in "01":
+        raise ValueError(f"bad variant {tok!r} (want M0X0..M1X1)")
+    return int(t[1]), int(t[3])
+
+
+def _hex(tok: str) -> int:
+    t = tok[2:] if tok[:2].lower() == "0x" else tok
+    return int(t, 16)
+
+
+def parse_line(line: str) -> RamRoutine:
+    t = line.split("#", 1)[0].split()
+    if not t or t[0] != "ram_routine":
+        raise ValueError(f"not a ram_routine line: {line!r}")
+    if len(t) >= 5:
+        space_name, _, base_tok = t[1].partition(":")
+        if space_name not in _SPACES or not base_tok or len(t) > 6:
+            raise ValueError(f"ram_routine v2 needs wram|iram|bwram:<base> <MmXn> <hash16> <hexbytes> [entries=...]: {line!r}")
+        space, base = _SPACES[space_name], _hex(base_tok) & 0xFFFFFF
+        m, x = _mx(t[2])
+        if len(t[3]) != 16:
+            raise ValueError(f"ram_routine v2 hash must be 16 hex digits: {line!r}")
+        h, data = int(t[3], 16), bytes.fromhex(t[4])
+        if h != bt.fnv1a64(data):
+            raise ValueError(f"ram_routine {base:06X}: hash does not match its bytes")
+        if not data or (space == bt.SPACE_WRAM and (base >> 16) not in (0x7E, 0x7F)):
+            raise ValueError(f"ram_routine {base:06X} needs bytes and a $7E/$7F base")
+        if space != bt.SPACE_WRAM and base + len(data) > _SPACE_BYTES[space]:
+            raise ValueError(f"ram_routine {space_name}:{base:06X} runs past the end of {space_name}")
+        entries: List[Tuple[int, int, int]] = []
+        if len(t) == 6:
+            if not t[5].startswith("entries="):
+                raise ValueError(f"ram_routine v2 trailing token {t[5]!r}")
+            for part in t[5][len("entries="):].split(","):
+                epc, _, emx = part.partition(":")
+                e24 = _hex(epc) & 0xFFFFFF
+                em, ex = _mx(emx)
+                if not base <= e24 < base + len(data):
+                    raise ValueError(f"ram_routine entry {part!r} is outside its image")
+                entries.append((e24, em, ex))
+        return RamRoutine(space, base, data, h, tuple(entries) or ((base, m, x),))
+    if len(t) != 4:
+        raise ValueError(f"ram_routine needs <pc24> <MmXn> <hexbytes>: {line!r}")
+    base = _hex(t[1]) & 0xFFFFFF
+    m, x = _mx(t[2])
+    data = bytes.fromhex(t[3])
+    if not data or (base >> 16) not in (0x7E, 0x7F):
+        raise ValueError(f"ram_routine {base:06X} needs bytes in WRAM bank $7E/$7F")
+    return RamRoutine(bt.SPACE_WRAM, base, data, bt.fnv1a64(data), ((base, m, x),))
+
+
+def parse_cfg(text: str) -> List[RamRoutine]:
+    """The ram_routine lines of a cfg file, in order (other directives are the analyzer's)."""
+    out = []
+    for line in text.splitlines():
+        body = line.split("#", 1)[0].split()
+        if body and body[0] == "ram_routine":
+            out.append(parse_line(line))
+    return out
+
+
+@dataclass
+class Selection:
+    images: List[RamImage] = field(default_factory=list)       # WRAM, I-RAM, BW-RAM
+    overlays: List[RamRoutine] = field(default_factory=list)   # interpreted
+
+    def add_to(self, table: bt.BlockTable) -> List[int]:
+        """Add every image to the block table; returns the table index of each image (in self.images order)."""
+        return [table.add_ram_image(i.space, i.base, i.data) for i in self.images]
+
+    def image_at(self, pc24: int, space: int = bt.SPACE_WRAM) -> Optional[int]:
+        for n, i in enumerate(self.images):
+            if i.space == space and i.base <= pc24 < i.base + len(i.data):
+                return n
+        return None
+
+
+def select(routines: Sequence[RamRoutine]) -> Selection:
+    accepted: List[RamRoutine] = []
+    overlays: List[RamRoutine] = []
+    for r in routines:
+        lo, hi = r.base, r.base + len(r.data)
+        hit = next((n for n, a in enumerate(accepted) if a.space == r.space and a.base < hi and lo < a.base + len(a.data)), None)
+        if hit is None:
+            accepted.append(r)
+        elif accepted[hit].base == r.base and accepted[hit].data == r.data:
+            a = accepted[hit]
+            merged = list(a.entries) + [e for e in r.entries if e not in a.entries]
+            accepted[hit] = RamRoutine(a.space, a.base, a.data, a.hash64, tuple(merged))
+        else:
+            overlays.append(r)
+    imgs = [RamImage(a.space, a.base, a.data, a.hash64, a.entries) for sp in _ORDER for a in accepted if a.space == sp]
+    return Selection(imgs, overlays)

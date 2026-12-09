@@ -39,6 +39,39 @@ python tools/v2_emit.py --rom game.sfc --cfg-dir recomp \
 
 `--max-insns` and `--max-nodes` are passed through to the analyzer.
 
+### `--decode-graph FILE`
+
+`snesrecomp-analyze --decode-graph FILE` additionally writes the per-instruction
+decode of every manifest node, for consumers that need the instructions and not
+only the node summaries (the new compiler front end, `recompiler/newcore`). It
+is additive: the manifest bytes are identical with and without the flag
+(`tests/newcore/test_decode_graph.py` compares them), and nothing else about the
+analysis changes.
+
+`FILE` is one line of JSON, `{"format_version": 1, "nodes": {...}}`, keyed by
+the manifest's node keys (`"008000:M1X1"`, so the key set equals the manifest's).
+Each node holds:
+
+- `entry`: `{pc24, m, x}`.
+- `insns`: one object per decoded instruction (an instruction decoded under
+  several keys appears once per key): `pc24`, `m`, `x`, `p_stack` (the decode
+  key's PHP/PLP context, a list of `[m, x]` pairs), `opcode`, `mnem`, `mode`,
+  `length`, `bytes` (lowercase hex, read through the reloc regions, so RAM
+  images give their bytes), `successors` (decode keys `{pc24, m, x, p_stack}`),
+  `const_z_fold` (`"jump"`/`"fall"` for a branch the analyzer folded on a known
+  Z, else null), and the dispatch and call facts the analyzer already computed:
+  `dispatch_kind`, `dispatch_entries`, `dispatch_local_goto`, `dispatch_call`,
+  `dispatch_runtime`, `terminal_jsr`.
+- `boundary_exits`: `{site, target}` pairs where decoding stopped at a callee
+  boundary.
+- `unknown_callee_exit_sites`: `{site, target, m, x}` for calls whose exit
+  state is unproven.
+
+The graph carries no emulation-mode (E) state: the analyzer decodes in native
+mode, and a consumer that tracks E does so over these instructions.
+`recompiler/newcore/frontend.py` is the consumer's driver.
+
+
 `tools/v2_compare_analysis.py` compares two manifests at the emission
 compatibility boundary, for checking an analyzer change against a baseline;
 `--strict-summaries` also compares diagnostic graph details.
