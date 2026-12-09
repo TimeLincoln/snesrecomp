@@ -33,7 +33,8 @@ typedef struct CoreMachineState {   /* what crosses at an instruction edge */
 } CoreMachineState;
 
 /* The I flag the next published instruction STARTED with (the bsnes old-flag rule), handed over by the compiled code, which has already run it; valid for one publication.
- * Without it the interpreter state's flag is used only when the instruction changes no I flag; SEI and CLI published without it fail loudly, and a block with a member that
+ * Without it the interpreter state's flag is used only when the instruction changes no I flag; SEI and CLI published without it fail loudly, and so do PLP, REP and SEP
+ * while an IRQ is up or scheduled (an IRQ raised at their end is taken or held by the flag they started with: core_scpu_irq_sample_start); a block with a member that
  * changes I and a pending IRQ is refused (the members are published one by one). A pending IRQ makes the idleIRQ variant only when unmasked. */
 void core_bridge_set_irq_mask(CoreBridge *b, int masked);
 /* The MEMSEL the next published block STARTED with, handed over by the compiled code, which has already run it; valid for one publication. A block is composed at the
@@ -49,6 +50,11 @@ static inline int core_bridge_due(const CoreBridge *b, uint64_t len) { return co
 
 /* addr[i]: the 24-bit address of cycle i (n = the entry's cycle count); returns the clock after the instruction, or 0 on a bad shape id. */
 uint64_t core_bridge_publish_insn(CoreBridge *b, uint32_t shape_key, unsigned extras, const uint32_t *addr, unsigned n);
+/* The same from the cycles the compiled code RECORDED, as core_scpu_step passes them to core_scpu_make_unit_speeds: type[i] the access (CORE_ACC_*),
+ * addr[i] its address, fast[i] the MEMSEL in effect for it (a $420D write inside the instruction changes the accesses after it only; NULL: the
+ * S-CPU's current MEMSEL for all). The types are checked against the shape entry, or its idleIRQ variant (interp816's read of PC in place of the
+ * internal cycle when an interrupt was pending as the instruction ran): 0, nothing published, when they are neither. */
+uint64_t core_bridge_publish_insn_cycles(CoreBridge *b, uint32_t shape_key, unsigned extras, const uint8_t *type, const uint32_t *addr, const uint8_t *fast, unsigned n);
 /* An interrupt event due inside the block is taken at the first member end whose row serves it (spec 4.4, 4.5): the block is published only up to that
  * member (members after it never run: the entry comes next), that member being the idleIRQ variant when its opcode has one and the model does it; the
  * published members are blk->def->member_count of the caller's def (blk->def then points at the bridge's prefix copy). A block this cannot cut exactly is

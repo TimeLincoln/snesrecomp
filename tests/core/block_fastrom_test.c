@@ -33,7 +33,7 @@ static void rig_init(Rig *r, const ShapeModel *m, uint32_t pc24, const uint8_t *
 static void rig_free(Rig *r) { core_scpu_free(&r->c); core_plain_bus_free(&r->pb); }
 
 typedef struct Mem { uint32_t key, pc; unsigned n; uint32_t addr[CORE_SCPU_MAX_CYCLES]; } Mem;
-static unsigned g_cases, g_bad[3];
+static unsigned g_cases, g_variant_cuts, g_bad[3];
 
 static const char *k_name[3] = { "refresh", "hdma", "irq" };
 static void report(const char *what, const char *model, uint32_t pc24, int fast, int emu, uint64_t due, const char *why) {
@@ -112,11 +112,9 @@ static void one_case(const char *model, uint32_t pc24, const uint8_t *prog, unsi
     g_cases++;
     if (!core_bridge_publish_block(&b.br, &blk, &def, edges, 2048)) { report("irq", model, pc24, fast, emu, due, "block refused"); rig_free(&a); rig_free(&b); continue; }
     const unsigned done = blk.def->member_count;
-    {   /* mesence's idleIRQ variant reads PC in the cycle BEFORE the last (the table's cycle list: fetch, read PC+1, internal), and the one-by-one paths retarget the LAST cycle to that
-         * read (core_scpu.c retarget_variant: the recorded internal address, a WRAM-speed read), which in fast ROM charges 8 where the table's read is 6. A block is composed from
-         * the table, so it is right; the one-by-one path is a separate finding (reported, not part of this change), and a cut at such a member is left out here. */
+    {   /* a cut at a member with an idleIRQ variant: mesence's reads PC in the cycle BEFORE the last (the table's rows), in every path */
       const uint32_t id = bm[done - 1].shape_id;
-      if (!strcmp(model, "mesence") && fast && shape65_irq_idle_reads_pc(b.c.table, (uint8_t)(id & 0xff), (id >> 8) & 7)) { rig_free(&a); rig_free(&b); continue; }
+      if (!strcmp(model, "mesence") && shape65_irq_idle_reads_pc(b.c.table, (uint8_t)(id & 0xff), (id >> 8) & 7) && shape65_irq_idle_cycle(b.c.table, (uint8_t)(id & 0xff), (id >> 8) & 7) + 1 < (int)shape65_lookup(b.c.table, id & 0xffffu, 0)->sh.n) g_variant_cuts++;
     }
     const bool qi = b.c.cpu->irqWanted, qn = b.c.cpu->nmiWanted;
     *b.c.cpu = snap[done]; b.c.cpu->irqWanted = qi; b.c.cpu->nmiWanted = qn;
@@ -168,7 +166,7 @@ int main(void) {
     one_case(models[mi], where[b].pc, p_nat, sizeof p_nat, 8, 0, where[b].fast);
   }
   test_memsel_change_refused();
-  printf("block fast ROM: %u cases (halts, IRQ, extent), 3 models, slow/fast/WRAM\n", g_cases);
+  printf("block fast ROM: %u cases (halts, IRQ, extent), 3 models, slow/fast/WRAM; %u IRQ cuts at a mesence member whose variant read is before its last cycle\n", g_cases, g_variant_cuts);
   for (unsigned p = 0; p < 3; p++) { CHECK(g_bad[p] == 0); if (g_bad[p]) fprintf(stderr, "block fast ROM: %u mismatches (%s)\n", g_bad[p], p ? k_name[p] : "refresh/length"); }
   if (g_fail) { fprintf(stderr, "block fast ROM: %d failures\n", g_fail); return 1; }
   printf("block fast ROM: ok\n"); return 0;

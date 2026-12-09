@@ -24,8 +24,8 @@
 
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 
-#define GOLDEN_BSNES 0xe3d27db07b148069ull   /* pinned below: update only when interp816's cycle sequences or the model's rules change on purpose */
-#define GOLDEN_FPGA  0x450fc2e972d07c48ull
+#define GOLDEN_BSNES 0xd43f0132abef46e1ull   /* pinned below: update only when interp816's cycle sequences or the model's rules change on purpose */
+#define GOLDEN_FPGA  0x198a531e4030c7c2ull
 
 static unsigned g_fail;
 #define CHECK(c) do { if (!(c)) { g_fail++; if (g_fail <= 40) printf("    FAIL line %d: %s\n", __LINE__, #c); } } while (0)
@@ -121,6 +121,12 @@ static void check_special(const Shape65Table *t) {
         cpu->irqWanted = cls == S65_CLS_IRQ; cpu->nmiWanted = cls == S65_CLS_NMI; cpu->waiting = cls == S65_CLS_WAI_IDLE; cpu->stopped = cls == S65_CLS_STP_IDLE;
         const int used = interp816_runOpcode(cpu);
         const S65Shape *s = shape65_lookup(t, S65_KEY(0, mode, cls, 0), 0);
+        if (cls == S65_CLS_WAI_IDLE || cls == S65_CLS_STP_IDLE) {
+            /* a waiting or stopped slot: interp816 reports one cycle and makes no bus access (bsnes instructionWait/Stop: each loop pass is `L idle()`); the entry
+             * is that cycle, internal, so a wait is published one cycle at a time with the model's rows for it */
+            CHECK(s && r.n == 0 && used == 1 && s->used == 1 && s->sh.n == 1 && s->sh.c[0].kind == AOT_CY_INTERNAL);
+            continue;
+        }
         CHECK(s && s->sh.n == r.n && s->used == (unsigned)used);
         for (unsigned i = 0; s && i < s->sh.n && i < r.n; i++) CHECK(kind_type(s->sh.c[i].kind) == r.ev[i].type);
     }
@@ -186,8 +192,14 @@ static void check_edges(const Shape65Table *tb, const Shape65Table *tf) {
     CHECK(shape65_hash(tb) != shape65_hash(tf));
     CHECK(shape65_shared_storage(tb) == shape65_shared_storage(tf));
     CHECK(shape65_ndistinct(tb) == shape65_ndistinct(tf));
-    /* the interrupt entries are entries of their own, WAI/STP idle entries have no cycles */
-    CHECK(shape65_lookup(tb, S65_KEY(0, 1, S65_CLS_IRQ, 0), 0)->sh.n == 8 && shape65_lookup(tb, S65_KEY(0, 1, S65_CLS_WAI_IDLE, 0), 0)->sh.n == 0);
+    /* the interrupt entries are entries of their own, WAI/STP idle entries are one internal cycle (one wait cycle) */
+    CHECK(shape65_lookup(tb, S65_KEY(0, 1, S65_CLS_IRQ, 0), 0)->sh.n == 8 && shape65_lookup(tb, S65_KEY(0, 1, S65_CLS_WAI_IDLE, 0), 0)->sh.n == 1);
+    {   /* a wait cycle has the model's rows of an internal cycle: an interrupt end row (sampled at its start under bsnes) and the refresh at its end */
+        unsigned nw; const QmEdge *ew = shape65_edges(tb, S65_KEY(0, 1, S65_CLS_WAI_IDLE, 0), 0, &nw);
+        int irq_row = 0, ref_row = 0;
+        for (unsigned i = 0; i < nw; i++) { if (ew[i].offset == 6 && (ew[i].cut_mask & QM_EVENT_BIT(QM_EVENT_IRQ)) && ew[i].back == 6) irq_row = 1; if (ew[i].offset == 6 && (ew[i].cut_mask & QM_EVENT_BIT(QM_EVENT_HALT_REFRESH))) ref_row = 1; }
+        CHECK(shape65_length(tb, S65_KEY(0, 1, S65_CLS_WAI_IDLE, 0), 0) == 6 && irq_row && ref_row);
+    }
     /* extras: an index crossing adds the internal cycle to LDA abs,X; DL to LDA dp */
     const unsigned a = shape65_lookup(tb, S65_KEY(0xbd, 1, S65_CLS_INSN, 0), 0)->sh.n, b = shape65_lookup(tb, S65_KEY(0xbd, 1, S65_CLS_INSN, 0), S65_X_CROSS)->sh.n;
     CHECK(b == a + 1);

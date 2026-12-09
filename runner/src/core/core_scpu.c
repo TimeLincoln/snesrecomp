@@ -82,6 +82,7 @@ static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) {
   c->fast = fast;
   sli->func(sli, &c->cycles, sizeof c->cycles);
   sli->func(sli, &c->prev_cycle_len, sizeof c->prev_cycle_len);   /* the edge rows of start-relative checks read it at the next unit */
+  sli->func(sli, &c->wake_left, sizeof c->wake_left);   /* a WAI wake in progress */
   if (c->save_hook) c->save_hook(c->save_ctx, sli);
 }
 static int op_describe(const QmBase *m, char *buf, size_t n) {
@@ -144,7 +145,7 @@ int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const
   uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
   for (unsigned i = 0; i < n; i++) {
     len[i] = (uint8_t)(type[i] == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, addr[i], fast ? fast[i] : c->fast));
-    u->cyc[i].type = type[i]; u->cyc[i].addr = addr[i]; u->cyc[i].len = len[i]; total += len[i];
+    u->cyc[i].type = type[i]; u->cyc[i].addr = addr[i]; u->cyc[i].len = len[i]; u->cyc[i].fast = (uint8_t)((fast ? fast[i] : c->fast) != 0); total += len[i];
   }
   u->ncyc = n; u->owner = c;
   uint32_t shape_len = 0;
@@ -161,6 +162,27 @@ int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const
   return 1;
 }
 
+int core_scpu_cycles_valid(const CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, unsigned n) {
+  const S65Shape *sh = shape65_lookup(c->table, key, extras);
+  if (!sh || sh->sh.n != n || n > CORE_SCPU_MAX_CYCLES) return 0;
+  const S65Shape *var = ((key >> 11) & 7) == S65_CLS_INSN && !(extras & S65_X_IRQ) && shape65_irq_idle_reads_pc(c->table, (uint8_t)(key & 0xff), (key >> 8) & 7)
+                        ? shape65_lookup(c->table, key, extras | S65_X_IRQ) : NULL;
+  for (unsigned i = 0; i < n; i++) {
+    if (type[i] == core_scpu_kind_type(sh->sh.c[i].kind)) continue;
+    if (var && var->sh.n == n && type[i] == CORE_ACC_READ && core_scpu_kind_type(var->sh.c[i].kind) == CORE_ACC_READ) continue;
+    return 0;
+  }
+  return 1;
+}
+
+/* the opcodes whose IRQ decision bsnes takes with the I flag from before they change it (interp816 calls interp816_sampleIrq in the same five) */
+int core_scpu_samples_i_before(unsigned op) { return op == 0x78 || op == 0x58 || op == 0x28 || op == 0xc2 || op == 0xe2; }
+void core_scpu_irq_sample_start(CoreScpu *c, uint32_t key, int irq_open_start, uint32_t next_pc24) {
+  Interp816 *cpu = c->cpu;
+  if (irq_open_start < 0 || ((key >> 11) & 7) != S65_CLS_INSN || !core_scpu_samples_i_before(key & 0xff) || !cpu->irqWanted) return;
+  cpu->irqSample = ((uint32_t)(irq_open_start ? 1 : 2) << 24) | (next_pc24 & 0xffffffu);
+}
+
 /* ---- idleIRQ ---- */
 void core_scpu_idle_arm(CoreScpu *c, uint32_t key, unsigned extras, int irq_open) {
   c->idle_armed = 0;
@@ -170,23 +192,28 @@ void core_scpu_idle_arm(CoreScpu *c, uint32_t key, unsigned extras, int irq_open
   if (!shape_model_idle_reads_pc(c->model, QM_EVENT_IRQ) && !shape_model_idle_reads_pc(c->model, QM_EVENT_NMI) && !shape_model_idle_reads_pc(c->model, QM_EVENT_NMI_ENABLE)) return;
   const S65Shape *nom = shape65_lookup(c->table, key, extras), *var = shape65_lookup(c->table, key, extras | S65_X_IRQ);
   if (!nom || !var || nom->sh.n != var->sh.n || nom->sh.n != c->unit.ncyc || c->unit.ncyc < 2) return;
-  c->idle_armed = 1; c->idle_irq_open = irq_open != 0;
+  unsigned first = ~0u;   /* the variant's rows: where its cycle list differs from the nominal one (bsnes/fpga: the last cycle; mesence XBA/STP: the first internal one) */
+  for (unsigned i = 0; i < nom->sh.n && first == ~0u; i++) if (nom->sh.c[i].kind != var->sh.c[i].kind || nom->sh.c[i].idx != var->sh.c[i].idx) first = i;
+  if (first == ~0u || first == 0) return;
+  c->idle_armed = 1; c->idle_irq_open = irq_open != 0; c->variant_cycle = (uint8_t)first;
 }
 
-/* The unit as the variant: the last cycle is the table's (a read of PC: the opcode's address plus the cycle's fetch index) at its region's speed, the edges are the
- * variant's over the new lengths. The cycles before it, and so everything published and inserted up to its start, are unchanged. 0: the table does not match. */
+/* The unit as the variant: every cycle where the table's variant entry differs from the nominal one becomes the variant's (a read of PC: the opcode's address plus
+ * the cycle's fetch index) at its region's speed and the MEMSEL in effect for that cycle; the edges are the variant's over the new lengths. The cycles before the first
+ * of them (variant_cycle), and so everything published and inserted up to its start, are unchanged. 0: the table does not match. */
 static int retarget_variant(CoreScpu *c) {
   CoreInsnUnit *u = &c->unit;
   const unsigned extras = u->insn.unit.shape_extras | S65_X_IRQ, n = u->ncyc;
-  const S65Shape *sh = shape65_lookup(c->table, c->last_key, extras);
-  if (!sh || sh->sh.n != n) return 0;
+  const S65Shape *sh = shape65_lookup(c->table, c->last_key, extras), *nom = shape65_lookup(c->table, c->last_key, u->insn.unit.shape_extras);
+  if (!sh || !nom || sh->sh.n != n || nom->sh.n != n) return 0;
   const uint32_t a0 = u->cyc[0].addr;
   uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
   for (unsigned i = 0; i < n; i++) {
-    if (i == n - 1) {
+    if (sh->sh.c[i].kind != nom->sh.c[i].kind || sh->sh.c[i].idx != nom->sh.c[i].idx) {
+      if (sh->sh.c[i].kind != AOT_CY_FETCH_OPERAND) return 0;   /* a variant cycle is a read of PC */
       u->cyc[i].type = CORE_ACC_READ;
-      u->cyc[i].addr = sh->sh.c[i].kind == AOT_CY_FETCH_OPERAND ? (a0 & 0xff0000u) | ((a0 + sh->sh.c[i].idx) & 0xffffu) : u->cyc[i].addr;
-      u->cyc[i].len = (uint8_t)shape_bus_clocks(c->model, u->cyc[i].addr, c->fast);
+      u->cyc[i].addr = (a0 & 0xff0000u) | ((a0 + sh->sh.c[i].idx) & 0xffffu);
+      u->cyc[i].len = (uint8_t)shape_bus_clocks(c->model, u->cyc[i].addr, u->cyc[i].fast);
     }
     len[i] = u->cyc[i].len; total += len[i];
   }
@@ -221,14 +248,14 @@ static void idle_choose(void *ctx, QmUnit *u, QmEvent *const *held, unsigned nhe
  * takes the slow path's end rule, the same landing as a member end inside a block. */
 uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c) {
   QmUnit *u = &c->unit.insn.unit;
-  if (qm_unit_end(u) < s->next) {
+  if (qm_unit_end(u) < s->next) {   /* an event due at the end itself may be served by the unit's end row: core_publish_unit decides */
     QmSink sink = core_log_sink(m->log);
     qm_unit_resume(u, &sink);
     core_part_sync(m->p, m->log);
   } else if (c->idle_armed) {
     IdleCtx x = { s, c, 0 };
     uint64_t last = 0;
-    for (unsigned i = 0; i + 1 < c->unit.ncyc; i++) last += c->unit.cyc[i].len;
+    for (unsigned i = 0; i < c->variant_cycle && i < c->unit.ncyc; i++) last += c->unit.cyc[i].len;   /* the start of the variant's first differing cycle */
     CoreChoice ch = { last, idle_choose, &x };
     core_publish_unit_choosing(s, m, u, &ch);
   } else {
@@ -327,11 +354,62 @@ static void check_access_clocks(CoreScpu *c, size_t first) {
   }
 }
 
+/* ---- the wait (spec 7): after WAI and STP the S-CPU publishes one wait cycle per step, the table's WAI_IDLE / STP_IDLE entry (one internal cycle with the
+ * model's rows), so halts land in it and an interrupt is sampled by its end row like at any other unit end. bsnes instructionWait: `while(r.wai) { L idle(); }
+ * idle();` (an interrupt sampled at the start of a loop idle ends the loop, one more idle follows); MesenCE ProcessHaltedState (SnesCpu.cpp:63-86): `over` is
+ * read before the Idle(), so the cycle after the one whose start saw the interrupt is the last. Both: the wait cycle whose row latches the interrupt, then one
+ * more. An IRQ wakes with the I flag set too (bsnes irqTest, MesenCE DetectNmiSignalEdge); STP wakes on nothing but reset. */
+static uint64_t wait_cycle(CoreSched *s, CoreMember *m, CoreScpu *c, unsigned cls) {
+  const uint32_t key = S65_KEY(0, aot_shape_mode(c->cpu->e, c->cpu->mf, c->cpu->xf), cls, 0);
+  const S65Shape *sh = shape65_lookup(c->table, key, 0);
+  if (!sh || sh->sh.n != 1 || sh->sh.c[0].kind != AOT_CY_INTERNAL) { core_fail("S-CPU: the wait entry is not one internal cycle"); return core_log_clock(&c->log); }
+  const uint8_t type = CORE_ACC_IDLE; const uint32_t addr = 0;
+  c->last_pc24 = ((uint32_t)c->cpu->k << 16) | c->cpu->pc;
+  if (!core_scpu_make_unit(c, key, 0, &type, &addr, 1)) return core_log_clock(&c->log);
+  const uint64_t end = core_scpu_publish(s, m, c);
+  c->cycles += 1;
+  return end;
+}
+/* After WAI's own unit (its fetch, then nI internal cycles: bsnes/fpga 2, the loop's first idle and the end one, the end row sampling at the last one's start;
+ * mesence 0): an interrupt wanted when it started, or sampled at the start of internal cycle i < nI (that cycle's wait rows placed there), was seen by loop idle i
+ * and the unit already holds the idle after it; one latched by the end row only was seen by idle nI: one wait cycle more. */
+static void wai_after(CoreScpu *c, int wanted_before, size_t first) {
+  Interp816 *cpu = c->cpu;
+  const S65Shape *sh = shape65_lookup(c->table, c->last_key, c->last_extras);
+  const unsigned ni = sh->sh.n - 1;
+  c->wake_left = 0;
+  if (!ni || !(cpu->irqWanted || cpu->nmiWanted)) return;
+  unsigned k = wanted_before ? 1 : ni;
+  for (unsigned i = 1; i < ni && k == ni; i++) {
+    uint64_t at = ~0ull;
+    for (size_t j = first; j < c->log.count; j++) if (c->log.e[j].kind == QM_UNIT_INSN && c->log.e[j].pos == i) { at = c->log.e[j].start; break; }
+    if (at == ~0ull) continue;
+    const uint32_t wkey = S65_KEY(0, (c->last_key >> 8) & 7, S65_CLS_WAI_IDLE, 0);
+    unsigned ne; const QmEdge *ed = shape65_edges(c->table, wkey, 0, &ne);
+    QmUnit *w = &c->prov.insn.unit;   /* scratch: the wait cycle at internal cycle i, only its end rows read */
+    memset(&c->prov, 0, sizeof c->prov);
+    c->prov.ncyc = 1; c->prov.cyc[0].type = CORE_ACC_IDLE; c->prov.cyc[0].len = (uint8_t)c->model->internal_clocks; c->prov.owner = c;
+    c->prov.nedge = ne <= CORE_SCPU_MAX_EDGES ? ne : 0; memcpy(c->prov.edge, ed, c->prov.nedge * sizeof *ed);
+    qm_unit_init(w, &s_insn_ops, QM_UNIT_INSN, QM_PART_SCPU, at, c->model->internal_clocks);
+    qm_unit_bind_device(w, &c->part, QM_SHAPE_INSN, wkey);
+    w->prev_cycle_len = c->unit.cyc[i - 1].len;
+    if ((cpu->nmiWanted && qm_unit_interrupt_taken(w, QM_EVENT_NMI, c->wake_due[1])) || (cpu->irqWanted && qm_unit_interrupt_taken(w, QM_EVENT_IRQ, c->wake_due[0]))) k = i;
+  }
+  if (k + 1 <= ni) cpu->waiting = false;   /* woken inside the unit: the next step is the entry or the instruction */
+  else c->wake_left = 1;
+}
+
 /* ---- one step ---- */
 uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   Interp816 *cpu = c->cpu;
   if (core_log_clock(&c->log) >= s->next) core_sched_service(s);   /* the one compare: members whose next event has come plan theirs */
-  if (cpu->waiting || cpu->stopped) { core_fail("S-CPU WAI/STP: not in the skeleton (TODO: wait/idle entries as events)"); return core_log_clock(&c->log); }
+  if (cpu->stopped) return wait_cycle(s, m, c, S65_CLS_STP_IDLE);
+  if (cpu->waiting) {
+    const uint64_t end = wait_cycle(s, m, c, S65_CLS_WAI_IDLE);
+    if (c->wake_left) { c->wake_left = 0; cpu->waiting = false; }   /* the idle after the one that saw the interrupt: awake (interp816 runPending clears it the same) */
+    else if (cpu->irqWanted || cpu->nmiWanted) c->wake_left = 1;
+    return end;
+  }
 
   /* 1. which shape entry: an interrupt entry when one is pending and not masked, else the decoded instruction (interp816's own decode) */
   const unsigned mode = aot_shape_mode(cpu->e, cpu->mf, cpu->xf);
@@ -340,18 +418,29 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   else if (cpu->irqWanted && interp816_irqOpen(cpu)) key = S65_KEY(0, mode, S65_CLS_IRQ, 0);
   else {
     uint8_t op; Interp816Decode d;
-    if (!interp816_decodeStart(cpu, rec_peek, c, &op, &d)) { core_fail("S-CPU: instruction cycles not known at its start (skeleton)"); return core_log_clock(&c->log); }
+    if (!interp816_decodeStart(cpu, rec_peek, c, &op, &d)) {
+      /* BRK, COP, WAI, STP: no decode, and none is needed: their cycles have no runtime extras (the table's mask is 0) */
+      if (!rec_peek(c, ((uint32_t)cpu->k << 16) | cpu->pc, &op) || shape65_extras_mask(c->table, op, mode) != 0) { core_fail("S-CPU: instruction cycles not known at its start"); return core_log_clock(&c->log); }
+      d.extras = 0;
+    }
     key = S65_KEY(op, mode, S65_CLS_INSN, 0); extras = d.extras;
   }
   c->last_pc24 = ((uint32_t)cpu->k << 16) | cpu->pc;
 
   /* 2. run it on the recording bus: the access list in bus order */
   c->nrec = 0; c->nacc = 0; c->npred = 0;
+  const int wanted_before = cpu->irqWanted || cpu->nmiWanted;
   const int irq_open = !cpu->i;   /* the I flag the instruction starts with decides (SEI/CLI: bsnes samples before the flag changes) */
   c->step_sched = s; c->step_start = core_log_clock(&c->log); c->step_key = key; c->step_extras = extras; c->stepping = 1;
   interp816_runOpcode(cpu);
   c->stepping = 0;
   const S65Shape *sh = shape65_lookup(c->table, key, extras);
+  const unsigned kop = key & 0xff;
+  if (((key >> 11) & 7) == S65_CLS_INSN && (kop == 0xcb || kop == 0xdb) && sh && c->nrec > sh->sh.n) {
+    /* WAI/STP: interp816 records bsnes's fetch and two idles; a table with fewer (mesence WAI: the fetch; STP: fetch, idle) drops the surplus, which must be idle */
+    for (unsigned i = sh->sh.n; i < c->nrec; i++) if (c->rec[i].type != CORE_ACC_IDLE) { core_fail("S-CPU: a WAI/STP cycle dropped for the table is not idle"); return core_log_clock(&c->log); }
+    c->nrec = sh->sh.n;
+  }
   if (!sh || sh->sh.n != c->nrec || c->nrec > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: the recorded cycles do not match the shape table entry"); return core_log_clock(&c->log); }
 
   uint8_t type[CORE_SCPU_MAX_CYCLES], fast[CORE_SCPU_MAX_CYCLES]; uint32_t addr[CORE_SCPU_MAX_CYCLES];
@@ -361,11 +450,13 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   core_scpu_idle_arm(c, key, extras, irq_open);
   const size_t first = c->log.count;
   const uint64_t end = core_scpu_publish(s, m, c);
+  core_scpu_irq_sample_start(c, key, irq_open, ((uint32_t)cpu->k << 16) | cpu->pc);   /* an IRQ the publication raised at the unit's end: decided by the I flag the instruction started with */
   c->cycles += c->nrec;
   if (CORE_CHECK && c->nacc) check_access_clocks(c, first);
   if (CORE_CHECK) for (unsigned i = 0; i < c->npred; i++) if (!c->pred[i].placed) core_fail("S-CPU: a halt predicted for an access is not placed in its unit");
   c->npred = 0;
-  if (c->variant) c->bus.read(c->bus.ctx, c->unit.cyc[c->unit.ncyc - 1].addr);
+  if (c->variant) c->bus.read(c->bus.ctx, c->unit.cyc[c->variant_cycle].addr);
+  if (((key >> 11) & 7) == S65_CLS_INSN && kop == 0xcb && cpu->waiting) wai_after(c, wanted_before, first);
   if (c->entry_hook && ((key >> 11) & 7) != S65_CLS_INSN) c->entry_hook(c->entry_ctx, (key >> 11) & 7);
   return end;
 }
@@ -379,7 +470,9 @@ uint64_t core_scpu_run(CoreSched *s, CoreMember *m, CoreScpu *c, uint64_t until)
 static void irq_take(void *ctx, const QmInterruptEvent *irq) {
   CoreScpu *c = ctx;
   const int on = irq->level != 0;
-  if (qm_kind(&irq->ev.base) == QM_EVENT_NMI || qm_kind(&irq->ev.base) == QM_EVENT_NMI_ENABLE) c->cpu->nmiWanted = on; else c->cpu->irqWanted = on;
+  const int nmi = qm_kind(&irq->ev.base) == QM_EVENT_NMI || qm_kind(&irq->ev.base) == QM_EVENT_NMI_ENABLE;
+  if (on && !(nmi ? c->cpu->nmiWanted : c->cpu->irqWanted)) c->wake_due[nmi] = irq->ev.due;   /* WAI: where it arrived, to place its sample (wai_after) */
+  if (nmi) c->cpu->nmiWanted = on; else c->cpu->irqWanted = on;
 }
 void core_scpu_irq_init(CoreInterruptEvent *e, CoreScpu *c, QmKind kind, uint64_t due, uint8_t level) {
   core_irq_init(e, kind, QM_PART_SCPU, due, 0, level, irq_take, c);

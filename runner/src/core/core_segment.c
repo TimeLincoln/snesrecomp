@@ -67,7 +67,10 @@ uint64_t core_publish_unit_choosing(CoreSched *s, CoreMember *m, QmUnit *u, cons
     uint32_t back;
     const QmKind ek = qm_kind(&ev->base);
     /* an interrupt is taken when any of the unit's end rows for its kind serves it (sample in cycle starts, halt lock): the unit's own reader */
-    if (qm_is_interrupt_kind(ek) ? !qm_unit_interrupt_taken(u, ek, ev->due) : (!core_unit_end_row(u, ek, &back) || !core_event_served_at_end(ev, back, end))) break;
+    /* a halt: by an end row of its kind, a start-relative one (QM_EDGE_PREV_CYCLE: sampled in the previous unit's last cycle) included. That row is the
+     * end row only in a one-cycle unit (a wait cycle under fpga: an HDMA seen in the cycle before lands at this one's end) and find_edge serves only rows before the end. */
+    if (qm_is_interrupt_kind(ek) ? !qm_unit_interrupt_taken(u, ek, ev->due)
+                                 : (!core_unit_end_row(u, ek, &back) || !core_event_served_at_end(ev, back, end)) && !qm_unit_interrupt_taken(u, ek, ev->due)) break;
     core_sched_take(s);
     qm_place(&ev->base, core_log_frontier(m->log), ev->base.length);
     qm_event_apply(ev, &sink);

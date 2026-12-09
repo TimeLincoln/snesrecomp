@@ -19,7 +19,6 @@
 #include "ih_rules.h"
 #include "ih_util.h"
 
-static unsigned long g_known_i_before;   /* cases where the core takes a scripted IRQ by the I flag after SEI/CLI/PLP/REP/SEP, not before */
 static const char *k_mode_name[5] = { "E", "N11", "N10", "N01", "N00" };
 static const uint8_t k_idle31[] = { 0x18, 0x38, 0x58, 0x78, 0xb8, 0xd8, 0xf8, 0xaa, 0xa8, 0x8a, 0x9b, 0x98, 0xbb, 0x5b, 0x1b, 0x7b, 0x3b, 0xba, 0x9a,
                                     0x1a, 0x3a, 0xe8, 0xc8, 0xca, 0x88, 0x0a, 0x4a, 0x2a, 0x6a, 0xea, 0xfb };
@@ -27,10 +26,11 @@ static int is_idle31(uint8_t op) { for (unsigned i = 0; i < sizeof k_idle31; i++
 static const uint8_t k_rmw8[] = { 0x04, 0x06, 0x0c, 0x0e, 0x14, 0x16, 0x1c, 0x1e, 0x26, 0x2e, 0x36, 0x3e, 0x46, 0x4e, 0x56, 0x5e, 0x66, 0x6e, 0x76, 0x7e,
                                   0xc6, 0xce, 0xd6, 0xde, 0xe6, 0xee, 0xf6, 0xfe };
 
-/* Known gap of the core's skeleton (core_scpu_step: interp816_decodeStart gives no cycle list for these four): BRK, COP, WAI and STP cannot be stepped yet.
- * The harness checks that this is exactly what happens (the step fails with the "not known at its start" message) and fails when it stops being so, so the
- * entry is removed together with the fix and the opcodes join every group below. facts/interp-bsnes-conformance.md has the bsnes sequences the oracle holds. */
-static int core_gap(unsigned op) { return op == 0x00 || op == 0x02 || op == 0xcb || op == 0xdb; }
+/* WAI and STP: one step is the instruction's own cycles (checked in every group below against the oracle's fetch and two idles); the steps after it are
+ * wait cycles, not instructions, so the interrupt groups' rule (the instruction after which an interrupt is taken, in an instruction stream) does not
+ * apply: a WAI/STP is never the opcode under test there nor one that follows. The wait itself (the wake by IRQ/NMI at every clock over several wait
+ * cycles, refresh and HDMA in it, STP never waking) is tests/core/scpu_wait_test.c, per model. */
+static int is_wait(unsigned op) { return op == 0xcb || op == 0xdb; }
 
 /* what the pair under test does differently from the bsnes oracle (the behavior axis, spec 6.2a) */
 typedef struct Pair { const char *beh, *tim; int mesence_beh; } Pair;
@@ -105,18 +105,18 @@ static int skipped_by_behavior(const Pair *p, unsigned op, unsigned mode) {
 static void insn_case(IhCount *cnt, Ih *h, const Pair *p, const IhRegs *in, const uint8_t code[4], uint32_t seed, int fast, const char *what) {
   const unsigned op = code[0], mode = in->e ? 0 : (in->mf ? (in->xf ? 1 : 2) : (in->xf ? 3 : 4));
   if (skipped_by_behavior(p, op, mode)) return;
-  if (core_gap(op)) {
-    ih_reset(h); ih_load(h, ((uint32_t)in->k << 16) | in->pc, code, 4); ih_set_regs(h, in);
-    const int ok = ih_step(h);
-    IH_EXPECT(cnt, !ok && strstr(ih_error(h), "not known at its start"), "%s op %02x %s: the core now steps this opcode (ok=%d, %s): remove it from core_gap", what, op, k_mode_name[mode], ok, ih_error(h));
-    return;
-  }
   ih_reset(h);
   ih_mem_background(h, IH_BG_HASH, seed);
   const uint32_t pc24 = ((uint32_t)in->k << 16) | in->pc;
   for (unsigned i = 0; i < 4; i++) ih_poke(h, (pc24 & 0xff0000u) | ((in->pc + i) & 0xffffu), code[i]);
   ih_set_regs(h, in); ih_set_fast(h, fast);
   IhOrcResult o; ih_orc_insn(in, orc_rd, h, 0, &o);
+  if (p->mesence_beh && is_wait(op)) {   /* mesence: WAI is its fetch, STP its fetch and one internal cycle (the mesence 65816 table, facts/mesence-conformance.md;
+                                          * MesenCE SnesCpu.Instructions.h WAI()/STP()): the oracle's surplus cycles must be internal ones */
+    const unsigned keep = op == 0xcb ? 1u : 2u;
+    for (unsigned i = keep; i < o.n; i++) IH_EXPECT(cnt, o.ev[i].t == IH_EV_I, "%s op %02x: a WAI/STP cycle beyond mesence's is not internal", what, op);
+    if (o.n > keep) o.n = keep;
+  }
   if (!ih_step(h)) { IH_DEPART(cnt, "%s op %02x %s: core failure: %s", what, op, k_mode_name[mode], ih_error(h)); return; }
   compare_events(cnt, h, 0, ih_point(h, 1)->nentries, 0, 0, &o, o.wait_insn ? 3 : 0, fast, what, op, mode);
   if (!o.skip_regs && !o.wait_insn) compare_regs(cnt, &ih_point(h, 1)->regs, &o.after, what, op, mode);
@@ -214,7 +214,7 @@ static void sample_case(IhCount *cnt, Ih *h, const Pair *p, unsigned op, unsigne
   const uint16_t pc16 = (uint16_t)ih_rr(0xc000, 0xc0e0); const uint8_t bank = random_bank();
   IhRegs r = random_state(mode, pc16, bank);
   uint8_t code[4] = { (uint8_t)op, (uint8_t)ih_rr(0x10, 0x7e), (uint8_t)ih_rr(0x20, 0x7f), (uint8_t)ih_rnd() };
-  for (unsigned i = 1; i < 4; i++) while (core_gap(code[i])) code[i] = (uint8_t)ih_rnd();   /* the instructions that follow are never the opcodes the core cannot step yet */
+  for (unsigned i = 1; i < 4; i++) while (is_wait(code[i])) code[i] = (uint8_t)ih_rnd();   /* the instructions that follow are never a wait (see is_wait) */
   const int fast = ih_rnd() & 1;
   /* baseline: three instructions undisturbed */
   setup_sample(h, &r, code, fast);
@@ -237,29 +237,11 @@ static void sample_case(IhCount *cnt, Ih *h, const Pair *p, unsigned op, unsigne
       /* the instruction after which it is taken: the first whose last cycle starts at or after the due time less the offset, with an IRQ open there.
        * bsnes (facts/interp-bsnes-conformance.md "SEI/CLI/PLP/REP/SEP"): lastCycle() samples I before SEI, CLI, PLP, REP, SEP change it; every other instruction
        * (RTI included: its P is popped early) has its final I. */
-      int jstar = -1, jalt = -1;
-      int line_up = 0;   /* the event has been applied at an earlier instruction end (it is due by then): interp816 saw the IRQ pending when this instruction ran */
+      int jstar = -1;
       for (unsigned j = 0; j < 3; j++) {
-        const int up_here = line_up; line_up = line_up || (int64_t)due <= (int64_t)b.last_start[j] + off;
         if ((int64_t)due > (int64_t)b.last_start[j] + off) continue;
         const int five = b.op[j] == 0x78 || b.op[j] == 0x58 || b.op[j] == 0x28 || b.op[j] == 0xc2 || b.op[j] == 0xe2;
         if (jstar < 0 && (kind || !(five ? b.i_start[j] : b.i_start[j + 1]))) jstar = (int)j;
-        if (jalt < 0 && (kind || !(five && up_here ? b.i_start[j] : b.i_start[j + 1]))) jalt = (int)j;
-      }
-      if (jstar != jalt) {
-        /* A scripted IRQ reaches interp816 only when the event is applied at the instruction's end, after the opcode ran, so interp816 has no "I from before"
-         * sample for it and the wrapper decides the entry by the NEW I: a known departure of the core (reported to main), counted, and it must keep occurring
-         * (main() fails when it never does). Anything other than the two outcomes is a departure. */
-        setup_sample(h, &r, code, fast); ih_script_irq(h, due, 1);
-        if (!ih_run(h, 4)) { IH_DEPART(cnt, "%s op %02x %s due %llu: core failure: %s", group, op, k_mode_name[mode], (unsigned long long)due, ih_error(h)); return; }
-        int k_obs = -1;
-        for (unsigned st = 0; st < 4 && k_obs < 0; st++) {
-          const unsigned cls = (ih_point(h, st + 1)->key >> 11) & 7;   /* the shape entry's class: an interrupt entry */
-          if (cls == S65_CLS_IRQ || cls == S65_CLS_NMI) k_obs = (int)st;
-        }
-        if (k_obs == (jalt >= 0 ? jalt + 1 : -1) && jstar != jalt) { g_known_i_before++; ih_check_ok(cnt); continue; }
-        if (k_obs == (jstar >= 0 ? jstar + 1 : -1)) { /* the facts' outcome: checked in full below */ }
-        else { IH_DEPART(cnt, "%s op %02x %s due %llu: entry after step %d, bsnes after %d (core's known alternative %d)", group, op, k_mode_name[mode], (unsigned long long)due, k_obs, jstar, jalt); continue; }
       }
       setup_sample(h, &r, code, fast);
       if (kind) ih_script_nmi(h, due, 1); else ih_script_irq(h, due, 1);
@@ -312,7 +294,7 @@ static void group_sample(Ih *h, const Pair *p, int idle_only) {
   IhCount cnt = { 0, 0 };
   for (unsigned mode = 0; mode < 5; mode++) {
     if (idle_only) { for (unsigned i = 0; i < sizeof k_idle31; i++) for (unsigned s = 0; s < 3; s++) sample_case(&cnt, h, p, k_idle31[i], mode, s + 1, "idleirq", 1); }
-    else for (unsigned op = 0; op < 256; op++) { if (core_gap(op)) continue; sample_case(&cnt, h, p, op, mode, 100, "sample", 0); }
+    else for (unsigned op = 0; op < 256; op++) { if (is_wait(op)) continue; sample_case(&cnt, h, p, op, mode, 100, "sample", 0); }
   }
   ih_report(idle_only ? "conformance idleirq" : "conformance sample", p->beh, p->tim, &cnt);
   if (cnt.departures) exit(1);
@@ -374,8 +356,6 @@ int main(int argc, char **argv) {
     group_operands(h, &list[i]);
     ih_free(h);
   }
-  printf("interp harness conformance: known departure (core_scpu_step decides an event's IRQ by the I flag after SEI/CLI/PLP/REP/SEP, bsnes before): %lu cases\n", g_known_i_before);
-  if (!g_known_i_before) { fprintf(stderr, "FAIL: the known I-flag departure no longer occurs: remove it from the harness\n"); return 1; }
   printf("interp harness conformance: %lu checks, %lu departures\n", ih_total.checks, ih_total.departures);
   return ih_total.departures ? 1 : 0;
 }

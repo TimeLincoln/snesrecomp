@@ -27,7 +27,7 @@
 
 typedef struct CoreInsnUnit {
   QmInsnUnit insn;                           /* the unit base; unit.shape = the device's table, unit.shape_key/extras the entry */
-  struct { uint8_t type; uint32_t addr; uint8_t len; } cyc[CORE_SCPU_MAX_CYCLES];   /* the unit's body cycles: access, address, clocks */
+  struct { uint8_t type; uint32_t addr; uint8_t len, fast; } cyc[CORE_SCPU_MAX_CYCLES];   /* the unit's body cycles: access, address, clocks, MEMSEL as it started */
   uint32_t ncyc;
   QmEdge edge[CORE_SCPU_MAX_EDGES];          /* exact edges of this execution (shape65_edges_at over the real cycle lengths) */
   unsigned nedge;
@@ -48,7 +48,10 @@ typedef struct CoreScpu {
   unsigned nrec;
   uint32_t last_key; unsigned last_extras;    /* shape entry of the last published unit (the compiled tier replays it by id) */
   uint8_t idle_armed, idle_irq_open;         /* the unit made last may become the idleIRQ variant at publication (core_scpu_idle_arm); an IRQ counts only when unmasked */
-  uint8_t variant;                           /* the unit published last was re-formed as the variant (its last cycle a read of PC) */
+  uint8_t variant;                           /* the unit published last was re-formed as the variant (its cycle variant_cycle a read of PC) */
+  uint8_t variant_cycle;                     /* the first cycle where the table's variant entry differs from the nominal one (the read of PC) */
+  uint64_t wake_due[2];                      /* due of the IRQ [0] / NMI [1] that became wanted last (wai_after places its sample) */
+  uint8_t wake_left;                         /* WAI: the wake was sampled; one more wait cycle, then the instruction or the entry (bsnes: the idle() after the loop) */
   CoreInsnUnit unit;                         /* the unit of the step in progress (one at a time per S-CPU) */
   /* the step in progress, for core_scpu_access_clock: its scheduler, start clock and shape entry (stepping: inside interp816_runOpcode) */
   CoreSched *step_sched; uint64_t step_start; uint32_t step_key; unsigned step_extras; uint8_t stepping;
@@ -80,6 +83,21 @@ int core_scpu_make_unit(CoreScpu *c, uint32_t key, unsigned extras, const uint8_
 /* The same with MEMSEL per cycle (`fast[i]`, as the access started): a $420D write inside an instruction changes the speed of the accesses after
  * it only (bsnes sfc/cpu/memory.cpp: a cycle's speed is decided before its bus write). The interpreter step records it per access. */
 int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, const uint8_t *fast, unsigned n);
+/* The access type (CORE_ACC_*) of a shape cycle kind (AOT_CY_*). */
+static inline uint8_t core_scpu_kind_type(unsigned kind) {
+  return kind == AOT_CY_INTERNAL ? CORE_ACC_IDLE : (kind == AOT_CY_DATA_WRITE || kind == AOT_CY_STACK_WRITE) ? CORE_ACC_WRITE : CORE_ACC_READ;
+}
+/* Whether recorded accesses `type[0..n)` are the entry's cycles: each the entry's access type, or, at a cycle where the entry's idleIRQ variant
+ * (S65_X_IRQ) has a read, a read (interp816 reads PC there when an interrupt is pending as it runs the opcode). */
+int core_scpu_cycles_valid(const CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, unsigned n);
+/* After an instruction unit is published (interpreted or compiled): bsnes decides an IRQ pending at the last cycle of SEI, CLI, PLP, REP and SEP by the I
+ * flag from BEFORE the instruction changes it (lastCycle() runs before the flag's step: instructionSetFlag/ClearFlag, PullP, ResetP, SetP). interp816
+ * records that flag for the next slot (Interp816.irqSample) only when the IRQ was already pending as it ran the opcode; an IRQ that is an event served
+ * at the unit's end raises the line after the opcode ran. When the line is up after the unit, this records the flag the instruction started with
+ * (`irq_open_start`: 1 open, 0 masked, -1 not known: nothing recorded) for the slot interp816 runs next (`next_pc24`, the instruction's successor), as
+ * interp816_irqOpen reads it. */
+void core_scpu_irq_sample_start(CoreScpu *c, uint32_t key, int irq_open_start, uint32_t next_pc24);
+int core_scpu_samples_i_before(unsigned op);   /* SEI CLI PLP REP SEP: the five opcodes of that rule */
 /* Publish the unit made last; returns the clock after it. */
 uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c);
 /* One instruction (or interrupt entry) published through the scheduler; returns the clock after it. */

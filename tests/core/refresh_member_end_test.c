@@ -15,8 +15,8 @@
  *   In all three a due time EQUAL to a cycle end is served at that end: the step (cycle) that ends there sees it. An instruction end is
  *   no different from any other cycle end, so a refresh due exactly at a member end lands there, in a block and one by one alike; at the
  *   block's (or the last unit's) end it lands at that end too, before the next unit.
- * Code in slow ROM (bank $00), fast ROM (bank $80, MEMSEL) and WRAM ($7E), emulation and native mode, the three models; in fast ROM only
- * the one-by-one paths (a block is composed at slow ROM speed, shape65.c d_compose, MEMSEL 0). Synthetic code only: no game data. */
+ * Code in slow ROM (bank $00), fast ROM (bank $80, MEMSEL) and WRAM ($7E), emulation and native mode, the three models; every path in fast ROM too
+ * (a block is composed at the S-CPU's run-time MEMSEL, as its members are charged one by one). Synthetic code only: no game data. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,7 +62,7 @@ static uint64_t ref_landing(const char *model, const Mem *mm, unsigned nmem, uin
 
 typedef struct Res { uint64_t end, halt; int applied; } Res;
 
-static unsigned g_cases, g_at_end, g_bad[3];
+static unsigned g_cases, g_at_end, g_runs, g_bad[3];
 static const char *const k_path[3] = { "interp", "insn", "block" };
 
 static void one_case(const char *model, uint32_t pc24, const uint8_t *prog, unsigned plen, unsigned nmem, int emu, int fast) {
@@ -102,7 +102,7 @@ static void one_case(const char *model, uint32_t pc24, const uint8_t *prog, unsi
     if (!near) continue;
     g_at_end += at_any; g_cases++;
     for (unsigned p = 0; p < 3; p++) {
-      if (p == 2 && fast) continue;   /* the block composition is slow ROM only (shape65.c d_compose: MEMSEL 0) */
+      g_runs++;
       const Mem *cy = p ? ms : mm; const uint64_t len = p ? send[nmem - 1] : blen;
       int at_end = 0;
       for (unsigned i = 0; i < nmem; i++) at_end |= due == (p ? send[i] : mend[i]);
@@ -140,7 +140,7 @@ int main(void) {
     one_case(models[mi], where[b].pc, p_emu, sizeof p_emu, 6, 1, where[b].fast);
     one_case(models[mi], where[b].pc, p_nat, sizeof p_nat, 8, 0, where[b].fast);
   }
-  printf("refresh at member ends: %u due times (%u exactly at a member end) x 3 paths, 3 models, slow ROM / fast ROM / WRAM, E and native\n", g_cases, g_at_end);
+  printf("refresh at member ends: %u due times (%u exactly at a member end) x 3 paths (%u runs), 3 models, slow ROM / fast ROM / WRAM, E and native\n", g_cases, g_at_end, g_runs);
   for (unsigned p = 0; p < 3; p++) CHECK(g_bad[p] == 0);
   if (g_bad[0] + g_bad[1] + g_bad[2]) fprintf(stderr, "refresh at member ends: mismatches interp %u, insn %u, block %u\n", g_bad[0], g_bad[1], g_bad[2]);
   if (g_fail) { fprintf(stderr, "refresh at member ends: %d failures\n", g_fail); return 1; }

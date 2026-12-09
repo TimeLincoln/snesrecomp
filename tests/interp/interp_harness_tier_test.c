@@ -28,7 +28,8 @@ static void make_programs(IhProgram *pr, const char *beh, const char *tim) {
   pr[2] = pr[0]; pr[2].name = "hand-written stream, NMI + halts"; pr[2].nev = 4;
   pr[2].ev[0] = (IhProgramEvent){ IH_EVT_NMI, 90 }; pr[2].ev[1] = (IhProgramEvent){ IH_EVT_REFRESH, 200 }; pr[2].ev[2] = (IhProgramEvent){ IH_EVT_HDMA, 333 }; pr[2].ev[3] = (IhProgramEvent){ IH_EVT_REFRESH, 1000 };
   for (unsigned i = 3; i < NPROG; i++) {
-    for (unsigned q = 0; q < 256; q++) { uint8_t b; do b = (uint8_t)ih_rnd(); while (b == 0x00 || b == 0x02 || b == 0xcb || b == 0xdb); g_rcode[i][q] = b; }
+    /* no WAI/STP in a random stream: STP would end it, WAI stall it until an event (both are stepped: tests/core/scpu_wait_test.c) */
+    for (unsigned q = 0; q < 256; q++) { uint8_t b; do b = (uint8_t)ih_rnd(); while (b == 0xcb || b == 0xdb); g_rcode[i][q] = b; }
     pr[i].name = "random stream"; pr[i].code = g_rcode[i]; pr[i].ncode = 256; pr[i].bg_fill = 1; pr[i].bg = 0xea; pr[i].fast = i & 1;
     pr[i].regs.e = (i & 2) != 0; pr[i].regs.mf = pr[i].regs.xf = pr[i].regs.e || (i & 1);
     if (i >= 5) { pr[i].name = "random stream, events"; pr[i].nev = 3; pr[i].ev[0] = (IhProgramEvent){ IH_EVT_IRQ, 50 + i * 7 }; pr[i].ev[1] = (IhProgramEvent){ IH_EVT_HDMA, 120 + i }; pr[i].ev[2] = (IhProgramEvent){ IH_EVT_NMI, 400 + i }; }
