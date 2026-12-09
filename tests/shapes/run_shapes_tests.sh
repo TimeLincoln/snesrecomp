@@ -76,6 +76,13 @@ sed -n '/^uint32_t cpu_region_speed/,/^}/p' "$ROOT/runner/src/cpu_state.c" | sed
     "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/sa1_mesence_test" "$RLIB_CORE" -lm
 "$OUT/sa1_mesence_test"
 
+echo "=== shapes: SA-1 instruction tables of bsnes and fpga (shared cycle lists, the bsnes entry without vector reads, step edges) ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -O1 "${INC[@]}" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/sa1_insn_shapes_test.c" "$OUT/sa1_mesence_crs.c" "${COMMON[@]}" \
+    "$SH/sa1_insn_shapes.c" "$SH/sa1_dma_shapes.c" "$SH/bus_timing.c" "$SH/sa1_timing.c" "$SH/sa1_mesence.c" "$SH/dev_shape.c" \
+    "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" \
+    "$ROOT/runner/src/snes/interp816.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/sa1_insn_shapes_test" "$RLIB_CORE" -lm
+"$OUT/sa1_insn_shapes_test"
+
 echo "=== shapes: S-CPU halts (refresh, HDMA init and line, DMA-start delay) vs snes.c/dma.c ==="
 "$CC" -std=gnu11 -Wall -Wextra -O1 -DSNESRECOMP_REVERSE_DEBUG=0 -ffunction-sections -fdata-sections -I "$ROOT/tests/dma" "${INC[@]}" \
     "$ROOT/tests/shapes/halt_shapes_test.c" "${COMMON[@]}" "$SH/scpu_dma_shapes.c" "$SH/halt_shapes.c" \
