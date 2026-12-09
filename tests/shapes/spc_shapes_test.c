@@ -20,7 +20,7 @@
 #include "snes/queue/qm_unit.h"
 #include "spc_host_stubs.h"
 
-#define GOLDEN_BSNES 0xbe0d21ae72f0c3a9ull   /* pinned below once generated; update only when the core's cycle sequences change on purpose */
+#define GOLDEN_BSNES 0xa83cb5d9a5d2c64full   /* re-pinned when the bsnes entries took bsnes' step order; update only when the entries or step rows change on purpose */
 #define GOLDEN_FPGA  0x47e551d4ae0100b3ull
 
 static unsigned g_fail, g_checks;
