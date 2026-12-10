@@ -34,11 +34,11 @@ static uint64_t SA1_V(timer_to_match)(const Sa1 *sa1) { return timer_clocks_to_m
  * (memory.cpp:6-14): when the new PC is in ROM, a step, and a step more when rom.conflict() (the S-CPU's address on ROM: *conflict, tested by the
  * core's conflict model after the first step). It runs at the end of JMP/JML, JSR/JSL, RTS, RTL, RTI (instructions-pc.cpp; the opcodes of the
  * END_JUMP class, sa1_mesence_jump_class), of a taken branch (Bcc, BRA, BRL) to an odd address (idleBranch, memory.cpp:17-19: the same two steps),
- * and of the interrupt entry (instruction.cpp:13; derived from the source, not measured). Jumps and taken odd branches: measured and source
+ * (the interrupt entry has none: SA1::interrupt, sa1/sa1.cpp:45-55, replaces the 65816's, whose idleJump at the end, wdc65816/instruction.cpp:13, the SA-1 does not run). Jumps and taken odd branches: measured and source
  * (facts/sa1-tables-check.md idleJump counts: +1 into ROM, +2 with the S-CPU on ROM, 0 into I-RAM / BW-RAM). The fpga model's behavior (the bsnes variant) has none: the MiSTer RTL charges no jump. */
 static unsigned SA1_V(jump_extra)(const Sa1 *sa1, uint8_t op, bool entry, bool taken, uint32_t target, unsigned *conflict) {
-  if (sa1->dev.behavior == SNES_BEHAVIOR_FPGA || !dev_rom_address(target)) return 0;
-  const unsigned jc = entry ? SA1_JC_END_JUMP : sa1_mesence_jump_class(op);
+  if (sa1->dev.behavior == SNES_BEHAVIOR_FPGA || entry || !dev_rom_address(target)) return 0;   /* entry: SA1::interrupt (sa1/sa1.cpp:45-55) overrides the 65816's and has no idleJump */
+  const unsigned jc = sa1_mesence_jump_class(op);
   if (jc == SA1_JC_END_JUMP || (jc == SA1_JC_BRANCH && taken && (target & 1u))) { *conflict = 1; return 1; }
   return 0;
 }
