@@ -248,6 +248,19 @@ static void irq_write(CoreBoard *b, uint16_t adr, uint64_t w, uint8_t o_nmitimen
   const uint64_t at = w + (adr == 0x4200 ? scpu_irq_poll_wait(dref(b), (unsigned)(w - bm.line_start)) : ev_due(b, SCPU_E_IRQ_WRITE_EVAL));
   if (!irq_condition(b, o_nmitimen, o_htime, o_vtime, at) && irq_condition(b, b->nmitimen, b->htime, b->vtime, at)) sched_irq(b, at - ev_due(b, SCPU_E_IRQ_LINE));
 }
+/* a $4200 write at w by the instruction's next-to-last cycle under the execution model's lock (ShapeScpuPoints.irq_lock): the interrupts its last cycle
+ * would take (due at or before w, the last cycle's start) wait for the next instruction (due w + 1) */
+static void irq_lock(CoreBoard *b, uint64_t w) {
+  if (!xp(b)->irq_lock || !b->sched || !b->scpu || !core_scpu_access_next_to_last(b->scpu)) return;
+  CoreInterruptEvent *ev[6]; unsigned n = 0;
+  for (unsigned i = 0; i < 4; i++) if (b->irq[i].busy) ev[n++] = &b->irq[i].e;
+  for (unsigned i = 0; i < 2; i++) if (b->nmi[i].busy) ev[n++] = &b->nmi[i].e;
+  for (unsigned i = 0; i < n; i++) {
+    if (ev[i]->irq.ev.due > w || !core_sched_cancel(b->sched, &ev[i]->irq.ev)) continue;
+    core_irq_init(ev[i], qm_kind(&ev[i]->irq.ev.base), QM_PART_SCPU, w + 1, 0, 1, irq_take, b);
+    if (!core_sched_schedule(b->sched, &ev[i]->irq.ev)) core_fail("board: the scheduler is full");
+  }
+}
 static uint8_t read_timeup(CoreBoard *b, uint64_t t) {
   const int up = irq_up(b, t);
   uint64_t last = 0;   /* the latest rise at or before t: inside its keep window (the execution model's timeup_keep_len) the read does not clear */
@@ -836,7 +849,9 @@ static void io_write(CoreBoard *b, uint16_t adr, uint8_t v) {
       case 0x4209: b->vtime = (uint16_t)((b->vtime & 0x100) | v); break;
       default: b->vtime = (uint16_t)((b->vtime & 0xff) | (v & 1) << 8); break;
     }
-    irq_write(b, adr, write_clock(b, adr), on, oh, ov);
+    const uint64_t w = write_clock(b, adr);
+    irq_write(b, adr, w, on, oh, ov);
+    if (adr == 0x4200) irq_lock(b, w);
     return;
   }
   switch (adr) {

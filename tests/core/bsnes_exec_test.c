@@ -62,7 +62,13 @@
  * wriolatch $4201 bit 7 going 1 -> 0 latches the counters (P26). bsnes v115 cpu/io.cpp:138-141 (io.pio bit 7 set, data bit 7 clear:
  *           ppu.latchCounters() at the write, cpu/memory.cpp:79-80 after the cycle's clocks). Checked: STZ $4201 at a swept clock from power-on
  *           (WRIO $FF), then $213F bit 6 (latched), $213C/$213C/$213D/$213D: bsnes exec latched, V = the write's line, H = the latch dot rows at
- *           the write's end (as a $2137 latch there); mesence / fpga: not latched (their current rule; held). */
+ *           the write's end (as a $2137 latch there); mesence / fpga: not latched (their current rule; held).
+ * irqlock  a $4200 write sets irqLock (S9). bsnes v115 cpu/irq.cpp:34-51 nmitimenUpdate sets status.irqLock; cpu/memory.cpp clears it after the
+ *           next bus or idle cycle's clocks; irq.cpp:89-94 lastCycle() (at the start of an instruction's last cycle) skips the interrupt tests while
+ *           it is set. So a 16-bit STA $4200 (its $4200 write is the next-to-last cycle) enabling the NMI while the $4210 flag is up has the NMI
+ *           taken after the NEXT instruction; an 8-bit STA $4200 (the last cycle) after the next instruction under every model. mesence / fpga:
+ *           no lock rule (their current rule); their 16-bit store's NMI is deferred today by their cut rules (the cost model's until step (b)). Checked: wait for vblank ($4212), STA $4200 (16-bit or 8-bit)
+ *           at 8 phases, then NOPs; the instruction the NMI entry follows. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -576,6 +582,34 @@ static void test_wriolatch(const char *exec, const char *cost, unsigned d, unsig
   rig_free(r); free(r);
 }
 
+/* ---- irqlock ---- */
+static void test_irqlock(const char *exec, const char *cost, int wide, unsigned nops) {
+  Asm a = { { 0 }, 0 }, n = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb);
+  e3(&a, 0xad, 0x4212); e2(&a, 0x10, 0xfb);                                                /* wait for vblank (the $4210 flag is up, not read) */
+  for (unsigned i = 0; i < nops; i++) e1(&a, 0xea);
+  if (wide) { e2(&a, 0xc2, 0x20); e3(&a, 0xa9, 0x0080); } else e2(&a, 0xa9, 0x80);         /* REP #$20 LDA #$0080 | LDA #$80 */
+  const uint16_t sta = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0x8d, 0x4200);                                                                    /* STA $4200: NMI enabled with the flag up */
+  for (unsigned i = 0; i < 8; i++) e1(&a, 0xea);
+  e2(&a, 0x80, 0xfe);
+  e1(&n, 0x40);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, &n, NULL);
+  rig_run(r, 262ull * 1364 + 20000);
+  unsigned e = 0;
+  for (unsigned i = 1; i < r->nst && !e; i++) if (r->st[i].pc == 0x9000 && r->st[i - 1].pc != 0x9000) e = i - 1;
+  CHECK(e >= 1);
+  if (e >= 1) {
+    const uint32_t got = r->st[e - 1].pc;
+    /* deferred by bsnes's lock (execution model), or already by the cost model's interrupt cut rule (mesence NMI_ENABLE, fpga sample -1: still the
+     * cost model's until step (b), as in nmi_seen) */
+    const int lock = wide && (!strcmp(exec, "bsnes") || strcmp(cost, "bsnes"));
+    const uint32_t want = (uint32_t)(lock || !wide ? sta + 3 : sta);
+    if (got != want) { fprintf(stderr, "  irqlock (%s, %s) %s n %u: NMI after the instruction at %04x, want %04x\n", exec, cost, wide ? "16-bit" : "8-bit", nops, got, want); g_fail++; }
+  }
+  rig_free(r); free(r);
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   shape_models_register_builtins();
@@ -629,6 +663,10 @@ int main(int argc, char **argv) {
   if (!only || !strcmp(only, "wriolatch")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned n = 0; n < 8; n++) for (unsigned d = 100; d < 3000; d += 731) test_wriolatch(k_models[e], k_models[c], d, n);
     printf("wriolatch: %u bsnes cases judged\n", s_wrio_judged);
+  }
+  if (!only || !strcmp(only, "irqlock")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (int w = 0; w < 2; w++) for (unsigned n = 0; n < 8; n++) test_irqlock(k_models[e], k_models[c], w, n);
+    printf("irqlock: done\n");
   }
   if (g_fail) { printf("core bsnes_exec: %d FAILURES\n", g_fail); return 1; }
   printf("core bsnes_exec: ok\n");

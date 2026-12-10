@@ -102,7 +102,9 @@ static const ShapeScpuPoints k_bsnes_scpu = {
                             "io.pio, the $4201 value), :65-92 readDMA ($43xB and $43xF the same register, $43xC-$43xE not decoded: open bus); refs/bsnes-probes/S3",
   1, "bsnes v115 cpu/memory.cpp:43-44: read() sets r.mdr only when (address & 0x40fc00) != 0x4000; refs/bsnes-probes/S24",
   4, "bsnes v115 cpu/irq.cpp:19-32 irqPoll: the raising poll sets irqHold, the next poll (4 clocks later) clears it; :61-68 timeup() clears irqLine only when irqHold is 0",
-  1, "bsnes v115 cpu/io.cpp:138-141: $4201 with io.pio bit 7 set and data bit 7 clear calls ppu.latchCounters() (ppu-fast/io.cpp:7-11: hdot, vcounter) at the write, after its cycle's clocks (cpu/memory.cpp:79-80)" };
+  1, "bsnes v115 cpu/io.cpp:138-141: $4201 with io.pio bit 7 set and data bit 7 clear calls ppu.latchCounters() (ppu-fast/io.cpp:7-11: hdot, vcounter) at the write, after its cycle's clocks (cpu/memory.cpp:79-80)",
+  1, "bsnes v115 cpu/irq.cpp:34-51 nmitimenUpdate sets status.irqLock; cpu/memory.cpp:39,80 (and idle) clear it after the next cycle's clocks; irq.cpp:89-94 lastCycle() "
+     "skips both interrupt tests while it is set" };
 static const uint16_t k_fpga_joy_edges[17] = { 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840, 4096, 4352 };
 static const ShapeScpuPoints k_fpga_scpu = {
   5, "fpga: facts/dma-fpga-sim.md \"NMI / $4212 / joypad\": the NMI flag rises 5 clocks after VBLANK rises (the V-blank line start); \"idleIRQ\": "
@@ -117,7 +119,8 @@ static const ShapeScpuPoints k_fpga_scpu = {
   0, 0, 0, 0, 0, "fpga: the board's current rule held (power-on zeros, $4213 open bus, $43x0-$43xF plain storage); no fpga measurement",
   0, "fpga: the board's current rule held (every read sets the open bus)",
   0, "fpga: no keep window (the board's current rule held)",
-  0, "fpga: no latch on $4201 (the board's current rule held)" };
+  0, "fpga: no latch on $4201 (the board's current rule held)",
+  0, "fpga: no lock (the board's current rule held)" };
 
 static ShapeModel k_bsnes = { "bsnes", k_scpu_bus, sizeof k_scpu_bus / sizeof k_scpu_bus[0], 6, k_bsnes_rules, sizeof k_bsnes_rules / sizeof k_bsnes_rules[0],
                               "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0, 0, 0, &k_bsnes_reset,

@@ -112,6 +112,9 @@ typedef struct ShapeScpuPoints {
   uint8_t timeup_keep_len; const char *timeup_keep_source;
   /* wrio_latch: a $4201 write taking bit 7 from 1 to 0 latches the PPU's counters at the write (as a $2137 latch there); 0: it does not */
   uint8_t wrio_latch; const char *wrio_latch_source;
+  /* irq_lock: a $4200 write locks the interrupt test until the next cycle has run: written by an instruction's next-to-last cycle, that instruction
+   * takes no interrupt (the ones it would take wait for the next); 0: no lock */
+  uint8_t irq_lock; const char *irq_lock_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {
