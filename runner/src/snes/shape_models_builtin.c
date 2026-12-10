@@ -3,66 +3,8 @@
 #include "shape65.h"
 #include "shapes/dma_shape.h"   /* DmaNative (the execution model's DMA placement rules) */   /* S65Override (the mesence model's 65816 differences) */
 
-/* S-CPU bus timing, identical under both references. Evidence: bsnes cpu-memory.cpp read()/write() (the address decode and clockCount
- * per region, FastROM only on banks $80+), the same map as the FPGA core's S-CPU. Rows in decode order; internal cycles are 6. */
-static const ShapeBusRule k_scpu_bus[] = {
-  { 0x40, 0x7f, 0x0000, 0xffff, 8, 8 },      /* HiROM image, WRAM */
-  { 0xc0, 0xff, 0x0000, 0xffff, 8, 6 },      /* WS2 HiROM image: fast with MEMSEL */
-  { 0x00, 0x3f, 0x8000, 0xffff, 8, 8 },      /* LoROM, slow */
-  { 0x80, 0xbf, 0x8000, 0xffff, 8, 6 },      /* WS2 LoROM */
-  { 0x00, 0xbf, 0x0000, 0x1fff, 8, 8 },      /* WRAM mirror */
-  { 0x00, 0xbf, 0x2000, 0x3fff, 6, 6 },      /* PPU, APU, I/O */
-  { 0x00, 0xbf, 0x4000, 0x41ff, 12, 12 },    /* manual joypad */
-  { 0x00, 0xbf, 0x4200, 0x5fff, 6, 6 },      /* CPU registers, DMA */
-  { 0x00, 0xbf, 0x6000, 0x7fff, 8, 8 },      /* expansion */
-};
+#include "em_scpu.h"   /* the S-CPU cost table and execution-model unit of each model: the definitions of the bus map, cut rules and 65816 cycle-list overrides below */
 
-#define EV_HDMA QM_EVENT_HALT_HDMA
-#define EV_REF QM_EVENT_HALT_REFRESH
-#define EV_DMA QM_EVENT_HALT_DMA
-static const char *const k_dma_src = "bsnes cpu/timing.cpp dmaEdge() + facts/dma-end-alignment.md: a $420B write sets dmaPending at the end of its cycle, the next cycle runs whole, "
-                                     "the DMA runs at the start of the one after (lag 1); FPGA: DMA starts after the cycle that follows the write (facts/dma-fpga-sim.md)";
-static const char *const k_hdma_src = "bsnes cpu/timing.cpp step()/dmaEdge(): hdmaPending is set at any step check (read: cc-4 and end; write, internal: end), the next cycle runs "
-                                      "whole, HDMA runs at the start of the one after (lag 1); fpga: no within-instruction measurement (facts/dma-fpga-sim.md gives the stall only): shares this rule";
-
-static const char *const k_bsnes_irq_src = "bsnes sfc/cpu/irq.cpp lastCycle() (line 99), called by the L macro (processor/wdc65816/registers.hpp:30) at the START of the last cycle, before the cycle's "
-                                           "read/idle: the interrupt is pending iff its transition was latched by then (due <= start of the last cycle); the same sample takes the interrupt at the "
-                                           "instruction end and, in the 31 idleIRQ opcodes (processor/wdc65816/memory.cpp:9 idleIRQ), turns the internal cycle into read(PC)";
-static const ShapeCutRule k_bsnes_rules[] = {
-  { EV_HDMA, SHP_CHK_END | SHP_CHK_READ_PRE, 1, k_hdma_src },
-  { EV_DMA, SHP_CHK_END | SHP_CHK_WRITE_ONLY, 1, k_dma_src },
-  { EV_REF, SHP_CHK_END | SHP_CHK_READ_PRE | SHP_LAND_BEFORE_WRITE, 0,
-    "bsnes cpu/timing.cpp step(): the refresh runs inside step() after each step<> call (read: after cc-4 and after the last 4; write: after the whole step, before bus.write; internal: end)" },
-  { QM_EVENT_IRQ, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE(0), 0, k_bsnes_irq_src },
-  { QM_EVENT_NMI, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE(0), 0, k_bsnes_irq_src },
-};
-static const char *const k_fpga_hdma_src = "facts/dma-fpga-sim.md 'Within-instruction landing' (MiSTer S-CPU simulation, 5130 + 1215 halts): the HBLANK request is sampled by a flop on the "
-                                           "CPU's mid-cycle clock enable, 3 clocks after the cycle start; a request at clock 0..2 of a cycle halts after that cycle and the next (2 cycle ends), "
-                                           "at clock 3.. after 3; same for every cycle kind (F O D W I) and length (6 8 12), read, write and internal; no end-of-cycle check and no 4-before-read-end point";
-static const char *const k_fpga_irq_src = "facts/dma-fpga-sim.md 'idleIRQ, 2026-12-08' (GHDL, fpga-sim/dma idleirq.* tests, 16 M clocks): the due time is the IRQ flag's rise (the pin follows 1 clock later); "
-                                          "an IRQ whose flag rose at or before the last cycle's start + 4 clocks (measured: taken <= +3, not taken >= +5; +4 not reachable) is taken at this "
-                                          "instruction's end, and in the idleIRQ opcodes that last cycle is then a read of PC at its region's speed (100% of 14477 samples)";
-static const char *const k_fpga_nmi_src = "facts/dma-fpga-sim.md 'idleIRQ, 2026-12-08': the due time is the NMI flag's rise (pin 1 clock later); taken at this instruction's end iff the flag rose "
-                                          "before the last cycle's start (measured: taken <= -2, not taken >= 0; -1 not reachable); the idleIRQ opcodes then read PC in that cycle (931 samples)";
-static const ShapeCutRule k_fpga_rules[] = {
-  { EV_HDMA, SHP_CHK_START_PLUS(3), 1, k_fpga_hdma_src },
-  { EV_DMA, SHP_CHK_END | SHP_CHK_WRITE_ONLY, 1, k_dma_src },
-  { EV_REF, SHP_CHK_END, 0, "facts/dma-fpga-sim.md (MiSTer CPU.vhd simulation): the refresh starts at the first CPU cycle boundary after its trigger; old core: bridge_sa1_publish_cycle (published after the cycle holding its point)" },
-  { QM_EVENT_IRQ, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE(4), 0, k_fpga_irq_src },
-  { QM_EVENT_NMI, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE(-1), 0, k_fpga_nmi_src },
-};
-
-/* The 65816 cycle list the fpga model differs in (shape65.h S65Override, a behavior override like MESENCE_WAI_ONE_FETCH; user decision, 2026-12-09): WAI. facts/wai-fpga-sim.md (GHDL MiSTer S-CPU, 754 wake rows, 0 misses): WAI's opcode fetch, then
- * one internal cycle at whose end WAIExec rises, then 6-clock wait cycles sampling the interrupt; the internal cycle at the fetch's end never samples, so even an interrupt
- * pending at WAI waits one wait cycle and the one more after it: the wait ends at fetch end + 18. As a unit: the fetch and three internal cycles (user, 2026-12-09), whose
- * end row samples at the third one's start (fetch end + 12): the core's wai_after with three internals gives the measured times. interp816 records bsnes's two idles; the
- * core pads the third (core_scpu_step, the mirror of mesence's drop). */
-static const uint8_t k_fpga_ov_wai[] = { 0xcb };
-static const S65Override k_fpga_insn[] = {
-  { "FPGA_WAI_THREE_INTERNALS", "facts/wai-fpga-sim.md (MiSTer S-CPU simulation): WAI = fetch, one internal (WAIExec at its end), then wait cycles; the internal at the fetch's end never samples",
-    "bsnes: the opcode fetch and two internal cycles before the wait, the first loop idle sampling at the fetch's end (interp816 shape FII)",
-    S65_OV_BEHAVIOR, S65_OVK_REPLACE, 0x1f, 0, k_fpga_ov_wai, sizeof k_fpga_ov_wai, "FIII", NULL },
-};
 
 /* The reset entries (execution model; behavior references only, nothing copied). */
 static const ShapeResetEntry k_bsnes_reset = { 22, 0, 1, 0, 0, 0x01ff, 0x34,
@@ -168,10 +110,10 @@ static const ShapeScpuPoints k_fpga_scpu = {
   0, "fpga: the leaf's own (stored); held, the value is not measured for this engine (inventory PPU-38 UNKNOWN)",
   1, "fpga: SNES_MiSTer rtl/PPU.vhd:452-458 ($2116 / $2117 prefetch) and :648-663 ($2139 / $213A reload): VRAMDATA_Prefetch loads the VRAM word only while FORCE_BLANK or IN_VBL, else 0 (the $2116 / $2117 sample is VRAMRD_CNT = 3 later: not modeled)" };
 
-static ShapeModel k_bsnes = { "bsnes", k_scpu_bus, sizeof k_scpu_bus / sizeof k_scpu_bus[0], 6, k_bsnes_rules, sizeof k_bsnes_rules / sizeof k_bsnes_rules[0],
+static ShapeModel k_bsnes = { "bsnes", NULL, 0, 0, NULL, 0,
                               "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0, 0, 0, &k_bsnes_reset,
                               QM_EVENT_BIT(QM_EVENT_HALT_REFRESH), "bsnes cpu/timing.cpp step(): the refresh runs inside step(), called from the access in progress (memory.cpp read/write/idle return after it), after that cycle's lastCycle() sample (cpu/irq.cpp:89)", &k_bsnes_scpu };   /* stopped: bsnes instructionStop `L idle()`: internal cycles */
-static ShapeModel k_fpga = { "fpga", k_scpu_bus, sizeof k_scpu_bus / sizeof k_scpu_bus[0], 6, k_fpga_rules, sizeof k_fpga_rules / sizeof k_fpga_rules[0],
+static ShapeModel k_fpga = { "fpga", NULL, 0, 0, NULL, 0,
                              "MiSTer FPGA core (timing axis). Differs from bsnes in: a refresh takes the bus at cycle ends only (request 526 + (line_start & 7)); HDMA is seen at one point, "
                              "cycle start + 3 clocks, and the line request is the HBLANK rise at 1092; DMA set-up 2, body at t = 7 mod 8, HDMA fixed part 9, refresh counted in the "
                              "resume rounding (tables: scpu_dma_shapes.c, halt_shapes.c). Within-instruction landing: measured on the MiSTer S-CPU simulation (2026-12-08): refresh and "
@@ -179,12 +121,56 @@ static ShapeModel k_fpga = { "fpga", k_scpu_bus, sizeof k_scpu_bus / sizeof k_sc
                              "measured: the HDMA init edge and HDMA arriving while a general DMA is pending (taken to use the same mid-cycle sampling). A start-relative check of the "
                              "previous unit's last cycle needs that cycle's length (QmUnit.prev_cycle_len): known after an interpreted/compiled instruction, unknown (0) after a "
                              "block or a load, where such a request lands one cycle late. 65816 cycle list: WAI is the fetch and three internal cycles (FPGA_WAI_THREE_INTERNALS, measured)",
-                             0, 0, NULL, k_fpga_insn, sizeof k_fpga_insn / sizeof k_fpga_insn[0], 0, 0, 0, &k_fpga_reset,
+                             0, 0, NULL, NULL, 0, 0, 0, 0, &k_fpga_reset,
                              0, "facts/wai-fpga-sim.md: the refresh starts at a cycle boundary and stretches the NEXT cycle (\"the stretched cycle (40 + 6) samples like any wait cycle at its end\"); facts/dma-fpga-sim.md: no halt lands mid-cycle", &k_fpga_scpu };   /* stopped: 6-clock internal cycles (facts/wai-fpga-sim.md) */
 
 #include "mesence_model.inc"   /* k_mesence */
 
+/* The S-CPU fields of a built-in model's descriptor, filled from its cost table and execution-model unit (em_scpu.h): the resolved view the table generator
+ * (shape65.c) and the per-cycle code read, built once at registration. Nothing here is data of its own. */
+#define EM_SCPU_VIEW_MAX 16
+typedef struct { ShapeBusRule bus[EM_SCPU_VIEW_MAX]; ShapeCutRule cut[EM_SCPU_VIEW_MAX]; S65Override ov[EM_SCPU_VIEW_MAX]; char kinds[EM_SCPU_VIEW_MAX][5]; } ScpuView;
+static ScpuView s_scpu_view[3];
+static void scpu_fill_model(ShapeModel *m, ScpuView *v) {
+  const DevExecUnit *u = em_scpu_unit_for(m->name);
+  const DevCostTable *t = em_scpu_cost_for(m->name);
+  const DevCostRow *r, *a, *b, *sl, *fa;
+  if (!u || !t || !emr_cost_find(t, SCPU_SEG_INTERNAL, 0, &r, NULL)) abort();
+  m->internal_clocks = (uint8_t)r->clocks;
+  m->stop_clocks = emr_cost_find(t, SCPU_SEG_STOP, 0, &r, NULL) ? (uint8_t)r->clocks : 0;
+  unsigned n = 0;
+  while (emr_cost_find(t, SCPU_SEG_BUS_BANKS, n, &a, NULL)) {
+    if (n == EM_SCPU_VIEW_MAX || !emr_cost_find(t, SCPU_SEG_BUS_ADDR, n, &b, NULL) || !emr_cost_find(t, SCPU_SEG_BUS_SLOW, n, &sl, NULL) || !emr_cost_find(t, SCPU_SEG_BUS_FAST, n, &fa, NULL)) abort();
+    v->bus[n] = (ShapeBusRule){ (uint8_t)(a->clocks >> 8), (uint8_t)a->clocks, (uint16_t)(b->clocks >> 16), (uint16_t)b->clocks, (uint8_t)sl->clocks, (uint8_t)fa->clocks };
+    n++;
+  }
+  m->bus = v->bus; m->nbus = n;
+  const DevEmRule *rs[64];
+  const unsigned k = emr_unit_resolve(u, rs, 64);
+  if (k == ~0u) abort();
+  unsigned nc = 0, no = 0;
+  m->dummy_write_starts = 0; m->stop_blocked = 0;
+  for (unsigned i = 0; i < k; i++) {
+    const DevEmRule *e = rs[i];
+    if (e->id >= SCPU_R_CUT && e->id < SCPU_R_CUT_END) {
+      if (nc == EM_SCPU_VIEW_MAX) abort();
+      v->cut[nc++] = (ShapeCutRule){ (uint8_t)(e->value >> 40), (uint32_t)e->value, (uint8_t)(e->value >> 32), e->cite };
+    } else if (e->id >= SCPU_R_INSN && e->id < SCPU_R_INSN_END) {
+      if (no == EM_SCPU_VIEW_MAX) abort();
+      const uint64_t x = (uint64_t)e->value; const uint32_t k4 = (uint32_t)(x >> 32);
+      for (unsigned c = 0; c < 4; c++) v->kinds[no][c] = (char)(k4 >> (8 * c));
+      v->kinds[no][4] = 0;
+      v->ov[no] = (S65Override){ e->name, e->cite, e->note, (uint8_t)x, (uint8_t)(x >> 8), (uint8_t)(x >> 16), (uint8_t)(x >> 24), (const uint8_t *)e->rows, e->nrows, v->kinds[no][0] ? v->kinds[no] : NULL, e->needs };
+      no++;
+    } else if (e->id == SCPU_R_DUMMY_WRITE_STARTS) m->dummy_write_starts = (uint8_t)e->value;
+    else if (e->id == SCPU_R_STOP_BLOCKED) m->stop_blocked = (uint64_t)e->value;
+  }
+  m->rules = nc ? v->cut : NULL; m->nrules = nc;
+  m->insn_overrides = no ? v->ov : NULL; m->n_insn_overrides = no;
+}
+
 void shape_models_register_builtins(void) {
+  scpu_fill_model(&k_bsnes, &s_scpu_view[0]); scpu_fill_model(&k_fpga, &s_scpu_view[1]); scpu_fill_model(&k_mesence, &s_scpu_view[2]);
   shape_model_register(&k_bsnes);
   shape_model_register(&k_fpga);
   shape_model_register(&k_mesence);

@@ -9,10 +9,11 @@
  * holds only the rows that differ from its base; resolving it applies the overrides over the base's rows (a row of the same key replaces, a new key
  * adds, a tombstone removes). bsnes has no base; mesence and fpga hold overrides only. The resolved view of a unit is what its hash covers (spec 6.8).
  *
- * This branch moves no data into them. The units and tables of today's models carry no rows; the entries they build are today's (shape65 tables and,
- * in later branches, the DMA/halt/event views), reached through `legacy`, the model whose hand-written tables still hold the data. A device's branch
- * (refactor/em-scpu, ...) moves its data into rows and removes `legacy` for that device; the builder then reads the rows. Nothing here is on the
- * per-step path: entries are built once per pair (EmCache) and read through the same pointers as before (spec 6.7).
+ * refactor/em-scpu moved the S-CPU's data into them (em_scpu.h: bus map, idle and stopped step as cost rows; cut rules, 65816 cycle-list overrides, dummy_write_starts,
+ * stop_blocked as unit rules): the ShapeModel fields the generator and the per-cycle code read are their resolved view, filled at registration. The other devices'
+ * units and tables carry no rows yet; their entries (DMA/halt/event views) are today's, reached through `legacy`, the model whose hand-written tables still hold the data
+ * (for the S-CPU it is the descriptor whose fields are the resolved view). A device's branch (refactor/em-scpu-events, ...) moves its data into rows the same way. Nothing
+ * here is on the per-step path: entries are built once per pair (EmCache) and read through the same pointers as before (spec 6.7).
  *
  * What the later branches need from the types (designed in, built nowhere yet):
  *   - row tables of any record size (insn-behavior.md R1 idle rows, R2 mode programs; shape65 sequences, extras, idleIRQ variants, dummy_write_starts,
@@ -57,6 +58,7 @@ typedef struct DevEmRule {
   int64_t value;
   const void *rows; uint32_t nrows, rowsize;
   const char *name, *cite;           /* what the rule is, the evidence (documentation: not hashed) */
+  const char *note, *needs;          /* documentation, not hashed: what the base does instead; what an interpreter would need to change for the rule to be what runs (NULL: none) */
 } DevEmRule;
 typedef struct DevExecUnit {
   EmDevice dev;
@@ -88,7 +90,8 @@ typedef const void *(*EmBuildFn)(const DevExecUnit *eu, const DevCostTable *ct);
 int em_register_builder(EmDevice dev, EmBuildFn fn);   /* 0 when the device has one (the S-CPU's cannot be replaced) or dev is out of range */
 EmBuildFn em_builder(EmDevice dev);
 const void *em_build(EmDevice dev, const DevExecUnit *eu, const DevCostTable *ct);   /* NULL when the device has no builder */
-/* The S-CPU's 65816 table of the pair (eu, ct): today's shape65_for_pair(eu->legacy, ct->legacy) until the data moves (refactor/em-scpu). */
+/* The S-CPU's 65816 table of the pair (eu, ct): the execution model's sequences timed by the cost model, built from the descriptors whose S-CPU fields are the resolved
+ * view of the unit and table (em_scpu.h); NULL when the unit lacks the shared-sequence facts the builder checks. */
 const Shape65Table *em_build_scpu(const DevExecUnit *eu, const DevCostTable *ct);
 
 /* The unit and table of a registered model for a device (built on first use, stable pointers). The base is the bsnes model's; a model other than bsnes

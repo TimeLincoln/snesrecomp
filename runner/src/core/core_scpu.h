@@ -75,6 +75,7 @@ typedef struct CoreScpu {
   uint8_t prefix;
   size_t step_first;                         /* the log's entry count at the step's start (the access-clock check reads the prefix too) */
   uint64_t effects_until;                    /* the guard of core_scpu_before_access: an event due at or before it may land before an access of the step */
+  uint8_t wai_cycles, stp_cycles;            /* the cycles the execution model's unit gives WAI / STP (em_scpu_replace_len), 0: the interpreter's own sequence */
   uint32_t unit_bound;                       /* the most clocks one instruction unit can take under the model: CORE_SCPU_MAX_CYCLES of its slowest bus row */
   uint64_t cycles;                           /* S-CPU cycles of the units published (the math unit steps once per cycle) */
   void (*save_hook)(void *ctx, struct SaveLoadInfo *sli); void *save_ctx;   /* the board's block, after the S-CPU's own (bus-wrapper.md save layout) */

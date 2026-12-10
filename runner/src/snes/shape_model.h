@@ -153,6 +153,8 @@ typedef struct ShapeScpuPoints {
 
 typedef struct ShapeModel {
   const char *name;
+  /* the S-CPU fields below (bus .. nrules, insn_overrides, dummy_write_starts, stop_clocks, stop_blocked) of a built-in model are the resolved view of its S-CPU cost table and
+   * execution-model unit (em_scpu.h, filled at registration by shape_models_builtin.c); a model registered with its own fields (a test) is the definition of itself */
   const ShapeBusRule *bus; unsigned nbus; uint8_t internal_clocks;
   const ShapeCutRule *rules; unsigned nrules;
   const char *notes;         /* what this model shares with others and what is not covered */

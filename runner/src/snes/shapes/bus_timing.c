@@ -9,22 +9,29 @@
  *          half of each 8-clock slot, refresh leaves I-RAM free; logic-analyzer captures and MiSTer SA1.vhd WINDOW per that comment). */
 #include "bus_timing.h"
 #include "device_shapes.h"
+#include "../em_scpu.h"
 #include <string.h>
+#include <stdlib.h>
 
-static const ScpuBusTiming s_scpu = {
-  .name = "scpu.bus", .internal_clocks = 6, .memsel_default = 0, .n = 9,
-  .rule = {
-    { 0x40, 0x7f, 0x0000, 0xffff, 8, 8 },    /* WRAM and the HiROM/ExHiROM slow banks */
-    { 0xc0, 0xff, 0x0000, 0xffff, 8, 6 },    /* the fast ROM mirror */
-    { 0x00, 0x3f, 0x8000, 0xffff, 8, 8 },    /* LoROM in the slow banks */
-    { 0x80, 0xbf, 0x8000, 0xffff, 8, 6 },    /* LoROM in the fast banks */
-    { 0x00, 0xbf, 0x0000, 0x1fff, 8, 8 },    /* WRAM mirror */
-    { 0x00, 0xbf, 0x2000, 0x3fff, 6, 6 },    /* PPU/APU */
-    { 0x00, 0xbf, 0x4000, 0x41ff, 12, 12 },  /* joypad ports */
-    { 0x00, 0xbf, 0x4200, 0x5fff, 6, 6 },    /* internal registers, DMA */
-    { 0x00, 0xbf, 0x6000, 0x7fff, 8, 8 },    /* expansion / cart RAM window */
-  },
-};
+/* The S-CPU's bus map is the cost table's rows (em_scpu.h: one copy, shared with the model descriptors); this is its view as a ScpuBusTiming, built on first use. MEMSEL after reset is
+ * the register's power-on state, not a cost. */
+static ScpuBusTiming s_scpu;
+static const ScpuBusTiming *scpu_view(void) {
+  if (s_scpu.n) return &s_scpu;
+  const DevCostTable *t = em_scpu_cost_for("bsnes");
+  const DevCostRow *r, *a, *b, *sl, *fa;
+  ScpuBusTiming v = { .name = "scpu.bus", .memsel_default = 0 };
+  if (!t || !emr_cost_find(t, SCPU_SEG_INTERNAL, 0, &r, NULL)) abort();
+  v.internal_clocks = (uint8_t)r->clocks;
+  while (emr_cost_find(t, SCPU_SEG_BUS_BANKS, v.n, &a, NULL)) {
+    const unsigned i = v.n;
+    if (i == sizeof v.rule / sizeof v.rule[0] || !emr_cost_find(t, SCPU_SEG_BUS_ADDR, i, &b, NULL) || !emr_cost_find(t, SCPU_SEG_BUS_SLOW, i, &sl, NULL) || !emr_cost_find(t, SCPU_SEG_BUS_FAST, i, &fa, NULL)) abort();
+    v.rule[i] = (BusRule){ (uint8_t)(a->clocks >> 8), (uint8_t)a->clocks, (uint16_t)(b->clocks >> 16), (uint16_t)b->clocks, (uint8_t)sl->clocks, (uint8_t)fa->clocks };
+    v.n++;
+  }
+  s_scpu = v;
+  return &s_scpu;
+}
 static const Sa1BusTiming s_sa1_fpga = {
   .name = "sa1.bus", .master_per_clock = 2,
   .sa1_rom = { { 0x408000u, 0x008000u }, { 0xc00000u, 0xc00000u } },
@@ -105,7 +112,7 @@ uint64_t bus_sa1_hash(const Sa1BusTiming *t) {
   }
   return h;
 }
-const ScpuBusTiming *scpu_bus_timing(ShapeRef ref) { (void)ref; return &s_scpu; }
+const ScpuBusTiming *scpu_bus_timing(ShapeRef ref) { (void)ref; return scpu_view(); }
 const Sa1BusTiming *sa1_bus_timing(ShapeRef ref) { return ref == SHAPE_REF_FPGA ? &s_sa1_fpga : ref == SHAPE_REF_MESENCE ? &s_sa1_mesence : &s_sa1_bsnes; }
 uint64_t scpu_bus_timing_hash(ShapeRef ref) { return bus_scpu_hash(scpu_bus_timing(ref)); }
 uint64_t sa1_bus_timing_hash(ShapeRef ref) { return bus_sa1_hash(sa1_bus_timing(ref)); }

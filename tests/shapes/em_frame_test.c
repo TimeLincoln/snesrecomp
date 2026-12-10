@@ -14,16 +14,16 @@ static const Rec recs1[3] = { {1, 2}, {3, 4}, {5, 6} };
 static const Rec recs2[3] = { {1, 2}, {3, 4}, {5, 7} };
 
 static const DevEmRule base_rules[] = {
-  { 10, EM_RK_VALUE, 7, NULL, 0, 0, "switch A", "ref a" },
-  { 5, EM_RK_ROWS, 0, recs1, 3, sizeof(Rec), "rows B", "ref b" },
-  { 20, EM_RK_VALUE, -1, NULL, 0, 0, "switch C", "ref c" },
+  { 10, EM_RK_VALUE, 7, NULL, 0, 0, "switch A", "ref a", NULL, NULL },
+  { 5, EM_RK_ROWS, 0, recs1, 3, sizeof(Rec), "rows B", "ref b", NULL, NULL },
+  { 20, EM_RK_VALUE, -1, NULL, 0, 0, "switch C", "ref c", NULL, NULL },
 };
 static const DevEmRule ov_rules[] = {
-  { 10, EM_RK_VALUE, 8, NULL, 0, 0, "switch A (override)", "ref a2" },   /* replaces */
-  { 30, EM_RK_VALUE, 1, NULL, 0, 0, "switch D", "ref d" },               /* adds */
-  { 20, EM_RK_REMOVED, 0, NULL, 0, 0, "switch C gone", "ref c2" },       /* removes */
+  { 10, EM_RK_VALUE, 8, NULL, 0, 0, "switch A (override)", "ref a2", NULL, NULL },   /* replaces */
+  { 30, EM_RK_VALUE, 1, NULL, 0, 0, "switch D", "ref d", NULL, NULL },               /* adds */
+  { 20, EM_RK_REMOVED, 0, NULL, 0, 0, "switch C gone", "ref c2", NULL, NULL },       /* removes */
 };
-static const DevEmRule ov2_rules[] = { { 5, EM_RK_ROWS, 0, recs2, 3, sizeof(Rec), "rows B (2)", "ref b2" } };
+static const DevEmRule ov2_rules[] = { { 5, EM_RK_ROWS, 0, recs2, 3, sizeof(Rec), "rows B (2)", "ref b2", NULL, NULL } };
 static const DevExecUnit ubase = { EM_DEV_SCPU, "base", NULL, base_rules, 3, NULL };
 static const DevExecUnit uov = { EM_DEV_SCPU, "ov", &ubase, ov_rules, 3, NULL };
 static const DevExecUnit uov2 = { EM_DEV_SCPU, "ov2", &uov, ov2_rules, 1, NULL };   /* a chain: base <- ov <- ov2 */
@@ -64,22 +64,22 @@ static void test_unit_hash(void) {
   expect(hb && ho && h2 && hb != ho && ho != h2 && hb != h2, "hashes are non-zero and differ with the resolved rows");
   expect(em_unit_hash(&unoop) == hb, "a unit with no overrides hashes as its base");
   /* the hash covers the resolved view only: names, citations, the model name and how the rows are split between base and override are not in it */
-  static const DevEmRule flat[] = { { 5, EM_RK_ROWS, 0, recs1, 3, sizeof(Rec), "x", "y" }, { 10, EM_RK_VALUE, 8, NULL, 0, 0, "x", "y" }, { 30, EM_RK_VALUE, 1, NULL, 0, 0, "x", "y" } };
+  static const DevEmRule flat[] = { { 5, EM_RK_ROWS, 0, recs1, 3, sizeof(Rec), "x", "y", NULL, NULL }, { 10, EM_RK_VALUE, 8, NULL, 0, 0, "x", "y", NULL, NULL }, { 30, EM_RK_VALUE, 1, NULL, 0, 0, "x", "y", NULL, NULL } };
   const DevExecUnit uflat = { EM_DEV_SCPU, "flat", NULL, flat, 3, NULL };
   expect(em_unit_hash(&uflat) == ho, "the same visible rows hash equal however they are split between base and override, named or cited");
-  static const DevEmRule shuffled[] = { { 30, EM_RK_VALUE, 1, NULL, 0, 0, "", "" }, { 10, EM_RK_VALUE, 8, NULL, 0, 0, "", "" }, { 5, EM_RK_ROWS, 0, recs1, 3, sizeof(Rec), "", "" } };
+  static const DevEmRule shuffled[] = { { 30, EM_RK_VALUE, 1, NULL, 0, 0, "", "", NULL, NULL }, { 10, EM_RK_VALUE, 8, NULL, 0, 0, "", "", NULL, NULL }, { 5, EM_RK_ROWS, 0, recs1, 3, sizeof(Rec), "", "", NULL, NULL } };
   const DevExecUnit ush = { EM_DEV_SCPU, "sh", NULL, shuffled, 3, NULL };
   expect(em_unit_hash(&ush) == ho, "the order of the rules in the array is not in the hash");
   /* every field that matters moves it */
-  static const DevEmRule v1[] = { { 1, EM_RK_VALUE, 1, NULL, 0, 0, "", "" } }, v2[] = { { 1, EM_RK_VALUE, 2, NULL, 0, 0, "", "" } }, v3[] = { { 2, EM_RK_VALUE, 1, NULL, 0, 0, "", "" } };
+  static const DevEmRule v1[] = { { 1, EM_RK_VALUE, 1, NULL, 0, 0, "", "", NULL, NULL } }, v2[] = { { 1, EM_RK_VALUE, 2, NULL, 0, 0, "", "", NULL, NULL } }, v3[] = { { 2, EM_RK_VALUE, 1, NULL, 0, 0, "", "", NULL, NULL } };
   const DevExecUnit a1 = { EM_DEV_SCPU, "m", NULL, v1, 1, NULL }, a2 = { EM_DEV_SCPU, "m", NULL, v2, 1, NULL }, a3 = { EM_DEV_SCPU, "m", NULL, v3, 1, NULL },
                     a4 = { EM_DEV_SA1, "m", NULL, v1, 1, NULL }, a5 = { EM_DEV_SCPU, "m", NULL, NULL, 0, NULL };
   expect(em_unit_hash(&a1) != em_unit_hash(&a2) && em_unit_hash(&a1) != em_unit_hash(&a3) && em_unit_hash(&a1) != em_unit_hash(&a4) && em_unit_hash(&a1) != em_unit_hash(&a5), "value, id, device and rule count each move the hash");
-  const DevExecUnit uo2 = { EM_DEV_SCPU, "ov", &ubase, (const DevEmRule[]){ { 5, EM_RK_ROWS, 0, recs2, 3, sizeof(Rec), "", "" } }, 1, NULL };
+  const DevExecUnit uo2 = { EM_DEV_SCPU, "ov", &ubase, (const DevEmRule[]){ { 5, EM_RK_ROWS, 0, recs2, 3, sizeof(Rec), "", "", NULL, NULL } }, 1, NULL };
   expect(em_unit_hash(&uo2) != hb, "one byte of a record table moves the hash");
-  static const DevEmRule rk[] = { { 1, EM_RK_ROWS, 0, recs1, 2, sizeof(Rec), "", "" } };
+  static const DevEmRule rk[] = { { 1, EM_RK_ROWS, 0, recs1, 2, sizeof(Rec), "", "", NULL, NULL } };
   const DevExecUnit ur = { EM_DEV_SCPU, "m", NULL, rk, 1, NULL };
-  static const DevEmRule rk3[] = { { 1, EM_RK_ROWS, 0, recs1, 3, sizeof(Rec), "", "" } };
+  static const DevEmRule rk3[] = { { 1, EM_RK_ROWS, 0, recs1, 3, sizeof(Rec), "", "", NULL, NULL } };
   const DevExecUnit ur3 = { EM_DEV_SCPU, "m", NULL, rk3, 1, NULL };
   expect(em_unit_hash(&ur) != em_unit_hash(&ur3), "the record count moves the hash");
   expect(em_unit_hash(NULL) == 0, "NULL hashes to 0");
@@ -161,7 +161,10 @@ static void test_models(void) {
     expect(em_exec_unit((EmDevice)d, b) == ub, "pointers are stable");
     const DevCostTable *cb = em_cost_table((EmDevice)d, b), *cm = em_cost_table((EmDevice)d, m);
     expect(cb && cm && !cb->base && cm->base == cb, "the cost tables have the same shape");
-    expect(em_unit_hash(uf) == em_unit_hash(ub) && em_cost_hash(cm) == em_cost_hash(cb), "no data has moved yet: overrides are empty, so the hashes equal the base's");
+    if (d == EM_DEV_SCPU) {   /* the S-CPU's data has moved (refactor/em-scpu): the overrides differ, the rows themselves are tested in em_scpu_test.c */
+      expect(em_unit_hash(uf) != em_unit_hash(ub) && em_unit_hash(um) != em_unit_hash(ub) && em_cost_hash(cm) != em_cost_hash(cb), "the S-CPU's models hold overrides");
+      expect(em_cost_hash(em_cost_table(EM_DEV_SCPU, f)) == em_cost_hash(cb), "fpga's S-CPU cost table is the base's (no row differs)");
+    } else expect(em_unit_hash(uf) == em_unit_hash(ub) && em_cost_hash(cm) == em_cost_hash(cb), "no data has moved yet: overrides are empty, so the hashes equal the base's");
   }
   expect(strcmp(em_device_name(EM_DEV_SCPU), "S-CPU") == 0 && strcmp(em_device_name((EmDevice)99), "?") == 0, "device names");
   expect(!em_exec_unit(EM_DEV_SCPU, NULL) && !em_exec_unit(EM_DEV_COUNT, b) && !em_cost_table(EM_DEV_COUNT, b), "bad arguments");
