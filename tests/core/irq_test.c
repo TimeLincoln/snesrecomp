@@ -246,7 +246,8 @@ static void test_dma(const char *model) {
   rig_run(r, 12000);
   unsigned bad = 0;
   for (unsigned i = 0; i < N0; i++) if (r->b->wram[0x2000 + i] != r->rom[0x800 + i]) { if (bad++ < 2) fprintf(stderr, "  [%s] wram %u = %02x want %02x\n", model, i, r->b->wram[0x2000 + i], r->rom[0x800 + i]); }
-  for (unsigned i = 0; i < N1 / 2; i++) if (r->p->ppu->cgram[i] != (uint16_t)(r->rom[0xa00 + 2 * i] | r->rom[0xa01 + 2 * i] << 8)) { if (bad++ < 2) fprintf(stderr, "  [%s] cgram %u = %04x\n", model, i, r->p->ppu->cgram[i]); }
+  const uint16_t cgmask = shape_model_scpu(r->m)->ppu_cgram_15bit ? 0x7fffu : 0xffffu;   /* the execution model's CGRAM width (PPU-38) */
+  for (unsigned i = 0; i < N1 / 2; i++) if (r->p->ppu->cgram[i] != (uint16_t)((r->rom[0xa00 + 2 * i] | r->rom[0xa01 + 2 * i] << 8) & cgmask)) { if (bad++ < 2) fprintf(stderr, "  [%s] cgram %u = %04x\n", model, i, r->p->ppu->cgram[i]); }
   CHECK(bad == 0);
   CHECK(r->b->dma[0][5] == 0 && r->b->dma[0][6] == 0 && r->b->dma[0][2] == (uint8_t)(N0 & 0xff) && r->b->dma[0][3] == (uint8_t)(0x88 + (N0 >> 8)));
   CHECK(r->b->dma[1][5] == 0 && r->b->dma[1][2] == N1 && r->b->dma[1][3] == 0x8a);

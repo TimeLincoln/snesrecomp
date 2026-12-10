@@ -13,6 +13,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "core_run.h"
+#include "snes/shape_model.h"
 
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 void RtlApuLock(void) {}
@@ -62,7 +63,8 @@ static void test_model(const char *model) {
   if (!r.ok) fprintf(stderr, "  [%s] failed: %s\n", model, r.fail);
   CHECK(r.ok && r.frames == N && r.wram[0x10] == N);
   CHECK(r.nhead == 8 && r.head[0].start == 0 && r.head[0].kind == QM_UNIT_INSN);   /* the log starts with the reset entry (reset_entry_test.c checks its cycles and the first fetch) */
-  int cg = 1; for (unsigned i = 0; i < 16; i++) cg &= r.cgram[i] == (uint16_t)(rom[0x1000 + 2 * i] | rom[0x1001 + 2 * i] << 8);
+  const uint16_t cgmask = shape_model_scpu(shape_model_find(model))->ppu_cgram_15bit ? 0x7fffu : 0xffffu;   /* the execution model's CGRAM width (PPU-38) */
+  int cg = 1; for (unsigned i = 0; i < 16; i++) cg &= r.cgram[i] == (uint16_t)((rom[0x1000 + 2 * i] | rom[0x1001 + 2 * i] << 8) & cgmask);
   CHECK(cg);
   CHECK(core_run_rom(rom, ROM_SIZE, &o, &r2) == 1 && r2.frame_hash == r.frame_hash && r2.log_hash == r.log_hash && r2.clock == r.clock);
   o.frames = N + 1;
