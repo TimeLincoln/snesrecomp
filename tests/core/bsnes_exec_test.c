@@ -344,6 +344,45 @@ static void test_joyser(const char *exec, const char *cost, unsigned d) {
   rig_free(r); free(r);
 }
 
+/* ---- ports (DEV-01): a port with no device ---- */
+/* The run's port setup (core_board_set_ports): a port set to "none" holds the bsnes v115 empty-port device (sfc/controller/controller.cpp:41 builds a plain Controller;
+ * controller.hpp:20 data() returns 0, whatever the strobe or the clock), so $4016 / $4017 bit 0 reads 0 on every read and the auto-joypad registers of that port shift in
+ * 0; a pad on the other port is unaffected (bits 0..15 the buttons in the serial order, then 1). The same in every execution x cost pair (MesenCE and the RTL read 0 too). */
+static unsigned s_ports_judged;
+static void test_ports(const char *exec, const char *cost, unsigned none1, unsigned none2) {
+  Asm a = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb);                                                  /* CLC XCE */
+  e2(&a, 0xa9, 0x01); e3(&a, 0x8d, 0x4016); e2(&a, 0xa9, 0x00); e3(&a, 0x8d, 0x4016);   /* strobe 1, 0: the pads latch */
+  for (unsigned i = 0; i < 18; i++) { e3(&a, 0xad, 0x4017); e3(&a, 0x8d, (uint16_t)(0x1100 + i)); }
+  for (unsigned i = 0; i < 18; i++) { e3(&a, 0xad, 0x4016); e3(&a, 0x8d, (uint16_t)(0x1200 + i)); }
+  e2(&a, 0xa9, 0x01); e3(&a, 0x8d, 0x4200);                                    /* LDA #1 STA $4200 */
+  const uint16_t w1 = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4212); e2(&a, 0x29, 0x01); e2(&a, 0xf0, (uint8_t)(w1 - (0x8000 + a.n + 2)));   /* wait for busy */
+  const uint16_t w2 = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4212); e2(&a, 0x29, 0x01); e2(&a, 0xd0, (uint8_t)(w2 - (0x8000 + a.n + 2)));   /* wait for the end */
+  for (unsigned i = 0; i < 4; i++) { e3(&a, 0xad, (uint16_t)(0x4218 + i)); e3(&a, 0x8d, (uint16_t)(0x1010 + i)); }
+  e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
+  const uint16_t pad[2] = { 0xa5c3, 0x5a3c };
+  core_board_set_ports(r->b, none1, none2);
+  r->b->joy_in[0] = pad[0]; r->b->joy_in[1] = pad[1];
+  rig_run(r, 262ull * 1364 * 2);
+  const unsigned none[2] = { none1, none2 };
+  unsigned bad = 0;
+  for (unsigned p = 0; p < 2; p++) {
+    for (unsigned i = 0; i < 18; i++) {
+      const uint8_t want = none[p] ? 0 : i < 16 ? (uint8_t)(pad[p] >> (15 - i) & 1) : 1, got = r->b->wram[(p ? 0x1100 : 0x1200) + i];
+      const uint8_t mask = p ? 0x1f : 0x03, wantv = p ? (uint8_t)(0x1c | want) : want;
+      if ((got & mask) != wantv && bad++ < 4) fprintf(stderr, "  ports (%s, %s) none %u %u: $401%c read %u = %02x, want %02x (masked %02x)\n", exec, cost, none1, none2, p ? '7' : '6', i, got, wantv, mask);
+    }
+    const uint16_t reg = (uint16_t)(r->b->wram[0x1010 + 2 * p] | r->b->wram[0x1011 + 2 * p] << 8), want = none[p] ? 0 : pad[p];
+    if (reg != want && bad++ < 4) fprintf(stderr, "  ports (%s, %s) none %u %u: $421%c = %04x, want %04x\n", exec, cost, none1, none2, p ? 'A' : '8', reg, want);
+  }
+  g_fail += bad != 0;
+  s_ports_judged++;
+  rig_free(r); free(r);
+}
+
 /* ---- readpt ---- */
 static unsigned s_readpt_win;
 static void test_readpt(const char *exec, const char *cost, unsigned d, unsigned nops) {
@@ -933,6 +972,10 @@ int main(int argc, char **argv) {
   if (!only || !strcmp(only, "joyser")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned d = 1; d < 110; d += 3) test_joyser(k_models[e], k_models[c], d);
     printf("joyser: %u cases judged\n", s_joyser_judged);
+  }
+  if (!only || !strcmp(only, "ports")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned n = 0; n < 4; n++) test_ports(k_models[e], k_models[c], n & 1, n >> 1);
+    printf("ports: %u setups judged\n", s_ports_judged);
   }
   if (!only || !strcmp(only, "readpt")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned d = 8266; d < 8296; d++) for (unsigned n = 0; n < 16; n++) test_readpt(k_models[e], k_models[c], d, n);

@@ -53,6 +53,25 @@ static void test_model(const char *model, const uint8_t *rom) {
   CHECK(rz->frame_hash == r0->frame_hash && rz->log_hash == r0->log_hash && rz->clock == r0->clock && rz->steps == r0->steps);
   /* 3. the input reached the guest */
   CHECK(ri->wram_hash != r0->wram_hash);
+  /* 4. a port set to none (CoreRunOpts.port; DEV-01): its registers and serial reads are 0 whatever the pad word, the pad on the other port is as in run 1 */
+  {
+    CoreRunOpts on = { .frames = N, .log_head = 4, .model = model, .port = { "pad", "none" } };
+    CoreRunResult *rn = calloc(1, sizeof *rn);
+    CoreRunSession *s = core_run_open(rom, INPUT_ROM_SIZE, &on, NULL, rn);
+    CHECK(s != NULL);
+    if (s) {
+      for (unsigned f = 0; f < N; f++) { core_run_set_input(s, k_inputs[f]); CHECK(core_run_field(s) == 1); }
+      core_run_close(s);
+      unsigned nb = 0;
+      for (unsigned k = 1; k + 1 < N; k++) {
+        const uint8_t *a = rn->wram + INPUT_ROM_REC + INPUT_ROM_STRIDE * k, *c = ri->wram + INPUT_ROM_REC + INPUT_ROM_STRIDE * k;
+        nb += a[2] != 0 || a[3] != 0 || a[6] != 0 || a[7] != 0 || (a[9] & 1) != 0;   /* $421A/B, $4017 x16, the 17th $4017 */
+        nb += a[0] != c[0] || a[1] != c[1] || a[4] != c[4] || a[5] != c[5] || a[8] != c[8];   /* port 1 unchanged */
+      }
+      CHECK(nb == 0);
+    }
+    free(rn);
+  }
   printf("  [%s] %u fields, %u records checked, frame %016llx log %016llx (no input: frame %016llx)\n", model, ri->frames, N - 1,
          (unsigned long long)ri->frame_hash, (unsigned long long)ri->log_hash, (unsigned long long)r0->frame_hash);
   free(ri); free(r0); free(rz);

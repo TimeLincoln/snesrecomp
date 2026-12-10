@@ -65,4 +65,6 @@ typedef struct CoreRefMem {
 void core_reftrace_field(CoreRefTrace *t, const CoreRefMem *m, unsigned v, unsigned h);
 /* With an input script: 1 and *word = the runner's input word for the next field (pad 1 bits 0-11, pad 2 bits 12-23; a port "none" gives 0). */
 int core_reftrace_input(const CoreRefTrace *t, uint32_t *word);
+/* The script's "ports A B" header (each pad or none): 1 and none[p] = 1 for a port set to none; 0 when the script has no such line. */
+int core_reftrace_ports(const CoreRefTrace *t, unsigned none[2]);
 #endif

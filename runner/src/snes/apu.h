@@ -99,6 +99,7 @@ struct Apu {
   /* The $F1 port clear first takes the CPU writes due by the $F1 write's own cycle (ApuExecModel.f1_drain; configuration, not
    * serialized; 0 in the old runner: the clear sees the writes drained at the opcode's start). */
   bool f1Drain;
+  bool timer2Quirk;   /* ApuExecModel.timer2_quirk (configuration, not state; 0 in the old runner) */
   /* Cycles each timer has already been advanced past portClock, by a timer
    * access on its own cycle inside the running opcode (apu.c). */
   uint8_t timerAhead[3];
@@ -149,6 +150,7 @@ typedef struct ApuExecModel {
   uint8_t power_sp, power_psw;  /* the SPC700's S and P after the reset (bsnes v115 spc700.cpp:36-37: $EF, $02); 0: the leaf's own (all clear) */
   uint8_t power_flg;        /* the S-DSP's FLG after the reset (bsnes SPC_DSP.cpp:879: $E0); 0: the leaf's own */
   uint8_t keep_memories;    /* 1: a reset keeps ARAM and the DSP registers (bsnes dsp/dsp.cpp:49-65 soft_reset, smp/smp.cpp:40-51) */
+  uint8_t timer2_quirk;     /* 1: a $F1 write that is not timer 2's enable 0 -> 1 edge resets timer 2 (bsnes v115 smp/io.cpp:108) */
 } ApuExecModel;
 void apu_reset_model(Apu* apu, const ApuExecModel* m);
 bool apu_reference_mesen(void);

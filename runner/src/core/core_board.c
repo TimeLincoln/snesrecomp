@@ -999,7 +999,7 @@ static void joy_decide(CoreBoard *b, uint64_t t) {   /* $4200 bit 0 as of the st
     /* the read takes the pads when its latch falls (the execution model's sample point) and clocks 16 bits out of each. A pad change goes through
      * core_board_set_pads, which decides first: joy_in here is the buttons as of the sample point */
     b->joy_taken = 1;
-    for (unsigned p = 0; p < 4; p++) b->joy_read[p] = b->joy_in[p];
+    for (unsigned p = 0; p < 4; p++) b->joy_read[p] = p < 2 && b->port_none[p] ? 0 : b->joy_in[p];   /* a port with no device shifts in 0s */
     for (unsigned p = 0; p < 2; p++) { b->joy_latched[p] = b->joy_in[p]; b->joy_count[p] = 16; }
   }
 }
@@ -1024,6 +1024,7 @@ static uint16_t joy_value(CoreBoard *b, unsigned port, uint64_t t) {
 }
 /* ---- the pads' serial ports (bsnes sfc/controller/gamepad/gamepad.cpp; cpu/io.cpp $4016/$4017) ---- */
 static uint8_t pad_data(CoreBoard *b, unsigned port) {
+  if (b->port_none[port]) return 0;   /* no device on the port: the base Controller::data() returns 0 (bsnes sfc/controller/controller.hpp:20, controller.cpp:41), every read, strobe and clock alike */
   if (b->joy_count[port] >= 16) return 1;
   if (b->joy_strobe) return (uint8_t)(b->joy_in[port] >> 15 & 1);   /* latched high: the B button now */
   return (uint8_t)(b->joy_latched[port] >> (15 - b->joy_count[port]++) & 1);
@@ -1042,6 +1043,7 @@ void core_board_set_pads(CoreBoard *b, const uint16_t word[2], uint64_t t) {
   if (b->ppu) joy_decide(b, t);
   b->joy_in[0] = word[0]; b->joy_in[1] = word[1];
 }
+void core_board_set_ports(CoreBoard *b, unsigned none1, unsigned none2) { b->port_none[0] = none1 != 0; b->port_none[1] = none2 != 0; }
 static int joy_busy(CoreBoard *b, uint64_t t) {
   joy_decide(b, t);
   return b->joy_start && (b->joy_en == 1 || joy_rule(b)->busy_any) && t >= b->joy_start && t < joy_end(b);

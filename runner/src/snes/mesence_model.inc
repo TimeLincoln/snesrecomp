@@ -41,7 +41,9 @@ static const ShapeScpuPoints k_mesence_scpu = {
   0, "mesence: the leaf's own (zero); held, the value is not measured for this engine (inventory APU-15)",
   0, "mesence: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory SCPU-35)",
   0, "mesence: the leaf's own (stored); held, MesenCE does not store bit 15 either (SnesPpu.cpp:2216-2241) but fpga is unknown, so not a shared change (inventory PPU-38)",
-  1, "mesence: MesenCE SnesPpu.cpp:1737-1744 CanAccessVram, :1795-1800 UpdateVramReadBuffer ($2116 / $2117 :2145-2157 and $2139 / $213A :1860-1882 call it): the buffer loads 0 unless V-blank or forced blank" };
+  1, "mesence: MesenCE SnesPpu.cpp:1737-1744 CanAccessVram, :1795-1800 UpdateVramReadBuffer ($2116 / $2117 :2145-2157 and $2139 / $213A :1860-1882 call it): the buffer loads 0 unless V-blank or forced blank",
+  1, "mesence: MesenCE Sa1.cpp:34-35,174,299,358 (SIWP / CIWP, cleared on a CCNT reset) and the I-RAM handlers: a write to a protected page is dropped (the leaf's rule, held)",
+  0, "mesence: MesenCE SpcTimer.h:45-52, Spc.cpp:307-322: every timer resets on the enable's rising edge only (inventory APU-12)" };
 
 static ShapeModel k_mesence = { "mesence", NULL, 0, 0, NULL, 0,
                          "experimental; referee: MesenCE (nesdev-org/MesenCE 7756516, Core/SNES/, behavior only, never copied). Built from MesenCE's source, not verified against hardware, "
