@@ -155,8 +155,15 @@ static void test_powerstate(const Doc *d) {
     fprintf(stderr, "  power state (%s): S %02x P.z %d FLG %02x, want S %02x P %02x FLG %02x\n", d->model, u->spc->sp, u->spc->z, dsp_read(u->dsp, 0x6c),
             x->apu_power_sp, x->apu_power_psw, x->apu_power_flg); g_fail++; }
   u->ram[0x1234] = 0x55; u->dsp->ram[0x0c] = 0x33;
+  /* the per-clock S-DSP's registers and voice state (bsnes SPC_DSP::soft_reset: only FLG is written; noise, echo history position, the every-other-sample
+   * flag, echo offset, phase and counter are re-initialised, dsp/SPC_DSP.cpp:863-881) */
+  u->dsp->clk.regs[0x0c] = 0x33; u->dsp->clk.v[2].env = 0x123; u->dsp->clk.echoHist[3][1] = 7; u->dsp->clk.noise = 0x1111; u->dsp->clk.echoOff = 9; u->dsp->clk.counter = 77;
   qm_part_reset(&a->part);
   const int keep = x->reset_keeps_memories;
+  { const DspClock *k = &u->dsp->clk;
+    const int cok = keep ? k->regs[0x0c] == 0x33 && k->v[2].env == 0x123 && k->echoHist[3][1] == 7 : k->regs[0x0c] == 0 && k->v[2].env == 0 && k->echoHist[3][1] == 0;
+    if (!cok || (keep && k->regs[0x6c] != x->apu_power_flg) || k->noise != 0x4000 || k->echoOff != 0 || k->counter != 0 || !k->everyOther) {
+      fprintf(stderr, "  reset (%s): clk regs[0C] %02x env %d echoHist %d FLG %02x noise %x echoOff %u counter %u, want %s\n", d->model, k->regs[0x0c], k->v[2].env, k->echoHist[3][1], k->regs[0x6c], k->noise, k->echoOff, k->counter, keep ? "kept state, FLG E0, noise 4000, offsets 0" : "cleared"); g_fail++; } }
   const int ok = keep ? u->ram[0x1234] == 0x55 && dsp_read(u->dsp, 0x0c) == 0x33 : u->ram[0x1234] == 0 && dsp_read(u->dsp, 0x0c) == 0;
   if (!ok || dsp_read(u->dsp, 0x6c) != x->apu_power_flg) {
     fprintf(stderr, "  reset (%s): ARAM %02x DSP $0C %02x FLG %02x, want %s and FLG %02x\n", d->model, u->ram[0x1234], dsp_read(u->dsp, 0x0c), dsp_read(u->dsp, 0x6c),
