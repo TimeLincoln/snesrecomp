@@ -12,7 +12,7 @@
 static int fails;
 #define expect(c, m) do { if (!(c)) { if (fails++ < 40) fprintf(stderr, "FAIL: %s (line %d)\n", m, __LINE__); } } while (0)
 
-static const InsnRules *compiled(const char *model) { return !strcmp(model, "mesence") ? &insn_rules_mesence : &insn_rules_bsnes; }
+static const InsnRules *compiled(const char *model) { return !strcmp(model, "mesence") ? &insn_rules_mesence : !strcmp(model, "fpga") ? &insn_rules_fpga : &insn_rules_bsnes; }
 
 static void test_resolved_equals_compiled(void) {
   static const char *const models[] = { "bsnes", "fpga", "mesence" };

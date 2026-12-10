@@ -251,8 +251,8 @@ static void test_idx(void) {
 static void test_selection(void) {
   Bus b; memset(&b, 0, sizeof b);
   struct { const char *beh, *ref; const char *want; } t[] = {
-    { NULL, NULL, "bsnes" }, { "bsnes", NULL, "bsnes" }, { "mesence", NULL, "mesence" }, { "fpga", NULL, "bsnes" }, { "nonsense", NULL, "bsnes" },
-    { NULL, "mesence", "mesence" }, { NULL, "fpga", "bsnes" }, { "bsnes", "mesence", "bsnes" }, { "mesence", "fpga", "mesence" },
+    { NULL, NULL, "bsnes" }, { "bsnes", NULL, "bsnes" }, { "mesence", NULL, "mesence" }, { "fpga", NULL, "fpga" }, { "nonsense", NULL, "bsnes" },
+    { NULL, "mesence", "mesence" }, { NULL, "fpga", "fpga" }, { "bsnes", "mesence", "bsnes" }, { "mesence", "fpga", "mesence" },
   };
   for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
     if (t[i].beh) setenv("SNESRECOMP_EXEC_MODEL", t[i].beh, 1); else unsetenv("SNESRECOMP_EXEC_MODEL");

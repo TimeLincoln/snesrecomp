@@ -20,7 +20,7 @@
 
 static const uint8_t k_rig[] = { 0xe6, 0x10, 0xee, 0x00, 0x03, 0x4c, 0x00, 0x80 };   /* 8000: INC $10  INC $0300  JMP $8000 (emulation mode: reset leaves E=1) */
 
-static const char *variant_of(ShapeRef r) { return r == SHAPE_REF_MESENCE ? "mesence" : "bsnes"; }   /* fpga runs the bsnes variant (behavior_variant.h) */
+static const char *variant_of(ShapeRef r) { return r == SHAPE_REF_MESENCE ? "mesence" : r == SHAPE_REF_FPGA ? "fpga" : "bsnes"; }   /* behavior_variant.h bv_interp_name */
 
 static void test_rig(const char *model) {
   const ShapeModel *m = shape_model_find(model);
@@ -103,7 +103,7 @@ static void test_run(const char *model, const char *behavior, const char *timing
   CHECK(rm->frame_hash == ri->frame_hash && rm->clock == ri->clock && rm->steps == ri->steps);
   CHECK(rc->compiled_steps * 10 > rc->steps * 9 && rc->exits[CE_EXIT_FAIL] == 0);
   /* the pair that ran, as the result and the CLI say it */
-  const char *variant = !strcmp(behavior, "mesence") ? "mesence" : "bsnes";
+  const char *variant = !strcmp(behavior, "mesence") ? "mesence" : !strcmp(behavior, "fpga") ? "fpga" : "bsnes";
   const CoreRunResult *const rs[3] = { ri, rc, rm };
   for (unsigned k = 0; k < 3; k++) CHECK(!strcmp(rs[k]->behavior, behavior) && !strcmp(rs[k]->timing, timing) && !strcmp(rs[k]->interp, variant));
   char want[240]; snprintf(want, sizeof want, "execution model %s, cost model %s, interpreter %s, S-CPU unit %016llx, S-CPU cost table %016llx\n", behavior, timing, variant,
