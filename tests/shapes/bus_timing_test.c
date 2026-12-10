@@ -138,8 +138,9 @@ static void test_sa1_slots(ShapeRef ref) {
 /* ------------------------------------------------------------------------------------------------------------------------------------------------
  * The bsnes row: the SA-1 / S-CPU bus-conflict model and the SA-1's ROM read cost, from the bsnes SOURCE (sa1/memory.cpp:1-58, rom.cpp:1-7, bwram.cpp:1-6,
  * iram.cpp:1-6, cpu/memory.cpp, cpu/timing.cpp:53-61, cpu/dma.cpp:99-103,152-168, sa1/sa1.cpp:88-91).
- * Model of the two threads: the S-CPU runs synchronized steps (a read: step<speed-4,1> after setting r.mar, then step<4,0>; a write, an internal cycle: one
- * step<n,1>; a DMA byte: readA = step<4,1> and step<4,1> with r.mar set before; refresh/HDMA overhead steps are step<..,0>: unsynchronized) and after each
+ * Model of the two threads: the S-CPU runs synchronized steps (a read: step<speed-4,1> after setting r.mar, then step<4,0>; a write: one step<n,1>; a DMA
+ * byte: readA = step<4,1> and step<4,1> with r.mar set before; an INTERNAL cycle (cpu/memory.cpp:1-7 idle(): step<6,0>), refresh and DMA/HDMA overhead steps are
+ * step<..,0>: unsynchronized, so the SA-1 catches up over them at the next synchronized step, with the NEXT bus cycle's r.mar) and after each
  * synchronized step resumes the SA-1 when sa1.clock < 0, i.e. when the SA-1's time is behind; each SA-1 step (2 master clocks) resumes the S-CPU when the
  * SA-1's time has reached the S-CPU's. So at an SA-1 conflict test the S-CPU stands at its first synchronized step end later than the SA-1's time, and
  * cpu.r.mar is the address of the last bus cycle that started by then (internal cycles keep it). */
@@ -149,7 +150,7 @@ static void sim_syncs(const SimCy *c, unsigned n, uint64_t *at, uint32_t *mar, u
   for (unsigned j = 0; j < n; j++) {
     if (c[j].sets) m = c[j].addr;
     if (c[j].kind == 0) { at[k] = c[j].start + c[j].len - 4; mar[k++] = m; }
-    else if (c[j].kind == 1) { at[k] = c[j].start + c[j].len; mar[k++] = m; }
+    else if (c[j].kind == 1) { if (c[j].sets) { at[k] = c[j].start + c[j].len; mar[k++] = m; } }   /* a write synchronizes at its end; an internal cycle or a refresh (sets nothing) does not */
     else { at[k] = c[j].start + 4; mar[k++] = m; at[k] = c[j].start + 8; mar[k++] = m; }
   }
   *ns = k;
