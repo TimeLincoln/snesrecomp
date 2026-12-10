@@ -1101,6 +1101,15 @@ done
     "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" "$OUT/cpu_region_speed_copy.c" \
     "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_dma_cut_join_compiled_test" $GC_SECTIONS_LINKER $STUB_WINS "$RLIB_CORE" -lm -ldl
 "$OUT/core_dma_cut_join_compiled_test"
+# the VRAM data-port gate (the board supplies the PPU the beam and tags an HDMA write) in both tiers, every (execution, cost) pair: the same build path, its own work directory
+"$CC" -ffunction-sections -fdata-sections $CORE_CFLAGS -Wl,--export-dynamic-symbol='ce_*' -DIH_ROOT="\"$ROOT\"" -DRC_WORK="\"$OUT/ppu_beam_compiled\"" -I "$ROOT/runner/src" -I "$ROOT/tests/dma" -I "$ROOT/tests/core" \
+    "$ROOT/tests/core/ppu_beam_compiled_test.c" "$CORE_SRC"/core_*.c \
+    "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
+    "$SHP/shape_registry.c" "$SHP/dma_shape.c" "$SHP/scpu_dma_shapes.c" "$SHP/halt_shapes.c" "$SHP/bus_timing.c" "$SHP/dev_shape.c" "$SHP/scpu_timing.c" "$SHP/apu_timing.c" \
+    "$SHP/source_summary.c" "$SHP/device_use.c" "$SHP/fx3_shapes.c" "$SHP/fx3_dev_timing.c" \
+    "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" "$OUT/cpu_region_speed_copy.c" \
+    "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_ppu_beam_compiled_test" $GC_SECTIONS_LINKER $STUB_WINS "$RLIB_CORE" -lm -ldl
+"$OUT/core_ppu_beam_compiled_test"
 # the tiers on an SA-1 board: an S-CPU read of SA-1 space published up to its point (spec 4.6 option A), merged blocks with the S-CPU's
 # current-block record, cut at such a read and resumed (spec 6.15): the same build path, its own work directory
 "$CC" -ffunction-sections -fdata-sections $CORE_CFLAGS -Wl,--export-dynamic-symbol='ce_*' -DIH_ROOT="\"$ROOT\"" -DRC_WORK="\"$OUT/sa1_read_compiled\"" -I "$ROOT/runner/src" -I "$ROOT/tests/dma" -I "$ROOT/tests/core" \
