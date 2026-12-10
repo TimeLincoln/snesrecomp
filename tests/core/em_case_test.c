@@ -1,0 +1,92 @@
+#define _POSIX_C_SOURCE 200809L
+/* The targeted cases of the execution-model rows (runner/src/snes/em_model.h: each row's case_probe / case_trace). A case is a small probe ROM aimed at one behavior (source:
+ * tests/core/em_cases/<probe>/gen.py, image probe.sfc) and the stored golden of the reference's run of it (bsnes v115, the probe build of snesrecomp-ci refs/bsnes-probes: golden.dig =
+ * the F lines of its per-field digest: the CPU register records x, the bus cycles' clocks and lengths c, the bus values v, WRAM / VRAM / CGRAM / OAM / SRAM / I-RAM and the picture).
+ * The core runs the probe on the bsnes execution model (SNESRECOMP_REF_TRACE, the gate's digest format) and every digest field of each golden field line must be equal.
+ * Checked: each header row that names a case has an entry here whose probe and golden exist, and each entry here is named by a row; the run equals the golden. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "core_run.h"
+#include "snes/em_model.h"
+
+int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
+void RtlApuLock(void) {}
+void RtlApuUnlock(void) {}
+static int g_fail;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
+
+#ifndef IH_ROOT
+#error "IH_ROOT: the tree's root"
+#endif
+/* the cases: probe id (the header's case_probe), the probe image, the golden (the header's case_trace), the fields compared (the golden's F lines) */
+static const struct { const char *probe, *rom, *golden; unsigned fields; } k_cases[] = {
+  { "sa1_dma_mar", "tests/core/em_cases/sa1_dma_mar/probe.sfc", "tests/core/em_cases/sa1_dma_mar/golden.dig", 2 },
+};
+enum { NCASES = sizeof k_cases / sizeof k_cases[0] };
+
+static char *slurp(const char *p, size_t *len) {
+  FILE *f = fopen(p, "rb"); if (!f) return NULL;
+  fseek(f, 0, SEEK_END); const long n = ftell(f); fseek(f, 0, SEEK_SET);
+  char *b = malloc((size_t)n + 1); const size_t got = fread(b, 1, (size_t)n, f); fclose(f); b[got] = 0;
+  if (len) *len = got;
+  return b;
+}
+/* the first `n` F lines of a digest file, as one string (header lines and the rest are not compared) */
+static char *flines(const char *text, unsigned n) {
+  char *out = calloc(1, strlen(text) + 1); unsigned k = 0;
+  for (const char *l = text; l && *l && k < n;) {
+    const char *e = strchr(l, '\n'); const size_t len = e ? (size_t)(e - l) : strlen(l);
+    if (l[0] == 'F' && l[1] == ' ') { strncat(out, l, len); strcat(out, "\n"); k++; }
+    l = e ? e + 1 : NULL;
+  }
+  return out;
+}
+static void run_case(unsigned i) {
+  char rom[512], gold[512], dig[512];
+  snprintf(rom, sizeof rom, "%s/%s", IH_ROOT, k_cases[i].rom); snprintf(gold, sizeof gold, "%s/%s", IH_ROOT, k_cases[i].golden);
+  snprintf(dig, sizeof dig, "%s/em_case_%s.dig", getenv("TMPDIR") && *getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", k_cases[i].probe);
+  size_t rl = 0, gl = 0;
+  uint8_t *img = (uint8_t *)slurp(rom, &rl); char *g = slurp(gold, &gl);
+  CHECK(img != NULL && rl > 0 && g != NULL && gl > 0);
+  if (!img || !g) { free(img); free(g); return; }
+  CHECK(gl < 16384);   /* a golden is KBs */
+  remove(dig);
+  setenv("SNESRECOMP_REF_TRACE", dig, 1);
+  CoreRunOpts o = { .frames = k_cases[i].fields, .log_head = 0, .model = "bsnes" };
+  CoreRunResult *r = calloc(1, sizeof *r);
+  CHECK(core_run_rom(img, rl, &o, r) == 1 && r->ok);
+  unsetenv("SNESRECOMP_REF_TRACE");
+  char *ours = slurp(dig, NULL);
+  CHECK(ours != NULL);
+  if (ours) {
+    char *a = flines(g, k_cases[i].fields), *b = flines(ours, k_cases[i].fields);
+    unsigned ng = 0; for (const char *p = a; *p; p++) ng += *p == '\n';
+    CHECK(ng == k_cases[i].fields);
+    if (strcmp(a, b)) { fprintf(stderr, "FAIL case %s: the run differs from the golden\n--- golden\n%s--- ours\n%s", k_cases[i].probe, a, b); g_fail++; }
+    free(a); free(b);
+  }
+  free(ours); free(img); free(g); free(r); remove(dig);
+}
+
+int main(void) {
+  unsigned seen[NCASES] = { 0 };
+  static const EmDevice devs[6] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1 };
+  for (unsigned d = 0; d < 6; d++) {
+    const EmModelDev *md = em_model_device(devs[d]);
+    for (unsigned i = 0; md && i < md->nrows; i++) {
+      const EmRowDef *row = &md->rows[i];
+      if (!row->case_probe || !*row->case_probe) continue;
+      unsigned c = 0;
+      while (c < NCASES && strcmp(k_cases[c].probe, row->case_probe)) c++;
+      CHECK(c < NCASES);
+      if (c >= NCASES) continue;
+      CHECK(row->case_trace && !strcmp(row->case_trace, k_cases[c].golden));
+      seen[c]++;
+    }
+  }
+  for (unsigned c = 0; c < NCASES; c++) { CHECK(seen[c] == 1); run_case(c); }
+  if (g_fail) { fprintf(stderr, "em_case_test: %d failures\n", g_fail); return 1; }
+  printf("em_case_test: ok (%u cases)\n", (unsigned)NCASES);
+  return 0;
+}
