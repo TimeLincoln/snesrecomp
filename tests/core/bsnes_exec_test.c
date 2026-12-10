@@ -92,7 +92,10 @@
  * vramblk   VRAM port gate while the PPU displays (P28). bsnes v115 ppu-fast/io.cpp:31-32 writeVRAM, MesenCE SnesPpu.cpp:1737-1744 / :2159-2166, the MiSTer
  *           RTL PPU.vhd:775-779: with the display on and the beam on a visible line (line 0 included) a VRAM data write is dropped, whoever makes it. The
  *           execution model's ppu_hdma_vram_block says whether an HDMA write is dropped too (1) or exempt (0: the leaf's old rule). Checked: an HDMA
- *           table writing $2118 on line 0, and a CPU write to $2118 in the middle of a visible line, display on; VRAM read back from the leaf. */
+ *           table writing $2118 on line 0, and a CPU write to $2118 in the middle of a visible line, display on; VRAM read back from the leaf.
+ * field     $213F bit 7, the field flag of a non-interlaced run (PPU-37). bsnes v115 ppu-fast/io.cpp:177 ORs field() = the counter's field (cnt/counter-inline.hpp:
+ *           field = 0 at power-on, counter.hpp:37; ppu-fast/ppu.cpp:179 power -> PPUcounter::reset; it flips when vcounter wraps to 0, :29-31). The execution model's ppu_field_power is the flag of
+ *           the power-on frame; each later frame flips it. Checked: $213F read early in the power-on frame and once per vblank over 5 frames. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -839,6 +842,34 @@ static void test_vramblk(const char *exec, const char *cost, unsigned line) {
   rig_free(r); free(r);
 }
 
+/* ---- field ---- */
+static unsigned s_field_judged;
+static void test_field(const char *exec, const char *cost) {
+  Asm a = { { 0 }, 0 };
+  enum { N = 5 };
+  e1(&a, 0x18); e1(&a, 0xfb); e2(&a, 0xc2, 0x10);                          /* CLC XCE REP #$10 */
+  e3(&a, 0xad, 0x213f); e1(&a, 0x8f); e3(&a, 0x00, 0x7e21);                /* LDA $213F STA $7E2100: a read in the power-on frame */
+  e3(&a, 0xa2, 0x0000);                                                    /* LDX #0 */
+  const uint16_t loop = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4212); e2(&a, 0x10, 0xfb);                                /* wait: LDA $4212 BPL wait (vblank) */
+  e3(&a, 0xad, 0x213f); e1(&a, 0x9f); e3(&a, 0x00, 0x7e20);                /* LDA $213F STA $7E2000,X */
+  e1(&a, 0xe8);                                                            /* INX */
+  e3(&a, 0xad, 0x4212); e2(&a, 0x30, 0xfb);                                /* wait: LDA $4212 BMI wait (out of vblank) */
+  e3(&a, 0xe0, N); e2(&a, 0xd0, (uint8_t)(loop - (0x8000 + a.n + 2)));     /* CPX #N BNE loop */
+  e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
+  rig_run(r, (N + 1ull) * 262 * 1364 + 20000);
+  const unsigned power = X(exec)->ppu_field_power;
+  for (unsigned k = 0; k <= N; k++) {
+    const uint8_t v = k == 0 ? r->b->wram[0x2100] : r->b->wram[0x2000 + k - 1];
+    const unsigned frame = k ? k - 1 : 0, want = (power ^ frame) & 1;
+    if ((v & 0x03) != 0x03 || (unsigned)(v >> 7) != want) { fprintf(stderr, "  field (%s, %s): $213F read %s%u = %02x, want bit 7 = %u (the power-on frame's flag %u)\n", exec, cost,
+                                                                  k ? "in frame " : "early in frame ", frame, v, want, power); g_fail++; }
+    s_field_judged++;
+  }
+  rig_free(r); free(r);
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   shape_models_register_builtins();
@@ -920,6 +951,10 @@ int main(int argc, char **argv) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned l = 0; l < 3; l++) test_vramblk(k_models[e], k_models[c], l == 0 ? 0 : l == 1 ? 1 : 100);
     if (!s_vramblk_judged) { fprintf(stderr, "  vramblk: none judged\n"); g_fail++; }
     printf("vramblk: %u cases judged\n", s_vramblk_judged);
+  }
+  if (!only || !strcmp(only, "field")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) test_field(k_models[e], k_models[c]);
+    printf("field: %u reads judged\n", s_field_judged);
   }
   if (g_fail) { printf("core bsnes_exec: %d FAILURES\n", g_fail); return 1; }
   printf("core bsnes_exec: ok\n");

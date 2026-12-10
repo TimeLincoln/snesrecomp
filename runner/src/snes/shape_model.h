@@ -131,6 +131,9 @@ typedef struct ShapeScpuPoints {
   /* the PPU's VRAM port gate while it displays (the leaf's g_ppu_hdma_vram_block): 1 = an HDMA write to $2118/$2119 is dropped as a CPU write is (the address still advances);
    * 0 = the leaf's own (HDMA writes are exempt) */
   uint8_t ppu_hdma_vram_block; const char *ppu_hdma_vram_block_source;
+  /* the $213F bit 7 field flag of the power-on frame (and after a reset): the frame counter's field, which flips at each field's line 0. The leaf's own: 1 (it flips at
+   * the power-on line 0 too); bsnes v115: 0 (the counter's field starts 0 and flips at the first vcounter wrap) */
+  uint8_t ppu_field_power; const char *ppu_field_power_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {
