@@ -123,6 +123,7 @@ static int feed_until(CoreSa1 *w, uint64_t until) {
     else if (e.kind >= QM_UNIT_DMA_FIRST && e.kind <= QM_UNIT_DMA_LAST) sc_push(w, e.start, (uint32_t)e.length, 2, 0, BUS_ENTRY_DMA, 0, 0);
   }
   w->fed = core_log_frontier(w->cpu_log);   /* the S-CPU's published time (the SA-1 may run to it) */
+  if (full) { QmEntry nx; if (peek_entry(w, &nx) && nx.start < w->fed) w->fed = nx.start; }   /* a full buffer: only what was fed is known (the cycles after it are not in the list yet) */
   if (w->line_after && w->bus->conflict_model == BUS_CONFLICT_CPU_ADDRESS) {
     /* bsnes: the SA-1 catches up at the S-CPU's synchronized steps (a read's step<speed-4,1>, a write, a DMA byte) and at every scanline start, not over its internal cycles
      * and refresh (cpu/timing.cpp:18-83, 96-100), and a conflict test at SA-1 time T sees the address of the bus cycle that sets r.mar before the first synchronization after
@@ -151,7 +152,9 @@ static void sc_trim(CoreSa1 *w) {
   uint64_t keep = core_log_clock(&w->log);
   keep = keep > 64 ? keep - 64 : 0;
   unsigned k = 0;
-  while (k < w->nsc && w->sc[k].start + w->sc[k].len < keep) { if (w->sc[k].sets) w->sc_mar = bus_cpu_cycle_end_addr(&w->sc[k]); k++; }
+  while (k < w->nsc && w->sc[k].start + w->sc[k].len < keep) k++;
+  while (k > 0 && k < w->nsc && w->sc[k - 1].kind == 4 && w->sc[k - 1].start == w->sc[k].start) k--;   /* a DMA piece keeps the byte runs published with it */
+  for (unsigned i = 0; i < k; i++) if (w->sc[i].sets) w->sc_mar = bus_cpu_cycle_end_addr(&w->sc[i]);
   if (!k) return;
   memmove(w->sc, w->sc + k, (w->nsc - k) * sizeof w->sc[0]);
   memmove(w->sc_entry, w->sc_entry + k, (w->nsc - k) * sizeof w->sc_entry[0]);
@@ -191,6 +194,7 @@ static uint32_t mar_before(const CoreSa1 *w, unsigned j) {
 static unsigned sc_from(const CoreSa1 *w, uint64_t at) {
   unsigned j = 0;
   while (j < w->nsc && w->sc[j].start + w->sc[j].len + 16 < at) j++;
+  while (j > 0 && j < w->nsc && w->sc[j - 1].kind == 4 && w->sc[j - 1].start == w->sc[j].start) j--;   /* a DMA piece keeps the byte runs published with it */
   return j;
 }
 static unsigned cpu_address_clocks(const CoreSa1 *w, unsigned mem, int fetch, uint64_t at) {
