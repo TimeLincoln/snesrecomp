@@ -152,6 +152,7 @@ typedef struct ApuExecModel {
   uint8_t power_flg;        /* the S-DSP's FLG after the reset (bsnes SPC_DSP.cpp:879: $E0); 0: the leaf's own */
   uint8_t keep_memories;    /* 1: a reset keeps ARAM and the DSP registers (bsnes dsp/dsp.cpp:49-65 soft_reset, smp/smp.cpp:40-51) */
   uint8_t timer2_quirk;     /* 1: a $F1 write that is not timer 2's enable 0 -> 1 edge resets timer 2 (bsnes v115 smp/io.cpp:108) */
+  uint8_t echo_int16;       /* 1: the S-DSP echo output stage casts each volume product to int16 (bsnes v115 dsp/SPC_DSP.cpp:683-690); 0: the leaf's own */
   uint8_t dsp_lead;         /* 1: a $F3 access sees the S-DSP after the clocks of its own cycle (bsnes v115 smp/memory.cpp:12-35, timing.cpp:9-40) */
 } ApuExecModel;
 void apu_reset_model(Apu* apu, const ApuExecModel* m);

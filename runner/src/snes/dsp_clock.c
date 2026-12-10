@@ -280,12 +280,14 @@ static void echo_clock(Dsp *dsp, int clock) {
       }
       break;
     case 26:
-      c->out[0] = clamp16((int16_t)((c->out[0] * (int8_t)c->regs[R_MVOLL]) >> 7) + (int16_t)((c->echoIn[0] * (int8_t)c->regs[R_EVOLL]) >> 7));   /* bsnes dsp/SPC_DSP.cpp:683-690 echo_output: each product cast to int16 */
+      if (dsp->echoCast16) c->out[0] = clamp16((int16_t)((c->out[0] * (int8_t)c->regs[R_MVOLL]) >> 7) + (int16_t)((c->echoIn[0] * (int8_t)c->regs[R_EVOLL]) >> 7));   /* bsnes dsp/SPC_DSP.cpp:683-690 echo_output: each product cast to int16 */
+      else c->out[0] = clamp16(((c->out[0] * (int8_t)c->regs[R_MVOLL]) >> 7) + ((c->echoIn[0] * (int8_t)c->regs[R_EVOLL]) >> 7));
       for (int s = 0; s < 2; s++)
         c->echoOut[s] = clamp16(c->echoOut[s] + (int16_t)((c->echoIn[s] * (int8_t)c->regs[R_EFB]) >> 7)) & ~1;
       break;
     case 27:
-      c->out[1] = clamp16((int16_t)((c->out[1] * (int8_t)c->regs[R_MVOLR]) >> 7) + (int16_t)((c->echoIn[1] * (int8_t)c->regs[R_EVOLR]) >> 7));
+      if (dsp->echoCast16) c->out[1] = clamp16((int16_t)((c->out[1] * (int8_t)c->regs[R_MVOLR]) >> 7) + (int16_t)((c->echoIn[1] * (int8_t)c->regs[R_EVOLR]) >> 7));
+      else c->out[1] = clamp16(((c->out[1] * (int8_t)c->regs[R_MVOLR]) >> 7) + ((c->echoIn[1] * (int8_t)c->regs[R_EVOLR]) >> 7));
       break;
     case 28:
       c->echoOn = !(c->regs[R_FLG] & 0x20);

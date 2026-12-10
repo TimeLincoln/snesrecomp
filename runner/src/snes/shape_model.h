@@ -164,6 +164,10 @@ typedef struct ShapeScpuPoints {
   /* a refresh due inside a write cycle (the cycle's steps run it before the write's bus access: bsnes v115 cpu/timing.cpp:52-62, memory.cpp write()): 1 = the write's access clock follows the refresh
    * (the walk places the QM_EDGE_BEFORE_ACCESS end row); 0 = the end row is not used (held for the other engines) */
   uint8_t refresh_before_write; const char *refresh_before_write_source;
+  /* the S-DSP echo output stage (bsnes v115 dsp/SPC_DSP.cpp:683-690): 1 = each volume product is cast to int16 before the sum; 0 = the leaf's own (held for the other engines) */
+  uint8_t apu_echo_int16; const char *apu_echo_int16_source;
+  /* the SA-1 timer's HCR / VCR latch ($2302 read): 1 = the counters at the read's cycle inside the instruction (bsnes v115 sa1/io.cpp:44-49); 0 = at the instruction's start (the leaf's own, held) */
+  uint8_t sa1_hcr_at_read; const char *sa1_hcr_at_read_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {

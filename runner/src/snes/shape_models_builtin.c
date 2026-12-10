@@ -81,7 +81,9 @@ static const ShapeScpuPoints k_bsnes_scpu = {
   1, "bsnes v115 smp/io.cpp:108 `if(!timer2.enable.raise(data & 0x04))` resets timer 2's stage 2 / 3 on every $F1 write that is not its enable's 0 -> 1 edge (timers 0 and 1: :96-106 on the edge); inventory APU-12",
   1, "bsnes v115 smp/memory.cpp:12-35 read/write call wait(address) -> step() -> synchronizeDSP() (timing.cpp:9-40; dsp.cpp:8-16 main runs spc_dsp.run(1) per SPC cycle) before readIO/writeIO: a $F3 access sees the S-DSP after the clocks of its own cycle; probe refs/bsnes-probes/U9 (ENVX / ENDX transition times equal); inventory APU-14",
   1, "bsnes v115 cpu/timing.cpp:52-62 (step<> runs the refresh inside the access in progress), :161-201 + memory.cpp read()/write()/idle() (dmaEdge() before the cycle's own step: $420B only sets dmaPending, the DMA runs at the dmaEdge of the cycle after the first); probe refs/bsnes-probes rf0 (the cycle after the write 48 clocks, the DMA's 32 after it); inventory REF-02",
-  1, "bsnes v115 cpu/timing.cpp:52-62 step<> runs the refresh after the whole step of a write cycle, then memory.cpp:60-80 write() calls bus.write: the write's bus access follows the refresh due inside its cycle (gate celeste field 227; inventory SCPU-07 / PPU-08)" };
+  1, "bsnes v115 cpu/timing.cpp:52-62 step<> runs the refresh after the whole step of a write cycle, then memory.cpp:60-80 write() calls bus.write: the write's bus access follows the refresh due inside its cycle (gate celeste field 227; inventory SCPU-07 / PPU-08)",
+  1, "bsnes v115 dsp/SPC_DSP.cpp:683-690 echo_output: each product is cast to int16 before the sum; inventory APU-14",
+  1, "bsnes v115 sa1/io.cpp:44-49 (HCR read latches status.hcounter), sa1/memory.cpp read(): the cycle's step() runs before readIOSA1; inventory SA1-12" };
 static const uint16_t k_fpga_joy_edges[17] = { 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840, 4096, 4352 };
 static const ShapeScpuPoints k_fpga_scpu = {
   5, "fpga: facts/dma-fpga-sim.md \"NMI / $4212 / joypad\": the NMI flag rises 5 clocks after VBLANK rises (the V-blank line start); \"idleIRQ\": "
@@ -118,7 +120,9 @@ static const ShapeScpuPoints k_fpga_scpu = {
   0, "fpga: MEASURED (smpt_quirk, MiSTer 3ac236a; inventory APU-12): a second identical $F1 write does not reset timer 2 (unlike the bsnes quirk)",
   0, "fpga: the leaf's own (the S-DSP runs through the cycles before the access's own); held, not measured for this engine (inventory APU-14)",
   0, "fpga: events in due order; held, not measured for this engine (inventory REF-02)",
-  0, "fpga: held (not measured for this engine)" };
+  0, "fpga: held (not measured for this engine)",
+  0, "fpga: held (the leaf's own: no cast)",
+  0, "fpga: held (no SA-1 measurement)" };
 
 static ShapeModel k_bsnes = { "bsnes", NULL, 0, 0, NULL, 0,
                               "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0, 0, 0, &k_bsnes_reset,

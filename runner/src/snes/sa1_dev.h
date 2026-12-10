@@ -27,6 +27,8 @@ enum { SA1_DEV_IRQ_NONE = 0, SA1_DEV_IRQ_NMI = 1, SA1_DEV_IRQ_IRQ = 2 };   /* th
 struct Interp816 *sa1_dev_cpu(Sa1 *sa1);
 /* The I-RAM write protection rule of the execution model (ShapeScpuPoints.sa1_iram_protect): 1 = SIWP / CIWP gate the writes (the leaf's own, the default), 0 = every write lands (bsnes). */
 void sa1_dev_set_iram_protect(Sa1 *sa1, int protect);
+/* ShapeScpuPoints.sa1_hcr_at_read: 1 = $2302 latches HCR / VCR at the read's cycle inside the instruction (bsnes), 0 = at its start (the default). */
+void sa1_dev_set_hcr_at_read(Sa1 *sa1, int on);
 /* The behavior variant (spec 6.2i: sa1_behavior_<variant>.inc) the device interface runs, chosen by the new core per device; returns its name. Unset: bsnes
  * (today's leaf behavior). mesence: the arithmetic result after its latency (5/6 SA-1 clocks from the $2254 write, seen at the next math access), no H/V timer. */
 const char *sa1_dev_select_behavior(Sa1 *sa1, SnesBehaviorRef want);

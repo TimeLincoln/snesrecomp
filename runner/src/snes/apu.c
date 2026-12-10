@@ -243,6 +243,7 @@ void apu_reset_model(Apu* apu, const ApuExecModel* m) {
   apu->f1Drain = m->f1_drain != 0;
   apu->timer2Quirk = m->timer2_quirk != 0;
   apu->dspLead = m->dsp_lead != 0;
+  apu->dsp->echoCast16 = m->echo_int16 != 0;
 }
 
 void apu_clearPortQueue(Apu* apu) {

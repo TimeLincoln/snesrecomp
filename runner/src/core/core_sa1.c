@@ -660,6 +660,7 @@ int core_sa1_init_pair(CoreSa1 *w, Sa1 *sa1, CoreLog *cpu_log, const ShapeModel 
   if (!w->bus || !w->dma || !w->mpc) return 0;
   if (sa1_insn_register() || sa1_bus_timing_register() || sa1_bus_timing_register_mesence()) { core_fail("SA-1: shape table registration failed"); return 0; }
   sa1_dev_select_behavior(sa1, br);
+  sa1_dev_set_hcr_at_read(sa1, shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_hcr_at_read);
   sa1_dev_set_iram_protect(sa1, shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_iram_protect);   /* the behavior axis' model's rule */
   w->cpu = sa1_dev_cpu(sa1);
   w->cpu->mem = w; w->cpu->read = rec_read; w->cpu->write = rec_write; w->cpu->idle = rec_idle;

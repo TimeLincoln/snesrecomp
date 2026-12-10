@@ -46,7 +46,9 @@ static const ShapeScpuPoints k_mesence_scpu = {
   0, "mesence: MesenCE SpcTimer.h:45-52, Spc.cpp:307-322: every timer resets on the enable's rising edge only (inventory APU-12)",
   0, "mesence: the leaf's own (the S-DSP runs through the cycles before the access's own); held, not taken from MesenCE for this row (inventory APU-14)",
   0, "mesence: events in due order; held (the board already lands the refresh first here: tests/core/dma_refresh_order_test.c)",
-  0, "mesence: held (the walk does not use the end row for MesenCE)" };
+  0, "mesence: held (the walk does not use the end row for MesenCE)",
+  0, "mesence: held (the leaf's own: no cast)",
+  0, "mesence: held (the counters of the instruction's start, the leaf's own)" };
 
 static ShapeModel k_mesence = { "mesence", NULL, 0, 0, NULL, 0,
                          "experimental; referee: MesenCE (nesdev-org/MesenCE 7756516, Core/SNES/, behavior only, never copied). Built from MesenCE's source, not verified against hardware, "

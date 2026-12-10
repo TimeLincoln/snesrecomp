@@ -2,6 +2,7 @@
  * mode). Built against sa1.c itself to see the instruction in progress. */
 #define _POSIX_C_SOURCE 200112L /* setenv */
 #include "../../runner/src/snes/sa1.c"
+#include "../../runner/src/snes/sa1_dev.h"
 
 #include <stdio.h>
 
@@ -961,6 +962,7 @@ static void hcr_latch(void) {
   uint8_t saved[sizeof lda];
   memcpy(saved, rom, sizeof saved); memcpy(rom, lda, sizeof lda);
   Sa1 *chip = boot(bwram, 0x7e0000);
+  sa1_dev_set_hcr_at_read(chip, 1);   /* the bsnes execution model's row */
   for (uint64_t t = 1; t < 400 && chip->instructions < 1; t++) sa1_sync(chip, t);
   check(chip->instructions == 1 && chip->h_counter > 0 && chip->h_counter < 1000, "hcr_latch: the program ran its LDA");
   check(chip->io.latched_h_count == (chip->h_counter >> 2), "HCR is latched at the read's cycle (the counters at the LDA's end), not at the instruction's start");
