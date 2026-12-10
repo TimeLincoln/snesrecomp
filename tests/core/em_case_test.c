@@ -22,6 +22,7 @@ static int g_fail;
 /* the cases: probe id (the header's case_probe), the probe image, the golden (the header's case_trace), the fields compared (the golden's F lines) */
 static const struct { const char *probe, *rom, *golden; unsigned fields; } k_cases[] = {
   { "sa1_dma_mar", "tests/core/em_cases/sa1_dma_mar/probe.sfc", "tests/core/em_cases/sa1_dma_mar/golden.dig", 6 },
+  { "irq_read_sampled", "tests/core/em_cases/irq_read_sampled/probe.sfc", "tests/core/em_cases/irq_read_sampled/golden.dig", 6 },
 };
 enum { NCASES = sizeof k_cases / sizeof k_cases[0] };
 
