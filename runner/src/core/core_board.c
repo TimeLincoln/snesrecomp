@@ -353,13 +353,47 @@ static void dma_seek(BoardDmaUnit *u, uint64_t pos) {   /* from body offset `pos
   }
   u->next_end = UINT64_MAX;
 }
+/* ShapeScpuPoints.dma_sets_mar (bsnes cpu/dma.cpp:97, 152, 162, 166: cpu.r.mar = addressA at every transfer): the A-bus addresses of the bytes a piece runs are published for the SA-1
+ * wrapper (sa1/rom.cpp:1-7 conflict() reads mar) as zero-length entries of the DMA's kind in front of the piece's own entry (same start, so the log stays in order): one per run of
+ * bytes on consecutive addresses (unit_offset: the clock the first byte's transfer starts at, pos: the bytes, arg: the first address | step << 24, reserved: DMA_MAR_TAG | slot clocks).
+ * Only a board with an SA-1 publishes them (no other consumer reads them; the other logs and their hashes stay as they were). */
+enum { DMA_MAR_TAG = 0x8000 };
+typedef struct MarRuns { QmEntry e[16]; unsigned n; QmEntry cur; uint8_t ch; } MarRuns;   /* cur: the open run (pos 0: none) */
+static void mar_flush(MarRuns *m) { if (m->cur.pos && m->n < 16) m->e[m->n++] = m->cur; memset(&m->cur, 0, sizeof m->cur); }
+static void mar_byte(MarRuns *m, const QmUnit *qu, uint64_t slot_start, uint32_t slot, uint8_t ch, uint32_t a, unsigned stepcode) {
+  QmEntry *c = &m->cur;
+  const int32_t d = stepcode == 1 ? 1 : stepcode == 2 ? -1 : 0;
+  if (c->pos && m->ch == ch && c->unit_offset + (uint64_t)c->pos * slot == slot_start && (c->arg >> 24) == stepcode &&
+      ((c->arg + (uint32_t)(d * (int32_t)c->pos)) & 0xffffu) == (a & 0xffffu)) { c->pos++; return; }
+  mar_flush(m);
+  *c = (QmEntry){ 0, 0, slot_start, 1, (a & 0xffffffu) | stepcode << 24, qu->base.kind, qu->base.producer, (uint16_t)(DMA_MAR_TAG | slot) };
+  m->ch = ch;
+}
+static void mar_publish(MarRuns *m, QmSink *sink, uint64_t at, int last, uint32_t slot, const QmUnit *qu, int has_align, uint64_t align_at) {   /* last: the piece ends the DMA (its tail step synchronizes at the end) */
+  mar_flush(m);
+  if (last) {
+    if (!m->n) { m->e[0] = (QmEntry){ 0, 0, 0, 0, 0, qu->base.kind, qu->base.producer, (uint16_t)(DMA_MAR_TAG | slot) }; m->n = 1; }
+    m->e[m->n - 1].reserved |= 0x4000;
+  }
+  if (has_align) {   /* the alignment step's end (an n == 0 marker, first) */
+    const QmEntry a = { at, 0, align_at, 0, 0, qu->base.kind, qu->base.producer, (uint16_t)(DMA_MAR_TAG | 0x2000 | slot) };
+    qm_sink_append(sink, &a);
+  }
+  for (unsigned i = 0; i < m->n; i++) { m->e[i].start = at; qm_sink_append(sink, &m->e[i]); }
+}
 static void dma_unit_piece(QmUnit *qu, QmSink *sink, uint64_t from, uint64_t to, uint64_t at) {
   BoardDmaUnit *u = (BoardDmaUnit *)qu;
   QmEntry e = { at, to - from, from, u->k < u->nch ? u->ch[u->k] : 0xff, 0, qu->base.kind, qu->base.producer, 0 };
-  qm_sink_append(sink, &e);
+  const int mar = u->b->sa1 && xp(u->b)->dma_sets_mar && !u->b->dry;
+  MarRuns runs; memset(&runs, 0, sizeof runs);
+  if (!mar) qm_sink_append(sink, &e);
   const uint32_t rd = u->s->native.landing.slot_step ? u->s->native.landing.slot_step : u->s->slot_clocks;
   while (u->next_end <= to && u->k < u->nch) {
     const uint64_t tw = at + (u->next_end - from);
+    if (mar) {
+      const uint8_t *r = u->b->dma[u->ch[u->k]];
+      mar_byte(&runs, qu, tw - u->s->slot_clocks, u->s->slot_clocks, u->ch[u->k], (uint32_t)r[4] << 16 | (uint32_t)r[3] << 8 | r[2], (r[0] & 0x08) ? 0u : (r[0] & 0x10) ? 2u : 1u);
+    }
     if (!u->b->dry) {
       dma_byte(u->b, u->s, u->ch[u->k], u->idx, tw - (u->s->slot_clocks - rd), tw);
       if (u->nodec) { uint8_t *r = u->b->dma[u->ch[u->k]]; const uint16_t das = (uint16_t)((r[6] << 8 | r[5]) + 1); r[5] = (uint8_t)das; r[6] = (uint8_t)(das >> 8); }
@@ -369,6 +403,7 @@ static void dma_unit_piece(QmUnit *qu, QmSink *sink, uint64_t from, uint64_t to,
     if (--u->left) u->next_end += u->s->slot_clocks;
     else { const uint64_t pos = u->next_end; u->prev_end = pos; u->k++; dma_seek(u, pos); }
   }
+  if (mar) { mar_publish(&runs, sink, at, to >= qu->base.length, u->s->slot_clocks, qu, from < u->lay.align && u->lay.align <= to, at - from + u->lay.align); qm_sink_append(sink, &e); }
   qu->resume_pos = (uint32_t)to;
 }
 static const QmEdge *dma_unit_edges(const QmUnit *qu, unsigned *n) { (void)qu; *n = 0; return NULL; }

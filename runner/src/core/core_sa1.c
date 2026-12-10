@@ -63,7 +63,7 @@ static void sc_push(CoreSa1 *w, uint64_t start, uint32_t len, uint8_t kind, uint
   }
   if (w->nsc == CORE_SA1_SCYC) { core_fail("SA-1: the wrapper's S-CPU cycle buffer overflowed"); return; }
   BusCpuCycle *c = &w->sc[w->nsc];
-  c->start = start; c->len = len; c->addr = w->last_addr; c->kind = kind; c->sets = sets;
+  c->start = start; c->len = len; c->addr = w->last_addr; c->kind = kind; c->sets = sets; c->step = 0; c->slot = 0; c->n = 0; c->off = 0; c->tail = 0; c->align = 0;
   w->sc_entry[w->nsc] = entry; w->sc_mem[w->nsc] = (uint8_t)bus_sa1_cpu_memory(w->bus, w->last_addr); w->sc_pos[w->nsc] = pos;
   w->nsc++;
 }
@@ -77,7 +77,7 @@ static void push_line_syncs(CoreSa1 *w, uint64_t t, int inclusive) {
   }
   while ((inclusive ? w->sync_line <= t : w->sync_line < t) && w->nsc + 2 < CORE_SA1_SCYC) {
     BusCpuCycle *c = &w->sc[w->nsc];
-    c->start = w->sync_line; c->len = 0; c->addr = w->last_addr; c->kind = 3; c->sets = 0;
+    c->start = w->sync_line; c->len = 0; c->addr = w->last_addr; c->kind = 3; c->sets = 0; c->step = 0; c->slot = 0; c->n = 0; c->off = 0; c->tail = 0; c->align = 0;
     w->sc_entry[w->nsc] = BUS_ENTRY_CYCLE; w->sc_mem[w->nsc] = (uint8_t)bus_sa1_cpu_memory(w->bus, w->last_addr); w->sc_pos[w->nsc] = 0;
     w->nsc++;
     w->sync_line = w->line_after(w->line_ctx, w->sync_line + 1);
@@ -101,7 +101,19 @@ static int feed_until(CoreSa1 *w, uint64_t until) {
     if (e.start >= until) break;
     if (w->nsc + 3 >= CORE_SA1_SCYC) { full = 1; break; }
     take_entry(w);
-    if (!e.length) continue;
+    if (!e.length) {   /* a DMA's byte run (core_board.c MarRuns): the A-bus address each transfer puts on the S-CPU's address register, for the bsnes conflict model only */
+      if (e.kind >= QM_UNIT_DMA_FIRST && e.kind <= QM_UNIT_DMA_LAST && (e.reserved & 0x8000) && w->bus->conflict_model == BUS_CONFLICT_CPU_ADDRESS) {
+        push_line_syncs(w, e.start, 1);
+        BusCpuCycle *c = &w->sc[w->nsc];
+        const unsigned stepcode = e.arg >> 24;
+        c->start = e.start; c->len = (uint32_t)((uint64_t)e.pos * (e.reserved & 0xff)); c->addr = e.arg & 0xffffffu; c->kind = 4; c->sets = e.pos != 0; c->tail = (e.reserved & 0x4000) != 0;
+        c->step = (int8_t)(stepcode == 1 ? 1 : stepcode == 2 ? -1 : 0); c->slot = (uint8_t)(e.reserved & 0xff); c->n = e.pos; c->align = (e.reserved & 0x2000) != 0;
+        c->off = e.pos || c->align ? (int32_t)((int64_t)e.unit_offset - (int64_t)e.start) : 0;
+        w->sc_entry[w->nsc] = BUS_ENTRY_DMA; w->sc_mem[w->nsc] = (uint8_t)bus_sa1_cpu_memory(w->bus, c->addr); w->sc_pos[w->nsc] = 0;
+        w->nsc++;
+      }
+      continue;
+    }
     push_line_syncs(w, e.start, 1);   /* a line that starts at or before this entry's start is synchronized before it */
     if (e.kind == QM_UNIT_INSN || (e.kind == QM_UNIT_BLOCK && e.reserved != CORE_ACC_NONE)) {   /* an instruction's cycle, or a block's from its record (spec 6.15) */
       const int idle = e.reserved == CORE_ACC_IDLE;
@@ -121,6 +133,11 @@ static int feed_until(CoreSa1 *w, uint64_t until) {
     for (unsigned j = w->nsc; j-- > 0 && !any;) {
       const BusCpuCycle *c = &w->sc[j];
       if (c->kind == 1 && !c->sets) continue;
+      if (c->kind == 2 && j > 0 && w->sc[j - 1].kind == 4 && w->sc[j - 1].start == c->start) {   /* the piece of a DMA whose bytes are runs: its tail step, when it ends the DMA */
+        if (w->sc[j - 1].tail) { last = c->start + c->len; any = 1; }
+        continue;
+      }
+      if (c->kind == 4) { if (c->n || c->align) { last = c->start + (uint64_t)(int64_t)c->off + c->len; any = 1; } continue; }
       last = c->kind == 0 ? c->start + c->len - w->bus->conflict_cpu_sync_read_lead : c->kind == 1 ? c->start + c->len : c->kind == 3 ? c->start : c->start + 8; any = 1;
     }
     if (!any) last = core_log_clock(&w->log) + 1;   /* nothing synchronized in the list: the SA-1 waits for the next publication */
@@ -134,7 +151,7 @@ static void sc_trim(CoreSa1 *w) {
   uint64_t keep = core_log_clock(&w->log);
   keep = keep > 64 ? keep - 64 : 0;
   unsigned k = 0;
-  while (k < w->nsc && w->sc[k].start + w->sc[k].len < keep) { if (w->sc[k].sets) w->sc_mar = w->sc[k].addr; k++; }
+  while (k < w->nsc && w->sc[k].start + w->sc[k].len < keep) { if (w->sc[k].sets) w->sc_mar = bus_cpu_cycle_end_addr(&w->sc[k]); k++; }
   if (!k) return;
   memmove(w->sc, w->sc + k, (w->nsc - k) * sizeof w->sc[0]);
   memmove(w->sc_entry, w->sc_entry + k, (w->nsc - k) * sizeof w->sc_entry[0]);
@@ -167,7 +184,7 @@ static uint64_t free_run(const CoreSa1 *w, unsigned mem, uint64_t at, unsigned r
 /* ---- bus contention: the one call site of the conflict charge (cycle_clocks; the DMA's and the jump's conflict tests are dma_conflict and cpu_on_rom).
  * The conflict models are execution-model behavior to come (user decision 2026-12-09); today they are the bus row's table-driven code. ---- */
 static uint32_t mar_before(const CoreSa1 *w, unsigned j) {
-  while (j > 0) { j--; if (w->sc[j].sets) return w->sc[j].addr; }
+  while (j > 0) { j--; if (w->sc[j].sets) return bus_cpu_cycle_end_addr(&w->sc[j]); }
   return w->sc_mar;
 }
 /* the S-CPU's cycles from the first that can still matter at `at` (bus_sa1_cpu_address_at walks them in order) */
@@ -183,7 +200,7 @@ static unsigned cpu_address_clocks(const CoreSa1 *w, unsigned mem, int fetch, ui
 /* SAMPLED: the S-CPU's class and the clocks of its cycle, from its last access that started by `at` (once per SA-1 instruction) */
 static void sampled_cpu(const CoreSa1 *w, uint64_t at, unsigned *cls, unsigned *clocks) {
   uint32_t addr = w->sc_mar; unsigned len = 0;
-  for (unsigned j = 0; j < w->nsc && w->sc[j].start <= at; j++) if (w->sc[j].sets) { addr = w->sc[j].addr; len = w->sc[j].len; }
+  for (unsigned j = 0; j < w->nsc && w->sc[j].start <= at; j++) if (w->sc[j].sets) { addr = bus_cpu_cycle_end_addr(&w->sc[j]); len = w->sc[j].len; }
   *cls = bus_sa1_cpu_memory(w->bus, addr); *clocks = len;
 }
 static unsigned cycle_clocks(CoreSa1 *w, unsigned i, uint64_t at, unsigned scls, unsigned sclk, uint64_t limit) {

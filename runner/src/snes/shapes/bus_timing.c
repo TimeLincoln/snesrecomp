@@ -186,6 +186,17 @@ int bus_sa1_entry_holds(const Sa1BusTiming *t, unsigned kind, unsigned memory, u
 uint32_t bus_sa1_cpu_address_at(const Sa1BusTiming *t, const BusCpuCycle *c, unsigned n, uint64_t T, uint32_t initial) {
   uint32_t mar = initial;
   for (unsigned j = 0; j < n; j++) {
+    if (c[j].kind == 4) {   /* a run of DMA bytes: the first synchronization after T is in the byte whose transfer (start .. +slot) contains T (or the first, before the run) */
+      const uint64_t s0 = c[j].start + (int64_t)c[j].off, end = s0 + (uint64_t)c[j].n * c[j].slot;
+      if (c[j].align) { if ((int64_t)c[j].start + (int64_t)c[j].off > (int64_t)T) return mar; continue; }   /* the DMA's alignment step ended: synchronized, the address still the old one */
+      if (c[j].n && T < end) return bus_cpu_run_addr(&c[j], T < s0 ? 0 : (uint32_t)((T - s0) / c[j].slot));
+      if (c[j].n) mar = bus_cpu_run_addr(&c[j], c[j].n - 1);
+      continue;
+    }
+    if (c[j].kind == 2 && j > 0 && c[j - 1].kind == 4 && c[j - 1].start == c[j].start) {   /* the piece of a DMA whose bytes are runs: they synchronize, not the piece; its tail step, when it ends the DMA */
+      if (c[j - 1].tail && c[j].start + c[j].len > T) return mar;
+      continue;
+    }
     if (c[j].sets) mar = c[j].addr;
     if (c[j].kind == 3) { if (c[j].start > T) return mar; continue; }   /* a scanline start: cpu/timing.cpp:96-100 scanline() synchronizes the coprocessors (the cycle list's, no length) */
     if (c[j].kind == 1 && !c[j].sets) continue;   /* an internal cycle (cpu/memory.cpp:1-7 idle(): step<6,0>) or a refresh does not synchronize: the SA-1 catches up over it at the next synchronized step */

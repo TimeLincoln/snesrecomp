@@ -46,6 +46,9 @@ static const DevEmRule em_dma_rules_bsnes[] = {
     "bsnes v115 cpu/timing.cpp:53,170-183, cpu/dma.cpp:35-41,52-55,64-69",
     "bsnes v115 (k_bsnes_dma_native): HDMA inside a DMA lands with no request age and runs with no alignment (was min_age 1 / 16 and "
     "nested align 8, the newer tree's)"),
+  EM_RULE_VALUE(DMA_R_SETS_MAR, 1, "dma.sets_mar",
+    "bsnes v115 cpu/dma.cpp:97 Channel::transfer sets cpu.r.mar = addressA before every byte's readA / writeA (HDMA: :152, :162, :166 hdmaReload, and the same transfer for each byte); sa1/rom.cpp:1-7 ROM::conflict() tests cpu.r.mar; inventory SA1-13"),
+
 };
 
 static const DevEmRule em_refresh_rules_bsnes[] = {
@@ -130,6 +133,9 @@ static const DevEmRule em_dma_rules_fpga[] = {
   EM_RULE_NONE_N(DMA_R_NATIVE_HDMA, "dma.native_hdma: none",
     "fpga: its own scpu DMA table rows (scpu_dma_shapes.c build_fpga), unchanged",
     "fpga: its own scpu DMA table rows (scpu_dma_shapes.c build_fpga), unchanged"),
+  EM_RULE_VALUE(DMA_R_SETS_MAR, 0, "dma.sets_mar",
+    "fpga: no DMA address reaches the coprocessor's conflict model (its own conflict model; held)"),
+
 };
 
 static const DevEmRule em_refresh_rules_fpga[] = {
@@ -201,6 +207,9 @@ static const DevEmRule em_dma_rules_mesence[] = {
   EM_RULE_NONE_N(DMA_R_NATIVE_HDMA, "dma.native_hdma: none",
     "mesence: its own scpu DMA table rows (scpu_dma_shapes.c build_mesence), unchanged",
     "mesence: its own scpu DMA table rows (scpu_dma_shapes.c build_mesence), unchanged"),
+  EM_RULE_VALUE(DMA_R_SETS_MAR, 0, "dma.sets_mar",
+    "mesence: no DMA address reaches the coprocessor's conflict model (its own conflict model; held)"),
+
 };
 
 static const DevEmRule em_refresh_rules_mesence[] = {
