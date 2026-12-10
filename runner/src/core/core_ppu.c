@@ -125,7 +125,10 @@ void core_ppu_write(CorePpu *p, uint8_t adr, uint8_t v, uint64_t t) {
   if (adr == 0x00 && p->inidisp_oam_reset && (p->ppu->inidisp & 0x80) && b.v == core_ppu_vdisp(p)) {   /* the OAM address reset (as at the vblank line's start) */
     p->ppu->oamAdr = p->ppu->oamaddl; p->ppu->oamInHigh = p->ppu->oamaddh & 1; p->ppu->oamSecondWrite = false;
   }
+  const int cg_second = adr == 0x22 && p->ppu->cgramSecondWrite;
+  const uint8_t cg_at = p->ppu->cgramPointer;
   ppu_write(p->ppu, adr, v);
+  if (cg_second && p->cgram_15bit) { p->ppu->cgram[cg_at] &= 0x7fff; p->ppu->cgram[0] &= 0x7fff; }   /* PPU-38: words are 15 bits (bsnes ppu-fast/io.cpp:439-447); the busy write lands in color 0 */
 }
 
 /* ---- participant ops ---- */
