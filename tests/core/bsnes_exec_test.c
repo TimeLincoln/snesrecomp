@@ -68,7 +68,12 @@
  *           it is set. So a 16-bit STA $4200 (its $4200 write is the next-to-last cycle) enabling the NMI while the $4210 flag is up has the NMI
  *           taken after the NEXT instruction; an 8-bit STA $4200 (the last cycle) after the next instruction under every model. mesence / fpga:
  *           no lock rule (their current rule); their 16-bit store's NMI is deferred today by their cut rules (the cost model's until step (b)). Checked: wait for vblank ($4212), STA $4200 (16-bit or 8-bit)
- *           at 8 phases, then NOPs; the instruction the NMI entry follows. */
+ *           at 8 phases, then NOPs; the instruction the NMI entry follows.
+ * oamreset  OAM address reset on a $2100 write during line vdisp while the OLD value had force blank (P31; refs/bsnes-probes/P31). bsnes v115
+ *           ppu-fast/io.cpp:196-198: INIDISP write with io.displayDisable set and vcounter() == vdisp() -> oamAddressReset(), whatever the new
+ *           value. Checked: force blank on, OAM bytes $40-$5F = $40-$5F, the address base $20 and the internal address moved to byte $48; $2100 =
+ *           $80 written on line vdisp (just after the $4212 vblank flag rises), or on line vdisp + 1 (control); then a $2138 read: $40 (reset) or
+ *           $48. mesence / fpga: their current rule (no reset on the write; held). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -610,6 +615,38 @@ static void test_irqlock(const char *exec, const char *cost, int wide, unsigned 
   rig_free(r); free(r);
 }
 
+/* ---- oamreset ---- */
+static void test_oamreset(const char *exec, const char *cost, int late) {
+  Asm a = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb); e2(&a, 0xc2, 0x10);
+  e2(&a, 0xa9, 0x80); e3(&a, 0x8d, 0x2100);                                                /* force blank */
+  e2(&a, 0xa9, 0x20); e3(&a, 0x8d, 0x2102); e3(&a, 0x9c, 0x2103);                          /* base word $20 */
+  e3(&a, 0xa2, 0x0040);
+  const uint16_t f = (uint16_t)(0x8000 + a.n);
+  e2(&a, 0x86, 0x00); e2(&a, 0xa5, 0x00); e3(&a, 0x8d, 0x2104); e1(&a, 0xe8); e3(&a, 0xe0, 0x0060); e2(&a, 0xd0, (uint8_t)(f - (0x8000 + a.n + 2)));   /* bytes $40-$5F = $40-$5F */
+  e2(&a, 0xa9, 0x20); e3(&a, 0x8d, 0x2102);
+  for (unsigned i = 0; i < 8; i++) { e2(&a, 0xa9, (uint8_t)(0x40 + i)); e3(&a, 0x8d, 0x2104); }   /* the address now byte $48 */
+  e3(&a, 0xad, 0x4212); e2(&a, 0x10, 0xfb);                                                /* the vblank line starts */
+  if (late) { e3(&a, 0xa2, 0x0030); const uint16_t dl = (uint16_t)(0x8000 + a.n); e1(&a, 0xca); e2(&a, 0xd0, (uint8_t)(dl - (0x8000 + a.n + 2))); }   /* to line vdisp + 1 */
+  const uint16_t wr = (uint16_t)(0x8000 + a.n);
+  e2(&a, 0xa9, 0x80); e3(&a, 0x8d, 0x2100);
+  e3(&a, 0xad, 0x2138); e1(&a, 0x8f); e1(&a, 0x00); e1(&a, 0x20); e1(&a, 0x7e);
+  e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
+  rig_run(r, 262ull * 1364 + 20000);
+  const Step *w = NULL;
+  for (unsigned i = 0; i < r->nst && !w; i++) if (r->st[i].pc == (uint32_t)wr + 2) w = &r->st[i];
+  CHECK(w != NULL);
+  if (w) {
+    CoreBeam bm; core_ppu_beam_at(r->p, w->end, &bm);
+    const unsigned vd = core_ppu_vdisp(r->p);
+    CHECK(bm.v == vd + (late ? 1u : 0u));
+    const uint8_t want = !late && !strcmp(exec, "bsnes") ? 0x40 : 0x48, got = r->b->wram[0x2000];
+    if (got != want) { fprintf(stderr, "  oamreset (%s, %s) %s: $2138 = %02x, want %02x (write on line %u)\n", exec, cost, late ? "line vdisp + 1" : "line vdisp", got, want, bm.v); g_fail++; }
+  }
+  rig_free(r); free(r);
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   shape_models_register_builtins();
@@ -667,6 +704,10 @@ int main(int argc, char **argv) {
   if (!only || !strcmp(only, "irqlock")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (int w = 0; w < 2; w++) for (unsigned n = 0; n < 8; n++) test_irqlock(k_models[e], k_models[c], w, n);
     printf("irqlock: done\n");
+  }
+  if (!only || !strcmp(only, "oamreset")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (int l = 0; l < 2; l++) test_oamreset(k_models[e], k_models[c], l);
+    printf("oamreset: done\n");
   }
   if (g_fail) { printf("core bsnes_exec: %d FAILURES\n", g_fail); return 1; }
   printf("core bsnes_exec: ok\n");

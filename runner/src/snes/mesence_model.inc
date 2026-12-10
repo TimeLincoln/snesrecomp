@@ -90,7 +90,8 @@ static const ShapeScpuPoints k_mesence_scpu = {
   0, "mesence: the board's current rule held (every read sets the open bus); inventory row MS6 says MesenCE keeps it for $4000-$43FF too: a change held for the mesence branch",
   0, "mesence: no keep window applied by the core (its row SCPU_E_M_TIMEUP_KEEP, MesenCE InternalRegisters.cpp:253-260, is not read): a change held for the mesence branch",
   0, "mesence: no latch on $4201 (the board's current rule held): a change held for the mesence branch",
-  0, "mesence: no lock (the board's current rule held)" };
+  0, "mesence: no lock (the board's current rule held)",
+  0, "mesence: no reset on the write (the core's current rule held)" };
 
 static ShapeModel k_mesence = { "mesence", k_mesence_bus, sizeof k_mesence_bus / sizeof k_mesence_bus[0], 6, k_mesence_rules, sizeof k_mesence_rules / sizeof k_mesence_rules[0],
                          "experimental; referee: MesenCE (nesdev-org/MesenCE 7756516, Core/SNES/, behavior only, never copied). Built from MesenCE's source, not verified against hardware, "

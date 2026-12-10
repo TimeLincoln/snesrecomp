@@ -115,6 +115,8 @@ typedef struct ShapeScpuPoints {
   /* irq_lock: a $4200 write locks the interrupt test until the next cycle has run: written by an instruction's next-to-last cycle, that instruction
    * takes no interrupt (the ones it would take wait for the next); 0: no lock */
   uint8_t irq_lock; const char *irq_lock_source;
+  /* inidisp_oam_reset: a $2100 write (CPU or DMA) on line vdisp while the old value has force blank resets the OAM address to its base; 0: no reset */
+  uint8_t inidisp_oam_reset; const char *inidisp_oam_reset_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {

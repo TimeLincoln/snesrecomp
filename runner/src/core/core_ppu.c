@@ -118,6 +118,9 @@ void core_ppu_latch(CorePpu *p, uint64_t t) {
 void core_ppu_write(CorePpu *p, uint8_t adr, uint8_t v, uint64_t t) {
   core_ppu_catch_up(p, t);
   CoreBeam b; core_ppu_beam_at(p, t, &b); set_ctx_beam(p, &b, t);
+  if (adr == 0x00 && p->inidisp_oam_reset && (p->ppu->inidisp & 0x80) && b.v == core_ppu_vdisp(p)) {   /* the OAM address reset (as at the vblank line's start) */
+    p->ppu->oamAdr = p->ppu->oamaddl; p->ppu->oamInHigh = p->ppu->oamaddh & 1; p->ppu->oamSecondWrite = false;
+  }
   ppu_write(p->ppu, adr, v);
 }
 
