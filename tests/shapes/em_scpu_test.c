@@ -127,7 +127,7 @@ int main(void) {
   const DevExecUnit *ub = em_exec_unit(EM_DEV_SCPU, m[0]), *uf = em_exec_unit(EM_DEV_SCPU, m[1]), *um = em_exec_unit(EM_DEV_SCPU, m[2]);
   const DevCostTable *cb = em_cost_table(EM_DEV_SCPU, m[0]), *cf = em_cost_table(EM_DEV_SCPU, m[1]), *cm = em_cost_table(EM_DEV_SCPU, m[2]);
   expect(!ub->base && uf->base == ub && um->base == ub && !cb->base && cf->base == cb && cm->base == cb, "bsnes is the base");
-  expect(ub->nrules == 8 + 10 && uf->nrules == 5 && um->nrules == 11 + 5, "unit rows: bsnes 8 (3 facts, 5 cut rules) + 10 instruction-behavior rows (3 R1, 3 + 4 switches), fpga 5 overrides, mesence 11 + 5 overrides (the dummy-write override is derived from rmw_e_internal)");
+  expect(ub->nrules == 8 + 13 && uf->nrules == 5 && um->nrules == 11 + 5, "unit rows: bsnes 8 (3 facts, 5 cut rules) + 13 instruction-behavior rows (3 R1, 3 R2, 3 + 4 switches), fpga 5 overrides, mesence 11 + 5 overrides (the dummy-write override is derived from rmw_e_internal)");
   expect(cb->nrows == 37 && cf->nrows == 0 && cm->nrows == 1, "cost rows: the bus map (4 per entry x 9) and the idle step; fpga none; mesence the stopped step");
   for (unsigned r = 0; r < uf->nrules; r++) {
     const DevEmRule *x = &uf->rules[r], *base = NULL;
