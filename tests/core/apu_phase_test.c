@@ -4,8 +4,9 @@
  * the APU participant's reset, in SPC steps from the reset:
  *   - the first prescaler pulse of timers 0/1 and of timer 2 (the timer phase; apu-events TIMER01/2_FIRST_TICK);
  *   - the first opcode (the reset point: the SPC cycles the reset spends before the IPL's first fetch; apu-events/mesence APU_ME_RESET_CYCLES).
- * The values each model documents (behavior references only; nothing copied):
- *   bsnes    130 / 18 / 0  sfc/smp/smp.cpp:40-51 power(): PC from iplrom[62..63] with no clock step, timers zeroed; the first ticks are the
+ * The values each model documents (behavior references only; nothing copied; the numbers live in the table rows and are cited once in
+ * tests/shapes/exec_model_values_test.c, this test reads them from the rows):
+ *   bsnes    (row values) 0  sfc/smp/smp.cpp:40-51 power(): PC from iplrom[62..63] with no clock step, timers zeroed; the first ticks are the
  *                          apu-events/bsnes row (measured, apu_timing_test: the prescaler 2 cycles past the period boundary, phase -1).
  *   fpga     128 / 16 / 0  MiSTer rtl/SMP.vhd:233-234, 319-352 (TM01_CNT / TM2_CNT from 0; GHDL: first tick at 128 / 16, phase +1). The reset
  *                          point is the leaf's 0 (no row in apu-events/fpga; see the note in the report: SPC700.vhd's reset runs the BRK
@@ -33,10 +34,11 @@ static int g_fail;
 
 typedef struct Points { unsigned t01, t2, reset; } Points;
 typedef struct Doc { const char *model; DevRef ref; Points p; } Doc;
-static const Doc k_doc[] = {
-  { "bsnes", DEV_REF_BSNES, { 130, 18, 0 } },
-  { "fpga", DEV_REF_FPGA, { 128, 16, 0 } },
-  { "mesence", DEV_REF_MESENCE, { 128, 16, 2 } },
+/* the points each model's table rows give (the values are cited once, in tests/shapes/exec_model_values_test.c): filled from the rows in main */
+static Doc k_doc[] = {
+  { "bsnes", DEV_REF_BSNES, { 0, 0, 0 } },
+  { "fpga", DEV_REF_FPGA, { 0, 0, 0 } },
+  { "mesence", DEV_REF_MESENCE, { 0, 0, 0 } },
 };
 
 /* the points of a freshly reset leaf: timers 0 and 2 enabled with target 1 (each pulse counts), stepped one SPC cycle at a time (the IPL's first
@@ -165,6 +167,11 @@ static void test_powerstate(const Doc *d) {
 int main(void) {
   unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_EXEC_MODEL"); unsetenv("SNESRECOMP_COST_MODEL");
   unsetenv("SNESRECOMP_APU_REFERENCE"); unsetenv("SNESRECOMP_SPC_TIMER_PHASE");
+  for (unsigned i = 0; i < 3; i++) {
+    const DevTable *t = apu_event_table(k_doc[i].ref);
+    k_doc[i].p = (Points){ (unsigned)dev_entry(t, APU_E_TIMER01_FIRST_TICK)->due, (unsigned)dev_entry(t, APU_E_TIMER2_FIRST_TICK)->due,
+                           t->count > APU_ME_RESET_CYCLES ? (unsigned)dev_entry(t, APU_ME_RESET_CYCLES)->count : 0u };
+  }
   for (unsigned i = 0; i < 3; i++) test_rows(&k_doc[i]);
   for (unsigned i = 0; i < 3; i++) test_part(&k_doc[i]);
   for (unsigned i = 0; i < 3; i++) test_powerstate(&k_doc[i]);

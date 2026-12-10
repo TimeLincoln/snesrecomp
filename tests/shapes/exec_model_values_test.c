@@ -13,6 +13,7 @@
 #include "shape_model.h"
 #include "em_scpu.h"
 #include "shapes/dma_shape.h"
+#include "shapes/apu_timing.h"
 #include "../queue/qm_base.h"
 
 /* the field's value in model m (the effective one: a NULL dma_native reads the model's own scpu DMA table rows, as the board does) */
@@ -24,6 +25,12 @@ static long field(const char *model, const char *f) {
     InsnRules r;
     if (!em_scpu_insn_rules(em_scpu_unit_for(model), &r)) return -999;
     if (!strcmp(f, "insn.plb_e_pull")) return r.plb_e_pull;
+    return -999;
+  }
+  if (!strncmp(f, "apu.", 4)) {   /* the APU event rows (apu_timing.c) of the model's reference */
+    const DevTable *t = apu_event_table((DevRef)shape_ref_parse(model, SHAPE_REF_BSNES));
+    if (!strcmp(f, "apu.timer01_first_tick")) return dev_entry(t, APU_E_TIMER01_FIRST_TICK)->due;
+    if (!strcmp(f, "apu.timer2_first_tick")) return dev_entry(t, APU_E_TIMER2_FIRST_TICK)->due;
     return -999;
   }
   if (!strncmp(f, "dma.", 4)) {
@@ -133,6 +140,8 @@ static const Row k_bsnes[] = {
   { "ppu_cgram_15bit", 1, "ppu-fast/io.cpp:439-447, 68-75 (the CGRAM high byte is written (data & 0x7f) << 8)" },
   { "ppu_vram_read_gate", 1, "ppu-fast/io.cpp:24-28 readVRAM (display on and vcounter < vdisp: 0), called by the $2116 / $2117 write :366-376 and the $2139 / $213A reads :117-133" },
   { "sa1_iram_protect", 0, "sa1/iram.cpp:15-37 (write / writeCPU / writeSA1 store at once), sa1/io.cpp:227,335 (siwp / ciwp only stored); inventory SA1-13, probe A4, SA1RamProtectionTest" },
+  { "apu.timer01_first_tick", 127, "smp/timing.cpp:48-78 (Timer<128>::step: stage 1 toggles every 64 cycles, the pulse is its 1->0 edge, so the first pulse ends SPC cycle index 127 and a $FD read in cycle >= 127 sees it), smp/smp.cpp:40-51 (power: timers zeroed, no startup cycles); probe: bsnes v115 SMP $FD read log, visible-from phase 127 mod 128 over 323 transitions (inventory APU-03)" },
+  { "apu.timer2_first_tick", 15, "smp/timing.cpp:48-78 Timer<16>: the first pulse ends SPC cycle index 15; probe: visible-from phase 15 mod 16 over 2582 transitions (inventory APU-03)" },
   { "apu_timer2_quirk", 1, "smp/io.cpp:108 (!timer2.enable.raise(data & 0x04) resets stage 2 / 3), :96-106 (timers 0 and 1 on the edge); inventory APU-12" },
 };
 static const Row k_mesence[] = {
@@ -178,6 +187,8 @@ static const Row k_mesence[] = {
   { "ppu_cgram_15bit", 0, HELD " (inventory PPU-38: MesenCE agrees with bsnes, SnesPpu.cpp:2216-2241, but fpga is unknown: not a shared change)" },
   { "ppu_vram_read_gate", 1, "MesenCE SnesPpu.cpp:1795-1800 UpdateVramReadBuffer (CanAccessVram ? vram : 0), called by $2116 / $2117 :2145-2157 and $2139 / $213A :1860-1882" },
   { "sa1_iram_protect", 1, "MesenCE Sa1.cpp:34-35,174,299,358 (inventory SA1-13: the protection is enforced; unchanged)" },
+  { "apu.timer01_first_tick", 128, HELD " (MesenCE SpcTimer.h:60-69 from stage0 = 0, Spc.cpp:36-48; inventory APU-03)" },
+  { "apu.timer2_first_tick", 16, HELD " (MesenCE SpcTimer.h:60-69 SpcTimer<16>; inventory APU-03)" },
   { "apu_timer2_quirk", 0, "MesenCE SpcTimer.h:45-52, Spc.cpp:307-322 (the enable's rising edge resets every timer; inventory APU-12)" },
 };
 static const Row k_fpga[] = {
@@ -217,6 +228,8 @@ static const Row k_fpga[] = {
   { "ppu_cgram_15bit", 0, HELD " (inventory PPU-38: MesenCE agrees with bsnes, SnesPpu.cpp:2216-2241, but fpga is unknown: not a shared change)" },
   { "ppu_vram_read_gate", 1, "MiSTer rtl/PPU.vhd:452-458 ($2116 / $2117 prefetch, 4 clocks after the write) and :648-663 ($2139 / $213A reload): VRAMDATA_Prefetch takes the VRAM word only while FORCE_BLANK or IN_VBL, else 0" },
   { "sa1_iram_protect", 1, "MiSTer rtl/SA1.vhd:629-630 (inventory SA1-13: the protection is enforced; unchanged)" },
+  { "apu.timer01_first_tick", 128, HELD " (MiSTer SMP.vhd TM01_CNT from 0, GHDL first tick 128; inventory APU-03)" },
+  { "apu.timer2_first_tick", 16, HELD " (MiSTer SMP.vhd TM2_CNT from 0, GHDL first tick 16; inventory APU-03)" },
   { "apu_timer2_quirk", 0, "MEASURED smpt_quirk, MiSTer 3ac236a (a second identical $F1 write does not reset timer 2; inventory APU-12)" },
 };
 
