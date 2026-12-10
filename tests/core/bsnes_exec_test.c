@@ -19,7 +19,13 @@
  *           fpga keep their current rules (130 + 256-grid / 4224, and 3 + 128 mod 256 / 4352; pads at start + 128; busy only when enabled).
  *           Checked per pair, enabled and not, 8 alignments: a loop reads $4212 and $4218 through the read, every read's value against the rule at
  *           its sample clock (6-clock reads: start + 2); and the pad sample: pads changed between the start and start + 128 reach the read under
- *           mesence / fpga, not under bsnes. */
+ *           mesence / fpga, not under bsnes.
+ * joyser    the auto read goes through the pads' serial ports (device rule). bsnes v115 timing.cpp:249-270 shifts controllerPort->data() per edge after
+ *           latch(1), latch(0) at counter 0; controller/gamepad/gamepad.cpp: latch() resets the pad's counter and takes the buttons on the fall, data()
+ *           returns bit[counter++] (1 from 16 on). So a $4016 read during the auto read returns the pad's next bit and takes it from the auto read
+ *           ($4218 then holds the remaining bits and a 1 at the end). Checked: a $4016 read swept through the read (one per run, away from the edges),
+ *           its value and the final $4218/$4219 against that model. mesence / fpga keep their current rule (the read takes all 16 bits at its sample
+ *           point: a later $4016 read returns 1, $4218 = the pad). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -216,6 +222,52 @@ static void test_autojoy_sample(const char *exec, const char *cost) {
   rig_free(r); free(r);
 }
 
+/* ---- joyser ---- */
+static unsigned s_joyser_judged;
+static void test_joyser(const char *exec, const char *cost, unsigned d) {
+  Asm a = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb); e2(&a, 0xa9, 0x01); e3(&a, 0x8d, 0x4200);       /* CLC XCE LDA #1 STA $4200 */
+  const uint16_t w1 = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4212); e2(&a, 0x29, 0x01); e2(&a, 0xf0, (uint8_t)(w1 - (0x8000 + a.n + 2)));   /* wait for busy */
+  e2(&a, 0xa2, (uint8_t)d);                                                    /* LDX #d */
+  const uint16_t dl = (uint16_t)(0x8000 + a.n);
+  e1(&a, 0xca); e2(&a, 0xd0, (uint8_t)(dl - (0x8000 + a.n + 2)));             /* DEX BNE */
+  const uint16_t rd = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4016); e3(&a, 0x8d, 0x1000);                                  /* LDA $4016 STA $1000 */
+  const uint16_t w2 = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4212); e2(&a, 0x29, 0x01); e2(&a, 0xd0, (uint8_t)(w2 - (0x8000 + a.n + 2)));   /* wait for the end */
+  e3(&a, 0xad, 0x4218); e3(&a, 0x8d, 0x1010); e3(&a, 0xad, 0x4219); e3(&a, 0x8d, 0x1011);
+  e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
+  const uint16_t pad = 0xa5c3;
+  r->b->joy_in[0] = pad;
+  const Joy j = joy_want(exec);
+  rig_run(r, 262ull * 1364 + 20000);
+  const uint64_t vbl = line_start(r, 0, core_ppu_vdisp(r->p)), S = joy_start(&j, vbl);
+  const Step *x = NULL;
+  for (unsigned i = 0; i < r->nst && !x; i++) if (r->st[i].pc == rd) x = &r->st[i];
+  CHECK(x != NULL);
+  if (!x || x->end - x->start != 36) { rig_free(r); free(r); return; }
+  const uint64_t c0 = x->start + 24, c1 = c0 + 12;   /* the $4016 read's cycle */
+  for (unsigned e = 0; e < 17; e++) if (S + j.edges[e] >= c0 && S + j.edges[e] <= c1) { rig_free(r); free(r); return; }   /* an edge inside the cycle: not judged */
+  if (c0 < S + j.sample || c1 >= S + j.busy) { rig_free(r); free(r); return; }   /* only reads inside the auto read */
+  uint8_t want_v; uint16_t want_reg;
+  if (!strcmp(exec, "bsnes")) {   /* v115: the edges before the read, the read, the edges after, on one pad counter */
+    unsigned cnt = 0; uint16_t reg = 0; int done = 0; want_v = 0;
+    for (unsigned e = 1; e < 17; e++) {
+      if (!done && S + j.edges[e] > c0) { want_v = cnt >= 16 ? 1 : (uint8_t)(pad >> (15 - cnt) & 1); cnt++; done = 1; }
+      reg = (uint16_t)(reg << 1 | (cnt >= 16 ? 1 : (pad >> (15 - cnt) & 1))); cnt++;
+    }
+    if (!done) want_v = 1;
+    want_reg = reg;
+  } else { want_v = 1; want_reg = pad; }
+  const uint8_t got_v = r->b->wram[0x1000] & 1; const uint16_t got_reg = (uint16_t)(r->b->wram[0x1010] | r->b->wram[0x1011] << 8);
+  if (got_v != want_v || got_reg != want_reg) { fprintf(stderr, "  joyser (%s, %s) d %u: $4016 read at start %+lld = %u want %u; $4218 %04x want %04x\n", exec, cost, d,
+                                                        (long long)(c0 - S), got_v, want_v, got_reg, want_reg); g_fail++; }
+  s_joyser_judged++;
+  rig_free(r); free(r);
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   shape_models_register_builtins();
@@ -230,6 +282,10 @@ int main(int argc, char **argv) {
       test_autojoy_sample(k_models[e], k_models[c]);
     }
     printf("autojoy: %u $4212 reads judged\n", s_joy_reads);
+  }
+  if (!only || !strcmp(only, "joyser")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned d = 1; d < 110; d += 3) test_joyser(k_models[e], k_models[c], d);
+    printf("joyser: %u cases judged\n", s_joyser_judged);
   }
   if (g_fail) { printf("core bsnes_exec: %d FAILURES\n", g_fail); return 1; }
   printf("core bsnes_exec: ok\n");

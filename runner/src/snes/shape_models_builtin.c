@@ -77,16 +77,16 @@ static const uint16_t k_bsnes_joy_edges[17] = { 0, 0, 256, 512, 768, 1024, 1280,
 static const ShapeScpuPoints k_bsnes_scpu = {
   6, "bsnes v115 sfc/cpu/timing.cpp:11-16 (stepOnce polls at hcounter = 2 mod 4), cpu/irq.cpp:7-17 nmiPoll: the hc 2 poll of line vdisp raises nmiLine and nmiHold, "
      "the hc 6 poll lowers nmiHold and, NMI enabled, sets nmiTransition; lastCycle() (irq.cpp:89-94) at the last cycle's start takes it: seen at the line start + 6",
-  { 0, 256, 0, 0, 4096, 1, 17, k_bsnes_joy_edges,
+  { 0, 256, 0, 0, 4096, 1, 17, 1, k_bsnes_joy_edges,
     "bsnes v115 sfc/cpu/timing.cpp:6-9,15 (joypadEdge when counter.cpu & 255 == 0; counter.cpu counts from power, cpu.cpp:111), :103-109 (autoJoypadCounter = 0 at line 0), "
     ":204-274 joypadEdge (non-fast path, configuration fastJoypadPolling false): on lines >= vdisp; counter 0 caches $4200 bit 0 (:245); autoJoypadActive = counter <= 15 at every "
     "edge, whatever the enable (:246; $4212 bit 0, io.cpp:39): busy from edge 0 to edge 16 = 4096; enabled: at counter 0 latch(1), latch(0) (pads taken at the start) and the "
-    "registers cleared, then one bit per edge 0..15 (:249-270): bit 0 shifted in at the start, complete at start + 3840" } };
+    "registers cleared, then one bit per edge 0..15 (:249-270): bit 0 shifted in at the start, complete at start + 3840; the bits through controllerPort->data() (serial: controller/gamepad/gamepad.cpp latch() resets the pad counter and takes the buttons on the fall, data() returns bit[counter++], 1 from 16 on)" } };
 static const uint16_t k_fpga_joy_edges[17] = { 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840, 4096, 4352 };
 static const ShapeScpuPoints k_fpga_scpu = {
   5, "fpga: facts/dma-fpga-sim.md \"NMI / $4212 / joypad\": the NMI flag rises 5 clocks after VBLANK rises (the V-blank line start); \"idleIRQ\": "
      "taken when the flag's rise <= the last cycle's start - 1 (the model's sample rule)",
-  { 3, 256, 128, 128, 4352, 0, 17, k_fpga_joy_edges,
+  { 3, 256, 128, 128, 4352, 0, 17, 0, k_fpga_joy_edges,
     "fpga (moved unchanged from the S-CPU event/unit tables, the old core's values): start = first clock >= vblank line + 3 at 128 mod 256 (snes.c:snes_autojoy_start, MesenCE "
     "autoReadClockStart), busy 4352 (17 x 256) only when enabled, edges every 256 from start + 256 (the first clears); pads at start + 128 (MiSTer rtl/CPU.vhd:1263-1316: "
     "AUTO_JOY_STRB falls at the next 128-clock slot). facts: busy 33 x 128 = 4224 measured: an fpga value change held for step (d)" } };

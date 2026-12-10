@@ -694,9 +694,28 @@ static uint8_t alu_read(CoreBoard *b, uint16_t adr, uint64_t t) {
  * bit 15 first); $4212 bit 0 from the start for `busy` clocks (busy_any: whatever the enable) ---- */
 static const ShapeAutoJoy *joy_rule(const CoreBoard *b) { return &xp(b)->joy; }
 static uint64_t joy_end(const CoreBoard *b) { return b->joy_start + joy_rule(b)->busy; }
+static uint8_t pad_data(CoreBoard *b, unsigned port);
+/* one edge of a serial read (ShapeAutoJoy.serial): edge 0 latches the pads and clears the registers, every later one shifts each pad's next bit in
+ * ($4218/$421A from port 1 and 2's data bit 0; $421C/$421E from data bit 1, 0 for a standard pad) */
+static void joy_serial_edge(CoreBoard *b, unsigned e) {
+  if (!e) {
+    b->joy_strobe = 0;
+    for (unsigned p = 0; p < 2; p++) { b->joy_count[p] = 0; b->joy_latched[p] = b->joy_in[p]; }
+    for (unsigned p = 0; p < 4; p++) b->joy_reg[p] = 0;
+    return;
+  }
+  for (unsigned p = 0; p < 2; p++) b->joy_reg[p] = (uint16_t)(b->joy_reg[p] << 1 | pad_data(b, p));
+  for (unsigned p = 2; p < 4; p++) b->joy_reg[p] = (uint16_t)(b->joy_reg[p] << 1);
+}
 static void joy_decide(CoreBoard *b, uint64_t t) {   /* $4200 bit 0 as of the start, the first time it is consulted at or after it; the pads as of the sample point */
+  const ShapeAutoJoy *j = joy_rule(b);
   if (b->joy_en == 2 && b->joy_start && t >= b->joy_start) { b->joy_en = b->nmitimen & 1; b->joy_taken = 0; }
-  if (b->joy_en == 1 && !b->joy_taken && t >= b->joy_start + joy_rule(b)->sample) {
+  if (b->joy_en != 1) return;
+  if (j->serial) {   /* joy_taken = the edges run so far, in time order with the accesses (a $4016/$4017 read decides first) */
+    while (b->joy_taken < j->nedges && b->joy_start + j->edges[b->joy_taken] <= t) joy_serial_edge(b, b->joy_taken++);
+    return;
+  }
+  if (!b->joy_taken && t >= b->joy_start + j->sample) {
     /* the read takes the pads when its latch falls (the execution model's sample point) and clocks 16 bits out of each. A pad change goes through
      * core_board_set_pads, which decides first: joy_in here is the buttons as of the sample point */
     b->joy_taken = 1;
@@ -708,12 +727,13 @@ static void joy_plan(CoreBoard *b, const CoreBeam *ln) {
   if (ln->v != core_ppu_vdisp(b->ppu)) return;
   if (b->joy_start) {   /* the previous frame's read: its result stays in the registers */
     joy_decide(b, joy_end(b));
-    if (b->joy_en == 1) for (unsigned p = 0; p < 4; p++) b->joy_reg[p] = b->joy_read[p];
+    if (b->joy_en == 1 && !joy_rule(b)->serial) for (unsigned p = 0; p < 4; p++) b->joy_reg[p] = b->joy_read[p];
   }
   b->joy_vbl = ln->line_start; b->joy_start = shape_autojoy_start(joy_rule(b), ln->line_start); b->joy_en = 2;
 }
 static uint16_t joy_value(CoreBoard *b, unsigned port, uint64_t t) {
   joy_decide(b, t);
+  if (joy_rule(b)->serial) return b->joy_reg[port];   /* the registers as the edges left them */
   if (!b->joy_start || t < b->joy_start || b->joy_en != 1) return b->joy_reg[port];
   const ShapeAutoJoy *j = joy_rule(b);
   unsigned k = 0;

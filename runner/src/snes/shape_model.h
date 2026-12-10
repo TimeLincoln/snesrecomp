@@ -83,6 +83,10 @@ typedef struct ShapeResetEntry {
 typedef struct ShapeAutoJoy {
   uint16_t from, grid, phase, sample, busy;
   uint8_t busy_any, nedges;
+  /* serial: the read goes through the pads' serial ports (a device rule): edges[0] latches the pads (their counter to 0, the buttons taken) and clears the
+   * registers, every later edge shifts the pad's next serial bit in (its counter + 1; 1 from 16 on), so a $4016/$4017 read during the read takes a bit
+   * from it. 0: the read takes the 16 bits at `sample` and leaves the pads' counters at 16 */
+  uint8_t serial;
   const uint16_t *edges;
   const char *source;
 } ShapeAutoJoy;
