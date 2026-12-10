@@ -74,7 +74,16 @@ static void build_fpga(void) {
    * the same-edge order (HDMA first, nested charge, the DMA realigns: "HDMA during a pending general DMA" was not measured). */
   memset(&s_scpu_fpga[0].native, 0, sizeof s_scpu_fpga[0].native); memset(&s_scpu_fpga[1].native, 0, sizeof s_scpu_fpga[1].native);
   s_scpu_fpga[0].native = (DmaNative){ .landing = { .land = { { DMA_LAND_PART_END, DMA_LAND_SLOT, DMA_LAND_NONE }, { DMA_LAND_PART_END, DMA_LAND_SLOT, DMA_LAND_PART_END } } },
-                                       .same_edge = { 1, 1, 0, 1 }, .source = "facts/dma-fpga-sim.md: slot landing measured (hdmadma, refresh in long DMA); set-up/end parts, ages, same-edge assumed" };
+                                       .same_edge = { 1, 1, 0, 1 },
+                                       /* the family rules: fpga-sim overnight (MiSTer 3ac236a, results/SUMMARY.md) dmasame: the line HDMA cuts its channel's DMA in 16/16
+                                        * runs, DAS = N - k exactly, one halt; dmajoin: an HDMA request after the $420B write's end runs in the DMA's halt (one halt), a
+                                        * write ending 8-10 clocks before the HDMA start joins the HDMA's halt, 0-2 clocks before gives two halts (join_lead 1); dmastale: no
+                                        * stale-acceptance effect. MiSTer rtl/CPU.vhd (not measured): HDS_INIT :1065 clears MDMAEN of the enabled channels (cancel_init),
+                                        * DS_TRANSFER :985-1012 tests MDMAEN before every byte (no byte after a cut at the overhead edge), DS_IDLE :977-982 starts only with
+                                        * MDMAEN set (an emptied DMA does not halt), the tail is the CPU's resume (no HDMA tail of its own) */
+                                       .family = { .defined = 1, .cancel_init = 1, .cancel_line = 1, .keep_one_byte = 0, .das_residue = 0, .cut_hdma_tail = 0, .empty_halts = 0,
+                                                   .join = DMA_JOIN_EDGE, .join_lead = 1, .carried_counter = 0, .stale_accept = 0 },
+                                       .source = "facts/dma-fpga-sim.md: slot landing measured (hdmadma, refresh in long DMA); set-up/end parts, ages, same-edge assumed; family: fpga-sim overnight dmasame/dmajoin/dmastale measured, cancel_init/keep_one_byte/empty_halts from MiSTer rtl/CPU.vhd" };
   s_scpu_fpga[1].native = (DmaNative){ .landing = { .land = { { DMA_LAND_NONE, DMA_LAND_NONE, DMA_LAND_NONE }, { DMA_LAND_NONE, DMA_LAND_NONE, DMA_LAND_NONE } } },
                                        .nested = { 1, 0, 0, 1, 0 }, .same_edge = { 1, 0, 1, 0 },
                                        .source = "facts/dma-fpga-sim.md: nested H block 9 + work with no alignment measured; rounding, refresh-in-HDMA, same-edge assumed" };
@@ -98,7 +107,14 @@ static void build_mesence(void) {
   memset(&s_scpu_mesence[0].native, 0, sizeof s_scpu_mesence[0].native); memset(&s_scpu_mesence[1].native, 0, sizeof s_scpu_mesence[1].native);
   s_scpu_mesence[0].native = (DmaNative){
     .landing = { .land = { { DMA_LAND_NONE, DMA_LAND_STEP, DMA_LAND_NONE }, { DMA_LAND_ANY, DMA_LAND_ANY, DMA_LAND_ANY } }, .min_age = { { 0, 8, 0 }, { 0, 0, 0 } }, .slot_step = 8, .channel_step = 8 },
-    .same_edge = { 1, 1, 0, 1, 1 }, .source = "MesenCE SnesDmaController.cpp:74-107,210-222,380-417, SnesMemoryManager.cpp:194-222" };
+    .same_edge = { 1, 1, 0, 1, 1 },
+    /* the family rules: :139-145 InitHdmaChannels and :274 ProcessHdmaChannels clear DmaActive (init: enabled channels, line: active); RunDma :83-102:
+     * TransferSize-- before ProcessPendingTransfers, the loop tests DmaActive after the byte (one byte after an overhead-edge cut, DAS = N - k);
+     * :258-263 needSync is false while a channel is active (a nested HDMA has no tail of its own); :391-414 a DMA with no channel still runs
+     * SyncStartDma + 8 + SyncEndDma (it halts); one request per call (the shared start delay above, no join); no acceptance flag to go stale. */
+    .family = { .defined = 1, .cancel_init = 1, .cancel_line = 1, .keep_one_byte = 1, .das_residue = 0, .cut_hdma_tail = 0, .empty_halts = 1,
+                .join = DMA_JOIN_NONE, .join_lead = 0, .carried_counter = 0, .stale_accept = 0 },
+    .source = "MesenCE SnesDmaController.cpp:74-107,139-145,210-222,258-263,274,380-417, SnesMemoryManager.cpp:194-222" };
   s_scpu_mesence[1].init_terminated_reads_later = 1;   /* gap 6: InitHdmaChannels :139-156 reads the counter and ONE byte of a terminated indirect channel, a later channel or not */
   s_scpu_mesence[1].native = (DmaNative){
     .landing = { .land = { { DMA_LAND_NONE, DMA_LAND_NONE, DMA_LAND_NONE }, { DMA_LAND_ANY, DMA_LAND_ANY, DMA_LAND_ANY } } },
