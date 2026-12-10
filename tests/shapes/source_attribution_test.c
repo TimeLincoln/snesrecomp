@@ -14,7 +14,7 @@ static int fails;
 #define CHECK(c, ...) do { if (!(c)) { if (fails++ < 30) { fprintf(stderr, "FAIL: "); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } } while (0)
 
 int main(void) {
-  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_TIMING"); unsetenv("SNESRECOMP_BEHAVIOR"); unsetenv("SNESRECOMP_FX3_ANY_MODEL");
+  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_COST_MODEL"); unsetenv("SNESRECOMP_EXEC_MODEL"); unsetenv("SNESRECOMP_FX3_ANY_MODEL");
   ShapeModel *me = shape_model_find("mesence"), *b = shape_model_find("bsnes"), *f = shape_model_find("fpga");
   device_shape_registry_clear();
   CHECK(fx3_shapes_register() == 0 && scpu_dma_shapes_register() == 0, "registration");

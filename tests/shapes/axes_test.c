@@ -71,12 +71,12 @@ int main(void) {
     expect(dma_seen && halt_seen == 3, "the listed differences exist in the tables"); }
   for (unsigned r = 0; r < nrd; r++) expect(rd[r].evidence && *rd[r].evidence && rd[r].bsnes && rd[r].fpga, "each difference has values and evidence");
   /* switches */
-  unsetenv("SNESRECOMP_BEHAVIOR"); unsetenv("SNESRECOMP_TIMING"); unsetenv("SNESRECOMP_TIMING_REF");
+  unsetenv("SNESRECOMP_EXEC_MODEL"); unsetenv("SNESRECOMP_COST_MODEL"); unsetenv("SNESRECOMP_TIMING_REF");
   ShapePreset p = shape_preset_from_env(); expect(p.behavior == SHAPE_REF_BSNES && p.timing == SHAPE_REF_BSNES, "default bsnes pair");
   setenv("SNESRECOMP_TIMING_REF", "fpga", 1); p = shape_preset_from_env(); expect(p.behavior == SHAPE_REF_FPGA && p.timing == SHAPE_REF_FPGA, "combined fpga");
-  setenv("SNESRECOMP_BEHAVIOR", "bsnes", 1); p = shape_preset_from_env(); expect(p.behavior == SHAPE_REF_BSNES && p.timing == SHAPE_REF_FPGA, "per-axis behavior override");
-  setenv("SNESRECOMP_TIMING", "bsnes", 1); setenv("SNESRECOMP_BEHAVIOR", "fpga", 1); p = shape_preset_from_env(); expect(p.behavior == SHAPE_REF_FPGA && p.timing == SHAPE_REF_BSNES, "per-axis timing override");
-  setenv("SNESRECOMP_TIMING_REF", "junk", 1); unsetenv("SNESRECOMP_BEHAVIOR"); unsetenv("SNESRECOMP_TIMING"); p = shape_preset_from_env(); expect(p.behavior == SHAPE_REF_BSNES, "unknown value is bsnes");
+  setenv("SNESRECOMP_EXEC_MODEL", "bsnes", 1); p = shape_preset_from_env(); expect(p.behavior == SHAPE_REF_BSNES && p.timing == SHAPE_REF_FPGA, "per-axis behavior override");
+  setenv("SNESRECOMP_COST_MODEL", "bsnes", 1); setenv("SNESRECOMP_EXEC_MODEL", "fpga", 1); p = shape_preset_from_env(); expect(p.behavior == SHAPE_REF_FPGA && p.timing == SHAPE_REF_BSNES, "per-axis timing override");
+  setenv("SNESRECOMP_TIMING_REF", "junk", 1); unsetenv("SNESRECOMP_EXEC_MODEL"); unsetenv("SNESRECOMP_COST_MODEL"); p = shape_preset_from_env(); expect(p.behavior == SHAPE_REF_BSNES, "unknown value is bsnes");
   if (fails) return 1;
   puts("axes_test: PASS");
   return 0;

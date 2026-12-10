@@ -163,7 +163,7 @@ static void test_powerstate(const Doc *d) {
 }
 
 int main(void) {
-  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_BEHAVIOR"); unsetenv("SNESRECOMP_TIMING");
+  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_EXEC_MODEL"); unsetenv("SNESRECOMP_COST_MODEL");
   unsetenv("SNESRECOMP_APU_REFERENCE"); unsetenv("SNESRECOMP_SPC_TIMER_PHASE");
   for (unsigned i = 0; i < 3; i++) test_rows(&k_doc[i]);
   for (unsigned i = 0; i < 3; i++) test_part(&k_doc[i]);
@@ -171,9 +171,9 @@ int main(void) {
   uint8_t *rom = rom_make();
   for (unsigned i = 0; i < 3; i++) test_session("named", k_doc[i].model, rom, k_doc[i].p);
   /* a mixed pair: execution model mesence, cost model bsnes: the points are the execution model's */
-  setenv("SNESRECOMP_BEHAVIOR", "mesence", 1); setenv("SNESRECOMP_TIMING", "bsnes", 1);
+  setenv("SNESRECOMP_EXEC_MODEL", "mesence", 1); setenv("SNESRECOMP_COST_MODEL", "bsnes", 1);
   test_session("mixed", NULL, rom, k_doc[2].p);
-  unsetenv("SNESRECOMP_BEHAVIOR"); unsetenv("SNESRECOMP_TIMING");
+  unsetenv("SNESRECOMP_EXEC_MODEL"); unsetenv("SNESRECOMP_COST_MODEL");
   test_state_pair(&k_doc[2], &k_doc[0], rom);   /* mesence state into a bsnes run */
   test_state_pair(&k_doc[0], &k_doc[2], rom);   /* bsnes state into a mesence run */
   free(rom);

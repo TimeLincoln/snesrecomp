@@ -37,7 +37,7 @@ static void process_irq(Irq *s, unsigned hClock, int scanline, int nmiScanline) 
 }
 
 int main(void) {
-  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_TIMING"); unsetenv("SNESRECOMP_BEHAVIOR");
+  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_COST_MODEL"); unsetenv("SNESRECOMP_EXEC_MODEL");
   const DevTable *ev = scpu_event_table_model(M), *un = scpu_unit_table_model(M), *evb = scpu_event_table_model(SHAPE_REF_BSNES);
   const DevEntry *tgt = dev_entry(ev, SCPU_E_IRQ_TARGET_H), *vo = dev_entry(ev, SCPU_E_IRQ_TARGET_VONLY), *ln = dev_entry(ev, SCPU_E_IRQ_LINE), *sn = dev_entry(ev, SCPU_E_IRQ_SEEN);
 

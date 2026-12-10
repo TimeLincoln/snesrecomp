@@ -4,7 +4,7 @@
  *
  * The mesence checks compare the core with an independent transcription of MesenCE's GSU (Core/SNES/Coprocessors/GSU/Gsu.cpp, GsuRamHandler.h, GsuRomHandler.h, GsuTypes.h of
  * nesdev-org/MesenCE 7756516; behavior only, written here from the rules, not copied), the `Mc` model below:
- *  1. selection: SNESRECOMP_BEHAVIOR / SNESRECOMP_TIMING_REF resolve to the ops table at create time;
+ *  1. selection: SNESRECOMP_EXEC_MODEL / SNESRECOMP_TIMING_REF resolve to the ops table at create time;
  *  2. the S-CPU's writes: dropped while running except SFR and SCMR (Gsu.cpp:539-542), the shared register latch (546-561), SFR bits 1-5 only and no $3031 case (567-580),
  *     SCMR releasing the halt flags (598-619), the cache RAM (621-628) - random sequences, every register compared after each write;
  *  3. the S-CPU's reads of every address ($3000-$32ff) and the S-CPU's view of Game Pak RAM / ROM while the GSU owns it (GsuRamHandler.h, GsuRomHandler.h);
@@ -25,7 +25,7 @@ static int fails, checks;
 enum { kRom = 65536, kRam = 32768 };
 static uint8_t rom[kRom], ram[kRam];
 static SuperFx *make(const char *behavior) {
-  if (behavior) setenv("SNESRECOMP_BEHAVIOR", behavior, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
+  if (behavior) setenv("SNESRECOMP_EXEC_MODEL", behavior, 1); else unsetenv("SNESRECOMP_EXEC_MODEL");
   SuperFx *f = superfx_create(rom, sizeof rom, ram, sizeof ram);
   assert(f);
   return f;
@@ -171,7 +171,7 @@ int main(void) {
 
   /* 1. selection */
   { SuperFx *f = make(NULL); EXPECT(f->ops == &s_sfx_ops_bsnes && !strcmp(f->ops->name, "bsnes") && !f->mesence, "default: bsnes variant"); superfx_destroy(f); }
-  { SuperFx *f = make("mesence"); EXPECT(f->ops == &s_sfx_ops_mesence && !strcmp(f->ops->name, "mesence") && f->mesence, "SNESRECOMP_BEHAVIOR=mesence"); superfx_destroy(f); }
+  { SuperFx *f = make("mesence"); EXPECT(f->ops == &s_sfx_ops_mesence && !strcmp(f->ops->name, "mesence") && f->mesence, "SNESRECOMP_EXEC_MODEL=mesence"); superfx_destroy(f); }
   { SuperFx *f = make("fpga"); EXPECT(f->ops == &s_sfx_ops_bsnes, "fpga behavior uses the bsnes variant (its fpga branches)"); superfx_destroy(f); }
   { SuperFx *f = make("bogus"); EXPECT(f->ops == &s_sfx_ops_bsnes, "unknown value is bsnes"); superfx_destroy(f); }
   setenv("SNESRECOMP_TIMING_REF", "mesence", 1);

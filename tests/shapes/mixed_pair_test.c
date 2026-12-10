@@ -20,7 +20,7 @@ static unsigned nominal(const ShapeModel *m, const S65Shape *s, unsigned cyc, in
 }
 
 int main(void) {
-  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_TIMING"); unsetenv("SNESRECOMP_BEHAVIOR");
+  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_COST_MODEL"); unsetenv("SNESRECOMP_EXEC_MODEL");
   ShapeModel *me = shape_model_find("mesence"), *b = shape_model_find("bsnes"), *f = shape_model_find("fpga");
   if (!me || !b || !f) return 1;
 

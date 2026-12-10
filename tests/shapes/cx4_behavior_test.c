@@ -1,7 +1,7 @@
 /* Cx4 behavior variants as include files (spec 6.2i): runner/src/snes/cx4_behavior_bsnes.inc and cx4_behavior_mesence.inc, the shared core compiled once per variant
  * (cx4_core.inc) into cx4_*_bsnes and cx4_*_mesence, the active one chosen at cx4_create by the ops table from the behavior axis.
  * The test includes cx4.c itself so it can reach both variants in one process and the chip's state.
- *  1. selection: SNESRECOMP_BEHAVIOR / SNESRECOMP_TIMING_REF resolve to the ops table at create time (bsnes default, fpga uses the bsnes variant, unknown is bsnes);
+ *  1. selection: SNESRECOMP_EXEC_MODEL / SNESRECOMP_TIMING_REF resolve to the ops table at create time (bsnes default, fpga uses the bsnes variant, unknown is bsnes);
  *  2. LD P,src (MesenCE Cx4.Instructions.cpp:367-375, GetSourceValue): mesence reads the source like the other Load destinations, P = value & 0x7FFF, and sources $2E/$2F
  *     start a bus access (Cx4.Instructions.cpp GetSourceValue case 0x2E/0x2F); bsnes keeps the leaf's 4-bit GPR index (cx4.c LD P,Rn);
  *  3. DMA lock rule (Cx4.cpp:225-232): mesence wedges the bus when a handler is missing, the two handler types are equal, or the destination is ROM; bsnes only ROM->ROM and RAM->RAM;
@@ -19,7 +19,7 @@ static int fails, checks;
 
 static uint8_t rom[0x10000], ram[0x40000];
 static Cx4 *make(const char *behavior) {
-  if (behavior) setenv("SNESRECOMP_BEHAVIOR", behavior, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
+  if (behavior) setenv("SNESRECOMP_EXEC_MODEL", behavior, 1); else unsetenv("SNESRECOMP_EXEC_MODEL");
   Cx4 *c = cx4_create(rom, sizeof rom, ram, sizeof ram);
   assert(c);
   return c;
@@ -52,7 +52,7 @@ int main(void) {
   unsetenv("SNESRECOMP_TIMING_REF");
   /* 1. selection */
   { Cx4 *c = make(NULL); EXPECT(c->ops == &s_cx4_ops_bsnes && !strcmp(c->ops->name, "bsnes"), "default: bsnes variant"); cx4_destroy(c); }
-  { Cx4 *c = make("mesence"); EXPECT(c->ops == &s_cx4_ops_mesence && !strcmp(c->ops->name, "mesence"), "SNESRECOMP_BEHAVIOR=mesence"); cx4_destroy(c); }
+  { Cx4 *c = make("mesence"); EXPECT(c->ops == &s_cx4_ops_mesence && !strcmp(c->ops->name, "mesence"), "SNESRECOMP_EXEC_MODEL=mesence"); cx4_destroy(c); }
   { Cx4 *c = make("fpga"); EXPECT(c->ops == &s_cx4_ops_bsnes, "fpga behavior uses the bsnes variant (its fpga branches)"); cx4_destroy(c); }
   { Cx4 *c = make("bogus"); EXPECT(c->ops == &s_cx4_ops_bsnes, "unknown value is bsnes"); cx4_destroy(c); }
   setenv("SNESRECOMP_TIMING_REF", "mesence", 1);

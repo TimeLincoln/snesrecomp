@@ -6,7 +6,7 @@
  * $4302 (A1T advanced by the DAS), a wrong value counted in WRAM $60/$61/$62; then 16-bit LDA $2134 reads while HDMA channel 1 writes M7B on every
  * line (M7A = $0101: MPYL and MPYM read back the line's value), each read stored in a WRAM ring. HDMA is off during the DMAs (under fpga an
  * HDMA line halt landing first moves a DMA past the read: halt_predict_test.c checks that case from the log). Checks, (behavior, timing) = (bsnes, bsnes),
- * (fpga, fpga), (mesence, mesence) (SNESRECOMP_BEHAVIOR set with the model): no wrong DMA read in any tier; the compiled runs' frame, WRAM (the
+ * (fpga, fpga), (mesence, mesence) (SNESRECOMP_EXEC_MODEL set with the model): no wrong DMA read in any tier; the compiled runs' frame, WRAM (the
  * ring holds every HDMA read's value), PPU and log hashes, clock and step count equal the interpreted run's (per instruction; merged: frame,
  * WRAM, clock, steps). */
 #define RUN_COMPILED_TEST_PARTS_ONLY
@@ -59,7 +59,7 @@ static uint8_t *make_effects_rom(void) {
 
 static void test_effects(const char *model, const uint8_t *rom, const CeModule *mod) {
   enum { N = 6 };
-  setenv("SNESRECOMP_BEHAVIOR", model, 1);
+  setenv("SNESRECOMP_EXEC_MODEL", model, 1);
   CoreRunResult *ri = calloc(1, sizeof *ri), *rc = calloc(1, sizeof *rc), *rm = calloc(1, sizeof *rm);
   CoreRunOpts oi = { .frames = N, .model = model };
   CoreRunOpts oc = { .frames = N, .model = model }; oc.module = mod; oc.merged = 0;

@@ -46,7 +46,7 @@ static void on_fail(const char *m) { g_core_fails++; snprintf(g_last_fail, sizeo
 typedef struct Rig { CoreSched s; CoreScpu c; CorePlainBus pb; CoreBus bus; } Rig;
 /* The behavior axis (spec 6.2a) picks interp816's variant when the CPU is made: set to `beh` for the rig. m: a pure model (the table is m's own); NULL: the pair
  * beh x tim through the resolver (spec 6.2f). */
-static void rig_env(const char *beh, const char *tim) { setenv("SNESRECOMP_BEHAVIOR", beh, 1); setenv("SNESRECOMP_TIMING", tim, 1); unsetenv("SNESRECOMP_TIMING_REF"); }
+static void rig_env(const char *beh, const char *tim) { setenv("SNESRECOMP_EXEC_MODEL", beh, 1); setenv("SNESRECOMP_COST_MODEL", tim, 1); unsetenv("SNESRECOMP_TIMING_REF"); }
 static void rig_init_m(Rig *r, const ShapeModel *m, uint8_t op, unsigned mode, int iflag) {
   memset(r, 0, sizeof *r);
   core_plain_bus_init(&r->pb, &r->bus);

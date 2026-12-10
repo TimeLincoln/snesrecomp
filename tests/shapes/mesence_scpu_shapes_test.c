@@ -26,7 +26,7 @@ static void kinds(const S65Shape *s, char *o) {
 static void q_to_o(char *s) { for (; *s; s++) if (*s == 'q') *s = 'O'; }
 
 int main(void) {
-  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_TIMING"); unsetenv("SNESRECOMP_BEHAVIOR");
+  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_COST_MODEL"); unsetenv("SNESRECOMP_EXEC_MODEL");
   ShapeModel *me = shape_model_find("mesence"), *b = shape_model_find("bsnes"), *f = shape_model_find("fpga");
   expect(me && b && f, "models");
   if (!me) return 1;

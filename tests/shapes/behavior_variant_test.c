@@ -11,7 +11,7 @@ int main(void) {
   int n = 0, bad = 0;
   for (unsigned a = 0; a < sizeof v / sizeof *v; a++)
     for (unsigned b = 0; b < sizeof v / sizeof *v; b++) {
-      if (v[a]) setenv("SNESRECOMP_BEHAVIOR", v[a], 1); else unsetenv("SNESRECOMP_BEHAVIOR");
+      if (v[a]) setenv("SNESRECOMP_EXEC_MODEL", v[a], 1); else unsetenv("SNESRECOMP_EXEC_MODEL");
       if (v[b]) setenv("SNESRECOMP_TIMING_REF", v[b], 1); else unsetenv("SNESRECOMP_TIMING_REF");
       const ShapeRef r = shape_preset_from_env().behavior;
       const SnesBehaviorRef c = snes_behavior_ref();
