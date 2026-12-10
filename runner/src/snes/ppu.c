@@ -3796,9 +3796,23 @@ static int ppu_renderReadsOn(void) {
   return on;
 }
 
+/* The access rule of the run's execution model, set by the new core's PPU wrapper before each access (core_ppu.c set_ctx_beam; 0 in the old
+ * runner): 0 = the rules above (MesenCE, through the beam hook); 1 = bsnes v115's fast PPU (ppu-fast/io.cpp:43-77): with the display on and
+ * V < vdisp an OAM read takes latch.oamAddress and an OAM write goes to $0218; with the display on, 0 < V < vdisp and 88 <= H < 1096 (master
+ * clocks: the context's hPos) a CGRAM read or write takes latch.cgramAddress. The fast PPU never sets either latch (ppu.hpp:60-61): 0. The
+ * CPU's addresses still advance. */
+int g_ppu_access_rule;
+static int ppu_bsnesOamBusy(const Ppu *ppu) {
+  return g_ppu_access_rule == 1 && g_snes && !PPU_forcedBlank(ppu) && g_snes->vPos < (PPU_overscan(ppu) ? 240 : 225);
+}
+static int ppu_bsnesCgramBusy(const Ppu *ppu) {
+  return ppu_bsnesOamBusy(ppu) && g_snes->vPos > 0 && g_snes->hPos >= 88 && g_snes->hPos < 1096;
+}
+
 /* The OAM byte address the PPU reads for a $2138 read now, or -1 when the CPU's. */
 static int ppu_renderOamAddress(const Ppu *ppu) {
   uint16_t hc, v;
+  if (g_ppu_access_rule == 1) return ppu_bsnesOamBusy(ppu) ? 0 : -1;   /* bsnes: latch.oamAddress (0) */
   if (!ppu_renderReadsOn() || !g_ppu_beam_hook || PPU_forcedBlank(ppu)) return -1;
   if (!g_ppu_beam_hook(0x2138, &hc, &v) || v >= (PPU_overscan(ppu) ? 240 : 225)) return -1;
   int dot = hc <= 1292 ? hc >> 2 : hc <= 1310 ? (hc - 2) >> 2 : (hc - 4) >> 2;
@@ -3813,6 +3827,7 @@ static int ppu_renderOamAddress(const Ppu *ppu) {
 /* The CGRAM word index the PPU reads for a $213B read now, or -1 when the CPU's. */
 static int ppu_renderCgramAddress(const Ppu *ppu) {
   uint16_t hc, v;
+  if (g_ppu_access_rule == 1) return ppu_bsnesCgramBusy(ppu) ? 0 : -1;   /* bsnes: latch.cgramAddress (0) */
   if (!ppu_renderReadsOn() || !g_ppu_beam_hook || PPU_forcedBlank(ppu)) return -1;
   if (!g_ppu_beam_hook(0x213b, &hc, &v) || v == 0 || v >= (PPU_overscan(ppu) ? 240 : 225)) return -1;
   if (hc < 88 || hc >= 1096) return -1;
@@ -4538,6 +4553,17 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
       ppu->oamSecondWrite = false;
       break;
     case 0x04: {
+      if (ppu_bsnesOamBusy(ppu)) {   /* bsnes: the write goes to $0218 (high-table byte $18); the address advances as usual */
+        const int store = ppu->oamInHigh || ppu->oamSecondWrite;
+        if (!ppu->oamInHigh && !ppu->oamSecondWrite) ppu->oamBuffer = val;
+        if (store) { ppu->highOam[0x18] = val; ppu_spriteMarkHighByte(ppu, 0x18u); ppu->oamWriteCount++; }
+        if (ppu->oamSecondWrite) {
+          if (ppu->oamInHigh) { ppu->oamAdr++; if (ppu->oamAdr == 0) ppu->oamInHigh = false; }
+          else { ppu->oamAdr++; if (ppu->oamAdr == 0) ppu->oamInHigh = true; }
+        }
+        ppu->oamSecondWrite = !ppu->oamSecondWrite;
+        break;
+      }
       if(ppu->oamInHigh) {
         int hidx = ((ppu->oamAdr & 0xf) << 1) | ppu->oamSecondWrite;
         ppu->highOam[hidx] = val;
@@ -4703,7 +4729,8 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
       if(!ppu->cgramSecondWrite) {
         ppu->cgramBuffer = val;
       } else {
-        ppu->cgram[ppu->cgramPointer++] = (val << 8) | ppu->cgramBuffer;
+        const uint8_t at = ppu->cgramPointer++;
+        ppu->cgram[ppu_bsnesCgramBusy(ppu) ? 0 : at] = (val << 8) | ppu->cgramBuffer;   /* bsnes: latch.cgramAddress (0) while busy */
       }
       ppu->cgramSecondWrite = !ppu->cgramSecondWrite;
       break;

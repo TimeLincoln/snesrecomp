@@ -8,6 +8,7 @@
 
 extern Snes *g_snes;
 extern void (*g_ppu_latch_position_hook)(uint16_t *h_dot, uint16_t *v);
+extern int g_ppu_access_rule;
 
 static uint32_t line_len(const CorePpu *p, uint32_t v, int field, int interlace) { return halt_shape_native_line_clocks(p->lines, v, field, interlace); }
 static int live_interlace(const CorePpu *p) { return p->ppu && PPU_interlace(p->ppu); }
@@ -35,7 +36,7 @@ uint32_t core_ppu_vdisp(const CorePpu *p) {
 
 static void set_ctx_beam(CorePpu *p, const CoreBeam *b, uint64_t t) {
   p->ctx->hPos = (uint16_t)(t - b->line_start); p->ctx->vPos = (uint16_t)b->v;
-  g_snes = p->ctx;
+  g_snes = p->ctx; g_ppu_access_rule = p->access_rule;
 }
 
 /* the line `p->at` reaches the model's render point: the leaf takes its state (sprites, windows; pixels are the host's, PpuBeginDrawing, as in the
@@ -127,7 +128,7 @@ void core_ppu_write(CorePpu *p, uint8_t adr, uint8_t v, uint64_t t) {
 }
 
 /* ---- participant ops ---- */
-static void op_reset(QmParticipant *qp) { CorePpu *p = (CorePpu *)qp; if (p->ppu) { ppu_reset(p->ppu); if (p->at.v == 0) start_line0(p); } }
+static void op_reset(QmParticipant *qp) { CorePpu *p = (CorePpu *)qp; if (p->ppu) { ppu_reset(p->ppu); p->ppu->inidisp |= p->power_inidisp; if (p->at.v == 0) start_line0(p); } }
 /* the leaf's block, its within-frame ports and counters (the rollback residue: a core save may fall anywhere in a frame), and the beam bookkeeping
  * the clock does not give (the line the frontier is in, the field's V-blank decisions) */
 static void op_saveload(QmParticipant *qp, struct SaveLoadInfo *sli) {

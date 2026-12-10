@@ -81,7 +81,13 @@
  * interlace the interlace bit's sample point (P3). bsnes v115 ppu/counter/counter-inline.hpp:20-23: time.interlace = ppu.interlace() at V = 128,
  *           and the field's length (vperiod += interlace && !field) and short line follow it. Ours took it at the field start (mesence / fpga
  *           keep that: held). Checked: $2133 = 1 written at line 100 or 200 of field 0 (interlace off before); the clocks between the NMIs of
- *           field 0 and field 1 against the line rows with field 0's interlace = the bit at its sample point. */
+ *           field 0 and field 1 against the line rows with field 0's interlace = the bit at its sample point.
+ * ppuwin    OAM / CGRAM access while the PPU displays (P29-P30). bsnes v115 ppu-fast/io.cpp:43-77 (the harness's fast PPU): with the display on
+ *           and vcounter < vdisp an OAM read takes latch.oamAddress and an OAM write goes to $0218 (a high-table byte, $18); with the display on,
+ *           0 < vcounter < vdisp and 88 <= hcounter < 1096 a CGRAM read or write takes latch.cgramAddress; the fast PPU never sets either latch
+ *           (ppu.hpp:60-61: 0). The CPU's addresses still advance. mesence / fpga: their current rule in the new core (the CPU's addresses).
+ *           Checked: display on, inside one line's window: CGRAM entry 6 written, entry 5 read, OAM word $10 read and written; read back in
+ *           force blank. Power-on INIDISP: bsnes v115 ppu-fast/ppu.cpp:193 (io = {}: displayDisable = 1) = $80; mesence / fpga 0 (held). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -714,6 +720,61 @@ static void test_interlace(const char *exec, const char *cost, unsigned d) {
   rig_free(r); free(r);
 }
 
+/* ---- ppuwin ---- */
+static unsigned s_ppuwin_judged;
+static void stl8(Asm *a, uint16_t adr) { e1(a, 0x8f); e1(a, (uint8_t)adr); e1(a, (uint8_t)(adr >> 8)); e1(a, 0x7e); }
+static void sti(Asm *a, uint8_t v, uint16_t reg) { e2(a, 0xa9, v); e3(a, 0x8d, reg); }
+static void test_ppuwin(const char *exec, const char *cost, unsigned d, unsigned nops) {
+  Asm a = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb); e2(&a, 0xc2, 0x10);
+  sti(&a, 0x80, 0x2100);
+  sti(&a, 0x00, 0x2121); sti(&a, 0x0b, 0x2122); sti(&a, 0x0a, 0x2122);                     /* CGRAM 0 = $0A0B */
+  sti(&a, 0x05, 0x2121); sti(&a, 0x0d, 0x2122); sti(&a, 0x0c, 0x2122);                     /* CGRAM 5 = $0C0D */
+  sti(&a, 0x00, 0x2102); e3(&a, 0x9c, 0x2103); sti(&a, 0x77, 0x2104); sti(&a, 0x00, 0x2104);   /* OAM byte 0 = $77 */
+  sti(&a, 0x0f, 0x2100);                                                                   /* display on */
+  for (unsigned i = 0; i < nops; i++) e1(&a, 0xea);
+  e3(&a, 0xa2, (uint16_t)d);
+  const uint16_t dl = (uint16_t)(0x8000 + a.n);
+  e1(&a, 0xca); e2(&a, 0xd0, (uint8_t)(dl - (0x8000 + a.n + 2)));
+  const uint16_t first = (uint16_t)(0x8000 + a.n);
+  sti(&a, 0x06, 0x2121); sti(&a, 0x11, 0x2122); sti(&a, 0x22, 0x2122);                     /* CGRAM write (entry 6) */
+  sti(&a, 0x05, 0x2121); e3(&a, 0xad, 0x213b); stl8(&a, 0x2000); e3(&a, 0xad, 0x213b); stl8(&a, 0x2001);   /* CGRAM read (entry 5) */
+  sti(&a, 0x10, 0x2102); e3(&a, 0xad, 0x2138); stl8(&a, 0x2002);                           /* OAM read (byte $20) */
+  sti(&a, 0x10, 0x2102); sti(&a, 0x33, 0x2104);
+  const uint16_t last = (uint16_t)(0x8000 + a.n);
+  sti(&a, 0x44, 0x2104);                                                                   /* OAM write (word $10) */
+  sti(&a, 0x80, 0x2100);
+  sti(&a, 0x00, 0x2121); e3(&a, 0xad, 0x213b); stl8(&a, 0x2010); e3(&a, 0xad, 0x213b); stl8(&a, 0x2011);
+  sti(&a, 0x06, 0x2121); e3(&a, 0xad, 0x213b); stl8(&a, 0x2012); e3(&a, 0xad, 0x213b); stl8(&a, 0x2013);
+  sti(&a, 0x10, 0x2102); e3(&a, 0xad, 0x2138); stl8(&a, 0x2014); e3(&a, 0xad, 0x2138); stl8(&a, 0x2015);
+  sti(&a, 0x0c, 0x2102); sti(&a, 0x01, 0x2103); e3(&a, 0xad, 0x2138); stl8(&a, 0x2016);     /* high table byte $18 */
+  e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
+  if ((r->p->ppu->inidisp & 0x80) != (!strcmp(exec, "bsnes") ? 0x80 : 0)) { fprintf(stderr, "  ppuwin (%s, %s): INIDISP at power-on = %02x\n", exec, cost, r->p->ppu->inidisp); g_fail++; }
+  rig_run(r, 48ull * d + 20000);
+  const Step *f = NULL, *l = NULL;
+  for (unsigned i = 0; i < r->nst; i++) { if (!f && r->st[i].pc == first) f = &r->st[i]; if (!l && r->st[i].pc == (uint32_t)last + 2u) l = &r->st[i]; }
+  CHECK(f && l);
+  if (f && l) {
+    CoreBeam b0, b1; core_ppu_beam_at(r->p, f->start, &b0); core_ppu_beam_at(r->p, l->end, &b1);
+    const unsigned vd = core_ppu_vdisp(r->p);
+    if (b0.line_start == b1.line_start && b0.v >= 1 && b0.v < vd && f->start - b0.line_start >= 100 && l->end - b0.line_start < 1090) {
+      const int bs = !strcmp(exec, "bsnes");
+      const uint8_t *m = &r->b->wram[0x2000];
+      const uint8_t want[10] = { bs ? 0x11 : 0x0d, bs ? 0x22 : 0x0c, bs ? 0x77 : 0x00,
+                                 bs ? 0x11 : 0x0b, bs ? 0x22 : 0x0a, bs ? 0x00 : 0x11, bs ? 0x00 : 0x22, bs ? 0x00 : 0x33, bs ? 0x00 : 0x44, bs ? 0x44 : 0x00 };
+      const uint8_t got[10] = { m[0], m[1], m[2], m[0x10], m[0x11], m[0x12], m[0x13], m[0x14], m[0x15], m[0x16] };
+      static const char *const nm[10] = { "CGRAM read lo", "CGRAM read hi", "OAM read", "CGRAM 0 lo", "CGRAM 0 hi", "CGRAM 6 lo", "CGRAM 6 hi", "OAM $10 lo", "OAM $10 hi", "OAM high $18" };
+      unsigned bad = 0;
+      for (unsigned i = 0; i < 10; i++) if (got[i] != want[i] && bad++ < 4) fprintf(stderr, "  ppuwin (%s, %s) line %u hc %llu: %s = %02x, want %02x\n", exec, cost, b0.v,
+                                                                                (unsigned long long)(f->start - b0.line_start), nm[i], got[i], want[i]);
+      g_fail += bad != 0;
+      s_ppuwin_judged += bs;
+    }
+  }
+  rig_free(r); free(r);
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   shape_models_register_builtins();
@@ -784,6 +845,11 @@ int main(int argc, char **argv) {
   if (!only || !strcmp(only, "interlace")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) { test_interlace(k_models[e], k_models[c], 3780); test_interlace(k_models[e], k_models[c], 7560); }
     printf("interlace: done\n");
+  }
+  if (!only || !strcmp(only, "ppuwin")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned n = 0; n < 4; n++) for (unsigned d = 400; d < 1600; d += 97) test_ppuwin(k_models[e], k_models[c], d, n);
+    if (!s_ppuwin_judged) { fprintf(stderr, "  ppuwin: no case inside a line's window\n"); g_fail++; }
+    printf("ppuwin: %u bsnes cases judged\n", s_ppuwin_judged);
   }
   if (g_fail) { printf("core bsnes_exec: %d FAILURES\n", g_fail); return 1; }
   printf("core bsnes_exec: ok\n");

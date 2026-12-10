@@ -50,6 +50,8 @@ struct CorePpu {
   uint32_t render_point;     /* the model's line render point (SCPU_E_LINE_RENDER), clocks from the line start */
   uint8_t inidisp_oam_reset;   /* the execution model's ShapeScpuPoints.inidisp_oam_reset (set by the board; configuration, not state) */
   uint16_t interlace_line;     /* the execution model's ShapeScpuPoints.interlace_line (set by the board; configuration) */
+  uint8_t access_rule;         /* the execution model's ShapeScpuPoints.ppu_access_rule (the leaf's g_ppu_access_rule at each access) */
+  uint8_t power_inidisp;       /* the execution model's ShapeScpuPoints.ppu_power_inidisp (or'd into the leaf's INIDISP at power-on / reset) */
   uint8_t rendered;          /* the line `at` has had its state taken */
   void (*on_line)(void *ctx, CorePpu *p); void *on_line_ctx;   /* called when the frontier enters a line (p->at): the board plans the next line's events.
                                                                  * With it set, next_event is the next line start (the scheduler's compare brings the catch-up). */

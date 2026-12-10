@@ -122,6 +122,10 @@ typedef struct ShapeScpuPoints {
   int16_t irq_short_end_due; uint16_t irq_short_end_line; const char *irq_short_end_source;
   /* the interlace bit ($2133 bit 0) a field's length and short line follow is sampled as the beam enters line interlace_line (0: at the field's start) */
   uint16_t interlace_line; const char *interlace_line_source;
+  /* the PPU's OAM / CGRAM access rule while it displays (the leaf's g_ppu_access_rule): 0 the leaf's own (MesenCE's, behind the beam hook), 1 bsnes v115's fast PPU */
+  uint8_t ppu_access_rule; const char *ppu_access_rule_source;
+  /* INIDISP at power-on and reset (the PPU leaf's inidisp after ppu_reset): bsnes v115 $80 (force blank), the others 0 (the leaf's own) */
+  uint8_t ppu_power_inidisp; const char *ppu_power_inidisp_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {
