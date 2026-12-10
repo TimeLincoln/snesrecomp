@@ -240,6 +240,11 @@ static void test_sa1_sync_points(void) {
     BusCpuCycle c[4] = { { .start = 100, .len = 8, .addr = WR, .kind = 1, .sets = 1 }, { .start = 108, .len = 6, .addr = WR, .kind = 1 }, { .start = 110, .len = 0, .kind = 3 }, { .start = 114, .len = 8, .addr = ROM, .kind = 0, .sets = 1 } };
     expect(bus_sa1_cpu_address_at(t, c, 4, 112, 0x108000u) == WR, "a line inside a step: the test before the step's end sees the address before the next cycle");
   }
+  {   /* a DMA's tail step (synchronized) with a refresh inside it: the synchronization is after the refresh */
+    BusCpuCycle c[4] = { { .start = 100, .len = 16, .addr = WR, .kind = 4, .sets = 1, .n = 2, .slot = 8, .off = -4, .tail = 1 }, { .start = 100, .len = 18, .addr = WR, .kind = 2 },
+                         { .start = 118, .len = 40, .addr = WR, .kind = 1, .refresh = 1 }, { .start = 158, .len = 8, .addr = ROM, .kind = 0, .sets = 1 } };
+    expect(bus_sa1_cpu_address_at(t, c, 4, 120, 0x108000u) == WR, "a refresh in a DMA's tail step: the test inside it sees the DMA's address");
+  }
   {   /* a read cut at its access point (the S-CPU's read in progress): the synchronization is at the cut, the address its own */
     BusCpuCycle c[3] = { { .start = 100, .len = 8, .addr = 0x108000u, .kind = 0, .sets = 1 }, { .start = 108, .len = 2, .addr = WR, .kind = 0, .sets = 1, .cut = 1 }, { .start = 110, .len = 8, .addr = ROM, .kind = 0, .sets = 1 } };
     expect(bus_sa1_cpu_address_at(t, c, 3, 109, 0x108000u) == WR, "a cut read synchronizes at its cut");
