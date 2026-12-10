@@ -183,6 +183,14 @@ int bus_sa1_entry_holds(const Sa1BusTiming *t, unsigned kind, unsigned memory, u
   return 0;
 }
 
+/* the end of the DRAM refresh that follows a cycle ending at `end` (line synchronizations, which have no length, may lie between), or `end` */
+uint64_t bus_cpu_refresh_end_after(const BusCpuCycle *c, unsigned n, unsigned j, uint64_t end) {
+  for (unsigned k = j + 1; k < n; k++) {
+    if (c[k].kind == 3) continue;
+    return c[k].refresh && c[k].start == end ? c[k].start + c[k].len : end;
+  }
+  return end;
+}
 uint32_t bus_sa1_cpu_address_at(const Sa1BusTiming *t, const BusCpuCycle *c, unsigned n, uint64_t T, uint32_t initial) {
   uint32_t mar = initial;
   for (unsigned j = 0; j < n; j++) {
@@ -194,7 +202,8 @@ uint32_t bus_sa1_cpu_address_at(const Sa1BusTiming *t, const BusCpuCycle *c, uns
       continue;
     }
     if (c[j].kind == 2 && j > 0 && c[j - 1].kind == 4 && c[j - 1].start == c[j].start) {   /* the piece of a DMA whose bytes are runs: they synchronize, not the piece; its tail step, when it ends the DMA */
-      if (c[j - 1].tail && c[j].start + c[j].len > T) return mar;
+      const uint64_t tail_sync = bus_cpu_refresh_end_after(c, n, j, c[j].start + c[j].len);   /* a refresh in the tail step runs before its synchronization (cpu/timing.cpp:45-52, :80) */
+      if (c[j - 1].tail && tail_sync > T) return mar;
       continue;
     }
     if (c[j].sets) mar = c[j].addr;
@@ -211,7 +220,7 @@ uint32_t bus_sa1_cpu_address_at(const Sa1BusTiming *t, const BusCpuCycle *c, uns
     if (c[j].kind == 2) { if (c[j].start + 4 > T) return mar; if (c[j].start + 8 > T) return mar; continue; }
     uint64_t sync = c[j].kind == 0 ? c[j].start + c[j].len - (c[j].cut ? 0u : t->conflict_cpu_sync_read_lead) : c[j].start + c[j].len;   /* a read cut at its access point synchronizes at the cut */
     /* a write is one synchronized step (cpu/memory.cpp:46-62 step<N,1>) and a DRAM refresh that falls in a step runs inside it, before its synchronization (cpu/timing.cpp:45-52 then :80) */
-    if (c[j].kind == 1 && j + 1 < n && c[j + 1].refresh && c[j + 1].start == c[j].start + c[j].len) sync = c[j + 1].start + c[j + 1].len;
+    if (c[j].kind == 1) sync = bus_cpu_refresh_end_after(c, n, j, sync);
     if (sync > T) return mar;
   }
   return mar;

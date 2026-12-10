@@ -139,7 +139,7 @@ static int feed_until(CoreSa1 *w, uint64_t until) {
       const BusCpuCycle *c = &w->sc[j];
       if (c->kind == 1 && !c->sets) continue;
       if (c->kind == 2 && j > 0 && w->sc[j - 1].kind == 4 && w->sc[j - 1].start == c->start) {   /* the piece of a DMA whose bytes are runs: its tail step, when it ends the DMA */
-        if (w->sc[j - 1].tail) { last = c->start + c->len; any = 1; }
+        if (w->sc[j - 1].tail) { last = c->start + c->len; any = 1; last = bus_cpu_refresh_end_after(w->sc, w->nsc, j, last); }
         continue;
       }
       if (c->kind == 4) { if (c->n || c->align) { last = c->start + (uint64_t)(int64_t)c->off + c->len; any = 1; } continue; }
@@ -197,7 +197,7 @@ static uint32_t mar_before(const CoreSa1 *w, unsigned j) {
 /* the S-CPU's cycles from the first that can still matter at `at` (bus_sa1_cpu_address_at walks them in order) */
 static unsigned sc_from(const CoreSa1 *w, uint64_t at) {
   unsigned j = 0;
-  while (j < w->nsc && (j + 1 < w->nsc && w->sc[j + 1].refresh ? w->sc[j + 1].start + w->sc[j + 1].len : w->sc[j].start + w->sc[j].len) + 16 < at) j++;   /* a write's synchronization waits out the refresh after it */
+  while (j < w->nsc && bus_cpu_refresh_end_after(w->sc, w->nsc, j, w->sc[j].start + w->sc[j].len) + 16 < at) j++;   /* a write's synchronization waits out the refresh after it */
   while (j > 0 && j < w->nsc && w->sc[j - 1].kind == 4 && w->sc[j - 1].start == w->sc[j].start) j--;   /* a DMA piece keeps the byte runs published with it */
   return j;
 }

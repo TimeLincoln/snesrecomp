@@ -78,6 +78,8 @@ unsigned bus_sa1_clocks(const Sa1BusTiming *t, unsigned memory, int accurate, in
 typedef struct BusCpuCycle { uint64_t start; uint32_t len; uint32_t addr; uint8_t kind; uint8_t sets; int8_t step; uint8_t slot; uint32_t n; int32_t off; uint8_t tail, align, refresh, cut; } BusCpuCycle;
 static inline uint32_t bus_cpu_run_addr(const BusCpuCycle *c, uint32_t i) { return (c->addr & 0xff0000u) | ((c->addr + (uint32_t)((int32_t)c->step * (int32_t)i)) & 0xffffu); }
 /* the address a cycle leaves in the register (a run: its last byte's) */
+/* the end of the DRAM refresh that follows cycle j when it ends at `end` (line synchronizations may lie between), else `end` */
+uint64_t bus_cpu_refresh_end_after(const BusCpuCycle *c, unsigned n, unsigned j, uint64_t end);
 static inline uint32_t bus_cpu_cycle_end_addr(const BusCpuCycle *c) { return c->kind == 4 && c->n ? bus_cpu_run_addr(c, c->n - 1) : c->addr; }
 /* The S-CPU's last address as the SA-1 sees it at SA-1 time T: the address set by the first cycle whose synchronized step ends after T (kept from earlier cycles when it sets none). */
 uint32_t bus_sa1_cpu_address_at(const Sa1BusTiming *t, const BusCpuCycle *c, unsigned n, uint64_t T, uint32_t initial);
