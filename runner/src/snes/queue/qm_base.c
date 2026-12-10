@@ -77,7 +77,7 @@ void qm_event_init(QmEvent *ev, const QmEventOps *ops, QmKind kind, QmKind produ
 void qm_unit_place(QmBase *m, uint64_t start, uint64_t length) {
   qm_default_place(m, start, length);
   QmUnit *u = QM_CONTAINER_OF(m, QmUnit, base);
-  u->published = 0; u->inserted = 0; u->resume_pos = 0; u->nlock = 0; u->nin = 0;
+  u->published = 0; u->inserted = 0; u->clean = 0; u->resume_pos = 0; u->nlock = 0; u->nin = 0;
 }
 
 const QmEdge *qm_unit_edges_default(const QmUnit *u, unsigned *n) {
@@ -111,7 +111,7 @@ static uint64_t find_edge_from(const QmUnit *u, uint64_t P, QmKind event_kind, u
   }
   return QM_NO_EDGE;
 }
-uint64_t qm_unit_find_edge_default(const QmUnit *u, uint64_t P, QmKind event_kind) { return find_edge_from(u, P, event_kind, qm_unit_cursor(u)); }
+uint64_t qm_unit_find_edge_default(const QmUnit *u, uint64_t P, QmKind event_kind) { return find_edge_from(u, P, event_kind, qm_unit_cursor(u) - (u->age_from_due ? u->clean : 0u)); }
 uint64_t qm_unit_find_edge_aged(const QmUnit *u, uint64_t P, QmKind event_kind) { return find_edge_from(u, P, event_kind, aged_floor(u, P)); }
 
 uint64_t qm_unit_find_edge_accepted(const QmUnit *u, uint64_t P, QmKind event_kind) {
@@ -161,6 +161,7 @@ uint64_t qm_unit_publish_upto_default(QmUnit *u, QmSink *sink, uint64_t P) {
   uint64_t to = P - u->base.start - u->inserted;
   if (to > u->base.length) to = u->base.length;
   qm_unit_ops(u)->piece(u, sink, u->published, to, cur);
+  u->clean += (uint32_t)(to - u->published);
   u->published = to;
   return u->published;
 }
@@ -199,6 +200,7 @@ uint64_t qm_unit_insert_default(QmUnit *u, QmSink *sink, QmEvent *ev) {
   const uint64_t len = qm_event_length(ev);
   if ((ev->base.flags & (QM_F_IN_CYCLE | QM_F_AFTER_SAMPLE)) && u->nin < 8) { if (ev->base.flags & QM_F_AFTER_SAMPLE) u->in_after |= (uint8_t)(1u << u->nin); u->in_at[u->nin] = (uint32_t)u->published; u->in_len[u->nin++] = (uint32_t)len; }
   u->inserted += len;
+  u->clean = 0;
   return len;
 }
 

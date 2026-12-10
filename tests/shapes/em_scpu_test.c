@@ -127,7 +127,7 @@ int main(void) {
   const DevExecUnit *ub = em_exec_unit(EM_DEV_SCPU, m[0]), *uf = em_exec_unit(EM_DEV_SCPU, m[1]), *um = em_exec_unit(EM_DEV_SCPU, m[2]);
   const DevCostTable *cb = em_cost_table(EM_DEV_SCPU, m[0]), *cf = em_cost_table(EM_DEV_SCPU, m[1]), *cm = em_cost_table(EM_DEV_SCPU, m[2]);
   expect(!ub->base && !uf->base && !um->base && !cb->base && cf->base == cb && cm->base == cb, "no execution-model unit has a base; the cost table's base is bsnes");
-  expect(ub->nrules == 45 && uf->nrules == 45 && um->nrules == 45, "unit rows: every engine gives all 45 S-CPU header rows (3 facts, 2 scalars, 6 cut rules, 4 cycle-list slots, 6 + 4 + 4 instruction-behavior rows, 15 beam-point, register and reset rows, 1 row of pass 6)");
+  expect(ub->nrules == 46 && uf->nrules == 46 && um->nrules == 46, "unit rows: every engine gives all 46 S-CPU header rows (3 facts, 2 scalars, 6 cut rules, 4 cycle-list slots, 6 + 4 + 4 instruction-behavior rows, 15 beam-point, register and reset rows, 2 rows of pass 6)");
   expect(cb->nrows == 37 && cf->nrows == 0 && cm->nrows == 1, "cost rows: the bus map (4 per entry x 9) and the idle step; fpga none; mesence the stopped step");
   const DevEmRule *r;
   expect(em_unit_find(um, SCPU_R_DUMMY_WRITE_STARTS, &r, NULL) && r->value == 2 && !em_unit_find(ub, SCPU_R_DUMMY_WRITE_STARTS, &r, NULL), "dummy_write_starts: mesence only");

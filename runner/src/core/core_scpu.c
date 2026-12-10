@@ -217,6 +217,7 @@ int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const
   qm_unit_init(&u->insn.unit, &s_insn_ops, QM_UNIT_INSN, QM_PART_SCPU, prefix ? kept.base.start : core_log_clock(&c->log), total);
   qm_unit_bind_device(&u->insn.unit, &c->part, QM_SHAPE_INSN, key);
   u->insn.unit.shape_extras = extras;
+  u->insn.unit.age_from_due = shape_model_scpu(shape65_behavior(c->table))->halt_age_from_due;
   u->insn.reps = 1;
   u->insn.unit.prev_cycle_len = c->prev_cycle_len;   /* the previous unit's last bus cycle (0 after a block or a load: unknown) */
   if (prefix) {   /* resume from the prefix: the same cycles up to where it was published, then the rest with their lengths now known */
@@ -224,7 +225,7 @@ int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const
     uint64_t b = 0;
     for (unsigned i = 0; i < n && b < kept.published; b += len[i], i++)
       if (i >= pre.ncyc || pre.cyc[i].type != type[i] || pre.cyc[i].addr != addr[i] || pre.cyc[i].len != len[i]) { core_fail("S-CPU: the cycles of a published prefix changed"); return 0; }
-    u->insn.unit.published = kept.published; u->insn.unit.inserted = kept.inserted; u->insn.unit.resume_pos = kept.resume_pos;
+    u->insn.unit.published = kept.published; u->insn.unit.inserted = kept.inserted; u->insn.unit.clean = kept.clean; u->insn.unit.resume_pos = kept.resume_pos;
     u->insn.unit.nlock = kept.nlock; memcpy(u->insn.unit.lock_at, kept.lock_at, sizeof kept.lock_at);
     u->insn.unit.nin = kept.nin; u->insn.unit.in_after = kept.in_after; memcpy(u->insn.unit.in_at, kept.in_at, sizeof kept.in_at); memcpy(u->insn.unit.in_len, kept.in_len, sizeof kept.in_len);
     u->insn.unit.prev_cycle_len = kept.prev_cycle_len;
@@ -374,10 +375,11 @@ static int unit_upto(CoreScpu *c, CoreInsnUnit *u, unsigned k, uint64_t *at, uin
   qm_unit_init(&u->insn.unit, &s_insn_ops, QM_UNIT_INSN, QM_PART_SCPU, c->step_start, total);
   qm_unit_bind_device(&u->insn.unit, &c->part, QM_SHAPE_INSN, c->step_key);
   u->insn.unit.shape_extras = c->step_extras;
+  u->insn.unit.age_from_due = shape_model_scpu(shape65_behavior(c->table))->halt_age_from_due;
   u->insn.unit.prev_cycle_len = c->prev_cycle_len;
   u->insn.reps = 1;
   if (c->prefix) {
-    u->insn.unit.published = kept.published; u->insn.unit.inserted = kept.inserted; u->insn.unit.resume_pos = kept.resume_pos;
+    u->insn.unit.published = kept.published; u->insn.unit.inserted = kept.inserted; u->insn.unit.clean = kept.clean; u->insn.unit.resume_pos = kept.resume_pos;
     u->insn.unit.nlock = kept.nlock; memcpy(u->insn.unit.lock_at, kept.lock_at, sizeof kept.lock_at);
     u->insn.unit.nin = kept.nin; u->insn.unit.in_after = kept.in_after; memcpy(u->insn.unit.in_at, kept.in_at, sizeof kept.in_at); memcpy(u->insn.unit.in_len, kept.in_len, sizeof kept.in_len);
   }
