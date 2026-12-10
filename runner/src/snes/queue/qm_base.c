@@ -77,7 +77,7 @@ void qm_event_init(QmEvent *ev, const QmEventOps *ops, QmKind kind, QmKind produ
 void qm_unit_place(QmBase *m, uint64_t start, uint64_t length) {
   qm_default_place(m, start, length);
   QmUnit *u = QM_CONTAINER_OF(m, QmUnit, base);
-  u->published = 0; u->inserted = 0; u->resume_pos = 0; u->nlock = 0;
+  u->published = 0; u->inserted = 0; u->resume_pos = 0; u->nlock = 0; u->nin = 0;
 }
 
 const QmEdge *qm_unit_edges_default(const QmUnit *u, unsigned *n) {
@@ -140,7 +140,10 @@ int qm_unit_interrupt_taken(const QmUnit *u, QmKind kind, uint64_t due) {
       if (!u->prev_cycle_len || u->prev_cycle_len < QM_EDGE_NN(ed[i].flags)) continue;
       back += u->prev_cycle_len - QM_EDGE_NN(ed[i].flags);
     }
-    if (due + back > end) continue;
+    /* halts that belong to a cycle the sample precedes (QM_F_IN_CYCLE, landed after the sample point in the body) do not move the sample */
+    uint64_t after = 0;
+    for (unsigned k = 0; k < u->nin; k++) if ((int64_t)u->in_at[k] > (int64_t)u->base.length - (int64_t)back) after += u->in_len[k];
+    if (due + back > end - after) continue;
     if ((ed[i].flags & QM_EDGE_LOCK) && unit_locked_at(u, (uint64_t)ed[i].offset - QM_EDGE_LOCK_DIST(ed[i].flags))) continue;
     return 1;
   }
@@ -153,6 +156,7 @@ uint64_t qm_unit_insert_default(QmUnit *u, QmSink *sink, QmEvent *ev) {
   if (ev->base.start != cur) qm_place(&ev->base, cur, ev->base.length);   /* it lands where the unit has been published to */
   qm_event_apply(ev, sink);
   const uint64_t len = qm_event_length(ev);
+  if ((ev->base.flags & QM_F_IN_CYCLE) && u->nin < 8) { u->in_at[u->nin] = (uint32_t)u->published; u->in_len[u->nin++] = (uint32_t)len; }
   u->inserted += len;
   return len;
 }

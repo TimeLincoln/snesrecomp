@@ -120,6 +120,7 @@ typedef enum QmShapeClass { QM_SHAPE_INSN = 0, QM_SHAPE_DMA, QM_SHAPE_HALT, QM_S
 #define QM_EDGE_LOCK         64u  /* an interrupt row whose sampling start can be locked by a halt that landed there (SHP_LOCK_*): bits 16..31 = clocks from the row's offset back to that start */
 #define QM_EDGE_NN(flags)    (((flags) >> 8) & 0xffu)       /* PREV_CYCLE: the sample is N-1 clocks into the previous cycle */
 #define QM_EDGE_LOCK_DIST(flags) ((flags) >> 16)
+#define QM_F_IN_CYCLE 2u          /* QmBase.flags of a halt: part of the cycle it lands in or at whose end it lands (ShapeModel.halts_in_cycle of the run's execution model): it does not move that cycle's start */
 #define QM_F_LOCKS_START 1u       /* QmBase.flags of a halt: it runs at a cycle start and locks it (the cycle that starts where it landed) */
 static inline int qm_is_interrupt_kind(unsigned k) { return k == QM_EVENT_IRQ || k == QM_EVENT_NMI || k == QM_EVENT_NMI_ENABLE; }
 typedef struct QmEdge { uint32_t offset; uint64_t cut_mask; uint32_t back; uint32_t flags; } QmEdge;

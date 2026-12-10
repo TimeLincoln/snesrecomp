@@ -61,7 +61,7 @@ static void test_model(const char *model) {
   CHECK(core_run_rom(rom, ROM_SIZE, &o, &r) == 1);
   if (!r.ok) fprintf(stderr, "  [%s] failed: %s\n", model, r.fail);
   CHECK(r.ok && r.frames == N && r.wram[0x10] == N);
-  CHECK(r.nhead == 8 && r.head[0].start == 0 && r.head[0].arg == 0x008000 && r.head[0].kind == QM_UNIT_INSN && r.head[0].reserved == CORE_ACC_READ);
+  CHECK(r.nhead == 8 && r.head[0].start == 0 && r.head[0].kind == QM_UNIT_INSN);   /* the log starts with the reset entry (reset_entry_test.c checks its cycles and the first fetch) */
   int cg = 1; for (unsigned i = 0; i < 16; i++) cg &= r.cgram[i] == (uint16_t)(rom[0x1000 + 2 * i] | rom[0x1001 + 2 * i] << 8);
   CHECK(cg);
   CHECK(core_run_rom(rom, ROM_SIZE, &o, &r2) == 1 && r2.frame_hash == r.frame_hash && r2.log_hash == r.log_hash && r2.clock == r.clock);
@@ -86,7 +86,7 @@ static void test_model(const char *model) {
     char want[64]; snprintf(want, sizeof want, "frame %016llx", (unsigned long long)r.frame_hash);
     CHECK(strstr(buf, want) != NULL);
     snprintf(want, sizeof want, "frames %u", N); CHECK(strstr(buf, want) != NULL);
-    CHECK(strstr(buf, "head 0: 0 ") != NULL && strstr(buf, "008000") != NULL);
+    CHECK(strstr(buf, "head 0: 0 ") != NULL);
     unlink(out); unlink(path);
     char *bad[] = { "core_run", "/nonexistent/core_run_rom", NULL };
     f = fopen("/dev/null", "w"); CHECK(core_run_main(2, bad, f) != 0); fclose(f);

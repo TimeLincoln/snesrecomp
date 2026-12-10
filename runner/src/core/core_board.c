@@ -145,7 +145,7 @@ static QmEventOps s_refresh_ops;
 static void refresh_init(CoreBoard *b, unsigned i, uint64_t pt, uint32_t v) {
   core_halt_init(&b->refresh[i].h, QM_EVENT_HALT_REFRESH, &b->scpu->part, pt, v, HALT_ROLE_REFRESH, 0);
   b->refresh[i].h.h.ev.base.ops = &s_refresh_ops.base; b->refresh[i].b = b;
-  core_halt_lock_from_model(&b->refresh[i].h, b->scpu->model);
+  core_halt_lock_from_model(&b->refresh[i].h, b->scpu->model); core_halt_in_cycle_from_model(&b->refresh[i].h, shape65_behavior(b->scpu->table));
 }
 static void plan_refresh(CoreBoard *b, const CoreBeam *ln) {
   const uint64_t pt = halt_shape_point_on_line(b->ppu->lines, ln->line_start);
@@ -442,7 +442,7 @@ static void dma_start(CoreBoard *b, uint8_t channels, uint64_t w) {
   if (is_pending(b, &b->dma_ev.h.h.ev)) { b->dma_ev.channels |= channels; return; }
   core_halt_init(&b->dma_ev.h, QM_EVENT_HALT_DMA, &b->scpu->part, w, channels, HALT_ROLE_DMA_START, 0);
   b->dma_ev.h.h.ev.base.ops = &s_dma_halt_ops.base;
-  core_halt_lock_from_model(&b->dma_ev.h, b->scpu->model);
+  core_halt_lock_from_model(&b->dma_ev.h, b->scpu->model); core_halt_in_cycle_from_model(&b->dma_ev.h, shape65_behavior(b->scpu->table));
   b->dma_ev.b = b; b->dma_ev.channels = channels; b->dma_ev.len = 0; b->dma_ev.applied = 0;
   if (!core_sched_schedule(b->sched, &b->dma_ev.h.h.ev)) core_fail("board: the scheduler is full");
   tap(b, QM_EVENT_HALT_DMA, w);
@@ -583,7 +583,7 @@ static const QmEventOps s_hdma_halt_ops = { { qm_default_when, qm_default_end, q
 static void hdma_schedule(CoreBoard *b, CoreDmaHalt *d, int line, uint64_t pt, HaltRole role) {
   core_halt_init(&d->h, QM_EVENT_HALT_HDMA, &b->scpu->part, pt, 0, role, 0);
   d->h.h.ev.base.ops = &s_hdma_halt_ops.base;
-  core_halt_lock_from_model(&d->h, b->scpu->model);
+  core_halt_lock_from_model(&d->h, b->scpu->model); core_halt_in_cycle_from_model(&d->h, shape65_behavior(b->scpu->table));
   d->b = b; d->channels = (uint8_t)line; d->len = 0; d->applied = 0;
   if (!core_sched_schedule(b->sched, &d->h.h.ev)) core_fail("board: the scheduler is full");
   tap(b, QM_EVENT_HALT_HDMA, pt);
@@ -908,7 +908,7 @@ static void sl_halt(CoreBoard *b, SaveLoadInfo *sli, CoreHaltEvent *h, QmKind ki
   if (!pend) return;
   core_halt_init(h, kind, &b->scpu->part, due, what, role, 0);
   if (ops) h->h.ev.base.ops = &ops->base;
-  core_halt_lock_from_model(h, b->scpu->model);
+  core_halt_lock_from_model(h, b->scpu->model); core_halt_in_cycle_from_model(h, shape65_behavior(b->scpu->table));
   if (!core_sched_schedule(b->sched, &h->h.ev)) core_fail("board: the scheduler is full");
 }
 static void sl_irq(CoreBoard *b, SaveLoadInfo *sli, CoreInterruptEvent *e, uint64_t *rise, uint8_t *busy) {

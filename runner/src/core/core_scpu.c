@@ -8,6 +8,7 @@
 #include "core_scpu.h"
 #include "shapes/source_summary.h"
 #include "behavior_variant.h"
+#include "core_reftrace.h"
 
 /* ---- the recording bus interp816 runs on ---- */
 static void rec_add(CoreScpu *c, uint8_t type, uint32_t addr) {
@@ -668,7 +669,81 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
     if (cls == S65_CLS_IRQ || cls == S65_CLS_NMI) { cpu->waiting = true; if (cls == S65_CLS_IRQ || cpu->irqWanted) c->wake_left = 1; }
   }
   if (c->entry_hook && cls != S65_CLS_INSN) c->entry_hook(c->entry_ctx, cls);
+  if (c->trace) core_reftrace_edge(c->trace, cpu);   /* X: the instruction's or the entry's end state (wait cycles returned above) */
   return end;
+}
+
+/* ---- the reset entry (ShapeModel.reset of the execution model; the lengths of its cycles from the cost model) ---- */
+/* One unit of the entry: the cycles given, edges from the run's cut rules over them (as every unit of the run: shape_policy_edges, step edges at
+ * every cycle end), published like an instruction (the segment driver lands whatever is due inside). */
+static int reset_unit(CoreSched *s, CoreMember *m, CoreScpu *c, const uint8_t *type, const uint32_t *addr, const uint8_t *len, unsigned n) {
+  CoreInsnUnit *u = &c->unit;
+  memset(u, 0, sizeof *u);
+  ShapeCyc sc[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
+  for (unsigned i = 0; i < n; i++) {
+    u->cyc[i].type = type[i]; u->cyc[i].addr = addr[i]; u->cyc[i].len = len[i]; u->cyc[i].fast = 0;
+    sc[i] = (ShapeCyc){ len[i], type[i] == CORE_ACC_READ, type[i] == CORE_ACC_WRITE, 0, 1 };
+    total += len[i];
+  }
+  u->ncyc = n; u->owner = c;
+  uint32_t length = 0;
+  u->nedge = shape_policy_edges(c->model, sc, n, u->edge, CORE_SCPU_MAX_EDGES, &length);
+  if (u->nedge == ~0u || length != total) { core_fail("S-CPU: the reset entry's edges could not be built"); return 0; }
+  qm_unit_init(&u->insn.unit, &s_insn_ops, QM_UNIT_INSN, QM_PART_SCPU, core_log_clock(&c->log), total);
+  qm_unit_bind_device(&u->insn.unit, &c->part, QM_SHAPE_INSN, 0);
+  u->insn.reps = 1;
+  u->insn.unit.prev_cycle_len = c->prev_cycle_len;
+  c->prev_cycle_len = len[n - 1];
+  c->idle_armed = 0; c->variant = 0;
+  core_scpu_publish(s, m, c);
+  return 1;
+}
+/* A hold step (no bus cycle). A long one under cut rules with a row every 2 clocks (a mixed pair: fpga's 150-clock hold, MesenCE's refresh rule) has more
+ * rows than a unit holds: it is published as two halves, split at an even clock (a row of that rule already; nothing else can be pending during the
+ * power-on hold: no DMA or HDMA is enabled and the first refresh point is past it). */
+static int reset_hold(CoreSched *s, CoreMember *m, CoreScpu *c, uint8_t len) {
+  const uint8_t idle = CORE_ACC_IDLE; const uint32_t zero = 0;
+  ShapeCyc sc = { len, 0, 0, 0, 1 }; QmEdge ed[CORE_SCPU_MAX_EDGES]; uint32_t length;
+  if (shape_policy_edges(c->model, &sc, 1, ed, CORE_SCPU_MAX_EDGES, &length) != ~0u || len < 4) return reset_unit(s, m, c, &idle, &zero, &len, 1);
+  const uint8_t a = (uint8_t)((len / 2) & ~1u), b = (uint8_t)(len - a);
+  return reset_hold(s, m, c, a) && reset_hold(s, m, c, b);
+}
+int core_scpu_reset_entry(CoreSched *s, CoreMember *m, CoreScpu *c) {
+  const ShapeModel *em = shape65_behavior(c->table);
+  const ShapeResetEntry *r = em ? em->reset : NULL;
+  if (!r) return 1;   /* a model without one: the run starts at the vector at its clock */
+  Interp816 *cpu = c->cpu;
+  /* the hold: no bus cycle; a step is one internal cycle of the cost model or the model's own master-clock step */
+  const uint8_t hold = r->hold_step_clocks ? r->hold_step_clocks : c->model->internal_clocks;
+  for (unsigned i = 0; i < r->hold_steps; i++) if (!reset_hold(s, m, c, hold)) return 0;
+  uint16_t sp = r->s_reset;
+  uint32_t pc = ((uint32_t)cpu->k << 16) | cpu->pc;   /* without the entry: the vector interp816_reset read (a peek in the model: no bus cycle) */
+  if (r->entry) {
+    /* the 65816 reset sequence from the power-on PC (000000): read of PC, an internal cycle, three pushes at S (emulation: S.l--), the vector */
+    uint8_t type[7], len[7]; uint32_t addr[7];
+    const uint8_t push[3] = { 0x00, 0x00, (uint8_t)(r->p_reset & ~0x10u) };   /* PC.h, PC.l, P with B clear (bsnes instruction.cpp:5-7) */
+    unsigned n = 0;
+    type[n] = CORE_ACC_READ; addr[n] = 0x000000; n++;
+    type[n] = CORE_ACC_IDLE; addr[n] = 0; n++;
+    for (unsigned k = 0; k < 3; k++) { type[n] = r->push_reads ? CORE_ACC_READ : CORE_ACC_WRITE; addr[n] = sp; n++; sp = (uint16_t)((sp & 0xff00u) | ((sp - 1) & 0xffu)); }
+    type[n] = CORE_ACC_READ; addr[n] = 0x00fffc; n++;
+    type[n] = CORE_ACC_READ; addr[n] = 0x00fffd; n++;
+    for (unsigned i = 0; i < n; i++) len[i] = (uint8_t)(type[i] == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, addr[i], 0));
+    if (r->first_clocks) len[0] = r->first_clocks;
+    uint8_t vec[2] = { 0, 0 };
+    for (unsigned i = 0, k = 0; i < n; i++) {   /* the accesses, in bus order (WRAM and ROM: no access clock needed) */
+      if (type[i] == CORE_ACC_IDLE) continue;
+      if (type[i] == CORE_ACC_WRITE) c->bus.write(c->bus.ctx, addr[i], push[i - 2]);
+      else { const uint8_t v = c->bus.read(c->bus.ctx, addr[i]); if (addr[i] >= 0x00fffc) vec[k++] = v; }
+    }
+    pc = (uint32_t)vec[0] | (uint32_t)vec[1] << 8;
+    if (!reset_unit(s, m, c, type, addr, len, n)) return 0;
+  }
+  cpu->sp = sp; cpu->e = true; cpu->dp = 0; cpu->db = 0;
+  interp816_setFlags(cpu, r->p_reset);
+  cpu->k = (uint8_t)(pc >> 16); cpu->pc = (uint16_t)pc;
+  c->cycles += r->entry ? 7 : 0;
+  return 1;
 }
 
 uint64_t core_scpu_run(CoreSched *s, CoreMember *m, CoreScpu *c, uint64_t until) {

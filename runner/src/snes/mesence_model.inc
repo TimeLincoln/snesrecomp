@@ -69,6 +69,11 @@ static const ShapeCutRule k_mesence_rules[] = {
   { QM_EVENT_NMI_ENABLE, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE_CYCLES(1) | SHP_LOCK_DEFER, 0, "MesenCE InternalRegisters.cpp:316-319 SetNmiFlag(2) when $4200 enables NMI in vblank: two cycle starts (SnesCpu.Shared.h:317-337), :388-396 (NmiFlagCounter == 1), IrqLock as the NMI" },
 };
 
+/* Reset entry: SnesConsole.cpp:144-148 (power-on: PowerOn, then IncMasterClockStartup), SnesMemoryManager.cpp:187-192 (93 Exec() steps of 2 master clocks, no
+ * CPU cycle: the PPU and events run, the CPU does not), SnesCpu.Shared.h:1-14 PowerOn (PC from the vector by PeekWord: no bus cycle; S 01FF, P 34, E 1). */
+static const ShapeResetEntry k_mesence_reset = { 93, 2, 0, 0, 0, 0x01ff, 0x34,
+  "MesenCE SnesConsole.cpp:144-148, SnesMemoryManager.cpp:187-192 IncMasterClockStartup (186/2 Exec steps of 2 clocks), SnesCpu.Shared.h:1-14 PowerOn (vector by peek, S 01FF, P 34)" };
+
 static ShapeModel k_mesence = { "mesence", k_mesence_bus, sizeof k_mesence_bus / sizeof k_mesence_bus[0], 6, k_mesence_rules, sizeof k_mesence_rules / sizeof k_mesence_rules[0],
                          "experimental; referee: MesenCE (nesdev-org/MesenCE 7756516, Core/SNES/, behavior only, never copied). Built from MesenCE's source, not verified against hardware, "
                          "bsnes or the fpga core; every difference from bsnes is a behavior override or timing data, listed in facts/mesence-conformance.md",
@@ -77,4 +82,5 @@ static ShapeModel k_mesence = { "mesence", k_mesence_bus, sizeof k_mesence_bus /
                           * ProcessPendingTransfers (SnesCpu.cpp:123-132): 4-clock steps, no HDMA or DMA; the refresh still runs in the 2-clock step that reaches it
                           * (SnesMemoryManager.cpp:206-242). Measured, facts/mesence-wai-render.md: 2,991 of 3,000 steps are 4 clocks, 9 are 44 (4 + refresh), zero
                           * transfers with HDMA enabled on the lines crossed. Timing (the length and the landings of a step), so the timing model's. */
-                         4, QM_EVENT_BIT(QM_EVENT_HALT_HDMA) | QM_EVENT_BIT(QM_EVENT_HALT_DMA) };
+                         4, QM_EVENT_BIT(QM_EVENT_HALT_HDMA) | QM_EVENT_BIT(QM_EVENT_HALT_DMA), &k_mesence_reset,
+                         QM_EVENT_BIT(QM_EVENT_HALT_REFRESH), "MesenCE SnesMemoryManager.cpp:206-242: the refresh fires in the 2-clock Exec of the access in progress (part of that access), after the interrupt sample at its cycle start (SnesCpu.Shared.h:317-345)" };

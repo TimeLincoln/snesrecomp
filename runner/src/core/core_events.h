@@ -26,6 +26,7 @@ typedef struct CoreHaltEvent {
 } CoreHaltEvent;
 /* Flags the halt as locking the cycle start it lands at when the model's rule for its kind says so (SHP_LOCKS_START): data, no device test. */
 void core_halt_lock_from_model(CoreHaltEvent *e, const ShapeModel *m);
+void core_halt_in_cycle_from_model(CoreHaltEvent *e, const ShapeModel *m);
 void core_halt_init(CoreHaltEvent *e, QmKind kind, const QmParticipant *device, uint64_t due, uint32_t what, uint32_t shape_key, unsigned shape_extras);
 extern const QmEventOps core_halt_ops;
 
