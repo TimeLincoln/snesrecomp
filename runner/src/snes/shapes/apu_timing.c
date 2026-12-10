@@ -37,7 +37,7 @@
     "constant: common_rtl.c:g_apu_pace_cycles_estimate:2474 (frame-model host path, not the master-clock timeline)")
 
 static const DevEntry s_bsnes[APU_E_COUNT] = {
-  TIMER_ENTRIES(130, 18, 0, "measured: apu_timing_test (steps from apu_reset to the first counter pulse; phase -1); apu.c:apu_reset:194 (bsnes timeline: prescaler 2 cycles past the period boundary)")
+  TIMER_ENTRIES(127, 15, 0, "bsnes v115 smp/timing.cpp:48-78 (Timer<128>/<16> step: the first stage-1 1->0 edge ends SPC cycle index 127 / 15), smp/smp.cpp:40-51 (power: timers zeroed, no startup cycles); probe: SMP $FD/$FF read log, visible-from phase 127 mod 128 / 15 mod 16 (pass 4, inventory APU-03)")
 };
 static const DevEntry s_fpga[APU_E_COUNT] = {
   TIMER_ENTRIES(128, 16, DEV_F_PER_REF, "measured: apu_timing_test (phase 1); apu.c:apu_reset:194 (MiSTer SMP simulated in GHDL: TM01_CNT ticks at >= 384, TM2 every 16; docs/TIMING_REFERENCE.md)")

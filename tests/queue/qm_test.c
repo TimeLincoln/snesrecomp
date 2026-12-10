@@ -36,7 +36,7 @@ static void flatten(const Rec *r, int32_t *cell) {
 typedef struct EvList { QmEvent *ev; unsigned n, i; } EvList;
 static QmEvent *evl_peek(void *ctx, uint64_t before) { EvList *l = ctx; return l->i < l->n && l->ev[l->i].base.start < before ? &l->ev[l->i] : NULL; }
 static void evl_take(void *ctx) { ((EvList *)ctx)->i++; }
-static QmEventSource evl_source(EvList *l) { return (QmEventSource){ l, evl_peek, evl_take }; }
+static QmEventSource evl_source(EvList *l) { return (QmEventSource){ l, evl_peek, evl_take, NULL, NULL }; }
 
 static void make_events(QmEvent *ev, const uint64_t (*pl)[2], unsigned n) {
   for (unsigned i = 0; i < n; i++) qm_event_init(&ev[i], &qm_event_default_ops, QM_EVENT_HALT_REFRESH, QM_PART_SCPU, pl[i][0], pl[i][1]);

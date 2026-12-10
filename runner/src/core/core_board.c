@@ -415,6 +415,16 @@ static QmEvent *halts_peek(void *ctx, uint64_t before) {
   }
 }
 static void halts_take(void *ctx) { CoreBoard *b = ctx; QmEvent *ev = halt_first(b->sched, UINT64_MAX); if (ev) core_sched_cancel(b->sched, ev); }
+/* ShapeScpuPoints.refresh_before_dma: a general DMA about to land is preceded by a line's refresh due after the DMA's request that lands at or before it (the driver checks the landing) */
+static QmEvent *halts_before(void *ctx, const QmEvent *ev) {
+  CoreBoard *b = ctx;
+  if (b->dma_run || qm_kind(&ev->base) != QM_EVENT_HALT_DMA || !xp(b)->refresh_before_dma) return NULL;
+  for (unsigned i = 0; i < b->sched->npend; i++) {
+    QmEvent *p = b->sched->pend[i];
+    if (p != ev && qm_kind(&p->base) == QM_EVENT_HALT_REFRESH && p->due >= ev->due) return p;
+  }
+  return NULL;
+}
 /* the S-CPU cycle the DMA preempts: the one starting where it landed (the unit's next cycle, or the next instruction's opcode fetch) */
 static uint32_t preempted_len(const CoreBoard *b) {
   const CoreInsnUnit *iu = b->scpu->stepping ? &b->scpu->prov : &b->scpu->unit;   /* inside a step: the access clock's provisional unit */
@@ -442,7 +452,7 @@ static uint64_t dma_member(CoreBoard *b, CoreDmaHalt *d, QmSink *sink, uint64_t 
   qm_unit_init(&u->dma.unit, &s_dma_unit_ops, QM_UNIT_DMA_GENERAL, QM_PART_SCPU, start, total);
   u->setup = setup; u->body = body; u->preempted = preempted_len(b);
   dma_seek(u, setup);
-  QmEventSource src = { b, halts_peek, halts_take };
+  QmEventSource src = { b, halts_peek, halts_take, NULL, NULL };
   b->dma_run = u;
   qm_publish_segmented(&u->dma.unit, sink, &src);
   b->dma_run = NULL;
@@ -563,6 +573,7 @@ static void dma_event_make(CoreBoard *b, uint64_t due, uint8_t channels, uint16_
   b->dma_ev.h.h.ev.base.ops = &s_dma_halt_ops.base;
   core_halt_lock_from_model(&b->dma_ev.h, b->scpu->model); core_halt_in_cycle_from_model(&b->dma_ev.h, shape65_behavior(b->scpu->table));
   b->dma_ev.h.h.ev.base.flags |= accept;
+  if (xp(b)->refresh_before_dma) b->dma_ev.h.h.ev.base.flags |= QM_F_KEEPS_AGE;
   b->dma_ev.b = b; b->dma_ev.channels = channels; b->dma_ev.len = 0; b->dma_ev.applied = 0; b->dma_ev.cut = 0;
   if (!core_sched_schedule(b->sched, &b->dma_ev.h.h.ev)) core_fail("board: the scheduler is full");
 }
@@ -782,7 +793,7 @@ static uint64_t hdma_member(CoreBoard *b, CoreDmaHalt *d, QmSink *sink, uint64_t
   dma_shape_layout_hdma(s, setup - s->setup_clocks, total - setup - tail, tail, &u->lay);
   if (!s_hdma_unit_ops.piece) { s_hdma_unit_ops = qm_dma_default_ops; s_hdma_unit_ops.piece = hdma_unit_piece; s_hdma_unit_ops.edges = dma_unit_edges; s_hdma_unit_ops.find_edge = dma_unit_find_edge; }
   qm_unit_init(&u->dma.unit, &s_hdma_unit_ops, QM_UNIT_DMA_HDMA, QM_PART_SCPU, start, total);
-  QmEventSource src = { b, halts_peek, halts_take };
+  QmEventSource src = { b, halts_peek, halts_take, NULL, NULL };
   qm_publish_segmented(&u->dma.unit, sink, &src);
   const uint64_t end = qm_unit_end(&u->dma.unit);
   d->len = end - start; d->applied = 1;
@@ -1196,6 +1207,7 @@ void core_board_attach_ppu(CoreBoard *b, CorePpu *p) {
 static void board_saveload(void *ctx, struct SaveLoadInfo *sli);
 void core_board_attach_sched(CoreBoard *b, struct CoreSched *s) {
   b->sched = s;
+  if (s) { s->before = halts_before; s->before_ctx = b; }
   if (!s || !b->ppu || !b->scpu) { core_fail("board: attach the S-CPU and the PPU before the scheduler"); return; }
   b->scpu->entry_hook = entry_hook; b->scpu->entry_ctx = b;
   b->scpu->dry_hook = board_dry; b->scpu->dry_ctx = b;

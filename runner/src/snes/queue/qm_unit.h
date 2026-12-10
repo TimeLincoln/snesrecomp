@@ -66,6 +66,7 @@ static inline void qm_unit_resume(QmUnit *u, QmSink *s) { qm_unit_ops(u)->resume
 static inline uint64_t qm_unit_find_edge(const QmUnit *u, uint64_t P, QmKind k) { return qm_unit_ops(u)->find_edge(u, P, k); }
 const QmEdge *qm_unit_edges_default(const QmUnit *u, unsigned *n);
 uint64_t qm_unit_find_edge_default(const QmUnit *u, uint64_t P, QmKind event_kind);
+uint64_t qm_unit_find_edge_aged(const QmUnit *u, uint64_t P, QmKind event_kind);   /* the default search with the clamp ignoring the unit's in-cycle halts inserted at or after P (QM_F_KEEPS_AGE) */
 /* QM_F_ACCEPTED: the first point at or after max(P, cursor), before the end, of the rows that serve `event_kind`: a row's check point (offset - back) when it
  * is an edge of the unit, else the row's edge (no request age: lag 0); QM_NO_EDGE when none */
 uint64_t qm_unit_find_edge_accepted(const QmUnit *u, uint64_t P, QmKind event_kind);
@@ -77,6 +78,7 @@ static inline uint64_t qm_event_find_edge(const QmUnit *u, const QmEvent *ev, ui
     const unsigned lk = QM_F_LAND_KIND_OF(ev->base.flags);
     return qm_unit_find_edge_accepted(u, P, lk ? (QmKind)lk : k);
   }
+  if (__builtin_expect((ev->base.flags & QM_F_KEEPS_AGE) != 0, 0) && qm_unit_ops(u)->find_edge == qm_unit_find_edge_default) return qm_unit_find_edge_aged(u, P, k);
   return qm_unit_find_edge(u, P, k);
 }
 int qm_unit_is_edge(const QmUnit *u, uint64_t P);   /* P is an edge of any kind (or the cursor/end), for the check build */
@@ -101,7 +103,19 @@ typedef struct QmEventSource {
   void *ctx;
   QmEvent *(*peek)(void *ctx, uint64_t before);
   void (*take)(void *ctx);
+  /* optional (NULL: none): another pending event the model runs before `ev` at its edge (peek's first), or NULL; the driver runs it first when it lands at or before ev's edge, taking it with take_ev */
+  QmEvent *(*before)(void *ctx, const QmEvent *ev);
+  void (*take_ev)(void *ctx, QmEvent *ev);
 } QmEventSource;
+/* The event to run before `ev` (due first, landing at `*edge`): the source's `before` when that event lands at or before *edge (*edge becomes its landing); else NULL */
+static inline QmEvent *qm_source_reorder(const QmUnit *u, const QmEventSource *src, const QmEvent *ev, uint64_t *edge) {
+  QmEvent *first = src->before ? src->before(src->ctx, ev) : NULL;
+  if (!first) return NULL;
+  const uint64_t e1 = qm_event_find_edge(u, first, first->base.start);
+  if (e1 == QM_NO_EDGE || e1 > *edge) return NULL;
+  *edge = e1;
+  return first;
+}
 
 /* The generic segmented-publication driver (Rule 9): for each event inside the unit: find its edge, publish up to it, insert it there (the event's start becomes the edge), then resume
  * the rest. Event points at the unit's start split at 0; at its end do not split. Returns the unit's end on the timeline. */

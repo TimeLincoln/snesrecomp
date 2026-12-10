@@ -125,6 +125,8 @@ typedef enum QmShapeClass { QM_SHAPE_INSN = 0, QM_SHAPE_DMA, QM_SHAPE_HALT, QM_S
 #define QM_F_ACCEPTED 4u          /* QmBase.flags of a halt: its request needs no acceptance cycle (the owner's rule: a DMA-family request after a stale acceptance, a request
                                    * the owner defers to the next serve point): it lands at the first check point (a row's offset - back) at or after its due time, among
                                    * the rows of the kind in bits 8..15 (0: its own kind) */
+#define QM_F_KEEPS_AGE 8u         /* QmBase.flags of a halt: its request keeps its age across the in-cycle halts (QM_F_IN_CYCLE) inserted into the unit after it was made: those do not
+                                   * move its clamp to the cursor (ShapeScpuPoints.refresh_before_dma: a DMA the refresh in its first cycle delays is still that old at the cycle's end) */
 #define QM_F_LAND_KIND(k) ((uint16_t)((unsigned)(k) << 8))
 #define QM_F_LAND_KIND_OF(flags) (((unsigned)(flags) >> 8) & 0xffu)
 static inline int qm_is_interrupt_kind(unsigned k) { return k == QM_EVENT_IRQ || k == QM_EVENT_NMI || k == QM_EVENT_NMI_ENABLE; }
