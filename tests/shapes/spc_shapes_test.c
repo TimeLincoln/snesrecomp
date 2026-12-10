@@ -20,7 +20,7 @@
 #include "snes/queue/qm_unit.h"
 #include "spc_host_stubs.h"
 
-#define GOLDEN_BSNES 0xa83cb5d9a5d2c64full   /* re-pinned when the bsnes entries took bsnes' step order; update only when the entries or step rows change on purpose */
+#define GOLDEN_BSNES 0x6a6794b234561996ull   /* re-pinned when the bsnes entries took the bsnes step order and again for the timer phase 2 (APU-03); update only when the entries or step rows change on purpose */
 #define GOLDEN_FPGA  0x47e551d4ae0100b3ull
 
 static unsigned g_fail, g_checks;
@@ -134,7 +134,7 @@ int main(void) {
   CHECK(db->hash != df->hash, "references hash differently (timer phase)");
   CHECK(db->hash == GOLDEN_BSNES, "bsnes hash %#llx", (unsigned long long)db->hash);
   CHECK(df->hash == GOLDEN_FPGA, "fpga hash %#llx", (unsigned long long)df->hash);
-  CHECK(spc_shape_ref_params(t, SNES_TIMING_REF_BSNES)->timer_phase == -1 && spc_shape_ref_params(t, SNES_TIMING_REF_FPGA)->timer_phase == 1, "timer phase");
+  CHECK(spc_shape_ref_params(t, SNES_TIMING_REF_BSNES)->timer_phase == 2 && spc_shape_ref_params(t, SNES_TIMING_REF_FPGA)->timer_phase == 1, "timer phase");
   CHECK(spc_shape_ref_params(t, SNES_TIMING_REF_BSNES)->stopped_cycles == 1, "stopped step");
   CHECK(db->count == 256 + nbranch && db->cls == QM_SHAPE_INSN && !strcmp(db->name, "spc700"), "descriptor fields (count %u)", db->count);
 
