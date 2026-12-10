@@ -378,7 +378,8 @@ static int unit_upto(CoreScpu *c, CoreInsnUnit *u, unsigned k, uint64_t *at, uin
   return 1;
 }
 /* Does the pending event at the walk's front land before the access: its edge at or before the access point (an edge at a write's cycle end comes after it) */
-static int lands_before(uint64_t edge, uint64_t pt, uint32_t point, uint8_t lenk) { return edge < pt || (edge == pt && !(point > 0 && point >= lenk)); }
+/* ... unless its row is QM_EDGE_BEFORE_ACCESS (the model's SHP_LAND_BEFORE_WRITE: bsnes runs the refresh inside the step of the cycle, before the write's bus access) */
+static int lands_before(uint64_t edge, uint64_t pt, uint32_t point, uint8_t lenk, uint32_t eflags) { return edge < pt || (edge == pt && ((eflags & QM_EDGE_BEFORE_ACCESS) || !(point > 0 && point >= lenk))); }
 /* The walk of the segment driver over the pending events up to access k at `point`, without publishing (see core_scpu_access_clock): returns the
  * access's clock; *moving = the halts with bus effects among the ones it places. */
 static uint64_t walk(CoreScpu *c, unsigned k, uint32_t point, unsigned *moving) {
@@ -400,9 +401,10 @@ static uint64_t walk(CoreScpu *c, unsigned k, uint32_t point, unsigned *moving) 
   const QmEvent *done[4]; unsigned ndone = 0;   /* events placed ahead of the one before them in the queue (the model's order) */
   for (unsigned i = 0; i < s->npend;) {
     QmEvent *ev = s->pend[i];
-    if (ev->due >= qm_unit_end(q)) break;
+    if (ev->due > qm_unit_end(q) || (ev->due == qm_unit_end(q) && (qm_is_interrupt_kind(qm_kind(&ev->base)) || qm_unit_end_before_access(q, qm_kind(&ev->base)) == QM_NO_EDGE))) break;   /* a due time at the unit's end counts when its row lands before the last write's access */
     { unsigned d = 0; while (d < ndone && done[d] != ev) d++; if (d < ndone) { i++; continue; } }
     uint64_t edge = qm_event_find_edge(q, ev, ev->base.start);
+    if (edge == QM_NO_EDGE && !qm_is_interrupt_kind(qm_kind(&ev->base))) edge = qm_unit_end_before_access(q, qm_kind(&ev->base));   /* due inside the last (write) cycle: lands at the unit's end, before the write's bus access (QM_EDGE_BEFORE_ACCESS) */
     if (edge == QM_NO_EDGE) { if (qm_is_interrupt_kind(qm_kind(&ev->base))) { i++; continue; } break; }
     uint64_t redge = edge;
     QmEvent *first = qm_source_reorder(q, &rsrc, ev, &redge);
@@ -413,7 +415,7 @@ static uint64_t walk(CoreScpu *c, unsigned k, uint32_t point, unsigned *moving) 
     }
     const QmKind kind = qm_kind(&ev->base);
     const uint64_t pt = c->step_start + q->inserted + at + point;
-    if (!lands_before(edge, pt, point, lenk)) break;
+    if (!lands_before(edge, pt, point, lenk, qm_unit_edge_flags(q, edge, kind))) break;
     q->published = edge - (c->step_start + q->inserted);
     const uint64_t due = ev->due;   /* applying it may plan the object again for a later line */
     const int halt = qm_is_halt(&ev->base);
@@ -471,7 +473,7 @@ static void publish_prefix(CoreScpu *c, unsigned k, uint32_t point, unsigned mov
     QmEvent *first = qm_source_reorder(q, &rsrc, ev, &edge);
     if (first) ev = first;
     const QmKind kind = qm_kind(&ev->base);
-    if (!lands_before(edge, c->step_start + q->inserted + at + point, point, lenk)) break;
+    if (!lands_before(edge, c->step_start + q->inserted + at + point, point, lenk, qm_unit_edge_flags(q, edge, kind))) break;
     qm_unit_publish_upto(q, &sink, edge);
     core_sched_cancel(s, ev);
     qm_unit_insert(q, &sink, ev);
@@ -545,6 +547,11 @@ static void check_access_clocks(CoreScpu *c, size_t first) {
       const QmEntry *e = &c->log.e[i];
       if (e->kind != QM_UNIT_INSN || e->pos != c->acc[a].cycle) continue;
       if (e->unit_offset <= body && body <= e->unit_offset + e->length) got = e->start + (body - e->unit_offset);
+    }
+    /* a halt that runs inside the cycle's steps before a write's bus access (QM_EDGE_BEFORE_ACCESS) is published after the cycle's piece, at its end: the access follows it */
+    for (int again = 1; again && got != UINT64_MAX && got != c->acc[a].clock;) {
+      again = 0;
+      for (size_t i = first; i < c->log.count; i++) { const QmEntry *e = &c->log.e[i]; if (e->kind >= QM_EVENT_FIRST && e->start == got && e->length) { got = e->start + e->length; again = 1; break; } }
     }
     if (got != c->acc[a].clock) core_fail("S-CPU: an access clock differs from the published log");
   }
@@ -680,7 +687,7 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   core_scpu_irq_sample_start(c, key, irq_open, ((uint32_t)cpu->k << 16) | cpu->pc);   /* an IRQ the publication raised at the unit's end: decided by the I flag the instruction started with */
   c->cycles += c->nrec;
   if (CORE_CHECK && c->nacc) check_access_clocks(c, first);
-  if (CORE_CHECK) for (unsigned i = 0; i < c->npred; i++) if (!c->pred[i].placed) core_fail("S-CPU: a halt predicted for an access is not placed in its unit");
+  if (CORE_CHECK) for (unsigned i = 0; i < c->npred; i++) if (!c->pred[i].placed && c->pred[i].edge != qm_unit_end(&c->unit.insn.unit)) core_fail("S-CPU: a halt predicted for an access is not placed in its unit");   /* one at the unit's end (before the last write's access) is placed by the scheduler after it */
   c->npred = 0;
   if (c->variant) c->bus.read(c->bus.ctx, c->unit.cyc[c->variant_cycle].addr);
   const unsigned cls = (key >> 11) & 7;

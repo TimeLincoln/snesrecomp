@@ -93,6 +93,8 @@ extern const QmUnitOps qm_unit_default_ops;
  * due + back <= the unit's end, and, for a lock row, when no halt landed at that start (qm_unit_note_lock). Any serving row suffices (the NMI count may complete at several starts). */
 void qm_unit_note_lock(QmUnit *u, uint32_t body_offset);
 int qm_unit_interrupt_taken(const QmUnit *u, QmKind kind, uint64_t due);
+uint64_t qm_unit_end_before_access(const QmUnit *u, QmKind event_kind);   /* the unit's end when it has a row for the kind that lands before the access of the last (write) cycle: the halt lands inside that cycle, after its steps; else QM_NO_EDGE */
+uint32_t qm_unit_edge_flags(const QmUnit *u, uint64_t P, QmKind event_kind);   /* the flags (QM_EDGE_*) of the unit's rows for the kind at the clock P */
 /* Point the unit at its device's shape for `cls` (no device test: the device's header holds the pointers). */
 struct QmParticipant;
 void qm_unit_bind_device(QmUnit *u, const struct QmParticipant *device, QmShapeClass cls, uint32_t key);

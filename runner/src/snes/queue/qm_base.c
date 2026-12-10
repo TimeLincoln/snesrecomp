@@ -130,6 +130,20 @@ uint64_t qm_unit_find_edge_accepted(const QmUnit *u, uint64_t P, QmKind event_ki
   return best;
 }
 
+uint32_t qm_unit_edge_flags(const QmUnit *u, uint64_t P, QmKind event_kind) {
+  unsigned n; const QmEdge *ed = unit_edges(u, &n);
+  uint32_t f = 0;
+  for (unsigned i = 0; ed && i < n; i++) if (u->base.start + u->inserted + ed[i].offset == P && (ed[i].cut_mask & QM_EVENT_BIT(event_kind))) f |= ed[i].flags;
+  return f;
+}
+
+uint64_t qm_unit_end_before_access(const QmUnit *u, QmKind event_kind) {
+  unsigned n; const QmEdge *ed = unit_edges(u, &n);
+  for (unsigned i = 0; ed && i < n; i++)
+    if (ed[i].offset == u->base.length && (ed[i].flags & QM_EDGE_BEFORE_ACCESS) && (ed[i].cut_mask & QM_EVENT_BIT(event_kind))) return qm_unit_end(u);
+  return QM_NO_EDGE;
+}
+
 int qm_unit_is_edge(const QmUnit *u, uint64_t P) {
   if (P <= qm_unit_cursor(u) || P >= qm_unit_end(u)) return 1;
   unsigned n; const QmEdge *ed = unit_edges(u, &n);
