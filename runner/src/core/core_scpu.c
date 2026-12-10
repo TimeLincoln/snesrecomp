@@ -7,6 +7,7 @@
 #include <string.h>
 #include "core_scpu.h"
 #include "shapes/source_summary.h"
+#include "em_frame.h"
 #include "behavior_variant.h"
 #include "core_reftrace.h"
 
@@ -132,7 +133,9 @@ static int scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *bm, cons
   c->bus = *bus;
   c->model = tm;
   if (!c->model || !bm) return 0;
-  c->table = shape65_for_pair(bm, c->model);   /* spec 6.2f: the behavior model's sequences timed by the timing model; it carries no other behavior's rows */
+  /* spec 6.2f, 6.7: the execution model's sequences timed by the cost model; the pair's entries are built once for the pair (em_frame.h) and read through this
+   * pointer from here on: no per-step cost */
+  c->table = em_cache_scpu(em_cache_for(bm, c->model));
   if (!c->table) return 0;
   if (resolved) {   /* the resolved pair (the runner's path): the source attribution summary into the run log, once per process (spec 6.2h) */
     static int logged;
