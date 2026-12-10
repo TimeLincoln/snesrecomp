@@ -8,9 +8,9 @@ static uint32_t I816_V(adrIdx)(Interp816* cpu, uint32_t* low) {
   if(cpu->dp & 0xff) { cpu->cyclesUsed++; interp816_idle(cpu); } // dpr not 0: 1 extra cycle
   interp816_idle(cpu); // indexing
   uint32_t pl = interp816_dpAdr(cpu, adr + cpu->x), ph = interp816_dpAdr(cpu, adr + cpu->x + 1u);
-  /* Emulation mode, DL != 0: the pointer's high byte still wraps inside the page of the low byte. As bsnes does it, the
-   * sum D + dp + X is not cut to 16 bits before the page is taken, so a sum past 0xffff addresses bank 1. */
-  if(cpu->e && (cpu->dp & 0xff)) { const uint32_t sum = (uint32_t)cpu->dp + adr + cpu->x; pl = sum & 0xffffffu; ph = (sum & 0xffff00u) | ((sum + 1) & 0xff); }
+  /* Emulation mode, DL != 0: each pointer byte is at the 16-bit sum D + dp + X (+1), as bsnes v115 does it (wdc65816/memory.cpp:52-55 readDirect:
+   * read(D.w + address & 0xffff), called as readDirect(U.l + X.w + 0 / + 1), instructions-read.cpp:68-69): no carry into bank 1, no page wrap of the high byte. */
+  if(cpu->e && (cpu->dp & 0xff)) { pl = (uint16_t)(cpu->dp + adr + cpu->x); ph = (uint16_t)(cpu->dp + adr + cpu->x + 1u); }
   uint16_t pointer = interp816_readWord(cpu, pl, ph);
   *low = (cpu->db << 16) + pointer;
   return ((cpu->db << 16) + pointer + 1) & 0xffffff;

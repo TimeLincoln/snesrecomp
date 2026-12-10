@@ -32,8 +32,8 @@ from newcore.blocks import IKey, Insn, BlockInfo
 # the models differ. bsnes is the base; a model without an include of its own (fpga) has the base traits. A model of the facts that is not
 # listed here is an error (a behavior the emitter cannot write).
 #   rmw_e_write  the internal cycle of an 8-bit read-modify-write in emulation mode is a write of the old value (rmwInternal)
-#   idx_e        the (dp,X) pointer address in emulation mode with D.l != 0 (adrIdx): "bsnes" (page wrap of the high byte, sum not cut to
-#                16 bits) or "mesence" (16-bit sums, a page-straddling high byte read from the previous page)
+#   idx_e        the (dp,X) pointer address in emulation mode with D.l != 0 (adrIdx): "bsnes" (each byte at the 16-bit sum, bsnes v115
+#                readDirect) or "mesence" (the same sums, a page-straddling high byte read from the previous page)
 #   interp       the interpreter variant the model runs (interp816's Interp816Ops name): the bind matches the S-CPU's by it
 BEHAVIOR_TRAITS: Dict[str, Dict[str, object]] = {
     "bsnes": {"rmw_e_write": False, "idx_e": "bsnes", "interp": "bsnes"},
@@ -135,7 +135,7 @@ class _Gen:
             self.w(f"uint32_t pl = ce_dpadr(cpu, {e}, {b0}u + cpu->x), ph = ce_dpadr(cpu, {e}, {b0}u + cpu->x + 1u);")
             if e:
                 if self.t["idx_e"] == "bsnes":
-                    self.w(f"if (cpu->dp & 0xff) {{ const uint32_t s = (uint32_t)cpu->dp + {b0}u + cpu->x; pl = s & 0xffffffu; ph = (s & 0xffff00u) | ((s + 1u) & 0xffu); }}")
+                    self.w(f"if (cpu->dp & 0xff) {{ pl = (uint16_t)(cpu->dp + {b0}u + cpu->x); ph = (uint16_t)(cpu->dp + {b0}u + cpu->x + 1u); }}")
                 else:
                     self.w(f"if (cpu->dp & 0xff) {{ pl = (uint16_t)(cpu->dp + {b0}u + cpu->x); ph = (uint16_t)(cpu->dp + {b0}u + cpu->x + 1u); "
                            "if ((ph & 0xff) == 0) ph = (uint16_t)(ph - 0x100); }")
