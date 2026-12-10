@@ -377,6 +377,10 @@ static int unit_upto(CoreScpu *c, CoreInsnUnit *u, unsigned k, uint64_t *at, uin
   }
   return 1;
 }
+/* ShapeScpuPoints.refresh_before_write of the execution model: the end row (QM_EDGE_BEFORE_ACCESS) takes effect in the walk (bsnes only; the others' rows are held) */
+#define RBW(c) (shape_model_scpu(shape65_behavior((c)->table))->refresh_before_write)
+#define EB(c, q, k) (RBW(c) ? qm_unit_end_before_access((q), (k)) : QM_NO_EDGE)
+#define EF(c, q, e, k) (qm_unit_edge_flags((q), (e), (k)) & (RBW(c) ? ~0u : ~(uint32_t)QM_EDGE_BEFORE_ACCESS))
 /* Does the pending event at the walk's front land before the access: its edge at or before the access point (an edge at a write's cycle end comes after it) */
 /* ... unless its row is QM_EDGE_BEFORE_ACCESS (the model's SHP_LAND_BEFORE_WRITE: bsnes runs the refresh inside the step of the cycle, before the write's bus access) */
 static int lands_before(uint64_t edge, uint64_t pt, uint32_t point, uint8_t lenk, uint32_t eflags) { return edge < pt || (edge == pt && ((eflags & QM_EDGE_BEFORE_ACCESS) || !(point > 0 && point >= lenk))); }
@@ -401,10 +405,10 @@ static uint64_t walk(CoreScpu *c, unsigned k, uint32_t point, unsigned *moving) 
   const QmEvent *done[4]; unsigned ndone = 0;   /* events placed ahead of the one before them in the queue (the model's order) */
   for (unsigned i = 0; i < s->npend;) {
     QmEvent *ev = s->pend[i];
-    if (ev->due > qm_unit_end(q) || (ev->due == qm_unit_end(q) && (qm_is_interrupt_kind(qm_kind(&ev->base)) || qm_unit_end_before_access(q, qm_kind(&ev->base)) == QM_NO_EDGE))) break;   /* a due time at the unit's end counts when its row lands before the last write's access */
+    if (ev->due > qm_unit_end(q) || (ev->due == qm_unit_end(q) && (qm_is_interrupt_kind(qm_kind(&ev->base)) || EB(c, q, qm_kind(&ev->base)) == QM_NO_EDGE))) break;   /* a due time at the unit's end counts when its row lands before the last write's access */
     { unsigned d = 0; while (d < ndone && done[d] != ev) d++; if (d < ndone) { i++; continue; } }
     uint64_t edge = qm_event_find_edge(q, ev, ev->base.start);
-    if (edge == QM_NO_EDGE && !qm_is_interrupt_kind(qm_kind(&ev->base))) edge = qm_unit_end_before_access(q, qm_kind(&ev->base));   /* due inside the last (write) cycle: lands at the unit's end, before the write's bus access (QM_EDGE_BEFORE_ACCESS) */
+    if (edge == QM_NO_EDGE && !qm_is_interrupt_kind(qm_kind(&ev->base))) edge = EB(c, q, qm_kind(&ev->base));   /* due inside the last (write) cycle: lands at the unit's end, before the write's bus access (QM_EDGE_BEFORE_ACCESS) */
     if (edge == QM_NO_EDGE) { if (qm_is_interrupt_kind(qm_kind(&ev->base))) { i++; continue; } break; }
     uint64_t redge = edge;
     QmEvent *first = qm_source_reorder(q, &rsrc, ev, &redge);
@@ -415,7 +419,7 @@ static uint64_t walk(CoreScpu *c, unsigned k, uint32_t point, unsigned *moving) 
     }
     const QmKind kind = qm_kind(&ev->base);
     const uint64_t pt = c->step_start + q->inserted + at + point;
-    if (!lands_before(edge, pt, point, lenk, qm_unit_edge_flags(q, edge, kind))) break;
+    if (!lands_before(edge, pt, point, lenk, EF(c, q, edge, kind))) break;
     q->published = edge - (c->step_start + q->inserted);
     const uint64_t due = ev->due;   /* applying it may plan the object again for a later line */
     const int halt = qm_is_halt(&ev->base);
@@ -473,7 +477,7 @@ static void publish_prefix(CoreScpu *c, unsigned k, uint32_t point, unsigned mov
     QmEvent *first = qm_source_reorder(q, &rsrc, ev, &edge);
     if (first) ev = first;
     const QmKind kind = qm_kind(&ev->base);
-    if (!lands_before(edge, c->step_start + q->inserted + at + point, point, lenk, qm_unit_edge_flags(q, edge, kind))) break;
+    if (!lands_before(edge, c->step_start + q->inserted + at + point, point, lenk, EF(c, q, edge, kind))) break;
     qm_unit_publish_upto(q, &sink, edge);
     core_sched_cancel(s, ev);
     qm_unit_insert(q, &sink, ev);

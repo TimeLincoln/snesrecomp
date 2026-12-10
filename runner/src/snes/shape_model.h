@@ -161,6 +161,9 @@ typedef struct ShapeScpuPoints {
   /* a refresh and a general DMA that land at the same cycle (bsnes v115 cpu/timing.cpp:52-62, :161-201): 1 = the refresh due inside that cycle runs first (it is part of the cycle, the DMA runs at the
    * next cycle's dmaEdge, after it); 0 = the events run in due order (the DMA first, the refresh inside it; held for the other engines) */
   uint8_t refresh_before_dma; const char *refresh_before_dma_source;
+  /* a refresh due inside a write cycle (the cycle's steps run it before the write's bus access: bsnes v115 cpu/timing.cpp:52-62, memory.cpp write()): 1 = the write's access clock follows the refresh
+   * (the walk places the QM_EDGE_BEFORE_ACCESS end row); 0 = the end row is not used (held for the other engines) */
+  uint8_t refresh_before_write; const char *refresh_before_write_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {
