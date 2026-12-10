@@ -392,6 +392,8 @@ int core_run_load_state(CoreRunSession *ss, SaveLoadInfo *sli) {
   return !s_failed;
 }
 
+int core_run_soft_reset(CoreRunSession *ss) { (void)ss; return 0; }   /* TEST-FIRST STUB */
+
 int core_run_field(CoreRunSession *ss) {
   RunCtx *k = &ss->k; CoreRunResult *r = ss->r;
   const unsigned target = r->frames + 1;
