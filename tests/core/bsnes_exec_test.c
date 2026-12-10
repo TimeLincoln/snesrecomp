@@ -43,7 +43,13 @@
  *           first DMA byte end E >= its request D and its first byte is written at E + 8 + 8. The rule before (from the newer tree): age 16
  *           and an 8-clock alignment step. mesence: E - D >= 8, no alignment; fpga: E >= D, no alignment (their rows, unchanged). The HDMA's
  *           set-up clocks are the cost model's (bsnes / mesence 8, fpga 9). Checked: a 256-byte DMA to B $FF swept over an HDMA line
- *           request (HDMA to B $FF, one byte per line), every request inside the byte run. */
+ *           request (HDMA to B $FF, one byte per line), every request inside the byte run.
+ * power     power-on register contents and the S-CPU register device rules (S3; refs/bsnes-probes/S3). bsnes v115 cpu/cpu.hpp:138-146,201-232
+ *           (io.pio = $FF, wrmpya = $FF, wrdiva = $FFFF; every DMA channel field all ones), cpu/io.cpp:44 ($4213 RDIO returns io.pio = the
+ *           WRIO value), :65-92 (readDMA: $43x0-$43xB and $43xF, $43xF the $43xB register; $43xC-$43xE open bus). So at power-on: $43xx =
+ *           $FF except $43xC-E = open bus, $4213 = $FF, WRMPYB = 2 alone gives $01FE, WRDIVB = 2 alone $7FFF r 1. mesence / fpga: their current
+ *           rules (all 0, $43xC-E read back, $4213 open bus). Checked: power-on reads of $4300-$437F (LDA abs,X: open bus = $43), $4213 (open bus
+ *           $42), the two ALU results; and that $43xF writes $43xB under bsnes. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -428,6 +434,41 @@ static void test_hnest(const char *exec, const char *cost, unsigned d, unsigned 
   rig_free(r); free(r);
 }
 
+/* ---- power ---- */
+static void stl(Asm *a, uint16_t adr) { e1(a, 0x8f); e1(a, (uint8_t)adr); e1(a, (uint8_t)(adr >> 8)); e1(a, 0x7e); }   /* STA $7Exxxx */
+static void test_power(const char *exec, const char *cost) {
+  Asm a = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb);                                                              /* CLC XCE (8-bit A, X) */
+  e2(&a, 0xa2, 0x00);
+  const uint16_t loop = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xbd, 0x4300); e1(&a, 0x9f); e3(&a, 0x00, 0x7e20);                                /* LDA $4300,X STA $7E2000,X */
+  e1(&a, 0xe8); e2(&a, 0xe0, 0x80); e2(&a, 0xd0, (uint8_t)(loop - (0x8000 + a.n + 2)));
+  e3(&a, 0xad, 0x4213); stl(&a, 0x2080);                                              /* $4213 */
+  e2(&a, 0xa9, 0x02); e3(&a, 0x8d, 0x4203);                                                /* WRMPYB = 2 alone */
+  for (unsigned i = 0; i < 8; i++) e1(&a, 0xea);
+  e3(&a, 0xad, 0x4216); stl(&a, 0x2081); e3(&a, 0xad, 0x4217); stl(&a, 0x2082);
+  e2(&a, 0xa9, 0x02); e3(&a, 0x8d, 0x4206);                                                /* WRDIVB = 2 alone */
+  for (unsigned i = 0; i < 16; i++) e1(&a, 0xea);
+  for (unsigned i = 0; i < 4; i++) { e3(&a, 0xad, (uint16_t)(0x4214 + i)); stl(&a, (uint16_t)(0x2083 + i)); }
+  e2(&a, 0xa9, 0x5a); e3(&a, 0x8d, 0x431f); e3(&a, 0xad, 0x431b); stl(&a, 0x2087);    /* $431F = $5A, then read $431B */
+  e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
+  rig_run(r, 60000);
+  const int bs = !strcmp(exec, "bsnes");
+  const uint8_t *w = &r->b->wram[0x2000];
+  unsigned bad = 0;
+  for (unsigned i = 0; i < 0x80; i++) {
+    const unsigned f = i & 15;
+    const uint8_t want = bs ? (f >= 12 && f <= 14 ? 0x43 : 0xff) : 0x00;
+    if (w[i] != want && bad++ < 3) fprintf(stderr, "  power (%s, %s): $43%02X = %02x, want %02x\n", exec, cost, i, w[i], want);
+  }
+  const uint8_t want_rest[8] = { bs ? 0xff : 0x42, bs ? 0xfe : 0, bs ? 0x01 : 0, bs ? 0xff : 0, bs ? 0x7f : 0, bs ? 0x01 : 0, 0x00, bs ? 0x5a : 0x00 };
+  static const char *const names[8] = { "$4213", "$4216 (mul)", "$4217 (mul)", "$4214 (div)", "$4215 (div)", "$4216 (div)", "$4217 (div)", "$431B after $431F" };
+  for (unsigned i = 0; i < 8; i++) if (w[0x80 + i] != want_rest[i] && bad++ < 6) fprintf(stderr, "  power (%s, %s): %s = %02x, want %02x\n", exec, cost, names[i], w[0x80 + i], want_rest[i]);
+  g_fail += bad != 0;
+  rig_free(r); free(r);
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   shape_models_register_builtins();
@@ -464,6 +505,10 @@ int main(int argc, char **argv) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned d = 150; d < 210; d += 7) for (unsigned n = 0; n < 4; n++) test_hnest(k_models[e], k_models[c], d, n);
     if (!s_hnest_judged) { fprintf(stderr, "  hnest: no request inside a DMA\n"); g_fail++; }
     printf("hnest: %u bsnes requests judged\n", s_hnest_judged);
+  }
+  if (!only || !strcmp(only, "power")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) test_power(k_models[e], k_models[c]);
+    printf("power: done\n");
   }
   if (g_fail) { printf("core bsnes_exec: %d FAILURES\n", g_fail); return 1; }
   printf("core bsnes_exec: ok\n");

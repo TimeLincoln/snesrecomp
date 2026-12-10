@@ -791,13 +791,18 @@ static uint8_t io_read(CoreBoard *b, uint16_t adr) {
     const uint8_t v = core_ppu_read(b->ppu, (uint8_t)adr, read_clock(b, adr));
     return ppu_reg_drives_bus((uint8_t)adr) ? v : b->mdr;
   }
-  if (adr >= 0x4300 && adr < 0x4380) return b->dma[(adr >> 4) & 7][adr & 15];
+  if (adr >= 0x4300 && adr < 0x4380) {   /* the execution model's register rule (ShapeScpuPoints.dma_unused_open) */
+    const unsigned f = adr & 15;
+    if (xp(b)->dma_unused_open) { if (f >= 12 && f <= 14) return b->mdr; if (f == 15) return b->dma[(adr >> 4) & 7][11]; }
+    return b->dma[(adr >> 4) & 7][f];
+  }
   if (adr >= 0x2140 && adr < 0x2180) return b->apu && b->ppu ? core_apu_read_port(b->apu, adr & 3, read_clock(b, adr)) : b->mdr;
   switch (adr) {
     case 0x4210: return b->ppu ? read_rdnmi(b, read_clock(b, adr)) : b->mdr;
     case 0x4212: return b->ppu ? read_hvbjoy(b, read_clock(b, adr)) : b->mdr;
     case 0x4211: return b->ppu && b->sched ? read_timeup(b, read_clock(b, adr)) : b->mdr;
     case 0x420b: case 0x420c: return b->mdr;   /* write-only */
+    case 0x4213: return xp(b)->rdio_wrio ? b->wrio : b->mdr;   /* RDIO: the execution model's rule (ShapeScpuPoints.rdio_wrio) */
     case 0x4214: case 0x4215: case 0x4216: case 0x4217: return alu_read(b, adr, read_clock(b, adr));
     case 0x4218: case 0x4219: case 0x421a: case 0x421b: case 0x421c: case 0x421d: case 0x421e: case 0x421f: {
       if (!b->ppu) return 0;
@@ -817,7 +822,7 @@ static void io_write(CoreBoard *b, uint16_t adr, uint8_t v) {
     if (adr == 0x2133 && b->sched) replan(b, w, 1, 0);   /* overscan: the predicted V-blank line may move */
     return;
   }
-  if (adr >= 0x4300 && adr < 0x4380) { b->dma[(adr >> 4) & 7][adr & 15] = v; return; }
+  if (adr >= 0x4300 && adr < 0x4380) { b->dma[(adr >> 4) & 7][(adr & 15) == 15 && xp(b)->dma_unused_open ? 11 : adr & 15] = v; return; }
   if (adr >= 0x2140 && adr < 0x2180) { if (b->apu && b->ppu) core_apu_write_port(b->apu, adr & 3, v, apu_write_sample(b, write_clock(b, adr))); return; }
   if (adr == 0x4200 || (adr >= 0x4207 && adr <= 0x420a)) {
     const uint8_t on = b->nmitimen; const uint16_t oh = b->htime, ov = b->vtime;
@@ -901,6 +906,10 @@ int core_board_init(CoreBoard *b, int cart_type, const uint8_t *rom, uint32_t ro
 static void attach_cycle_readers(CoreBoard *b);
 void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
   b->scpu = c;
+  if (c) {   /* power-on register contents: the execution model's (ShapeScpuPoints.power_*) */
+    const ShapeScpuPoints *x = xp(b);
+    memset(b->dma, x->power_dma, sizeof b->dma); b->alu.wrmpya = x->power_wrmpya; b->alu.wrdiva = x->power_wrdiva;
+  }
   if (c) { c->fast = b->memsel; b->ev = scpu_event_table_model(shape_ref_parse(c->model->name, SHAPE_REF_BSNES)); }
   attach_cycle_readers(b);
 }

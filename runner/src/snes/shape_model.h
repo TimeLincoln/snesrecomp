@@ -102,6 +102,10 @@ typedef struct ShapeScpuPoints {
   /* the S-CPU DMA's placement rules (the DmaNative landing, nested and same_edge columns; was the cost model's scpu DMA table rows): [0] general DMA,
    * [1] HDMA. The board composes the cost model's DMA shape (clocks) with these. NULL: the execution model's own scpu DMA table rows (scpu_dma_shapes) */
   const struct DmaNative *dma_native; const char *dma_native_source;
+  /* power-on register contents and S-CPU register device rules: every $43xx channel byte = power_dma, WRMPYA = power_wrmpya, WRDIVA = power_wrdiva at
+   * power-on; rdio_wrio: $4213 reads the WRIO value ($4201), else open bus; dma_unused_open: $43xC-$43xE read open bus and $43xF is the $43xB register,
+   * else all 16 bytes are plain storage */
+  uint8_t power_dma, power_wrmpya; uint16_t power_wrdiva; uint8_t rdio_wrio, dma_unused_open; const char *power_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {
