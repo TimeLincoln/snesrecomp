@@ -20,14 +20,15 @@ static int g_fail;
 #error "IH_ROOT: the tree's root"
 #endif
 /* the cases: probe id (the header's case_probe), the probe image, the golden (the header's case_trace), the fields compared (the golden's F lines) */
-static const struct { const char *probe, *rom, *golden; unsigned fields; } k_cases[] = {
-  { "sa1_dma_mar", "tests/core/em_cases/sa1_dma_mar/probe.sfc", "tests/core/em_cases/sa1_dma_mar/golden.dig", 6 },
-  { "irq_read_sampled", "tests/core/em_cases/irq_read_sampled/probe.sfc", "tests/core/em_cases/irq_read_sampled/golden.dig", 6 },
-  { "sa1_irq_poll", "tests/core/em_cases/sa1_irq_poll/probe.sfc", "tests/core/em_cases/sa1_irq_poll/golden.dig", 20 },
-  { "dma_wait_cycle", "tests/core/em_cases/dma_wait_cycle/probe.sfc", "tests/core/em_cases/dma_wait_cycle/golden.dig", 4 },
-  { "halt_age_prefix", "tests/core/em_cases/halt_age_prefix/probe.sfc", "tests/core/em_cases/halt_age_prefix/golden.dig", 4 },
-  { "sa1_sync_points", "tests/core/em_cases/sa1_sync_points/probe.sfc", "tests/core/em_cases/sa1_sync_points/golden.dig", 6 },   /* structural: no row (bsnes-only conflict walk) */
-  { "sa1_vector_override", "tests/core/em_cases/sa1_vector_override/probe.sfc", "tests/core/em_cases/sa1_vector_override/golden.dig", 3 },
+static const struct { const char *probe, *rom, *golden; unsigned fields; const char *input; } k_cases[] = {   /* input: the case's input script (NULL: none) */
+  { "sa1_dma_mar", "tests/core/em_cases/sa1_dma_mar/probe.sfc", "tests/core/em_cases/sa1_dma_mar/golden.dig", 6, NULL },
+  { "irq_read_sampled", "tests/core/em_cases/irq_read_sampled/probe.sfc", "tests/core/em_cases/irq_read_sampled/golden.dig", 6, NULL },
+  { "sa1_irq_poll", "tests/core/em_cases/sa1_irq_poll/probe.sfc", "tests/core/em_cases/sa1_irq_poll/golden.dig", 20, NULL },
+  { "dma_wait_cycle", "tests/core/em_cases/dma_wait_cycle/probe.sfc", "tests/core/em_cases/dma_wait_cycle/golden.dig", 4, NULL },
+  { "halt_age_prefix", "tests/core/em_cases/halt_age_prefix/probe.sfc", "tests/core/em_cases/halt_age_prefix/golden.dig", 4, NULL },
+  { "pad_dpad", "tests/core/em_cases/pad_dpad/probe.sfc", "tests/core/em_cases/pad_dpad/golden.dig", 9, "tests/core/em_cases/pad_dpad/input.txt" },
+  { "sa1_sync_points", "tests/core/em_cases/sa1_sync_points/probe.sfc", "tests/core/em_cases/sa1_sync_points/golden.dig", 6, NULL },   /* structural: no row (bsnes-only conflict walk) */
+  { "sa1_vector_override", "tests/core/em_cases/sa1_vector_override/probe.sfc", "tests/core/em_cases/sa1_vector_override/golden.dig", 3, NULL },
 };
 enum { NCASES = sizeof k_cases / sizeof k_cases[0] };
 
@@ -59,10 +60,12 @@ static void run_case(unsigned i) {
   CHECK(gl < 16384);   /* a golden is KBs */
   remove(dig);
   setenv("SNESRECOMP_REF_TRACE", dig, 1);
+  char inp[512];
+  if (k_cases[i].input) { snprintf(inp, sizeof inp, "%s/%s", IH_ROOT, k_cases[i].input); setenv("SNESRECOMP_REF_INPUT", inp, 1); }
   CoreRunOpts o = { .frames = k_cases[i].fields, .log_head = 0, .model = "bsnes" };
   CoreRunResult *r = calloc(1, sizeof *r);
   CHECK(core_run_rom(img, rl, &o, r) == 1 && r->ok);
-  unsetenv("SNESRECOMP_REF_TRACE");
+  unsetenv("SNESRECOMP_REF_TRACE"); unsetenv("SNESRECOMP_REF_INPUT");
   char *ours = slurp(dig, NULL);
   CHECK(ours != NULL);
   if (ours) {
