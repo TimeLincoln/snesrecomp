@@ -15,6 +15,7 @@
 #include "core_apu.h"
 #include "shapes/apu_timing.h"
 #include "shape_model.h"
+#include "dsp.h"
 
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 void RtlApuLock(void) {}
@@ -282,12 +283,33 @@ static void test_timer2(const char *cost, const char *exec) {
   core_apu_free(ap); free(ap);
 }
 
+/* The S-DSP at a $F3 access (bsnes v115 smp/memory.cpp:12-35, timing.cpp:9-40): `MOV A,$F3` reads in its third cycle; the S-DSP has then run the clocks of the two cycles before it, and
+ * those of the access's own cycle when the execution model's apu_dsp_lead is 1 (values: tests/shapes/exec_model_values_test.c). Counted on the leaf's DSP clock counter after the opcode ran. */
+static void test_dsp_lead(const char *cost, const char *exec) {
+  const DevRef c = (DevRef)shape_ref_parse(cost, SHAPE_REF_BSNES), x = (DevRef)shape_ref_parse(exec, SHAPE_REF_BSNES);
+  const unsigned lead = shape_model_scpu(shape_model_find(exec))->apu_dsp_lead;
+  CoreApu *ap = calloc(1, sizeof *ap);
+  CHECK(core_apu_init_pair(ap, c, x));
+  Apu *apu = ap->apu;
+  static const uint8_t prog[] = { 0xe4, 0xf3, 0x2f, 0xfe };   /* MOV A,$F3 ; BRA $ */
+  memcpy(apu->ram + 0x200, prog, sizeof prog);
+  apu->spc->pc = 0x200;
+  apu->cpuCyclesLeft = 0; apu->dspAhead = 0;
+  const uint64_t c0 = dsp_referenceClocks();
+  apu_cycle(apu);   /* runs the whole opcode; the DSP is brought to the access inside it */
+  const uint64_t ran = dsp_referenceClocks() - c0;
+  if (ran != 2u + lead) fprintf(stderr, "  dsp access (cost %s, exec %s): the S-DSP ran %llu clocks by a $F3 read in the third cycle, want %u (apu_dsp_lead %u)\n", cost, exec, (unsigned long long)ran, 2u + lead, lead);
+  g_fail += ran != 2u + lead;
+  core_apu_free(ap); free(ap);
+}
+
 int main(void) {
   static const char *const models[] = { "bsnes", "fpga", "mesence" };
   for (unsigned i = 0; i < 3; i++) test_ipl(models[i]);
   for (unsigned i = 0; i < 3; i++) test_traffic(models[i]);
   for (unsigned i = 0; i < 3; i++) for (unsigned j = 0; j < 3; j++) test_f1clear(models[i], models[j]);
   for (unsigned i = 0; i < 3; i++) for (unsigned j = 0; j < 3; j++) test_timer2(models[i], models[j]);
+  for (unsigned i = 0; i < 3; i++) for (unsigned j = 0; j < 3; j++) test_dsp_lead(models[i], models[j]);
   if (g_fail) { fprintf(stderr, "core apu: %d failures\n", g_fail); return 1; }
   printf("core apu: ok\n");
   return 0;

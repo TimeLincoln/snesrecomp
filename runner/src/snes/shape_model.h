@@ -155,6 +155,9 @@ typedef struct ShapeScpuPoints {
   /* the SMP's $F1 write and timer 2 (bsnes v115 smp/io.cpp:108): 1 = timer 2's stage 2 and 3 are reset by every $F1 write that is NOT its enable's 0 -> 1 edge (timers 0 and 1 reset on the
    * edge); 0 = every timer is reset on the 0 -> 1 edge only (the leaf's own, MesenCE, the RTL) */
   uint8_t apu_timer2_quirk; const char *apu_timer2_quirk_source;
+  /* the S-DSP at an SPC $F3 access (bsnes v115 smp/memory.cpp:12-35, timing.cpp:9-40): the DSP clocks run for the access's own cycle before the register is read or written, so the
+   * DSP has run (preceding cycles + this) clocks: 1 = those clocks of the access's own cycle too; 0 = only the preceding cycles' (the leaf's own: MesenCE, the RTL, held) */
+  uint8_t apu_dsp_lead; const char *apu_dsp_lead_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {

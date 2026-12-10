@@ -95,6 +95,7 @@ int core_apu_exec_model(DevRef exec, ApuExecModel *out) {
   out->power_sp = m ? shape_model_scpu(m)->apu_power_sp : 0; out->power_psw = m ? shape_model_scpu(m)->apu_power_psw : 0;
   out->power_flg = m ? shape_model_scpu(m)->apu_power_flg : 0; out->keep_memories = m ? shape_model_scpu(m)->reset_keeps_memories : 0;
   out->timer2_quirk = m ? shape_model_scpu(m)->apu_timer2_quirk : 0;
+  out->dsp_lead = m ? shape_model_scpu(m)->apu_dsp_lead : 0;
   return 1;
 }
 

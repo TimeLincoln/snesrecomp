@@ -103,7 +103,7 @@ static void apu_timersTo(Apu* apu, uint8_t k) {
  * as it is there (MesenCE steps it before each bus cycle's access). */
 static void apu_dspTo(Apu* apu, uint8_t k) {
   if (!dsp_perClock() || !apu_accessCycles()) return;
-  while (apu->dspAhead < k) { dsp_clock(apu->dsp); apu->dspAhead++; }
+  while (apu->dspAhead < k + apu->dspLead) { dsp_clock(apu->dsp); apu->dspAhead++; }
 }
 /* SNESRECOMP_PORT_LOG=1: every SPC access to $F4 on stderr, "[pl] S<R|W> <val> <spc cycle>". */
 int g_apu_port_log = -1;
@@ -234,6 +234,7 @@ void apu_reset_model(Apu* apu, const ApuExecModel* m) {
   apu_resetWith(apu, (uint8_t)(m->timer01_first - 1), (uint8_t)(m->timer2_first - 1), m->reset_cycles, m);
   apu->f1Drain = m->f1_drain != 0;
   apu->timer2Quirk = m->timer2_quirk != 0;
+  apu->dspLead = m->dsp_lead != 0;
 }
 
 void apu_clearPortQueue(Apu* apu) {
