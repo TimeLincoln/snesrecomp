@@ -105,7 +105,7 @@ static long field(const char *model, const char *f) {
     { "ppu_power_oam_y", EM_DEV_PPU, PPU_R_POWER_OAM_Y, 0, 1, 0 }, { "ppu_cgram_15bit", EM_DEV_PPU, PPU_R_CGRAM_15BIT, 0, 1, 0 }, { "ppu_vram_read_gate", EM_DEV_PPU, PPU_R_VRAM_READ_GATE, 0, 1, 0 },
     { "apu_f1_drain", EM_DEV_APU, APU_R_F1_DRAIN, 0, 1, 0 }, { "apu_power_sp", EM_DEV_APU, APU_R_POWER_SP, 0, 1, 0 }, { "apu_power_flg", EM_DEV_APU, APU_R_POWER_FLG, 0, 1, 0 },
     { "apu_power_psw", EM_DEV_APU, APU_R_POWER_PSW, 0, 1, 0 }, { "apu_timer2_quirk", EM_DEV_APU, APU_R_TIMER2_QUIRK, 0, 1, 0 }, { "apu_dsp_lead", EM_DEV_APU, APU_R_DSP_LEAD, 0, 1, 0 },
-    { "apu_echo_int16", EM_DEV_APU, APU_R_ECHO_INT16, 0, 1, 0 }, { "sa1_iram_protect", EM_DEV_SA1, SA1_R_IRAM_PROTECT, 0, 1, 0 }, { "sa1_hcr_at_read", EM_DEV_SA1, SA1_R_HCR_AT_READ, 0, 1, 0 }, { "sa1_irq_poll_at_last_cycle", EM_DEV_SA1, SA1_R_IRQ_POLL_AT_LAST_CYCLE, 0, 1, 0 },
+    { "apu_echo_int16", EM_DEV_APU, APU_R_ECHO_INT16, 0, 1, 0 }, { "sa1_iram_protect", EM_DEV_SA1, SA1_R_IRAM_PROTECT, 0, 1, 0 }, { "sa1_hcr_at_read", EM_DEV_SA1, SA1_R_HCR_AT_READ, 0, 1, 0 }, { "sa1_irq_poll_at_last_cycle", EM_DEV_SA1, SA1_R_IRQ_POLL_AT_LAST_CYCLE, 0, 1, 0 }, { "sa1_vector_override_bank0_only", EM_DEV_SA1, SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, 0, 1, 0 },
   };
   (void)m;
   for (unsigned i = 0; i < sizeof sc / sizeof sc[0]; i++) {
@@ -185,6 +185,7 @@ static const Row k_bsnes[] = {
   { "refresh_before_write", 1, "cpu/timing.cpp:52-62 (step<> runs the refresh after the whole step of a write cycle), memory.cpp:60-80 write() (bus.write after it): the write's bus access follows the refresh due inside its cycle; gate celeste field 227; inventory SCPU-07 / PPU-08" },
   { "apu_echo_int16", 1, "dsp/SPC_DSP.cpp:683-690 echo_output: each product cast to int16 before the sum; inventory APU-14" },
   { "sa1_irq_poll_at_last_cycle", 1, "sa1/sa1.cpp:57-82 lastCycle() polls before the instruction's last cycle; sa1.cpp:35-39 main() takes it" },
+  { "sa1_vector_override_bank0_only", 1, "sa1/rom.cpp:18-26 readCPU() overrides only the translated 00:ffe0-ffef; the bus mask 0x408000 (rom.cpp:16-17) leaves bank $80 at $2xxxxx" },
   { "sa1_hcr_at_read", 1, "sa1/io.cpp:44-49 (HCR read latches the counters), sa1/memory.cpp read(): the cycle's step() precedes readIOSA1; inventory SA1-12" },
   { "dma_sets_mar", 1, "cpu/dma.cpp:97 Channel::transfer: cpu.r.mar = addressA before each byte's readA / writeA (HDMA: :152, :162, :166 hdmaReload, the transfers the same); sa1/rom.cpp:1-7 ROM::conflict() tests cpu.r.mar & 0x408000 / 0xc00000; case sa1_dma_mar (probe + golden); inventory SA1-13" },
   { "timeup_withdraws_sampled", 0, "cpu/irq.cpp:89-94 lastCycle() (called before the last cycle's access) latches irqTransition into irqPending; cpu/io.cpp:34 + irq.cpp:63-68 timeup() of that cycle's read clears irqLine / irqTransition afterwards: the interrupt is still taken; case irq_read_sampled; gate irq.smc / blobs_irq field 6; inventory SCPU-07" },
@@ -243,6 +244,7 @@ static const Row k_mesence[] = {
   { "apu_echo_int16", 0, HELD " (the leaf's own: no cast; inventory APU-14)" },
   { "sa1_hcr_at_read", 0, HELD " (the instruction's start; inventory SA1-12)" },
   { "sa1_irq_poll_at_last_cycle", 0, HELD " (the poll after the instruction)" },
+  { "sa1_vector_override_bank0_only", 0, HELD " (banks $00 and $80)" },
   { "dma_sets_mar", 0, HELD " (the DMA entries carry no A-bus address; inventory SA1-13)" },
   { "timeup_withdraws_sampled", 1, HELD " (the flag read withdraws the pending interrupt; inventory SCPU-07)" },
   { "halt_after_sample.dma", 0, HELD " (inventory SCPU-31: MesenCE locks the start instead)" },
@@ -294,6 +296,7 @@ static const Row k_fpga[] = {
   { "apu_echo_int16", 0, HELD " (the leaf's own: no cast; inventory APU-14)" },
   { "sa1_hcr_at_read", 0, HELD " (the instruction's start; inventory SA1-12)" },
   { "sa1_irq_poll_at_last_cycle", 0, HELD " (the poll after the instruction)" },
+  { "sa1_vector_override_bank0_only", 0, HELD " (banks $00 and $80)" },
   { "dma_sets_mar", 0, HELD " (the DMA entries carry no A-bus address; inventory SA1-13)" },
   { "timeup_withdraws_sampled", 1, HELD " (the flag read withdraws the pending interrupt; inventory SCPU-07)" },
   { "halt_after_sample.dma", 0, HELD " (inventory SCPU-31: MesenCE locks the start instead)" },

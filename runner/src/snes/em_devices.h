@@ -120,6 +120,8 @@ static const DevEmRule em_sa1_rules_bsnes[] = {
   EM_RULE_VALUE(SA1_R_IRQ_POLL_AT_LAST_CYCLE, 1, "sa1_irq_poll_at_last_cycle",
     "bsnes v115 sa1/sa1.cpp:57-82 lastCycle() sets interruptPending from the registers as they are when the instruction's last cycle starts (the wdc65816 instructions call "
     "lastCycle() before the last read / write / idle); sa1.cpp:35-39 main() takes it before the next instruction"),
+  EM_RULE_VALUE(SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, 1, "sa1_vector_override_bank0_only",
+    "bsnes v115 sa1/rom.cpp:18-26 readCPU() overrides only the translated address $7fea-$7fef ('00:ffe0-ffef'); the bus mask 0x408000 (rom.cpp:16-17) translates banks $80-$bf to $2xxxxx, so a bank $80 read is ROM"),
 };
 
 static const DevExecUnit em_dma_unit_bsnes = { EM_DEV_DMA, "bsnes", NULL, em_dma_rules_bsnes, sizeof em_dma_rules_bsnes / sizeof em_dma_rules_bsnes[0], NULL };
@@ -196,6 +198,8 @@ static const DevEmRule em_sa1_rules_fpga[] = {
     "fpga: held (no SA-1 measurement)"),
   EM_RULE_VALUE(SA1_R_IRQ_POLL_AT_LAST_CYCLE, 0, "sa1_irq_poll_at_last_cycle",
     "fpga: held (the poll after the instruction, with the registers its writes left)"),
+  EM_RULE_VALUE(SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, 0, "sa1_vector_override_bank0_only",
+    "fpga: held (banks $00 and $80 both)"),
 };
 
 static const DevExecUnit em_dma_unit_fpga = { EM_DEV_DMA, "fpga", NULL, em_dma_rules_fpga, sizeof em_dma_rules_fpga / sizeof em_dma_rules_fpga[0], NULL };
@@ -276,6 +280,8 @@ static const DevEmRule em_sa1_rules_mesence[] = {
     "mesence: held (the counters of the instruction's start, the leaf's own)"),
   EM_RULE_VALUE(SA1_R_IRQ_POLL_AT_LAST_CYCLE, 0, "sa1_irq_poll_at_last_cycle",
     "mesence: held (the poll after the instruction, with the registers its writes left)"),
+  EM_RULE_VALUE(SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, 0, "sa1_vector_override_bank0_only",
+    "mesence: held (banks $00 and $80 both)"),
 };
 
 static const DevExecUnit em_dma_unit_mesence = { EM_DEV_DMA, "mesence", NULL, em_dma_rules_mesence, sizeof em_dma_rules_mesence / sizeof em_dma_rules_mesence[0], NULL };

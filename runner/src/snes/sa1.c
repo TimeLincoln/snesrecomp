@@ -386,6 +386,7 @@ struct Sa1 {
   Sa1Loop loop;
   /* Compiled SA-1 code (sa1_compiled.inc, designs/sa1-compile.md): NULL when none is linked. Not saved. */
   Sa1C *comp;
+  uint8_t vec_bank0_only;  /* the execution model's sa1_vector_override_bank0_only (sa1_dev_set_vector_override_bank0_only) */
   uint8_t hcr_at_read;   /* the execution model's sa1_hcr_at_read (sa1_dev_set_hcr_at_read); 0: $2302 latches the counters of the instruction's start */
   uint8_t iram_open;   /* the execution model's sa1_iram_protect = 0 (set by the new core only: sa1_dev_set_iram_protect); 0 = SIWP / CIWP gate the writes */
 #ifdef SNESRECOMP_NEW_CORE
@@ -1660,7 +1661,7 @@ static uint32_t rom_mmc_offset(const Sa1 *sa1, uint32_t logical,
 
 static bool cpu_vector_override(const Sa1 *sa1, uint8_t bank,
                                 uint16_t address, uint8_t *value) {
-  if ((bank & 0x7f) != 0 || address < 0xffe0 || address >= 0xfff0)
+  if ((sa1->vec_bank0_only ? bank != 0 : (bank & 0x7f) != 0) || address < 0xffe0 || address >= 0xfff0)
     return false;
   if (sa1->io.cpu_nmi_vector_switch &&
       (address == 0xffea || address == 0xffeb)) {
@@ -4454,6 +4455,7 @@ void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
 }
 
 void sa1_dev_set_hcr_at_read(Sa1 *sa1, int on) { sa1->hcr_at_read = on ? 1 : 0; }
+void sa1_dev_set_vector_override_bank0_only(Sa1 *sa1, int on) { sa1->vec_bank0_only = on ? 1 : 0; }
 #ifdef SNESRECOMP_NEW_CORE
 /* ---- the device interface of the new core (sa1_dev.h): thin wrappers over the functions above; compiled only with the new core ---- */
 #include "sa1_dev.h"
