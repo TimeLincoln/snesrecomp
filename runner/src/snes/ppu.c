@@ -3797,7 +3797,8 @@ static int ppu_renderReadsOn(void) {
 }
 
 /* The access rule of the run's execution model, set by the new core's PPU wrapper before each access (core_ppu.c set_ctx_beam; 0 in the old
- * runner): 0 = the rules above (MesenCE, through the beam hook); 1 = bsnes v115's fast PPU (ppu-fast/io.cpp:43-77): with the display on and
+ * runner): 0 = the rules above (MesenCE, through the beam hook, switched by SNESRECOMP_PPU_RENDER_READS; in the new core the hook answers $2138 / $213B
+ * only for rule 2, so 0 there is the CPU's addresses); 2 = MesenCE's rule as the model's (the same code, not switched by the environment); 1 = bsnes v115's fast PPU (ppu-fast/io.cpp:43-77): with the display on and
  * V < vdisp an OAM read takes latch.oamAddress and an OAM write goes to $0218; with the display on, 0 < V < vdisp and 88 <= H < 1096 (master
  * clocks: the context's hPos) a CGRAM read or write takes latch.cgramAddress. The fast PPU never sets either latch (ppu.hpp:60-61): 0. The
  * CPU's addresses still advance. */
@@ -3813,7 +3814,7 @@ static int ppu_bsnesCgramBusy(const Ppu *ppu) {
 static int ppu_renderOamAddress(const Ppu *ppu) {
   uint16_t hc, v;
   if (g_ppu_access_rule == 1) return ppu_bsnesOamBusy(ppu) ? 0 : -1;   /* bsnes: latch.oamAddress (0) */
-  if (!ppu_renderReadsOn() || !g_ppu_beam_hook || PPU_forcedBlank(ppu)) return -1;
+  if ((g_ppu_access_rule != 2 && !ppu_renderReadsOn()) || !g_ppu_beam_hook || PPU_forcedBlank(ppu)) return -1;
   if (!g_ppu_beam_hook(0x2138, &hc, &v) || v >= (PPU_overscan(ppu) ? 240 : 225)) return -1;
   int dot = hc <= 1292 ? hc >> 2 : hc <= 1310 ? (hc - 2) >> 2 : (hc - 4) >> 2;
   if (hc <= 1020) return ((ppu_objFirst(ppu) + ((dot + 1) >> 1)) & 0x7f) << 2;
@@ -3828,7 +3829,7 @@ static int ppu_renderOamAddress(const Ppu *ppu) {
 static int ppu_renderCgramAddress(const Ppu *ppu) {
   uint16_t hc, v;
   if (g_ppu_access_rule == 1) return ppu_bsnesCgramBusy(ppu) ? 0 : -1;   /* bsnes: latch.cgramAddress (0) */
-  if (!ppu_renderReadsOn() || !g_ppu_beam_hook || PPU_forcedBlank(ppu)) return -1;
+  if ((g_ppu_access_rule != 2 && !ppu_renderReadsOn()) || !g_ppu_beam_hook || PPU_forcedBlank(ppu)) return -1;
   if (!g_ppu_beam_hook(0x213b, &hc, &v) || v == 0 || v >= (PPU_overscan(ppu) ? 240 : 225)) return -1;
   if (hc < 88 || hc >= 1096) return -1;
   if ((ppu->screenEnabled[1] & 0x1f) == 0) return 0;
@@ -3848,9 +3849,14 @@ static int ppu_renderCgramAddress(const Ppu *ppu) {
  * The execution model's rule (g_ppu_hdma_vram_block, set by the new core's PPU wrapper before each access; 0 in the old runner): 1 gates an HDMA write
  * as it gates a CPU write (bsnes v115 ppu-fast/io.cpp:31-32, MesenCE SnesPpu.cpp:1737-1744, MiSTer PPU.vhd:775-779: any writer). */
 int g_ppu_hdma_vram_block;
+/* The execution model's VRAM read-side rule (ppu_vram_read_gate, set by the new core's PPU wrapper before each access; 1 in the old runner): 1 = the read
+ * prefetch ($2116 / $2117 write) and the read buffer's reload ($2139 / $213A) load 0 while the display is on on a visible line (bsnes v115 ppu-fast/io.cpp:24-28,
+ * MesenCE SnesPpu.cpp:1795-1800, MiSTer PPU.vhd:452-458,648-663); 0 = they load the VRAM word. */
+int g_ppu_vram_read_gate = 1;
 bool ppu_vramBusy(const Ppu *ppu, uint8_t adr) {
   if (g_ppu_wlog_src == kPpuWlogReplay) return s_replay_vram_busy;
   uint16_t hc, v;
+  if (!g_ppu_vram_read_gate && (adr == 0x16 || adr == 0x17 || adr == 0x39 || adr == 0x3a)) return false;
   if (PPU_forcedBlank(ppu) || !g_ppu_beam_hook || s_guest_scope ||
       (g_ppu_wlog_src == kPpuWlogHdma && !g_ppu_hdma_vram_block) || !g_snes || ppu != g_snes->ppu)
     return false;

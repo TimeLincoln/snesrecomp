@@ -8,7 +8,7 @@
 
 extern Snes *g_snes;
 extern void (*g_ppu_latch_position_hook)(uint16_t *h_dot, uint16_t *v);
-extern int g_ppu_access_rule, g_ppu_hdma_vram_block;
+extern int g_ppu_access_rule, g_ppu_hdma_vram_block, g_ppu_vram_read_gate;
 extern bool (*g_ppu_beam_hook)(uint16_t adr, uint16_t *h_clock, uint16_t *v);
 extern uint8_t g_ppu_wlog_src;
 
@@ -39,6 +39,7 @@ uint32_t core_ppu_vdisp(const CorePpu *p) {
 static void set_ctx_beam(CorePpu *p, const CoreBeam *b, uint64_t t) {
   p->ctx->hPos = (uint16_t)(t - b->line_start); p->ctx->vPos = (uint16_t)b->v;
   g_snes = p->ctx; g_ppu_access_rule = p->access_rule; g_ppu_hdma_vram_block = p->hdma_vram_block;
+  g_ppu_vram_read_gate = p->vram_read_gate;
 }
 
 /* the line `p->at` reaches the model's render point: the leaf takes its state (sprites, windows; pixels are the host's, PpuBeginDrawing, as in the
@@ -100,15 +101,22 @@ uint64_t core_ppu_catch_up(CorePpu *p, uint64_t T) {
 }
 
 /* ---- the beam the leaf asks for ---- */
-/* The leaf's VRAM data-port gate (ppu.c ppu_vramBusy) asks the host for the beam at the access (g_ppu_beam_hook; the old runner's snes_ppu_beam): here the
- * beam set for the access by set_ctx_beam (h in master clocks into the line, V), from the execution model's line rows. Only for $2118 / $2119, the gate the
- * execution model's rules cover (a CPU or HDMA write to the data port while the display is on and V < vdisp is dropped, the address still advances;
- * ppu_hdma_vram_block says whether an HDMA write is). Every other address answers "no beam", which is what the leaf did before the hook was installed: the
- * hook is also read by the $2138 / $213B render-read paths (MesenCE's OAM / CGRAM addresses during display; the access rule 0 of mesence and fpga), by the
- * VRAM read-prefetch gate ($2116 / $2117 / $2139 / $213A) and by the raster journal's INIDISP dot; none of those is an approved rule of the new core's
- * execution models, so they stay off (questions in handoff/core-ppu-beam.md). */
+/* The leaf asks the host for the beam at the access (g_ppu_beam_hook; the old runner's snes_ppu_beam): here the beam set for the access by set_ctx_beam (h in master
+ * clocks into the line, V), from the execution model's line rows. It answers exactly the addresses whose rule the execution model carries:
+ *   $2118 / $2119          the VRAM data-port gate (a CPU or HDMA write while the display is on and V < vdisp is dropped, the address still advances; ppu_hdma_vram_block
+ *                          says whether an HDMA write is)
+ *   $2116 / $2117 / $2139 / $213A   the VRAM read side (ppu_vram_read_gate 1: the prefetch / reload load 0 then)
+ *   $2138 / $213B          the render-address reads (ppu_access_rule 2, MesenCE's; rule 1 is bsnes's latches, which need no beam hook; rule 0 the CPU's addresses)
+ * Every other address answers "no beam", which is what the leaf did before the hook was installed. The raster journal's INIDISP dot ($2100, ppu.c ppu_write) is the
+ * raster machine's: the new core arms no raster journal (ppu_rasterBegin* is called only by the old runner's beam frame driver), so no rule, hook false. */
 static bool beam_hook(uint16_t adr, uint16_t *h_clock, uint16_t *v) {
-  if ((adr != 0x2118 && adr != 0x2119) || !g_snes) return false;
+  if (!g_snes) return false;
+  switch (adr) {
+  case 0x2118: case 0x2119: break;
+  case 0x2116: case 0x2117: case 0x2139: case 0x213a: if (!g_ppu_vram_read_gate) return false; break;
+  case 0x2138: case 0x213b: if (g_ppu_access_rule != 2) return false; break;
+  default: return false;
+  }
   *h_clock = g_snes->hPos; *v = g_snes->vPos;
   return true;
 }

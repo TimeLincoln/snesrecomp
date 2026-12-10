@@ -52,6 +52,7 @@ struct CorePpu {
   uint16_t interlace_line;     /* the execution model's ShapeScpuPoints.interlace_line (set by the board; configuration) */
   uint8_t access_rule;         /* the execution model's ShapeScpuPoints.ppu_access_rule (the leaf's g_ppu_access_rule at each access) */
   uint8_t hdma_vram_block;     /* the execution model's ShapeScpuPoints.ppu_hdma_vram_block (the leaf's g_ppu_hdma_vram_block at each access) */
+  uint8_t vram_read_gate;      /* the execution model's ShapeScpuPoints.ppu_vram_read_gate (the leaf's g_ppu_vram_read_gate at each access) */
   uint8_t power_inidisp;       /* the execution model's ShapeScpuPoints.ppu_power_inidisp (or'd into the leaf's INIDISP at power-on / reset) */
   uint8_t rendered;          /* the line `at` has had its state taken */
   void (*on_line)(void *ctx, CorePpu *p); void *on_line_ctx;   /* called when the frontier enters a line (p->at): the board plans the next line's events.
