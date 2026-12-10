@@ -180,13 +180,21 @@ static inline void apu_refreshReadSpecial(Apu* apu) {
 static inline void apu_resetWith(Apu* apu, uint8_t c01, uint8_t c2, uint8_t reset_cycles, const ApuExecModel* pm) {
   uint8_t keepRam[sizeof apu->ram], keepDsp[sizeof apu->dsp->ram];
   const bool keep = pm && pm->keep_memories;
-  if (keep) { memcpy(keepRam, apu->ram, sizeof keepRam); memcpy(keepDsp, apu->dsp->ram, sizeof keepDsp); }
+  DspClock keepClk;
+  if (keep) { memcpy(keepRam, apu->ram, sizeof keepRam); memcpy(keepDsp, apu->dsp->ram, sizeof keepDsp); keepClk = apu->dsp->clk; }
   apu->romReadable = true; // before resetting spc, because it reads reset vector from it
   apu->readSpecial = true;
   spc_reset(apu->spc);
   dsp_reset(apu->dsp);
   memset(apu->ram, 0, sizeof(apu->ram));
-  if (keep) { memcpy(apu->ram, keepRam, sizeof keepRam); memcpy(apu->dsp->ram, keepDsp, sizeof keepDsp); }
+  if (keep) {
+    memcpy(apu->ram, keepRam, sizeof keepRam); memcpy(apu->dsp->ram, keepDsp, sizeof keepDsp);
+    /* bsnes SPC_DSP::soft_reset (dsp/SPC_DSP.cpp:863-881): the registers and the voices' state stay, FLG = $E0 (the caller sets the mirror), and soft_reset_common
+     * re-initialises the noise, the echo history position, the every-other-sample flag, the echo offset, the phase and the counter */
+    apu->dsp->clk = keepClk;
+    DspClock *k = &apu->dsp->clk;
+    k->regs[0x6c] = 0xe0; k->noise = 0x4000; k->echoHistPos = 0; k->everyOther = 1; k->echoOff = 0; k->step = 0; k->counter = 0;
+  }
   if (pm) {
     if (pm->power_sp) apu->spc->sp = pm->power_sp;
     apu->spc->z = (pm->power_psw & 2) != 0;
