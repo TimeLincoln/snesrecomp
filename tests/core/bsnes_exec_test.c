@@ -790,7 +790,7 @@ static void test_ppuwin(const char *exec, const char *cost, unsigned d, unsigned
       const int bs = X(exec)->ppu_access_rule == 1;   /* rule 1: OAM at byte 0 / $0218, CGRAM at entry 0; rule 0 here (no beam hook in the rig): the CPU's addresses */
       const uint8_t *m = &r->b->wram[0x2000];
       const uint8_t want[10] = { bs ? 0x11 : 0x0d, bs ? 0x22 : 0x0c, bs ? 0x77 : 0x00,
-                                 bs ? 0x11 : 0x0b, bs ? 0x22 : 0x0a, bs ? 0x00 : 0x11, bs ? 0x00 : 0x22, bs ? 0x00 : 0x33, bs ? 0x00 : 0x44, bs ? 0x44 : 0x00 };
+                                 bs ? 0x11 : 0x0b, bs ? 0x22 : 0x0a, bs ? 0x00 : 0x11, bs ? 0x00 : 0x22, bs ? 0x00 : 0x33, bs ? (uint8_t)X(exec)->ppu_power_oam_y : 0x44, bs ? 0x44 : 0x00 };
       const uint8_t got[10] = { m[0], m[1], m[2], m[0x10], m[0x11], m[0x12], m[0x13], m[0x14], m[0x15], m[0x16] };
       static const char *const nm[10] = { "CGRAM read lo", "CGRAM read hi", "OAM read", "CGRAM 0 lo", "CGRAM 0 hi", "CGRAM 6 lo", "CGRAM 6 hi", "OAM $10 lo", "OAM $10 hi", "OAM high $18" };
       unsigned bad = 0;
