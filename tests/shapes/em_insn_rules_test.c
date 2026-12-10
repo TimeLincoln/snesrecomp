@@ -32,17 +32,22 @@ static void test_structure(void) {
   for (unsigned i = 0; k != ~0u && i < k; i++)
     if (rs[i]->id >= SCPU_R_IR_IDLE_AFTER && rs[i]->id < SCPU_R_IR_END) { n++; expect(rs[i]->cite && strlen(rs[i]->cite) > 20 && rs[i]->name && *rs[i]->name, "every instruction-behavior row has a name and a citation"); }
   expect(n == 3 + 3 + 4 + IR_INT_KINDS, "the base holds 3 R1 rows, 3 R2 rows (opcode mode, RMW opcodes, mode programs) and 4 + 4 switches");
-  unsigned fo = 0, fo_ok = 0, mo = 0, mo_ok = 0;
-  for (unsigned i = 0; i < f->nrules; i++) { const uint32_t id = f->rules[i].id; if (id >= SCPU_R_IR_IDLE_AFTER && id < SCPU_R_IR_END) { fo++; fo_ok += id == SCPU_R_IR_PLB_E_PULL; expect(f->rules[i].cite && strstr(f->rules[i].cite, "held"), "an fpga override of an instruction-behavior row is a held row"); } }
-  for (unsigned i = 0; i < m->nrules; i++) {
-    const uint32_t id = m->rules[i].id;
-    if (id < SCPU_R_IR_IDLE_AFTER || id >= SCPU_R_IR_END) continue;
-    mo++;
-    mo_ok += id == SCPU_R_IR_DPX_E_PTR || id == SCPU_R_IR_PLB_E_PULL || id == SCPU_R_IR_RMW_E_INTERNAL || id == SCPU_R_IR_ENTRY_ENDS_WAIT || id == SCPU_R_IR_INT_P + IR_INT_IRQ || id == SCPU_R_IR_INT_P + IR_INT_NMI;
-    expect(m->rules[i].cite && strlen(m->rules[i].cite) > 20, "an override has a citation");
+  /* every engine gives all 14 instruction-behavior rows itself (em_model.h); a row an engine took only by inheriting the bsnes base before em-neutral says so */
+  const DevExecUnit *us[3] = { b, f, m };
+  for (unsigned e = 0; e < 3; e++) {
+    unsigned own = 0, inh = 0;
+    for (unsigned i = 0; i < us[e]->nrules; i++) {
+      const uint32_t id = us[e]->rules[i].id;
+      if (id < SCPU_R_IR_IDLE_AFTER || id >= SCPU_R_IR_END) continue;
+      own++;
+      const char *c = us[e]->rules[i].cite;
+      expect(c && strlen(c) > 20, "an instruction-behavior row has a citation");
+      if (e && c && !strncmp(c, "inherited from the bsnes base before em-neutral; not verified for ", 66)) inh++;
+    }
+    expect(own == 3 + 3 + 4 + IR_INT_KINDS, "an engine gives 3 R1 rows, 3 R2 rows and 4 + 4 switches");
+    if (e == 1) expect(inh == 3 + 3 + 3 + 4, "fpga: 13 instruction-behavior rows taken from the bsnes base (all but plb_e_pull, held)");
+    if (e == 2) expect(inh == 3 + 3 + 2, "mesence: 8 instruction-behavior rows taken from the bsnes base (R1, R2, BRK, COP)");
   }
-  expect(fo == 1 && fo_ok == 1, "fpga overrides exactly plb_e_pull (held at the rule before the bsnes row); everything else it takes from the base");
-  expect(mo == 6 && mo_ok == 6, "mesence overrides exactly dpx_e_ptr, rmw_e_internal, entry_ends_wait, plb_e_pull (held) and the IRQ/NMI pushed P");
   /* R1: the base rows are 50 / 31 / 7 opcodes (insn-behavior.md R1) */
   unsigned a = 0, q = 0, e = 0;
   for (unsigned o = 0; o < 256; o++) { a += insn_rules_bsnes.idle_after[o] != 0; q += insn_rules_bsnes.idle_irq[o] != 0; e += insn_rules_bsnes.idle_end[o] != 0; }

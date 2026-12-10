@@ -115,8 +115,9 @@ static int slot_of(const ShapeModel *m) {
   for (unsigned d = 0; d < EM_DEV_COUNT && base && m != base; d++) {
     const int b = slot_of(base);
     if (b < 0) break;
-    s_unit[i][d].base = &s_unit[b][d];
-    s_cost[i][d].base = &s_cost[b][d];
+    s_cost[i][d].base = &s_cost[b][d];   /* the cost tables keep the bsnes base */
+    /* the execution-model units of the built-in engines are full (em_model.h): no base. A model registered without a unit of its own (a test's copy of a descriptor) is defined by the bsnes unit. */
+    if (!em_scpu_unit_for(m->name)) s_unit[i][d].base = &s_unit[b][d];
   }
   return (int)i;
 }
