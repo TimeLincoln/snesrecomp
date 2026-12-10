@@ -311,6 +311,11 @@ CoreRunSession *core_run_open(const uint8_t *rom, size_t len, const CoreRunOpts 
   if (o->capture && (!(ss->cap_rom = malloc(len ? len : 1)))) on_fail("capture: out of memory");
   else if (o->capture) { memcpy(ss->cap_rom, rom, len); ss->cap_len = len; }
   if (!session_build(ss, NULL, m)) { session_free(ss); return NULL; }
+  {   /* the port setup: the options', else the reference trace's script header, else a pad on both */
+    unsigned none[2] = { 0, 0 };
+    if (o->port[0] || o->port[1]) { if (!core_run_set_ports(ss, o->port[0], o->port[1])) { snprintf(r->fail, sizeof r->fail, "ports: each port is pad or none"); session_free(ss); return NULL; } }
+    else if (ss->rt && core_reftrace_ports(ss->rt, none)) core_board_set_ports(ss->b, none[0], none[1]);
+  }
   if (ss->rt) {   /* the run's pair, then the power-on images before the first instruction */
     char h[200];
     snprintf(h, sizeof h, "snesrecomp-newcore behavior=%s timing=%s interpreter=%s cart=%d sa1=%d", r->behavior, r->timing, r->interp, r->cart_type, ss->w != NULL);
@@ -389,6 +394,13 @@ int core_run_field(CoreRunSession *ss) {
   return !s_failed;
 }
 
+static int port_kind(const char *n) { return !n || !strcmp(n, "pad") ? 0 : !strcmp(n, "none") ? 1 : -1; }
+int core_run_set_ports(CoreRunSession *ss, const char *port1, const char *port2) {
+  const int a = port_kind(port1), b = port_kind(port2);
+  if (a < 0 || b < 0) return 0;
+  core_board_set_ports(ss->b, (unsigned)a, (unsigned)b);
+  return 1;
+}
 void core_run_set_input(CoreRunSession *ss, uint32_t inputs) {
   const uint16_t w[2] = { joypad_auto_read_word((uint16_t)(inputs & 0xfff)), joypad_auto_read_word((uint16_t)(inputs >> 12 & 0xfff)) };
   core_board_set_pads(ss->b, w, core_log_clock(&ss->c->log));
@@ -511,6 +523,7 @@ int core_run_main(int argc, char **argv, FILE *out) {
     else if (!strcmp(argv[i], "--log-head") && i + 1 < argc) o.log_head = (unsigned)strtoul(argv[++i], NULL, 10);
     else if (!strcmp(argv[i], "--model") && i + 1 < argc) o.model = argv[++i];
     else if (!strcmp(argv[i], "--module") && i + 1 < argc) module = argv[++i];
+    else if (!strcmp(argv[i], "--ports") && i + 2 < argc) { o.port[0] = argv[++i]; o.port[1] = argv[++i]; }
     else if (!strcmp(argv[i], "--blocks") && i + 1 < argc) o.merged = atoi(argv[++i]) != 0;
     else if (!strcmp(argv[i], "--trace")) o.trace = out;
     else if (!strcmp(argv[i], "--capture") && i + 1 < argc) o.capture = argv[++i];
@@ -629,6 +642,7 @@ int core_run_session_args(int *argc, char **argv, CoreRunHostArgs *a) {
     if (!strcmp(argv[i], "--new-core-run")) continue;
     if (!strcmp(argv[i], "--model") && i + 1 < *argc) a->model = argv[++i];
     else if (!strcmp(argv[i], "--module") && i + 1 < *argc) a->module = argv[++i];
+    else if (!strcmp(argv[i], "--ports") && i + 2 < *argc) { a->port[0] = argv[++i]; a->port[1] = argv[++i]; }
     else if (!strcmp(argv[i], "--blocks") && i + 1 < *argc) a->merged = atoi(argv[++i]) != 0;
     else argv[n++] = argv[i];
   }

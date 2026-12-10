@@ -58,6 +58,7 @@ typedef struct CoreRunOpts {
   unsigned frames;        /* fields to run */
   unsigned log_head;      /* S-CPU log entries to keep from the start (<= CORE_RUN_MAX_HEAD) */
   const char *model;      /* NULL: the selected model (the timing switches) */
+  const char *port[2];    /* the run's port setup, per port: NULL or "pad" (a standard pad), "none" (no device); CLI --ports A B. Unset: the ref-trace script's "ports" line, else pads */
   const CeModule *module; /* NULL: interpreted only; else the compiled tier where the module has an entry */
   int merged;             /* with a module: blocks entered at their head may publish merged (0: every member as an instruction) */
   FILE *trace;            /* NULL, or per field one line: "field F entries E log H wram H" */
@@ -126,6 +127,8 @@ int core_run_field(CoreRunSession *s);
  * Right A X L R from bit 0), turned into the serial order by the old runner's joypad_auto_read_word. Field N's auto-joypad read and its manual
  * latches take the word set before the core_run_field that runs field N. */
 void core_run_set_input(CoreRunSession *s, uint32_t inputs);
+/* The run's port setup (a run input; design: port-devices.md minimal step): each port "pad" or "none" (NULL = pad). 0 for another name. */
+int core_run_set_ports(CoreRunSession *s, const char *port1, const char *port2);
 /* Host audio: the APU leaf's S-DSP. Its output ring (dsp.h: dsp_available, dsp_peek, dsp_advance; stereo at the native 32040 Hz) fills as the
  * APU runs; each field end brings the APU to the S-CPU's clock, so after core_run_field the ring holds the field's samples (when drained: it
  * keeps the newest 8192 pairs' room and drops what does not fit). The old host's consumer (RtlRenderAudio) reads it. */
@@ -163,8 +166,8 @@ int core_run_main(int argc, char **argv, FILE *out);
  * --new-core-run; -1 otherwise (run as usual, or a session: core_run_session_args). */
 int core_run_if_asked(int argc, char **argv);
 /* The host's session switch: --new-core-run without --headless. When argv asks for one, its new-core options (--new-core-run, --model NAME,
- * --module PATH[:SYMBOL], --blocks 0|1) are taken out of argv (the rest stays, in order, for the host's parser) into `a`, and 1 is returned;
+ * --module PATH[:SYMBOL], --blocks 0|1, --ports A B) are taken out of argv (the rest stays, in order, for the host's parser) into `a`, and 1 is returned;
  * 0 otherwise (argv untouched). */
-typedef struct CoreRunHostArgs { const char *model, *module; int merged; } CoreRunHostArgs;
+typedef struct CoreRunHostArgs { const char *model, *module; int merged; const char *port[2]; } CoreRunHostArgs;
 int core_run_session_args(int *argc, char **argv, CoreRunHostArgs *a);
 #endif

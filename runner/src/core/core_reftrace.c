@@ -25,7 +25,7 @@ struct CoreRefTrace {
   CoreBus inner;
   uint64_t pic; int pic_valid;
   int read_mark; unsigned gframes;
-  RefStep *steps; size_t nsteps, next; uint16_t held[4]; int have_input, port2_none;
+  RefStep *steps; size_t nsteps, next; uint16_t held[4]; int have_input, port1_none, port2_none, ports_set;
   const char *wram, *sram, *iram;
   int anchored;                            /* records start at the anchor */
   uint64_t in_cycle;                       /* QM_EVENT_BIT mask of the halts counted into the cycle they end (core_reftrace_in_cycle) */
@@ -61,7 +61,7 @@ static int load_input(CoreRefTrace *t, const char *p) {
     char *c = strchr(ln, '#'); if (c) *c = 0;
     char *q = ln; while (*q == ' ' || *q == '\t') q++;
     if (!*q || *q == '\n' || *q == '\r') continue;
-    if (!strncmp(q, "ports", 5)) { char a[16] = "", b[16] = ""; sscanf(q + 5, "%15s %15s", a, b); t->port2_none = !strcmp(b, "none"); continue; }
+    if (!strncmp(q, "ports", 5)) { char a[16] = "", b[16] = ""; sscanf(q + 5, "%15s %15s", a, b); t->port1_none = !strcmp(a, "none"); t->port2_none = !strcmp(b, "none"); t->ports_set = 1; continue; }
     char *end; const long fr = strtol(q, &end, 10); if (end == q) continue; q = end;
     while (*q == ' ' || *q == '\t') q++;
     int pad = 0; if (q[0] >= '1' && q[0] <= '4' && q[1] == ':') { pad = q[0] - '1'; q += 2; }
@@ -153,7 +153,7 @@ void core_reftrace_poweron(CoreRefTrace *t, uint8_t *wram, size_t wram_size, uin
   load_image(t, t->wram, wram, wram_size, "wram");
   load_image(t, t->sram, sram, sram_size, sa1 ? "bwram" : "sram");
   if (sa1) load_image(t, t->iram, iram, iram_size, "iram");
-  if (t->have_input && t->port2_none) fprintf(t->dig, "H port2=none: the board keeps a pad on port 2 with no buttons (bits past the 16th read 1, not 0)\n");
+  if (t->have_input && (t->port1_none || t->port2_none)) fprintf(t->dig, "H ports %s %s: a port set to none has no device on the board (its data line reads 0)\n", t->port1_none ? "none" : "pad", t->port2_none ? "none" : "pad");
   fflush(t->dig);
 }
 
@@ -224,6 +224,11 @@ void core_reftrace_field(CoreRefTrace *t, const CoreRefMem *m, unsigned v, unsig
   advance(t, (long)t->gframes + 1);
   fflush(t->dig);
   if (t->str && t->field + 1 >= t->from + t->count) fflush(t->str);
+}
+int core_reftrace_ports(const CoreRefTrace *t, unsigned none[2]) {
+  if (!t->ports_set) return 0;
+  none[0] = (unsigned)t->port1_none; none[1] = (unsigned)t->port2_none;
+  return 1;
 }
 int core_reftrace_input(const CoreRefTrace *t, uint32_t *word) {
   if (!t->have_input) return 0;
