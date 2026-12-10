@@ -1042,6 +1042,7 @@ void core_board_set_pads(CoreBoard *b, const uint16_t word[2], uint64_t t) {
   if (b->ppu) joy_decide(b, t);
   b->joy_in[0] = word[0]; b->joy_in[1] = word[1];
 }
+void core_board_set_ports(CoreBoard *b, unsigned none1, unsigned none2) { b->port_none[0] = none1 != 0; b->port_none[1] = none2 != 0; }
 static int joy_busy(CoreBoard *b, uint64_t t) {
   joy_decide(b, t);
   return b->joy_start && (b->joy_en == 1 || joy_rule(b)->busy_any) && t >= b->joy_start && t < joy_end(b);

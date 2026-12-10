@@ -81,6 +81,7 @@ typedef struct CoreBoard {
   uint8_t joy_taken;         /* the running read's progress: it has taken the pads (its sample point is past); a serial read (ShapeAutoJoy.serial): the edges run */
   uint8_t joy_strobe;        /* $4016 bit 0 as written (the controllers' latch line, bsnes status.cpuLatch) */
   uint8_t joy_count[2];      /* per port: the pad's shift counter (bsnes Gamepad::counter; 16 and up: the pad returns 1) */
+  uint8_t port_none[2];      /* the run's port setup: 1 = no device on that port (core_board_set_ports) */
   uint16_t joy_latched[2];   /* per port: the buttons the pad took when its latch fell (bsnes Gamepad::latch), the serial order */
   struct CoreApu *apu;       /* $2140-$217F: the APU's ports on its link (NULL: open bus) */
   struct CoreSa1 *sa1;       /* the SA-1 board (CART_SA1): its registers, I-RAM, BW-RAM and ROM through the SA-1 participant (NULL: a plain board) */
@@ -124,6 +125,8 @@ void core_board_attach_sched(CoreBoard *b, struct CoreSched *s);
  * order (bit 15 = B, Y, Select, Start, Up, Down, Left, Right, A, X, L, bit 4 = R). A read or latch already due by t takes the buttons as they
  * were; later ones take these. */
 void core_board_set_pads(CoreBoard *b, const uint16_t word[2], uint64_t t);
+/* The run's port setup (a run input, not guest state): none[p] != 0 leaves port p+1 with no device (the empty-port device: its data line reads 0). Default: a pad on both. */
+void core_board_set_ports(CoreBoard *b, unsigned none1, unsigned none2);
 /* The SA-1 participant (core_sa1.h) of a CART_SA1 board: the S-CPU's accesses to its space go to it at their clock; its IRQ line is ORed into
  * the S-CPU's. */
 void core_board_attach_sa1(CoreBoard *b, struct CoreSa1 *w);
