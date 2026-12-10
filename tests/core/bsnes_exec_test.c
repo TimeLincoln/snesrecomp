@@ -783,10 +783,13 @@ static void test_ppuwin(const char *exec, const char *cost, unsigned d, unsigned
     CoreBeam b0, b1; core_ppu_beam_at(r->p, f->start, &b0); core_ppu_beam_at(r->p, l->end, &b1);
     const unsigned vd = core_ppu_vdisp(r->p);
     if (b0.line_start == b1.line_start && b0.v >= 1 && b0.v < vd && f->start - b0.line_start >= 100 && l->end - b0.line_start < 1090) {
-      const int bs = X(exec)->ppu_access_rule == 1;   /* rule 1: OAM at byte 0 / $0218, CGRAM at entry 0; rule 0 here (no beam hook in the rig): the CPU's addresses */
+      const unsigned rule = X(exec)->ppu_access_rule;
+      const int bs = rule == 1, me = rule == 2;   /* rule 1: OAM at byte 0 / $0218, CGRAM at entry 0; rule 2 (MesenCE): the CGRAM read at entry 0 (no layer enabled), the OAM read at the PPU's sprite address (not judged here:
+                                                   * ppu_display_reads_compiled_test checks it), writes at the CPU's addresses; rule 0: the CPU's addresses */
       const uint8_t *m = &r->b->wram[0x2000];
-      const uint8_t want[10] = { bs ? 0x11 : 0x0d, bs ? 0x22 : 0x0c, bs ? 0x77 : 0x00,
-                                 bs ? 0x11 : 0x0b, bs ? 0x22 : 0x0a, bs ? 0x00 : 0x11, bs ? 0x00 : 0x22, bs ? 0x00 : 0x33, bs ? 0x00 : 0x44, bs ? 0x44 : 0x00 };
+      uint8_t want[10] = { bs || me ? 0x11 : 0x0d, bs || me ? 0x22 : 0x0c, bs ? 0x77 : 0x00,
+                           bs ? 0x11 : 0x0b, bs ? 0x22 : 0x0a, bs ? 0x00 : 0x11, bs ? 0x00 : 0x22, bs ? 0x00 : 0x33, bs ? 0x00 : 0x44, bs ? 0x44 : 0x00 };
+      if (me) { want[0] = 0x0b; want[1] = 0x0a; want[2] = m[2]; }
       const uint8_t got[10] = { m[0], m[1], m[2], m[0x10], m[0x11], m[0x12], m[0x13], m[0x14], m[0x15], m[0x16] };
       static const char *const nm[10] = { "CGRAM read lo", "CGRAM read hi", "OAM read", "CGRAM 0 lo", "CGRAM 0 hi", "CGRAM 6 lo", "CGRAM 6 hi", "OAM $10 lo", "OAM $10 hi", "OAM high $18" };
       unsigned bad = 0;

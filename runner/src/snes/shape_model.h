@@ -122,7 +122,8 @@ typedef struct ShapeScpuPoints {
   int16_t irq_short_end_due; uint16_t irq_short_end_line; const char *irq_short_end_source;
   /* the interlace bit ($2133 bit 0) a field's length and short line follow is sampled as the beam enters line interlace_line (0: at the field's start) */
   uint16_t interlace_line; const char *interlace_line_source;
-  /* the PPU's OAM / CGRAM access rule while it displays (the leaf's g_ppu_access_rule): 0 the leaf's own (MesenCE's, behind the beam hook), 1 bsnes v115's fast PPU */
+  /* the PPU's OAM / CGRAM access rule while it displays (the leaf's g_ppu_access_rule): 0 the CPU's addresses (the old runner's leaf: its own MesenCE rule, behind its beam hook),
+   * 1 bsnes v115's fast PPU, 2 MesenCE's: a $2138 / $213B read takes the address the PPU is reading (the beam hook answers $2138 / $213B for it) */
   uint8_t ppu_access_rule; const char *ppu_access_rule_source;
   /* INIDISP at power-on and reset (the PPU leaf's inidisp after ppu_reset): bsnes v115 $80 (force blank), the others 0 (the leaf's own) */
   uint8_t ppu_power_inidisp; const char *ppu_power_inidisp_source;
@@ -131,6 +132,9 @@ typedef struct ShapeScpuPoints {
   /* the PPU's VRAM port gate while it displays (the leaf's g_ppu_hdma_vram_block): 1 = an HDMA write to $2118/$2119 is dropped as a CPU write is (the address still advances);
    * 0 = the leaf's own (HDMA writes are exempt) */
   uint8_t ppu_hdma_vram_block; const char *ppu_hdma_vram_block_source;
+  /* the PPU's VRAM read side while it displays (the leaf's g_ppu_vram_read_gate): 1 = with the display on and the beam on a visible line the read prefetch ($2116 / $2117 write)
+   * and the read buffer's reload ($2139 / $213A) load 0, not the VRAM word; 0 = they load it */
+  uint8_t ppu_vram_read_gate; const char *ppu_vram_read_gate_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {

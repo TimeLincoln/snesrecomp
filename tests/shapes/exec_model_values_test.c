@@ -60,7 +60,7 @@ static long field(const char *model, const char *f) {
   F("dma_unused_open", x->dma_unused_open); F("io_reads_keep_mdr", x->io_reads_keep_mdr); F("timeup_keep_len", x->timeup_keep_len);
   F("wrio_latch", x->wrio_latch); F("irq_lock", x->irq_lock); F("inidisp_oam_reset", x->inidisp_oam_reset);
   F("irq_short_end_due", x->irq_short_end_due); F("irq_short_end_line", x->irq_short_end_line); F("interlace_line", x->interlace_line);
-  F("ppu_access_rule", x->ppu_access_rule); F("ppu_power_inidisp", x->ppu_power_inidisp); F("apu_f1_drain", x->apu_f1_drain); F("ppu_hdma_vram_block", x->ppu_hdma_vram_block);
+  F("ppu_access_rule", x->ppu_access_rule); F("ppu_power_inidisp", x->ppu_power_inidisp); F("apu_f1_drain", x->apu_f1_drain); F("ppu_hdma_vram_block", x->ppu_hdma_vram_block); F("ppu_vram_read_gate", x->ppu_vram_read_gate);
 #undef F
   return -999;
 }
@@ -114,6 +114,7 @@ static const Row k_bsnes[] = {
   { "ppu_power_inidisp", 0x80, "ppu-fast/ppu.cpp:193 (io = {}), ppu.hpp:80 displayDisable = 1" },
   { "apu_f1_drain", 1, "smp/io.cpp:113-122 ($F1 bits 4/5: synchronizeCPU, then clear)" },
   { "ppu_hdma_vram_block", 1, "ppu-fast/io.cpp:31-32 writeVRAM (display on and vcounter < vdisp: return, any writer incl. HDMA)" },
+  { "ppu_vram_read_gate", 1, "ppu-fast/io.cpp:24-28 readVRAM (display on and vcounter < vdisp: 0), called by the $2116 / $2117 write :366-376 and the $2139 / $213A reads :117-133" },
 };
 static const Row k_mesence[] = {
   { "nmi_seen", 6, "MesenCE InternalRegisters.h:147-149 (SetNmiFlag at hClock 6), SnesCpu.Shared.h:317-337" },
@@ -144,9 +145,10 @@ static const Row k_mesence[] = {
   { "io_reads_keep_mdr", 0, HELD " (inventory MS6)" }, { "timeup_keep_len", 0, HELD " (MesenCE InternalRegisters.cpp:253-260)" },
   { "wrio_latch", 0, HELD }, { "irq_lock", 0, HELD }, { "inidisp_oam_reset", 0, HELD },
   { "irq_short_end_due", -1, "MesenCE InternalRegisters.h:151-170, SnesPpu.cpp:409 (HTIME 339 absent on the 1360-clock line)" },
-  { "interlace_line", 0, HELD }, { "ppu_access_rule", 0, "the leaf's MesenCE rule (SnesPpu GetOamAddress / CanAccessCgram, ppu.c)" },
+  { "interlace_line", 0, HELD }, { "ppu_access_rule", 2, "MesenCE SnesPpu.cpp:1781-1795 GetOamAddress + :1842-1858 $2138 (during display the PPU's sprite address), :1728-1735 CanAccessCgram + :1884-1902 $213B (88 <= H < 1096: InternalCgramAddress); was 0, the CPU's addresses (the new core had no beam hook for them)" },
   { "ppu_power_inidisp", 0, HELD }, { "apu_f1_drain", 0, HELD },
   { "ppu_hdma_vram_block", 1, "MesenCE SnesPpu.cpp:1737-1744 CanAccessVram (V-blank or forced blank only), :2159-2166 VMDATAL: any writer" },
+  { "ppu_vram_read_gate", 1, "MesenCE SnesPpu.cpp:1795-1800 UpdateVramReadBuffer (CanAccessVram ? vram : 0), called by $2116 / $2117 :2145-2157 and $2139 / $213A :1860-1882" },
 };
 static const Row k_fpga[] = {
   { "nmi_seen", 5, "facts/dma-fpga-sim.md \"NMI / $4212 / joypad\" (the flag 5 after VBLANK)" },
@@ -172,8 +174,9 @@ static const Row k_fpga[] = {
   { "power_dma", 0, HELD }, { "power_wrmpya", 0, HELD }, { "power_wrdiva", 0, HELD }, { "rdio_wrio", 0, HELD }, { "dma_unused_open", 0, HELD },
   { "io_reads_keep_mdr", 0, HELD }, { "timeup_keep_len", 0, HELD }, { "wrio_latch", 0, HELD }, { "irq_lock", 0, HELD }, { "inidisp_oam_reset", 0, HELD },
   { "irq_short_end_due", 0, HELD " (snes.c snes_irq_short_end_match)" }, { "irq_short_end_line", 241, HELD },
-  { "interlace_line", 0, HELD }, { "ppu_access_rule", 0, HELD }, { "ppu_power_inidisp", 0, HELD }, { "apu_f1_drain", 0, HELD },
+  { "interlace_line", 0, HELD }, { "ppu_access_rule", 0, "UNKNOWN, today's rule kept (the CPU's addresses): the RTL reads OAM / CGRAM at the PPU's scan / compose address during display (PPU.vhd:726-735, 1540-1541, 743-747, 363-364), the exact address and window are not measured (facts/ppu-fpga-sim.md: writes only) and not modeled" }, { "ppu_power_inidisp", 0, HELD }, { "apu_f1_drain", 0, HELD },
   { "ppu_hdma_vram_block", 1, "MiSTer rtl/PPU.vhd:775-779 (VRAM1_WRITE / VRAM2_WRITE only while NO_BLANK = '0', any writer)" },
+  { "ppu_vram_read_gate", 1, "MiSTer rtl/PPU.vhd:452-458 ($2116 / $2117 prefetch, 4 clocks after the write) and :648-663 ($2139 / $213A reload): VRAMDATA_Prefetch takes the VRAM word only while FORCE_BLANK or IN_VBL, else 0" },
 };
 
 /* the override file */
