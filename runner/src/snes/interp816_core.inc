@@ -8,8 +8,8 @@ static uint32_t I816_V(adrIdx)(Interp816* cpu, uint32_t* low) {
   uint8_t adr = interp816_readOpcode(cpu);
   if(cpu->dp & 0xff) { cpu->cyclesUsed++; interp816_idle(cpu); } // dpr not 0: 1 extra cycle
   interp816_idle(cpu); // indexing
-  uint32_t pl = interp816_dpAdr(cpu, adr + cpu->x), ph = interp816_dpAdr(cpu, adr + cpu->x + 1u);
-  if(cpu->e && (cpu->dp & 0xff)) ir_dpx_e_ptr(&I816_RULES, cpu->dp, adr, cpu->x, &pl, &ph);
+  uint32_t pl, ph;
+  ir_dpx_ptr(&I816_RULES, cpu->e, cpu->dp, adr, cpu->x, &pl, &ph);
   uint16_t pointer = interp816_readWord(cpu, pl, ph);
   *low = (cpu->db << 16) + pointer;
   return ((cpu->db << 16) + pointer + 1) & 0xffffff;
@@ -1925,7 +1925,7 @@ static int I816_V(runOpcode)(Interp816* cpu) {
   for(int i = 0; cpu->idle && i < I816_RULES.idle_after[opcode]; i++) {
     /* Pending now (an NMI, or an IRQ with I clear as it is before this opcode's effect): a request the caller raised
      * during the instruction's cycles. One raised before the instruction is taken instead of it (I816_V(runPending)). */
-    if(I816_RULES.idle_irq[opcode] && (cpu->nmiWanted || (!cpu->i && cpu->irqWanted)))
+    if(I816_RULES.idle_irq[opcode] && ir_irq_pending(cpu->nmiWanted, cpu->i, cpu->irqWanted))
       (void)interp816_read(cpu, ((uint32_t)cpu->k << 16) | cpu->pc);
     else
       interp816_idle(cpu);

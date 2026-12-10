@@ -32,15 +32,30 @@ typedef struct InsnRules {
   uint8_t int_p_and[IR_INT_KINDS], int_p_or[IR_INT_KINDS];   /* R3: the pushed P in emulation mode, per interrupt kind */
 } InsnRules;
 
-/* (dp,X) in emulation mode with D.l != 0: the addresses of the pointer's low and high byte for direct-page offset `adr` and index `x` (SCPU-18). Native mode and
- * D.l == 0 are the generic 6502 direct-page forms (ir_dpadr). */
-static inline void ir_dpx_e_ptr(const InsnRules *r, uint16_t dp, uint8_t adr, uint16_t x, uint32_t *pl, uint32_t *ph) {
-  *pl = (uint16_t)(dp + adr + x);
-  *ph = (uint16_t)(dp + adr + x + 1u);
-  if (r->dpx_e_ptr == IR_DPX_SUM16_PREV_PAGE && (*ph & 0xff) == 0) *ph = (uint16_t)(*ph - 0x100);
+/* direct page byte n (n may exceed 0xff: offset + index) of the original 6502 modes (dp,x dp,y (dp,x) (dp) (dp),y): in emulation mode with D.l == 0 the access wraps inside
+ * the page, otherwise in bank 0. The 65816's own modes ([dp], PEI) never wrap in the page. */
+static inline uint32_t ir_dpadr(bool e, uint16_t dp, uint32_t n) {
+  if (e && (dp & 0xff) == 0) return (uint32_t)(dp & 0xff00) | (n & 0xff);
+  return (dp + n) & 0xffff;
 }
+/* (dp,X): the addresses of the pointer's low and high byte for direct-page offset `adr` and index `x`. The generic 6502 form is ir_dpadr; emulation mode with D.l != 0 is the
+ * engine's dpx_e_ptr row (SCPU-18). `rule` is the row's value: the interpreter and the decoder pass it from their InsnRules (a constant of the compiled instance), the generated
+ * code passes the value the facts dump gave. */
+static inline void ir_dpx_ptr_rule(unsigned rule, bool e, uint16_t dp, uint8_t adr, uint16_t x, uint32_t *pl, uint32_t *ph) {
+  *pl = ir_dpadr(e, dp, adr + x);
+  *ph = ir_dpadr(e, dp, adr + x + 1u);
+  if (e && (dp & 0xff)) {
+    *pl = (uint16_t)(dp + adr + x);
+    *ph = (uint16_t)(dp + adr + x + 1u);
+    if (rule == IR_DPX_SUM16_PREV_PAGE && (*ph & 0xff) == 0) *ph = (uint16_t)(*ph - 0x100);
+  }
+}
+static inline void ir_dpx_ptr(const InsnRules *r, bool e, uint16_t dp, uint8_t adr, uint16_t x, uint32_t *pl, uint32_t *ph) { ir_dpx_ptr_rule(r->dpx_e_ptr, e, dp, adr, x, pl, ph); }
+/* an interrupt is pending for the idleIRQ read of PC: an NMI, or an IRQ with I clear */
+static inline bool ir_irq_pending(bool nmiWanted, bool i, bool irqWanted) { return nmiWanted || (!i && irqWanted); }
 /* the internal cycle of an 8-bit read-modify-write is a write of the old value back */
-static inline bool ir_rmw_dummy_write(const InsnRules *r, bool e) { return e && r->rmw_e_internal == IR_RMW_DUMMY_WRITE; }
+static inline bool ir_rmw_dummy_write_rule(unsigned rule, bool e) { return e && rule == IR_RMW_DUMMY_WRITE; }
+static inline bool ir_rmw_dummy_write(const InsnRules *r, bool e) { return ir_rmw_dummy_write_rule(r->rmw_e_internal, e); }
 /* the P byte pushed by an interrupt entry of `kind`; p is the flag byte as the CPU reads it */
 static inline uint8_t ir_int_p(const InsnRules *r, unsigned kind, bool e, uint8_t p) { return e ? (uint8_t)((p & r->int_p_and[kind]) | r->int_p_or[kind]) : p; }
 static inline bool ir_entry_ends_wait(const InsnRules *r) { return r->entry_ends_wait != 0; }

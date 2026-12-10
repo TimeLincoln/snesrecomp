@@ -41,14 +41,11 @@ static inline void ce_sample_irq(Interp816 *c, uint32_t next24) { if (c->irqWant
 /* interp816_runOpcode's idleIRQ rule for the implied two-cycle opcodes: the internal cycle is a read of PC (the byte after the opcode) when a request is up */
 static inline void ce_idle_irq(CeCtx *x, uint32_t pc_after_opcode24) {
   const Interp816 *c = x->cpu;
-  if (c->nmiWanted || (!c->i && c->irqWanted)) (void)ce_rd(x, pc_after_opcode24); else ce_idle(x);
+  if (ir_irq_pending(c->nmiWanted, c->i, c->irqWanted)) (void)ce_rd(x, pc_after_opcode24); else ce_idle(x);
 }
 
-/* direct page n of the 6502 forms: in emulation mode with DL == 0 inside the page, else bank 0 (interp816_dpAdr) */
-static inline uint32_t ce_dpadr(const Interp816 *c, int e, uint32_t n) {
-  if (e && (c->dp & 0xff) == 0) return (uint32_t)((c->dp & 0xff00) | (n & 0xff));
-  return (c->dp + n) & 0xffff;
-}
+/* direct page n of the 6502 forms (insn_rules.h, the interpreter's rule) */
+static inline uint32_t ce_dpadr(const Interp816 *c, int e, uint32_t n) { return ir_dpadr(e != 0, c->dp, n); }
 static inline void ce_dl_idle(CeCtx *x) { if (x->cpu->dp & 0xff) ce_idle(x); }
 
 /* ---- loads and ALU (value already read) ---- */

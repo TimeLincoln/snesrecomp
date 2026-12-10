@@ -102,6 +102,8 @@ void interp816_set_idle_handler(Interp816 *cpu, void (*idle)(void *mem)) {
  * InsnRules as a constant (I816_RULES). */
 
 static const Interp816Ops *interp816_select_ops(void);
+/* the rows of the engine a CPU runs (a CPU not yet initialized takes the variant the behavior axis names, as interp816_ops_of does on first use) */
+static inline const InsnRules *interp816_rules_of(const Interp816 *c) { return (c->ops ? c->ops : interp816_select_ops())->rules; }
 
 Interp816* interp816_init(void* mem, Interp816ReadHandler read, Interp816WriteHandler write) {
   Interp816* cpu = malloc(sizeof(Interp816));
@@ -578,13 +580,8 @@ static uint32_t interp816_adrImm(Interp816* cpu, uint32_t* low, bool xFlag) {
   return high;
 }
 
-/* Direct-page byte n (n may exceed 0xff: offset+index) of the original 6502 modes (dp,x dp,y (dp,x) (dp) (dp),y):
- * in emulation mode with DL == 0 the access wraps inside the page, otherwise in bank 0. The new modes ([dp], PEI)
- * never wrap in the page. */
-static inline uint32_t interp816_dpAdr(const Interp816* cpu, uint32_t n) {
-  if(cpu->e && (cpu->dp & 0xff) == 0) return (cpu->dp & 0xff00) | (n & 0xff);
-  return (cpu->dp + n) & 0xffff;
-}
+/* Direct-page byte n of the original 6502 modes: the shared rule (insn_rules.h ir_dpadr). */
+static inline uint32_t interp816_dpAdr(const Interp816* cpu, uint32_t n) { return ir_dpadr(cpu->e, cpu->dp, n); }
 
 static uint32_t interp816_adrDp(Interp816* cpu, uint32_t* low) {
   uint8_t adr = interp816_readOpcode(cpu);
@@ -815,8 +812,8 @@ bool interp816_decodeStart(const Interp816 *c, Interp816PeekFn peek, void *ctx, 
   }
   case D_IDX: {
     NEED(1); if (dl) d->extras |= INTERP816_X_DL;
-    uint32_t pl = interp816_dpAdr(c, b0 + c->x), ph = interp816_dpAdr(c, b0 + c->x + 1u);
-    if (c->e && dl) { pl = (uint16_t)(c->dp + b0 + c->x); ph = (uint16_t)(c->dp + b0 + c->x + 1u); }   /* bsnes v115 readDirect: the 16-bit sums (as the bsnes variant's adrIdx) */
+    uint32_t pl, ph;
+    ir_dpx_ptr(interp816_rules_of(c), c->e, c->dp, b0, c->x, &pl, &ph);   /* the engine's pointer rule (SCPU-18), the one the interpreter runs */
     uint16_t p;
     d->data[0].lo = pl; d->data[0].hi = ph;
     if (!decode_peek16(&x, pl, ph, &p)) return false;

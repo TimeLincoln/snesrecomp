@@ -47,12 +47,8 @@ static bool peek(void *ctx, uint32_t adr, uint8_t *out) {
     return true;
 }
 
-/* KNOWN FAILURE (insn-behavior.md step 1, the finding): the decoder has no engine input and predicts the bsnes form of an E-mode (dp,X) pointer; under mesence
- * the high byte of a pointer that straddles a page is read from the previous page. Counted apart, and required to occur; removed when the decoder reads the engine's rows. */
-#define KNOWN_FAIL_MESENCE_DPX 1
-
-static unsigned run_engine(const char *engine, unsigned *known) {
-    unsigned fail = 0, checks = 0, declined = 0;
+static unsigned run_engine(const char *engine) {
+    unsigned fail = 0, checks = 0, declined = 0, straddles = 0;
     setenv("SNESRECOMP_EXEC_MODEL", engine, 1);
     unsetenv("SNESRECOMP_TIMING_REF");
     const bool mesence = !strcmp(engine, "mesence");
@@ -94,6 +90,8 @@ static unsigned run_engine(const char *engine, unsigned *known) {
         if (!ok) { declined++; continue; }
         if (dop != op) { printf("FAIL op %02x: opcode %02x\n", op, dop); fail++; continue; }
 
+        /* coverage only: a (dp,X) pointer in E mode with D.l != 0 whose two bytes straddle a page (the engines differ there) */
+        straddles += e && (op & 0x1fu) == 1u && (start.dp & 0xff) && ((start.dp + r.code[1] + start.x) & 0xff) == 0xff;
         const int used = interp816_replayOpcode(cpu);
         checks++;
         const AotShape *s = aot_cycle_shape((uint8_t)op, e, m, x, d.extras);
@@ -115,7 +113,6 @@ static unsigned run_engine(const char *engine, unsigned *known) {
             if (writeback) internal = true;
             if ((out[i].kind == AOT_CY_INTERNAL) != internal || (!internal && out[i].read != (r.ev[i].type == EV_R)) ||
                 (out[i].addr & 0xffffffu) != (want & 0xffffffu)) {
-                if (KNOWN_FAIL_MESENCE_DPX && mesence && e && (op & 0x1fu) == 1u) { (*known)++; break; }
                 if (fail++ < 20) printf("FAIL op %02x mode %u cycle %u: decode %06x, interp816 %s%06x (extras %u dp %04x sp %04x)\n", op, mode, i,
                                         out[i].addr, internal ? "internal " : "", want, d.extras, dp, start.sp);
                 break;
@@ -135,16 +132,12 @@ static unsigned run_engine(const char *engine, unsigned *known) {
         r.blind = 0x80c001u; if (interp816_decodeStart(cpu, peek, &r, &o, &d)) { printf("FAIL: unpeekable operand accepted\n"); fail++; }
         r.blind = 0x80c000u; if (interp816_decodeStart(cpu, peek, &r, &o, &d)) { printf("FAIL: unpeekable opcode accepted\n"); fail++; }
     }
-    printf("decode_start (%s): %u instructions checked, %u declined, %u failures\n", engine, checks, declined, fail);
+    printf("decode_start (%s): %u instructions checked, %u declined, %u (dp,X) page straddles, %u failures\n", engine, checks, declined, straddles, fail);
+    if (!straddles) { printf("FAIL: the page-straddling (dp,X) case was not generated\n"); fail++; }
     return fail;
 }
 
 int main(void) {
-    unsigned known = 0, fail = run_engine("bsnes", &known);
-    fail += run_engine("mesence", &known);
-    if (KNOWN_FAIL_MESENCE_DPX) {
-        printf("decode_start: known failures (mesence E-mode (dp,X) page straddle, decoder has no engine input): %u\n", known);
-        if (!known) { printf("FAIL: the known mesence (dp,X) failure no longer occurs: remove KNOWN_FAIL_MESENCE_DPX\n"); fail++; }
-    }
+    const unsigned fail = run_engine("bsnes") + run_engine("mesence");
     return fail ? 1 : 0;
 }
