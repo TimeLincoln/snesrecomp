@@ -73,6 +73,9 @@ int shape_model_idle_reads_pc(const ShapeModel *m, QmKind kind) {
 int shape_model_halt_in_cycle(const ShapeModel *m, QmKind kind) {
   return kind >= QM_EVENT_FIRST && kind <= QM_EVENT_LAST && (m->halts_in_cycle & QM_EVENT_BIT(kind)) != 0;
 }
+int shape_model_halt_after_sample(const ShapeModel *m, QmKind kind) {
+  return kind >= QM_EVENT_FIRST && kind <= QM_EVENT_LAST && (m->halts_after_sample & QM_EVENT_BIT(kind)) != 0;
+}
 int shape_model_halt_locks(const ShapeModel *m, QmKind kind) {
   for (unsigned i = 0; i < m->nrules; i++) if (m->rules[i].event_kind == kind && (m->rules[i].checks & SHP_LOCKS_START)) return 1;
   return 0;

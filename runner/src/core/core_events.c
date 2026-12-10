@@ -33,7 +33,10 @@ void core_halt_init(CoreHaltEvent *e, QmKind kind, const QmParticipant *device, 
 }
 
 void core_halt_lock_from_model(CoreHaltEvent *e, const ShapeModel *m) { if (m && shape_model_halt_locks(m, qm_kind(&e->h.ev.base))) e->h.ev.base.flags |= QM_F_LOCKS_START; }
-void core_halt_in_cycle_from_model(CoreHaltEvent *e, const ShapeModel *m) { if (m && shape_model_halt_in_cycle(m, qm_kind(&e->h.ev.base))) e->h.ev.base.flags |= QM_F_IN_CYCLE; }
+void core_halt_in_cycle_from_model(CoreHaltEvent *e, const ShapeModel *m) {
+  if (m && shape_model_halt_in_cycle(m, qm_kind(&e->h.ev.base))) e->h.ev.base.flags |= QM_F_IN_CYCLE;
+  if (m && shape_model_halt_after_sample(m, qm_kind(&e->h.ev.base))) e->h.ev.base.flags |= QM_F_AFTER_SAMPLE;
+}
 
 /* ---- interrupts ---- */
 static void irq_apply(QmEvent *ev, QmSink *sink) {

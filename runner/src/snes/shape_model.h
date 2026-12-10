@@ -161,6 +161,13 @@ typedef struct ShapeScpuPoints {
   /* a refresh and a general DMA that land at the same cycle (bsnes v115 cpu/timing.cpp:52-62, :161-201): 1 = the refresh due inside that cycle runs first (it is part of the cycle, the DMA runs at the
    * next cycle's dmaEdge, after it); 0 = the events run in due order (the DMA first, the refresh inside it; held for the other engines) */
   uint8_t refresh_before_dma; const char *refresh_before_dma_source;
+  /* a refresh due inside a write cycle (the cycle's steps run it before the write's bus access: bsnes v115 cpu/timing.cpp:52-62, memory.cpp write()): 1 = the write's access clock follows the refresh
+   * (the walk places the QM_EDGE_BEFORE_ACCESS end row); 0 = the end row is not used (held for the other engines) */
+  uint8_t refresh_before_write; const char *refresh_before_write_source;
+  /* the S-DSP echo output stage (bsnes v115 dsp/SPC_DSP.cpp:683-690): 1 = each volume product is cast to int16 before the sum; 0 = the leaf's own (held for the other engines) */
+  uint8_t apu_echo_int16; const char *apu_echo_int16_source;
+  /* the SA-1 timer's HCR / VCR latch ($2302 read): 1 = the counters at the read's cycle inside the instruction (bsnes v115 sa1/io.cpp:44-49); 0 = at the instruction's start (the leaf's own, held) */
+  uint8_t sa1_hcr_at_read; const char *sa1_hcr_at_read_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {
@@ -187,6 +194,10 @@ typedef struct ShapeModel {
   uint64_t halts_in_cycle;
   const char *halts_in_cycle_source;
   const ShapeScpuPoints *scpu;  /* the S-CPU's beam points (execution model; above); NULL: the S-CPU event table's rows (a model registered without them) */
+  /* Execution model: the QM_EVENT_BIT()s of the halt kinds that run at a cycle start AFTER that cycle's interrupt sample (bsnes: lastCycle() precedes the access, the DMA
+   * runs in dmaEdge() inside it): an interrupt due inside such a halt is not taken at the sample of the cycle the halt landed at. The event creator sets QM_F_AFTER_SAMPLE. */
+  uint64_t halts_after_sample;
+  const char *halts_after_sample_source;
 } ShapeModel;
 /* The model is experimental: built from a third-party emulator's source (user, 2026-12-08), referee = that emulator, not verified against hardware. */
 #define SHM_F_EXPERIMENTAL 0x1u
@@ -212,6 +223,7 @@ int shape_switch_on(const char *name);            /* an on/off switch read throu
 /* Does the model turn the last cycle of the idleIRQ opcodes into a read of PC when an interrupt of `kind` is pending (its UNIT_END rule has SHP_IDLE_READS_PC)? */
 int shape_model_idle_reads_pc(const ShapeModel *m, QmKind kind);
 /* Does a halt of `kind` lock the cycle start it lands at (its rule has SHP_LOCKS_START)? */
+int shape_model_halt_after_sample(const ShapeModel *m, QmKind kind);   /* the kind is in m->halts_after_sample (pass the EXECUTION model) */
 int shape_model_halt_in_cycle(const ShapeModel *m, QmKind kind);   /* the kind is in m->halts_in_cycle (pass the EXECUTION model) */
 int shape_model_halt_locks(const ShapeModel *m, QmKind kind);
 /* The S-CPU points of an execution model: its own, or the default model's (bsnes) for a model registered without them. */

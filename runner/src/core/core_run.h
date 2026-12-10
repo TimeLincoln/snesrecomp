@@ -156,6 +156,11 @@ struct SaveLoadInfo;
 int core_run_save_state(CoreRunSession *s, struct SaveLoadInfo *sli);
 int core_run_load_state(CoreRunSession *s, struct SaveLoadInfo *sli);
 
+/* The board's soft reset (SCPU-03, bsnes System::power(reset), sfc/system/system.cpp:176, cpu/cpu.cpp:51-56,95,119-120), between fields: every participant is built again
+ * under the run's pair and starts from the power-on entry (the counters restart: beam 0,0; the S-CPU's reset entry), keeping the memories the execution model's
+ * reset_keeps_memories row names (WRAM, VRAM / CGRAM / OAM, ARAM and the DSP registers, cartridge RAM). 1: done; 0: a core_fail. */
+int core_run_soft_reset(CoreRunSession *s);
+
 /* A compiled module (CLI --module PATH[:SYMBOL], default symbol ce_module): dlopen'd, its CeModule checked for CE_ABI. NULL on failure (the
  * reason in err); *handle is for core_run_unload_module. */
 const CeModule *core_run_load_module(const char *spec, void **handle, char *err, size_t errn);

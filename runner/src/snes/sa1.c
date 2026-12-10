@@ -386,6 +386,7 @@ struct Sa1 {
   Sa1Loop loop;
   /* Compiled SA-1 code (sa1_compiled.inc, designs/sa1-compile.md): NULL when none is linked. Not saved. */
   Sa1C *comp;
+  uint8_t hcr_at_read;   /* the execution model's sa1_hcr_at_read (sa1_dev_set_hcr_at_read); 0: $2302 latches the counters of the instruction's start */
   uint8_t iram_open;   /* the execution model's sa1_iram_protect = 0 (set by the new core only: sa1_dev_set_iram_protect); 0 = SIWP / CIWP gate the writes */
 #ifdef SNESRECOMP_NEW_CORE
   /* The new core's device interface (sa1_dev.h): the behavior variant chosen by core_sa1 and the state only a non-bsnes variant keeps (saved by
@@ -1784,8 +1785,13 @@ static uint8_t io_read_sa1(Sa1 *sa1, uint16_t address) {
           | (sa1->io.sa1_irq_flag ? 0x80 : 0));
     case 0x2302:
       sa1->writes++;
-      sa1->io.latched_h_count = (uint16_t)(sa1->h_counter >> 2);
-      sa1->io.latched_v_count = sa1->v_counter;
+      {   /* the counters at the read's cycle (bsnes sa1/io.cpp:44-49, memory.cpp read(): the cycle's step(), then readIOSA1): the timer is advanced
+           * per instruction, so a read inside one adds the clocks the instruction has run to the end of this access */
+        const uint64_t ahead = sa1->hcr_at_read && sa1->ev_running && sa1_timing() != SA1_TIMING_HYBRID ? sa1->ev_clock - sa1->step.start : 0;
+        const uint64_t hp = sa1->io.timer_linear ? 2048 : 1364, vp = sa1->io.timer_linear ? 512 : 262, total = sa1->h_counter + ahead;
+        sa1->io.latched_h_count = (uint16_t)((total % hp) >> 2);
+        sa1->io.latched_v_count = (uint16_t)((sa1->v_counter + total / hp) % vp);
+      }
       return (uint8_t)sa1->io.latched_h_count;
     case 0x2303: return (uint8_t)(sa1->io.latched_h_count >> 8);
     case 0x2304: return (uint8_t)sa1->io.latched_v_count;
@@ -4447,6 +4453,7 @@ void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
   }
 }
 
+void sa1_dev_set_hcr_at_read(Sa1 *sa1, int on) { sa1->hcr_at_read = on ? 1 : 0; }
 #ifdef SNESRECOMP_NEW_CORE
 /* ---- the device interface of the new core (sa1_dev.h): thin wrappers over the functions above; compiled only with the new core ---- */
 #include "sa1_dev.h"

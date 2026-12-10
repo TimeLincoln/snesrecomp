@@ -45,11 +45,15 @@ static const ShapeScpuPoints k_mesence_scpu = {
   1, "mesence: MesenCE Sa1.cpp:34-35,174,299,358 (SIWP / CIWP, cleared on a CCNT reset) and the I-RAM handlers: a write to a protected page is dropped (the leaf's rule, held)",
   0, "mesence: MesenCE SpcTimer.h:45-52, Spc.cpp:307-322: every timer resets on the enable's rising edge only (inventory APU-12)",
   0, "mesence: the leaf's own (the S-DSP runs through the cycles before the access's own); held, not taken from MesenCE for this row (inventory APU-14)",
-  0, "mesence: events in due order; held (the board already lands the refresh first here: tests/core/dma_refresh_order_test.c)" };
+  0, "mesence: events in due order; held (the board already lands the refresh first here: tests/core/dma_refresh_order_test.c)",
+  0, "mesence: held (the walk does not use the end row for MesenCE)",
+  0, "mesence: held (the leaf's own: no cast)",
+  0, "mesence: held (the counters of the instruction's start, the leaf's own)" };
 
 static ShapeModel k_mesence = { "mesence", NULL, 0, 0, NULL, 0,
                          "experimental; referee: MesenCE (nesdev-org/MesenCE 7756516, Core/SNES/, behavior only, never copied). Built from MesenCE's source, not verified against hardware, "
                          "bsnes or the fpga core; every difference from bsnes is a behavior override or timing data, listed in facts/mesence-conformance.md",
                          0, SHM_F_EXPERIMENTAL, "MesenCE", NULL, 0, 0 /* dummy_write_starts */, 0 /* stop_clocks */, 0 /* stop_blocked: all from the S-CPU cost table and unit (em_scpu.h) */,
                          &k_mesence_reset,
-                         QM_EVENT_BIT(QM_EVENT_HALT_REFRESH), "MesenCE SnesMemoryManager.cpp:206-242: the refresh fires in the 2-clock Exec of the access in progress (part of that access), after the interrupt sample at its cycle start (SnesCpu.Shared.h:317-345)", &k_mesence_scpu };
+                         QM_EVENT_BIT(QM_EVENT_HALT_REFRESH), "MesenCE SnesMemoryManager.cpp:206-242: the refresh fires in the 2-clock Exec of the access in progress (part of that access), after the interrupt sample at its cycle start (SnesCpu.Shared.h:317-345)", &k_mesence_scpu,
+                         0, "mesence: held (value not set; MesenCE locks the start a DMA landed at: SHP_LOCK_*, inventory SCPU-31)" };

@@ -91,6 +91,7 @@ typedef struct DspClock {
 
 struct Dsp {
   uint8_t *apu_ram;
+  uint8_t echoCast16;   /* ApuExecModel.echo_int16: the echo output stage casts each volume product to int16 (configuration, not state; 0: the leaf's own) */
   // Host publication policy, outside the guest snapshot. Speculation still
   // executes every DSP cycle but must never enter the live consumer queue.
   bool suppressOutput;

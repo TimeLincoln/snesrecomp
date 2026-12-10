@@ -127,6 +127,7 @@ typedef enum QmShapeClass { QM_SHAPE_INSN = 0, QM_SHAPE_DMA, QM_SHAPE_HALT, QM_S
                                    * the rows of the kind in bits 8..15 (0: its own kind) */
 #define QM_F_KEEPS_AGE 8u         /* QmBase.flags of a halt: its request keeps its age across the in-cycle halts (QM_F_IN_CYCLE) inserted into the unit after it was made: those do not
                                    * move its clamp to the cursor (ShapeScpuPoints.refresh_before_dma: a DMA the refresh in its first cycle delays is still that old at the cycle's end) */
+#define QM_F_AFTER_SAMPLE 16u     /* QmBase.flags of a halt: it runs at a cycle start AFTER that cycle's interrupt sample (ShapeModel.halts_after_sample of the run's execution model): an interrupt sample at the start where it landed does not move for it, and an interrupt due inside it is not taken at that sample */
 #define QM_F_LAND_KIND(k) ((uint16_t)((unsigned)(k) << 8))
 #define QM_F_LAND_KIND_OF(flags) (((unsigned)(flags) >> 8) & 0xffu)
 static inline int qm_is_interrupt_kind(unsigned k) { return k == QM_EVENT_IRQ || k == QM_EVENT_NMI || k == QM_EVENT_NMI_ENABLE; }
