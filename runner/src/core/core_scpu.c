@@ -220,6 +220,7 @@ int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const
       if (i >= pre.ncyc || pre.cyc[i].type != type[i] || pre.cyc[i].addr != addr[i] || pre.cyc[i].len != len[i]) { core_fail("S-CPU: the cycles of a published prefix changed"); return 0; }
     u->insn.unit.published = kept.published; u->insn.unit.inserted = kept.inserted; u->insn.unit.resume_pos = kept.resume_pos;
     u->insn.unit.nlock = kept.nlock; memcpy(u->insn.unit.lock_at, kept.lock_at, sizeof kept.lock_at);
+    u->insn.unit.nin = kept.nin; memcpy(u->insn.unit.in_at, kept.in_at, sizeof kept.in_at); memcpy(u->insn.unit.in_len, kept.in_len, sizeof kept.in_len);
     u->insn.unit.prev_cycle_len = kept.prev_cycle_len;
   }
   c->prev_cycle_len = n ? len[n - 1] : 0;
@@ -372,6 +373,7 @@ static int unit_upto(CoreScpu *c, CoreInsnUnit *u, unsigned k, uint64_t *at, uin
   if (c->prefix) {
     u->insn.unit.published = kept.published; u->insn.unit.inserted = kept.inserted; u->insn.unit.resume_pos = kept.resume_pos;
     u->insn.unit.nlock = kept.nlock; memcpy(u->insn.unit.lock_at, kept.lock_at, sizeof kept.lock_at);
+    u->insn.unit.nin = kept.nin; memcpy(u->insn.unit.in_at, kept.in_at, sizeof kept.in_at); memcpy(u->insn.unit.in_len, kept.in_len, sizeof kept.in_len);
   }
   return 1;
 }
@@ -402,8 +404,13 @@ static uint64_t walk(CoreScpu *c, unsigned k, uint32_t point, unsigned *moving) 
     { unsigned d = 0; while (d < ndone && done[d] != ev) d++; if (d < ndone) { i++; continue; } }
     uint64_t edge = qm_event_find_edge(q, ev, ev->base.start);
     if (edge == QM_NO_EDGE) { if (qm_is_interrupt_kind(qm_kind(&ev->base))) { i++; continue; } break; }
-    QmEvent *first = qm_source_reorder(q, &rsrc, ev, &edge);
-    if (first) { ev = first; if (!dry && ndone < 4) done[ndone++] = first; }
+    uint64_t redge = edge;
+    QmEvent *first = qm_source_reorder(q, &rsrc, ev, &redge);
+    if (first) {   /* not dry: the refresh stays pending, so it is taken once (done), then the DMA behind it */
+      unsigned d = 0; while (d < ndone && done[d] != first) d++;
+      if (d < ndone) first = NULL;
+      else { ev = first; edge = redge; if (!dry && ndone < 4) done[ndone++] = first; }
+    }
     const QmKind kind = qm_kind(&ev->base);
     const uint64_t pt = c->step_start + q->inserted + at + point;
     if (!lands_before(edge, pt, point, lenk)) break;
@@ -425,6 +432,7 @@ static uint64_t walk(CoreScpu *c, unsigned k, uint32_t point, unsigned *moving) 
       qm_place(&ev->base, s0, l0);
       if (!first) i++;
     }
+    if ((ev->base.flags & QM_F_IN_CYCLE) && q->nin < 8) { q->in_at[q->nin] = (uint32_t)q->published; q->in_len[q->nin++] = (uint32_t)len; }   /* as qm_unit_insert_default (the aged clamp) */
     q->inserted += len;
     if (halt_moves_bytes(kind)) (*moving)++;
     if (CORE_CHECK && halt) note_prediction(c, kind, due, edge, len);

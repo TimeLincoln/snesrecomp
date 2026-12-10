@@ -218,11 +218,11 @@ static inline void apu_resetWith(Apu* apu, uint8_t c01, uint8_t c2, uint8_t rese
 
 void apu_reset(Apu* apu) {
   /* The prescaler's first tick comes timer_phase cycles before the period ends: stage 1 is high for the last half of
-   * each 128 (16) cycle period and the tick is its falling edge. bsnes' timeline puts the power-on phase two cycles after
-   * the period (-1; test_timer_speed3's wait-state rows); the FPGA core's counter is one cycle before it (1). See
+   * each 128 (16) cycle period and the tick is its falling edge. bsnes' timeline puts the first pulse at the end of step 127 (2; bsnes v115
+   * smp/timing.cpp:48-78, probe p4/tm: the table row apu_timing.c); the FPGA core's counter is one cycle before it (1). See
    * docs/TIMING_REFERENCE.md. The old core's switches; the new core gives the run's model (apu_reset_model). */
   const char *tp = getenv("SNESRECOMP_SPC_TIMER_PHASE");
-  int timer_phase = tp ? atoi(tp) : (apu_accessCycles() ? (snes_timing_ref() == SNES_TIMING_REF_FPGA ? 1 : -1) : 0);
+  int timer_phase = tp ? atoi(tp) : (apu_accessCycles() ? (snes_timing_ref() == SNES_TIMING_REF_FPGA ? 1 : 2) : 0);
   /* Access-exact timing: bsnes runs the IPL's first instruction from cycle 0
    * (its $F4 poll then starts on cycle 2404); MesenCE has it land on cycle
    * 2407, which a 3-cycle reset gives this core. */

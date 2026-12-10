@@ -157,7 +157,7 @@ int main(int argc, char **argv) {
   }
   CHECK(diff == 2 && b->hash != f->hash);
   printf("apu events hash bsnes %016llx fpga %016llx\n", (unsigned long long)b->hash, (unsigned long long)f->hash);
-  CHECK(b->hash == 0xaf4bf3ea8bff52abull && f->hash == 0x8cb8bab0b0e5a767ull);   /* pinned */
+  CHECK(b->hash == 0xad412a2b241dd313ull && f->hash == 0x8cb8bab0b0e5a767ull);   /* pinned */
   printf("apu timing [%s]: %d checks PASS\n", name, g_checks);
   return 0;
 }
