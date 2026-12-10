@@ -174,6 +174,8 @@ typedef struct ShapeScpuPoints {
   uint8_t apu_echo_int16; const char *apu_echo_int16_source;
   /* the SA-1 timer's HCR / VCR latch ($2302 read): 1 = the counters at the read's cycle inside the instruction (bsnes v115 sa1/io.cpp:44-49); 0 = at the instruction's start (the leaf's own, held) */
   uint8_t sa1_hcr_at_read; const char *sa1_hcr_at_read_source;
+  /* the SA-1's interrupt poll (bsnes v115 sa1/sa1.cpp:57-82 lastCycle()): 1 = with the registers as they are at the start of the instruction's last cycle (a write of the S-CPU landing later waits an instruction); 0 = after the instruction (held) */
+  uint8_t sa1_irq_poll_at_last_cycle; const char *sa1_irq_poll_at_last_cycle_source;
   /* a DMA / HDMA transfer's A-bus address (bsnes v115 cpu/dma.cpp:97, 152, 162, 166: cpu.r.mar = addressA) is the S-CPU address the SA-1's ROM conflict test reads (sa1/rom.cpp:1-7): 1 = the DMA publishes each byte's
    * address to the SA-1 wrapper; 0 = the DMA entries carry none (held for the other engines) */
   uint8_t dma_sets_mar; const char *dma_sets_mar_source;

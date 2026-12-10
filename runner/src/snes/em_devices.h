@@ -117,6 +117,9 @@ static const DevEmRule em_sa1_rules_bsnes[] = {
   EM_RULE_VALUE(SA1_R_HCR_AT_READ, 1, "sa1_hcr_at_read",
     "bsnes v115 sa1/io.cpp:44-49 (HCR read latches status.hcounter), sa1/memory.cpp read(): the cycle's step() runs before readIOSA1; "
     "inventory SA1-12"),
+  EM_RULE_VALUE(SA1_R_IRQ_POLL_AT_LAST_CYCLE, 1, "sa1_irq_poll_at_last_cycle",
+    "bsnes v115 sa1/sa1.cpp:57-82 lastCycle() sets interruptPending from the registers as they are when the instruction's last cycle starts (the wdc65816 instructions call "
+    "lastCycle() before the last read / write / idle); sa1.cpp:35-39 main() takes it before the next instruction"),
 };
 
 static const DevExecUnit em_dma_unit_bsnes = { EM_DEV_DMA, "bsnes", NULL, em_dma_rules_bsnes, sizeof em_dma_rules_bsnes / sizeof em_dma_rules_bsnes[0], NULL };
@@ -191,6 +194,8 @@ static const DevEmRule em_sa1_rules_fpga[] = {
     "fpga: SNES_MiSTer rtl/SA1.vhd:629-630 gates the I-RAM write by the write-protect bit of its 256-byte page (the leaf's rule, held)"),
   EM_RULE_VALUE(SA1_R_HCR_AT_READ, 0, "sa1_hcr_at_read",
     "fpga: held (no SA-1 measurement)"),
+  EM_RULE_VALUE(SA1_R_IRQ_POLL_AT_LAST_CYCLE, 0, "sa1_irq_poll_at_last_cycle",
+    "fpga: held (the poll after the instruction, with the registers its writes left)"),
 };
 
 static const DevExecUnit em_dma_unit_fpga = { EM_DEV_DMA, "fpga", NULL, em_dma_rules_fpga, sizeof em_dma_rules_fpga / sizeof em_dma_rules_fpga[0], NULL };
@@ -269,6 +274,8 @@ static const DevEmRule em_sa1_rules_mesence[] = {
     "page is dropped (the leaf's rule, held)"),
   EM_RULE_VALUE(SA1_R_HCR_AT_READ, 0, "sa1_hcr_at_read",
     "mesence: held (the counters of the instruction's start, the leaf's own)"),
+  EM_RULE_VALUE(SA1_R_IRQ_POLL_AT_LAST_CYCLE, 0, "sa1_irq_poll_at_last_cycle",
+    "mesence: held (the poll after the instruction, with the registers its writes left)"),
 };
 
 static const DevExecUnit em_dma_unit_mesence = { EM_DEV_DMA, "mesence", NULL, em_dma_rules_mesence, sizeof em_dma_rules_mesence / sizeof em_dma_rules_mesence[0], NULL };

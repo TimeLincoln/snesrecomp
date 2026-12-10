@@ -26,7 +26,10 @@ static void apply_irq(void *ctx, const CoreLinkEntry *e) {
 static void apply_cpu_write(void *ctx, const CoreLinkEntry *e) {
   CoreSa1 *w = ctx;
   const int held = sa1_dev_held(w->sa1);
-  if (core_log_clock(&w->log) < e->time) w->writes_early++;
+  if (core_log_clock(&w->log) < e->time) {
+    w->writes_early++;
+    if (w->poll_last && w->pre_time <= core_log_clock(&w->log)) { w->pre_state = sa1_dev_poll_state(w->sa1); w->pre_time = e->time; }   /* the state the SA-1's polls before this write's time see */
+  }
   sa1_dev_set_clock(w->sa1, e->time);
   sa1_dev_cpu_write(w->sa1, (uint8_t)(e->aux >> 16), (uint16_t)e->aux, (uint8_t)e->value);
   if (held && !sa1_dev_held(w->sa1) && e->time > w->release_at) w->release_at = e->time;
@@ -291,6 +294,14 @@ static void rec_add(CoreSa1 *w, uint8_t type, uint32_t addr) {
   if (w->nrec < CORE_SA1_MAX_CYCLES + 8) { w->rec[w->nrec].type = type; w->rec[w->nrec].addr = addr; }
   w->nrec++;
 }
+static int samples_i_before(uint8_t op);
+/* sa1_irq_poll_at_last_cycle: bsnes lastCycle() polls before the instruction's last cycle, so a write of the S-CPU landing after that cycle's start is not seen (the write may be
+ * applied ahead of the SA-1's clock: the state before it is kept) */
+static void early_poll(CoreSa1 *w, unsigned k) {
+  if (!w->poll_last || w->in_entry || w->npred == 0 || k + 1 != w->npred) return;
+  const unsigned ii = samples_i_before(w->cur_op) ? w->cur_ibefore : w->cpu->i;
+  w->early_poll = w->pre_time > access_start(w, k) ? sa1_dev_poll_from(w->pre_state, ii) : sa1_dev_poll(w->sa1, ii);
+}
 static uint8_t rec_read(void *mem, uint32_t a) {
   CoreSa1 *w = mem;
   a &= 0xffffffu;
@@ -299,6 +310,7 @@ static uint8_t rec_read(void *mem, uint32_t a) {
   const unsigned k = w->nrec;
   rec_add(w, CORE_ACC_READ, a);
   if (w->in_entry && k == 0) return 0;   /* the entry's read of PC: no value taken, no effect (interp816 drops it) */
+  early_poll(w, k);
   deliver(w, access_end(w, k));          /* the S-CPU's writes by the access's clock are seen */
   sa1_dev_set_clock(w->sa1, access_end(w, k));
   return sa1_dev_read(w->sa1, a);
@@ -309,11 +321,12 @@ static void rec_write(void *mem, uint32_t a, uint8_t v) {
   if (!w->stepping) { sa1_dev_write(w->sa1, a, v); return; }
   const unsigned k = w->nrec;
   rec_add(w, CORE_ACC_WRITE, a);
+  early_poll(w, k);
   deliver(w, access_end(w, k));
   sa1_dev_set_clock(w->sa1, access_end(w, k));   /* a register write is stamped with its cycle's end (the clock a DMA starts at, a line change is announced at) */
   sa1_dev_write(w->sa1, a, v);
 }
-static void rec_idle(void *mem) { CoreSa1 *w = mem; if (w->stepping) rec_add(w, CORE_ACC_IDLE, 0); }
+static void rec_idle(void *mem) { CoreSa1 *w = mem; if (w->stepping) { early_poll(w, w->nrec); rec_add(w, CORE_ACC_IDLE, 0); } }
 static bool rec_peek(void *ctx, uint32_t a, uint8_t *out) { const CoreSa1 *w = ctx; return sa1_dev_peek(w->sa1, a, out); }
 
 /* ---- the unit: kind data is the cycle list; edges: the step rows over the real lengths ---- */
@@ -500,7 +513,7 @@ static int step(CoreSa1 *w, uint64_t limit) {
   /* 2. run it on the recording bus; every access at its clock */
   const int i_before = c->i;
   const uint32_t pc0 = ((uint32_t)c->k << 16) | c->pc;
-  w->step_start = now; w->nrec = 0; w->unrecorded = 0; w->stepping = 1;
+  w->step_start = now; w->nrec = 0; w->unrecorded = 0; w->stepping = 1; w->early_poll = -1; w->cur_op = entry ? 0 : (uint8_t)(key & 0xff); w->cur_ibefore = (uint8_t)i_before;
   interp816_runOpcode(c);
   w->stepping = 0;
   int ok;
@@ -531,7 +544,7 @@ static int step(CoreSa1 *w, uint64_t limit) {
   /* 3. the poll at the last cycle's start, with the I flag from before SEI CLI PLP REP SEP change it; an entry does not poll */
   if (entry) { w->pending = 0; w->polled = 1; }
   else {
-    w->pending = sa1_dev_poll(sa1, samples_i_before(op0) ? i_before : c->i);
+    w->pending = w->early_poll >= 0 ? (uint8_t)w->early_poll : sa1_dev_poll(sa1, samples_i_before(op0) ? i_before : c->i);
     w->polled = 1;
   }
   (void)last_start;
@@ -622,13 +635,14 @@ uint64_t core_sa1_catch_up(CoreSa1 *w, uint64_t target) {
   return end;
 }
 
-static void op_reset(QmParticipant *p) { CoreSa1 *w = (CoreSa1 *)p; sa1_reset(w->sa1); w->pending = 0; w->polled = 0; w->release_at = 0; memset(&w->tm, 0, sizeof w->tm); }
+static void op_reset(QmParticipant *p) { CoreSa1 *w = (CoreSa1 *)p; sa1_reset(w->sa1); w->pending = 0; w->polled = 0; w->pre_time = 0; w->release_at = 0; memset(&w->tm, 0, sizeof w->tm); }
 /* The leaf's state is in the cart's block (the board saves the cart: cart_saveload -> sa1_saveload); here the wrapper's own: the step's poll, the
  * timing state, the S-CPU's cycles the SA-1 has not passed yet (the cursor restarts at the S-CPU's restored log end), the posting clock, and what
  * the behavior variant keeps (sa1_dev_saveload). */
 static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) {
   CoreSa1 *w = (CoreSa1 *)p;
   sli->func(sli, &w->pending, sizeof w->pending); sli->func(sli, &w->polled, sizeof w->polled);
+  sli->func(sli, &w->pre_state, sizeof w->pre_state); sli->func(sli, &w->pre_time, sizeof w->pre_time);
   sli->func(sli, &w->tm, sizeof w->tm);
   sli->func(sli, &w->last_addr, sizeof w->last_addr); sli->func(sli, &w->posted, sizeof w->posted); sli->func(sli, &w->fed, sizeof w->fed);
   sli->func(sli, &w->release_at, sizeof w->release_at);
@@ -685,6 +699,7 @@ int core_sa1_init_pair(CoreSa1 *w, Sa1 *sa1, CoreLog *cpu_log, const ShapeModel 
   if (sa1_insn_register() || sa1_bus_timing_register() || sa1_bus_timing_register_mesence()) { core_fail("SA-1: shape table registration failed"); return 0; }
   sa1_dev_select_behavior(sa1, br);
   sa1_dev_set_hcr_at_read(sa1, shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_hcr_at_read);
+  w->poll_last = shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_irq_poll_at_last_cycle;
   sa1_dev_set_iram_protect(sa1, shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_iram_protect);   /* the behavior axis' model's rule */
   w->cpu = sa1_dev_cpu(sa1);
   w->cpu->mem = w; w->cpu->read = rec_read; w->cpu->write = rec_write; w->cpu->idle = rec_idle;

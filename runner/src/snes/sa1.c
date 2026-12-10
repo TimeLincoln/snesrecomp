@@ -4548,6 +4548,8 @@ void sa1_dev_count_instruction(Sa1 *sa1, uint32_t pc24) {
 bool sa1_dev_held(const Sa1 *sa1) { return sa1->io.sa1_reset || sa1->io.sa1_ready; }
 void sa1_dev_raise_lines(Sa1 *sa1) { sa1_request_interrupt(sa1); }
 uint8_t sa1_dev_poll(const Sa1 *sa1, bool i) { return poll_interrupt(sa1, i); }
+uint8_t sa1_dev_poll_state(const Sa1 *sa1) { return (uint8_t)(poll_interrupt(sa1, true) | (poll_interrupt(sa1, false) ? 2u : 0u)); }
+uint8_t sa1_dev_poll_from(uint8_t state, bool i) { return (state & 1u) ? 1 : (state & 2u) && !i ? 2 : 0; }
 void sa1_dev_set_vector_kind(Sa1 *sa1, uint8_t kind) { sa1->interrupt_vector_kind = kind; }
 bool sa1_dev_dma_active(const Sa1 *sa1) { return sa1->dma.active; }
 unsigned sa1_dev_dma_kind(const Sa1 *sa1) { return sa1->dma.kind; }

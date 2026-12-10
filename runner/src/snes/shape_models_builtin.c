@@ -166,6 +166,7 @@ static void beh_fill_model(ShapeModel *m, BehView *v) {
   U8(ap, APU_R_ECHO_INT16, apu_echo_int16);
   U8(s1, SA1_R_IRAM_PROTECT, sa1_iram_protect);
   U8(s1, SA1_R_HCR_AT_READ, sa1_hcr_at_read);
+  U8(s1, SA1_R_IRQ_POLL_AT_LAST_CYCLE, sa1_irq_poll_at_last_cycle);
 #undef U8
 #undef SRC
 #undef VAL

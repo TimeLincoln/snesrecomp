@@ -50,7 +50,7 @@ enum { REFRESH_R_BEFORE_DMA = 1, REFRESH_R_BEFORE_WRITE = 2 };
 enum { PPU_R_INIDISP_OAM_RESET = 1, PPU_R_INTERLACE_LINE = 2, PPU_R_ACCESS_RULE = 3, PPU_R_POWER_INIDISP = 4, PPU_R_HDMA_VRAM_BLOCK = 5, PPU_R_FIELD_POWER = 6, PPU_R_POWER_OAM_Y = 7,
        PPU_R_CGRAM_15BIT = 8, PPU_R_VRAM_READ_GATE = 9 };
 enum { APU_R_F1_DRAIN = 1, APU_R_POWER_SP = 2, APU_R_POWER_FLG = 3, APU_R_POWER_PSW = 4, APU_R_TIMER2_QUIRK = 5, APU_R_DSP_LEAD = 6, APU_R_ECHO_INT16 = 7 };
-enum { SA1_R_IRAM_PROTECT = 1, SA1_R_HCR_AT_READ = 2 };
+enum { SA1_R_IRAM_PROTECT = 1, SA1_R_HCR_AT_READ = 2, SA1_R_IRQ_POLL_AT_LAST_CYCLE = 3 };
 /* Packing of the scalar rows that give several numbers (a row's value is one int64): two bytes, four bytes, the register power-on contents, the short-line H-IRQ rule. */
 #define EM_P2(a, b) ((int64_t)((uint64_t)(uint8_t)(a) | (uint64_t)(uint8_t)(b) << 8))
 #define EM_P4(a, b, c, d) ((int64_t)((uint64_t)(uint8_t)(a) | (uint64_t)(uint8_t)(b) << 8 | (uint64_t)(uint8_t)(c) << 16 | (uint64_t)(uint8_t)(d) << 24))
@@ -167,6 +167,8 @@ static inline const EmModelDev *em_model_device(EmDevice d) {
   static const EmRowDef sa1_rows[] = {
     EM_ROW(SA1_R_IRAM_PROTECT, EM_RK_VALUE, "sa1_iram_protect", "whether the I-RAM write-protect registers gate writes"),
     EM_ROW(SA1_R_HCR_AT_READ, EM_RK_VALUE, "sa1_hcr_at_read", "whether the SA-1 timer's counters are latched at the read's cycle inside the instruction or at the instruction's start"),
+    { SA1_R_IRQ_POLL_AT_LAST_CYCLE, EM_RK_VALUE, "sa1_irq_poll_at_last_cycle", "whether the SA-1 polls its interrupt conditions at the start of the instruction's last cycle (an S-CPU write landing later waits an instruction) or after the instruction",
+      "sa1_irq_poll", "tests/core/em_cases/sa1_irq_poll/golden.dig" },
   };
   static const EmModelDev scpu = { EM_DEV_SCPU, scpu_rows, sizeof scpu_rows / sizeof scpu_rows[0] };
   static const EmModelDev dma = { EM_DEV_DMA, dma_rows, sizeof dma_rows / sizeof dma_rows[0] };

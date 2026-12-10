@@ -86,6 +86,10 @@ typedef struct CoreSa1 {
   CoreSa1Timing tm;
   uint8_t pending, polled;    /* the interrupt the CPU's last cycle polled (SA1_DEV_IRQ_*) and whether it was polled */
   uint64_t access_at;         /* the S-CPU's access being served (a read cut at its access point is a cycle the list holds only to there) */
+  uint8_t poll_last;          /* the execution-model row sa1_irq_poll_at_last_cycle */
+  int16_t early_poll;         /* the poll taken before the instruction's last access (-1: none yet) */
+  uint8_t pre_state; uint64_t pre_time;   /* the poll state before the earliest S-CPU write applied ahead of the SA-1's clock, and that write's time */
+  uint8_t cur_op, cur_ibefore;
   uint8_t stepping, in_entry; /* inside interp816_runOpcode; running an interrupt entry */
   struct { uint8_t type, fetch, vector; uint32_t addr; } pred[CORE_SA1_MAX_CYCLES];
   uint32_t plen[CORE_SA1_MAX_CYCLES];   /* master clocks of each predicted cycle */

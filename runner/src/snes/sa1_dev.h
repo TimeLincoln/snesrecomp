@@ -54,6 +54,8 @@ bool sa1_dev_held(const Sa1 *sa1);
 void sa1_dev_raise_lines(Sa1 *sa1);
 /* the interrupt the CPU takes next with I = `i`: SA1_DEV_IRQ_* */
 uint8_t sa1_dev_poll(const Sa1 *sa1, bool i);
+uint8_t sa1_dev_poll_state(const Sa1 *sa1);   /* the interrupt conditions (bit 0 NMI, bit 1 IRQ), whatever the I flag */
+uint8_t sa1_dev_poll_from(uint8_t state, bool i);   /* what sa1_dev_poll answers for those conditions */
 /* the vector kind the next vector reads answer with (SA1_DEV_IRQ_*; 0: the ROM's vectors) */
 void sa1_dev_set_vector_kind(Sa1 *sa1, uint8_t kind);
 /* the normal DMA (the accurate model's bus-master transfer): running, its kind, bytes left; one byte moved (its slot ends at `end`) */
