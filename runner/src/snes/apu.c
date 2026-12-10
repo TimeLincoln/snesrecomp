@@ -233,6 +233,7 @@ void apu_reset(Apu* apu) {
 void apu_reset_model(Apu* apu, const ApuExecModel* m) {
   apu_resetWith(apu, (uint8_t)(m->timer01_first - 1), (uint8_t)(m->timer2_first - 1), m->reset_cycles, m);
   apu->f1Drain = m->f1_drain != 0;
+  apu->timer2Quirk = m->timer2_quirk != 0;
 }
 
 void apu_clearPortQueue(Apu* apu) {
@@ -810,7 +811,8 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
     case 0xf1: {
       apu_timersTo(apu, apu->spc->accessCycle);
       for(int i = 0; i < 3; i++) {
-        if(!apu->timer[i].enabled && (val & (1 << i))) {
+        const bool edge = !apu->timer[i].enabled && (val & (1 << i));
+        if(i == 2 && apu->timer2Quirk ? !edge : edge) {   /* bsnes v115 smp/io.cpp:96-111: timer 2 resets on every write that is not the edge (the execution model's rule) */
           apu->timer[i].divider = 0;
           apu->timer[i].counter = 0;
         }
