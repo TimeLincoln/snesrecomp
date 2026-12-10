@@ -120,6 +120,7 @@ static void e3(Asm *a, uint8_t op, uint16_t x) { e1(a, op); e1(a, (uint8_t)x); e
 enum { EV_MAX = 1 << 15, STEP_MAX = 1 << 16 };
 typedef struct Rec { QmKind kind; uint64_t due; } Rec;
 typedef struct Step { uint64_t start, end; uint32_t pc; uint8_t op; } Step;
+static uint32_t s_rig_ram;   /* the cartridge RAM size of the next rig */
 typedef struct Rig {
   const ShapeModel *em, *cm;
   CoreBoard *b; CoreScpu *c; CorePpu *p; CoreSched s;
@@ -140,7 +141,7 @@ static void rig_init(Rig *r, const char *exec, const char *cost, const Asm *main
   r->rom[0x7fea] = 0x00; r->rom[0x7feb] = 0x90; r->rom[0x7fee] = 0x00; r->rom[0x7fef] = 0x91;
   r->b = calloc(1, sizeof *r->b); r->c = calloc(1, sizeof *r->c); r->p = calloc(1, sizeof *r->p);
   r->st = calloc(STEP_MAX, sizeof *r->st);
-  CHECK(core_board_init(r->b, CART_LOROM, r->rom, 0x10000, 0));
+  CHECK(core_board_init(r->b, CART_LOROM, r->rom, 0x10000, s_rig_ram));
   CHECK(core_scpu_init_pair(r->c, &r->b->bus, r->em, r->cm)); CHECK(core_ppu_init(r->p, r->cm));
   core_sched_init(&r->s); core_sched_add(&r->s, &r->c->part, &r->c->log); core_sched_add(&r->s, &r->p->part, &r->p->log);
   core_board_attach_scpu(r->b, r->c); core_board_attach_ppu(r->b, r->p);
@@ -870,9 +871,47 @@ static void test_field(const char *exec, const char *cost) {
   rig_free(r); free(r);
 }
 
+/* ---- power-on contents and soft reset (SCPU-34 OAM Y, MEM-01 SRAM, SCPU-35 reset keeps VRAM / CGRAM / OAM) ----
+ * The model's values (ppu_power_oam_y, sram_power, reset_keeps_memories) are read from it: a never-written OAM object reads back Y = ppu_power_oam_y through
+ * $2138 (the other bytes 0), the cartridge RAM holds sram_power before any write, and a participant reset keeps (or clears) the PPU's memories. */
+static void test_powerup(const char *exec, const char *cost) {
+  Asm a = { { 0 }, 0 };
+  const ShapeScpuPoints *x = X(exec);
+  e1(&a, 0x18); e1(&a, 0xfb);                                              /* CLC XCE */
+  e2(&a, 0xa9, 0x80); e3(&a, 0x8d, 0x2100);                                /* LDA #$80 STA $2100 (forced blank: the CPU owns OAM) */
+  e3(&a, 0x9c, 0x2102); e3(&a, 0x9c, 0x2103);                              /* STZ $2102 STZ $2103 */
+  for (unsigned i = 0; i < 8; i++) { e3(&a, 0xad, 0x2138); e3(&a, 0x8d, (uint16_t)(0x300 + i)); }
+  e2(&a, 0x80, 0xfe);
+  s_rig_ram = 0x2000;
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
+  s_rig_ram = 0;
+  const unsigned y = x->ppu_power_oam_y;
+  uint8_t before[0x2000]; memcpy(before, r->b->cart->ram, sizeof before);
+  rig_run(r, 4000);
+  const uint8_t want[8] = { 0, (uint8_t)y, 0, 0, 0, (uint8_t)y, 0, 0 };
+  for (unsigned i = 0; i < 8; i++) if (r->b->wram[0x300 + i] != want[i]) {
+    fprintf(stderr, "  power (%s, %s): $2138 read %u = %02x, want %02x (never-written object: x 00, y %02x, 00, 00)\n", exec, cost, i, r->b->wram[0x300 + i], want[i], y); g_fail++; }
+  unsigned bad = 0; for (unsigned i = 0; i < sizeof before; i++) bad += before[i] != x->sram_power;
+  if (bad) { fprintf(stderr, "  power (%s, %s): %u of %zu cartridge RAM bytes are not the power-on content %02x\n", exec, cost, bad, sizeof before, x->sram_power); g_fail++; }
+  /* a reset of the PPU participant keeps the memories (reset_keeps_memories) or clears them */
+  Ppu *pp = r->p->ppu;
+  pp->vram[7] = 0xabcd; pp->cgram[5] = 0x7fff; pp->oam[3] = 0x1234; pp->highOam[2] = 0x55;
+  qm_part_reset(&r->p->part);
+  const int keep = x->reset_keeps_memories;
+  const int ok = keep ? pp->vram[7] == 0xabcd && pp->cgram[5] == 0x7fff && pp->oam[3] == 0x1234 && pp->highOam[2] == 0x55
+                      : pp->vram[7] == 0 && pp->cgram[5] == 0 && pp->oam[3] == 0 && pp->highOam[2] == 0;
+  if (!ok) { fprintf(stderr, "  reset (%s, %s): after a reset VRAM / CGRAM / OAM %s (want %s)\n", exec, cost, keep ? "were cleared" : "were kept", keep ? "kept" : "cleared"); g_fail++; }
+  if (keep && pp->oam[0] != (uint16_t)(y << 8)) { fprintf(stderr, "  reset (%s, %s): OAM word 0 = %04x, want the power-on %04x\n", exec, cost, pp->oam[0], y << 8); g_fail++; }
+  rig_free(r); free(r);
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   shape_models_register_builtins();
+  if (!only || !strcmp(only, "powerup")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) test_powerup(k_models[e], k_models[c]);
+    printf("power: 9 pairs\n");
+  }
   if (!only || !strcmp(only, "nmi_seen")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned al = 0; al < 16; al++) test_nmi_seen(k_models[e], k_models[c], al);
     if (!s_win_hits) { fprintf(stderr, "  nmi_seen: no case decided by a last start at the point + 0..5\n"); g_fail++; }

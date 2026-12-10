@@ -126,7 +126,13 @@ static const ShapeScpuPoints k_bsnes_scpu = {
   1, "bsnes v115 smp/io.cpp:113-122: bits 4/5 synchronizeCPU() then clear the ports: a CPU write landed by the $F1 write is erased",
   1, "bsnes v115 ppu-fast/io.cpp:31-32 writeVRAM: !displayDisable && vcounter < vdisp drops the write, whoever makes it (HDMA included)",
   0, "bsnes v115 ppu-fast/io.cpp:177 ORs the counter's field() into $213F bit 7; the field is 0 at power (ppu/counter/counter.hpp:37, counter-inline.hpp:78-83 reset via "
-     "ppu-fast/ppu.cpp:179) and flips when vcounter wraps to 0 (:29-31), so the power-on frame reads 0, the next 1 (the leaf's own power-on flip made it 1)" };
+     "ppu-fast/ppu.cpp:179) and flips when vcounter wraps to 0 (:29-31), so the power-on frame reads 0, the next 1 (the leaf's own power-on flip made it 1)",
+  255, "bsnes v115 ppu-fast/object.cpp:141 readObject returns objects[n].y - 1 and objects[] power up zero (ppu-fast/ppu.cpp power), so a never-written object's Y reads $FF",
+  255, "bsnes v115 memory/writable.hpp:8 allocate() fills $FF (cartridge/load.cpp:119-125)",
+  239, "bsnes v115 processor/spc700/spc700.cpp:36 SPC700::power S = 0xef (smp/smp.cpp:40-51)",
+  224, "bsnes v115 dsp/SPC_DSP.cpp:879 FLG = 0xE0 at reset/soft_reset (dsp/dsp.cpp:49-65)",
+  2, "bsnes v115 processor/spc700/spc700.cpp:37 SPC700::power P = 0x02 (smp/smp.cpp:40-51)",
+  1, "bsnes v115 ppu-fast/ppu.cpp:186-190 clears VRAM/CGRAM/objects only when !reset; dsp/dsp.cpp:49-65 soft_reset keeps the DSP RAM; smp/smp.cpp:40-51 keeps ARAM" };
 static const uint16_t k_fpga_joy_edges[17] = { 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840, 4096, 4352 };
 static const ShapeScpuPoints k_fpga_scpu = {
   5, "fpga: facts/dma-fpga-sim.md \"NMI / $4212 / joypad\": the NMI flag rises 5 clocks after VBLANK rises (the V-blank line start); \"idleIRQ\": "
@@ -150,7 +156,13 @@ static const ShapeScpuPoints k_fpga_scpu = {
   0, "fpga: the leaf's power-on value (the core's current one held)",
   0, "fpga: the leaf's rule (writes drained at the opcode's start; held)",
   1, "fpga: SNES_MiSTer rtl/PPU.vhd:775-779: VRAM1/2_WRITE only while NO_BLANK = '0', whoever makes the write (HDMA included)",
-  1, "fpga: the leaf's power-on field flag (the core's current one held; the power-on phase is not measured, inventory PPU-37)" };
+  1, "fpga: the leaf's power-on field flag (the core's current one held; the power-on phase is not measured, inventory PPU-37)",
+  0, "fpga: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory SCPU-34)",
+  0, "fpga: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory MEM-01)",
+  0, "fpga: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory APU-15)",
+  0, "fpga: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory APU-14)",
+  0, "fpga: the leaf's own (zero); held, the value is not measured for this engine (inventory APU-15)",
+  0, "fpga: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory SCPU-35)" };
 
 static ShapeModel k_bsnes = { "bsnes", k_scpu_bus, sizeof k_scpu_bus / sizeof k_scpu_bus[0], 6, k_bsnes_rules, sizeof k_bsnes_rules / sizeof k_bsnes_rules[0],
                               "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0, 0, 0, &k_bsnes_reset,

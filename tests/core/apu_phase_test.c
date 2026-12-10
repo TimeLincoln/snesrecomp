@@ -143,11 +143,31 @@ static void test_state_pair(const Doc *a, const Doc *b, const uint8_t *rom) {
   free(ra); free(rb); free(st.p);
 }
 
+/* the SPC700 / S-DSP power-on state and what a reset keeps (APU-15 S / P, APU-14 FLG, SCPU-35 ARAM / DSP RAM): the model's values */
+static void test_powerstate(const Doc *d) {
+  const ShapeScpuPoints *x = shape_model_scpu(shape_model_find(d->model));
+  CoreApu *a = calloc(1, sizeof *a);
+  CHECK(core_apu_init(a, d->ref));
+  Apu *u = a->apu;
+  if (u->spc->sp != x->apu_power_sp || (unsigned)(u->spc->z ? 2 : 0) != (x->apu_power_psw & 2u) || dsp_read(u->dsp, 0x6c) != x->apu_power_flg) {
+    fprintf(stderr, "  power state (%s): S %02x P.z %d FLG %02x, want S %02x P %02x FLG %02x\n", d->model, u->spc->sp, u->spc->z, dsp_read(u->dsp, 0x6c),
+            x->apu_power_sp, x->apu_power_psw, x->apu_power_flg); g_fail++; }
+  u->ram[0x1234] = 0x55; u->dsp->ram[0x0c] = 0x33;
+  qm_part_reset(&a->part);
+  const int keep = x->reset_keeps_memories;
+  const int ok = keep ? u->ram[0x1234] == 0x55 && dsp_read(u->dsp, 0x0c) == 0x33 : u->ram[0x1234] == 0 && dsp_read(u->dsp, 0x0c) == 0;
+  if (!ok || dsp_read(u->dsp, 0x6c) != x->apu_power_flg) {
+    fprintf(stderr, "  reset (%s): ARAM %02x DSP $0C %02x FLG %02x, want %s and FLG %02x\n", d->model, u->ram[0x1234], dsp_read(u->dsp, 0x0c), dsp_read(u->dsp, 0x6c),
+            keep ? "55 33 (kept)" : "00 00 (cleared)", x->apu_power_flg); g_fail++; }
+  core_apu_free(a); free(a);
+}
+
 int main(void) {
   unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_BEHAVIOR"); unsetenv("SNESRECOMP_TIMING");
   unsetenv("SNESRECOMP_APU_REFERENCE"); unsetenv("SNESRECOMP_SPC_TIMER_PHASE");
   for (unsigned i = 0; i < 3; i++) test_rows(&k_doc[i]);
   for (unsigned i = 0; i < 3; i++) test_part(&k_doc[i]);
+  for (unsigned i = 0; i < 3; i++) test_powerstate(&k_doc[i]);
   uint8_t *rom = rom_make();
   for (unsigned i = 0; i < 3; i++) test_session("named", k_doc[i].model, rom, k_doc[i].p);
   /* a mixed pair: execution model mesence, cost model bsnes: the points are the execution model's */

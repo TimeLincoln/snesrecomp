@@ -98,7 +98,13 @@ static const ShapeScpuPoints k_mesence_scpu = {
   0, "mesence: the leaf's power-on value (the core's current one held)",
   0, "mesence: the leaf's rule (writes drained at the opcode's start; held)",
   1, "mesence: MesenCE SnesPpu.cpp:1737-1744 CanAccessVram, :2159-2166 VMDATAL: the write lands only in V-blank or forced blank, whoever makes it (HDMA included)",
-  1, "mesence: the leaf's power-on field flag (the core's current one held; MesenCE's field starts 0 as bsnes' does: a value change held for the mesence branch)" };
+  1, "mesence: the leaf's power-on field flag (the core's current one held; MesenCE's field starts 0 as bsnes' does: a value change held for the mesence branch)",
+  0, "mesence: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory SCPU-34)",
+  0, "mesence: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory MEM-01)",
+  0, "mesence: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory APU-15)",
+  0, "mesence: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory APU-14)",
+  0, "mesence: the leaf's own (zero); held, the value is not measured for this engine (inventory APU-15)",
+  0, "mesence: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory SCPU-35)" };
 
 static ShapeModel k_mesence = { "mesence", k_mesence_bus, sizeof k_mesence_bus / sizeof k_mesence_bus[0], 6, k_mesence_rules, sizeof k_mesence_rules / sizeof k_mesence_rules[0],
                          "experimental; referee: MesenCE (nesdev-org/MesenCE 7756516, Core/SNES/, behavior only, never copied). Built from MesenCE's source, not verified against hardware, "
