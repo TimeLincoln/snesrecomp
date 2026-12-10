@@ -953,6 +953,20 @@ static void timer_match_model(void) {
   sa1_destroy(chip);
 }
 
+/* HCR / VCR are latched at the $2302 read's cycle (bsnes sa1/io.cpp:44-49, memory.cpp read(): the cycle's step(), then readIOSA1), not at the start of the
+ * instruction that reads them (SA1-12). LDA $2302 ends with that read, so the counters at the instruction's end are the ones the read saw. */
+static void hcr_latch(void) {
+  static uint8_t bwram[BWRAM_SIZE];
+  static const uint8_t lda[] = {0xad, 0x02, 0x23, 0x80, 0xfe};   /* 8000 LDA $2302; BRA * */
+  uint8_t saved[sizeof lda];
+  memcpy(saved, rom, sizeof saved); memcpy(rom, lda, sizeof lda);
+  Sa1 *chip = boot(bwram, 0x7e0000);
+  for (uint64_t t = 1; t < 400 && chip->instructions < 1; t++) sa1_sync(chip, t);
+  check(chip->instructions == 1 && chip->h_counter > 0 && chip->h_counter < 1000, "hcr_latch: the program ran its LDA");
+  check(chip->io.latched_h_count == (chip->h_counter >> 2), "HCR is latched at the read's cycle (the counters at the LDA's end), not at the instruction's start");
+  memcpy(rom, saved, sizeof saved);
+}
+
 int main(void) {
   memcpy(rom, program, sizeof program);
   memcpy(rom + 0x40, subroutine, sizeof subroutine);
@@ -980,6 +994,7 @@ int main(void) {
   if (accurate) idle_wait();
   if (accurate) dma_fetch_order();
   if (accurate) log_restart();
+  hcr_latch();
   stepping(0x7e0000, "S-CPU in WRAM");
   stepping(0x008000, "S-CPU on ROM");
   stepping(0x003000, "S-CPU on I-RAM");
