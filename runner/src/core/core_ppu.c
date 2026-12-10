@@ -1,6 +1,7 @@
 /* core_ppu.c: see core_ppu.h. Compiled only with SNESRECOMP_NEW_CORE. */
 #include "core_build.h"
 #ifdef SNESRECOMP_NEW_CORE
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -128,7 +129,20 @@ void core_ppu_write(CorePpu *p, uint8_t adr, uint8_t v, uint64_t t) {
 }
 
 /* ---- participant ops ---- */
-static void op_reset(QmParticipant *qp) { CorePpu *p = (CorePpu *)qp; if (p->ppu) { ppu_reset(p->ppu); p->ppu->inidisp |= p->power_inidisp; p->ppu->evenFrame = p->at.v == 0 ? !p->field_power : p->field_power; if (p->at.v == 0) start_line0(p); } }
+static void op_reset(QmParticipant *qp) {
+  CorePpu *p = (CorePpu *)qp;
+  if (!p->ppu) return;
+  Ppu *pp = p->ppu;
+  /* the memories (cgram, oam, highOam, vram: one block): bsnes clears VRAM / CGRAM / objects only at a power-on (ppu-fast/ppu.cpp:186-190), a reset keeps them */
+  const size_t off = offsetof(Ppu, cgram), len = offsetof(Ppu, vram) + sizeof pp->vram - off;
+  uint8_t *keep = p->keep_memories ? malloc(len) : NULL;
+  if (keep) memcpy(keep, (uint8_t *)pp + off, len);
+  ppu_reset(pp);
+  if (keep) { memcpy((uint8_t *)pp + off, keep, len); free(keep); PpuSpriteListsInvalidate(pp); }
+  pp->inidisp |= p->power_inidisp;
+  pp->evenFrame = p->at.v == 0 ? !p->field_power : p->field_power;
+  if (p->at.v == 0) start_line0(p);
+}
 /* the leaf's block, its within-frame ports and counters (the rollback residue: a core save may fall anywhere in a frame), and the beam bookkeeping
  * the clock does not give (the line the frontier is in, the field's V-blank decisions) */
 static void op_saveload(QmParticipant *qp, struct SaveLoadInfo *sli) {
