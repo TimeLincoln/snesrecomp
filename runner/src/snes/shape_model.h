@@ -71,6 +71,14 @@ typedef struct ShapeResetEntry {
   const char *source;
 } ShapeResetEntry;
 
+/* The S-CPU's points in time against the beam, execution-model data (spec 6.2: points and latencies are execution model), read through the run's
+ * EXECUTION model (shape65_behavior) by the board, so a mixed pair takes its execution model's points. Moved here from the S-CPU event table
+ * (scpu_timing.c, read from the cost model) one row at a time as each is fixed (fix/bsnes-exec); the rest moves in step (b). Every field has its
+ * citation. */
+typedef struct ShapeScpuPoints {
+  int16_t nmi_seen; const char *nmi_seen_source;   /* the vblank NMI is seen by the CPU's interrupt logic at the vblank line's start + nmi_seen (was SCPU_E_NMI_SEEN) */
+} ShapeScpuPoints;
+
 typedef struct ShapeModel {
   const char *name;
   const ShapeBusRule *bus; unsigned nbus; uint8_t internal_clocks;
@@ -92,6 +100,7 @@ typedef struct ShapeModel {
    * cycle (fpga). The event creator sets QM_F_IN_CYCLE from it (shape_model_halt_in_cycle). */
   uint64_t halts_in_cycle;
   const char *halts_in_cycle_source;
+  const ShapeScpuPoints *scpu;  /* the S-CPU's beam points (execution model; above); NULL: the S-CPU event table's rows (a model registered without them) */
 } ShapeModel;
 /* The model is experimental: built from a third-party emulator's source (user, 2026-12-08), referee = that emulator, not verified against hardware. */
 #define SHM_F_EXPERIMENTAL 0x1u

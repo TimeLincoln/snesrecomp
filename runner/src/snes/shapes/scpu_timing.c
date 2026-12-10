@@ -27,7 +27,8 @@ static DevEntry s_events[SCPU_E_COUNT] = {
   E(SCPU_E_NMI_LINE, "nmi_line", DEV_A_VBLANK_LINE, DEV_U_MASTER, QM_EVENT_NMI, 0, 6, 0, 0, 0, 0, 0,
     "constant: beam_frame_driver.c:BFD_NMI_LINE_CLOCKS:296 (6 clocks into line 225; the RDNMI flag above is set at H=0: two copies)"),
   E(SCPU_E_NMI_SEEN, "nmi_seen", DEV_A_VBLANK_LINE, DEV_U_MASTER, QM_EVENT_NMI, 0, 12, 0, 0, 0, 0, 0,
-    "constant: beam_frame_driver.c:BFD_NMI_SEEN_CLOCKS:297"),
+    "MOVED to the execution model (ShapeModel.scpu->nmi_seen, shape_models_builtin.c; bsnes v115: 6): this row is no longer read; kept until step (b) removes it. "
+    "Was: constant: beam_frame_driver.c:BFD_NMI_SEEN_CLOCKS:297"),
   E(SCPU_E_IRQ_TARGET_H, "irq_target_h", DEV_A_LINE_START, DEV_U_MASTER, QM_EVENT_IRQ, 0, 4, 0, 0, 4, 0, 0,
     "measured: scpu_timing_test (irqMatchMaster - line start = (HTIME+1)*4); snes.h:SNES_IRQ_TARGET_H:260"),
   E(SCPU_E_IRQ_TARGET_VONLY, "irq_target_vonly", DEV_A_LINE_START, DEV_U_MASTER, QM_EVENT_IRQ, 0, 0, 0, 0, 0, 0, 0,
@@ -132,7 +133,7 @@ static void scpu_init(void) {
   s_events[SCPU_E_IRQ_SEEN].source = "fpga: facts/dma-fpga-sim.md \"IRQ\": the IRQ flag rises at line clock 4*(HTIME+1)+10 on lines >= 1 (the match + 10; the pin 1 clock later); \"idleIRQ\": "
                                      "taken when the flag's rise <= the last cycle's start + 4 (the model's sample rule). Not settled by the facts: line 0 (+8 there) and V-only";
   s_events[SCPU_E_NMI_SEEN].due = 5;
-  s_events[SCPU_E_NMI_SEEN].source = "fpga: facts/dma-fpga-sim.md \"NMI / $4212 / joypad\": the NMI flag rises 5 clocks after VBLANK rises (the V-blank line start); \"idleIRQ\": "
+  s_events[SCPU_E_NMI_SEEN].source = "MOVED to the execution model (ShapeModel.scpu->nmi_seen); not read. Was: fpga: facts/dma-fpga-sim.md \"NMI / $4212 / joypad\": the NMI flag rises 5 clocks after VBLANK rises (the V-blank line start); \"idleIRQ\": "
                                      "taken when the flag's rise <= the last cycle's start - 1 (the model's sample rule)";
   DevEntry *aj = &s_events_bsnes[SCPU_E_AUTOJOY_BUSY];
   aj->due = 130; aj->length = 4224; aj->period = 256; aj->phase = 0; aj->count = 1;
@@ -164,7 +165,7 @@ static void scpu_init(void) {
   MEV(SCPU_E_RDNMI_SET, 2, "MesenCE InternalRegisters.h:166-170: _nmiFlag set in ProcessIrqCounters at hClock 2 of the NMI line; a read sees it from clock 2");
   MEV(SCPU_E_RDNMI_CLEAR_FIELD, 2, "MesenCE InternalRegisters.h:166-172: cleared at hClock 2 of line 0");
   MEV(SCPU_E_NMI_LINE, 6, "MesenCE InternalRegisters.h:147-149: SetNmiFlag(1) at hClock 6 of the NMI line (when $4200.7)");
-  MEV(SCPU_E_NMI_SEEN, 6, "MesenCE SnesCpu.Shared.h:317-337: NeedNmi at the first cycle start after SetNmiFlag(1) (counter 1): the cut rule samples at the start of the last cycle");
+  MEV(SCPU_E_NMI_SEEN, 6, "MOVED to the execution model (ShapeModel.scpu->nmi_seen); not read. Was: MesenCE SnesCpu.Shared.h:317-337: NeedNmi at the first cycle start after SetNmiFlag(1) (counter 1): the cut rule samples at the start of the last cycle");
   MEV(SCPU_E_IRQ_TARGET_H, 10, "MesenCE InternalRegisters.h:103-170: hCounter == HTIME at hClock 10 + 4 * HTIME (HTIME 0: SCPU_E_M_IRQ_TARGET_H0)");
   s_events_mesence[SCPU_E_IRQ_TARGET_H].period = 4;
   MEV(SCPU_E_IRQ_TARGET_VONLY, 6, "MesenCE InternalRegisters.h:145-149: vCounter increments at hClock 6; with H disabled the level rises there (V = 0: SCPU_E_M_IRQ_TARGET_V0)");

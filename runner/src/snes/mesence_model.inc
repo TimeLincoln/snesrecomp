@@ -74,6 +74,9 @@ static const ShapeCutRule k_mesence_rules[] = {
 static const ShapeResetEntry k_mesence_reset = { 93, 2, 0, 0, 0, 0x01ff, 0x34,
   "MesenCE SnesConsole.cpp:144-148, SnesMemoryManager.cpp:187-192 IncMasterClockStartup (186/2 Exec steps of 2 clocks), SnesCpu.Shared.h:1-14 PowerOn (vector by peek, S 01FF, P 34)" };
 
+static const ShapeScpuPoints k_mesence_scpu = {
+  6, "MesenCE InternalRegisters.h:147-149 SetNmiFlag(1) at hClock 6, SnesCpu.Shared.h:317-337: NeedNmi at the first cycle start after it (the cut rule samples at the start of the last cycle)" };
+
 static ShapeModel k_mesence = { "mesence", k_mesence_bus, sizeof k_mesence_bus / sizeof k_mesence_bus[0], 6, k_mesence_rules, sizeof k_mesence_rules / sizeof k_mesence_rules[0],
                          "experimental; referee: MesenCE (nesdev-org/MesenCE 7756516, Core/SNES/, behavior only, never copied). Built from MesenCE's source, not verified against hardware, "
                          "bsnes or the fpga core; every difference from bsnes is a behavior override or timing data, listed in facts/mesence-conformance.md",
@@ -83,4 +86,4 @@ static ShapeModel k_mesence = { "mesence", k_mesence_bus, sizeof k_mesence_bus /
                           * (SnesMemoryManager.cpp:206-242). Measured, facts/mesence-wai-render.md: 2,991 of 3,000 steps are 4 clocks, 9 are 44 (4 + refresh), zero
                           * transfers with HDMA enabled on the lines crossed. Timing (the length and the landings of a step), so the timing model's. */
                          4, QM_EVENT_BIT(QM_EVENT_HALT_HDMA) | QM_EVENT_BIT(QM_EVENT_HALT_DMA), &k_mesence_reset,
-                         QM_EVENT_BIT(QM_EVENT_HALT_REFRESH), "MesenCE SnesMemoryManager.cpp:206-242: the refresh fires in the 2-clock Exec of the access in progress (part of that access), after the interrupt sample at its cycle start (SnesCpu.Shared.h:317-345)" };
+                         QM_EVENT_BIT(QM_EVENT_HALT_REFRESH), "MesenCE SnesMemoryManager.cpp:206-242: the refresh fires in the 2-clock Exec of the access in progress (part of that access), after the interrupt sample at its cycle start (SnesCpu.Shared.h:317-345)", &k_mesence_scpu };

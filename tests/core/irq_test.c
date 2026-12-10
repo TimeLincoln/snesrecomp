@@ -3,7 +3,7 @@
  * ahead from the PPU's line hook, driven by the scheduler's next-event value (the PPU's next_event = its next line start; the S-CPU step's
  * one compare runs core_sched_service). Synthetic programs (assembled here); bsnes, fpga, mesence. Every due time is checked against the
  * tables (scpu_event_table_model rows, scpu_irq_* evaluators) over the PPU's beam:
- *   - NMI enabled: one NMI event per field at the V-blank line start + SCPU_E_NMI_SEEN; the handler runs once per field, after it;
+ *   - NMI enabled: one NMI event per field at the V-blank line start + the model's ShapeModel.scpu->nmi_seen; the handler runs once per field, after it;
  *   - enabling NMI while the RDNMI flag is up raises an NMI at the $4200 write's clock;
  *   - H+V IRQ (HTIME, VTIME): one event per field at scpu_irq_seen_clock(scpu_irq_match_clock(line VTIME)); the handler's $4211 read
  *     returns bit 7 and clears it (a second read returns 0); V-only: at the line start + the V-only row; H-only: one per line;
@@ -84,7 +84,7 @@ static void test_nmi(const char *model) {
   const uint64_t field = 262ull * 1364;   /* run length only */
   rig_run(r, 2 * field + 2000);
   const uint32_t vdisp = core_ppu_vdisp(r->p);
-  const uint64_t v1 = line_start(r, 0, vdisp), v2 = line_start(r, v1 + 1, vdisp), seen = (uint64_t)dev_entry(r->ev, SCPU_E_NMI_SEEN)->due;
+  const uint64_t v1 = line_start(r, 0, vdisp), v2 = line_start(r, v1 + 1, vdisp), seen = (uint64_t)r->m->scpu->nmi_seen;   /* the execution model's (ShapeModel.scpu) */
   CHECK(r->b->wram[0x10] == 2);
   unsigned k = 0; uint64_t want[2] = { v1 + seen, v2 + seen };
   for (unsigned i = 0; i < r->nrec; i++) if (r->rec[i].kind == QM_EVENT_NMI) { if (k < 2 && r->rec[i].due != want[k]) fprintf(stderr, "  [%s] NMI #%u due %llu want %llu\n", model, k, (unsigned long long)r->rec[i].due, (unsigned long long)want[k]); CHECK(k >= 2 || r->rec[i].due == want[k]); k++; }

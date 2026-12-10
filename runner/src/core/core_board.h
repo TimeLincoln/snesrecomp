@@ -109,7 +109,7 @@ int core_board_init(CoreBoard *b, int cart_type, const uint8_t *rom, uint32_t ro
 void core_board_attach_scpu(CoreBoard *b, CoreScpu *c);
 void core_board_attach_ppu(CoreBoard *b, CorePpu *p);
 /* The scheduler the board's events go to; plans the first two lines (needs the S-CPU and the PPU attached). NMI and the H/V IRQ are interrupt events
- * with due times from the event table (SCPU_E_NMI_SEEN; scpu_irq_seen_clock over scpu_irq_match_clock), planned a line ahead from the PPU's line hook
+ * with due times from the event table (the NMI: the execution model's ShapeModel.scpu->nmi_seen; scpu_irq_seen_clock over scpu_irq_match_clock), planned a line ahead from the PPU's line hook
  * (the PPU's next_event is its next line start: the step's compare runs core_sched_service), re-planned by the writes that change them ($4200,
  * $4207-$420A, $2133). */
 void core_board_attach_apu(CoreBoard *b, struct CoreApu *a);

@@ -42,6 +42,9 @@ static int cart_drives(const Cart *cart, uint8_t bank, uint16_t adr) {
 
 enum { SCPU_VERSION = 2 };   /* $4210 bits 0-3: the S-CPU's version number (bsnes sfc/cpu/io.cpp readCPU 0x4210: version 2); a value, not a timing */
 static uint32_t ev_due(const CoreBoard *b, unsigned id) { return (uint32_t)dev_entry(b->ev, id)->due; }
+/* the S-CPU's beam points of the run's EXECUTION model (ShapeModel.scpu, spec 6.2); NULL: a model without them (the event table's rows) */
+static const ShapeScpuPoints *xp(const CoreBoard *b) { return shape65_behavior(b->scpu->table)->scpu; }
+static uint32_t nmi_seen(const CoreBoard *b) { const ShapeScpuPoints *x = xp(b); return x ? (uint32_t)x->nmi_seen : ev_due(b, SCPU_E_NMI_SEEN); }
 /* the clock of the access being made: a read at the table's sample point, a write at its cycle's end (the bus row's length) */
 static uint64_t read_clock(const CoreBoard *b) { return b->scpu ? core_scpu_access_clock(b->scpu, ev_due(b, SCPU_E_ACCESS_SAMPLE)) : 0; }
 /* a read of SA-1 space: the S-CPU's step published up to the read's sample point first, so the SA-1 can run to it (core_scpu_publish_to_access) */
@@ -165,7 +168,7 @@ enum { PLAN_NMI = 1, PLAN_IRQ = 2, PLAN_REFRESH = 4, PLAN_ALL = 7 };
 static void plan_line(CoreBoard *b, const CoreBeam *ln, uint64_t from, unsigned what) {
   if (what & PLAN_REFRESH) { plan_refresh(b, ln); hdma_plan_init(b, ln); joy_plan(b, ln); }
   if ((what & PLAN_NMI) && (b->nmitimen & 0x80) && ln->v == core_ppu_vdisp(b->ppu)) {
-    const uint64_t due = ln->line_start + ev_due(b, SCPU_E_NMI_SEEN);
+    const uint64_t due = ln->line_start + nmi_seen(b);
     if (due > from) sched_nmi(b, QM_EVENT_NMI, due);
   }
   const uint64_t m = (what & PLAN_IRQ) ? irq_match_on(b, ln) : UINT64_MAX;
