@@ -11,7 +11,15 @@
  *           mesence 6 (SetNmiFlag(1) at hClock 6), fpga 5 (facts/dma-fpga-sim.md: the flag 5 after VBLANK). Checked: the board's NMI event
  *           due per pair, and the instruction it is taken after: a loop of LDA abs (4 x 8 clocks), the entry follows the first LDA whose
  *           last cycle starts at or after due - sample, sample = the pair's cut-rule sample offset (still the cost model's until step (b):
- *           bsnes / mesence 0, fpga -1); swept over 16 alignments so the last cycle starts at every even clock of the line, incl. 6..11. */
+ *           bsnes / mesence 0, fpga -1); swept over 16 alignments so the last cycle starts at every even clock of the line, incl. 6..11.
+ * autojoy   the auto-joypad read. bsnes v115 sfc/cpu/timing.cpp:6-16 joypadEdge at every counter.cpu multiple of 256 (from power-on) on lines >= vdisp,
+ *           the counter reset at line 0 (:103-109); :204-274: counter 0 caches $4200 bit 0; autoJoypadActive ($4212 bit 0, io.cpp:39) = counter <= 15 at
+ *           every edge whatever the enable: busy from the first 256-multiple at or after the vblank line start for 4096 clocks; enabled: the pads are
+ *           latched at that edge (latch(1), latch(0)), $4218-$421F cleared, and one bit shifted in per edge 0..15 (bit 0 with the clear). mesence and
+ *           fpga keep their current rules (130 + 256-grid / 4224, and 3 + 128 mod 256 / 4352; pads at start + 128; busy only when enabled).
+ *           Checked per pair, enabled and not, 8 alignments: a loop reads $4212 and $4218 through the read, every read's value against the rule at
+ *           its sample clock (6-clock reads: start + 2); and the pad sample: pads changed between the start and start + 128 reach the read under
+ *           mesence / fpga, not under bsnes. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -122,6 +130,92 @@ static void test_nmi_seen(const char *exec, const char *cost, unsigned align) {
   rig_free(r); free(r);
 }
 
+/* ---- autojoy ---- */
+typedef struct Joy { unsigned from, grid, phase, sample, busy, any; uint16_t edges[17]; } Joy;
+static Joy joy_want(const char *exec) {
+  Joy j;
+  if (!strcmp(exec, "bsnes")) { j = (Joy){ 0, 256, 0, 0, 4096, 1, { 0 } }; j.edges[0] = 0; for (unsigned i = 1; i < 17; i++) j.edges[i] = (uint16_t)(256 * (i - 1)); }
+  else if (!strcmp(exec, "mesence")) { j = (Joy){ 130, 256, 0, 128, 4224, 0, { 0 } }; j.edges[0] = 0; for (unsigned i = 1; i < 17; i++) j.edges[i] = (uint16_t)(384 + 256 * (i - 1)); }
+  else { j = (Joy){ 3, 256, 128, 128, 4352, 0, { 0 } }; for (unsigned i = 0; i < 17; i++) j.edges[i] = (uint16_t)(256 * (i + 1)); }
+  return j;
+}
+static uint64_t joy_start(const Joy *j, uint64_t vbl) { const uint64_t f = vbl + j->from; return f + (j->phase + j->grid - f % j->grid) % j->grid; }
+static unsigned s_joy_reads;
+static void test_autojoy(const char *exec, const char *cost, int en, unsigned align) {
+  Asm a = { { 0 }, 0 };
+  enum { N = 40 };
+  e1(&a, 0x18); e1(&a, 0xfb); e2(&a, 0xc2, 0x10);                         /* CLC XCE REP #$10 */
+  e2(&a, 0xa9, (uint8_t)en); e3(&a, 0x8d, 0x4200);                         /* LDA #en STA $4200 */
+  const uint16_t w = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4212); e2(&a, 0x10, (uint8_t)(w - (0x8000 + a.n + 2)));   /* wait: LDA $4212 BPL wait (vblank) */
+  for (unsigned i = 0; i < align; i++) e1(&a, 0xea);
+  e3(&a, 0xa2, 0x0000);                                                    /* LDX #0 */
+  const uint16_t loop = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4212); e1(&a, 0x9f); e3(&a, 0x00, 0x7e20);                /* LDA $4212 STA $7E2000,X */
+  e3(&a, 0xad, 0x4218); e1(&a, 0x9f); e3(&a, 0x00, 0x7e60);                /* LDA $4218 STA $7E6000,X */
+  e1(&a, 0xe8); e3(&a, 0xe0, N); e2(&a, 0xd0, (uint8_t)(loop - (0x8000 + a.n + 2)));   /* INX CPX #N BNE loop */
+  e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
+  const Joy j = joy_want(exec);
+  const uint16_t pad = 0xa5c3;
+  r->b->joy_in[0] = pad;
+  rig_run(r, 262ull * 1364 + 20000);
+  const uint64_t vbl = line_start(r, 0, core_ppu_vdisp(r->p)), S = joy_start(&j, vbl);
+  /* the loop's reads, by the steps the rig recorded: the k-th LDA $4212 / LDA $4218 at the loop's address stored at X = k; the register read is the
+   * fourth cycle (three 8-clock ROM cycles before it), sampled 2 clocks in (a 6-clock read); a step with a halt inside (not 30 clocks) is not judged */
+  uint64_t t12[N], t18[N]; unsigned n12 = 0, n18 = 0;
+  for (unsigned i = 0; i < r->nst; i++) {
+    const Step *x = &r->st[i];
+    const uint64_t t = x->end - x->start == 30 ? x->start + 24 + 2 : 0;
+    if (x->pc == loop && n12 < N) t12[n12++] = t;
+    if (x->pc == (uint32_t)loop + 7u && n18 < N) t18[n18++] = t;
+  }
+  unsigned bad = 0;
+  for (unsigned k = 0; k < N && n12 == N && n18 == N; k++) {
+    if (t12[k]) {
+      const uint64_t t = t12[k];
+      const int want = t >= S && t < S + j.busy && (en || j.any), got = r->b->wram[0x2000 + k] & 1;
+      if (got != want && bad++ < 4) fprintf(stderr, "  autojoy (%s, %s) en %d align %u: $4212 at start %+lld busy %d, want %d\n", exec, cost, en, align, (long long)(t - S), got, want);
+      s_joy_reads++;
+    }
+    if (t18[k]) {
+      const uint64_t t = t18[k];
+      unsigned kk = 0; for (unsigned e = 0; e < 17; e++) if (S + j.edges[e] <= t) kk = e + 1;
+      const unsigned bits = kk ? kk - 1 : 0;
+      const uint16_t v = !en || !kk ? 0 : bits >= 16 ? pad : (uint16_t)(pad >> (16 - bits));
+      const uint8_t got = r->b->wram[0x6000 + k];
+      if (got != (uint8_t)v && bad++ < 4) fprintf(stderr, "  autojoy (%s, %s) en %d align %u: $4218 at start %+lld = %02x, want %02x\n", exec, cost, en, align, (long long)(t - S), got, (uint8_t)v);
+    }
+  }
+  g_fail += bad != 0;
+  rig_free(r); free(r);
+}
+/* the pads are taken at start + sample: changed at start + 2 (before start + 128), they reach the read iff sample > 2 */
+static void test_autojoy_sample(const char *exec, const char *cost) {
+  Asm a = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb); e2(&a, 0xa9, 0x01); e3(&a, 0x8d, 0x4200);
+  const uint16_t w1 = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4212); e2(&a, 0x29, 0x01); e2(&a, 0xf0, (uint8_t)(w1 - (0x8000 + a.n + 2)));
+  const uint16_t w2 = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4212); e2(&a, 0x29, 0x01); e2(&a, 0xd0, (uint8_t)(w2 - (0x8000 + a.n + 2)));
+  e3(&a, 0xad, 0x4218); e3(&a, 0x8d, 0x1010); e3(&a, 0xad, 0x4219); e3(&a, 0x8d, 0x1011);
+  e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
+  const Joy j = joy_want(exec);
+  const uint16_t pa[2] = { 0x1111, 0 }, pb[2] = { 0xa5c3, 0 };
+  core_board_set_pads(r->b, pa, 0);
+  const uint64_t vbl = line_start(r, 0, core_ppu_vdisp(r->p)), S = joy_start(&j, vbl);
+  rig_run(r, S + 1);
+  const uint64_t t1 = core_log_clock(&r->c->log);
+  core_board_set_pads(r->b, pb, t1);
+  rig_run(r, S + 8000);
+  const uint16_t got = (uint16_t)(r->b->wram[0x1010] | r->b->wram[0x1011] << 8), want = t1 > S + j.sample ? 0x1111 : 0xa5c3;
+  if (got != want) fprintf(stderr, "  autojoy sample (%s, %s): pads changed at start %+lld, read %04x want %04x (taken at start + %u)\n", exec, cost,
+                           (long long)(t1 - S), got, want, j.sample);
+  CHECK(got == want && (t1 <= S + 128));
+  rig_free(r); free(r);
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   shape_models_register_builtins();
@@ -129,6 +223,13 @@ int main(int argc, char **argv) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned al = 0; al < 16; al++) test_nmi_seen(k_models[e], k_models[c], al);
     if (!s_win_hits) { fprintf(stderr, "  nmi_seen: no bsnes case decided by a last start at line + 6..11\n"); g_fail++; }
     printf("nmi_seen: %u bsnes cases decided in the 6..11 window\n", s_win_hits);
+  }
+  if (!only || !strcmp(only, "autojoy")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) {
+      for (int en = 0; en < 2; en++) for (unsigned al = 0; al < 8; al++) test_autojoy(k_models[e], k_models[c], en, al);
+      test_autojoy_sample(k_models[e], k_models[c]);
+    }
+    printf("autojoy: %u $4212 reads judged\n", s_joy_reads);
   }
   if (g_fail) { printf("core bsnes_exec: %d FAILURES\n", g_fail); return 1; }
   printf("core bsnes_exec: ok\n");

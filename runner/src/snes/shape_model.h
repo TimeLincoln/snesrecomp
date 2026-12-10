@@ -75,8 +75,20 @@ typedef struct ShapeResetEntry {
  * EXECUTION model (shape65_behavior) by the board, so a mixed pair takes its execution model's points. Moved here from the S-CPU event table
  * (scpu_timing.c, read from the cost model) one row at a time as each is fixed (fix/bsnes-exec); the rest moves in step (b). Every field has its
  * citation. */
+/* The auto-joypad read (was SCPU_E_AUTOJOY_BUSY / SCPU_E_AUTOJOY_SAMPLE / SCPU_U_AUTOJOY_READ): it starts at the first clock at or after the vblank line's
+ * start + `from` with clock % grid == phase (a clock divider of the model, counted from power-on); the pads are taken at start + sample; $4212 bit 0 is
+ * set from the start to start + busy (busy_any: even when $4200 bit 0 was clear at the start, the read then shifting nothing); $4218-$421F change at
+ * the edges: edges[0] clears them (enabled), every later edge shifts one bit in (bit 15 of the pad word first). Points (execution model); the bit
+ * period inside them is a cost segment and moves to the cost model in step (b). */
+typedef struct ShapeAutoJoy {
+  uint16_t from, grid, phase, sample, busy;
+  uint8_t busy_any, nedges;
+  const uint16_t *edges;
+  const char *source;
+} ShapeAutoJoy;
 typedef struct ShapeScpuPoints {
   int16_t nmi_seen; const char *nmi_seen_source;   /* the vblank NMI is seen by the CPU's interrupt logic at the vblank line's start + nmi_seen (was SCPU_E_NMI_SEEN) */
+  ShapeAutoJoy joy;                                /* the auto-joypad read */
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {
@@ -127,6 +139,9 @@ int shape_model_idle_reads_pc(const ShapeModel *m, QmKind kind);
 /* Does a halt of `kind` lock the cycle start it lands at (its rule has SHP_LOCKS_START)? */
 int shape_model_halt_in_cycle(const ShapeModel *m, QmKind kind);   /* the kind is in m->halts_in_cycle (pass the EXECUTION model) */
 int shape_model_halt_locks(const ShapeModel *m, QmKind kind);
+/* The S-CPU points of an execution model: its own, or the default model's (bsnes) for a model registered without them. */
+const ShapeScpuPoints *shape_model_scpu(const ShapeModel *exec);
+uint64_t shape_autojoy_start(const ShapeAutoJoy *j, uint64_t vblank_line_start);
 
 unsigned shape_bus_clocks(const ShapeModel *m, uint32_t addr24, int fast);
 

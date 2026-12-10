@@ -74,8 +74,13 @@ static const ShapeCutRule k_mesence_rules[] = {
 static const ShapeResetEntry k_mesence_reset = { 93, 2, 0, 0, 0, 0x01ff, 0x34,
   "MesenCE SnesConsole.cpp:144-148, SnesMemoryManager.cpp:187-192 IncMasterClockStartup (186/2 Exec steps of 2 clocks), SnesCpu.Shared.h:1-14 PowerOn (vector by peek, S 01FF, P 34)" };
 
+static const uint16_t k_mesence_joy_edges[17] = { 0, 384, 640, 896, 1152, 1408, 1664, 1920, 2176, 2432, 2688, 2944, 3200, 3456, 3712, 3968, 4224 };
 static const ShapeScpuPoints k_mesence_scpu = {
-  6, "MesenCE InternalRegisters.h:147-149 SetNmiFlag(1) at hClock 6, SnesCpu.Shared.h:317-337: NeedNmi at the first cycle start after it (the cut rule samples at the start of the last cycle)" };
+  6, "MesenCE InternalRegisters.h:147-149 SetNmiFlag(1) at hClock 6, SnesCpu.Shared.h:317-337: NeedNmi at the first cycle start after it (the cut rule samples at the start of the last cycle)",
+  { 130, 256, 0, 128, 4224, 0, 17, k_mesence_joy_edges,
+    "MesenCE InternalRegisters.cpp:53-150 (moved unchanged from the S-CPU event/unit tables): busy (step 1 to step 34) 33 x 128 = 4224 clocks from the first multiple of 256 at or "
+    "after the vblank line start + 130, only when enabled; :82-108 strobe down at step 2 (start + 128), BaseControlDevice.cpp:67-75 pads taken on the falling edge; :100-125 "
+    "registers cleared at busy start and shifted at steps 4,6..34 (offsets 384 + 256 i)" } };
 
 static ShapeModel k_mesence = { "mesence", k_mesence_bus, sizeof k_mesence_bus / sizeof k_mesence_bus[0], 6, k_mesence_rules, sizeof k_mesence_rules / sizeof k_mesence_rules[0],
                          "experimental; referee: MesenCE (nesdev-org/MesenCE 7756516, Core/SNES/, behavior only, never copied). Built from MesenCE's source, not verified against hardware, "

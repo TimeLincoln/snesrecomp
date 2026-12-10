@@ -209,6 +209,13 @@ static void scpu_init(void) {
   s_events_mesence[SCPU_E_IRQ_BLOCK_LAST_DOT].source = "MesenCE InternalRegisters.h:155-165,92-94: HTIME 339 reaches its match at clock 2 of the NEXT line, in the call that resets the V counter on line 0: with H and V both enabled the last line (261, or 262 in the long field; length 1 = the field's last line) has no match";
   s_events_mesence[SCPU_E_IRQ_SHORT_END].due = -1; s_events_mesence[SCPU_E_IRQ_SHORT_END].count = 241;
   s_events_mesence[SCPU_E_IRQ_SHORT_END].source = "MesenCE InternalRegisters.h:151-170, SnesPpu.cpp:409: no match: on the 1360-clock line 240 the H counter reaches only 338 at clock 2 of line 241 (HTIME 338 matches there, the linear formula), HTIME 339 does not exist (due < 0)";
+  /* rows moved to the execution model (ShapeModel.scpu, fix/bsnes-exec): no longer read, kept (values unchanged, so the hashes too) until step (b) removes them */
+  { DevEntry *evs[3] = { s_events, s_events_bsnes, s_events_mesence }, *uns[3] = { s_units, s_units_bsnes, s_units_mesence };
+    for (unsigned k = 0; k < 3; k++) {
+      evs[k][SCPU_E_AUTOJOY_BUSY].source = "MOVED to the execution model (ShapeModel.scpu->joy: start, busy; bsnes v115 first 256-multiple at or after the vblank line, 4096): not read";
+      evs[k][SCPU_E_AUTOJOY_SAMPLE].source = "MOVED to the execution model (ShapeModel.scpu->joy.sample; bsnes v115 0): not read";
+      uns[k][SCPU_U_AUTOJOY_READ].source = "MOVED to the execution model (ShapeModel.scpu->joy.edges; bsnes v115 clear and bit 0 at the start, one bit per 256): not read";
+    } }
   dev_table_init(&s_ev_m, "scpu-events/mesence", DEV_REF_BSNES, QM_SHAPE_EVENT, s_events_mesence, SCPU_E_M_COUNT);
   dev_table_init(&s_un_m, "scpu-units/mesence", DEV_REF_BSNES, QM_SHAPE_UNIT, s_units_mesence, SCPU_U_COUNT);
   dev_table_init(&s_ev[DEV_REF_BSNES], "scpu-events/bsnes", DEV_REF_BSNES, QM_SHAPE_EVENT, s_events_bsnes, SCPU_E_COUNT);

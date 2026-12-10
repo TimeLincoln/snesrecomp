@@ -42,9 +42,9 @@ static int cart_drives(const Cart *cart, uint8_t bank, uint16_t adr) {
 
 enum { SCPU_VERSION = 2 };   /* $4210 bits 0-3: the S-CPU's version number (bsnes sfc/cpu/io.cpp readCPU 0x4210: version 2); a value, not a timing */
 static uint32_t ev_due(const CoreBoard *b, unsigned id) { return (uint32_t)dev_entry(b->ev, id)->due; }
-/* the S-CPU's beam points of the run's EXECUTION model (ShapeModel.scpu, spec 6.2); NULL: a model without them (the event table's rows) */
-static const ShapeScpuPoints *xp(const CoreBoard *b) { return shape65_behavior(b->scpu->table)->scpu; }
-static uint32_t nmi_seen(const CoreBoard *b) { const ShapeScpuPoints *x = xp(b); return x ? (uint32_t)x->nmi_seen : ev_due(b, SCPU_E_NMI_SEEN); }
+/* the S-CPU's beam points of the run's EXECUTION model (ShapeModel.scpu, spec 6.2; shape_model_scpu: the default model's for a model without them) */
+static const ShapeScpuPoints *xp(const CoreBoard *b) { return shape_model_scpu(shape65_behavior(b->scpu->table)); }
+static uint32_t nmi_seen(const CoreBoard *b) { return (uint32_t)xp(b)->nmi_seen; }
 /* the clock of the access being made: a read at the table's sample point, a write at its cycle's end (the bus row's length) */
 static uint64_t read_clock(const CoreBoard *b) { return b->scpu ? core_scpu_access_clock(b->scpu, ev_due(b, SCPU_E_ACCESS_SAMPLE)) : 0; }
 /* a read of SA-1 space: the S-CPU's step published up to the read's sample point first, so the SA-1 can run to it (core_scpu_publish_to_access) */
@@ -689,12 +689,15 @@ static uint8_t alu_read(CoreBoard *b, uint16_t adr, uint64_t t) {
   switch (adr) { case 0x4214: return (uint8_t)b->alu.rddiv; case 0x4215: return (uint8_t)(b->alu.rddiv >> 8); case 0x4216: return (uint8_t)b->alu.rdmpy; default: return (uint8_t)(b->alu.rdmpy >> 8); }
 }
 
-/* ---- auto-joypad (step 5): the read starts at scpu_autojoy_start of the V-blank line when $4200 bit 0 is set there (bsnes cpu/timing.cpp:212-264);
- * the unit row's edges: the first clears $4218-$421F, each later one shifts a bit in (the serial order, bit 15 first) ---- */
+/* ---- auto-joypad (step 5): the read of the run's EXECUTION model (ShapeModel.scpu->joy, ShapeAutoJoy): it starts at shape_autojoy_start of the
+ * V-blank line and runs when $4200 bit 0 is set there; the edges: the first clears $4218-$421F, each later one shifts a bit in (the serial order,
+ * bit 15 first); $4212 bit 0 from the start for `busy` clocks (busy_any: whatever the enable) ---- */
+static const ShapeAutoJoy *joy_rule(const CoreBoard *b) { return &xp(b)->joy; }
+static uint64_t joy_end(const CoreBoard *b) { return b->joy_start + joy_rule(b)->busy; }
 static void joy_decide(CoreBoard *b, uint64_t t) {   /* $4200 bit 0 as of the start, the first time it is consulted at or after it; the pads as of the sample point */
   if (b->joy_en == 2 && b->joy_start && t >= b->joy_start) { b->joy_en = b->nmitimen & 1; b->joy_taken = 0; }
-  if (b->joy_en == 1 && !b->joy_taken && t >= scpu_autojoy_sample(dref(b), b->joy_vbl)) {
-    /* the read takes the pads when its latch falls (the model's SCPU_E_AUTOJOY_SAMPLE row) and clocks 16 bits out of each. A pad change goes through
+  if (b->joy_en == 1 && !b->joy_taken && t >= b->joy_start + joy_rule(b)->sample) {
+    /* the read takes the pads when its latch falls (the execution model's sample point) and clocks 16 bits out of each. A pad change goes through
      * core_board_set_pads, which decides first: joy_in here is the buttons as of the sample point */
     b->joy_taken = 1;
     for (unsigned p = 0; p < 4; p++) b->joy_read[p] = b->joy_in[p];
@@ -704,19 +707,19 @@ static void joy_decide(CoreBoard *b, uint64_t t) {   /* $4200 bit 0 as of the st
 static void joy_plan(CoreBoard *b, const CoreBeam *ln) {
   if (ln->v != core_ppu_vdisp(b->ppu)) return;
   if (b->joy_start) {   /* the previous frame's read: its result stays in the registers */
-    joy_decide(b, scpu_autojoy_end(dref(b), b->joy_vbl));
+    joy_decide(b, joy_end(b));
     if (b->joy_en == 1) for (unsigned p = 0; p < 4; p++) b->joy_reg[p] = b->joy_read[p];
   }
-  b->joy_vbl = ln->line_start; b->joy_start = scpu_autojoy_start(dref(b), ln->line_start); b->joy_en = 2;
+  b->joy_vbl = ln->line_start; b->joy_start = shape_autojoy_start(joy_rule(b), ln->line_start); b->joy_en = 2;
 }
 static uint16_t joy_value(CoreBoard *b, unsigned port, uint64_t t) {
   joy_decide(b, t);
   if (!b->joy_start || t < b->joy_start || b->joy_en != 1) return b->joy_reg[port];
-  const DevEntry *u = unit_row(b, SCPU_U_AUTOJOY_READ);
+  const ShapeAutoJoy *j = joy_rule(b);
   unsigned k = 0;
-  for (unsigned i = 0; i < u->nedges; i++) if (b->joy_start + u->edges[i].offset <= t) k = i + 1;
+  for (unsigned i = 0; i < j->nedges; i++) if (b->joy_start + j->edges[i] <= t) k = i + 1;
   if (!k) return b->joy_reg[port];
-  const unsigned bits = k - 1, nbits = u->nedges - 1;   /* edge 0 clears */
+  const unsigned bits = k - 1, nbits = j->nedges - 1u;   /* edge 0 clears */
   return bits >= nbits ? b->joy_read[port] : (uint16_t)(b->joy_read[port] >> (nbits - bits));
 }
 /* ---- the pads' serial ports (bsnes sfc/controller/gamepad/gamepad.cpp; cpu/io.cpp $4016/$4017) ---- */
@@ -741,7 +744,7 @@ void core_board_set_pads(CoreBoard *b, const uint16_t word[2], uint64_t t) {
 }
 static int joy_busy(CoreBoard *b, uint64_t t) {
   joy_decide(b, t);
-  return b->joy_start && b->joy_en == 1 && t >= b->joy_start && t < scpu_autojoy_end(dref(b), b->joy_vbl);
+  return b->joy_start && (b->joy_en == 1 || joy_rule(b)->busy_any) && t >= b->joy_start && t < joy_end(b);
 }
 
 static uint8_t io_read(CoreBoard *b, uint16_t adr) {
