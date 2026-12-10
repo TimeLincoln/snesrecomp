@@ -30,6 +30,7 @@
 #include "core_run.h"
 #include "core_compiled.h"
 #include "input_rom.h"
+#include "snes/shape_model.h"
 
 #ifndef IH_ROOT
 #error "IH_ROOT (the source tree) must be defined"
@@ -254,6 +255,7 @@ static void input_session(const char *model, const uint8_t *rom, const CeModule 
   core_run_close(s);
 }
 static void test_input(const char *model, const uint8_t *rom, const CeModule *mod) {
+  input_rom_dpad_exclusive = shape_model_scpu(shape_model_find(model))->pad_dpad_exclusive;   /* the model's row */
   CoreRunResult *ri = calloc(1, sizeof *ri), *rc = calloc(1, sizeof *rc), *rm = calloc(1, sizeof *rm);
   input_session(model, rom, NULL, 0, ri);
   input_session(model, rom, mod, 0, rc);

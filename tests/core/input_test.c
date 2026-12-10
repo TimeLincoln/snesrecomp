@@ -9,6 +9,7 @@
 #include <string.h>
 #include "core_run.h"
 #include "input_rom.h"
+#include "snes/shape_model.h"
 
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 void RtlApuLock(void) {}
@@ -31,6 +32,7 @@ static void run_session(const char *model, const uint8_t *rom, const uint32_t *i
 }
 
 static void test_model(const char *model, const uint8_t *rom) {
+  input_rom_dpad_exclusive = shape_model_scpu(shape_model_find(model))->pad_dpad_exclusive;   /* the model's row */
   CoreRunResult *ri = calloc(1, sizeof *ri), *r0 = calloc(1, sizeof *r0), *rz = calloc(1, sizeof *rz);
   /* 1. the records */
   run_session(model, rom, k_inputs, ri);
