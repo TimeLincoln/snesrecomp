@@ -38,6 +38,16 @@ def test_behavior_traits_cover_the_behavior_includes():
             assert m.group(1) in emit.BEHAVIOR_TRAITS, f"{f}: a behavior variant the emitter has no traits for"
 
 
+@pytest.mark.xfail(strict=True, reason="insn-behavior.md step 5: emit.py still holds rule copies (traits, idle tables, address formulas); the emitter reads the facts dump after it")
+def test_emitter_keeps_no_rule_copies():
+    """T4 (designs/insn-behavior.md section 4): emit.py contains no opcode table of idle cycles, no engine name and no per-engine trait: instruction
+    behavior reaches the generated code from the facts dump (the execution model's rows) only."""
+    src = open(os.path.join(ROOT, "recompiler", "newcore", "emit.py")).read()
+    code = "\n".join(l.split("#")[0] for l in src.splitlines())
+    for needle in ("BEHAVIOR_TRAITS", "IDLE_AFTER_OPCODE", "IDLE_IRQ", "IDLE_AT_END", "_rel_traits", '"mesence"', '"bsnes"', '"fpga"'):
+        assert needle not in code, f"emit.py keeps a rule copy: {needle}"
+
+
 @pytest.fixture(scope="module")
 def facts(tmp_path_factory):
     return sf.build(out_dir=str(tmp_path_factory.mktemp("facts")))
