@@ -1179,14 +1179,14 @@ void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
   if (c) {   /* power-on register contents: the execution model's (ShapeScpuPoints.power_*) */
     const ShapeScpuPoints *x = xp(b);
     memset(b->dma, x->power_dma, sizeof b->dma); b->alu.wrmpya = x->power_wrmpya; b->alu.wrdiva = x->power_wrdiva;
-    if (b->ppu) { b->ppu->inidisp_oam_reset = x->inidisp_oam_reset; b->ppu->interlace_line = x->interlace_line; b->ppu->access_rule = x->ppu_access_rule; b->ppu->hdma_vram_block = x->ppu_hdma_vram_block; b->ppu->power_inidisp = x->ppu_power_inidisp; b->ppu->ppu->inidisp |= x->ppu_power_inidisp; }
+    if (b->ppu) { b->ppu->inidisp_oam_reset = x->inidisp_oam_reset; b->ppu->interlace_line = x->interlace_line; b->ppu->access_rule = x->ppu_access_rule; b->ppu->hdma_vram_block = x->ppu_hdma_vram_block; b->ppu->power_inidisp = x->ppu_power_inidisp; b->ppu->ppu->inidisp |= x->ppu_power_inidisp; b->ppu->field_power = x->ppu_field_power; b->ppu->ppu->evenFrame = x->ppu_field_power; }
   }
   if (c) { c->fast = b->memsel; b->ev = scpu_event_table_model(shape_ref_parse(c->model->name, SHAPE_REF_BSNES)); }
   attach_cycle_readers(b);
 }
 void core_board_attach_ppu(CoreBoard *b, CorePpu *p) {
   b->ppu = p;
-  if (p) { p->ctx->ppuLatch = (b->wrio & 0x80) != 0; if (b->scpu) { p->inidisp_oam_reset = xp(b)->inidisp_oam_reset; p->interlace_line = xp(b)->interlace_line; p->access_rule = xp(b)->ppu_access_rule; p->hdma_vram_block = xp(b)->ppu_hdma_vram_block; p->power_inidisp = xp(b)->ppu_power_inidisp; p->ppu->inidisp |= p->power_inidisp; } }
+  if (p) { p->ctx->ppuLatch = (b->wrio & 0x80) != 0; if (b->scpu) { p->inidisp_oam_reset = xp(b)->inidisp_oam_reset; p->interlace_line = xp(b)->interlace_line; p->access_rule = xp(b)->ppu_access_rule; p->hdma_vram_block = xp(b)->ppu_hdma_vram_block; p->power_inidisp = xp(b)->ppu_power_inidisp; p->ppu->inidisp |= p->power_inidisp; p->field_power = xp(b)->ppu_field_power; p->ppu->evenFrame = p->field_power; } }
 }
 static void board_saveload(void *ctx, struct SaveLoadInfo *sli);
 void core_board_attach_sched(CoreBoard *b, struct CoreSched *s) {

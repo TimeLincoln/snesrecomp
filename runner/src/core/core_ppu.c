@@ -128,7 +128,7 @@ void core_ppu_write(CorePpu *p, uint8_t adr, uint8_t v, uint64_t t) {
 }
 
 /* ---- participant ops ---- */
-static void op_reset(QmParticipant *qp) { CorePpu *p = (CorePpu *)qp; if (p->ppu) { ppu_reset(p->ppu); p->ppu->inidisp |= p->power_inidisp; if (p->at.v == 0) start_line0(p); } }
+static void op_reset(QmParticipant *qp) { CorePpu *p = (CorePpu *)qp; if (p->ppu) { ppu_reset(p->ppu); p->ppu->inidisp |= p->power_inidisp; p->ppu->evenFrame = p->at.v == 0 ? !p->field_power : p->field_power; if (p->at.v == 0) start_line0(p); } }
 /* the leaf's block, its within-frame ports and counters (the rollback residue: a core save may fall anywhere in a frame), and the beam bookkeeping
  * the clock does not give (the line the frontier is in, the field's V-blank decisions) */
 static void op_saveload(QmParticipant *qp, struct SaveLoadInfo *sli) {
