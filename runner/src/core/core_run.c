@@ -392,7 +392,41 @@ int core_run_load_state(CoreRunSession *ss, SaveLoadInfo *sli) {
   return !s_failed;
 }
 
-int core_run_soft_reset(CoreRunSession *ss) { (void)ss; return 0; }   /* TEST-FIRST STUB */
+int core_run_soft_reset(CoreRunSession *ss) {
+  CoreRunResult *r = ss->r;
+  const ShapeModel *bm = shape65_behavior(ss->c->table), *tm = ss->m;
+  const int keep = shape_model_scpu(bm)->reset_keeps_memories;
+  /* the memories the execution model's reset_keeps_memories row names (bsnes: WRAM, the PPU's CGRAM / OAM / VRAM, ARAM, the DSP registers and clocks, cartridge RAM) */
+  uint8_t *wram = NULL, *ppum = NULL, *cram = NULL, *aram = NULL, *dram = NULL; DspClock dclk;
+  const size_t poff = offsetof(Ppu, cgram), plen = offsetof(Ppu, vram) + sizeof ss->p->ppu->vram - poff;
+  const uint32_t cn = ss->b->cart ? ss->b->cart->ramSize : 0;
+  if (keep) {
+    wram = malloc(sizeof ss->b->wram); ppum = malloc(plen); aram = malloc(sizeof ss->a->apu->ram); dram = malloc(sizeof ss->a->apu->dsp->ram); cram = malloc(cn ? cn : 1);
+    if (!wram || !ppum || !aram || !dram || !cram) { free(wram); free(ppum); free(aram); free(dram); free(cram); on_fail("soft reset: out of memory"); return 0; }
+    memcpy(wram, ss->b->wram, sizeof ss->b->wram); memcpy(ppum, (uint8_t *)ss->p->ppu + poff, plen);
+    memcpy(aram, ss->a->apu->ram, sizeof ss->a->apu->ram); memcpy(dram, ss->a->apu->dsp->ram, sizeof ss->a->apu->dsp->ram); dclk = ss->a->apu->dsp->clk;
+    if (cn) memcpy(cram, ss->b->cart->ram, cn);
+  }
+  session_drop(ss);
+  int ok = session_build(ss, bm, tm);
+  if (ok && keep) {
+    memcpy(ss->b->wram, wram, sizeof ss->b->wram); memcpy((uint8_t *)ss->p->ppu + poff, ppum, plen); PpuSpriteListsInvalidate(ss->p->ppu);
+    memcpy(ss->a->apu->ram, aram, sizeof ss->a->apu->ram); memcpy(ss->a->apu->dsp->ram, dram, sizeof ss->a->apu->dsp->ram);
+    /* SPC_DSP::soft_reset (dsp/SPC_DSP.cpp:863-881), as apu_resetWith: FLG = $E0, the noise / echo / phase state re-initialised, the rest stays */
+    DspClock *k = &ss->a->apu->dsp->clk; *k = dclk;
+    k->regs[0x6c] = 0xe0; k->noise = 0x4000; k->echoHistPos = 0; k->everyOther = 1; k->echoOff = 0; k->step = 0; k->counter = 0;
+    ss->a->apu->dsp->ram[0x6c] = 0xe0;
+    if (cn && ss->b->cart->ramSize == cn) memcpy(ss->b->cart->ram, cram, cn);
+  }
+  free(wram); free(ppum); free(aram); free(dram); free(cram);
+  if (!ok) return 0;
+  if (!core_scpu_reset_entry(ss->s, &ss->s->member[0], ss->c) || s_failed) {
+    snprintf(r->fail, sizeof r->fail, "the reset entry failed%s%s", s_failed ? ": " : "", s_fail); return 0;
+  }
+  step_end(&ss->k);
+  ss->last_exit = 0;
+  return !s_failed;
+}
 
 int core_run_field(CoreRunSession *ss) {
   RunCtx *k = &ss->k; CoreRunResult *r = ss->r;
