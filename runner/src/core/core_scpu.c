@@ -8,6 +8,7 @@
 #include "core_scpu.h"
 #include "shapes/source_summary.h"
 #include "em_frame.h"
+#include "em_scpu.h"
 #include "behavior_variant.h"
 #include "core_reftrace.h"
 
@@ -137,6 +138,7 @@ static int scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *bm, cons
    * pointer from here on: no per-step cost */
   c->table = em_cache_scpu(em_cache_for(bm, c->model));
   if (!c->table) return 0;
+  c->wai_cycles = (uint8_t)em_scpu_replace_len(em_exec_unit(EM_DEV_SCPU, bm), 0xcb); c->stp_cycles = (uint8_t)em_scpu_replace_len(em_exec_unit(EM_DEV_SCPU, bm), 0xdb);
   if (resolved) {   /* the resolved pair (the runner's path): the source attribution summary into the run log, once per process (spec 6.2h) */
     static int logged;
     if (!logged) { char line[512]; logged = 1; shape_source_summary(bm, c->model, line, sizeof line); core_info(line); }
@@ -634,16 +636,19 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   c->stepping = 0;
   const S65Shape *sh = shape65_lookup(c->table, key, extras);
   const unsigned kop = key & 0xff;
-  if (((key >> 11) & 7) == S65_CLS_INSN && (kop == 0xcb || kop == 0xdb) && sh && c->nrec > sh->sh.n) {
-    /* WAI/STP: interp816 records bsnes's fetch and two idles; a table with fewer (mesence WAI: the fetch; STP: fetch, idle) drops the surplus, which must be idle */
-    for (unsigned i = sh->sh.n; i < c->nrec; i++) if (c->rec[i].type != CORE_ACC_IDLE) { core_fail("S-CPU: a WAI/STP cycle dropped for the table is not idle"); return core_log_clock(&c->log); }
-    c->nrec = sh->sh.n;
-  }
-  if (((key >> 11) & 7) == S65_CLS_INSN && kop == 0xcb && sh && c->nrec < sh->sh.n && c->nrec <= CORE_SCPU_MAX_CYCLES) {
-    /* WAI: a table with more (fpga: the fetch and three internal cycles, FPGA_WAI_THREE_INTERNALS) pads interp816's record with internal cycles, the mirror of the drop
-     * above; a padded cycle makes no bus access, so the table's must be internal ones */
-    for (unsigned i = c->nrec; i < sh->sh.n; i++) if (sh->sh.c[i].kind != AOT_CY_INTERNAL) { core_fail("S-CPU: a WAI cycle padded for the table is not internal"); return core_log_clock(&c->log); }
-    while (c->nrec < sh->sh.n) rec_idle(c);
+  if (((key >> 11) & 7) == S65_CLS_INSN && (kop == 0xcb || kop == 0xdb)) {
+    const unsigned seq = kop == 0xcb ? c->wai_cycles : c->stp_cycles;   /* what the execution model's unit makes of WAI / STP: 0 = interp816's own record */
+    if (seq && c->nrec > seq) {
+      /* WAI/STP: interp816 records bsnes's fetch and two idles; a unit with fewer (mesence WAI: the fetch; STP: fetch, idle) drops the surplus, which must be idle */
+      for (unsigned i = seq; i < c->nrec; i++) if (c->rec[i].type != CORE_ACC_IDLE) { core_fail("S-CPU: a WAI/STP cycle dropped for the table is not idle"); return core_log_clock(&c->log); }
+      c->nrec = seq;
+    }
+    if (kop == 0xcb && sh && seq && c->nrec < seq && seq <= CORE_SCPU_MAX_CYCLES) {
+      /* WAI: a unit with more (fpga: the fetch and three internal cycles, FPGA_WAI_THREE_INTERNALS) pads interp816's record with internal cycles, the mirror of the drop
+       * above; a padded cycle makes no bus access, so the table's must be internal ones */
+      for (unsigned i = c->nrec; i < seq && i < sh->sh.n; i++) if (sh->sh.c[i].kind != AOT_CY_INTERNAL) { core_fail("S-CPU: a WAI cycle padded for the table is not internal"); return core_log_clock(&c->log); }
+      while (c->nrec < seq) rec_idle(c);
+    }
   }
   if (!sh || sh->sh.n != c->nrec || c->nrec > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: the recorded cycles do not match the shape table entry"); return core_log_clock(&c->log); }
 

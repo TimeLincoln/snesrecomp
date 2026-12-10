@@ -18,6 +18,7 @@
 #include "core_save.h"
 #include "core_reftrace.h"
 #include "snes/snes.h"
+#include "snes/em_frame.h"
 #include "snes/cart.h"
 #include "snes/sa1.h"
 #include "snes/joypad.h"
@@ -570,7 +571,10 @@ int core_run_main(int argc, char **argv, FILE *out) {
   int status = 2;
   if (!ran) fprintf(out, "core run: refused: %s\n", r->fail);
   else {
-    fprintf(out, "core run: %ld bytes, %s, SRAM %u, execution model %s, cost model %s, interpreter %s\n", n, map_name(r->cart_type), (unsigned)r->ram_size, r->behavior, r->timing, r->interp);
+    /* the S-CPU's execution-model unit and cost-table hashes (spec 6.8; log text only, in no pinned hash) */
+    const ShapeModel *bm = shape_model_find(r->behavior), *tm = shape_model_find(r->timing);
+    fprintf(out, "core run: %ld bytes, %s, SRAM %u, execution model %s, cost model %s, interpreter %s, S-CPU unit %016llx, S-CPU cost table %016llx\n", n, map_name(r->cart_type), (unsigned)r->ram_size, r->behavior, r->timing, r->interp,
+            (unsigned long long)em_unit_hash(em_exec_unit(EM_DEV_SCPU, bm)), (unsigned long long)em_cost_hash(em_cost_table(EM_DEV_SCPU, tm)));
     fprintf(out, "frames %u clock %llu steps %llu\n", r->frames, (unsigned long long)r->clock, (unsigned long long)r->steps);
     fprintf(out, "frame %016llx wram %016llx ppu %016llx log %016llx entries %llu\n", (unsigned long long)r->frame_hash, (unsigned long long)r->wram_hash,
             (unsigned long long)r->ppu_hash, (unsigned long long)r->log_hash, (unsigned long long)r->log_entries);

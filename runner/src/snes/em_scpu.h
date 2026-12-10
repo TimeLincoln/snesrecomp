@@ -200,4 +200,17 @@ static inline const DevExecUnit *em_scpu_unit_for(const char *name) {
 static inline const DevCostTable *em_scpu_cost_for(const char *name) {
   return !strcmp(name, "bsnes") ? &em_scpu_cost_bsnes : !strcmp(name, "fpga") ? &em_scpu_cost_fpga : !strcmp(name, "mesence") ? &em_scpu_cost_mesence : NULL;
 }
+/* The length of the cycle list the unit gives the 65816 opcode `op` by a REPLACE override (WAI, STP), or 0 when the unit has none: the shared probe's list stands. The core reads
+ * this to pad or drop the cycles interp816 records for WAI / STP (core_scpu_step). */
+static inline unsigned em_scpu_replace_len(const DevExecUnit *u, uint8_t op) {
+  const DevEmRule *rs[64];
+  const unsigned k = emr_unit_resolve(u, rs, 64);
+  unsigned len = 0;
+  for (unsigned i = 0; k != ~0u && i < k; i++) {
+    const DevEmRule *e = rs[i];
+    if (e->id < SCPU_R_INSN || e->id >= SCPU_R_INSN_END || (uint8_t)(e->value >> 8) != S65_OVK_REPLACE) continue;
+    for (unsigned o = 0; o < e->nrows; o++) if (((const uint8_t *)e->rows)[o] == op) { len = 0; for (unsigned c = 0; c < 4; c++) len += ((uint32_t)(e->value >> 32) >> (8 * c) & 0xffu) != 0; }
+  }
+  return len;
+}
 #endif

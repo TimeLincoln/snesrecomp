@@ -15,6 +15,7 @@
 #define RUN_COMPILED_TEST_PARTS_ONLY
 #include "run_compiled_test.c"
 #include "core_scpu.h"
+#include "snes/em_frame.h"
 #include "state_pair.h"
 
 static const uint8_t k_rig[] = { 0xe6, 0x10, 0xee, 0x00, 0x03, 0x4c, 0x00, 0x80 };   /* 8000: INC $10  INC $0300  JMP $8000 (emulation mode: reset leaves E=1) */
@@ -105,7 +106,8 @@ static void test_run(const char *model, const char *behavior, const char *timing
   const char *variant = !strcmp(behavior, "mesence") ? "mesence" : "bsnes";
   const CoreRunResult *const rs[3] = { ri, rc, rm };
   for (unsigned k = 0; k < 3; k++) CHECK(!strcmp(rs[k]->behavior, behavior) && !strcmp(rs[k]->timing, timing) && !strcmp(rs[k]->interp, variant));
-  char want[160]; snprintf(want, sizeof want, "execution model %s, cost model %s, interpreter %s\n", behavior, timing, variant);
+  char want[240]; snprintf(want, sizeof want, "execution model %s, cost model %s, interpreter %s, S-CPU unit %016llx, S-CPU cost table %016llx\n", behavior, timing, variant,
+           (unsigned long long)em_unit_hash(em_exec_unit(EM_DEV_SCPU, shape_model_find(behavior))), (unsigned long long)em_cost_hash(em_cost_table(EM_DEV_SCPU, shape_model_find(timing))));
   char so[700]; snprintf(so, sizeof so, "%s/pair/ce_module.so", RC_WORK);
   char *argm[] = { "core_run", "--frames", "2", "--model", (char *)model, "--module", so, (char *)rom_path, NULL };
   char *arge[] = { "core_run", "--frames", "2", "--module", so, (char *)rom_path, NULL };
