@@ -218,6 +218,9 @@ static void scpu_init(void) {
                                             "(tests of 6-clock reads still take its 2, equal to every model's rule there)";
       evs[k][SCPU_E_RDNMI_SET].source = "MOVED to the execution model (ShapeModel.scpu->rdnmi_set; bsnes v115 2): not read by the core";
       evs[k][SCPU_E_RDNMI_CLEAR_FIELD].source = "MOVED to the execution model (ShapeModel.scpu->rdnmi_clear; bsnes v115 2): not read by the core";
+      evs[k][SCPU_E_IRQ_SHORT_END].source = k == 2 ? "MOVED to the execution model (ShapeModel.scpu->irq_short_end_*): not read by the core. Was: MesenCE InternalRegisters.h:151-170, "
+                                                     "SnesPpu.cpp:409: no match on the 1360-clock line (due < 0)"
+                                                   : "MOVED to the execution model (ShapeModel.scpu->irq_short_end_*; bsnes v115 none): not read by the core";
       if (k == 2) {
         evs[k][SCPU_E_RDNMI_SET].source = "MOVED to the execution model (ShapeModel.scpu->rdnmi_set): not read by the core. Was: MesenCE InternalRegisters.h:166-170: _nmiFlag set in "
                                           "ProcessIrqCounters at hClock 2 of the NMI line; a read sees it from clock 2";

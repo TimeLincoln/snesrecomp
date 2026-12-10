@@ -73,7 +73,11 @@
  *           ppu-fast/io.cpp:196-198: INIDISP write with io.displayDisable set and vcounter() == vdisp() -> oamAddressReset(), whatever the new
  *           value. Checked: force blank on, OAM bytes $40-$5F = $40-$5F, the address base $20 and the internal address moved to byte $48; $2100 =
  *           $80 written on line vdisp (just after the $4212 vblank flag rises), or on line vdisp + 1 (control); then a $2138 read: $40 (reset) or
- *           $48. mesence / fpga: their current rule (no reset on the write; held). */
+ *           $48. mesence / fpga: their current rule (no reset on the write; held).
+ * short339  HTIME 339 on the 1360-clock line (P13). bsnes v115 cpu/irq.cpp:29 compares hcounter(10) with (HTIME + 1) * 4 = 1360, which the short
+ *           line never reaches (cnt/counter-inline.hpp:55-58): no match there and none carried to the next line. The old core's rule (kept for
+ *           fpga): a match at line 241 H 0. mesence: none (its row). Checked: H-IRQ at HTIME 339 over two fields; in a field whose line 240 is
+ *           1360 clocks, the IRQ events due inside line 241 (a match carried from line 240; line 241's own match is due in line 242). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -647,6 +651,33 @@ static void test_oamreset(const char *exec, const char *cost, int late) {
   rig_free(r); free(r);
 }
 
+/* ---- short339 ---- */
+static unsigned s_short_fields;
+static void test_short339(const char *exec, const char *cost) {
+  Asm a = { { 0 }, 0 }, q = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb);
+  e2(&a, 0xa9, 0x53); e3(&a, 0x8d, 0x4207); e2(&a, 0xa9, 0x01); e3(&a, 0x8d, 0x4208);       /* HTIME 339 */
+  e2(&a, 0xa9, 0x10); e3(&a, 0x8d, 0x4200); e1(&a, 0x58);                                   /* H-IRQ, CLI */
+  e2(&a, 0x80, 0xfe);
+  e3(&q, 0xad, 0x4211); e1(&q, 0x40);                                                      /* ack, RTI */
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, &q);
+  rig_run(r, 3ull * 262 * 1364);
+  /* fpga's carried match applies to a match the long lines have (the comparator's rows, still the cost model's: mesence's HTIME 339 match is past every
+   * line's end, 10 + 4 * 339 = 1366) */
+  const unsigned want = !strcmp(exec, "fpga") && strcmp(cost, "mesence") ? 1 : 0;
+  uint64_t t = 0;
+  for (unsigned f = 0; f < 2; f++) {
+    const uint64_t l240 = line_start(r, t + 1, 240), l241 = line_start(r, l240, 241);
+    t = l241;
+    if (l241 - l240 != 1360) continue;
+    unsigned n = 0;
+    for (unsigned i = 0; i < r->nrec; i++) if (r->rec[i].kind == QM_EVENT_IRQ && r->rec[i].due >= l241 && r->rec[i].due < l241 + 1364) n++;
+    s_short_fields += !strcmp(exec, "bsnes");
+    if (n != want) { fprintf(stderr, "  short339 (%s, %s) field %u: %u IRQ events due in line 241, want %u\n", exec, cost, f, n, want); g_fail++; }
+  }
+  rig_free(r); free(r);
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   shape_models_register_builtins();
@@ -708,6 +739,11 @@ int main(int argc, char **argv) {
   if (!only || !strcmp(only, "oamreset")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (int l = 0; l < 2; l++) test_oamreset(k_models[e], k_models[c], l);
     printf("oamreset: done\n");
+  }
+  if (!only || !strcmp(only, "short339")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) test_short339(k_models[e], k_models[c]);
+    if (!s_short_fields) { fprintf(stderr, "  short339: no field with a short line 240\n"); g_fail++; }
+    printf("short339: %u bsnes fields with the short line\n", s_short_fields);
   }
   if (g_fail) { printf("core bsnes_exec: %d FAILURES\n", g_fail); return 1; }
   printf("core bsnes_exec: ok\n");

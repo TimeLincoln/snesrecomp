@@ -117,6 +117,9 @@ typedef struct ShapeScpuPoints {
   uint8_t irq_lock; const char *irq_lock_source;
   /* inidisp_oam_reset: a $2100 write (CPU or DMA) on line vdisp while the old value has force blank resets the OAM address to its base; 0: no reset */
   uint8_t inidisp_oam_reset; const char *inidisp_oam_reset_source;
+  /* an H-IRQ whose match falls past the end of the 1360-clock line (HTIME 339): matched on line irq_short_end_line (the next) at its start +
+   * irq_short_end_due, or (due < 0) not at all (was SCPU_E_IRQ_SHORT_END) */
+  int16_t irq_short_end_due; uint16_t irq_short_end_line; const char *irq_short_end_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {

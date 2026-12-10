@@ -139,11 +139,12 @@ static uint64_t irq_match_on(const CoreBoard *b, const CoreBeam *ln) {
   const int h_en = (b->nmitimen & 0x10) != 0, v_en = (b->nmitimen & 0x20) != 0;
   if (!h_en && !v_en) return UINT64_MAX;
   const DevTable *ev = b->ev;
-  const DevEntry *se = dev_entry(ev, SCPU_E_IRQ_SHORT_END), *blk = dev_entry(ev, SCPU_E_IRQ_BLOCK_LAST_DOT);
+  const DevEntry *blk = dev_entry(ev, SCPU_E_IRQ_BLOCK_LAST_DOT);
+  const ShapeScpuPoints *x = xp(b);   /* the short line's end-of-line match: the execution model's (ShapeScpuPoints.irq_short_end_*) */
   const uint64_t off = scpu_irq_match_clock(dref(b), 0, h_en, b->htime);
-  if (h_en && se->due >= 0 && ln->v == se->count && ln->line_start && (!v_en || b->vtime == ln->v - 1)) {   /* the short line's end-of-line match */
+  if (h_en && x->irq_short_end_due >= 0 && ln->v == x->irq_short_end_line && ln->line_start && (!v_en || b->vtime == ln->v - 1)) {
     CoreBeam pv; core_ppu_beam_at(b->ppu, ln->line_start - 1, &pv);
-    if (pv.line_len == off) return ln->line_start + (uint64_t)se->due;
+    if (off >= pv.line_len && off < b->ppu->lines->line_clocks) return ln->line_start + (uint64_t)x->irq_short_end_due;   /* a match the long lines have, past the short one's end */
   }
   if (v_en && ln->v != b->vtime) return UINT64_MAX;
   if (h_en && off >= ln->line_len) return UINT64_MAX;
