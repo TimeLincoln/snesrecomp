@@ -96,6 +96,9 @@ struct Apu {
   bool holdActive;
   bool held;
   uint64_t holdTarget;
+  /* The $F1 port clear first takes the CPU writes due by the $F1 write's own cycle (ApuExecModel.f1_drain; configuration, not
+   * serialized; 0 in the old runner: the clear sees the writes drained at the opcode's start). */
+  bool f1Drain;
   /* Cycles each timer has already been advanced past portClock, by a timer
    * access on its own cycle inside the running opcode (apu.c). */
   uint8_t timerAhead[3];
@@ -142,6 +145,7 @@ typedef struct ApuExecModel {
   uint16_t timer01_first;   /* SPC steps from the reset to the first prescaler pulse of timers 0 and 1 (1..256) */
   uint16_t timer2_first;    /* ... of timer 2 (1..256) */
   uint8_t reset_cycles;     /* SPC cycles the reset spends before the first opcode */
+  uint8_t f1_drain;         /* 1: a $F1 write with bit 4/5 set first applies the CPU port writes due by its cycle (bsnes v115 smp/io.cpp:113-122) */
 } ApuExecModel;
 void apu_reset_model(Apu* apu, const ApuExecModel* m);
 bool apu_reference_mesen(void);

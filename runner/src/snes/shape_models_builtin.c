@@ -112,7 +112,8 @@ static const ShapeScpuPoints k_bsnes_scpu = {
        "(:55-58) follow it",
   1, "bsnes v115 ppu-fast/io.cpp:43-77: display on, V < vdisp: OAM read at latch.oamAddress, OAM write to $0218; display on, 0 < V < vdisp, 88 <= H < 1096: CGRAM at "
      "latch.cgramAddress; neither latch is ever set (ppu.hpp:60-61): 0",
-  0x80, "bsnes v115 ppu-fast/ppu.cpp:193 power(): io = {}, IO::displayDisable = 1 (ppu.hpp:80): force blank, brightness 0" };
+  0x80, "bsnes v115 ppu-fast/ppu.cpp:193 power(): io = {}, IO::displayDisable = 1 (ppu.hpp:80): force blank, brightness 0",
+  1, "bsnes v115 smp/io.cpp:113-122: bits 4/5 synchronizeCPU() then clear the ports: a CPU write landed by the $F1 write is erased" };
 static const uint16_t k_fpga_joy_edges[17] = { 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840, 4096, 4352 };
 static const ShapeScpuPoints k_fpga_scpu = {
   5, "fpga: facts/dma-fpga-sim.md \"NMI / $4212 / joypad\": the NMI flag rises 5 clocks after VBLANK rises (the V-blank line start); \"idleIRQ\": "
@@ -133,7 +134,8 @@ static const ShapeScpuPoints k_fpga_scpu = {
   0, 241, "fpga (moved unchanged from SCPU_E_IRQ_SHORT_END, the old core's: snes.c:snes_irq_short_end_match, HTIME 339 on the short line 240 matches at line 241 H 0)",
   0, "fpga: at the field's start (the core's current rule held)",
   0, "fpga: the leaf's rule (the core's current one held)",
-  0, "fpga: the leaf's power-on value (the core's current one held)" };
+  0, "fpga: the leaf's power-on value (the core's current one held)",
+  0, "fpga: the leaf's rule (writes drained at the opcode's start; held)" };
 
 static ShapeModel k_bsnes = { "bsnes", k_scpu_bus, sizeof k_scpu_bus / sizeof k_scpu_bus[0], 6, k_bsnes_rules, sizeof k_bsnes_rules / sizeof k_bsnes_rules[0],
                               "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0, 0, 0, &k_bsnes_reset,

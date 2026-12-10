@@ -126,6 +126,8 @@ typedef struct ShapeScpuPoints {
   uint8_t ppu_access_rule; const char *ppu_access_rule_source;
   /* INIDISP at power-on and reset (the PPU leaf's inidisp after ppu_reset): bsnes v115 $80 (force blank), the others 0 (the leaf's own) */
   uint8_t ppu_power_inidisp; const char *ppu_power_inidisp_source;
+  /* the APU's $F1 port clear: 1 = it first applies the CPU port writes due by the $F1 write's cycle (ApuExecModel.f1_drain); 0 = the leaf's own */
+  uint8_t apu_f1_drain; const char *apu_f1_drain_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {
