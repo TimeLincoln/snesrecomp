@@ -177,12 +177,12 @@ static void test_model(const char *model) {
 int main(void) {
   static const char *const models[] = { "bsnes", "fpga", "mesence" };
   for (unsigned i = 0; i < 3; i++) {
-    setenv("SNESRECOMP_BEHAVIOR", models[i], 1);   /* the pair (behavior, timing) = (model, model): --model sets only timing until fix/model-pair */
+    setenv("SNESRECOMP_EXEC_MODEL", models[i], 1);   /* the pair (behavior, timing) = (model, model): --model sets only timing until fix/model-pair */
     test_model(models[i]);
   }
   /* a state loaded under another pair on the SA-1 board (spec I10, 6.14, §13 Q2): the run switches to the state's pair, the SA-1's behavior variant
    * and lengths included, and equals the run that stayed under it. No behavior switch set: a named model is both axes for every device. */
-  unsetenv("SNESRECOMP_BEHAVIOR");
+  unsetenv("SNESRECOMP_EXEC_MODEL");
   {
     uint8_t *rom = make_rom(0x0050);
     state_pair_switch("SA-1 (mesence, mesence) state", "mesence", "mesence", "mesence", "bsnes", NULL, rom, ROM_SIZE, 3, 2, 3);

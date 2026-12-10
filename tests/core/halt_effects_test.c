@@ -13,7 +13,7 @@
  * LDA $2134 (two reads, MPYL then MPYM). The expected value of each read comes from the published log of its own instruction (the model's halt rows
  * place the HDMA line halt): a read whose cycle comes after the halt's entries sees the line's new value, a read before them the old one; a halt
  * between the two reads gives the old low byte and the new high byte. (behavior, timing) pairs: (bsnes, bsnes), (fpga, fpga), (mesence, mesence):
- * SNESRECOMP_BEHAVIOR selects interp816's variant, the model passed selects the tables. */
+ * SNESRECOMP_EXEC_MODEL selects interp816's variant, the model passed selects the tables. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,7 +43,7 @@ static void count_unless_equal(Asm *a, uint8_t cmp, uint8_t counter) { e2(a, 0xc
 static void count_unless_dp(Asm *a, uint8_t dp, uint8_t counter) { e2(a, 0xc5, dp); e2(a, 0xf0, 2); e2(a, 0xe6, counter); }          /* CMP dp; BEQ +2; INC dp */
 
 static void run(const char *model) {
-  setenv("SNESRECOMP_BEHAVIOR", model, 1);
+  setenv("SNESRECOMP_EXEC_MODEL", model, 1);
   Asm a = { { 0 }, 0 };
   e1(&a, 0x18); e1(&a, 0xfb);                                          /* CLC XCE (native, 8-bit A and X) */
   sta(&a, 0x00, 0x4300); sta(&a, 0x80, 0x4301); sta(&a, 0x00, 0x4304);   /* channel 0: A to B, $2180, bank $00 */
@@ -82,7 +82,7 @@ static void run(const char *model) {
 }
 
 static void run_hdma(const char *model) {
-  setenv("SNESRECOMP_BEHAVIOR", model, 1);
+  setenv("SNESRECOMP_EXEC_MODEL", model, 1);
   Asm a = { { 0 }, 0 };
   e1(&a, 0x18); e1(&a, 0xfb);                                          /* CLC XCE */
   sta(&a, 0x01, 0x211b); sta(&a, 0x01, 0x211b);                        /* M7A = $0101 */

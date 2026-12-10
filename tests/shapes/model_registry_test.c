@@ -13,7 +13,7 @@ static int fails;
 #define expect(c, m) do { if (!(c)) { fails++; fprintf(stderr, "FAIL: %s\n", m); } } while (0)
 
 static void clear_env(void) {
-  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_BEHAVIOR"); unsetenv("SNESRECOMP_TIMING"); unsetenv("SNESRECOMP_FX3_ANY_MODEL");
+  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_EXEC_MODEL"); unsetenv("SNESRECOMP_COST_MODEL"); unsetenv("SNESRECOMP_BEHAVIOR"); unsetenv("SNESRECOMP_TIMING"); unsetenv("SNESRECOMP_FX3_ANY_MODEL");
   shape_model_select(NULL);
 }
 
@@ -35,14 +35,14 @@ int main(void) {
   expect(shape_model_current() == me && shape_behavior_current() == me, "TIMING_REF=mesence sets both axes");
   ShapePreset p = shape_preset_from_env();
   expect(p.behavior == SHAPE_REF_MESENCE && p.timing == SHAPE_REF_MESENCE, "preset pair is mesence/mesence");
-  setenv("SNESRECOMP_TIMING", "bsnes", 1);
+  setenv("SNESRECOMP_COST_MODEL", "bsnes", 1);
   expect(shape_model_current() == b && shape_behavior_current() == me, "TIMING axis overrides the combined switch");
   p = shape_preset_from_env();
   expect(p.behavior == SHAPE_REF_MESENCE && p.timing == SHAPE_REF_BSNES, "mixed pair: mesence behavior, bsnes timing");
-  unsetenv("SNESRECOMP_TIMING"); setenv("SNESRECOMP_BEHAVIOR", "fpga", 1);
+  unsetenv("SNESRECOMP_COST_MODEL"); setenv("SNESRECOMP_EXEC_MODEL", "fpga", 1);
   expect(shape_model_current() == me && shape_behavior_current() == f, "BEHAVIOR axis alone");
-  unsetenv("SNESRECOMP_BEHAVIOR"); unsetenv("SNESRECOMP_TIMING_REF");
-  setenv("SNESRECOMP_BEHAVIOR", "mesence", 1);
+  unsetenv("SNESRECOMP_EXEC_MODEL"); unsetenv("SNESRECOMP_TIMING_REF");
+  setenv("SNESRECOMP_EXEC_MODEL", "mesence", 1);
   expect(shape_behavior_current() == me && shape_model_current() == b, "BEHAVIOR=mesence alone leaves timing bsnes");
   clear_env();
   setenv("SNESRECOMP_TIMING_REF", "mesence ", 1);
@@ -50,6 +50,17 @@ int main(void) {
   clear_env();
   shape_model_select("mesence");
   expect(shape_model_current() == me && shape_behavior_current() == me, "explicit selection sets both axes");
+  clear_env();
+
+  /* ---- the removed names SNESRECOMP_BEHAVIOR / SNESRECOMP_TIMING are not read (spec 6.10) ---- */
+  setenv("SNESRECOMP_BEHAVIOR", "mesence", 1); setenv("SNESRECOMP_TIMING", "mesence", 1);
+  expect(shape_model_current() == b && shape_behavior_current() == b, "the removed switch names change nothing");
+  p = shape_preset_from_env();
+  expect(p.behavior == SHAPE_REF_BSNES && p.timing == SHAPE_REF_BSNES, "... in the preset either");
+  setenv("SNESRECOMP_COST_MODEL", "fpga", 1);
+  expect(shape_model_current() == f && shape_behavior_current() == b, "SNESRECOMP_COST_MODEL is the cost model axis");
+  unsetenv("SNESRECOMP_COST_MODEL"); setenv("SNESRECOMP_EXEC_MODEL", "mesence", 1);
+  expect(shape_behavior_current() == me && shape_model_current() == b, "SNESRECOMP_EXEC_MODEL is the execution model axis");
   clear_env();
 
   /* ---- a set for a subset of models (registry data) ---- */

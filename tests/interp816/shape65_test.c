@@ -303,12 +303,12 @@ static void check_registry(void) {
     setenv("SNESRECOMP_TIMING_REF", "nonsense", 1); CHECK(shape_model_current() == b);   /* as timing_ref.h: any other value is the default */
     unsetenv("SNESRECOMP_TIMING_REF");
     /* the three switches of spec 6.2b through the one resolver: the timing axis picks the model; the behavior axis alone does not */
-    setenv("SNESRECOMP_TIMING", "fpga", 1); CHECK(shape_model_current() == f && shape_behavior_current() == b);
-    setenv("SNESRECOMP_TIMING_REF", "fpga", 1); setenv("SNESRECOMP_TIMING", "bsnes", 1);
+    setenv("SNESRECOMP_COST_MODEL", "fpga", 1); CHECK(shape_model_current() == f && shape_behavior_current() == b);
+    setenv("SNESRECOMP_TIMING_REF", "fpga", 1); setenv("SNESRECOMP_COST_MODEL", "bsnes", 1);
     CHECK(shape_model_current() == b && shape_behavior_current() == f);   /* the axis switch overrides the combined one */
-    unsetenv("SNESRECOMP_TIMING"); setenv("SNESRECOMP_BEHAVIOR", "bsnes", 1);
+    unsetenv("SNESRECOMP_COST_MODEL"); setenv("SNESRECOMP_EXEC_MODEL", "bsnes", 1);
     CHECK(shape_model_current() == f && shape_behavior_current() == b);
-    unsetenv("SNESRECOMP_BEHAVIOR"); unsetenv("SNESRECOMP_TIMING_REF");
+    unsetenv("SNESRECOMP_EXEC_MODEL"); unsetenv("SNESRECOMP_TIMING_REF");
     CHECK(shape_model_find("fake3") == NULL);
     CHECK(shape_model_register(&k_fake) == 1 && shape_model_register(&k_fake) == 0);
     CHECK(shape_model_find("fake3") == &k_fake);

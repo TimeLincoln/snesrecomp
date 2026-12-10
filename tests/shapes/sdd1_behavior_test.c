@@ -1,6 +1,6 @@
 /* S-DD1 behavior variants as include files (spec 6.2i): sdd1_behavior_bsnes.inc (base) and sdd1_behavior_mesence.inc (overrides only), the register core (sdd1_regs.inc)
  * compiled once per variant, the active one chosen at sdd1_create by the ops table from the behavior axis. The test includes sdd1.c to reach both variants in one process.
- *  1. selection (SNESRECOMP_BEHAVIOR, the combined switch, fpga -> bsnes, unknown -> bsnes);
+ *  1. selection (SNESRECOMP_EXEC_MODEL, the combined switch, fpga -> bsnes, unknown -> bsnes);
  *  2. $4804-$4807: bsnes keeps value & 0x8f; mesence stores and reads the whole byte (MesenCE Sdd1.cpp:58-65, 75-84) while the mapping (bits 0-3 and 7) is the same;
  *  3. $4802/$4803: bsnes reads 0; mesence reads through to the S-CPU register handler (Sdd1.cpp:67), which returns the open bus (InternalRegisters.cpp:288-290);
  *  4. $4800/$4801 and the rest are the same in both. */
@@ -14,7 +14,7 @@ static int fails, checks;
 #define EXPECT(c, what) do { checks++; if (!(c)) { fprintf(stderr, "FAIL: %s (line %d)\n", what, __LINE__); fails++; } } while (0)
 static uint8_t rom[0x400000];
 static Sdd1 *make(const char *b) {
-  if (b) setenv("SNESRECOMP_BEHAVIOR", b, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
+  if (b) setenv("SNESRECOMP_EXEC_MODEL", b, 1); else unsetenv("SNESRECOMP_EXEC_MODEL");
   Sdd1 *s = sdd1_create(rom, sizeof rom, NULL, 0);
   sdd1_reset(s);
   return s;

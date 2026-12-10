@@ -1,4 +1,5 @@
 #include "shape_model.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,15 +24,26 @@ ShapeModel *shape_model_find(const char *name) {
 unsigned shape_model_count(void) { ensure_builtins(); return s_nmodels; }
 ShapeModel *shape_model_at(unsigned i) { ensure_builtins(); return i < s_nmodels ? s_models[i] : NULL; }
 void shape_model_select(const char *name) { s_selected = name; }
+/* The switches SNESRECOMP_BEHAVIOR and SNESRECOMP_TIMING were renamed SNESRECOMP_EXEC_MODEL and SNESRECOMP_COST_MODEL (spec 6.10) and the old names are not read: one
+ * line on stderr, once, when either is set, so a script still using one is not silently run under the default model. */
+static void warn_removed_switches(void) {
+  static int done;
+  if (done) return;
+  done = 1;
+  if (getenv("SNESRECOMP_BEHAVIOR")) fprintf(stderr, "snesrecomp: SNESRECOMP_BEHAVIOR is removed and ignored: use SNESRECOMP_EXEC_MODEL\n");
+  if (getenv("SNESRECOMP_TIMING")) fprintf(stderr, "snesrecomp: SNESRECOMP_TIMING is removed and ignored: use SNESRECOMP_COST_MODEL\n");
+}
 const char *shape_axis_name(ShapeAxis axis) {
+  warn_removed_switches();
   if (s_selected) return s_selected;
-  const char *v = getenv(axis == SHAPE_AXIS_BEHAVIOR ? "SNESRECOMP_BEHAVIOR" : "SNESRECOMP_TIMING");
+  const char *v = getenv(axis == SHAPE_AXIS_BEHAVIOR ? "SNESRECOMP_EXEC_MODEL" : "SNESRECOMP_COST_MODEL");
   if (!v || !*v) v = getenv("SNESRECOMP_TIMING_REF");
   return v && *v ? v : "bsnes";
 }
 ShapePreset shape_preset_from_env(void) {
+  warn_removed_switches();
   const ShapeRef both = shape_ref_parse(getenv("SNESRECOMP_TIMING_REF"), SHAPE_REF_BSNES);
-  ShapePreset p = { shape_ref_parse(getenv("SNESRECOMP_BEHAVIOR"), both), shape_ref_parse(getenv("SNESRECOMP_TIMING"), both) };
+  ShapePreset p = { shape_ref_parse(getenv("SNESRECOMP_EXEC_MODEL"), both), shape_ref_parse(getenv("SNESRECOMP_COST_MODEL"), both) };
   return p;
 }
 static ShapeModel *axis_model(ShapeAxis axis) {

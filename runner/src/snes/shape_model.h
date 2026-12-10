@@ -189,7 +189,8 @@ unsigned shape_model_count(void);
 ShapeModel *shape_model_at(unsigned i);
 void shape_model_select(const char *name_or_null); /* explicit selection (tests, hosts); NULL = follow the environment */
 /* The one resolver of the three switches (spec 6.2b), all defaulting to bsnes; an unknown value is bsnes:
- *   SNESRECOMP_TIMING_REF  the combined switch (both axes);   SNESRECOMP_BEHAVIOR  the behavior axis only;   SNESRECOMP_TIMING  the timing axis only.
+ *   SNESRECOMP_TIMING_REF  the combined switch (both axes);   SNESRECOMP_EXEC_MODEL  the execution model only;   SNESRECOMP_COST_MODEL  the cost model only.
+ * (The old names SNESRECOMP_BEHAVIOR and SNESRECOMP_TIMING are removed, spec 6.10: ignored, with one stderr line when set.)
  * An axis switch, when set, overrides the combined one for its axis. shape_model_select(name) (tests, hosts) sets both axes. */
 typedef enum ShapeAxis { SHAPE_AXIS_BEHAVIOR = 0, SHAPE_AXIS_TIMING = 1 } ShapeAxis;
 const char *shape_axis_name(ShapeAxis axis);      /* the model name the axis resolves to */

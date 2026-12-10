@@ -89,15 +89,15 @@ Ih *ih_new(const char *behavior, const char *timing) {
   Ih *h = calloc(1, sizeof *h);
   if (!h) return NULL;
   /* the resolver the runner uses: the axis switches, then core_scpu_init with no model (the selected pair). The previous values are restored. */
-  char *sb = getenv("SNESRECOMP_BEHAVIOR"), *st = getenv("SNESRECOMP_TIMING"), *sr = getenv("SNESRECOMP_TIMING_REF");
+  char *sb = getenv("SNESRECOMP_EXEC_MODEL"), *st = getenv("SNESRECOMP_COST_MODEL"), *sr = getenv("SNESRECOMP_TIMING_REF");
   char *kb = sb ? strdup(sb) : NULL, *kt = st ? strdup(st) : NULL, *kr = sr ? strdup(sr) : NULL;
-  setenv("SNESRECOMP_BEHAVIOR", behavior, 1); setenv("SNESRECOMP_TIMING", timing, 1); unsetenv("SNESRECOMP_TIMING_REF");
+  setenv("SNESRECOMP_EXEC_MODEL", behavior, 1); setenv("SNESRECOMP_COST_MODEL", timing, 1); unsetenv("SNESRECOMP_TIMING_REF");
   shape_model_select(NULL);
   h->bus = (CoreBus){ h, bus_read, bus_write, bus_peek };
   core_set_fail_handler(on_fail); core_set_info_handler(on_info);
   const int ok = core_scpu_init(&h->c, &h->bus, NULL);
-  if (kb) setenv("SNESRECOMP_BEHAVIOR", kb, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
-  if (kt) setenv("SNESRECOMP_TIMING", kt, 1); else unsetenv("SNESRECOMP_TIMING");
+  if (kb) setenv("SNESRECOMP_EXEC_MODEL", kb, 1); else unsetenv("SNESRECOMP_EXEC_MODEL");
+  if (kt) setenv("SNESRECOMP_COST_MODEL", kt, 1); else unsetenv("SNESRECOMP_COST_MODEL");
   if (kr) setenv("SNESRECOMP_TIMING_REF", kr, 1); else unsetenv("SNESRECOMP_TIMING_REF");
   free(kb); free(kt); free(kr);
   if (!ok) { snprintf(g_new_err, sizeof g_new_err, "core_scpu_init failed for behavior=%s timing=%s: %s", behavior, timing, g_err); free(h); return NULL; }

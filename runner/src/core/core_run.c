@@ -231,11 +231,11 @@ static int session_build(CoreRunSession *ss, const ShapeModel *bm, const ShapeMo
   /* the board's leaves that pick a behavior variant when they are created (the SA-1's interp816, as the S-CPU's: core_scpu.c interp_for) take the
    * run's behavior model: the axis switch set for the board's creation and restored after it */
   const ShapeModel *be = bm ? bm : o->model ? tm : shape_behavior_current();
-  const char *v = getenv("SNESRECOMP_BEHAVIOR");
+  const char *v = getenv("SNESRECOMP_EXEC_MODEL");
   char *keep = v ? strdup(v) : NULL;
-  setenv("SNESRECOMP_BEHAVIOR", be->name, 1);
+  setenv("SNESRECOMP_EXEC_MODEL", be->name, 1);
   const int board_ok = core_board_init(b, r->cart_type, ss->img, ss->img_size, r->ram_size);
-  if (keep) setenv("SNESRECOMP_BEHAVIOR", keep, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
+  if (keep) setenv("SNESRECOMP_EXEC_MODEL", keep, 1); else unsetenv("SNESRECOMP_EXEC_MODEL");
   free(keep);
   const int scpu_ok = board_ok && (bm ? core_scpu_init_pair(c, &b->bus, bm, tm) : core_scpu_init(c, &b->bus, o->model ? tm : NULL));
   if (scpu_ok && ss->rt) {
@@ -292,8 +292,16 @@ static int session_build(CoreRunSession *ss, const ShapeModel *bm, const ShapeMo
 
 CoreRunSession *core_run_open(const uint8_t *rom, size_t len, const CoreRunOpts *o, const CoreRunVideo *vo, CoreRunResult *r) {
   memset(r, 0, sizeof *r);
-  const ShapeModel *m = o->model ? shape_model_find(o->model) : shape_model_current();
-  if (!m) { snprintf(r->fail, sizeof r->fail, "unknown timing model"); return NULL; }
+  /* the pair: --model names both halves; --exec-model / --cost-model name one half each (the other half: --model, else the switches) */
+  const ShapeModel *m = o->model ? shape_model_find(o->model) : shape_model_current(), *bm = NULL;
+  if (!m) { snprintf(r->fail, sizeof r->fail, "unknown model"); return NULL; }
+  if (o->exec_model || o->cost_model) {
+    const char *en = o->exec_model ? o->exec_model : o->model, *cn = o->cost_model ? o->cost_model : o->model;
+    bm = en ? shape_model_find(en) : shape_behavior_current();
+    m = cn ? shape_model_find(cn) : shape_model_current();
+    if (!bm) { snprintf(r->fail, sizeof r->fail, "unknown execution model"); return NULL; }
+    if (!m) { snprintf(r->fail, sizeof r->fail, "unknown cost model"); return NULL; }
+  }
   uint8_t *img = NULL; uint32_t img_size = 0;
   if (!load_cart(rom, len, r, &img, &img_size)) return NULL;
   CoreRunSession *ss = calloc(1, sizeof *ss);
@@ -310,7 +318,7 @@ CoreRunSession *core_run_open(const uint8_t *rom, size_t len, const CoreRunOpts 
   r->log_hash = FNV0;
   if (o->capture && (!(ss->cap_rom = malloc(len ? len : 1)))) on_fail("capture: out of memory");
   else if (o->capture) { memcpy(ss->cap_rom, rom, len); ss->cap_len = len; }
-  if (!session_build(ss, NULL, m)) { session_free(ss); return NULL; }
+  if (!session_build(ss, bm, m)) { session_free(ss); return NULL; }
   {   /* the port setup: the options', else the reference trace's script header, else a pad on both */
     unsigned none[2] = { 0, 0 };
     if (o->port[0] || o->port[1]) { if (!core_run_set_ports(ss, o->port[0], o->port[1])) { snprintf(r->fail, sizeof r->fail, "ports: each port is pad or none"); session_free(ss); return NULL; } }
@@ -318,7 +326,7 @@ CoreRunSession *core_run_open(const uint8_t *rom, size_t len, const CoreRunOpts 
   }
   if (ss->rt) {   /* the run's pair, then the power-on images before the first instruction */
     char h[200];
-    snprintf(h, sizeof h, "snesrecomp-newcore behavior=%s timing=%s interpreter=%s cart=%d sa1=%d", r->behavior, r->timing, r->interp, r->cart_type, ss->w != NULL);
+    snprintf(h, sizeof h, "snesrecomp-newcore exec_model=%s cost_model=%s interpreter=%s cart=%d sa1=%d", r->behavior, r->timing, r->interp, r->cart_type, ss->w != NULL);
     core_reftrace_note(ss->rt, h);
     Cart *cart = ss->b->cart; const int sa1 = cart && cart_has_sa1(cart);
     core_reftrace_poweron(ss->rt, ss->b->wram, sizeof ss->b->wram, cart ? cart->ram : NULL, cart ? cart->ramSize : 0,
@@ -522,6 +530,8 @@ int core_run_main(int argc, char **argv, FILE *out) {
     if (!strcmp(argv[i], "--frames") && i + 1 < argc) o.frames = (unsigned)strtoul(argv[++i], NULL, 10);
     else if (!strcmp(argv[i], "--log-head") && i + 1 < argc) o.log_head = (unsigned)strtoul(argv[++i], NULL, 10);
     else if (!strcmp(argv[i], "--model") && i + 1 < argc) o.model = argv[++i];
+    else if (!strcmp(argv[i], "--exec-model") && i + 1 < argc) o.exec_model = argv[++i];
+    else if (!strcmp(argv[i], "--cost-model") && i + 1 < argc) o.cost_model = argv[++i];
     else if (!strcmp(argv[i], "--module") && i + 1 < argc) module = argv[++i];
     else if (!strcmp(argv[i], "--ports") && i + 2 < argc) { o.port[0] = argv[++i]; o.port[1] = argv[++i]; }
     else if (!strcmp(argv[i], "--blocks") && i + 1 < argc) o.merged = atoi(argv[++i]) != 0;
@@ -573,7 +583,7 @@ int core_run_main(int argc, char **argv, FILE *out) {
   int status = 2;
   if (!ran) fprintf(out, "core run: refused: %s\n", r->fail);
   else {
-    fprintf(out, "core run: %ld bytes, %s, SRAM %u, behavior %s timing %s interpreter %s\n", n, map_name(r->cart_type), (unsigned)r->ram_size, r->behavior, r->timing, r->interp);
+    fprintf(out, "core run: %ld bytes, %s, SRAM %u, execution model %s, cost model %s, interpreter %s\n", n, map_name(r->cart_type), (unsigned)r->ram_size, r->behavior, r->timing, r->interp);
     fprintf(out, "frames %u clock %llu steps %llu\n", r->frames, (unsigned long long)r->clock, (unsigned long long)r->steps);
     fprintf(out, "frame %016llx wram %016llx ppu %016llx log %016llx entries %llu\n", (unsigned long long)r->frame_hash, (unsigned long long)r->wram_hash,
             (unsigned long long)r->ppu_hash, (unsigned long long)r->log_hash, (unsigned long long)r->log_entries);
@@ -641,6 +651,8 @@ int core_run_session_args(int *argc, char **argv, CoreRunHostArgs *a) {
   for (int i = 1; i < *argc; i++) {
     if (!strcmp(argv[i], "--new-core-run")) continue;
     if (!strcmp(argv[i], "--model") && i + 1 < *argc) a->model = argv[++i];
+    else if (!strcmp(argv[i], "--exec-model") && i + 1 < *argc) a->exec_model = argv[++i];
+    else if (!strcmp(argv[i], "--cost-model") && i + 1 < *argc) a->cost_model = argv[++i];
     else if (!strcmp(argv[i], "--module") && i + 1 < *argc) a->module = argv[++i];
     else if (!strcmp(argv[i], "--ports") && i + 2 < *argc) { a->port[0] = argv[++i]; a->port[1] = argv[++i]; }
     else if (!strcmp(argv[i], "--blocks") && i + 1 < *argc) a->merged = atoi(argv[++i]) != 0;

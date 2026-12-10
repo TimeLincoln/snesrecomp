@@ -167,12 +167,12 @@ static void trace_pair(const uint8_t *rom, const char *exec, const char *cost, c
   char dig[600], str[600];
   snprintf(dig, sizeof dig, "%s/refresh_cycle.dig", dir); snprintf(str, sizeof str, "%s/refresh_cycle.stream", dir);
   setenv("SNESRECOMP_REF_TRACE", dig, 1); setenv("SNESRECOMP_REF_STREAM", str, 1); setenv("SNESRECOMP_REF_FROM", "1", 1); setenv("SNESRECOMP_REF_COUNT", "2", 1);
-  setenv("SNESRECOMP_BEHAVIOR", exec, 1); setenv("SNESRECOMP_TIMING", cost, 1);
+  setenv("SNESRECOMP_EXEC_MODEL", exec, 1); setenv("SNESRECOMP_COST_MODEL", cost, 1);
   CoreRunResult *r = calloc(1, sizeof *r);
   CoreRunOpts o = { .frames = 2 };
   CHECK(core_run_rom(rom, 0x10000, &o, r) == 1 && r->ok);
   unsetenv("SNESRECOMP_REF_TRACE"); unsetenv("SNESRECOMP_REF_STREAM"); unsetenv("SNESRECOMP_REF_FROM"); unsetenv("SNESRECOMP_REF_COUNT");
-  unsetenv("SNESRECOMP_BEHAVIOR"); unsetenv("SNESRECOMP_TIMING");
+  unsetenv("SNESRECOMP_EXEC_MODEL"); unsetenv("SNESRECOMP_COST_MODEL");
   FILE *f = fopen(str, "r");
   CHECK(f != NULL);
   unsigned recs = 0, gaps40 = 0, gaps_other = 0, long_recs = 0, bad_len = 0; char ln[200];
@@ -194,7 +194,7 @@ static void trace_pair(const uint8_t *rom, const char *exec, const char *cost, c
 }
 
 int main(void) {
-  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_BEHAVIOR"); unsetenv("SNESRECOMP_TIMING");
+  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_EXEC_MODEL"); unsetenv("SNESRECOMP_COST_MODEL");
   shape_models_register_builtins();
   for (unsigned b = 0; b < 3; b++) for (unsigned t = 0; t < 3; t++) sample_pair(k_models[b], k_models[t]);
   printf("refresh cycle: sample: %u runs (%u with the refresh before the last cycle, %u inside it), %u refused blocks, %u mismatches\n", g_runs, g_moved, g_inside, g_refused, g_bad);

@@ -115,7 +115,7 @@ int main(void) {
     for (uint8_t n = 200; n < 208; n++) {
       fflush(stdout);
       const pid_t pid = fork();
-      if (pid == 0) { setenv("SNESRECOMP_BEHAVIOR", models[m], 1); const int rc = one(models[m], n, dir); fflush(stdout); fflush(stderr); _exit(rc); }
+      if (pid == 0) { setenv("SNESRECOMP_EXEC_MODEL", models[m], 1); const int rc = one(models[m], n, dir); fflush(stdout); fflush(stderr); _exit(rc); }
       int st = 0; waitpid(pid, &st, 0);
       CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
     }

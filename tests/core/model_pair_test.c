@@ -105,7 +105,7 @@ static void test_run(const char *model, const char *behavior, const char *timing
   const char *variant = !strcmp(behavior, "mesence") ? "mesence" : "bsnes";
   const CoreRunResult *const rs[3] = { ri, rc, rm };
   for (unsigned k = 0; k < 3; k++) CHECK(!strcmp(rs[k]->behavior, behavior) && !strcmp(rs[k]->timing, timing) && !strcmp(rs[k]->interp, variant));
-  char want[160]; snprintf(want, sizeof want, "behavior %s timing %s interpreter %s\n", behavior, timing, variant);
+  char want[160]; snprintf(want, sizeof want, "execution model %s, cost model %s, interpreter %s\n", behavior, timing, variant);
   char so[700]; snprintf(so, sizeof so, "%s/pair/ce_module.so", RC_WORK);
   char *argm[] = { "core_run", "--frames", "2", "--model", (char *)model, "--module", so, (char *)rom_path, NULL };
   char *arge[] = { "core_run", "--frames", "2", "--module", so, (char *)rom_path, NULL };
@@ -114,8 +114,16 @@ static void test_run(const char *model, const char *behavior, const char *timing
   char *o = out ? slurp(out) : NULL;
   if (!o || !strstr(o, want)) fprintf(stderr, "  [%s] the CLI line does not say \"%s\": %s", name, want, o ? o : "(none)\n");
   CHECK(o && strstr(o, want));
+  /* the options --exec-model / --cost-model name the two halves (spec 6.10): the same run as the model (both halves) or the switches (the pair), line for line */
+  char *argx[] = { "core_run", "--frames", "2", "--exec-model", (char *)behavior, "--cost-model", (char *)timing, "--module", so, (char *)rom_path, NULL };
+  FILE *outx = tmpfile();
+  CHECK(outx && core_run_main(10, argx, outx) == 0);
+  char *ox = outx ? slurp(outx) : NULL;
+  if (!ox || !o || strcmp(ox, o)) fprintf(stderr, "  [%s] --exec-model %s --cost-model %s gives another run than %s:\n%s", name, behavior, timing, model ? "--model" : "the switches", ox ? ox : "(none)\n");
+  CHECK(ox && o && !strcmp(ox, o));
+  free(ox); if (outx) fclose(outx);
   free(o); if (out) fclose(out);
-  printf("  [%s] behavior %s timing %s interpreter %s; run: %llu steps (%llu compiled), frame %016llx log %016llx clock %llu, interpreted = compiled = merged\n", name, ri->behavior, ri->timing, ri->interp,
+  printf("  [%s] execution model %s, cost model %s, interpreter %s; run: %llu steps (%llu compiled), frame %016llx log %016llx clock %llu, interpreted = compiled = merged\n", name, ri->behavior, ri->timing, ri->interp,
          (unsigned long long)ri->steps, (unsigned long long)rc->compiled_steps, (unsigned long long)ri->frame_hash, (unsigned long long)ri->log_hash,
          (unsigned long long)ri->clock);
   free(ri); free(rc); free(rm);
@@ -172,7 +180,7 @@ static void test_binding(const CeModule *mod, const uint8_t *rom) {
 
 int main(void) {
   static const char *const models[] = { "bsnes", "fpga", "mesence" };
-  const char *before = getenv("SNESRECOMP_BEHAVIOR");
+  const char *before = getenv("SNESRECOMP_EXEC_MODEL");
   char *keep = before ? strdup(before) : NULL;
   for (unsigned i = 0; i < 3; i++) test_rig(models[i]);
   uint8_t *rom = make_pair_rom();
@@ -185,23 +193,23 @@ int main(void) {
      * the run that stayed under it (spec I10, 6.14, §13 Q2) */
     state_pair_switch("(fpga, fpga) state", "fpga", "fpga", "fpga", "bsnes", mod, rom, ROM_SIZE, 3, 2, 3);
     state_pair_switch("(mesence, mesence) state", "mesence", "mesence", "mesence", "fpga", mod, rom, ROM_SIZE, 2, 3, 2);
-    setenv("SNESRECOMP_BEHAVIOR", "bsnes", 1); setenv("SNESRECOMP_TIMING", "mesence", 1);   /* a mixed pair, by the switches */
+    setenv("SNESRECOMP_EXEC_MODEL", "bsnes", 1); setenv("SNESRECOMP_COST_MODEL", "mesence", 1);   /* a mixed pair, by the switches */
     state_pair_switch("(bsnes, mesence) state", NULL, "bsnes", "mesence", "fpga", mod, rom, ROM_SIZE, 2, 2, 3);
-    if (keep) setenv("SNESRECOMP_BEHAVIOR", keep, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
-    unsetenv("SNESRECOMP_TIMING");
+    if (keep) setenv("SNESRECOMP_EXEC_MODEL", keep, 1); else unsetenv("SNESRECOMP_EXEC_MODEL");
+    unsetenv("SNESRECOMP_COST_MODEL");
     for (unsigned i = 0; i < 3; i++) test_run(models[i], models[i], models[i], rom, mod, rom_path);
-    const char *after = getenv("SNESRECOMP_BEHAVIOR");
+    const char *after = getenv("SNESRECOMP_EXEC_MODEL");
     CHECK((!keep && !after) || (keep && after && !strcmp(keep, after)));   /* the named models left the process's switch as it was */
     /* a named model is both axes, whatever the axis switches say */
-    setenv("SNESRECOMP_BEHAVIOR", "bsnes", 1); setenv("SNESRECOMP_TIMING", "fpga", 1);
+    setenv("SNESRECOMP_EXEC_MODEL", "bsnes", 1); setenv("SNESRECOMP_COST_MODEL", "fpga", 1);
     test_run("mesence", "mesence", "mesence", rom, mod, rom_path);
     /* no model: the pair the switches select, mixed pairs included */
-    setenv("SNESRECOMP_BEHAVIOR", "mesence", 1); setenv("SNESRECOMP_TIMING", "bsnes", 1);
+    setenv("SNESRECOMP_EXEC_MODEL", "mesence", 1); setenv("SNESRECOMP_COST_MODEL", "bsnes", 1);
     test_run(NULL, "mesence", "bsnes", rom, mod, rom_path);
-    setenv("SNESRECOMP_BEHAVIOR", "bsnes", 1); setenv("SNESRECOMP_TIMING", "mesence", 1);
+    setenv("SNESRECOMP_EXEC_MODEL", "bsnes", 1); setenv("SNESRECOMP_COST_MODEL", "mesence", 1);
     test_run(NULL, "bsnes", "mesence", rom, mod, rom_path);
-    if (keep) setenv("SNESRECOMP_BEHAVIOR", keep, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
-    unsetenv("SNESRECOMP_TIMING");
+    if (keep) setenv("SNESRECOMP_EXEC_MODEL", keep, 1); else unsetenv("SNESRECOMP_EXEC_MODEL");
+    unsetenv("SNESRECOMP_COST_MODEL");
   }
   free(keep); free(rom);
   if (g_fail) { fprintf(stderr, "core model pair: %d failures\n", g_fail); return 1; }

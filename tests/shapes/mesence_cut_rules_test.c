@@ -104,7 +104,7 @@ static void interrupt_case(const ShapeModel *m, QmKind kind, int is_irq, unsigne
 }
 
 int main(void) {
-  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_TIMING"); unsetenv("SNESRECOMP_BEHAVIOR");
+  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_COST_MODEL"); unsetenv("SNESRECOMP_EXEC_MODEL");
   ShapeModel *m = shape_model_find("mesence");
   CHECK(m && m->nrules == 6, "mesence has six cut rules (HDMA, DMA, refresh, IRQ, NMI, NMI enable)");
   if (!m) return 1;

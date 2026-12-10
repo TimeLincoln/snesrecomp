@@ -63,7 +63,7 @@ static uint8_t *make_sa1_read_rom(void) {
 
 static void test_tiers(const char *model, const uint8_t *rom, const CeModule *mod) {
   enum { N = 2 };
-  setenv("SNESRECOMP_BEHAVIOR", model, 1);
+  setenv("SNESRECOMP_EXEC_MODEL", model, 1);
   CoreRunResult *ri = calloc(1, sizeof *ri), *rc = calloc(1, sizeof *rc), *rm = calloc(1, sizeof *rm);
   CoreRunOpts oi = { .frames = N, .model = model };
   CoreRunOpts oc = { .frames = N, .model = model }; oc.module = mod; oc.merged = 0;
@@ -108,7 +108,7 @@ int main(void) {
     test_tiers("bsnes", rom, mod); test_tiers("fpga", rom, mod); test_tiers("mesence", rom, mod);
     /* a state saved merged under one pair, loaded into a run under another: the record and cycles_read come back with the rebuilt S-CPU */
     sp_merged = 1;
-    unsetenv("SNESRECOMP_BEHAVIOR");
+    unsetenv("SNESRECOMP_EXEC_MODEL");
     state_pair_switch("SA-1 merged (bsnes, bsnes) state", "bsnes", "bsnes", "bsnes", "fpga", mod, rom, ROM_SIZE, 2, 1, 2);
     state_pair_switch("SA-1 merged (mesence, mesence) state", "mesence", "mesence", "mesence", "bsnes", mod, rom, ROM_SIZE, 1, 2, 2);
   }

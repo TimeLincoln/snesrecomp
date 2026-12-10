@@ -130,7 +130,7 @@ static void check_trace(const uint8_t *rom, const char *dir) {
 }
 
 int main(void) {
-  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_BEHAVIOR"); unsetenv("SNESRECOMP_TIMING");
+  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_EXEC_MODEL"); unsetenv("SNESRECOMP_COST_MODEL");
   uint8_t *rom = rom_make();
   check_pair("named", "bsnes", &k_bsnes, rom);
   check_pair("named", "fpga", &k_fpga, rom);
@@ -139,10 +139,10 @@ int main(void) {
     { "bsnes", "fpga", &k_bsnes }, { "bsnes", "mesence", &k_bsnes }, { "fpga", "bsnes", &k_fpga }, { "fpga", "mesence", &k_fpga },
     { "mesence", "bsnes", &k_mesence }, { "mesence", "fpga", &k_mesence } };
   for (unsigned i = 0; i < sizeof mixed / sizeof mixed[0]; i++) {
-    setenv("SNESRECOMP_BEHAVIOR", mixed[i].exec, 1); setenv("SNESRECOMP_TIMING", mixed[i].cost, 1);
+    setenv("SNESRECOMP_EXEC_MODEL", mixed[i].exec, 1); setenv("SNESRECOMP_COST_MODEL", mixed[i].cost, 1);
     check_pair("mixed", NULL, mixed[i].d, rom);
   }
-  unsetenv("SNESRECOMP_BEHAVIOR"); unsetenv("SNESRECOMP_TIMING");
+  unsetenv("SNESRECOMP_EXEC_MODEL"); unsetenv("SNESRECOMP_COST_MODEL");
   const char *tmp = getenv("TMPDIR");
   check_trace(rom, tmp && *tmp ? tmp : "/tmp");
   free(rom);

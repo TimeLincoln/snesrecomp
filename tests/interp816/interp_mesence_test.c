@@ -8,7 +8,7 @@
  *  2. E-mode IRQ/NMI entry pushes P with bit 4 set (SnesCpu.Instructions.h:523-539, PushByte(PS | 0x20), the emulation flags force X); bsnes clears it;
  *  3. E-mode (dp,X) with D.l != 0: the pointer's two bytes are read at the 16-bit sums D+off and D+off+1 (no bank-1 carry), and when the second address has a
  *     zero low byte its MSB comes from the previous page (SnesCpu.Shared.h:508-533 GetDirectAddress, GetDirectAddressIndirectWordWithPageWrap; Instructions.h:1306-1311);
- *  4. selection: SNESRECOMP_BEHAVIOR / SNESRECOMP_TIMING_REF choose the ops table at interp816_init (bsnes default, fpga uses the bsnes variant, unknown is bsnes);
+ *  4. selection: SNESRECOMP_EXEC_MODEL / SNESRECOMP_TIMING_REF choose the ops table at interp816_init (bsnes default, fpga uses the bsnes variant, unknown is bsnes);
  *     every variant leaves the cycle count and, but for these three effects, the registers alone.
  * The test includes interp816.c so both variants are reachable in one process.
  */
@@ -43,7 +43,7 @@ static void wr(void *m, uint32_t adr, uint8_t v) { Bus *b = m; push_ev(b, EV_W, 
 static void idle(void *m) { push_ev(m, EV_I, 0, 0); }
 
 static Interp816 *make(Bus *b, const char *behavior) {
-  if (behavior) setenv("SNESRECOMP_BEHAVIOR", behavior, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
+  if (behavior) setenv("SNESRECOMP_EXEC_MODEL", behavior, 1); else unsetenv("SNESRECOMP_EXEC_MODEL");
   unsetenv("SNESRECOMP_TIMING_REF");
   Interp816 *c = interp816_init(b, rd, wr);
   c->idle = idle; c->brkHookEnabled = false;
@@ -255,20 +255,20 @@ static void test_selection(void) {
     { NULL, "mesence", "mesence" }, { NULL, "fpga", "bsnes" }, { "bsnes", "mesence", "bsnes" }, { "mesence", "fpga", "mesence" },
   };
   for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
-    if (t[i].beh) setenv("SNESRECOMP_BEHAVIOR", t[i].beh, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
+    if (t[i].beh) setenv("SNESRECOMP_EXEC_MODEL", t[i].beh, 1); else unsetenv("SNESRECOMP_EXEC_MODEL");
     if (t[i].ref) setenv("SNESRECOMP_TIMING_REF", t[i].ref, 1); else unsetenv("SNESRECOMP_TIMING_REF");
     Interp816 *c = interp816_init(&b, rd, wr);
     EXPECT(c->ops && !strcmp(c->ops->name, t[i].want), "interp816_init selects the ops table from the behavior axis");
     interp816_free(c);
   }
-  unsetenv("SNESRECOMP_BEHAVIOR"); unsetenv("SNESRECOMP_TIMING_REF");
+  unsetenv("SNESRECOMP_EXEC_MODEL"); unsetenv("SNESRECOMP_TIMING_REF");
 }
 
 /* an Interp816 made without interp816_init (zeroed struct) runs, and takes the variant of the behavior axis on first use */
 static void test_zeroed(void) {
   const char *beh[2] = { "bsnes", "mesence" };
   for (int v = 0; v < 2; v++) {
-    setenv("SNESRECOMP_BEHAVIOR", beh[v], 1);
+    setenv("SNESRECOMP_EXEC_MODEL", beh[v], 1);
     Bus b; memset(&b, 0, sizeof b); b.seed = 5;
     put(&b, 0x800000u, 0xea);
     Interp816 c; memset(&c, 0, sizeof c);
@@ -279,7 +279,7 @@ static void test_zeroed(void) {
     d.mem = &b; d.read = rd; d.write = wr; d.k = 0x80; d.pc = 0; d.e = true; d.mf = d.xf = true;
     EXPECT(interp816_replayOpcode(&d) == 2, "zeroed Interp816: replayOpcode");
   }
-  unsetenv("SNESRECOMP_BEHAVIOR");
+  unsetenv("SNESRECOMP_EXEC_MODEL");
 }
 
 int main(void) {

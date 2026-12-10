@@ -1,5 +1,5 @@
 /* interp816_behavior_mesence.inc: the interpreter's MesenCE behavior (spec 6.2i), overriding only what differs from the bsnes variant (inherited by including it
- * last). Source: MesenCE Core/SNES/SnesCpu.cpp, SnesCpu.Instructions.h, SnesCpu.Shared.h (behavior only; nothing copied). Selected by SNESRECOMP_BEHAVIOR=mesence
+ * last). Source: MesenCE Core/SNES/SnesCpu.cpp, SnesCpu.Instructions.h, SnesCpu.Shared.h (behavior only; nothing copied). Selected by SNESRECOMP_EXEC_MODEL=mesence
  * (or SNESRECOMP_TIMING_REF=mesence). The cycle lists these three effects change are the model's shape tables (mesence_model.inc); the cycle counts here are the
  * bsnes ones, which the same tables give for both models. */
 #define I816_OVERRIDE_adrIdx 1

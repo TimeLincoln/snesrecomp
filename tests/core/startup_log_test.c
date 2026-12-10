@@ -15,7 +15,7 @@ static unsigned g_lines; static char g_last[512];
 static void hook(const char *msg) { g_lines++; snprintf(g_last, sizeof g_last, "%s", msg); }
 
 int main(void) {
-  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_TIMING"); unsetenv("SNESRECOMP_BEHAVIOR");
+  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_COST_MODEL"); unsetenv("SNESRECOMP_EXEC_MODEL");
   shape_models_register_builtins();
   core_set_info_handler(hook);
   CorePlainBus pb; CoreBus bus; CoreScpu c1, c2, c3;

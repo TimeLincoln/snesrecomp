@@ -479,7 +479,7 @@ static void test_entry(const char *model, int mi) {
 int main(void) {
   static const char *models[3] = { "bsnes", "fpga", "mesence" };
   for (int m = 0; m < 3; m++) {
-    setenv("SNESRECOMP_BEHAVIOR", models[m], 1);   /* the pair: behavior = timing = models[m] (--model sets only timing until fix/model-pair) */
+    setenv("SNESRECOMP_EXEC_MODEL", models[m], 1);   /* the pair: behavior = timing = models[m] (--model sets only timing until fix/model-pair) */
     CHECK(snes_behavior_ref() == (m == 0 ? SNES_BEHAVIOR_BSNES : m == 1 ? SNES_BEHAVIOR_FPGA : SNES_BEHAVIOR_MESENCE));
     CHECK(shape_model_find(models[m]) && shape_model_ref(shape_model_find(models[m])) == (ShapeRef)(m == 2 ? 2 : m));
     test_costs(models[m], m, 0x7e0000, 8);    /* WRAM: no conflict */

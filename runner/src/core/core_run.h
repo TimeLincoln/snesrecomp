@@ -1,7 +1,7 @@
 /* core_run.h: the runner entry of the new timing core (designs/bus-wrapper.md step 8; spec 9.4: compiled only with SNESRECOMP_NEW_CORE).
  *
  * Boots a ROM given at run time on the plain board (core_board: S-CPU wrapper on interp816, the interpreted tier; the PPU participant; the APU on
- * its link) under the selected timing model (SNESRECOMP_TIMING_REF and the axis switches, or a model named by the caller), runs N frames
+ * its link) under the selected timing model (SNESRECOMP_TIMING_REF and the SNESRECOMP_EXEC_MODEL / SNESRECOMP_COST_MODEL switches, or a model named by the caller), runs N frames
  * headless (a frame = a PPU field: it ends when the beam enters line 0 of the next field) and reports what a comparison needs:
  *   - the frame checksum: FNV-1a 64 over WRAM, VRAM, CGRAM, OAM (+ high OAM) after the PPU and the APU are caught up to the end clock;
  *   - the S-CPU log: its hash over every entry (start, length, kind, address, access type) and its first entries (the head).
@@ -11,7 +11,7 @@
  * A core_fail ends the run at the next instruction edge with its message (CoreRunResult.fail).
  *
  * CLI (core_run_main; also reached from the desktop host with --new-core-run --headless, host_main.c):
- *   [--new-core-run] [--headless] [--frames N] [--log-head K] [--model bsnes|fpga|mesence] [--dump-frame N --dump-out PATH.png] [--gpu-ppu off|on|verify] ROM
+ *   [--new-core-run] [--headless] [--frames N] [--log-head K] [--model bsnes|fpga|mesence] [--exec-model M] [--cost-model M] [--dump-frame N --dump-out PATH.png] [--gpu-ppu off|on|verify] ROM
  *   --gpu-ppu (builds with SNESRECOMP_GPU_PPU only; also SNESRECOMP_GPU_PPU=off|on|verify): draw every field with the GPU PPU (gpu/gpu_ppu.h);
  *   verify: draw it with both and compare byte for byte. Adds "gpu ppu: ..." lines (device, lines on the GPU and software lines by reason,
  *   timing) and "gpu verify: fields F failed X lines L mismatching M" (+ the first differing pixel); a mismatch makes the exit status 1.
@@ -19,7 +19,7 @@
  *   environment, when the argument is absent: SNESRECOMP_NEW_CORE_ROM (the path), SNESRECOMP_NEW_CORE_FRAMES (N, default 60),
  *   SNESRECOMP_NEW_CORE_LOG_HEAD (K, default 16), SNESRECOMP_NEW_CORE_DUMP_FRAME and SNESRECOMP_NEW_CORE_DUMP_OUT (the dump: field N's picture
  *   as a 256x224 RGB PNG; the first field is 1).
- * Output lines: "core run: ... behavior B timing T interpreter V" (the pair that ran: the S-CPU table's models and the interpreter's variant), "frames N clock C steps S", "frame H wram H ppu H log H entries E", "head i: start length kind address acc", and
+ * Output lines: "core run: ... execution model X, cost model Y, interpreter V" (the pair that ran: the S-CPU table's models and the interpreter's variant), "frames N clock C steps S", "frame H wram H ppu H log H entries E", "head i: start length kind address acc", and
  * "dump N PATH: written|failed|not reached" when a dump was asked, "sa1 instructions I clock C catch-ups K accesses A writes-early W" on an SA-1 board, and
  * "failed: <message> at clock C pc P" when a core_fail stopped it. Exit status 0 (N frames, no core_fail), 1 (stopped by a core_fail), 2 (bad
  * arguments, unreadable ROM, not a plain board, a module that cannot be loaded).
@@ -57,7 +57,8 @@
 typedef struct CoreRunOpts {
   unsigned frames;        /* fields to run */
   unsigned log_head;      /* S-CPU log entries to keep from the start (<= CORE_RUN_MAX_HEAD) */
-  const char *model;      /* NULL: the selected model (the timing switches) */
+  const char *model;      /* NULL: the selected model (the switches); else one model for both halves of the pair */
+  const char *exec_model, *cost_model;   /* NULL: the half comes from model, else from the switches (SNESRECOMP_EXEC_MODEL, SNESRECOMP_COST_MODEL); else this model (--exec-model, --cost-model) */
   const char *port[2];    /* the run's port setup, per port: NULL or "pad" (a standard pad), "none" (no device); CLI --ports A B. Unset: the ref-trace script's "ports" line, else pads */
   const CeModule *module; /* NULL: interpreted only; else the compiled tier where the module has an entry */
   int merged;             /* with a module: blocks entered at their head may publish merged (0: every member as an instruction) */
@@ -165,9 +166,9 @@ int core_run_main(int argc, char **argv, FILE *out);
 /* For a host: the status of core_run_main when argv has --new-core-run --headless, or SNESRECOMP_NEW_CORE_ROM is set and argv has no
  * --new-core-run; -1 otherwise (run as usual, or a session: core_run_session_args). */
 int core_run_if_asked(int argc, char **argv);
-/* The host's session switch: --new-core-run without --headless. When argv asks for one, its new-core options (--new-core-run, --model NAME,
+/* The host's session switch: --new-core-run without --headless. When argv asks for one, its new-core options (--new-core-run, --model NAME, --exec-model NAME, --cost-model NAME,
  * --module PATH[:SYMBOL], --blocks 0|1, --ports A B) are taken out of argv (the rest stays, in order, for the host's parser) into `a`, and 1 is returned;
  * 0 otherwise (argv untouched). */
-typedef struct CoreRunHostArgs { const char *model, *module; int merged; const char *port[2]; } CoreRunHostArgs;
+typedef struct CoreRunHostArgs { const char *model, *exec_model, *cost_model, *module; int merged; const char *port[2]; } CoreRunHostArgs;
 int core_run_session_args(int *argc, char **argv, CoreRunHostArgs *a);
 #endif

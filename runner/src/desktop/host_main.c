@@ -4786,7 +4786,7 @@ static int NewCoreSessionMain(const SnesrecompHostArgs *args, bool capture_mode,
   size_t size = 0;
   uint8 *rom = ReadWholeFile(args->rom, &size);
   if (!rom) { fprintf(stderr, "new core session: cannot read the ROM\n"); return 2; }
-  CoreRunOpts o = { .frames = 0, .model = g_new_core_args.model, .merged = g_new_core_args.merged, .port = { g_new_core_args.port[0], g_new_core_args.port[1] } };
+  CoreRunOpts o = { .frames = 0, .model = g_new_core_args.model, .exec_model = g_new_core_args.exec_model, .cost_model = g_new_core_args.cost_model, .merged = g_new_core_args.merged, .port = { g_new_core_args.port[0], g_new_core_args.port[1] } };
   /* the port setup: --ports, else what the host's plug state says (a script's "ports" line, headless_capture.c): an unplugged seat is a port with no device */
   if (!o.port[0] && !o.port[1]) { o.port[0] = RtlGetPadConnected(0) ? "pad" : "none"; o.port[1] = RtlGetPadConnected(1) ? "pad" : "none"; }
   void *dl = NULL;
@@ -4823,7 +4823,7 @@ static int NewCoreSessionMain(const SnesrecompHostArgs *args, bool capture_mode,
     fprintf(stderr, "new core session: refused: %s\n", g_new_core_result.fail);
     status = 2;
   } else {
-    host_report_breadcrumb("new core session: model %s, %s", o.model ? o.model : shape_model_current()->name,
+    host_report_breadcrumb("new core session: execution model %s, cost model %s, %s", g_new_core_result.behavior, g_new_core_result.timing,
                            o.module ? "compiled module" : "interpreted");
     RtlSetAudioSource(core_run_audio(s));
     core_run_set_audio_lock(s, NewCoreAudioLock);
