@@ -120,7 +120,8 @@ static const ShapeScpuPoints k_fpga_scpu = {
 
 static ShapeModel k_bsnes = { "bsnes", NULL, 0, 0, NULL, 0,
                               "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0, 0, 0, &k_bsnes_reset,
-                              QM_EVENT_BIT(QM_EVENT_HALT_REFRESH), "bsnes cpu/timing.cpp step(): the refresh runs inside step(), called from the access in progress (memory.cpp read/write/idle return after it), after that cycle's lastCycle() sample (cpu/irq.cpp:89)", &k_bsnes_scpu };   /* stopped: bsnes instructionStop `L idle()`: internal cycles */
+                              QM_EVENT_BIT(QM_EVENT_HALT_REFRESH), "bsnes cpu/timing.cpp step(): the refresh runs inside step(), called from the access in progress (memory.cpp read/write/idle return after it), after that cycle's lastCycle() sample (cpu/irq.cpp:89)", &k_bsnes_scpu,
+                              QM_EVENT_BIT(QM_EVENT_HALT_DMA) | QM_EVENT_BIT(QM_EVENT_HALT_HDMA), "bsnes v115 cpu/memory.cpp:3-8,9-46,60-80 read()/write()/idle(): dmaEdge() (cpu/timing.cpp:161-201: dmaRun, hdmaRun) is the first thing the access does, after the opcode's lastCycle() (cpu/irq.cpp:89-94, processor/wdc65816/registers.hpp:30 `L` before the last access): an interrupt that becomes due inside the DMA is sampled at the next opcode's last cycle (gate fzero field 123)" };   /* stopped: bsnes instructionStop `L idle()`: internal cycles */
 static ShapeModel k_fpga = { "fpga", NULL, 0, 0, NULL, 0,
                              "MiSTer FPGA core (timing axis). Differs from bsnes in: a refresh takes the bus at cycle ends only (request 526 + (line_start & 7)); HDMA is seen at one point, "
                              "cycle start + 3 clocks, and the line request is the HBLANK rise at 1092; DMA set-up 2, body at t = 7 mod 8, HDMA fixed part 9, refresh counted in the "
@@ -130,7 +131,8 @@ static ShapeModel k_fpga = { "fpga", NULL, 0, 0, NULL, 0,
                              "previous unit's last cycle needs that cycle's length (QmUnit.prev_cycle_len): known after an interpreted/compiled instruction, unknown (0) after a "
                              "block or a load, where such a request lands one cycle late. 65816 cycle list: WAI is the fetch and three internal cycles (FPGA_WAI_THREE_INTERNALS, measured)",
                              0, 0, NULL, NULL, 0, 0, 0, 0, &k_fpga_reset,
-                             0, "facts/wai-fpga-sim.md: the refresh starts at a cycle boundary and stretches the NEXT cycle (\"the stretched cycle (40 + 6) samples like any wait cycle at its end\"); facts/dma-fpga-sim.md: no halt lands mid-cycle", &k_fpga_scpu };   /* stopped: 6-clock internal cycles (facts/wai-fpga-sim.md) */
+                             0, "facts/wai-fpga-sim.md: the refresh starts at a cycle boundary and stretches the NEXT cycle (\"the stretched cycle (40 + 6) samples like any wait cycle at its end\"); facts/dma-fpga-sim.md: no halt lands mid-cycle", &k_fpga_scpu,
+                             0, "fpga: held (not measured for this engine)" };   /* stopped: 6-clock internal cycles (facts/wai-fpga-sim.md) */
 
 #include "mesence_model.inc"   /* k_mesence */
 

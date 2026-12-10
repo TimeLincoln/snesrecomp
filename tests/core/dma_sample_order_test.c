@@ -4,7 +4,7 @@
  *            INSIDE that access (cpu/memory.cpp read(): dmaEdge, then the cycle's own steps; cpu/timing.cpp:161-201, dma.cpp:16-22), so after the sample. The
  *            interrupt that becomes due during the DMA is taken only after the NEXT instruction (gate fzero field 123: the reference pushes PC = $D23B, one
  *            instruction after the DMA's).
- * Program: CLI, H-IRQ at HTIME, LDA #n STA $420B, LDY #1 (the DMA lands at the start of its last cycle: $420B only sets dmaPending, the DMA runs at the dmaEdge of the
+ * Judged: (bsnes, bsnes). Program: CLI, H-IRQ at HTIME, LDA #n STA $420B, LDY #1 (the DMA lands at the start of its last cycle: $420B only sets dmaPending, the DMA runs at the dmaEdge of the
  * second cycle after the write), LDX #0. Judged: an IRQ due inside the DMA, 16 clocks from either end. bsnes must run LDX (read of its operand) before any stack push;
  * the other models are held (counts printed). */
 #include <stdio.h>
@@ -101,7 +101,7 @@ int main(void) {
     unsigned judged = 0, taken_early = 0;
     for (uint16_t h = 0; h < 340; h += 2) { int j = judge(k_models[e], k_models[co], h); if (j >= 0) { judged++; taken_early += (unsigned)j; } }
     printf("  interrupt due inside a DMA (%s, %s): %u judged, %u taken before the next instruction\n", k_models[e], k_models[co], judged, taken_early);
-    if (e == 0) { CHECK(judged > 0); CHECK(taken_early == 0); }
+    if (e == 0 && co == 0) { CHECK(judged > 0); CHECK(taken_early == 0); }   /* the interrupt sample rows of a mixed pair come from its cost model (shape65.c:349): not judged here */
   }
   if (g_fail) { fprintf(stderr, "dma sample order: %d failures\n", g_fail); return 1; }
   printf("dma sample order: ok\n");

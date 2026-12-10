@@ -220,7 +220,7 @@ int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const
       if (i >= pre.ncyc || pre.cyc[i].type != type[i] || pre.cyc[i].addr != addr[i] || pre.cyc[i].len != len[i]) { core_fail("S-CPU: the cycles of a published prefix changed"); return 0; }
     u->insn.unit.published = kept.published; u->insn.unit.inserted = kept.inserted; u->insn.unit.resume_pos = kept.resume_pos;
     u->insn.unit.nlock = kept.nlock; memcpy(u->insn.unit.lock_at, kept.lock_at, sizeof kept.lock_at);
-    u->insn.unit.nin = kept.nin; memcpy(u->insn.unit.in_at, kept.in_at, sizeof kept.in_at); memcpy(u->insn.unit.in_len, kept.in_len, sizeof kept.in_len);
+    u->insn.unit.nin = kept.nin; u->insn.unit.in_after = kept.in_after; memcpy(u->insn.unit.in_at, kept.in_at, sizeof kept.in_at); memcpy(u->insn.unit.in_len, kept.in_len, sizeof kept.in_len);
     u->insn.unit.prev_cycle_len = kept.prev_cycle_len;
   }
   c->prev_cycle_len = n ? len[n - 1] : 0;
@@ -373,7 +373,7 @@ static int unit_upto(CoreScpu *c, CoreInsnUnit *u, unsigned k, uint64_t *at, uin
   if (c->prefix) {
     u->insn.unit.published = kept.published; u->insn.unit.inserted = kept.inserted; u->insn.unit.resume_pos = kept.resume_pos;
     u->insn.unit.nlock = kept.nlock; memcpy(u->insn.unit.lock_at, kept.lock_at, sizeof kept.lock_at);
-    u->insn.unit.nin = kept.nin; memcpy(u->insn.unit.in_at, kept.in_at, sizeof kept.in_at); memcpy(u->insn.unit.in_len, kept.in_len, sizeof kept.in_len);
+    u->insn.unit.nin = kept.nin; u->insn.unit.in_after = kept.in_after; memcpy(u->insn.unit.in_at, kept.in_at, sizeof kept.in_at); memcpy(u->insn.unit.in_len, kept.in_len, sizeof kept.in_len);
   }
   return 1;
 }
@@ -432,7 +432,7 @@ static uint64_t walk(CoreScpu *c, unsigned k, uint32_t point, unsigned *moving) 
       qm_place(&ev->base, s0, l0);
       if (!first) i++;
     }
-    if ((ev->base.flags & QM_F_IN_CYCLE) && q->nin < 8) { q->in_at[q->nin] = (uint32_t)q->published; q->in_len[q->nin++] = (uint32_t)len; }   /* as qm_unit_insert_default (the aged clamp) */
+    if ((ev->base.flags & (QM_F_IN_CYCLE | QM_F_AFTER_SAMPLE)) && q->nin < 8) { if (ev->base.flags & QM_F_AFTER_SAMPLE) q->in_after |= (uint8_t)(1u << q->nin); q->in_at[q->nin] = (uint32_t)q->published; q->in_len[q->nin++] = (uint32_t)len; }   /* as qm_unit_insert_default (the aged clamp) */
     q->inserted += len;
     if (halt_moves_bytes(kind)) (*moving)++;
     if (CORE_CHECK && halt) note_prediction(c, kind, due, edge, len);

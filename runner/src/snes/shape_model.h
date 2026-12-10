@@ -187,6 +187,10 @@ typedef struct ShapeModel {
   uint64_t halts_in_cycle;
   const char *halts_in_cycle_source;
   const ShapeScpuPoints *scpu;  /* the S-CPU's beam points (execution model; above); NULL: the S-CPU event table's rows (a model registered without them) */
+  /* Execution model: the QM_EVENT_BIT()s of the halt kinds that run at a cycle start AFTER that cycle's interrupt sample (bsnes: lastCycle() precedes the access, the DMA
+   * runs in dmaEdge() inside it): an interrupt due inside such a halt is not taken at the sample of the cycle the halt landed at. The event creator sets QM_F_AFTER_SAMPLE. */
+  uint64_t halts_after_sample;
+  const char *halts_after_sample_source;
 } ShapeModel;
 /* The model is experimental: built from a third-party emulator's source (user, 2026-12-08), referee = that emulator, not verified against hardware. */
 #define SHM_F_EXPERIMENTAL 0x1u
@@ -212,6 +216,7 @@ int shape_switch_on(const char *name);            /* an on/off switch read throu
 /* Does the model turn the last cycle of the idleIRQ opcodes into a read of PC when an interrupt of `kind` is pending (its UNIT_END rule has SHP_IDLE_READS_PC)? */
 int shape_model_idle_reads_pc(const ShapeModel *m, QmKind kind);
 /* Does a halt of `kind` lock the cycle start it lands at (its rule has SHP_LOCKS_START)? */
+int shape_model_halt_after_sample(const ShapeModel *m, QmKind kind);   /* the kind is in m->halts_after_sample (pass the EXECUTION model) */
 int shape_model_halt_in_cycle(const ShapeModel *m, QmKind kind);   /* the kind is in m->halts_in_cycle (pass the EXECUTION model) */
 int shape_model_halt_locks(const ShapeModel *m, QmKind kind);
 /* The S-CPU points of an execution model: its own, or the default model's (bsnes) for a model registered without them. */

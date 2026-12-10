@@ -52,4 +52,5 @@ static ShapeModel k_mesence = { "mesence", NULL, 0, 0, NULL, 0,
                          "bsnes or the fpga core; every difference from bsnes is a behavior override or timing data, listed in facts/mesence-conformance.md",
                          0, SHM_F_EXPERIMENTAL, "MesenCE", NULL, 0, 0 /* dummy_write_starts */, 0 /* stop_clocks */, 0 /* stop_blocked: all from the S-CPU cost table and unit (em_scpu.h) */,
                          &k_mesence_reset,
-                         QM_EVENT_BIT(QM_EVENT_HALT_REFRESH), "MesenCE SnesMemoryManager.cpp:206-242: the refresh fires in the 2-clock Exec of the access in progress (part of that access), after the interrupt sample at its cycle start (SnesCpu.Shared.h:317-345)", &k_mesence_scpu };
+                         QM_EVENT_BIT(QM_EVENT_HALT_REFRESH), "MesenCE SnesMemoryManager.cpp:206-242: the refresh fires in the 2-clock Exec of the access in progress (part of that access), after the interrupt sample at its cycle start (SnesCpu.Shared.h:317-345)", &k_mesence_scpu,
+                         0, "mesence: held (value not set; MesenCE locks the start a DMA landed at: SHP_LOCK_*, inventory SCPU-31)" };

@@ -25,6 +25,7 @@ typedef struct QmUnit {
   uint8_t nlock;
   uint8_t nin;           /* halts flagged QM_F_IN_CYCLE inserted into this unit: body offset and length (an interrupt sample before them does not move) */
   uint32_t in_at[8], in_len[8];
+  uint8_t in_after;      /* bit k: the halt of in_at[k] is QM_F_AFTER_SAMPLE (it runs after the sample at its own start: the sample moves only for halts that landed before that start) */
   uint32_t cut_mask;     /* TODO(inventory): bit per event class the unit may be cut by (what can cut a DMA); not read by shared code yet */
 } QmUnit;
 
