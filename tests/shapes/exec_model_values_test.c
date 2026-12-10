@@ -33,6 +33,20 @@ static long field(const char *model, const char *f) {
     if (!strcmp(g, "hdma_age_setup")) return n->landing.min_age[DMA_LK_HDMA][DMA_PART_SETUP];
     if (!strcmp(g, "nested_align")) return n->nested.align_grid;
     if (!strcmp(g, "nested_tail")) return n->nested.tail;
+    if (!strcmp(g, "shared_delay")) return n->same_edge.shared_delay;
+    if (!h && !strncmp(g, "family.", 7) && n->family.defined) {   /* the DMA family rules (D12, D14, D16): the general row's */
+      const DmaFamily *fa = &n->family; const char *q = g + 7;
+      if (!strcmp(q, "cancel_init")) return fa->cancel_init;
+      if (!strcmp(q, "cancel_line")) return fa->cancel_line;
+      if (!strcmp(q, "keep_one_byte")) return fa->keep_one_byte;
+      if (!strcmp(q, "das_residue")) return fa->das_residue;
+      if (!strcmp(q, "cut_hdma_tail")) return fa->cut_hdma_tail;
+      if (!strcmp(q, "empty_halts")) return fa->empty_halts;
+      if (!strcmp(q, "join")) return fa->join;
+      if (!strcmp(q, "join_lead")) return fa->join_lead;
+      if (!strcmp(q, "carried_counter")) return fa->carried_counter;
+      if (!strcmp(q, "stale_accept")) return fa->stale_accept;
+    }
     return -999;
   }
   if (!strncmp(f, "joy.edges[", 10)) { const unsigned i = (unsigned)atoi(f + 10); return i < j->nedges ? (long)j->edges[i] : -1; }
@@ -74,6 +88,17 @@ static const Row k_bsnes[] = {
   { "dma.general.hdma_age_slots", 0, "cpu/timing.cpp:161-193 dmaEdge tests hdmaPending only (no request age)" },
   { "dma.hdma.nested_align", 0, "cpu/timing.cpp:172-181 (dmaEnable(): no alignment), cpu/dma.cpp:35-41" },
   { "dma.hdma.nested_tail", 0, "cpu/timing.cpp:172-181 (no tail while a DMA is enabled)" },
+  { "dma.general.family.cancel_init", 1, "cpu/dma.cpp:141-145 hdmaSetup: dmaEnable = false on an enabled channel" },
+  { "dma.general.family.cancel_line", 1, "cpu/dma.cpp:172-175 hdmaTransfer: dmaEnable = false on an active channel" },
+  { "dma.general.family.keep_one_byte", 1, "cpu/dma.cpp:112-120 dmaRun: edge() after the step<8>, then do { transfer } while (dmaEnable && ...)" },
+  { "dma.general.family.das_residue", 1, "cpu/dma.cpp:120 `dmaEnable && --transferSize`: no count-down after the cut (DAS N - k + 1; probe D12)" },
+  { "dma.general.family.cut_hdma_tail", 1, "cpu/timing.cpp:178-181: !dmaEnable() after the HDMA: step(clockCount - counter.dma % clockCount)" },
+  { "dma.general.family.empty_halts", 0, "cpu/timing.cpp:185-193: `if(dmaEnable())` skips a DMA with no channel enabled" },
+  { "dma.general.family.join", 1, "cpu/timing.cpp:170-200: every pending request runs at the serve edge, HDMA first (probe D14: one halt)" },
+  { "dma.general.family.join_lead", 0, "cpu/timing.cpp:170-200: a request pending at the edge (dmaPending set by the $420B write, io.cpp:216)" },
+  { "dma.general.family.carried_counter", 1, "cpu/timing.cpp:173-181: counter.dma set only by an aligned start (unaligned HDMA: the previous halt's value; probe D14 HNOALIGN)" },
+  { "dma.general.family.stale_accept", 1, "cpu/timing.cpp:171-183: hdmaPending dropped with hdmaEnable() false leaves dmaActive set" },
+  { "dma.general.shared_delay", 0, "cpu/timing.cpp:196-200: dmaActive is set once for all pending requests (no shared re-armed delay)" },
   { "power_dma", 0xff, "cpu/cpu.hpp:201-232 (every DMA channel field all ones)" },
   { "power_wrmpya", 0xff, "cpu/cpu.hpp:138-146" }, { "power_wrdiva", 0xffff, "cpu/cpu.hpp:138-146" },
   { "rdio_wrio", 1, "cpu/io.cpp:44 ($4213 returns io.pio)" },
@@ -103,6 +128,17 @@ static const Row k_mesence[] = {
   { "rdnmi_keep_from", 0, HELD " (MesenCE InternalRegisters.cpp:231-243 keeps 2..5)" }, { "rdnmi_keep_len", 0, HELD },
   { "dma.general.hdma_age_slots", 8, "the mesence scpu DMA table rows (scpu_dma_shapes.c build_mesence; MesenCE SnesDmaController.cpp)" },
   { "dma.hdma.nested_align", 0, "the mesence scpu DMA table rows (scpu_dma_shapes.c build_mesence)" },
+  { "dma.general.family.cancel_init", 1, "MesenCE SnesDmaController.cpp:139-145 InitHdmaChannels: DmaActive = false on an enabled channel" },
+  { "dma.general.family.cancel_line", 1, "MesenCE SnesDmaController.cpp:270-274 ProcessHdmaChannels: DmaActive = false on an active channel" },
+  { "dma.general.family.keep_one_byte", 1, "MesenCE SnesDmaController.cpp:81-102 RunDma: ProcessPendingTransfers after the 8, then do { CopyDmaByte } while (... && DmaActive)" },
+  { "dma.general.family.das_residue", 0, "MesenCE SnesDmaController.cpp:98-101: TransferSize-- before ProcessPendingTransfers (DAS N - k)" },
+  { "dma.general.family.cut_hdma_tail", 0, "MesenCE SnesDmaController.cpp:258-263: needSync decided before the cut (no SyncEndDma for the HDMA)" },
+  { "dma.general.family.empty_halts", 1, "MesenCE SnesDmaController.cpp:391-414: SyncStartDma + 8 + SyncEndDma whatever the channels" },
+  { "dma.general.family.join", 0, "MesenCE SnesDmaController.cpp:380-417: one request per call" },
+  { "dma.general.family.join_lead", 0, "(no join)" },
+  { "dma.general.family.carried_counter", 0, "MesenCE SnesDmaController.cpp:210-222: SyncStartDma resets _dmaClockCounter at every start that syncs; an unsynced HDMA has no tail" },
+  { "dma.general.family.stale_accept", 0, "MesenCE SnesDmaController.cpp:364-371,431-432: the start delay is re-armed by every request (no acceptance flag)" },
+  { "dma.general.shared_delay", 1, "MesenCE SnesDmaController.cpp:364-371,380-388,431-432: _dmaStartDelay armed by every request, cleared by one call (MD7)" },
   { "power_dma", 0, HELD }, { "power_wrmpya", 0, HELD }, { "power_wrdiva", 0, HELD }, { "rdio_wrio", 0, HELD }, { "dma_unused_open", 0, HELD },
   { "io_reads_keep_mdr", 0, HELD " (inventory MS6)" }, { "timeup_keep_len", 0, HELD " (MesenCE InternalRegisters.cpp:253-260)" },
   { "wrio_latch", 0, HELD }, { "irq_lock", 0, HELD }, { "inidisp_oam_reset", 0, HELD },
@@ -120,6 +156,17 @@ static const Row k_fpga[] = {
   { "rdnmi_set", 0, HELD }, { "rdnmi_clear", 0, HELD }, { "rdnmi_keep_from", 0, HELD }, { "rdnmi_keep_len", 0, HELD },
   { "dma.general.hdma_age_slots", 0, "the fpga scpu DMA table rows (scpu_dma_shapes.c build_fpga; facts/dma-fpga-sim.md)" },
   { "dma.hdma.nested_align", 0, "the fpga scpu DMA table rows (scpu_dma_shapes.c build_fpga)" },
+  { "dma.general.family.cancel_init", 1, "MiSTer rtl/CPU.vhd:1064-1065 HDS_INIT clears MDMAEN of the channel it works (not measured)" },
+  { "dma.general.family.cancel_line", 1, "fpga-sim overnight dmasame (MiSTer 3ac236a): cut in 16/16 runs" },
+  { "dma.general.family.keep_one_byte", 0, "MiSTer rtl/CPU.vhd:985-1012 DS_TRANSFER tests MDMAEN before each byte (not measured)" },
+  { "dma.general.family.das_residue", 0, "fpga-sim overnight dmasame: DAS = N - k in 16/16 runs" },
+  { "dma.general.family.cut_hdma_tail", 0, "fpga-sim overnight dmasame: one halt (dmarun+hdmarun), no resume between" },
+  { "dma.general.family.empty_halts", 0, "MiSTer rtl/CPU.vhd:977-982 DS_IDLE starts only with MDMAEN set (not measured)" },
+  { "dma.general.family.join", 1, "fpga-sim overnight dmajoin: an HDMA starting after the $420B write's effect takes the DMA into its halt (one halt, 70 clocks)" },
+  { "dma.general.family.join_lead", 1, "fpga-sim overnight dmajoin: write end 8-10 clocks before the HDMA start: one halt; 0-2 clocks: two halts, gap 10" },
+  { "dma.general.family.carried_counter", 0, "fpga-sim overnight dmajoin: no carried rounding (the resume is the CPU's)" },
+  { "dma.general.family.stale_accept", 0, "fpga-sim overnight dmastale: no stale-acceptance effect (DMA start delay 10 in every case)" },
+  { "dma.general.shared_delay", 0, "fpga-sim overnight dmajoin: requests apart run at their own starts" },
   { "power_dma", 0, HELD }, { "power_wrmpya", 0, HELD }, { "power_wrdiva", 0, HELD }, { "rdio_wrio", 0, HELD }, { "dma_unused_open", 0, HELD },
   { "io_reads_keep_mdr", 0, HELD }, { "timeup_keep_len", 0, HELD }, { "wrio_latch", 0, HELD }, { "irq_lock", 0, HELD }, { "inidisp_oam_reset", 0, HELD },
   { "irq_short_end_due", 0, HELD " (snes.c snes_irq_short_end_match)" }, { "irq_short_end_line", 241, HELD },

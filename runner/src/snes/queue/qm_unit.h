@@ -66,6 +66,19 @@ static inline void qm_unit_resume(QmUnit *u, QmSink *s) { qm_unit_ops(u)->resume
 static inline uint64_t qm_unit_find_edge(const QmUnit *u, uint64_t P, QmKind k) { return qm_unit_ops(u)->find_edge(u, P, k); }
 const QmEdge *qm_unit_edges_default(const QmUnit *u, unsigned *n);
 uint64_t qm_unit_find_edge_default(const QmUnit *u, uint64_t P, QmKind event_kind);
+/* QM_F_ACCEPTED: the first point at or after max(P, cursor), before the end, of the rows that serve `event_kind`: a row's check point (offset - back) when it
+ * is an edge of the unit, else the row's edge (no request age: lag 0); QM_NO_EDGE when none */
+uint64_t qm_unit_find_edge_accepted(const QmUnit *u, uint64_t P, QmKind event_kind);
+/* The edge where the pending event `ev` (due P) lands in u: the unit's find_edge, or for a halt flagged QM_F_ACCEPTED in a unit with the default row search, the
+ * accepted landing (one flag test on the common path) */
+static inline uint64_t qm_event_find_edge(const QmUnit *u, const QmEvent *ev, uint64_t P) {
+  const QmKind k = qm_kind(&ev->base);
+  if (__builtin_expect((ev->base.flags & QM_F_ACCEPTED) != 0, 0) && qm_unit_ops(u)->find_edge == qm_unit_find_edge_default) {
+    const unsigned lk = QM_F_LAND_KIND_OF(ev->base.flags);
+    return qm_unit_find_edge_accepted(u, P, lk ? (QmKind)lk : k);
+  }
+  return qm_unit_find_edge(u, P, k);
+}
 int qm_unit_is_edge(const QmUnit *u, uint64_t P);   /* P is an edge of any kind (or the cursor/end), for the check build */
 uint64_t qm_unit_publish_upto_default(QmUnit *u, QmSink *sink, uint64_t P);
 uint64_t qm_unit_insert_default(QmUnit *u, QmSink *sink, QmEvent *ev);

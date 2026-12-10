@@ -87,12 +87,31 @@ typedef struct DmaDeviceNative {
 #define DMA_STEP_ROWS 4
 typedef struct DmaStepRow { uint8_t after_step; uint64_t cut_mask; } DmaStepRow;
 typedef struct DmaSlotSteps { uint8_t n; DmaStepRow row[DMA_STEP_ROWS]; } DmaSlotSteps;
+/* (6) the DMA family's rules between its requests (designs/dma-cut-merge.md): an HDMA cutting the general DMA (D12), the requests served at one edge forming
+ * one halt (D14), a request withdrawn after its acceptance (D16). Read from the general DMA's row ([0]) of the execution model's DMA rule set. Hashed only when
+ * defined. */
+enum { DMA_JOIN_NONE = 0, DMA_JOIN_EDGE = 1 };
+typedef struct DmaFamily {
+  uint8_t defined;
+  uint8_t cancel_init;      /* an HDMA init clears the general-DMA enable of its enabled channels */
+  uint8_t cancel_line;      /* a line HDMA clears the general-DMA enable of its active channels */
+  uint8_t keep_one_byte;    /* a cut at a channel's overhead edge (before its first byte) still moves one byte */
+  uint8_t das_residue;      /* the byte before a cut does not count down its channel's DAS (the count is tested before it is decremented) */
+  uint8_t cut_hdma_tail;    /* a nested HDMA whose cut leaves the host no channel takes a tail of its own, rounded over the host's counted clocks */
+  uint8_t empty_halts;      /* a general DMA whose channels were all cut before it ran still halts (alignment, set-up, tail); 0: it is skipped (no halt) */
+  uint8_t join;             /* DMA_JOIN_EDGE: a DMA-family halt applied at edge E takes the other requests due by E - join_lead into the same halt, in same_edge.rank order */
+  uint8_t join_lead;        /* clocks the other request must precede the edge by to join */
+  uint8_t carried_counter;  /* the DMA counter (counted clocks mod 24) carries over halts: an unaligned HDMA that leaves no channel enabled rounds its tail from it */
+  uint8_t stale_accept;     /* a request withdrawn (or served with nothing to run) after its acceptance leaves the acceptance standing: the next request lands at
+                             * the first edge at or after it is seen, with no acceptance cycle */
+} DmaFamily;
 typedef struct DmaNative {
   DmaLanding landing;
   DmaSlotSteps steps;
   DmaNested nested;
   DmaSameEdge same_edge;
   DmaDeviceNative device;
+  DmaFamily family;
   const char *source;       /* citation and, per field, "measured" / "assumed" (not hashed) */
 } DmaNative;
 

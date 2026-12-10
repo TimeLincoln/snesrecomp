@@ -297,7 +297,7 @@ static const DmaShape *pair_dma_shape(const CoreBoard *b, uint8_t kind, DmaShape
     x = &e->native;
   }
   *out = *s;
-  out->native.landing = x->landing; out->native.nested = x->nested; out->native.same_edge = x->same_edge;
+  out->native.landing = x->landing; out->native.nested = x->nested; out->native.same_edge = x->same_edge; out->native.family = x->family;
   return out;
 }
 static const DmaShape *general_shape(const CoreBoard *b, DmaShape *out) { return pair_dma_shape(b, QM_UNIT_DMA_GENERAL, out); }
@@ -336,6 +336,9 @@ typedef struct BoardDmaUnit {
   uint8_t ch[8]; unsigned nch, k;            /* channels in order; k = the channel running */
   uint64_t next_end; uint32_t left, idx;     /* body offset of the next byte's slot end; bytes left in channel k; its index */
   uint64_t setup, body, counted; uint32_t preempted;   /* for the tail when an HDMA runs inside (its nested charge counts in the rounding) */
+  uint32_t nbytes[8];                        /* bytes each channel of ch[] moves (a cut channel: the bytes before the cut, and the kept one) */
+  uint8_t nodec, recut;                      /* the kept byte after a cut does not count DAS down (das_residue); the host was cut: its total is recomputed */
+  uint64_t prev_end;                         /* body offset where the last channel finished (its last byte's edge: that channel is still the current one there) */
   /* HDMA: the effects queued at their body offsets (the slot's end; reads were done when the halt was applied) */
   struct { uint64_t off; uint32_t adr, src; uint8_t v, bus; } op[64]; unsigned nop, kop;
   uint8_t dry;
@@ -357,10 +360,14 @@ static void dma_unit_piece(QmUnit *qu, QmSink *sink, uint64_t from, uint64_t to,
   const uint32_t rd = u->s->native.landing.slot_step ? u->s->native.landing.slot_step : u->s->slot_clocks;
   while (u->next_end <= to && u->k < u->nch) {
     const uint64_t tw = at + (u->next_end - from);
-    if (!u->b->dry) dma_byte(u->b, u->s, u->ch[u->k], u->idx, tw - (u->s->slot_clocks - rd), tw);
+    if (!u->b->dry) {
+      dma_byte(u->b, u->s, u->ch[u->k], u->idx, tw - (u->s->slot_clocks - rd), tw);
+      if (u->nodec) { uint8_t *r = u->b->dma[u->ch[u->k]]; const uint16_t das = (uint16_t)((r[6] << 8 | r[5]) + 1); r[5] = (uint8_t)das; r[6] = (uint8_t)(das >> 8); }
+    }
+    u->nodec = 0;
     u->idx++;
     if (--u->left) u->next_end += u->s->slot_clocks;
-    else { const uint64_t pos = u->next_end; u->k++; dma_seek(u, pos); }
+    else { const uint64_t pos = u->next_end; u->prev_end = pos; u->k++; dma_seek(u, pos); }
   }
   qu->resume_pos = (uint32_t)to;
 }
@@ -380,8 +387,8 @@ static uint64_t dma_unit_insert(QmUnit *qu, QmSink *sink, QmEvent *ev) {
   /* the host's tail rounds over the nested HDMA's counted clocks, and over a refresh inside when the shape counts it (fpga) */
   const uint64_t add = k == QM_EVENT_HALT_HDMA ? ((CoreDmaHalt *)ev)->h.h.what + (u->s->refresh_in_resume_rounding ? ((CoreDmaHalt *)ev)->inner : 0)   /* what: its counted part (hdma_apply) */
                      : k == QM_EVENT_HALT_REFRESH && u->s->refresh_in_resume_rounding ? len : 0;
-  if (add) {
-    u->counted += add;
+  if (add || u->recut) {
+    u->counted += add; u->recut = 0;
     uint64_t setup = 0, tail = 0;
     const uint64_t total = dma_shape_halt_clocks_nested(u->s, qu->base.start, u->body, u->preempted, 0, u->counted, &setup, &tail);
     qu->base.length = total; u->lay.tail = tail;
@@ -416,16 +423,18 @@ static uint32_t preempted_len(const CoreBoard *b) {
   const Interp816 *cpu = b->scpu->cpu;
   return shape_bus_clocks(b->scpu->model, (uint32_t)cpu->k << 16 | cpu->pc, b->scpu->fast);
 }
-static void dma_apply(QmEvent *ev, QmSink *sink) {
-  CoreDmaHalt *d = (CoreDmaHalt *)ev;
-  CoreBoard *b = d->b;
+/* the DMA family's rules of the run: the general row of the execution model's DMA rule set (zero: none) */
+static DmaFamily dma_family(const CoreBoard *b) { DmaShape sh; const DmaShape *s = general_shape(b, &sh); DmaFamily f; memset(&f, 0, sizeof f); if (s) f = s->native.family; return f; }
+static int dma_shared_delay(const CoreBoard *b) { DmaShape sh; const DmaShape *s = general_shape(b, &sh); return s && s->native.same_edge.shared_delay; }
+/* the general DMA of d at `start`: its unit published (the halts inside it taken), d->len set; returns its end. The carried counter takes its counted clocks. */
+static uint64_t dma_member(CoreBoard *b, CoreDmaHalt *d, QmSink *sink, uint64_t start) {
   DmaShape sh; const DmaShape *s = general_shape(b, &sh);   /* lives through the unit's publication below */
   BoardDmaUnit *u = calloc(1, sizeof *u);
-  if (!s || !u) { core_fail("board: no general DMA shape"); free(u); d->len = 0; return; }
+  if (!s || !u) { core_fail("board: no general DMA shape"); free(u); d->len = 0; return start; }
   u->b = b; u->s = s;
   uint32_t bytes[8];
-  for (unsigned c = 0; c < 8; c++) if (d->channels & (1u << c)) { bytes[u->nch] = (uint32_t)(b->dma[c][6] << 8 | b->dma[c][5]); u->ch[u->nch++] = (uint8_t)c; }
-  const uint64_t start = ev->base.start, body = dma_shape_body_clocks(s, u->nch, bytes);
+  for (unsigned c = 0; c < 8; c++) if (d->channels & (1u << c)) { bytes[u->nch] = (uint32_t)(b->dma[c][6] << 8 | b->dma[c][5]); u->nbytes[u->nch] = bytes[u->nch] ? bytes[u->nch] : 0x10000u; u->ch[u->nch++] = (uint8_t)c; }
+  const uint64_t body = dma_shape_body_clocks(s, u->nch, bytes);
   uint64_t setup = 0, tail = 0;
   const uint64_t total = dma_shape_halt_clocks(s, start, body, preempted_len(b), &setup, &tail);
   dma_shape_layout_general(s, setup - s->setup_clocks, u->nch, bytes, tail, &u->lay);
@@ -437,8 +446,78 @@ static void dma_apply(QmEvent *ev, QmSink *sink) {
   b->dma_run = u;
   qm_publish_segmented(&u->dma.unit, sink, &src);
   b->dma_run = NULL;
-  d->len = qm_unit_end(&u->dma.unit) - start; d->applied = 1;
+  const uint64_t end = qm_unit_end(&u->dma.unit);
+  d->len = end - start; d->applied = 1; d->channels = 0;
+  b->dma_counter = (uint8_t)((u->setup + u->body + u->counted) % 24u);
   free(u);
+  return end;
+}
+/* a request served: the acceptance it stood on ends with the halt (dmaActive cleared); requests still pending need their own acceptance again */
+static void stale_clear(CoreBoard *b) {
+  if (!b->dma_stale) return;
+  b->dma_stale = 0;
+  CoreDmaHalt *ev[4] = { &b->dma_ev, &b->hdma_init_ev, &b->hdma_line_ev[0], &b->hdma_line_ev[1] };
+  for (unsigned i = 0; i < 4; i++) ev[i]->h.h.ev.base.flags &= (uint16_t)~(QM_F_ACCEPTED | QM_F_LAND_KIND(0xff));
+}
+/* the stale acceptance (stale_accept): every DMA-family request pending, and each one made until a request is served, lands with no acceptance cycle */
+static void stale_set(CoreBoard *b) {
+  b->dma_stale = 1;
+  CoreDmaHalt *ev[4] = { &b->dma_ev, &b->hdma_init_ev, &b->hdma_line_ev[0], &b->hdma_line_ev[1] };
+  for (unsigned i = 0; i < 4; i++) if (is_pending(b, &ev[i]->h.h.ev)) {
+    QmEvent *e = &ev[i]->h.h.ev;
+    core_sched_cancel(b->sched, e); e->base.flags |= QM_F_ACCEPTED;
+    if (!core_sched_schedule(b->sched, e)) core_fail("board: the scheduler is full");
+  }
+}
+/* the other DMA-family request the family's join (DMA_JOIN_EDGE) takes into a halt applied at `at`: pending, of the other kind, due by at - join_lead */
+static QmEvent *join_other(CoreBoard *b, const QmEvent *self, const DmaFamily *f, uint64_t at) {
+  if (!f->defined || f->join != DMA_JOIN_EDGE || b->dma_run || !b->sched) return NULL;
+  const QmKind sk = qm_kind(&self->base);
+  for (unsigned i = 0; i < b->sched->npend; i++) {
+    QmEvent *p = b->sched->pend[i];
+    const QmKind k = qm_kind(&p->base);
+    if (p == self || k == sk || (k != QM_EVENT_HALT_DMA && k != QM_EVENT_HALT_HDMA)) continue;
+    if (p->due + f->join_lead <= at) return p;
+  }
+  return NULL;
+}
+static void group_apply(CoreBoard *b, QmEvent *self, QmEvent *other, QmSink *sink);
+static CoreDmaHalt *hdma_request_pending(CoreBoard *b);
+static uint64_t serve_before_held(CoreBoard *b, CoreDmaHalt *d, QmSink *sink, uint64_t start);
+/* would the pending request d land at `at` in the S-CPU's unit being cut there (its own landing rule): the shared delay's "served at this call" */
+static int hdma_lands_at(const CoreBoard *b, const CoreDmaHalt *d, uint64_t at) {
+  const CoreInsnUnit *iu = b->scpu->stepping ? &b->scpu->prov : &b->scpu->unit;
+  const QmUnit *q = &iu->insn.unit;
+  if (qm_unit_cursor(q) != at) return 1;   /* not cut at the cursor of that unit (no such context today): served here */
+  return qm_event_find_edge(q, &d->h.h.ev, d->h.h.ev.due) == at;
+}
+static void dma_apply(QmEvent *ev, QmSink *sink) {
+  CoreDmaHalt *d = (CoreDmaHalt *)ev;
+  CoreBoard *b = d->b;
+  const DmaFamily f = dma_family(b);
+  QmEvent *o = join_other(b, ev, &f, ev->base.start);
+  if (o) { group_apply(b, ev, o, sink); return; }
+  CoreDmaHalt *h = dma_shared_delay(b) ? hdma_request_pending(b) : NULL;
+  if (h && h->h.h.ev.due <= ev->base.start) {   /* MesenCE MD7: an HDMA armed before this call re-armed the shared delay: the HDMA is served first, the DMA waits */
+    b->dma_held = 1;
+    if (hdma_lands_at(b, h, ev->base.start)) {   /* the HDMA is served at this very call (armed by the previous one): it runs here, the DMA at the next call */
+      QmEvent *he = &h->h.h.ev;
+      core_sched_cancel(b->sched, he); qm_place(&he->base, ev->base.start, he->base.length);
+      const uint64_t end = serve_before_held(b, h, sink, ev->base.start);
+      d->len = end - ev->base.start; d->applied = 1;
+      ev->base.flags |= (uint16_t)(he->base.flags & (QM_F_LOCKS_START | QM_F_IN_CYCLE));
+      return;
+    }
+    d->len = 0; d->applied = 1;   /* this call only clears the re-armed delay (TODO(inventory): the zero-length halt keeps the DMA rule's start lock) */
+    return;
+  }
+  if (!d->channels && f.defined && !f.empty_halts) {   /* every channel was cut before it ran: skipped (no halt); the acceptance stays standing */
+    d->len = 0; d->applied = 1;
+    if (f.stale_accept) stale_set(b);
+    return;
+  }
+  stale_clear(b);
+  dma_member(b, d, sink, ev->base.start);
 }
 /* A prediction (the S-CPU's access clock walk applies the halts it places, core_scpu.h dry_hook): begin snapshots the board and the scheduler
  * and turns bus effects off (no byte moves, no taps); end puts everything back. The halts' own applies run unchanged, so a length predicted is
@@ -478,14 +557,26 @@ static uint64_t predict_length(const QmEvent *cev) {
 }
 static uint64_t dma_length(const QmEvent *ev) { return predict_length(ev); }
 static const QmEventOps s_dma_halt_ops = { { qm_default_when, qm_default_end, qm_default_place, NULL }, dma_apply, dma_length };
-static void dma_start(CoreBoard *b, uint8_t channels, uint64_t w) {
-  if (!channels || !b->sched || !b->ppu) return;
-  if (is_pending(b, &b->dma_ev.h.h.ev)) { b->dma_ev.channels |= channels; return; }
-  core_halt_init(&b->dma_ev.h, QM_EVENT_HALT_DMA, &b->scpu->part, w, channels, HALT_ROLE_DMA_START, 0);
+/* the general DMA's halt event, scheduled at `due` (accept: QM_F_ACCEPTED and its landing kind, or 0) */
+static void dma_event_make(CoreBoard *b, uint64_t due, uint8_t channels, uint16_t accept) {
+  core_halt_init(&b->dma_ev.h, QM_EVENT_HALT_DMA, &b->scpu->part, due, channels, HALT_ROLE_DMA_START, 0);
   b->dma_ev.h.h.ev.base.ops = &s_dma_halt_ops.base;
   core_halt_lock_from_model(&b->dma_ev.h, b->scpu->model); core_halt_in_cycle_from_model(&b->dma_ev.h, shape65_behavior(b->scpu->table));
-  b->dma_ev.b = b; b->dma_ev.channels = channels; b->dma_ev.len = 0; b->dma_ev.applied = 0;
+  b->dma_ev.h.h.ev.base.flags |= accept;
+  b->dma_ev.b = b; b->dma_ev.channels = channels; b->dma_ev.len = 0; b->dma_ev.applied = 0; b->dma_ev.cut = 0;
   if (!core_sched_schedule(b->sched, &b->dma_ev.h.h.ev)) core_fail("board: the scheduler is full");
+}
+static CoreDmaHalt *hdma_line_pending(CoreBoard *b);
+/* the HDMA request pending (line or init), not yet served */
+static CoreDmaHalt *hdma_request_pending(CoreBoard *b) {
+  CoreDmaHalt *l = hdma_line_pending(b);
+  if (l) return l;
+  return is_pending(b, &b->hdma_init_ev.h.h.ev) ? &b->hdma_init_ev : NULL;
+}
+static void dma_start(CoreBoard *b, uint8_t channels, uint64_t w) {
+  if (!channels || !b->sched || !b->ppu) return;
+  if (is_pending(b, &b->dma_ev.h.h.ev) || b->dma_held) { b->dma_ev.channels |= channels; return; }
+  dma_event_make(b, w, channels, b->dma_stale ? QM_F_ACCEPTED : 0);
   tap(b, QM_EVENT_HALT_DMA, w);
 }
 
@@ -578,43 +669,176 @@ static void hdma_unit_piece(QmUnit *qu, QmSink *sink, uint64_t from, uint64_t to
   qu->resume_pos = (uint32_t)to;
 }
 static QmUnitOps s_hdma_unit_ops;
-static void hdma_plan_line(CoreBoard *b, uint64_t after);
-static void hdma_apply(QmEvent *ev, QmSink *sink) {
-  CoreDmaHalt *d = (CoreDmaHalt *)ev;
-  CoreBoard *b = d->b;
+static void hdma_plan_line(CoreBoard *b, uint64_t after, const CoreDmaHalt *busy);
+/* D12: the general-DMA channels an HDMA clears as it runs (cancel_init: its enabled channels; cancel_line: its active ones, before its own advance) */
+static uint8_t hdma_cancel_set(const CoreBoard *b, const DmaFamily *f, int line) {
+  if (!f->defined) return 0;
+  if (!line) return f->cancel_init ? b->hdmaen : 0;
+  uint8_t m = 0;
+  if (f->cancel_line) for (unsigned c = 0; c < 8; c++) if (hdma_active(b, c)) m |= (uint8_t)(1u << c);
+  return m;
+}
+/* D12: an HDMA inserted at the running general DMA's current position clears `cancel` from its channels (k on). Channel k cut before its overhead is skipped;
+ * cut at its overhead edge it moves one byte when keep_one_byte (none otherwise); cut after a byte it ends there; with das_residue the byte before the cut
+ * does not count DAS down (undone here, before the HDMA's work; the kept byte: not counted when it moves). Later channels cut are dropped. The layout and the
+ * body are rebuilt for what is left (the pieces before the cut are published); the total is recomputed by dma_unit_insert. Returns the channels cut;
+ * *emptied: no channel of the host stays enabled (bsnes dmaEnable() false after the HDMA). */
+static uint8_t dma_unit_cut(BoardDmaUnit *u, uint8_t cancel, const DmaFamily *f, int *emptied) {
+  *emptied = 0;
+  if (!cancel) return 0;
+  CoreBoard *b = u->b; const DmaShape *s = u->s;
+  const uint64_t P = u->dma.unit.published;
+  /* at the edge after a channel's last byte that channel is still the current one (its loop's edge(): bsnes the count is not decremented after it) */
+  const int at_prev = u->k > 0 && u->idx == 0 && P == u->prev_end;
+  uint8_t cut = 0;
+  for (unsigned i = at_prev ? u->k - 1u : u->k; i < u->nch; i++) if (cancel >> u->ch[i] & 1) cut |= (uint8_t)(1u << u->ch[i]);
+  if (!cut) return 0;
+  if (at_prev && (cancel >> u->ch[u->k - 1] & 1) && f->das_residue && !b->dry) {
+    uint8_t *r = b->dma[u->ch[u->k - 1]]; const uint16_t das = (uint16_t)((r[6] << 8 | r[5]) + 1); r[5] = (uint8_t)das; r[6] = (uint8_t)(das >> 8);
+  }
+  if (u->k >= u->nch) { *emptied = at_prev && (cancel >> u->ch[u->k - 1] & 1); return cut; }
+  const int kcut = (cancel >> u->ch[u->k] & 1) != 0;
+  int remove_k = 0;
+  if (kcut) {
+    const uint64_t chan_start = u->next_end - s->channel_clocks - s->slot_clocks;   /* idx 0: the channel's start */
+    if (u->idx == 0 && P < chan_start + s->channel_clocks) remove_k = 1;
+    else if (u->idx == 0) { u->left = f->keep_one_byte ? 1u : 0u; u->nodec = (uint8_t)(u->left && f->das_residue); }
+    else {
+      u->left = 0;
+      if (f->das_residue && !b->dry) { uint8_t *r = b->dma[u->ch[u->k]]; const uint16_t das = (uint16_t)((r[6] << 8 | r[5]) + 1); r[5] = (uint8_t)das; r[6] = (uint8_t)(das >> 8); }
+    }
+  }
+  uint8_t ch[8]; uint32_t nb[8]; unsigned n = 0, k = u->k;
+  for (unsigned i = 0; i < u->k; i++) { ch[n] = u->ch[i]; nb[n++] = u->nbytes[i]; }
+  if (!remove_k) { ch[n] = u->ch[u->k]; nb[n++] = kcut ? u->idx + u->left : u->nbytes[u->k]; }
+  for (unsigned i = u->k + 1; i < u->nch; i++) if (!(cancel >> u->ch[i] & 1)) { ch[n] = u->ch[i]; nb[n++] = u->nbytes[i]; }
+  *emptied = kcut && n == (remove_k ? k : k + 1u) && !(at_prev && !(cancel >> u->ch[k - 1] & 1));   /* channel k cut, none after it left (and the one just finished cut) */
+  memcpy(u->ch, ch, n); memcpy(u->nbytes, nb, n * sizeof nb[0]); u->nch = n;
+  if (remove_k) dma_seek(u, P);
+  else if (kcut && !u->left) { u->k++; dma_seek(u, P); }
+  /* the body and layout of what remains (a channel moving 0 bytes: its overhead only) */
+  uint32_t lb[8]; uint64_t body = 0;
+  for (unsigned i = 0; i < n; i++) { lb[i] = nb[i] >= 0x10000u ? 0u : (nb[i] ? nb[i] : 1u); body += s->channel_clocks + (uint64_t)nb[i] * s->slot_clocks; }
+  const uint64_t align = u->lay.align, tail = u->lay.tail;
+  dma_shape_layout_general(s, align, n, lb, tail, &u->lay);
+  for (unsigned i = 0; i < n && 2 * i + 1 < u->lay.nruns; i++) if (!nb[i]) u->lay.run[2 * i + 1].clocks = 0;
+  u->body = body; u->recut = 1;
+  return cut;
+}
+enum { HDMA_ALONE = 0, HDMA_NESTED = 1, HDMA_GROUP = 2 };
+static int dma_armed(const CoreBoard *b, const DmaFamily *f, uint64_t at) {   /* the general DMA's channels are enabled at `at` (its write has taken effect) */
+  return b->dma_group || b->dma_held || (b->sched && is_pending(b, &b->dma_ev.h.h.ev) && b->dma_ev.h.h.ev.due + f->join_lead <= at);
+}
+/* the HDMA of d at `start`: stand-alone, inside the running general DMA (its nested charge), or the first member of a joined halt (HDMA_GROUP: unaligned while
+ * the DMA after it has a channel, same_edge.unaligned; no tail while it does; with none left it ends the halt with a tail rounded from the carried counter).
+ * Its cut (D12) is applied to the DMA enabled at its start. Returns its end. */
+static uint64_t hdma_member(CoreBoard *b, CoreDmaHalt *d, QmSink *sink, uint64_t start, int mode) {
   const int line = d->channels != 0;
+  const DmaFamily f = dma_family(b);
   DmaShape sh; const DmaShape *s = hdma_shape(b, &sh);   /* lives through the unit's publication below */
   BoardDmaUnit *u = calloc(1, sizeof *u);
-  if (!s || !u) { core_fail("board: no HDMA shape"); free(u); d->len = 0; return; }
+  if (!s || !u) { core_fail("board: no HDMA shape"); free(u); d->len = 0; return start; }
   u->b = b; u->s = s; u->dry = b->dry;
-  const uint64_t start = ev->base.start;
   if (!line) { b->hdma_done = 0; b->hdma_xfer = 0; b->hdma_reset_at = 0; }   /* bsnes hdmaReset at the setup position */
   u->dma.unit.base.start = start;
+  const uint8_t cancel = hdma_cancel_set(b, &f, line);
+  const int unaligned = mode == HDMA_GROUP && s->native.same_edge.unaligned && b->dma_ev.channels;
+  int emptied = 0;
+  d->cut = 0;
+  if (mode == HDMA_NESTED) d->cut = dma_unit_cut(b->dma_run, cancel, &f, &emptied);
+  else if (cancel && dma_armed(b, &f, start)) { d->cut = b->dma_ev.channels & cancel; b->dma_ev.channels &= (uint8_t)~cancel; }
   uint64_t setup = 0, tail = 0, total, counted;
-  if (b->dma_run && s->native.nested.defined) {   /* inside a general DMA: its nested charge (align step, set-up, work; no tail of its own) */
+  if (mode == HDMA_NESTED) {   /* inside a general DMA: its nested charge (align step, set-up, work; a tail only when its cut empties the host and the family says so) */
     const DmaNested *n = &s->native.nested;
     const uint64_t align = n->align_grid ? n->align_grid - (start & (n->align_grid - 1u)) : 0;
     setup = align + s->setup_clocks;
     const uint64_t work = hdma_work(b, u, line, setup);
-    total = setup + work;   /* the nested rule's own tail (n->tail) is none in every row so far */
     if (n->tail) core_fail("board: a nested HDMA tail is not modeled");
     counted = (n->align_counts ? align : 0) + (n->setup_counts ? s->setup_clocks + work : 0);
+    if (emptied && f.cut_hdma_tail) {   /* bsnes timing.cpp:178-181: rounded over the host's counter (its clocks to here, the nested ones, this one's) */
+      const BoardDmaUnit *h = b->dma_run; const uint64_t cnt = h->dma.unit.published + h->counted + counted;
+      tail = h->preempted ? h->preempted - cnt % h->preempted : 0;
+    }
+    total = setup + work + tail;
+  } else if (unaligned) {   /* joined, before a DMA with a channel: no alignment; counted onto the carried counter */
+    setup = s->setup_clocks;
+    const uint64_t work = hdma_work(b, u, line, setup);
+    counted = setup + work;
+    if (!b->dma_ev.channels && !f.empty_halts) {   /* its cut left the DMA no channel: it ends the halt (bsnes timing.cpp:178-181, counter.dma not set by an unaligned start) */
+      const uint32_t pre = preempted_len(b);
+      const uint64_t cnt = (f.carried_counter ? b->dma_counter : 0u) + counted;
+      tail = s->end_grid_preempted ? (pre ? pre - cnt % pre : 0u) : s->end_clocks;
+    }
+    total = setup + work + tail;
+    b->dma_counter = (uint8_t)((b->dma_counter + counted) % 24u);
   } else {
     const uint64_t align = s->align_grid ? s->align_grid - ((start + s->align_offset) & (s->align_grid - 1u)) : 0;
     const uint64_t work = hdma_work(b, u, line, align + s->setup_clocks);
     total = dma_shape_halt_clocks(s, start, work, preempted_len(b), &setup, &tail);
+    if (mode == HDMA_GROUP && b->dma_ev.channels) { total -= tail; tail = 0; }   /* a DMA follows in the same halt: it realigns */
     counted = total;
+    b->dma_counter = (uint8_t)((setup + work) % 24u);
   }
   dma_shape_layout_hdma(s, setup - s->setup_clocks, total - setup - tail, tail, &u->lay);
   if (!s_hdma_unit_ops.piece) { s_hdma_unit_ops = qm_dma_default_ops; s_hdma_unit_ops.piece = hdma_unit_piece; s_hdma_unit_ops.edges = dma_unit_edges; s_hdma_unit_ops.find_edge = dma_unit_find_edge; }
   qm_unit_init(&u->dma.unit, &s_hdma_unit_ops, QM_UNIT_DMA_HDMA, QM_PART_SCPU, start, total);
   QmEventSource src = { b, halts_peek, halts_take };
   qm_publish_segmented(&u->dma.unit, sink, &src);
-  d->len = qm_unit_end(&u->dma.unit) - start; d->applied = 1;
+  const uint64_t end = qm_unit_end(&u->dma.unit);
+  d->len = end - start; d->applied = 1;
   d->inner = u->dma.unit.inserted;
   d->h.h.what = (uint32_t)counted;
   free(u);
-  hdma_plan_line(b, start);
+  hdma_plan_line(b, start, d);
+  return end;
+}
+static void dma_event_make(CoreBoard *b, uint64_t due, uint8_t channels, uint16_t accept);
+/* same_edge.shared_delay: the HDMA d served at `start` while the general DMA is held behind it: charged as the first of two requests (its DMA's channels are
+ * set: MesenCE needSync false, no alignment and no tail; it cuts them), then the DMA is served at the next call, the first S-CPU cycle end after it (no new
+ * delay: QM_F_ACCEPTED on the HDMA's check points). Returns the HDMA's end. */
+static uint64_t serve_before_held(CoreBoard *b, CoreDmaHalt *d, QmSink *sink, uint64_t start) {
+  b->dma_group = 1;
+  const uint64_t end = hdma_member(b, d, sink, start, HDMA_GROUP);
+  b->dma_group = 0; b->dma_held = 0;
+  dma_event_make(b, end + 1, b->dma_ev.channels, (uint16_t)(QM_F_ACCEPTED | QM_F_LAND_KIND(QM_EVENT_HALT_HDMA)));
+  return end;
+}
+static void hdma_apply(QmEvent *ev, QmSink *sink) {
+  CoreDmaHalt *d = (CoreDmaHalt *)ev;
+  CoreBoard *b = d->b;
+  DmaShape sh; const DmaShape *s = hdma_shape(b, &sh);
+  if (b->dma_run) { hdma_member(b, d, sink, ev->base.start, s && s->native.nested.defined ? HDMA_NESTED : HDMA_ALONE); return; }
+  const DmaFamily f = dma_family(b);
+  QmEvent *o = join_other(b, ev, &f, ev->base.start);
+  if (o) { group_apply(b, ev, o, sink); return; }
+  stale_clear(b);
+  /* same_edge.shared_delay (MesenCE MD7): a DMA armed before this call waits behind the HDMA (one request per call, the HDMA first) */
+  if (dma_shared_delay(b) && !b->dma_held && is_pending(b, &b->dma_ev.h.h.ev) && b->dma_ev.h.h.ev.due <= ev->base.start) { core_sched_cancel(b->sched, &b->dma_ev.h.h.ev); b->dma_held = 1; }
+  if (b->dma_held) { serve_before_held(b, d, sink, ev->base.start); return; }
+  hdma_member(b, d, sink, ev->base.start, HDMA_ALONE);
+}
+/* D14: one halt for the requests the family's join serves at one edge: the HDMA (rank 0) first, the refreshes due by the junction, then the general DMA
+ * realigned from there; the walk inserts `self` with the group's whole length (the other is taken from the scheduler here, so it is not seen again) */
+static void group_apply(CoreBoard *b, QmEvent *self, QmEvent *other, QmSink *sink) {
+  CoreDmaHalt *H = (CoreDmaHalt *)(qm_kind(&self->base) == QM_EVENT_HALT_HDMA ? self : other), *D = (CoreDmaHalt *)(H == (CoreDmaHalt *)self ? other : self);
+  const uint64_t E = self->base.start;
+  const DmaFamily f = dma_family(b);
+  core_sched_cancel(b->sched, other);
+  qm_place(&other->base, E, other->base.length);
+  stale_clear(b);
+  b->dma_group = 1;
+  uint64_t t = hdma_member(b, H, sink, E, HDMA_GROUP);
+  b->dma_group = 0;
+  if (D->channels || f.empty_halts) {
+    QmEvent *r;   /* the refreshes due by the junction come before the DMA (bsnes: the HDMA's last step<> runs the refresh before dmaEdge aligns the DMA) */
+    while ((r = halts_peek(b, t + 1)) != NULL && qm_kind(&r->base) == QM_EVENT_HALT_REFRESH) {
+      core_sched_cancel(b->sched, r); qm_place(&r->base, t, r->base.length); qm_event_apply(r, sink); t += qm_event_length(r);
+    }
+    qm_place(&D->h.h.ev.base, t, D->h.h.ev.base.length);
+    t = dma_member(b, D, sink, t);
+  } else { D->len = 0; D->applied = 1; }
+  ((CoreDmaHalt *)self)->len = t - E; ((CoreDmaHalt *)self)->applied = 1; ((CoreDmaHalt *)other)->applied = 1;
+  self->base.flags |= (uint16_t)(other->base.flags & (QM_F_LOCKS_START | QM_F_IN_CYCLE));
 }
 static uint64_t hdma_length(const QmEvent *ev) { return predict_length(ev); }
 static const QmEventOps s_hdma_halt_ops = { { qm_default_when, qm_default_end, qm_default_place, NULL }, hdma_apply, hdma_length };
@@ -622,7 +846,8 @@ static void hdma_schedule(CoreBoard *b, CoreDmaHalt *d, int line, uint64_t pt, H
   core_halt_init(&d->h, QM_EVENT_HALT_HDMA, &b->scpu->part, pt, 0, role, 0);
   d->h.h.ev.base.ops = &s_hdma_halt_ops.base;
   core_halt_lock_from_model(&d->h, b->scpu->model); core_halt_in_cycle_from_model(&d->h, shape65_behavior(b->scpu->table));
-  d->b = b; d->channels = (uint8_t)line; d->len = 0; d->applied = 0;
+  if (b->dma_stale) d->h.h.ev.base.flags |= QM_F_ACCEPTED;
+  d->b = b; d->channels = (uint8_t)line; d->len = 0; d->applied = 0; d->cut = 0;
   if (!core_sched_schedule(b->sched, &d->h.h.ev)) core_fail("board: the scheduler is full");
   tap(b, QM_EVENT_HALT_HDMA, pt);
 }
@@ -641,10 +866,12 @@ static CoreDmaHalt *hdma_line_pending(CoreBoard *b) {
   for (unsigned i = 0; i < 2; i++) if (is_pending(b, &b->hdma_line_ev[i].h.h.ev)) return &b->hdma_line_ev[i];
   return NULL;
 }
-static void hdma_plan_line(CoreBoard *b, uint64_t after) {
+/* busy: the line object being applied (its length is read after its apply), never the one planned; NULL: not the latest */
+static void hdma_plan_line(CoreBoard *b, uint64_t after, const CoreDmaHalt *busy) {
   const HaltShape *h = hdma_row(b, HALT_ROLE_HDMA_LINE);
   if (!h || hdma_line_pending(b)) return;
-  CoreDmaHalt *d = &b->hdma_line_ev[b->hdma_line_ev[0].b == b && b->hdma_line_ev[0].h.h.ev.due >= b->hdma_line_ev[1].h.h.ev.due ? 1 : 0];   /* not the latest (the one maybe applying) */
+  CoreDmaHalt *d = busy == &b->hdma_line_ev[0] ? &b->hdma_line_ev[1] : busy == &b->hdma_line_ev[1] ? &b->hdma_line_ev[0]
+                 : &b->hdma_line_ev[b->hdma_line_ev[0].b == b && b->hdma_line_ev[0].h.h.ev.due >= b->hdma_line_ev[1].h.h.ev.due ? 1 : 0];   /* not the latest (the one maybe applying) */
   CoreBeam ln; core_ppu_beam_at(b->ppu, after, &ln);
   uint64_t pt = halt_shape_point_on_line(h, ln.line_start);
   if (pt <= after) { core_ppu_beam_at(b->ppu, ln.line_start + ln.line_len, &ln); pt = halt_shape_point_on_line(h, ln.line_start); }
@@ -652,16 +879,34 @@ static void hdma_plan_line(CoreBoard *b, uint64_t after) {
   if (halt_shape_hdma_line_on(h, ln.v, overscan, hdma_any_active(b))) hdma_schedule(b, d, 1, pt, HALT_ROLE_HDMA_LINE);
 }
 /* $420C at clock w: the init and line requests check the enable at their points */
+/* the general DMA held behind an HDMA request that was withdrawn: served at the next call at or after w (approximation: MesenCE spends one call on the empty
+ * HDMA request first) */
+static void release_held(CoreBoard *b, uint64_t w) {
+  if (!b->dma_held || hdma_request_pending(b)) return;
+  b->dma_held = 0;
+  dma_event_make(b, w, b->dma_ev.channels, (uint16_t)(QM_F_ACCEPTED | QM_F_LAND_KIND(QM_EVENT_HALT_HDMA)));
+}
+/* $420C at clock w: the init and line requests check the enable at their points. A line request already due (at or before w) is withdrawn here and replanned
+ * from w (TODO(inventory): bsnes keeps it pending and serves it with the new enable when v != 0). D16: with the family's stale_accept, a request withdrawn by
+ * v = 0 after it was made (due <= w) leaves its acceptance standing (bsnes timing.cpp:171-183: hdmaPending dropped with hdmaEnable() false, dmaActive stays). */
 static void hdma_enable_write(CoreBoard *b, uint8_t v, uint64_t w) {
   hdma_sync_reset(b, w);
   b->hdmaen = v;
+  const DmaFamily f = dma_family(b);
+  int stale = 0;
   CoreDmaHalt *pend = hdma_line_pending(b);
-  if (pend) core_sched_cancel(b->sched, &pend->h.h.ev);
-  hdma_plan_line(b, w);
+  if (pend) { stale = !v && pend->h.h.ev.due <= w; core_sched_cancel(b->sched, &pend->h.h.ev); }
+  hdma_plan_line(b, w, NULL);
   const HaltShape *h = hdma_row(b, HALT_ROLE_HDMA_INIT);
-  if (!h) return;
-  if (v && !is_pending(b, &b->hdma_init_ev.h.h.ev) && b->hdma_reset_at > w) { const uint64_t pt = b->hdma_reset_at; b->hdma_reset_at = 0; hdma_schedule(b, &b->hdma_init_ev, 0, pt, HALT_ROLE_HDMA_INIT); }
-  else if (!v && is_pending(b, &b->hdma_init_ev.h.h.ev) && b->hdma_init_ev.h.h.ev.due > w) { b->hdma_reset_at = b->hdma_init_ev.h.h.ev.due; core_sched_cancel(b->sched, &b->hdma_init_ev.h.h.ev); }
+  if (h) {
+    if (v && !is_pending(b, &b->hdma_init_ev.h.h.ev) && b->hdma_reset_at > w) { const uint64_t pt = b->hdma_reset_at; b->hdma_reset_at = 0; hdma_schedule(b, &b->hdma_init_ev, 0, pt, HALT_ROLE_HDMA_INIT); }
+    else if (!v && is_pending(b, &b->hdma_init_ev.h.h.ev) && b->hdma_init_ev.h.h.ev.due > w) { b->hdma_reset_at = b->hdma_init_ev.h.h.ev.due; core_sched_cancel(b->sched, &b->hdma_init_ev.h.h.ev); }
+    else if (!v && f.stale_accept && is_pending(b, &b->hdma_init_ev.h.h.ev)) {   /* bsnes timing.cpp:62-68: the reset ran at the request; hdmaSetup is not run (no channel), dmaActive stays */
+      core_sched_cancel(b->sched, &b->hdma_init_ev.h.h.ev); b->hdma_done = 0; b->hdma_xfer = 0; b->hdma_reset_at = 0; stale = 1;
+    }
+  }
+  release_held(b, w);
+  if (stale && f.stale_accept) stale_set(b);
 }
 
 /* ---- the math unit (step 5): bsnes cpu/io.cpp:160-200 (start), timing.cpp:142-159 (aluEdge); steps from the unit rows ---- */
@@ -984,13 +1229,15 @@ static void attach_cycle_readers(CoreBoard *b) {
 #define SL(x) sli->func(sli, &(x), sizeof(x))
 static void sl_halt(CoreBoard *b, SaveLoadInfo *sli, CoreHaltEvent *h, QmKind kind, unsigned role, const QmEventOps *ops) {
   uint8_t pend = b->sched && is_pending(b, &h->h.ev); uint64_t due = h->h.ev.due; uint32_t what = h->h.what;
-  SL(pend); SL(due); SL(what);
+  uint16_t acc = (uint16_t)(h->h.ev.base.flags & (QM_F_ACCEPTED | QM_F_LAND_KIND(0xff)));   /* the owner's landing flag (D16, the held DMA's release) */
+  SL(pend); SL(due); SL(what); SL(acc);
   if (!sli->loading) return;
   if (b->sched && is_pending(b, &h->h.ev)) core_sched_cancel(b->sched, &h->h.ev);
   if (!pend) return;
   core_halt_init(h, kind, &b->scpu->part, due, what, role, 0);
   if (ops) h->h.ev.base.ops = &ops->base;
   core_halt_lock_from_model(h, b->scpu->model); core_halt_in_cycle_from_model(h, shape65_behavior(b->scpu->table));
+  h->h.ev.base.flags |= acc;
   if (!core_sched_schedule(b->sched, &h->h.ev)) core_fail("board: the scheduler is full");
 }
 static void sl_irq(CoreBoard *b, SaveLoadInfo *sli, CoreInterruptEvent *e, uint64_t *rise, uint8_t *busy) {
@@ -1019,6 +1266,9 @@ static void board_saveload(void *ctx, struct SaveLoadInfo *sli) {
   if (sli->loading) b->dma_ev.b = b;
   sl_halt(b, sli, &b->hdma_init_ev.h, QM_EVENT_HALT_HDMA, HALT_ROLE_HDMA_INIT, &s_hdma_halt_ops);
   for (unsigned i = 0; i < 2; i++) { SL(b->hdma_line_ev[i].channels); sl_halt(b, sli, &b->hdma_line_ev[i].h, QM_EVENT_HALT_HDMA, HALT_ROLE_HDMA_LINE, &s_hdma_halt_ops); }
+  SL(b->dma_counter); SL(b->dma_stale); SL(b->dma_held);   /* the DMA family's carried state (carried_counter, stale_accept, shared_delay) */
+  { uint64_t hd = b->dma_ev.h.h.ev.due; SL(hd);
+    if (sli->loading && b->dma_held) { core_halt_init(&b->dma_ev.h, QM_EVENT_HALT_DMA, &b->scpu->part, hd, b->dma_ev.channels, HALT_ROLE_DMA_START, 0); b->dma_ev.h.h.ev.base.ops = &s_dma_halt_ops.base; } }
   if (sli->loading) {
     b->hdma_init_ev.b = b; b->hdma_init_ev.channels = 0; b->hdma_line_ev[0].b = b; b->hdma_line_ev[1].b = b;
     b->dma_ev.applied = b->hdma_init_ev.applied = b->hdma_line_ev[0].applied = b->hdma_line_ev[1].applied = 0;   /* a pending halt has not run */

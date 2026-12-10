@@ -49,7 +49,7 @@ uint64_t core_publish_unit_choosing(CoreSched *s, CoreMember *m, QmUnit *u, cons
   if (ch) {   /* the halts that land at or before the last cycle's start, in time order (the driver's own steps), then the choice, then the rest */
     QmEvent *ev;
     while ((ev = src.peek(src.ctx, qm_unit_end(u))) != NULL) {
-      const uint64_t edge = qm_unit_find_edge(u, ev->base.start, qm_kind(&ev->base));
+      const uint64_t edge = qm_event_find_edge(u, ev, ev->base.start);
       if (edge == QM_NO_EDGE || edge > u->base.start + u->inserted + ch->last_start) break;
       qm_unit_publish_upto(u, &sink, edge);
       src.take(src.ctx);

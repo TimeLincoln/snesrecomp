@@ -45,7 +45,7 @@ enum { CORE_WK_NONE = 0, CORE_WK_CPU, CORE_WK_CPU_PORT, CORE_WK_DMA_PORT, CORE_W
 typedef void CoreWramNotify(void *ctx, uint32_t off, unsigned kind, uint32_t src);
 /* A general DMA ($420B) as a halt of the S-CPU (spec 3.4, 4.7): its apply publishes the DMA as a nested unit through the segment driver, so a
  * refresh (or HDMA) due inside cuts it at the DMA shape's landing edges; its length is known after that (the stretch). */
-typedef struct CoreDmaHalt { CoreHaltEvent h; struct CoreBoard *b; uint64_t len, inner; uint8_t channels, applied; } CoreDmaHalt;   /* inner: the refreshes inside it */   /* HDMA: channels = 0 init, 1 line; before it is applied its length is predicted (the S-CPU's access clock asks it placed at its edge) */
+typedef struct CoreDmaHalt { CoreHaltEvent h; struct CoreBoard *b; uint64_t len, inner; uint8_t channels, applied, cut; } CoreDmaHalt;   /* cut: an HDMA's, the general-DMA channels it cleared (D12) */   /* inner: the refreshes inside it */   /* HDMA: channels = 0 init, 1 line; before it is applied its length is predicted (the S-CPU's access clock asks it placed at its edge) */
 
 struct CoreApu;
 struct CoreSa1;
@@ -92,6 +92,11 @@ typedef struct CoreBoard {
   CoreDmaHalt dma_ev;        /* the general DMA pending or running */
   CoreDmaHalt hdma_init_ev, hdma_line_ev[2];   /* two line halts: a line halt plans the next one while it is being applied */
   struct BoardDmaUnit *dma_run;   /* the general DMA running (an HDMA inside it is charged by its nested rule) */
+  /* the DMA family's rules between requests (DmaFamily of the execution model's DMA rule set; designs/dma-cut-merge.md) */
+  uint8_t dma_counter;       /* the DMA counter's carried value (counted clocks of the last DMA-family halt, mod 24): bsnes counter.dma (carried_counter) */
+  uint8_t dma_stale;         /* a DMA-family request was withdrawn after its acceptance (stale_accept): the next request lands with no acceptance cycle */
+  uint8_t dma_held;          /* same_edge.shared_delay: the general DMA waits behind the pending HDMA request (one request per call); not in the scheduler */
+  uint8_t dma_group;         /* a joined halt is running: the general DMA's channels (dma_ev) are enabled while its HDMA member runs */
   CoreRefreshHalt refresh[4];  /* DRAM refresh halts planned (step 3): one per line, at the refresh row's point; applying one plans the next line */
   uint64_t rise[8]; unsigned nrise;   /* the flag rises planned (ring): TIMEUP at t = a rise in (timeup_cleared, t] */
   uint64_t timeup_cleared;  /* the clock the flag was last cleared ($4211 read, IRQ disabled) */

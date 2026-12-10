@@ -30,6 +30,13 @@ uint64_t dma_shape_hash(uint64_t h, const DmaShape *s) {
     for (unsigned k = 0; k < 5; k++) { h = shape_hash_mix(h, n->device.conflict_tests[k][0]); h = shape_hash_mix(h, n->device.conflict_tests[k][1]); }
     h = shape_hash_mix(h, n->device.conflict_step); h = shape_hash_mix(h, (uint64_t)(int64_t)n->device.access_other_adjust);
   }
+  if (n->family.defined) {   /* the family rules enter only when defined: the tables without them keep their hash */
+    const DmaFamily *f = &n->family;
+    h = shape_hash_mix(h, 0xfa3100ull);
+    h = shape_hash_mix(h, f->cancel_init); h = shape_hash_mix(h, f->cancel_line); h = shape_hash_mix(h, f->keep_one_byte); h = shape_hash_mix(h, f->das_residue);
+    h = shape_hash_mix(h, f->cut_hdma_tail); h = shape_hash_mix(h, f->empty_halts); h = shape_hash_mix(h, f->join); h = shape_hash_mix(h, f->join_lead);
+    h = shape_hash_mix(h, f->carried_counter); h = shape_hash_mix(h, f->stale_accept);
+  }
   if (n->steps.n) {   /* the slot's step rows enter only when present: the tables without them keep their hash */
     h = shape_hash_mix(h, n->steps.n);
     for (unsigned i = 0; i < n->steps.n && i < DMA_STEP_ROWS; i++) { h = shape_hash_mix(h, n->steps.row[i].after_step); h = shape_hash_mix(h, n->steps.row[i].cut_mask); }

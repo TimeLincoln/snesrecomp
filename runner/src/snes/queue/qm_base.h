@@ -122,6 +122,11 @@ typedef enum QmShapeClass { QM_SHAPE_INSN = 0, QM_SHAPE_DMA, QM_SHAPE_HALT, QM_S
 #define QM_EDGE_LOCK_DIST(flags) ((flags) >> 16)
 #define QM_F_IN_CYCLE 2u          /* QmBase.flags of a halt: part of the cycle it lands in or at whose end it lands (ShapeModel.halts_in_cycle of the run's execution model): it does not move that cycle's start */
 #define QM_F_LOCKS_START 1u       /* QmBase.flags of a halt: it runs at a cycle start and locks it (the cycle that starts where it landed) */
+#define QM_F_ACCEPTED 4u          /* QmBase.flags of a halt: its request needs no acceptance cycle (the owner's rule: a DMA-family request after a stale acceptance, a request
+                                   * the owner defers to the next serve point): it lands at the first check point (a row's offset - back) at or after its due time, among
+                                   * the rows of the kind in bits 8..15 (0: its own kind) */
+#define QM_F_LAND_KIND(k) ((uint16_t)((unsigned)(k) << 8))
+#define QM_F_LAND_KIND_OF(flags) (((unsigned)(flags) >> 8) & 0xffu)
 static inline int qm_is_interrupt_kind(unsigned k) { return k == QM_EVENT_IRQ || k == QM_EVENT_NMI || k == QM_EVENT_NMI_ENABLE; }
 typedef struct QmEdge { uint32_t offset; uint64_t cut_mask; uint32_t back; uint32_t flags; } QmEdge;
 
