@@ -94,7 +94,7 @@ static const ShapeScpuPoints k_mesence_scpu = {
   0, "mesence: no reset on the write (the core's current rule held)",
   -1, 241, "moved unchanged from SCPU_E_IRQ_SHORT_END: MesenCE InternalRegisters.h:151-170, SnesPpu.cpp:409: HTIME 339 does not exist on the 1360-clock line (no match)",
   0, "mesence: at the field's start (the core's current rule held)",
-  0, "mesence: the leaf's rule (MesenCE's GetOamAddress / CanAccessCgram, behind the beam hook)",
+  2, "mesence: MesenCE SnesPpu.cpp:1781-1795 GetOamAddress + :1842-1858 ($2138), :1728-1735 CanAccessCgram + :1884-1902 ($213B): a read during display takes the address the PPU is reading; the leaf models the sprite fetch address and, with no layer enabled, color 0",
   0, "mesence: the leaf's power-on value (the core's current one held)",
   0, "mesence: the leaf's rule (writes drained at the opcode's start; held)",
   1, "mesence: MesenCE SnesPpu.cpp:1737-1744 CanAccessVram, :2159-2166 VMDATAL: the write lands only in V-blank or forced blank, whoever makes it (HDMA included)",
@@ -105,7 +105,8 @@ static const ShapeScpuPoints k_mesence_scpu = {
   0, "mesence: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory APU-14)",
   0, "mesence: the leaf's own (zero); held, the value is not measured for this engine (inventory APU-15)",
   0, "mesence: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory SCPU-35)",
-  0, "mesence: the leaf's own (stored); held, MesenCE does not store bit 15 either (SnesPpu.cpp:2216-2241) but fpga is unknown, so not a shared change (inventory PPU-38)" };
+  0, "mesence: the leaf's own (stored); held, MesenCE does not store bit 15 either (SnesPpu.cpp:2216-2241) but fpga is unknown, so not a shared change (inventory PPU-38)",
+  1, "mesence: MesenCE SnesPpu.cpp:1737-1744 CanAccessVram, :1795-1800 UpdateVramReadBuffer ($2116 / $2117 :2145-2157 and $2139 / $213A :1860-1882 call it): the buffer loads 0 unless V-blank or forced blank" };
 
 static ShapeModel k_mesence = { "mesence", k_mesence_bus, sizeof k_mesence_bus / sizeof k_mesence_bus[0], 6, k_mesence_rules, sizeof k_mesence_rules / sizeof k_mesence_rules[0],
                          "experimental; referee: MesenCE (nesdev-org/MesenCE 7756516, Core/SNES/, behavior only, never copied). Built from MesenCE's source, not verified against hardware, "
