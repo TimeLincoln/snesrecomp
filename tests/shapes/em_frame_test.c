@@ -157,14 +157,14 @@ static void test_models(void) {
   for (unsigned d = 0; d < EM_DEV_COUNT; d++) {
     const DevExecUnit *ub = em_exec_unit((EmDevice)d, b), *uf = em_exec_unit((EmDevice)d, f), *um = em_exec_unit((EmDevice)d, m);
     expect(ub && uf && um && ub->dev == (EmDevice)d, "a unit per device and model");
-    expect(!ub->base && uf->base == ub && um->base == ub, "bsnes is the base, fpga and mesence hold overrides over it");
+    expect(!ub->base && !uf->base && !um->base, "no engine unit has a base: every engine is a full unit (em_model.h)");
     expect(em_exec_unit((EmDevice)d, b) == ub, "pointers are stable");
     const DevCostTable *cb = em_cost_table((EmDevice)d, b), *cm = em_cost_table((EmDevice)d, m);
     expect(cb && cm && !cb->base && cm->base == cb, "the cost tables have the same shape");
     if (d == EM_DEV_SCPU) {   /* the S-CPU's data has moved (refactor/em-scpu): the overrides differ, the rows themselves are tested in em_scpu_test.c */
       expect(em_unit_hash(uf) != em_unit_hash(ub) && em_unit_hash(um) != em_unit_hash(ub) && em_cost_hash(cm) != em_cost_hash(cb), "the S-CPU's models hold overrides");
       expect(em_cost_hash(em_cost_table(EM_DEV_SCPU, f)) == em_cost_hash(cb), "fpga's S-CPU cost table is the base's (no row differs)");
-    } else expect(em_unit_hash(uf) == em_unit_hash(ub) && em_cost_hash(cm) == em_cost_hash(cb), "no data has moved yet: overrides are empty, so the hashes equal the base's");
+    } else expect(em_unit_hash(uf) == em_unit_hash(ub) && em_cost_hash(cm) == em_cost_hash(cb), "no data has moved yet: the units hold no rules, so the hashes are equal");
   }
   expect(strcmp(em_device_name(EM_DEV_SCPU), "S-CPU") == 0 && strcmp(em_device_name((EmDevice)99), "?") == 0, "device names");
   expect(!em_exec_unit(EM_DEV_SCPU, NULL) && !em_exec_unit(EM_DEV_COUNT, b) && !em_cost_table(EM_DEV_COUNT, b), "bad arguments");
@@ -173,7 +173,7 @@ static void test_models(void) {
   custom = *b; custom.name = "em_frame_test_model"; custom.built = NULL;
   expect(shape_model_register(&custom), "register a test model");
   const DevExecUnit *uc = em_exec_unit(EM_DEV_SCPU, &custom);
-  expect(uc && uc->base == em_exec_unit(EM_DEV_SCPU, b) && uc->legacy == &custom, "any registered model's unit has the bsnes base and its own legacy source");
+  expect(uc && uc->base == em_exec_unit(EM_DEV_SCPU, b) && uc->legacy == &custom, "a registered model without a unit of its own is defined by the bsnes unit and has its own legacy source");
 }
 
 int main(void) {

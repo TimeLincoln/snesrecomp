@@ -123,20 +123,12 @@ int main(void) {
     shape65_free(was);
   }
 
-  /* structure: bsnes is the base, an override is a row that differs, the override counts */
+  /* structure: every engine is a full unit (em_model.h; completeness is tested in em_model_test.c), the cost table keeps the bsnes base */
   const DevExecUnit *ub = em_exec_unit(EM_DEV_SCPU, m[0]), *uf = em_exec_unit(EM_DEV_SCPU, m[1]), *um = em_exec_unit(EM_DEV_SCPU, m[2]);
   const DevCostTable *cb = em_cost_table(EM_DEV_SCPU, m[0]), *cf = em_cost_table(EM_DEV_SCPU, m[1]), *cm = em_cost_table(EM_DEV_SCPU, m[2]);
-  expect(!ub->base && uf->base == ub && um->base == ub && !cb->base && cf->base == cb && cm->base == cb, "bsnes is the base");
-  expect(ub->nrules == 8 + 14 && uf->nrules == 6 && um->nrules == 11 + 6, "unit rows: bsnes 8 (3 facts, 5 cut rules) + 14 instruction-behavior rows (3 R1, 3 R2, 4 + 4 switches), fpga 5 overrides + plb_e_pull, mesence 11 + 6 overrides (the dummy-write override is derived from rmw_e_internal)");
+  expect(!ub->base && !uf->base && !um->base && !cb->base && cf->base == cb && cm->base == cb, "no execution-model unit has a base; the cost table's base is bsnes");
+  expect(ub->nrules == 29 && uf->nrules == 29 && um->nrules == 29, "unit rows: every engine gives all 29 header rows (3 facts, 2 scalars, 6 cut rules, 4 cycle-list slots, 6 + 4 + 4 instruction-behavior rows)");
   expect(cb->nrows == 37 && cf->nrows == 0 && cm->nrows == 1, "cost rows: the bus map (4 per entry x 9) and the idle step; fpga none; mesence the stopped step");
-  for (unsigned r = 0; r < uf->nrules; r++) {
-    const DevEmRule *x = &uf->rules[r], *base = NULL;
-    expect(!(x->id >= SCPU_R_CUT && x->id < SCPU_R_CUT_END && em_unit_find(ub, x->id, &base, NULL) && base->value == x->value), "a fpga cut rule equal to bsnes's is not an override");
-  }
-  for (unsigned r = 0; r < um->nrules; r++) {
-    const DevEmRule *x = &um->rules[r], *base = NULL;
-    expect(!(em_unit_find(ub, x->id, &base, NULL) && base->kind == x->kind && base->value == x->value && base->nrows == x->nrows), "a mesence rule equal to bsnes's is not an override");
-  }
   const DevEmRule *r;
   expect(em_unit_find(um, SCPU_R_DUMMY_WRITE_STARTS, &r, NULL) && r->value == 2 && !em_unit_find(ub, SCPU_R_DUMMY_WRITE_STARTS, &r, NULL), "dummy_write_starts: mesence only");
   expect(em_unit_hash(ub) && em_unit_hash(uf) != em_unit_hash(ub) && em_unit_hash(um) != em_unit_hash(uf) && em_cost_hash(cm) != em_cost_hash(cb) && em_cost_hash(cf) == em_cost_hash(cb), "hashes tell the models apart");

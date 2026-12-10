@@ -211,6 +211,11 @@ echo "=== shapes: em_scpu (the S-CPU's cost table and execution-model unit: reso
     "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" -o "$OUT/em_scpu_test" "$RLIB_CORE" -lm
 "$OUT/em_scpu_test"
 
+echo "=== shapes: em_model (the neutral execution-model header: each engine's unit gives every row once, resolved views equal the pre-refactor ones, new rows need a case) ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/em_model_test.c" "$ROOT/runner/src/snes/em_frame.c" "$ROOT/runner/src/snes/shape65.c" \
+    "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" -o "$OUT/em_model_test" "$RLIB_CORE" -lm
+"$OUT/em_model_test"
+
 echo "=== shapes: em_insn_rules (the unit's instruction-behavior rows: resolved view = the compiled instances, citations, cited values) ==="
 "$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/em_insn_rules_test.c" "$ROOT/runner/src/snes/em_frame.c" "$ROOT/runner/src/snes/shape65.c" \
     "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" -o "$OUT/em_insn_rules_test" "$RLIB_CORE" -lm

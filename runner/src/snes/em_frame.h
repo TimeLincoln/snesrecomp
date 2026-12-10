@@ -5,7 +5,9 @@
  *                 device's clock ratio. Data only: no order, no position, no selection.
  *   DevExecUnit   the EXECUTION-model unit of a device (spec 6.3): the rules for how the device's segments are chosen, assembled and ordered and
  *                 every point in time and latency (rules keyed by id: a scalar, or a table of fixed-size records).
- * Both have one BASE definition (the bsnes v115 behavior) and per-engine OVERRIDES (central-queue.md "Device pattern"): a unit or table with `base` set
+ * The cost table has one BASE definition (the bsnes v115 behavior) and per-engine OVERRIDES (central-queue.md "Device pattern"). The execution-model unit of an engine is FULL
+ * (refactor/em-neutral, em_model.h: the neutral header lists the rows, each engine's unit gives every one, `base` NULL: no engine inherits from another); the mechanism below
+ * (base chain, tombstones) stays for the cost table and for units a test builds. A unit or table with `base` set
  * holds only the rows that differ from its base; resolving it applies the overrides over the base's rows (a row of the same key replaces, a new key
  * adds, a tombstone removes). bsnes has no base; mesence and fpga hold overrides only. The resolved view of a unit is what its hash covers (spec 6.8).
  *
