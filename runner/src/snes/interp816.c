@@ -598,15 +598,15 @@ static inline __attribute__((always_inline)) uint32_t interp816_runMode(Interp81
       cur = opnd;
       break;
     case IR_K_EXTRA: break;   /* the decoder's extras only */
-    case IR_K_CYC: if(ir_cond(s.cond, &g, cur)) cpu->cyclesUsed++; break;
-    case IR_K_IDLE: if(ir_cond(s.cond, &g, cur)) interp816_idle(cpu); break;
+    case IR_K_CYC: if(ir_cond(s.cond, g, cur)) cpu->cyclesUsed++; break;
+    case IR_K_IDLE: if(ir_cond(s.cond, g, cur)) interp816_idle(cpu); break;
     case IR_K_PTR: case IR_K_PTRX: {
-      const uint32_t a0 = ir_addr(s.rule, dpx, &g, opnd, 0), a1 = ir_addr(s.rule, dpx, &g, opnd, 1);
+      const uint32_t a0 = ir_addr(s.rule, dpx, g, opnd, 0), a1 = ir_addr(s.rule, dpx, g, opnd, 1);
       cur = interp816_readWord(cpu, a0, a1);
-      if(s.arg == 3) cur |= (uint32_t)interp816_read(cpu, ir_addr(s.rule, dpx, &g, opnd, 2)) << 16;
+      if(s.arg == 3) cur |= (uint32_t)interp816_read(cpu, ir_addr(s.rule, dpx, g, opnd, 2)) << 16;
       break;
     }
-    case IR_K_TGT: *low = ir_addr(s.rule, dpx, &g, cur, 0); high = ir_addr(s.rule, dpx, &g, cur, 1); tgt = true; break;
+    case IR_K_TGT: *low = ir_addr(s.rule, dpx, g, cur, 0); high = ir_addr(s.rule, dpx, g, cur, 1); tgt = true; break;
     default: goto done;
     }
   }
@@ -656,15 +656,15 @@ bool interp816_decodeStart(const Interp816 *c, Interp816PeekFn peek, void *ctx, 
       break;
     }
     case IR_K_IDLE: case IR_K_EXTRA:   /* the extras the conditions stand for (every CYC step has an IDLE step of the same condition) */
-      if (s.cond == IR_C_DL) { if (ir_cond(IR_C_DL, &g, cur)) d->extras |= INTERP816_X_DL; }
-      else if (ir_cross(s.cond, &g, cur)) d->extras |= INTERP816_X_CROSS;
+      if (s.cond == IR_C_DL) { if (ir_cond(IR_C_DL, g, cur)) d->extras |= INTERP816_X_DL; }
+      else if (ir_cross(s.cond, g, cur)) d->extras |= INTERP816_X_CROSS;
       break;
     case IR_K_PTR: case IR_K_PTRX: {
       const unsigned dpx = r->dpx_e_ptr;
       Interp816Access *a = &d->data[np++];
-      if (s.arg == 1) { a->lo = ir_addr(s.rule, dpx, &g, opnd, 0); break; }   /* an access with a single address (a block move's bank:index) */
-      a->lo = ir_addr(s.rule, dpx, &g, opnd, 0); a->hi = ir_addr(s.rule, dpx, &g, opnd, 1);
-      if (s.arg == 3) d->data[np++].lo = ir_addr(s.rule, dpx, &g, opnd, 2);
+      if (s.arg == 1) { a->lo = ir_addr(s.rule, dpx, g, opnd, 0); break; }   /* an access with a single address (a block move's bank:index) */
+      a->lo = ir_addr(s.rule, dpx, g, opnd, 0); a->hi = ir_addr(s.rule, dpx, g, opnd, 1);
+      if (s.arg == 3) d->data[np++].lo = ir_addr(s.rule, dpx, g, opnd, 2);
       if (s.kind == IR_K_PTR) {   /* the pointer's value forms the target's base */
         uint16_t v; uint8_t pb = 0;
         if (!decode_peek16(&x, a->lo, a->hi, &v)) return false;
@@ -674,7 +674,7 @@ bool interp816_decodeStart(const Interp816 *c, Interp816PeekFn peek, void *ctx, 
       break;
     }
     case IR_K_TGT:
-      t.lo = ir_addr(s.rule, r->dpx_e_ptr, &g, cur, 0); t.hi = ir_addr(s.rule, r->dpx_e_ptr, &g, cur, 1); has_t = true;
+      t.lo = ir_addr(s.rule, r->dpx_e_ptr, g, cur, 0); t.hi = ir_addr(s.rule, r->dpx_e_ptr, g, cur, 1); has_t = true;
       break;
     case IR_K_BRANCH: {
       bool take;
@@ -689,12 +689,12 @@ bool interp816_decodeStart(const Interp816 *c, Interp816PeekFn peek, void *ctx, 
         uint8_t b0;
         d->extras |= INTERP816_X_TAKEN;
         if (!decode_byte(&x, 1, &b0)) return false;
-        if (ir_cond(s.cond, &g, b0)) d->extras |= INTERP816_X_CROSS;   /* emulation mode: a taken branch onto another page costs one more cycle */
+        if (ir_cond(s.cond, g, b0)) d->extras |= INTERP816_X_CROSS;   /* emulation mode: a taken branch onto another page costs one more cycle */
       }
       break;
     }
     case IR_K_PUSH: case IR_K_PULL:   /* the stack accesses, in program order */
-      if (ir_cond(s.cond, &g, 0)) d->stack[d->n_stack++].lo = s.kind == IR_K_PULL ? ir_stack_pull(c->e, s.arg == IR_ST_NATIVE, &x.s) : ir_stack_push(c->e, s.arg == IR_ST_NATIVE, &x.s);
+      if (ir_cond(s.cond, g, 0)) d->stack[d->n_stack++].lo = s.kind == IR_K_PULL ? ir_stack_pull(c->e, s.arg == IR_ST_NATIVE, &x.s) : ir_stack_push(c->e, s.arg == IR_ST_NATIVE, &x.s);
       break;
     default: break;
     }

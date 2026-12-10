@@ -1829,7 +1829,7 @@ static void I816_V(doOpcode)(Interp816* cpu, uint8_t opcode) {
       interp816_idle(cpu);
       const IrRegs g = { cpu->dp, cpu->sp, cpu->x, cpu->y, cpu->pc, cpu->db, cpu->k, cpu->e, cpu->mf, cpu->xf };
       const unsigned rule = I816_RULES.prog[IR_M_JSRIAX].step[2].rule;   /* the pointer's address rule of the mode program */
-      cpu->pc = interp816_readWord(cpu, ir_addr(rule, 0, &g, adr, 0), ir_addr(rule, 0, &g, adr, 1));
+      cpu->pc = interp816_readWord(cpu, ir_addr(rule, 0, g, adr, 0), ir_addr(rule, 0, g, adr, 1));
       break;
     }
     case 0xfd: { // sbc abx(r)

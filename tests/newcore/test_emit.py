@@ -25,6 +25,12 @@ def test_emitter_keeps_no_rule_copies():
     for needle in ("BEHAVIOR_TRAITS", "IDLE_AFTER_OPCODE", "IDLE_IRQ", "IDLE_AT_END", "_rel_traits", '"mesence"', '"bsnes"', '"fpga"', "rmw_e_write", "idx_e"):
         assert needle not in code, f"emit.py keeps a rule copy: {needle}"
     assert not re.search(r"0x[0-9a-fA-F]{2}: \d", code.split("class _Gen")[0]), "emit.py keeps an opcode -> idle-cycles table"
+    # R2: no address formula and no addressing-mode table either: the generated code calls ir_addr / ir_cond / ir_cross with the mode program's rule and condition names (insn_rules.h)
+    for pat, what in ((r"0x[fF]{4}(?:[fF]{2})?u", "a C address wrap mask"), (r"\+ cpu->", "an index or register sum"),
+                      (r"<< 16\) \| cpu->[xy]", "a bank:index composition"), (r"\bDP_MODES\b", "an addressing-mode table"),
+                      (r"\bwrite=", "a per-opcode write flag (the mode is the _W form)")):
+        m = re.search(pat, code)
+        assert not m, f"emit.py forms an address ({what}): {code[max(0, m.start() - 60):m.end() + 40]!r}"
 
 
 def _regroup(text: str, edit) -> sf.Facts:

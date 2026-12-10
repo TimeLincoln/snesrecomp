@@ -457,7 +457,7 @@ void cpu_aot_insn_begin(const CpuState *cpu, uint32_t pc16);
  * instruction's addresses need a read (a pointer): decoded at run time as the interpreter's are. */
 void cpu_aot_pub(const CpuState *cpu, uint32_t pc24, unsigned op, unsigned mx, unsigned extras, const uint32_t *data, const uint32_t *stack, unsigned n_stack);
 void cpu_aot_pub_decode(const CpuState *cpu, uint32_t pc24);
-/* Address rules shared with interp816 (interp816_dpAdr, decode_stack) for the emitted code above. */
+/* Address rules of the old emitted code above: the interpreter's are the S-CPU unit's mode programs (insn_rules.h ir_addr, ir_stack_push/pull); tests/v2 compare this copy against interp816_decodeStart. */
 static inline uint32_t cpu_aot_dpadr(const CpuState *cpu, uint32_t n) {
     if (cpu->emulation && (cpu->D & 0xffu) == 0) return (cpu->D & 0xff00u) | (n & 0xffu);
     return (cpu->D + n) & 0xffffu;

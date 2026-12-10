@@ -113,43 +113,43 @@ static inline void ir_dpx_ptr(const InsnRules *r, bool e, uint16_t dp, uint8_t a
  * instruction. BRL has none. */
 IR_INLINE bool ir_branch_cross(bool e, uint16_t pc, uint8_t rel) { return e && (uint8_t)(pc >> 8) != (uint8_t)((uint16_t)(pc + (int8_t)rel) >> 8); }
 /* the page-crossing part of XC_X / XC_Y: indexing the base by the register crosses a page (also the decoder's X_CROSS extra) */
-IR_INLINE bool ir_cross(unsigned cond, const IrRegs *g, uint32_t base) {
-  const unsigned idx = cond == IR_C_XC_X ? g->x : cond == IR_C_XC_Y ? g->y : 0u;
+IR_INLINE bool ir_cross(unsigned cond, IrRegs g, uint32_t base) {
+  const unsigned idx = cond == IR_C_XC_X ? g.x : cond == IR_C_XC_Y ? g.y : 0u;
   return (cond == IR_C_XC_X || cond == IR_C_XC_Y) && (base >> 8) != ((base + idx) >> 8);
 }
-/* a step's condition. base: the current base (the operand, or the pointer after a PTR step); for E_BRANCH_CROSS the operand byte, with g->pc the next instruction's address */
-IR_INLINE bool ir_cond(unsigned cond, const IrRegs *g, uint32_t base) {
+/* a step's condition. base: the current base (the operand, or the pointer after a PTR step); for E_BRANCH_CROSS the operand byte, with g.pc the next instruction's address */
+IR_INLINE bool ir_cond(unsigned cond, IrRegs g, uint32_t base) {
   switch (cond) {
   case IR_C_ALWAYS: return true;
-  case IR_C_DL: return (g->dp & 0xff) != 0;
-  case IR_C_XC_X: case IR_C_XC_Y: return !g->xf || ir_cross(cond, g, base);
-  case IR_C_NOT_E: return !g->e;
-  case IR_C_M16: return !g->mf;
-  case IR_C_X16: return !g->xf;
-  case IR_C_E_BRANCH_CROSS: return ir_branch_cross(g->e, g->pc, (uint8_t)base);
+  case IR_C_DL: return (g.dp & 0xff) != 0;
+  case IR_C_XC_X: case IR_C_XC_Y: return !g.xf || ir_cross(cond, g, base);
+  case IR_C_NOT_E: return !g.e;
+  case IR_C_M16: return !g.mf;
+  case IR_C_X16: return !g.xf;
+  case IR_C_E_BRANCH_CROSS: return ir_branch_cross(g.e, g.pc, (uint8_t)base);
   }
   return false;
 }
 /* the address of byte n (0 low, 1 high, 2 bank byte of a long pointer) of an access of address rule `rule` over base b. dpx: the engine's dpx_e_ptr row (read by IR_A_DPX_E only) */
-IR_INLINE uint32_t ir_addr(unsigned rule, unsigned dpx, const IrRegs *g, uint32_t b, unsigned n) {
-  const uint32_t db = (uint32_t)g->db << 16;
+IR_INLINE uint32_t ir_addr(unsigned rule, unsigned dpx, IrRegs g, uint32_t b, unsigned n) {
+  const uint32_t db = (uint32_t)g.db << 16;
   switch (rule) {
-  case IR_A_DP: return (g->dp + b + n) & 0xffffu;
-  case IR_A_DP6502: return ir_dpadr(g->e, g->dp, b + n);
-  case IR_A_DP6502_X: return ir_dpadr(g->e, g->dp, b + g->x + n);
-  case IR_A_DP6502_Y: return ir_dpadr(g->e, g->dp, b + g->y + n);
-  case IR_A_DPX_E: { uint32_t pl, ph; ir_dpx_ptr_rule(dpx, g->e, g->dp, (uint8_t)b, g->x, &pl, &ph); return n ? ph : pl; }
-  case IR_A_SP: return (g->sp + b + n) & 0xffffu;
+  case IR_A_DP: return (g.dp + b + n) & 0xffffu;
+  case IR_A_DP6502: return ir_dpadr(g.e, g.dp, b + n);
+  case IR_A_DP6502_X: return ir_dpadr(g.e, g.dp, b + g.x + n);
+  case IR_A_DP6502_Y: return ir_dpadr(g.e, g.dp, b + g.y + n);
+  case IR_A_DPX_E: { uint32_t pl, ph; ir_dpx_ptr_rule(dpx, g.e, g.dp, (uint8_t)b, g.x, &pl, &ph); return n ? ph : pl; }
+  case IR_A_SP: return (g.sp + b + n) & 0xffffu;
   case IR_A_BANK: return (db + b + n) & 0xffffffu;
-  case IR_A_BANK_X: return (db + b + g->x + n) & 0xffffffu;
-  case IR_A_BANK_Y: return (db + b + g->y + n) & 0xffffffu;
+  case IR_A_BANK_X: return (db + b + g.x + n) & 0xffffffu;
+  case IR_A_BANK_Y: return (db + b + g.y + n) & 0xffffffu;
   case IR_A_LONG: return (b + n) & 0xffffffu;
-  case IR_A_LONG_X: return (b + g->x + n) & 0xffffffu;
-  case IR_A_LONG_Y: return (b + g->y + n) & 0xffffffu;
-  case IR_A_K_X: return ((uint32_t)g->k << 16) | ((b + g->x + n) & 0xffffu);
+  case IR_A_LONG_X: return (b + g.x + n) & 0xffffffu;
+  case IR_A_LONG_Y: return (b + g.y + n) & 0xffffffu;
+  case IR_A_K_X: return ((uint32_t)g.k << 16) | ((b + g.x + n) & 0xffffu);
   case IR_A_ABS16: return (b + n) & 0xffffu;
-  case IR_A_MV_SRC: return ((b >> 8 & 0xffu) << 16) | g->x;
-  case IR_A_MV_DST: return ((b & 0xffu) << 16) | g->y;
+  case IR_A_MV_SRC: return ((b >> 8 & 0xffu) << 16) | g.x;
+  case IR_A_MV_DST: return ((b & 0xffu) << 16) | g.y;
   }
   return 0;
 }

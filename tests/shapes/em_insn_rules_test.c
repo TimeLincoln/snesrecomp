@@ -31,7 +31,7 @@ static void test_structure(void) {
   unsigned n = 0;
   for (unsigned i = 0; k != ~0u && i < k; i++)
     if (rs[i]->id >= SCPU_R_IR_IDLE_AFTER && rs[i]->id < SCPU_R_IR_END) { n++; expect(rs[i]->cite && strlen(rs[i]->cite) > 20 && rs[i]->name && *rs[i]->name, "every instruction-behavior row has a name and a citation"); }
-  expect(n == 3 + 3 + IR_INT_KINDS, "the base holds 3 R1 rows and 3 + 4 switches");
+  expect(n == 3 + 3 + 3 + IR_INT_KINDS, "the base holds 3 R1 rows, 3 R2 rows (opcode mode, RMW opcodes, mode programs) and 3 + 4 switches");
   unsigned fo = 0, mo = 0, mo_ok = 0;
   for (unsigned i = 0; i < f->nrules; i++) fo += f->rules[i].id >= SCPU_R_IR_IDLE_AFTER && f->rules[i].id < SCPU_R_IR_END;
   for (unsigned i = 0; i < m->nrules; i++) {
@@ -47,6 +47,21 @@ static void test_structure(void) {
   unsigned a = 0, q = 0, e = 0;
   for (unsigned o = 0; o < 256; o++) { a += insn_rules_bsnes.idle_after[o] != 0; q += insn_rules_bsnes.idle_irq[o] != 0; e += insn_rules_bsnes.idle_end[o] != 0; }
   expect(a == 50 && q == 31 && e == 7, "R1 rows: 50 after-opcode, 31 idleIRQ, 7 at-end opcodes");
+  /* R2: every opcode has a mode, every program is well formed (names in range, ends inside the row), the opcodes of the RMW row are memory forms of the dp / abs modes */
+  unsigned rmw = 0, bad = 0;
+  for (unsigned o = 0; o < 256; o++) {
+    bad += insn_rules_bsnes.op_mode[o] >= IR_NMODES;
+    if (insn_rules_bsnes.op_rmw[o]) { rmw++; const unsigned md = insn_rules_bsnes.op_mode[o]; bad += !(md == IR_M_DP || md == IR_M_DPX || md == IR_M_ABS || md == IR_M_ABX_W); }
+  }
+  for (unsigned md = 0; md < IR_NMODES; md++) {
+    unsigned i = 0;
+    for (; i < IR_MAXSTEPS && insn_rules_bsnes.prog[md].step[i].kind; i++) {
+      const IrStep *st = &insn_rules_bsnes.prog[md].step[i];
+      bad += st->kind >= IR_NKINDS || st->cond >= IR_NCONDS || st->rule >= IR_NRULES;
+    }
+    for (unsigned j = i; j < IR_MAXSTEPS; j++) bad += insn_rules_bsnes.prog[md].step[j].kind != 0;   /* nothing after the end */
+  }
+  expect(bad == 0 && rmw == 28, "R2 rows: every opcode has a mode, 28 RMW opcodes in dp / dp,X / abs / abs,X forms, every program well formed");
 }
 
 /* a one-byte change of a row moves the unit hash (the rows are in the hash), and a model whose rows equal another's hashes as the sum of its rows */
@@ -80,6 +95,9 @@ static const ValueRow value_rows[] = {
   { "bsnes",   SCPU_R_IR_IDLE_IRQ, -1, "memory.cpp:9 idleIRQ" },     /* rows: only the citation is checked */
   { "bsnes",   SCPU_R_IR_IDLE_AFTER, -1, "WDC W65C816S data sheet table 5-7" },
   { "bsnes",   SCPU_R_IR_IDLE_END, -1, "MVN/MVP" },
+  { "bsnes",   SCPU_R_IR_OP_MODE, -1, "s_decodeClass" },
+  { "bsnes",   SCPU_R_IR_OP_RMW, -1, "instructionBankIndexedModify8" },
+  { "bsnes",   SCPU_R_IR_PROGS, -1, "readDirect/readBank/readLong/readStack" },
 };
 static void test_values(void) {
   for (unsigned i = 0; i < sizeof value_rows / sizeof value_rows[0]; i++) {

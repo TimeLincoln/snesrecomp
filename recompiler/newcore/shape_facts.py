@@ -41,6 +41,14 @@ class ModelRules:
     idle: Dict[str, Dict[int, int]] = field(default_factory=lambda: {"after": {}, "irq": {}, "end": {}})   # R1: opcode -> value (nonzero only)
     sw: Dict[str, int] = field(default_factory=dict)                   # R3 switches
     int_p: Dict[str, Tuple[int, int]] = field(default_factory=dict)    # kind -> (and, or)
+    op_mode: List[str] = field(default_factory=list)                   # R2: the mode name of each opcode
+    prog: Dict[str, Tuple[Tuple[str, str, str, int], ...]] = field(default_factory=dict)   # R2: mode name -> its steps (kind, cond, rule, arg), names as the dump gives them
+
+    def program(self, op: int) -> Tuple[Tuple[str, str, str, int], ...]:
+        """The step program of the opcode's mode (empty: no operand-derived accesses)."""
+        if len(self.op_mode) != 256:
+            raise ValueError("the facts carry no mode rows (OPMODE): they come from an older tool")
+        return self.prog.get(self.op_mode[op], ())
 
     def idle_after(self, op: int) -> int:
         return self.idle["after"].get(op, 0)
@@ -126,6 +134,14 @@ def parse(text: str) -> Facts:
             f.rules.setdefault(w[1], ModelRules()).sw[w[2]] = int(w[3])
         elif w[0] == "INTP" and len(w) == 5:
             f.rules.setdefault(w[1], ModelRules()).int_p[w[2]] = (int(w[3]), int(w[4]))
+        elif w[0] == "OPMODE" and len(w) == 258:
+            f.rules.setdefault(w[1], ModelRules()).op_mode = list(w[2:])
+        elif w[0] == "PROG" and len(w) >= 4:
+            steps = []
+            for t in w[3:]:
+                k, c, r, a = t.split(":")
+                steps.append((k, c, r, int(a)))
+            f.rules.setdefault(w[1], ModelRules()).prog[w[2]] = tuple(steps)
         elif w[0] == "REF" and len(w) >= 3:
             f.refs[int(w[1])] = tuple(w[2:])
         elif w[0] == "END" and len(w) == 2:

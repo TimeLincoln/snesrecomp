@@ -44,9 +44,9 @@ static inline void ce_idle_irq(CeCtx *x, uint32_t pc_after_opcode24) {
   if (ir_irq_pending(c->nmiWanted, c->i, c->irqWanted)) (void)ce_rd(x, pc_after_opcode24); else ce_idle(x);
 }
 
-/* direct page n of the 6502 forms (insn_rules.h, the interpreter's rule) */
-static inline uint32_t ce_dpadr(const Interp816 *c, int e, uint32_t n) { return ir_dpadr(e != 0, c->dp, n); }
-static inline void ce_dl_idle(CeCtx *x) { if (x->cpu->dp & 0xff) ce_idle(x); }
+/* the registers the shared conditions and address rules (insn_rules.h ir_cond / ir_addr / ir_cross) read, for generated code: the member's static E / M / X as constants (the compiler folds the
+ * conditions that depend on them), pc the next instruction of a branch (0 elsewhere), k the member's program bank */
+#define CE_REGS(c, e_, m_, x_, pc_, k_) ((IrRegs){ (c)->dp, (c)->sp, (c)->x, (c)->y, (pc_), (c)->db, (k_), (e_) != 0, (m_) != 0, (x_) != 0 })
 
 /* ---- loads and ALU (value already read) ---- */
 static inline void ce_lda(Interp816 *c, uint16_t v, int w8) { c->a = w8 ? (uint16_t)((c->a & 0xff00) | (v & 0xff)) : v; ce_zn(c, c->a, w8); }

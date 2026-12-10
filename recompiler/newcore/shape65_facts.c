@@ -14,6 +14,8 @@
  *   IDLE <model> after|irq|end <op>:<n> ...   R1 idle rows (nonzero entries): internal cycles after the opcode fetch, the idleIRQ opcodes, internal cycles at the end
  *   SW <model> <name> <value>           R3 switches: dpx_e_ptr, rmw_e_internal, entry_ends_wait
  *   INTP <model> <kind> <and> <or>      the P byte an emulation-mode interrupt entry pushes: (P & and) | or, kind irq nmi brk cop
+ *   OPMODE <model> <mode> x256          R2: the mode (IR_M_* name) of every opcode
+ *   PROG <model> <mode> <step> ...      R2: the mode's step program, each step KIND:COND:RULE:ARG (IR_K_* / IR_C_* / IR_A_* names, the argument a number); an empty program has no row
  *   REF <op> <switch> ...               the switches an opcode reads (in emulation mode)
  *   END <nvar>
  * Built and run by shape_facts.py with the same sources the shape tests link. */
@@ -23,6 +25,13 @@
 #include "shape65.h"
 #include "shape65_variants.h"
 #include "em_scpu.h"
+
+#define X(n) #n,
+static const char *const ir_mode_name[] = { IR_MODES(X) };
+static const char *const ir_kind_name[] = { IR_KINDS(X) };
+static const char *const ir_cond_name[] = { IR_CONDS(X) };
+static const char *const ir_rule_name[] = { IR_RULES(X) };
+#undef X
 
 int main(void) {
   shape_models_register_builtins();
@@ -74,6 +83,18 @@ int main(void) {
       putchar('\n');
     }
     printf("SW %s dpx_e_ptr %u\nSW %s rmw_e_internal %u\nSW %s entry_ends_wait %u\n", m->name, r.dpx_e_ptr, m->name, r.rmw_e_internal, m->name, r.entry_ends_wait);
+    printf("OPMODE %s", m->name);
+    for (unsigned op = 0; op < 256; op++) printf(" %s", ir_mode_name[r.op_mode[op]]);
+    putchar('\n');
+    for (unsigned md = 0; md < IR_NMODES; md++) {
+      if (!r.prog[md].step[0].kind) continue;
+      printf("PROG %s %s", m->name, ir_mode_name[md]);
+      for (unsigned i = 0; i < IR_MAXSTEPS && r.prog[md].step[i].kind; i++) {
+        const IrStep *st = &r.prog[md].step[i];
+        printf(" %s:%s:%s:%u", ir_kind_name[st->kind], ir_cond_name[st->cond], ir_rule_name[st->rule], st->arg);
+      }
+      putchar('\n');
+    }
     static const char *const kinds[IR_INT_KINDS] = { "irq", "nmi", "brk", "cop" };
     for (unsigned k = 0; k < IR_INT_KINDS; k++) printf("INTP %s %s %u %u\n", m->name, kinds[k], r.int_p_and[k], r.int_p_or[k]);
   }

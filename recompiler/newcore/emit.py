@@ -33,7 +33,6 @@ from newcore.shape_facts import ModelRules
 # opcodes, internal cycles at the end) and the R3 switches, and per opcode which switches it reads (REF rows). Nothing here types a value, an opcode set or an engine name: the
 # generated code calls the shared rule functions (runner/src/snes/insn_rules.h) with the dump's values as constants.
 
-DP_MODES = frozenset({"dp", "dp,x", "dp,y", "(dp)", "(dp,x)", "(dp),y", "[dp]", "[dp],y"})
 RMW = {"ASL": "CE_ASL", "LSR": "CE_LSR", "ROL": "CE_ROL", "ROR": "CE_ROR", "INC": "CE_INC", "DEC": "CE_DEC", "TSB": "CE_TSB", "TRB": "CE_TRB"}
 READ_OPS = {"LDA": ("ce_lda", "m"), "ORA": ("ce_ora", "m"), "AND": ("ce_and", "m"), "EOR": ("ce_eor", "m"), "ADC": ("ce_adc", "m"),
             "SBC": ("ce_sbc", "m"), "BIT": ("ce_bit", "m"), "LDX": ("ce_ldx", "x"), "LDY": ("ce_ldy", "x"), "CMP": ("cmp:a", "m"),
@@ -96,77 +95,34 @@ class _Gen:
     def operand16(self) -> int:
         return self.b[0] | self.b[1] << 8
 
-    # ---- addressing (interp816_adr*): leaves lo, hi ----
-    def adr(self, write: bool) -> None:
-        md, b0, e = self.md, self.b[0], self.e
-        if md in ("dp", "(dp)", "(dp),y", "(dp,x)", "dp,x", "dp,y", "[dp]", "[dp],y"):
-            self.fetch(1)
-            self.w("ce_dl_idle(x);")
-        if md == "dp":
-            self.w(f"const uint32_t lo = (cpu->dp + {b0}u) & 0xffffu, hi = (cpu->dp + {b0 + 1}u) & 0xffffu;")
-        elif md in ("dp,x", "dp,y"):
-            r = "cpu->x" if md == "dp,x" else "cpu->y"
-            self.w("ce_idle(x);")
-            self.w(f"const uint32_t lo = ce_dpadr(cpu, {e}, {b0}u + {r}), hi = ce_dpadr(cpu, {e}, {b0}u + {r} + 1u);")
-        elif md == "(dp)":
-            self.w(f"const uint16_t p = ce_rdw(x, ce_dpadr(cpu, {e}, {b0}u), ce_dpadr(cpu, {e}, {b0 + 1}u));")
-            self.w("const uint32_t lo = ((uint32_t)cpu->db << 16) + p, hi = (((uint32_t)cpu->db << 16) + p + 1u) & 0xffffffu;")
-        elif md == "(dp,x)":
-            self.w("ce_idle(x);")
-            self.w("uint32_t pl, ph;")
-            self.w(f"ir_dpx_ptr_rule({self.t.sw['dpx_e_ptr']}u, {e}, cpu->dp, {b0}u, cpu->x, &pl, &ph);")
-            self.w("const uint16_t p = ce_rdw(x, pl, ph);")
-            self.w("const uint32_t lo = ((uint32_t)cpu->db << 16) + p, hi = (((uint32_t)cpu->db << 16) + p + 1u) & 0xffffffu;")
-        elif md == "(dp),y":
-            self.w(f"const uint16_t p = ce_rdw(x, ce_dpadr(cpu, {e}, {b0}u), ce_dpadr(cpu, {e}, {b0 + 1}u));")
-            self.w("const int crossed = (p >> 8) != ((uint32_t)(p + cpu->y) >> 8);")
-            self.w(f"if (crossed) ce_extras_or(x, {bt.X_CROSS}u);")
-            if write:
-                self.w("ce_idle(x);")
-            elif self.x8:
-                self.w("if (crossed) ce_idle(x);")
-            else:
-                self.w("ce_idle(x);")
-            self.w("const uint32_t lo = (((uint32_t)cpu->db << 16) + p + cpu->y) & 0xffffffu, hi = (((uint32_t)cpu->db << 16) + p + cpu->y + 1u) & 0xffffffu;")
-        elif md in ("[dp]", "[dp],y"):
-            self.w(f"uint32_t p = ce_rdw(x, (cpu->dp + {b0}u) & 0xffffu, (cpu->dp + {b0 + 1}u) & 0xffffu);")
-            self.w(f"p |= (uint32_t)ce_rd(x, (cpu->dp + {b0 + 2}u) & 0xffffu) << 16;")
-            y = " + cpu->y" if md == "[dp],y" else ""
-            self.w(f"const uint32_t lo = (p{y}) & 0xffffffu, hi = (p{y} + 1u) & 0xffffffu;")
-        elif md == "stk":
-            self.fetch(1)
-            self.w("ce_idle(x);")
-            self.w(f"const uint32_t lo = (cpu->sp + {b0}u) & 0xffffu, hi = (cpu->sp + {b0 + 1}u) & 0xffffu;")
-        elif md == "(stk,S),Y":
-            self.fetch(1)
-            self.w("ce_idle(x);")
-            self.w(f"const uint16_t p = ce_rdw(x, (cpu->sp + {b0}u) & 0xffffu, (cpu->sp + {b0 + 1}u) & 0xffffu);")
-            self.w("ce_idle(x);")
-            self.w("const uint32_t lo = (((uint32_t)cpu->db << 16) + p + cpu->y) & 0xffffffu, hi = (((uint32_t)cpu->db << 16) + p + cpu->y + 1u) & 0xffffffu;")
-        elif md == "abs":
-            self.fetch(1)
-            self.fetch(2)
-            a = self.operand16()
-            self.w(f"const uint32_t lo = ((uint32_t)cpu->db << 16) + {_hex(a, 4)}, hi = (((uint32_t)cpu->db << 16) + {_hex(a + 1, 4)}) & 0xffffffu;")
-        elif md in ("abs,x", "abs,y"):
-            self.fetch(1)
-            self.fetch(2)
-            a, r = self.operand16(), ("cpu->x" if md == "abs,x" else "cpu->y")
-            if write or not self.x8:
-                self.w("ce_idle(x);")
-            else:
-                self.w(f"if (({a}u >> 8) != (({a}u + {r}) >> 8)) ce_idle(x);")
-            self.w(f"const uint32_t lo = (((uint32_t)cpu->db << 16) + {_hex(a, 4)} + {r}) & 0xffffffu, hi = (((uint32_t)cpu->db << 16) + {_hex(a, 4)} + {r} + 1u) & 0xffffffu;")
-        elif md in ("long", "long,x"):
-            self.fetch(1)
-            self.fetch(2)
-            self.fetch(3)
-            a = self.b[0] | self.b[1] << 8 | self.b[2] << 16
-            r = " + cpu->x" if md == "long,x" else ""
-            self.w(f"const uint32_t lo = ({_hex(a)}{r}) & 0xffffffu, hi = ({_hex(a)}{r} + 1u) & 0xffffffu;")
-        else:
-            raise ValueError(f"no addressing for {self.mn} {md}")
-        self.w("(void)lo; (void)hi;")
+    # ---- addressing: the opcode's mode program (the facts' R2 rows; insn_rules.h), leaves lo, hi ----
+    def adr(self, target: bool = True, fetched: int = 0) -> None:
+        """Walk the step program of the opcode's mode and write one access or idle per step, in the interpreter's order. The conditions and address rules are the shared
+        insn_rules.h functions called with the rows' names as constants: nothing here forms an address. The pointer's value is `p`; `base` is the C text of the current base."""
+        self.w(f"const IrRegs g = CE_REGS(cpu, {self.e}, {self.m8}, {self.x8}, 0, {self.bank >> 16});")
+        dpx = f"{self.t.sw['dpx_e_ptr']}u"
+        opnd, base, tgt = "0u", "0u", False
+        for kind, cond, rule, arg in self.t.program(self.op):
+            if kind == "OPERAND":
+                for i in range(1 + fetched, arg + 1):   # `fetched`: operand bytes the body already fetched (JSR (a,X) stacks the return address between its two)
+                    self.fetch(i)
+                opnd = base = _hex(int.from_bytes(self.b[:arg], "little"))
+            elif kind == "IDLE":
+                self.w("ce_idle(x);" if cond == "ALWAYS" else f"if (ir_cond(IR_C_{cond}, g, {base})) ce_idle(x);")
+            elif kind in ("PTR", "PTRX"):
+                a = [f"ir_addr(IR_A_{rule}, {dpx}, g, {opnd}, {n})" for n in range(arg)]
+                self.w(f"uint32_t p = ce_rdw(x, {a[0]}, {a[1]});")
+                if arg == 3:
+                    self.w(f"p |= (uint32_t)ce_rd(x, {a[2]}) << 16;")
+                base = "p"
+            elif kind == "TGT":
+                self.w(f"const uint32_t lo = ir_addr(IR_A_{rule}, {dpx}, g, {base}, 0), hi = ir_addr(IR_A_{rule}, {dpx}, g, {base}, 1);")
+                tgt = True
+            if kind in ("IDLE", "EXTRA") and cond.startswith("XC_") and base == "p":
+                self.w(f"if (ir_cross(IR_C_{cond}, g, p)) ce_extras_or(x, {bt.X_CROSS}u);")   # the pointer-based page cross: known after the pointer read
+        if target and not tgt:
+            raise ValueError(f"no addressing for {self.mn} {self.md}")
+        self.w("(void)g;" + (" (void)lo; (void)hi;" if target else ""))
 
     def imm_value(self, w8: int) -> str:
         """The immediate's value: fetched (the fetch is the operand's read cycle)."""
@@ -190,20 +146,20 @@ class _Gen:
         if mn in READ_OPS:
             fn, wf = READ_OPS[mn]
             w8 = self.m8 if wf == "m" else self.x8
-            self.adr(False)
+            self.adr()
             self._read_op(fn, "ce_rd(x, lo)" if w8 else "ce_rdw(x, lo, hi)", w8)
             return
         if mn in STORES:
             reg, wf = STORES[mn]
             w8 = self.m8 if wf == "m" else self.x8
-            self.adr(write=md in ("abs,x", "abs,y", "(dp),y"))
+            self.adr()
             if w8:
                 self.w(f"ce_wr(x, lo, (uint8_t)({reg}));")
             else:
                 self.w(f"ce_wrw(x, lo, hi, (uint16_t)({reg}), 0);")
             return
         if mn in RMW and md != "acc":
-            self.adr(write=True)
+            self.adr()
             self.w(f"ce_rmw(x, {RMW[mn]}, lo, hi, {self.m8}, ir_rmw_dummy_write_rule({self.t.sw['rmw_e_internal']}u, {e}));")
             return
         if mn in RMW and md == "acc":
@@ -258,13 +214,12 @@ class _Gen:
             return
         if op in BRANCH_COND or op == 0x80:
             self.fetch(1)
-            cross = e and ((self.pc + 2) & 0xFF00) != ((self.pc + 2 + (b0 - 256 if b0 >= 128 else b0)) & 0xFF00)
-            taken = ["ce_idle(x);"] * (2 if cross else 1) if op != 0x80 else (["ce_idle(x);"] if cross else [])
+            cond = next(c for k, c, _, _ in self.t.program(op) if k == "BRANCH")   # the taken branch's page-cross condition (the mode program's BRANCH step)
+            cross = f"ir_cond(IR_C_{cond}, CE_REGS(cpu, {e}, {self.m8}, {self.x8}, {_hex((self.pc + 2) & 0xFFFF, 4)}, {self.bank >> 16}), {b0}u)"
             if op == 0x80:
-                for s in taken:
-                    self.w(s)
+                self.w(f"if ({cross}) ce_idle(x);")
             else:
-                self.w("if (t) { " + " ".join(taken) + " }")
+                self.w(f"if (t) {{ ce_idle(x); if ({cross}) ce_idle(x); }}")
             return
         if op == 0x82:
             self.fetch(1)
@@ -279,25 +234,13 @@ class _Gen:
             self.fetch(2)
             self.fetch(3)
             return
-        if op == 0x6C:
-            self.fetch(1)
-            self.fetch(2)
-            a = self.operand16()
-            self.w(f"cpu->pc = ce_rdw(x, {_hex(a, 4)}, {_hex((a + 1) & 0xFFFF, 4)});")
+        if op in (0x6C, 0x7C):   # JMP (a), JMP (a,X): the pointer the mode program reads is the new PC
+            self.adr(False)
+            self.w("cpu->pc = (uint16_t)p;")
             return
-        if op == 0x7C:
-            self.fetch(1)
-            self.fetch(2)
-            a = self.operand16()
-            self.w("ce_idle(x);")
-            self.w(f"cpu->pc = ce_rdw(x, {_hex(self.bank)} | (({a}u + cpu->x) & 0xffffu), {_hex(self.bank)} | (({a}u + cpu->x + 1u) & 0xffffu));")
-            return
-        if op == 0xDC:
-            self.fetch(1)
-            self.fetch(2)
-            a = self.operand16()
-            self.w(f"cpu->pc = ce_rdw(x, {_hex(a, 4)}, {_hex((a + 1) & 0xFFFF, 4)});")
-            self.w(f"cpu->k = ce_rd(x, {_hex((a + 2) & 0xFFFF, 4)});")
+        if op == 0xDC:           # JML [a]: the pointer and its bank
+            self.adr(False)
+            self.w("cpu->pc = (uint16_t)p; cpu->k = (uint8_t)(p >> 16);")
             return
         if op == 0x20:
             self.fetch(1)
@@ -318,10 +261,8 @@ class _Gen:
             self.fetch(1)
             self.w(f"ce_pushnw(x, {_hex((self.pc + 2) & 0xFFFF, 4)});")
             self.w(f"ce_fixe(x, {e});")
-            self.fetch(2)
-            a = self.operand16()
-            self.w("ce_idle(x);")
-            self.w(f"cpu->pc = ce_rdw(x, {_hex(self.bank)} | (({a}u + cpu->x) & 0xffffu), {_hex(self.bank)} | (({a}u + cpu->x + 1u) & 0xffffu));")
+            self.adr(False, fetched=1)
+            self.w("cpu->pc = (uint16_t)p;")
             return
         if op == 0x60:
             self.w(f"cpu->pc = (uint16_t)(ce_pullw(x, {e}) + 1);")
@@ -344,7 +285,7 @@ class _Gen:
             self.w(f"ce_fixe(x, {e});")
             return
         if op == 0xD4:
-            self.adr(False)
+            self.adr()
             self.w("ce_pushnw(x, ce_rdw(x, lo, hi));")
             self.w(f"ce_fixe(x, {e});")
             return
@@ -358,7 +299,9 @@ class _Gen:
         if op in (0x44, 0x54):
             self.w(f"const uint8_t dst = ce_fetch(x, {_hex(self.fa(1))}), src = ce_fetch(x, {_hex(self.fa(2))});")
             self.w("cpu->db = dst;")
-            self.w("ce_wr(x, ((uint32_t)dst << 16) | cpu->y, ce_rd(x, ((uint32_t)src << 16) | cpu->x));")
+            src_r, dst_r = [r for k, _, r, _ in self.t.program(op) if k == "PTRX"]   # the block move's source and destination address rules (the mode program)
+            self.w(f"const IrRegs g = CE_REGS(cpu, {e}, {self.m8}, {self.x8}, 0, {self.bank >> 16}); const uint32_t mv = (uint32_t)dst | (uint32_t)src << 8;")
+            self.w(f"ce_wr(x, ir_addr(IR_A_{dst_r}, 0u, g, mv, 0), ce_rd(x, ir_addr(IR_A_{src_r}, 0u, g, mv, 0)));")
             d = "--" if op == 0x44 else "++"
             self.w(f"cpu->a--; cpu->x{d}; cpu->y{d};")
             if x8:
@@ -395,26 +338,32 @@ class _Gen:
         return self.L
 
 
-def extras_expr(ins: Insn) -> str:
-    """The runtime extras the member resolves at its start, by interp816_decodeStart's rules (DL, the index page cross, a taken branch and its
-    emulation-mode page cross); the (dp),Y page cross is added after its pointer read. Names only, no counts."""
-    op = ins.opcode
-    mn, md = ops65.OPS[op]
-    e = ins.key.e
-    pc = ins.key.pc24 & 0xFFFF
-    if op in BRANCH_COND or op == 0x80:
-        b0 = ins.operand[0]
-        rel = b0 - 256 if b0 >= 128 else b0
-        cross = e and ((pc + 2) & 0xFF00) != ((pc + 2 + rel) & 0xFF00)
-        x = bt.X_TAKEN | (bt.X_CROSS if cross else 0)
-        return f"(t ? {x}u : 0u)"
-    if md in DP_MODES or op == 0xD4:
-        return f"((cpu->dp & 0xff) ? {bt.X_DL}u : 0u)"
-    if md in ("abs,x", "abs,y") and op not in (0x7C, 0xFC):
-        a = ins.operand[0] | ins.operand[1] << 8
-        r = "cpu->x" if md == "abs,x" else "cpu->y"
-        return f"((({a}u >> 8) != (({a}u + {r}) >> 8)) ? {bt.X_CROSS}u : 0u)"
-    return "0u"
+def extras_expr(ins: Insn, rules: Sequence[ModelRules]) -> str:
+    """The runtime extras the member resolves at its start, from the mode program's conditions (what interp816_decodeStart reads off the same rows): D.l != 0, the index page cross over
+    the operand, a taken branch and its emulation-mode page cross; a page cross over a pointer is added after the pointer read (adr). Names only, no counts. Models whose rows
+    give different extras for an opcode cannot share the begin: not supported (raises)."""
+    out = set()
+    e, m8, x8 = ins.key.e, 1 if (ins.key.e or ins.key.m) else 0, 1 if (ins.key.e or ins.key.x) else 0
+    pc2 = _hex(((ins.key.pc24 & 0xFFFF) + 2) & 0xFFFF, 4)
+    for r in rules:
+        ex: List[str] = []
+        base, ptr = "0u", False
+        g = f"CE_REGS(cpu, {e}, {m8}, {x8}, {pc2}, {(ins.key.pc24 >> 16) & 0xFF})"
+        for kind, cond, _rule, arg in r.program(ins.opcode):
+            if kind == "OPERAND":
+                base = _hex(int.from_bytes(bytes(ins.operand)[:arg].ljust(arg, b"\0"), "little"))
+            elif kind in ("PTR", "PTRX"):
+                ptr = True
+            elif kind in ("IDLE", "EXTRA") and cond == "DL":
+                ex.append(f"(ir_cond(IR_C_DL, {g}, 0u) ? {bt.X_DL}u : 0u)")
+            elif kind in ("IDLE", "EXTRA") and cond.startswith("XC_") and not ptr:
+                ex.append(f"(ir_cross(IR_C_{cond}, {g}, {base}) ? {bt.X_CROSS}u : 0u)")
+            elif kind == "BRANCH":
+                ex.append(f"(t ? ({bt.X_TAKEN}u | (ir_cond(IR_C_{cond}, {g}, {int(ins.operand[0])}u) ? {bt.X_CROSS}u : 0u)) : 0u)")
+        out.add(" | ".join(dict.fromkeys(ex)) or "0u")
+    if len(out) != 1:
+        raise ValueError(f"the models' rows give opcode {ins.opcode:02X} different extras")
+    return out.pop()
 
 
 def body_groups(ins: Insn, models: Sequence[str], rules: Dict[str, ModelRules], refs: Dict[int, Tuple[str, ...]]) -> Tuple[Tuple[int, ...], List[ModelRules]]:
@@ -426,7 +375,7 @@ def body_groups(ins: Insn, models: Sequence[str], rules: Dict[str, ModelRules], 
     reps: List[ModelRules] = []
     for m in models:
         r = rules[m]
-        s = (r.idle_after(ins.opcode), r.idle_irq(ins.opcode), r.idle_end(ins.opcode), *(r.sw[n] for n in names))
+        s = (r.idle_after(ins.opcode), r.idle_irq(ins.opcode), r.idle_end(ins.opcode), r.program(ins.opcode), *(r.sw[n] for n in names))
         if s not in sigs:
             sigs[s] = len(sigs)
             reps.append(r)
@@ -617,8 +566,8 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
             B(f"    const int t = {BRANCH_COND[ins.opcode]};")
         elif ins.opcode == 0x80:
             B("    const int t = 1;")
-        B(f"    ce_begin(x, {_hex(key, 8)}, {extras_expr(ins)}, {_hex(pc24)});")
         groups, reps = body_groups(ins, models, facts.rules, facts.refs)
+        B(f"    ce_begin(x, {_hex(key, 8)}, {extras_expr(ins, [facts.rules[m] for m in models])}, {_hex(pc24)});")
         fgroups = facts.groups(bt.s65_key(ins.opcode, mode), facts.mask.get((ins.opcode, mode), 0)) if facts.models else (0,)
         if len(reps) > 1:
             flagged += 1
