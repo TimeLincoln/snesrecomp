@@ -1209,9 +1209,15 @@ static void sa1_irq(void *ctx, int level) {
   if (level) b->scpu->cpu->irqWanted = 1;
   else if (!((b->nmitimen & 0x30) && irq_up(b, core_log_clock(&b->scpu->log)))) b->scpu->cpu->irqWanted = 0;
 }
+static uint64_t sa1_line_after(void *ctx, uint64_t t) {   /* the first scanline start at or after t (the bsnes coprocessor synchronization at hcounter 0) */
+  CoreBoard *b = ctx; CoreBeam bm;
+  if (!b->ppu) return t;
+  core_ppu_beam_at(b->ppu, t, &bm);
+  return bm.line_start >= t ? bm.line_start : bm.line_start + bm.line_len;
+}
 void core_board_attach_sa1(CoreBoard *b, struct CoreSa1 *w) {
   b->sa1 = w;
-  if (w) { w->on_irq = sa1_irq; w->on_irq_ctx = b; }
+  if (w) { w->on_irq = sa1_irq; w->on_irq_ctx = b; w->line_after = sa1_line_after; w->line_ctx = b; }
   attach_cycle_readers(b);
 }
 /* the S-CPU's cycles another device's interaction rules read (spec 6.15): an SA-1's contention reads them (CoreScpu.cycles_read), and an access of
