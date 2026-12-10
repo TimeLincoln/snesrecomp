@@ -96,6 +96,9 @@ typedef struct ShapeScpuPoints {
   /* a timed read (a register, the APU ports, SA-1 space) samples at its cycle's start + read_sample, or, with read_sample_end, at the start + the
    * cycle's length (the cost model's) - read_sample_end (was SCPU_E_ACCESS_SAMPLE) */
   uint8_t read_sample, read_sample_end; const char *read_sample_source;
+  /* $4210 bit 7 (was SCPU_E_RDNMI_SET / SCPU_E_RDNMI_CLEAR_FIELD): a read sampled at or after the vblank line's start + rdnmi_set sees it, until it is read
+   * or the field's start + rdnmi_clear; a read inside [vblank line + keep_from, + keep_len) returns it and does not clear it (keep_len 0: none) */
+  uint8_t rdnmi_set, rdnmi_clear, rdnmi_keep_from, rdnmi_keep_len; const char *rdnmi_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {

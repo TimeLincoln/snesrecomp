@@ -82,7 +82,9 @@ static const ShapeScpuPoints k_mesence_scpu = {
     "after the vblank line start + 130, only when enabled; :82-108 strobe down at step 2 (start + 128), BaseControlDevice.cpp:67-75 pads taken on the falling edge; :100-125 "
     "registers cleared at busy start and shifted at steps 4,6..34 (offsets 384 + 256 i)" },
   2, 0, "moved unchanged from SCPU_E_ACCESS_SAMPLE (constant 2). MesenCE SnesMemoryManager.cpp:267-288 Read runs speed - 4 clocks before the handler (the same rule as bsnes: "
-        "read_sample_end 4): a value change held for the mesence branch" };
+        "read_sample_end 4): a value change held for the mesence branch",
+  2, 2, 0, 0, "moved unchanged from SCPU_E_RDNMI_SET / SCPU_E_RDNMI_CLEAR_FIELD: MesenCE InternalRegisters.h:166-172 _nmiFlag set at hClock 2 of the NMI line, cleared at hClock 2 of "
+              "line 0. The keep window (InternalRegisters.cpp:231-243, row SCPU_E_M_RDNMI_KEEP 2..5) is not applied by the core today: keep_len 0 here, a change held for the mesence branch" };
 
 static ShapeModel k_mesence = { "mesence", k_mesence_bus, sizeof k_mesence_bus / sizeof k_mesence_bus[0], 6, k_mesence_rules, sizeof k_mesence_rules / sizeof k_mesence_rules[0],
                          "experimental; referee: MesenCE (nesdev-org/MesenCE 7756516, Core/SNES/, behavior only, never copied). Built from MesenCE's source, not verified against hardware, "

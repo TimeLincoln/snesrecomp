@@ -216,6 +216,13 @@ static void scpu_init(void) {
       evs[k][SCPU_E_AUTOJOY_SAMPLE].source = "MOVED to the execution model (ShapeModel.scpu->joy.sample; bsnes v115 0): not read";
       evs[k][SCPU_E_ACCESS_SAMPLE].source = "MOVED to the execution model (ShapeModel.scpu->read_sample / read_sample_end; bsnes v115 the cycle's length - 4): not read by the core "
                                             "(tests of 6-clock reads still take its 2, equal to every model's rule there)";
+      evs[k][SCPU_E_RDNMI_SET].source = "MOVED to the execution model (ShapeModel.scpu->rdnmi_set; bsnes v115 2): not read by the core";
+      evs[k][SCPU_E_RDNMI_CLEAR_FIELD].source = "MOVED to the execution model (ShapeModel.scpu->rdnmi_clear; bsnes v115 2): not read by the core";
+      if (k == 2) {
+        evs[k][SCPU_E_RDNMI_SET].source = "MOVED to the execution model (ShapeModel.scpu->rdnmi_set): not read by the core. Was: MesenCE InternalRegisters.h:166-170: _nmiFlag set in "
+                                          "ProcessIrqCounters at hClock 2 of the NMI line; a read sees it from clock 2";
+        evs[k][SCPU_E_RDNMI_CLEAR_FIELD].source = "MOVED to the execution model (ShapeModel.scpu->rdnmi_clear): not read by the core. Was: MesenCE InternalRegisters.h:166-172: cleared at hClock 2 of line 0";
+      }
       if (k == 2) evs[k][SCPU_E_ACCESS_SAMPLE].source = "MOVED to the execution model (ShapeModel.scpu->read_sample): not read by the core. Was: MesenCE SnesMemoryManager.cpp:267-288 "
                                                         "Read: speed - 4 clocks run, then the handler reads: a 6-clock register read samples 2 clocks into its cycle; = the old core's value";
       uns[k][SCPU_U_AUTOJOY_READ].source = "MOVED to the execution model (ShapeModel.scpu->joy.edges; bsnes v115 clear and bit 0 at the start, one bit per 256): not read";

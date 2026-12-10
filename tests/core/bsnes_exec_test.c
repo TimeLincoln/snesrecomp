@@ -31,7 +31,12 @@
  *           edge S (joyser): a read whose cycle starts at c0 reads before the edge iff c0 + point < S (then: the pad's bit 15 of the power-on
  *           latch, 0, and the auto read is clean, $4218 = the pad), else after it (bit 14, and the auto read loses that bit). mesence and fpga keep
  *           their constant +2 (MesenCE's rule is also speed - 4: a value change held for its own branch). Swept over NOPs and a delay loop from
- *           power-on so c0 runs through S - 16 .. S + 8. */
+ *           power-on so c0 runs through S - 16 .. S + 8.
+ * rdnmi     $4210 bit 7. bsnes v115 cpu/irq.cpp:7-17 nmiPoll at every hcounter = 2 mod 4: the hc 2 poll of line vdisp sets nmiLine and nmiHold, the
+ *           hc 6 poll lowers nmiHold; the hc 2 poll of line 0 (vcounter(2) < vdisp) clears nmiLine; irq.cpp:53-59 rdnmi(): returns nmiLine and clears
+ *           it unless nmiHold: a read sampled at the vblank line's hc 2..5 returns 1 and keeps it. Checked: a loop of $4210 reads swept over the
+ *           vblank line start (every even phase) and over the field start (no read in between), each value against that model at its sample clock
+ *           (6-clock reads: start + 2). mesence: set and field clear at 2 (its rows), no keep applied by the core; fpga: 0 and 0, no keep. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -314,6 +319,61 @@ static void test_readpt(const char *exec, const char *cost, unsigned d, unsigned
   rig_free(r); free(r);
 }
 
+/* ---- rdnmi ---- */
+typedef struct Rdnmi { unsigned set, clear, keep_from, keep_len; } Rdnmi;
+static Rdnmi rdnmi_want(const char *exec) {
+  if (!strcmp(exec, "bsnes")) return (Rdnmi){ 2, 2, 2, 4 };
+  if (!strcmp(exec, "mesence")) return (Rdnmi){ 2, 2, 0, 0 };
+  return (Rdnmi){ 0, 0, 0, 0 };
+}
+static unsigned s_rdnmi_keep, s_rdnmi_set, s_rdnmi_clear;
+static void test_rdnmi(const char *exec, const char *cost, unsigned d, unsigned nops) {
+  Asm a = { { 0 }, 0 };
+  enum { N = 12 };
+  e1(&a, 0x18); e1(&a, 0xfb); e2(&a, 0xc2, 0x10);
+  for (unsigned i = 0; i < nops; i++) e1(&a, 0xea);
+  e3(&a, 0xa2, (uint16_t)d);
+  const uint16_t dl = (uint16_t)(0x8000 + a.n);
+  e1(&a, 0xca); e2(&a, 0xd0, (uint8_t)(dl - (0x8000 + a.n + 2)));
+  e3(&a, 0xa2, 0x0000);
+  const uint16_t loop = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4210); e1(&a, 0x9f); e3(&a, 0x00, 0x7e20);                   /* LDA $4210 STA $7E2000,X */
+  e1(&a, 0xe8); e3(&a, 0xe0, N); e2(&a, 0xd0, (uint8_t)(loop - (0x8000 + a.n + 2)));
+  e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
+  rig_run(r, 2ull * 262 * 1364);
+  const Rdnmi w = rdnmi_want(exec);
+  const uint32_t vdisp = core_ppu_vdisp(r->p);
+  const uint64_t v1 = line_start(r, 0, vdisp), f1 = line_start(r, v1, 0);
+  /* the model over the reads in order: the flag rises at v1 + set, falls at f1 + clear; a read clears it unless inside the keep window */
+  int line = 0; uint64_t last = 0; unsigned k = 0, bad = 0;
+  for (unsigned i = 0; i < r->nst && k < N; i++) {
+    const Step *x = &r->st[i];
+    if (x->pc != loop) continue;
+    const uint64_t t = x->start + 24 + 2;
+    const int judged = x->end - x->start == 30;
+    /* events between the previous read and this one */
+    if (last < v1 + w.set && t >= v1 + w.set) line = 1;
+    if (last < f1 + w.clear && t >= f1 + w.clear) line = 0;
+    const int want = line;
+    if (line && !(t >= v1 + w.keep_from && t < v1 + w.keep_from + w.keep_len)) line = 0;
+    const int got = r->b->wram[0x2000 + k] >> 7;
+    if (judged) {
+      if (got != want && bad++ < 3) fprintf(stderr, "  rdnmi (%s, %s) d %u n %u: read %u at vblank line %+lld / field %+lld = %d, want %d\n", exec, cost, d, nops, k,
+                                            (long long)(t - v1), (long long)t - (long long)f1, got, want);
+      if (!strcmp(exec, "bsnes")) {
+        s_rdnmi_keep += t >= v1 + 2 && t < v1 + 6;
+        s_rdnmi_set += t >= v1 && t < v1 + 2;
+        s_rdnmi_clear += t >= f1 && t < f1 + 2;
+      }
+    }
+    last = t; k++;
+  }
+  CHECK(k == N);
+  g_fail += bad != 0;
+  rig_free(r); free(r);
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   shape_models_register_builtins();
@@ -337,6 +397,14 @@ int main(int argc, char **argv) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned d = 8266; d < 8296; d++) for (unsigned n = 0; n < 16; n++) test_readpt(k_models[e], k_models[c], d, n);
     if (!s_readpt_win) { fprintf(stderr, "  readpt: no bsnes case where +2 and +8 differ\n"); g_fail++; }
     printf("readpt: %u bsnes cases where +2 and +8 differ\n", s_readpt_win);
+  }
+  if (!only || !strcmp(only, "rdnmi")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned n = 0; n < 16; n++) {
+      for (unsigned d = 8267; d < 8275; d++) test_rdnmi(k_models[e], k_models[c], d, n);   /* the reads cross the vblank line start */
+      for (unsigned d = 9628; d < 9636; d++) test_rdnmi(k_models[e], k_models[c], d, n);   /* ... and the next field start, no read in between */
+    }
+    if (!s_rdnmi_keep || !s_rdnmi_set || !s_rdnmi_clear) { fprintf(stderr, "  rdnmi: windows not reached (keep %u, set %u, clear %u)\n", s_rdnmi_keep, s_rdnmi_set, s_rdnmi_clear); g_fail++; }
+    printf("rdnmi: bsnes reads in hc 0..1 of the vblank line %u, in its keep window %u, in hc 0..1 of line 0 %u\n", s_rdnmi_set, s_rdnmi_keep, s_rdnmi_clear);
   }
   if (g_fail) { printf("core bsnes_exec: %d FAILURES\n", g_fail); return 1; }
   printf("core bsnes_exec: ok\n");

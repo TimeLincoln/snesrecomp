@@ -57,14 +57,17 @@ static uint64_t sa1_read_clock(const CoreBoard *b, uint32_t a24) { return b->scp
 static uint64_t write_clock(const CoreBoard *b, uint32_t a24) {
   return b->scpu ? core_scpu_access_clock(b->scpu, shape_bus_clocks(b->scpu->model, a24, b->scpu->fast)) : 0;
 }
-static uint8_t read_rdnmi(CoreBoard *b, uint64_t t) {
+static uint8_t read_rdnmi(CoreBoard *b, uint64_t t) {   /* the execution model's rule (ShapeScpuPoints.rdnmi_*) */
   CorePpu *p = b->ppu;
+  const ShapeScpuPoints *x = xp(b);
   core_ppu_catch_up(p, t);
   uint64_t set = UINT64_MAX;
-  if (p->vbl_start != UINT64_MAX) set = p->vbl_start + ev_due(b, SCPU_E_RDNMI_SET);
-  else if (p->prev_vbl_start != UINT64_MAX && t < p->field_start + ev_due(b, SCPU_E_RDNMI_CLEAR_FIELD)) set = p->prev_vbl_start + ev_due(b, SCPU_E_RDNMI_SET);
+  if (p->vbl_start != UINT64_MAX) set = p->vbl_start + x->rdnmi_set;
+  else if (p->prev_vbl_start != UINT64_MAX && t < p->field_start + x->rdnmi_clear) set = p->prev_vbl_start + x->rdnmi_set;
   const int flag = set != UINT64_MAX && t >= set && b->rdnmi_cleared < set;
-  if (flag) b->rdnmi_cleared = t + ev_due(b, SCPU_E_RDNMI_CLEAR_READ);
+  const uint64_t vbl = set - x->rdnmi_set;
+  const int keep = flag && t >= vbl + x->rdnmi_keep_from && t < vbl + x->rdnmi_keep_from + x->rdnmi_keep_len;
+  if (flag && !keep) b->rdnmi_cleared = t + ev_due(b, SCPU_E_RDNMI_CLEAR_READ);
   return (uint8_t)(flag << 7 | (b->mdr & 0x70) | SCPU_VERSION);
 }
 static int joy_busy(CoreBoard *b, uint64_t t);
@@ -228,7 +231,7 @@ static void irq_write(CoreBoard *b, uint16_t adr, uint64_t w, uint8_t o_nmitimen
     const int was = (o_nmitimen & 0x80) != 0, is = (b->nmitimen & 0x80) != 0;
     if (!was && is) {   /* enabled while the RDNMI flag (bsnes nmiLine) is up: raised at the write */
       CorePpu *p = b->ppu;
-      const uint64_t set = p->vbl_start != UINT64_MAX ? p->vbl_start + ev_due(b, SCPU_E_RDNMI_SET) : UINT64_MAX;
+      const uint64_t set = p->vbl_start != UINT64_MAX ? p->vbl_start + xp(b)->rdnmi_set : UINT64_MAX;
       if (set != UINT64_MAX && w >= set && b->rdnmi_cleared < set) sched_nmi(b, model_has_rule(b->scpu->model, QM_EVENT_NMI_ENABLE) ? QM_EVENT_NMI_ENABLE : QM_EVENT_NMI, w);
     }
     if (was != is) replan(b, w, 1, 0);
