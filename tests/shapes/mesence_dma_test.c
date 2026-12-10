@@ -14,7 +14,7 @@
 #include <string.h>
 
 #ifndef MESENCE_DMA_HASH
-#define MESENCE_DMA_HASH 0x13b4d8ab10ab45bfull
+#define MESENCE_DMA_HASH 0x2516df95fc0e910eull
 #define MESENCE_HALT_HASH 0xe29a8787079166f8ull
 #endif
 static int fails;

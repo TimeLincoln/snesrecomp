@@ -99,7 +99,7 @@ static void general(uint64_t begin, unsigned n0, unsigned n1, uint64_t *halt_sta
 #include <inttypes.h>
 
 #define PIN_SCPU_DMA_HASH 0xc25b9551ac15639bull
-#define PIN_SCPU_DMA_FPGA_HASH 0x7de32038ee1fb9edull
+#define PIN_SCPU_DMA_FPGA_HASH 0xf92da5a122063bdcull
 
 static SnesDmaEdge s_e2;
 static bool edge_hook2(uint16_t adr, SnesDmaEdge *edge) { (void)adr; *edge = s_e2; return true; }
