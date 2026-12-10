@@ -110,6 +110,8 @@ int core_scpu_make_unit(CoreScpu *c, uint32_t key, unsigned extras, const uint8_
 int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, const uint8_t *fast, unsigned n);
 /* The clocks of one recorded cycle of the entry key/extras (CORE_ACC_* type, address, MEMSEL as it started), from the cost model's rows: what a unit
  * charges it (core_scpu_make_unit_speeds) and a block record records (core_block_record.h). */
+/* the length of the wait cycle the S-CPU's next step publishes (WAI, STP: the table's WAI_IDLE / STP_IDLE entry), 0 when its next step is not a wait cycle */
+uint8_t core_scpu_wait_len(const CoreScpu *c);
 uint8_t core_scpu_cycle_len(const CoreScpu *c, uint32_t key, unsigned extras, uint8_t type, uint32_t addr, int fast);
 /* The access type (CORE_ACC_*) of a shape cycle kind (AOT_CY_*). */
 static inline uint8_t core_scpu_kind_type(unsigned kind) {

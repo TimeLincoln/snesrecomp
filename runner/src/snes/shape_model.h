@@ -180,6 +180,8 @@ typedef struct ShapeScpuPoints {
   /* a DMA / HDMA transfer's A-bus address (bsnes v115 cpu/dma.cpp:97, 152, 162, 166: cpu.r.mar = addressA) is the S-CPU address the SA-1's ROM conflict test reads (sa1/rom.cpp:1-7): 1 = the DMA publishes each byte's
    * address to the SA-1 wrapper; 0 = the DMA entries carry none (held for the other engines) */
   uint8_t dma_sets_mar; const char *dma_sets_mar_source;
+  /* a DMA / HDMA halt landing while the S-CPU waits (WAI, STP): 1 = its tail rounds to the wait cycle's length (bsnes cpu/timing.cpp:178-181, clockCount of instructionWait's idle()); 0 = to the instruction fetch at the PC */
+  uint8_t dma_preempts_wait_cycle; const char *dma_preempts_wait_cycle_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {

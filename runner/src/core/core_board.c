@@ -478,6 +478,7 @@ static uint32_t preempted_len(const CoreBoard *b) {
   const CoreInsnUnit *iu = b->scpu->stepping ? &b->scpu->prov : &b->scpu->unit;   /* inside a step: the access clock's provisional unit */
   uint64_t off = 0;
   for (uint32_t k = 0; k < iu->ncyc; k++) { if (off == iu->insn.unit.published) return iu->cyc[k].len; off += iu->cyc[k].len; }
+  if (xp(b)->dma_preempts_wait_cycle) { const uint8_t w = core_scpu_wait_len(b->scpu); if (w) return w; }   /* the S-CPU waits: the next cycle is a wait cycle (bsnes instructionWait's idle()) */
   const Interp816 *cpu = b->scpu->cpu;
   return shape_bus_clocks(b->scpu->model, (uint32_t)cpu->k << 16 | cpu->pc, b->scpu->fast);
 }

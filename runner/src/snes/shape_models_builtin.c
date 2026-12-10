@@ -146,6 +146,7 @@ static void beh_fill_model(ShapeModel *m, BehView *v) {
   VAL(sc, SCPU_R_HALTS_IN_CYCLE); m->halts_in_cycle = (uint64_t)r->value; m->halts_in_cycle_source = r->cite;
   VAL(sc, SCPU_R_HALTS_AFTER_SAMPLE); m->halts_after_sample = (uint64_t)r->value; m->halts_after_sample_source = r->cite;
   U8(dm, DMA_R_SETS_MAR, dma_sets_mar);
+  U8(dm, DMA_R_PREEMPTS_WAIT_CYCLE, dma_preempts_wait_cycle);
   U8(rf, REFRESH_R_BEFORE_DMA, refresh_before_dma);
   U8(rf, REFRESH_R_BEFORE_WRITE, refresh_before_write);
   U8(pp, PPU_R_INIDISP_OAM_RESET, inidisp_oam_reset);

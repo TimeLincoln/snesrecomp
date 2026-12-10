@@ -45,7 +45,7 @@ enum { SCPU_R_NMI_SEEN = 0x400, SCPU_R_JOY = 0x401, SCPU_R_READ_SAMPLE = 0x402, 
        SCPU_R_WRIO_LATCH = 0x407, SCPU_R_IRQ_LOCK = 0x408, SCPU_R_IRQ_SHORT_END = 0x409, SCPU_R_RESET_ENTRY = 0x40a, SCPU_R_HALTS_IN_CYCLE = 0x40b, SCPU_R_HALTS_AFTER_SAMPLE = 0x40c,
        SCPU_R_SRAM_POWER = 0x40d, SCPU_R_RESET_KEEPS_MEMORIES = 0x40e, SCPU_R_TIMEUP_SAMPLED = 0x40f, SCPU_R_BEH_END = 0x500 };
 /* the other devices' behavior rows (ids distinct within the device) */
-enum { DMA_R_NATIVE_GENERAL = 1, DMA_R_NATIVE_HDMA = 2, DMA_R_SETS_MAR = 3 };
+enum { DMA_R_NATIVE_GENERAL = 1, DMA_R_NATIVE_HDMA = 2, DMA_R_SETS_MAR = 3, DMA_R_PREEMPTS_WAIT_CYCLE = 4 };
 enum { REFRESH_R_BEFORE_DMA = 1, REFRESH_R_BEFORE_WRITE = 2 };
 enum { PPU_R_INIDISP_OAM_RESET = 1, PPU_R_INTERLACE_LINE = 2, PPU_R_ACCESS_RULE = 3, PPU_R_POWER_INIDISP = 4, PPU_R_HDMA_VRAM_BLOCK = 5, PPU_R_FIELD_POWER = 6, PPU_R_POWER_OAM_Y = 7,
        PPU_R_CGRAM_15BIT = 8, PPU_R_VRAM_READ_GATE = 9 };
@@ -139,6 +139,8 @@ static inline const EmModelDev *em_model_device(EmDevice d) {
     EM_ROW(DMA_R_NATIVE_HDMA, EM_RK_ROWS, "dma.native_hdma", "the S-CPU HDMA's placement rules: where its requests land, nested requests, same-edge requests"),
     { DMA_R_SETS_MAR, EM_RK_VALUE, "dma.sets_mar", "whether each DMA / HDMA transfer puts its A-bus address on the S-CPU's last-address register, which a coprocessor's ROM conflict test reads",
       "sa1_dma_mar", "tests/core/em_cases/sa1_dma_mar/golden.dig" },
+    { DMA_R_PREEMPTS_WAIT_CYCLE, EM_RK_VALUE, "dma.preempts_wait_cycle", "whether a DMA / HDMA halt landing while the S-CPU waits (WAI, STP) rounds its tail to the wait cycle's length instead of the length of the instruction fetch that would come next",
+      "dma_wait_cycle", "tests/core/em_cases/dma_wait_cycle/golden.dig" },
   };
   static const EmRowDef refresh_rows[] = {
     EM_ROW(REFRESH_R_BEFORE_DMA, EM_RK_VALUE, "refresh_before_dma", "the order of a refresh and a general DMA that land at the same cycle"),

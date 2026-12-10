@@ -48,6 +48,8 @@ static const DevEmRule em_dma_rules_bsnes[] = {
     "nested align 8, the newer tree's)"),
   EM_RULE_VALUE(DMA_R_SETS_MAR, 1, "dma.sets_mar",
     "bsnes v115 cpu/dma.cpp:97 Channel::transfer sets cpu.r.mar = addressA before every byte's readA / writeA (HDMA: :152, :162, :166 hdmaReload, and the same transfer for each byte); sa1/rom.cpp:1-7 ROM::conflict() tests cpu.r.mar; inventory SA1-13"),
+  EM_RULE_VALUE(DMA_R_PREEMPTS_WAIT_CYCLE, 1, "dma.preempts_wait_cycle",
+    "bsnes v115 cpu/timing.cpp:178-181 step(status.clockCount - counter.dma % status.clockCount): clockCount is the cycle the halt preempts; instructionWait (wdc65816/instructions-other.cpp:74-80) runs idle() (clockCount 6, cpu/memory.cpp:1-7) for every wait cycle; inventory SCPU-15 / REF-08; gate ooooo field 208"),
 
 };
 
@@ -140,6 +142,8 @@ static const DevEmRule em_dma_rules_fpga[] = {
     "fpga: its own scpu DMA table rows (scpu_dma_shapes.c build_fpga), unchanged"),
   EM_RULE_VALUE(DMA_R_SETS_MAR, 0, "dma.sets_mar",
     "fpga: no DMA address reaches the coprocessor's conflict model (its own conflict model; held)"),
+  EM_RULE_VALUE(DMA_R_PREEMPTS_WAIT_CYCLE, 0, "dma.preempts_wait_cycle",
+    "fpga: a halt landing in a wait cycle rounds its tail to the instruction fetch at the PC (held; inventory SCPU-15)"),
 
 };
 
@@ -218,6 +222,8 @@ static const DevEmRule em_dma_rules_mesence[] = {
     "mesence: its own scpu DMA table rows (scpu_dma_shapes.c build_mesence), unchanged"),
   EM_RULE_VALUE(DMA_R_SETS_MAR, 0, "dma.sets_mar",
     "mesence: no DMA address reaches the coprocessor's conflict model (its own conflict model; held)"),
+  EM_RULE_VALUE(DMA_R_PREEMPTS_WAIT_CYCLE, 0, "dma.preempts_wait_cycle",
+    "mesence: a halt landing in a wait cycle rounds its tail to the instruction fetch at the PC (held; inventory SCPU-15)"),
 
 };
 

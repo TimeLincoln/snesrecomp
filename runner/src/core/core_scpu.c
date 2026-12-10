@@ -188,6 +188,12 @@ uint8_t core_scpu_cycle_len(const CoreScpu *c, uint32_t key, unsigned extras, ui
   const unsigned kcls = (key >> 11) & 7;
   return (uint8_t)(kcls == S65_CLS_STP_IDLE || kcls == S65_CLS_WAI_IDLE ? shape65_internal_clocks(c->table, key, extras) : c->model->internal_clocks);
 }
+uint8_t core_scpu_wait_len(const CoreScpu *c) {
+  const Interp816 *cpu = c->cpu;
+  if (!cpu->stopped && !cpu->waiting) return 0;
+  const uint32_t key = S65_KEY(0, aot_shape_mode(cpu->e, cpu->mf, cpu->xf), cpu->stopped ? S65_CLS_STP_IDLE : S65_CLS_WAI_IDLE, 0);
+  return core_scpu_cycle_len(c, key, 0, CORE_ACC_IDLE, 0, 0);
+}
 int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, const uint8_t *fast, unsigned n) {
   CoreInsnUnit *u = &c->unit;
   /* a prefix of this unit is published already (a halt with bus effects landed before one of its accesses): its segment state is kept, and the
