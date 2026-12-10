@@ -390,7 +390,7 @@ struct Sa1 {
   /* The new core's device interface (sa1_dev.h): the behavior variant chosen by core_sa1 and the state only a non-bsnes variant keeps (saved by
    * sa1_dev_saveload). The default build has no such member. */
   const struct Sa1DevOps *dev_ops;
-  struct { uint64_t math_start; uint8_t math_pending; uint8_t behavior; } dev;   /* behavior: the SnesBehaviorRef selected */
+  struct { uint64_t math_start; uint8_t math_pending; uint8_t behavior; uint8_t iram_open; } dev;   /* behavior: the SnesBehaviorRef selected */
 #endif
 };
 
@@ -1707,7 +1707,7 @@ static void iram_write(Sa1 *sa1, uint32_t address, uint8_t data,
   unsigned page = (address >> 8) & 7u;
   uint8_t mask = from_sa1 ? sa1->io.sa1_iram_write_mask
                           : sa1->io.snes_iram_write_mask;
-  if (mask & (1u << page))
+  if (sa1->dev.iram_open || (mask & (1u << page)))   /* iram_open: the execution model's sa1_iram_protect = 0 (bsnes v115 sa1/iram.cpp:15-37: SIWP / CIWP stored, never read) */
     { rct_write(RCT_IRAM, sa1->iram, address & (SA1_IRAM_SIZE - 1), 1, data, from_sa1 ? RCT_P_SA1_STORE : RCT_P_SCPU_SA1MEM);
       sa1->iram[address & (SA1_IRAM_SIZE - 1)] = data; if (g_rp_on) rp_write(RP_IRAM, address & (SA1_IRAM_SIZE - 1), data, from_sa1 ? RK_SA1_STORE : RK_SCPU_STORE); }
 }
@@ -4522,6 +4522,7 @@ void sa1_dev_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
   sli->func(sli, &sa1->dev.math_pending, sizeof sa1->dev.math_pending);
 }
 struct Interp816 *sa1_dev_cpu(Sa1 *sa1) { return sa1->cpu; }
+void sa1_dev_set_iram_protect(Sa1 *sa1, int protect) { sa1->dev.iram_open = protect ? 0 : 1; }
 unsigned sa1_dev_jump_extra(const Sa1 *sa1, uint8_t op, bool entry, bool taken, uint32_t target, unsigned *conflict) {
   *conflict = 0;
   return dev_ops(sa1)->jump_extra(sa1, op, entry, taken, target & 0xffffffu, conflict);
