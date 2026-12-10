@@ -27,6 +27,7 @@
 #include "interp816.h"
 #include "timing_ref.h"
 #include "behavior_variant.h"
+#include "insn_rules_data.h"
 
 static const int cyclesPerOpcode[256] = {
   7, 6, 7, 4, 5, 3, 5, 6, 3, 2, 2, 4, 6, 4, 6, 5,
@@ -96,31 +97,13 @@ void interp816_set_idle_handler(Interp816 *cpu, void (*idle)(void *mem)) {
   if(cpu) cpu->idle = idle;
 }
 
-/* Internal cycles of an instruction that come right after the opcode fetch
- * (implied operations, pushes, pulls, returns) and at its end (REP/SEP after
- * the operand, RTS after the pulls, BRA and BRL, block moves). Others sit between
- * bus cycles and are reported in place. */
-static const uint8_t kIdleAfterOpcode[256] = {
-  [0x08]=1,[0x0a]=1,[0x0b]=1,[0x18]=1,[0x1a]=1,[0x1b]=1,[0x28]=2,[0x2a]=1,[0x2b]=2,
-  [0x38]=1,[0x3a]=1,[0x3b]=1,[0x40]=2,[0x48]=1,[0x4a]=1,[0x4b]=1,[0x58]=1,[0x5a]=1,
-  [0x5b]=1,[0x60]=2,[0x68]=2,[0x6a]=1,[0x6b]=2,[0x78]=1,[0x7a]=2,[0x7b]=1,[0x88]=1,
-  [0x8a]=1,[0x8b]=1,[0x98]=1,[0x9a]=1,[0x9b]=1,[0xa8]=1,[0xaa]=1,[0xab]=2,[0xb8]=1,
-  [0xba]=1,[0xbb]=1,[0xc8]=1,[0xca]=1,[0xcb]=2,[0xd8]=1,[0xda]=1,[0xdb]=2,[0xe8]=1,
-  [0xea]=1,[0xeb]=2,[0xf8]=1,[0xfa]=2,[0xfb]=1,
-};
-/* The implied two-cycle opcodes whose internal cycle becomes a read of the program counter (PC not moved) when an
- * interrupt is pending in that last cycle (bsnes idleIRQ): flag, transfer and increment/decrement operations, shifts of A,
- * NOP and XCE. */
-static const uint8_t kIdleIrq[256] = {
-  [0x18]=1,[0x38]=1,[0x58]=1,[0x78]=1,[0xb8]=1,[0xd8]=1,[0xf8]=1,
-  [0xaa]=1,[0xa8]=1,[0x8a]=1,[0x9b]=1,[0x98]=1,[0xbb]=1,[0x5b]=1,[0x1b]=1,[0x7b]=1,[0x3b]=1,[0xba]=1,[0x9a]=1,
-  [0x1a]=1,[0x3a]=1,[0xe8]=1,[0xc8]=1,[0xca]=1,[0x88]=1,[0x0a]=1,[0x4a]=1,[0x2a]=1,[0x6a]=1,[0xea]=1,[0xfb]=1,
-};
-static const uint8_t kIdleAtEnd[256] = {
-  [0x44]=2,[0x54]=2,[0x60]=1,[0x80]=1,[0x82]=1,[0xc2]=1,[0xe2]=1,
-};
+/* Where the instruction's internal cycles fall (R1 idle rows), which of them become a read of PC under a pending interrupt (idleIRQ), and the engine's other
+ * instruction-behavior switches (R3) are the S-CPU unit's rows (insn_rules.h, insn_rules_data.h; designs/insn-behavior.md): each engine's compiled variant reads its
+ * InsnRules as a constant (I816_RULES). */
 
 static const Interp816Ops *interp816_select_ops(void);
+/* the rows of the engine a CPU runs (a CPU not yet initialized takes the variant the behavior axis names, as interp816_ops_of does on first use) */
+static inline const InsnRules *interp816_rules_of(const Interp816 *c) { return (c->ops ? c->ops : interp816_select_ops())->rules; }
 
 Interp816* interp816_init(void* mem, Interp816ReadHandler read, Interp816WriteHandler write) {
   Interp816* cpu = malloc(sizeof(Interp816));
@@ -597,13 +580,8 @@ static uint32_t interp816_adrImm(Interp816* cpu, uint32_t* low, bool xFlag) {
   return high;
 }
 
-/* Direct-page byte n (n may exceed 0xff: offset+index) of the original 6502 modes (dp,x dp,y (dp,x) (dp) (dp),y):
- * in emulation mode with DL == 0 the access wraps inside the page, otherwise in bank 0. The new modes ([dp], PEI)
- * never wrap in the page. */
-static inline uint32_t interp816_dpAdr(const Interp816* cpu, uint32_t n) {
-  if(cpu->e && (cpu->dp & 0xff) == 0) return (cpu->dp & 0xff00) | (n & 0xff);
-  return (cpu->dp + n) & 0xffff;
-}
+/* Direct-page byte n of the original 6502 modes: the shared rule (insn_rules.h ir_dpadr). */
+static inline uint32_t interp816_dpAdr(const Interp816* cpu, uint32_t n) { return ir_dpadr(cpu->e, cpu->dp, n); }
 
 static uint32_t interp816_adrDp(Interp816* cpu, uint32_t* low) {
   uint8_t adr = interp816_readOpcode(cpu);
@@ -834,8 +812,8 @@ bool interp816_decodeStart(const Interp816 *c, Interp816PeekFn peek, void *ctx, 
   }
   case D_IDX: {
     NEED(1); if (dl) d->extras |= INTERP816_X_DL;
-    uint32_t pl = interp816_dpAdr(c, b0 + c->x), ph = interp816_dpAdr(c, b0 + c->x + 1u);
-    if (c->e && dl) { pl = (uint16_t)(c->dp + b0 + c->x); ph = (uint16_t)(c->dp + b0 + c->x + 1u); }   /* bsnes v115 readDirect: the 16-bit sums (as the bsnes variant's adrIdx) */
+    uint32_t pl, ph;
+    ir_dpx_ptr(interp816_rules_of(c), c->e, c->dp, b0, c->x, &pl, &ph);   /* the engine's pointer rule (SCPU-18), the one the interpreter runs */
     uint16_t p;
     d->data[0].lo = pl; d->data[0].hi = ph;
     if (!decode_peek16(&x, pl, ph, &p)) return false;
@@ -1165,22 +1143,24 @@ static void interp816_stz(Interp816* cpu, uint32_t low, uint32_t high) {
 }
 
 /* ── behavior variants (spec 6.2g, 6.2i, behavior_variant.h) ──────────────────────────────────────────────────────────────────────
- * interp816_behavior_<variant>.inc holds the functions whose behavior differs between execution models (a non-bsnes variant overrides only what it differs
- * in, the rest is the bsnes definition, included after it); interp816_core.inc is the shared core that calls them, compiled once per variant into
- * interp816_runOpcode_<variant>, interp816_replayOpcode_<variant> and what they call. The ops table picks the variant when the CPU is created. */
+ * interp816_core.inc is the shared core, compiled once per engine into interp816_runOpcode_<variant>, interp816_replayOpcode_<variant> and what they call; every
+ * engine-dependent fact it reads is a row of the engine's InsnRules (insn_rules_data.h, the S-CPU unit's rows), a compile-time constant of the instance. The ops
+ * table picks the variant when the CPU is created. */
 #if BV_HAVE_BSNES
 #define I816_V(n) interp816_##n##_bsnes
-#include "interp816_behavior_bsnes.inc"
+#define I816_RULES insn_rules_bsnes
 #include "interp816_core.inc"
 #undef I816_V
-static const Interp816Ops s_interp816_ops_bsnes = { "bsnes", interp816_runOpcode_bsnes, interp816_replayOpcode_bsnes, interp816_entryEndsWait_bsnes };
+#undef I816_RULES
+static const Interp816Ops s_interp816_ops_bsnes = { "bsnes", interp816_runOpcode_bsnes, interp816_replayOpcode_bsnes, &insn_rules_bsnes };
 #endif
 #if BV_HAVE_MESENCE
 #define I816_V(n) interp816_##n##_mesence
-#include "interp816_behavior_mesence.inc"
+#define I816_RULES insn_rules_mesence
 #include "interp816_core.inc"
 #undef I816_V
-static const Interp816Ops s_interp816_ops_mesence = { "mesence", interp816_runOpcode_mesence, interp816_replayOpcode_mesence, interp816_entryEndsWait_mesence };
+#undef I816_RULES
+static const Interp816Ops s_interp816_ops_mesence = { "mesence", interp816_runOpcode_mesence, interp816_replayOpcode_mesence, &insn_rules_mesence };
 #endif
 
 /* The variant the behavior axis names, chosen once at init (a pinned build has one: bv_note_pinned says so when the other is asked for). The fpga model has no
@@ -1205,5 +1185,6 @@ static inline const Interp816Ops *interp816_ops_of(Interp816* cpu) {
   return cpu->ops;
 }
 int interp816_runOpcode(Interp816* cpu) { return interp816_ops_of(cpu)->run(cpu); }
-bool interp816_entry_ends_wait(Interp816* cpu) { return interp816_ops_of(cpu)->entry_ends_wait(); }
+bool interp816_entry_ends_wait(Interp816* cpu) { return ir_entry_ends_wait(interp816_ops_of(cpu)->rules); }
+const InsnRules *interp816_rules(Interp816* cpu) { return interp816_ops_of(cpu)->rules; }
 int interp816_replayOpcode(Interp816* cpu) { return interp816_ops_of(cpu)->replay(cpu); }

@@ -16,10 +16,16 @@
 #include "em_resolve.h"
 #include "shape_model.h"
 #include "shape65.h"
+#include "insn_rules_data.h"
 
 enum { SCPU_SEG_INTERNAL = 1, SCPU_SEG_STOP = 2, SCPU_SEG_BUS_BANKS = 3, SCPU_SEG_BUS_ADDR = 4, SCPU_SEG_BUS_SLOW = 5, SCPU_SEG_BUS_FAST = 6 };
 enum { SCPU_R_SEQ_PROBE = 1, SCPU_R_EXTRAS = 2, SCPU_R_IDLE_IRQ_EXTRA = 3, SCPU_R_DUMMY_WRITE_STARTS = 0x10, SCPU_R_STOP_BLOCKED = 0x11,
-       SCPU_R_CUT = 0x100, SCPU_R_CUT_END = 0x200, SCPU_R_INSN = 0x200, SCPU_R_INSN_END = 0x300 };
+       SCPU_R_CUT = 0x100, SCPU_R_CUT_END = 0x200, SCPU_R_INSN = 0x200, SCPU_R_INSN_END = 0x300,
+       /* the instruction-behavior rows (insn_rules.h, designs/insn-behavior.md): R1 idle rows (ROWS, one byte per opcode) and the R3 switches (VALUE) */
+       SCPU_R_IR_IDLE_AFTER = 0x300, SCPU_R_IR_IDLE_IRQ = 0x301, SCPU_R_IR_IDLE_END = 0x302,
+       SCPU_R_IR_DPX_E_PTR = 0x310, SCPU_R_IR_RMW_E_INTERNAL = 0x311, SCPU_R_IR_ENTRY_ENDS_WAIT = 0x312,
+       SCPU_R_IR_INT_P = 0x320,   /* + kind (IR_INT_*): value = and | or << 8 */
+       SCPU_R_IR_END = 0x400 };
 #define EM_SCPU_CUT_VALUE(kind, checks, lag) ((int64_t)((uint64_t)(uint32_t)(checks) | (uint64_t)(uint8_t)(lag) << 32 | (uint64_t)(uint8_t)(kind) << 40))
 #define EM_K4(a, b, c, d) ((uint32_t)(uint8_t)(a) | (uint32_t)(uint8_t)(b) << 8 | (uint32_t)(uint8_t)(c) << 16 | (uint32_t)(uint8_t)(d) << 24)
 #define EM_SCPU_INSN_VALUE(axis, kind, modes, cycle, k4) ((int64_t)((uint64_t)(uint8_t)(axis) | (uint64_t)(uint8_t)(kind) << 8 | (uint64_t)(uint8_t)(modes) << 16 | (uint64_t)(uint8_t)(cycle) << 24 | (uint64_t)(uint32_t)(k4) << 32))
@@ -32,6 +38,8 @@ enum { SCPU_R_SEQ_PROBE = 1, SCPU_R_EXTRAS = 2, SCPU_R_IDLE_IRQ_EXTRA = 3, SCPU_
 /* an override of the cycle lists (S65Override's initializer order; the opcodes are the rule's rows) */
 #define EM_SCPU_INSN(id, name, cite, bsnes, axis, kind, modes, cycle, ops, nops, k4, needs) \
   { (id), EM_RK_ROWS, EM_SCPU_INSN_VALUE(axis, kind, modes, cycle, k4), (ops), (nops), 1, name, cite, bsnes, needs }
+#define EM_SCPU_ROWS(id, rows_, n, size, name, src) { (id), EM_RK_ROWS, 0, (rows_), (n), (size), name, src, NULL, NULL }
+#define EM_SCPU_INT_P(kind, and_, or_, name, src) EM_SCPU_SCALAR(SCPU_R_IR_INT_P + (kind), (int64_t)((and_) | (or_) << 8), name, src)
 #define EM_SCPU_SCALAR(id, v, name, src) { (id), EM_RK_VALUE, (v), NULL, 0, 0, name, src, NULL, NULL }
 /* the event kind of a cut rule's n, in the order the rules were always listed (the table hash mixes them in this order) */
 #define EM_SCPU_CUT_HDMA 0
@@ -96,12 +104,28 @@ static const char *const k_fpga_nmi_src = "facts/dma-fpga-sim.md 'idleIRQ, 2026-
                                           "before the last cycle's start (measured: taken <= -2, not taken >= 0; -1 not reachable); the idleIRQ opcodes then read PC in that cycle (931 samples)";
 /* the opcodes of the overrides */
 static const uint8_t em_scpu_ops_fpga_wai[] = { 0xcb };
-static const uint8_t em_scpu_ops_rmw8[] = { 0x04, 0x06, 0x0c, 0x0e, 0x14, 0x16, 0x1c, 0x1e, 0x26, 0x2e, 0x36, 0x3e, 0x46, 0x4e, 0x56, 0x5e, 0x66, 0x6e, 0x76, 0x7e, 0xc6, 0xce, 0xd6, 0xde, 0xe6, 0xee, 0xf6, 0xfe };
+static const uint8_t em_scpu_ops_rmw8[] = { IR_RMW8_OPS };
 static const uint8_t em_scpu_ops_wai[] = { 0xcb }, em_scpu_ops_stp[] = { 0xdb }, em_scpu_ops_xba[] = { 0xeb }, em_scpu_ops_stp_xba[] = { 0xdb, 0xeb };
 static const DevEmRule em_scpu_rules_bsnes[] = {
   EM_SCPU_SCALAR(SCPU_R_SEQ_PROBE, 1, "sequences: the shared 65816 cycle lists are interp816's (bsnes behavior), found by probing it", "aot_cycle_shapes.c probe; shape65.c base_build: no list is written by hand"),
   EM_SCPU_SCALAR(SCPU_R_EXTRAS, S65_X_DL | S65_X_CROSS | S65_X_TAKEN, "extras of the dense keys: D.l != 0, index page cross, branch taken", "shape65.h S65_X_*"),
   EM_SCPU_SCALAR(SCPU_R_IDLE_IRQ_EXTRA, S65_X_IRQ, "the idleIRQ variant of an entry (an interrupt pending at the last cycle of a 2-cycle implied opcode makes the internal cycle a read of PC)", "bsnes processor/wdc65816/memory.cpp:9 idleIRQ; shape65.h S65_X_IRQ"),
+  EM_SCPU_ROWS(SCPU_R_IR_IDLE_AFTER, insn_rules_bsnes.idle_after, 256, 1, "R1 idle after the opcode fetch (per opcode: internal cycles)",
+    "interp816.c kIdleAfterOpcode (moved unchanged); bsnes v115 processor/wdc65816 instructions-*.cpp idle() after the opcode's fetch (implied, push, pull, return, transfer forms); WDC W65C816S data sheet table 5-7"),
+  EM_SCPU_ROWS(SCPU_R_IR_IDLE_IRQ, insn_rules_bsnes.idle_irq, 256, 1, "R1 idleIRQ opcodes (per opcode: nonzero = the internal cycle reads PC while an interrupt is pending)",
+    "interp816.c kIdleIrq (moved unchanged); bsnes v115 processor/wdc65816/memory.cpp:9 idleIRQ, called by the 31 two-cycle implied opcodes (instructions-other.cpp, instructions-read.cpp)"),
+  EM_SCPU_ROWS(SCPU_R_IR_IDLE_END, insn_rules_bsnes.idle_end, 256, 1, "R1 idle at the end (per opcode: internal cycles after the operation)",
+    "interp816.c kIdleAtEnd (moved unchanged); bsnes v115 instructions-other.cpp (REP/SEP, BRA/BRL, RTS, block moves MVN/MVP end with idle())"),
+  EM_SCPU_SCALAR(SCPU_R_IR_DPX_E_PTR, IR_BSNES_DPX_E_PTR, "dpx_e_ptr: SUM16",
+    "bsnes v115 wdc65816/memory.cpp:52-55 readDirect: read(D.w + address & 0xffff), called as readDirect(U.l + X.w + 0 / + 1) (instructions-read.cpp:68-69): each pointer byte at the 16-bit sum, no page wrap (SCPU-18)"),
+  EM_SCPU_SCALAR(SCPU_R_IR_RMW_E_INTERNAL, IR_BSNES_RMW_E_INTERNAL, "rmw_e_internal: IDLE",
+    "bsnes v115 instructions-modify.cpp instructionBankModify8 / instructionDirectModify8: the cycle between the read and the write is idle() in every mode (SCPU-17)"),
+  EM_SCPU_SCALAR(SCPU_R_IR_ENTRY_ENDS_WAIT, IR_BSNES_ENTRY_ENDS_WAIT, "entry_ends_wait: 1",
+    "bsnes v115 processor/wdc65816 instructions-other.cpp:73-80 instructionWait: the wait ends only by the wake (irq.cpp irqTest / nmiTest clear r.wai); an entry is never taken while it is set"),
+  EM_SCPU_INT_P(IR_INT_IRQ, IR_BSNES_INT_P_AND_IRQ, IR_BSNES_INT_P_OR_IRQ, "int_p IRQ: B clear in E mode", "bsnes v115 wdc65816/instruction.cpp:7 interrupt(): push(EF ? P & ~0x10 : P)"),
+  EM_SCPU_INT_P(IR_INT_NMI, IR_BSNES_INT_P_AND_NMI, IR_BSNES_INT_P_OR_NMI, "int_p NMI: B clear in E mode", "bsnes v115 wdc65816/instruction.cpp:7 interrupt(): push(EF ? P & ~0x10 : P)"),
+  EM_SCPU_INT_P(IR_INT_BRK, IR_BSNES_INT_P_AND_BRK, IR_BSNES_INT_P_OR_BRK, "int_p BRK: P with bit 4 set in E mode", "bsnes v115 wdc65816/instructions-other.cpp:54-65 instructionInterrupt: push(P); in E mode XF = 1, so bit 4 reads set"),
+  EM_SCPU_INT_P(IR_INT_COP, IR_BSNES_INT_P_AND_COP, IR_BSNES_INT_P_OR_COP, "int_p COP: P as it is", "bsnes v115 wdc65816/instructions-other.cpp:54-65 instructionInterrupt: push(P)"),
   EM_SCPU_CUT(EM_SCPU_CUT_HDMA, QM_EVENT_HALT_HDMA, SHP_CHK_END | SHP_CHK_READ_PRE, 1, "cut: HDMA halt",
     k_hdma_src),
   EM_SCPU_CUT(EM_SCPU_CUT_DMA, QM_EVENT_HALT_DMA, SHP_CHK_END | SHP_CHK_WRITE_ONLY, 1, "cut: DMA halt",
@@ -169,11 +193,14 @@ static const DevEmRule em_scpu_rules_mesence[] = {
     "MesenCE SnesCpu.Shared.h:317-337 (NeedNmi at the cycle start after SetNmiFlag(1), InternalRegisters.h:148; IrqLock delays it one start, :327-332), :388-396, SnesCpu.cpp:45-60"),
   EM_SCPU_CUT(EM_SCPU_CUT_NMI_ENABLE, QM_EVENT_NMI_ENABLE, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE_CYCLES(1) | SHP_LOCK_DEFER, 0, "cut: NMI entry (enabled in vblank)",
     "MesenCE InternalRegisters.cpp:316-319 SetNmiFlag(2) when $4200 enables NMI in vblank: two cycle starts (SnesCpu.Shared.h:317-337), :388-396 (NmiFlagCounter == 1), IrqLock as the NMI"),
-  EM_SCPU_INSN(0x210,
-    "MESENCE_E_RMW8_DUMMY_WRITE", "SnesCpu.cpp:98-111 IdleOrDummyWrite; Instructions.h:356 (INC/DEC), 657 (ASL), 679 (LSR), 701 (ROL), 723 (ROR), 1037 (TRB), 1058 (TSB)",
-    "bsnes: the cycle between the read and the write of an 8-bit read-modify-write is an internal cycle in every mode (instructions-modify.cpp instructionBankModify8: idle())",
-    S65_OV_BEHAVIOR, S65_OVK_DUMMY_WRITE, 1u << 0, 0, em_scpu_ops_rmw8, sizeof em_scpu_ops_rmw8, EM_K4(0,0,0,0),
-    "interp816 idles; the E-mode dummy write (the old value written back, a second write to I/O registers) is an interpreter change"),
+  EM_SCPU_SCALAR(SCPU_R_IR_DPX_E_PTR, IR_MESENCE_DPX_E_PTR, "dpx_e_ptr: SUM16_PREV_PAGE",
+    "MesenCE SnesCpu.Shared.h:508-533 GetDirectAddress / GetDirectAddressIndirectWordWithPageWrap, SnesCpu.Instructions.h:1306-1311: the 16-bit sums; a high byte at a zero low byte comes from the previous page (SCPU-18)"),
+  EM_SCPU_SCALAR(SCPU_R_IR_RMW_E_INTERNAL, IR_MESENCE_RMW_E_INTERNAL, "rmw_e_internal: DUMMY_WRITE",
+    "MesenCE SnesCpu.cpp:98-111 IdleOrDummyWrite; SnesCpu.Instructions.h:356,657,679,701,723,1037,1058: in E mode the old value is written back (SCPU-17)"),
+  EM_SCPU_SCALAR(SCPU_R_IR_ENTRY_ENDS_WAIT, IR_MESENCE_ENTRY_ENDS_WAIT, "entry_ends_wait: 0",
+    "MesenCE SnesCpu.Instructions.h:523-551 ProcessInterrupt leaves StopState; only ProcessHaltedState's wake does (SnesCpu.cpp:74-85); an interrupt up at WAI's fetch start is entered by WAI's own end check (SnesCpu.cpp:38-39; facts/mesence-wai-render.md D1)"),
+  EM_SCPU_INT_P(IR_INT_IRQ, IR_MESENCE_INT_P_AND_IRQ, IR_MESENCE_INT_P_OR_IRQ, "int_p IRQ: bit 4 set in E mode", "MesenCE SnesCpu.Instructions.h:531-534: PushByte(PS | 0x20), and PS has the X flag (bit 4) set in emulation mode"),
+  EM_SCPU_INT_P(IR_INT_NMI, IR_MESENCE_INT_P_AND_NMI, IR_MESENCE_INT_P_OR_NMI, "int_p NMI: bit 4 set in E mode", "MesenCE SnesCpu.Instructions.h:531-534: PushByte(PS | 0x20), and PS has the X flag (bit 4) set in emulation mode"),
   EM_SCPU_INSN(0x211,
     "MESENCE_WAI_ONE_FETCH", "SnesCpu.Instructions.h:1181-1197 WAI (RunOp 0xCB: no addressing mode, no idle); SnesCpu.cpp:63-86 ProcessHaltedState (one Idle() per Exec, one more after the wake)",
     "bsnes: the opcode fetch and two internal cycles before the wait (interp816 shape FII)",
@@ -192,6 +219,28 @@ static const DevEmRule em_scpu_rules_mesence[] = {
   EM_SCPU_SCALAR(SCPU_R_STOP_BLOCKED, (int64_t)(QM_EVENT_BIT(QM_EVENT_HALT_HDMA) | QM_EVENT_BIT(QM_EVENT_HALT_DMA)), "stop_blocked: the event kinds that never land while stopped (HDMA, DMA)", "MesenCE SnesCpu.cpp:63-73 ProcessHaltedState: 4-clock steps with no ProcessCpuCycle and no ProcessPendingTransfers (SnesCpu.cpp:123-132); facts/mesence-wai-render.md: zero transfers with HDMA enabled on the lines crossed"),
 };
 static const DevExecUnit em_scpu_unit_mesence = { EM_DEV_SCPU, "mesence", &em_scpu_unit_bsnes, em_scpu_rules_mesence, sizeof em_scpu_rules_mesence / sizeof em_scpu_rules_mesence[0], NULL };
+
+/* The engine's instruction-behavior rows resolved from its unit into the form the tiers read (insn_rules.h). 1 when every row is present, 0 when one is missing or the
+ * unit does not resolve (out is then incomplete). The interpreter's compiled instances (insn_rules_data.h) equal this view (tests/shapes/em_insn_rules_test.c). */
+static inline int em_scpu_insn_rules(const DevExecUnit *u, InsnRules *out) {
+  const DevEmRule *r;
+  memset(out, 0, sizeof *out);
+  const struct { uint32_t id; uint8_t *dst; } rows[3] = { { SCPU_R_IR_IDLE_AFTER, out->idle_after }, { SCPU_R_IR_IDLE_IRQ, out->idle_irq }, { SCPU_R_IR_IDLE_END, out->idle_end } };
+  for (unsigned i = 0; i < 3; i++) {
+    if (!emr_unit_find(u, rows[i].id, &r, NULL) || r->kind != EM_RK_ROWS || r->nrows != 256 || r->rowsize != 1) return 0;
+    memcpy(rows[i].dst, r->rows, 256);
+  }
+  const struct { uint32_t id; uint8_t *dst; } sc[3] = { { SCPU_R_IR_DPX_E_PTR, &out->dpx_e_ptr }, { SCPU_R_IR_RMW_E_INTERNAL, &out->rmw_e_internal }, { SCPU_R_IR_ENTRY_ENDS_WAIT, &out->entry_ends_wait } };
+  for (unsigned i = 0; i < 3; i++) {
+    if (!emr_unit_find(u, sc[i].id, &r, NULL) || r->kind != EM_RK_VALUE) return 0;
+    *sc[i].dst = (uint8_t)r->value;
+  }
+  for (unsigned k = 0; k < IR_INT_KINDS; k++) {
+    if (!emr_unit_find(u, SCPU_R_IR_INT_P + k, &r, NULL) || r->kind != EM_RK_VALUE) return 0;
+    out->int_p_and[k] = (uint8_t)r->value; out->int_p_or[k] = (uint8_t)(r->value >> 8);
+  }
+  return 1;
+}
 
 /* The definitions of a registered built-in model (NULL for any other name: a model registered with its own fields, e.g. by a test, has no rows here). */
 static inline const DevExecUnit *em_scpu_unit_for(const char *name) {

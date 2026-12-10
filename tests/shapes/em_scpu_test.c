@@ -40,7 +40,7 @@ static const S65Override o_fpga_insn[] = {
   { "FPGA_WAI_THREE_INTERNALS", "", "", S65_OV_BEHAVIOR, S65_OVK_REPLACE, 0x1f, 0, o_wai, sizeof o_wai, "FIII", NULL },
 };
 static const S65Override o_mesence_insn[] = {
-  { "MESENCE_E_RMW8_DUMMY_WRITE", "", "", S65_OV_BEHAVIOR, S65_OVK_DUMMY_WRITE, 1u << 0, 0, o_rmw8, sizeof o_rmw8, NULL, "x" },
+  { "rmw_e_internal: DUMMY_WRITE", "", "", S65_OV_BEHAVIOR, S65_OVK_DUMMY_WRITE, 1u << 0, 0, o_rmw8, sizeof o_rmw8, NULL, NULL },
   { "MESENCE_WAI_ONE_FETCH", "", "", S65_OV_BEHAVIOR, S65_OVK_REPLACE, 0x1f, 0, o_wai, sizeof o_wai, "F", NULL },
   { "MESENCE_STP_FETCH_IDLE", "", "", S65_OV_BEHAVIOR, S65_OVK_REPLACE, 0x1f, 0, o_stp, sizeof o_stp, "FI", NULL },
   { "MESENCE_STP_XBA_IDLE_IRQ", "", "", S65_OV_BEHAVIOR, S65_OVK_IRQ_IDLE_AT, 0x1f, 1, o_stp_xba, sizeof o_stp_xba, NULL, "x" },
@@ -127,7 +127,7 @@ int main(void) {
   const DevExecUnit *ub = em_exec_unit(EM_DEV_SCPU, m[0]), *uf = em_exec_unit(EM_DEV_SCPU, m[1]), *um = em_exec_unit(EM_DEV_SCPU, m[2]);
   const DevCostTable *cb = em_cost_table(EM_DEV_SCPU, m[0]), *cf = em_cost_table(EM_DEV_SCPU, m[1]), *cm = em_cost_table(EM_DEV_SCPU, m[2]);
   expect(!ub->base && uf->base == ub && um->base == ub && !cb->base && cf->base == cb && cm->base == cb, "bsnes is the base");
-  expect(ub->nrules == 8 && uf->nrules == 5 && um->nrules == 12, "unit rows: bsnes 8 (3 facts, 5 cut rules), fpga 5 overrides, mesence 12 overrides");
+  expect(ub->nrules == 8 + 10 && uf->nrules == 5 && um->nrules == 11 + 5, "unit rows: bsnes 8 (3 facts, 5 cut rules) + 10 instruction-behavior rows (3 R1, 3 + 4 switches), fpga 5 overrides, mesence 11 + 5 overrides (the dummy-write override is derived from rmw_e_internal)");
   expect(cb->nrows == 37 && cf->nrows == 0 && cm->nrows == 1, "cost rows: the bus map (4 per entry x 9) and the idle step; fpga none; mesence the stopped step");
   for (unsigned r = 0; r < uf->nrules; r++) {
     const DevEmRule *x = &uf->rules[r], *base = NULL;

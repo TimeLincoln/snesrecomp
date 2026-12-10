@@ -23,6 +23,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "saveload.h"
+#include "insn_rules.h"
 
 typedef struct Interp816 Interp816;
 /* The behavior variant's entry points (spec 6.2i): chosen once at interp816_init from the behavior axis (timing_ref.h snes_behavior_ref). */
@@ -30,7 +31,7 @@ typedef struct Interp816Ops {
   const char *name;
   int (*run)(Interp816 *cpu);
   int (*replay)(Interp816 *cpu);
-  bool (*entry_ends_wait)(void);   /* the variant's I816_V(entryEndsWait): interp816_entry_ends_wait */
+  const InsnRules *rules;          /* the engine's instruction-behavior rows (insn_rules.h): the constant the variant was compiled with */
 } Interp816Ops;
 
 /* Caller-supplied memory bus. `mem` is opaque to the core. */
@@ -104,6 +105,7 @@ bool     interp816_irqOpen(const Interp816 *cpu);
  * ProcessInterrupt leaves StopState): the entry WAI's own end-of-instruction check takes leaves the CPU waiting. Read by the new core (core_scpu.c); the
  * interpreter's own step is unchanged (runPending's wake clears `waiting` in every variant). */
 bool     interp816_entry_ends_wait(Interp816 *cpu);
+const InsnRules *interp816_rules(Interp816 *cpu);   /* the rows this CPU's engine variant runs (the decoder and tests read them) */
 void     interp816_reset(Interp816 *cpu);
 void     interp816_set_brk_hook_enabled(Interp816 *cpu, bool enabled);
 void     interp816_set_idle_handler(Interp816 *cpu, void (*idle)(void *mem));

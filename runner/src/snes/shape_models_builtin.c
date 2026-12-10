@@ -150,6 +150,13 @@ static void scpu_fill_model(ShapeModel *m, ScpuView *v) {
   if (k == ~0u) abort();
   unsigned nc = 0, no = 0;
   m->dummy_write_starts = 0; m->stop_blocked = 0;
+  /* The E-mode 8-bit read-modify-write dummy write is the engine's rmw_e_internal row (insn_rules.h): the table's override of those opcodes is derived from it, not a second row. */
+  const DevEmRule *rmw;
+  if (emr_unit_find(u, SCPU_R_IR_RMW_E_INTERNAL, &rmw, NULL) && rmw->value == IR_RMW_DUMMY_WRITE) {
+    v->kinds[no][0] = 0;
+    v->ov[no++] = (S65Override){ "rmw_e_internal: DUMMY_WRITE", rmw->cite, "bsnes: the cycle between the read and the write of an 8-bit read-modify-write is an internal cycle in every mode (instructions-modify.cpp instructionBankModify8: idle())",
+                                 S65_OV_BEHAVIOR, S65_OVK_DUMMY_WRITE, 1u << 0, 0, em_scpu_ops_rmw8, sizeof em_scpu_ops_rmw8, NULL, NULL };
+  }
   for (unsigned i = 0; i < k; i++) {
     const DevEmRule *e = rs[i];
     if (e->id >= SCPU_R_CUT && e->id < SCPU_R_CUT_END) {

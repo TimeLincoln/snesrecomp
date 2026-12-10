@@ -1,10 +1,29 @@
-/* interp816_core.inc: the interpreter's shared core (spec 6.2g, 6.2i), compiled once per behavior variant. interp816.c includes it once for each variant it
- * contains, with I816_V(name) naming the function for that variant (interp816_<name>_bsnes, interp816_<name>_mesence), after the variant's behavior include
- * (interp816_behavior_<variant>.inc) has defined the functions the models differ in: adrIdx, interruptP, rmwInternal. Everything else here is common to
- * every model. The ops table (Interp816Ops, interp816.c) picks the variant at interp816_init. */
+/* interp816_core.inc: the interpreter's shared core (spec 6.2g, 6.2i), compiled once per engine. interp816.c includes it once for each variant it contains, with
+ * I816_V(name) naming the function for that variant (interp816_<name>_bsnes, interp816_<name>_mesence) and I816_RULES the engine's InsnRules (insn_rules_data.h,
+ * the S-CPU unit's rows: R1 idle rows, R3 switches) as a constant of the instance. Every engine-dependent fact here is a read of that object through the shared rule
+ * functions (insn_rules.h); nothing is typed per engine. The ops table (Interp816Ops, interp816.c) picks the variant at interp816_init. */
+
+/* (dp,X): the pointer's low and high byte (SCPU-18: the pointer address rule of emulation mode with D.l != 0 is the engine's dpx_e_ptr row). */
+static uint32_t I816_V(adrIdx)(Interp816* cpu, uint32_t* low) {
+  uint8_t adr = interp816_readOpcode(cpu);
+  if(cpu->dp & 0xff) { cpu->cyclesUsed++; interp816_idle(cpu); } // dpr not 0: 1 extra cycle
+  interp816_idle(cpu); // indexing
+  uint32_t pl, ph;
+  ir_dpx_ptr(&I816_RULES, cpu->e, cpu->dp, adr, cpu->x, &pl, &ph);
+  uint16_t pointer = interp816_readWord(cpu, pl, ph);
+  *low = (cpu->db << 16) + pointer;
+  return ((cpu->db << 16) + pointer + 1) & 0xffffff;
+}
+
+/* The internal cycle of an 8-bit read-modify-write instruction, after the read of `value` at `low` (SCPU-17): the engine's rmw_e_internal row. 16-bit RMW is not
+ * routed here (it always idles). */
+static void I816_V(rmwInternal)(Interp816* cpu, uint32_t low, uint8_t value) {
+  if(ir_rmw_dummy_write(&I816_RULES, cpu->e)) interp816_write(cpu, low, value);
+  else interp816_idle(cpu);
+}
 
 /* IRQ / NMI entry. Emulation mode (bsnes): three bytes are stacked (the program bank only when native), P goes out as the variant's
- * interruptP gives it (bsnes: the B bit, bit 4, clear), and the vector is the emulation one ($FFFA NMI, $FFFE IRQ); native mode stacks PB, PC, P and
+ * the engine's int_p row gives it (bsnes: the B bit, bit 4, clear), and the vector is the emulation one ($FFFA NMI, $FFFE IRQ); native mode stacks PB, PC, P and
  * vectors through $FFEA / $FFEE. cyclesUsed is 7 for emulation mode, 8 for native mode (the caller starts it at 7).
  * Like bsnes, the entry begins with a read of the program counter (the byte is not used; PC does not move) and an
  * internal cycle. */
@@ -13,7 +32,7 @@ static void I816_V(doInterrupt)(Interp816* cpu, bool irq) {
   interp816_idle(cpu);
   if(!cpu->e) interp816_pushByte(cpu, cpu->k);
   interp816_pushWord(cpu, cpu->pc);
-  interp816_pushByte(cpu, I816_V(interruptP)(cpu));
+  interp816_pushByte(cpu, ir_int_p(&I816_RULES, irq ? IR_INT_IRQ : IR_INT_NMI, cpu->e, interp816_getFlags(cpu)));
   if(!cpu->e) cpu->cyclesUsed++; // native mode: 1 extra cycle
   cpu->i = true;
   cpu->d = false;
@@ -205,7 +224,7 @@ static void I816_V(doOpcode)(Interp816* cpu, uint8_t opcode) {
         interp816_readOpcode(cpu);
         if(!cpu->e) interp816_pushByte(cpu, cpu->k);
         interp816_pushWord(cpu, cpu->pc);
-        interp816_pushByte(cpu, interp816_getFlags(cpu) | (cpu->e ? 0x10 : 0));
+        interp816_pushByte(cpu, ir_int_p(&I816_RULES, IR_INT_BRK, cpu->e, interp816_getFlags(cpu)));
         if(!cpu->e) cpu->cyclesUsed++; // native mode: 1 extra cycle (as COP)
         cpu->i = true;
         cpu->d = false;
@@ -226,7 +245,7 @@ static void I816_V(doOpcode)(Interp816* cpu, uint8_t opcode) {
       interp816_readOpcode(cpu);
       if(!cpu->e) interp816_pushByte(cpu, cpu->k);
       interp816_pushWord(cpu, cpu->pc);
-      interp816_pushByte(cpu, interp816_getFlags(cpu));
+      interp816_pushByte(cpu, ir_int_p(&I816_RULES, IR_INT_COP, cpu->e, interp816_getFlags(cpu)));
       if(!cpu->e) cpu->cyclesUsed++; // native mode: 1 extra cycle
       cpu->i = true;
       cpu->d = false;
@@ -1903,16 +1922,16 @@ static int I816_V(runOpcode)(Interp816* cpu) {
 #ifdef SNESRECOMP_INTERP_PROFILE
   OPCODE_HIST_BEGIN();
 #endif
-  for(int i = 0; cpu->idle && i < kIdleAfterOpcode[opcode]; i++) {
+  for(int i = 0; cpu->idle && i < I816_RULES.idle_after[opcode]; i++) {
     /* Pending now (an NMI, or an IRQ with I clear as it is before this opcode's effect): a request the caller raised
      * during the instruction's cycles. One raised before the instruction is taken instead of it (I816_V(runPending)). */
-    if(kIdleIrq[opcode] && (cpu->nmiWanted || (!cpu->i && cpu->irqWanted)))
+    if(I816_RULES.idle_irq[opcode] && ir_irq_pending(cpu->nmiWanted, cpu->i, cpu->irqWanted))
       (void)interp816_read(cpu, ((uint32_t)cpu->k << 16) | cpu->pc);
     else
       interp816_idle(cpu);
   }
   I816_V(doOpcode)(cpu, opcode);
-  for(int i = 0; cpu->idle && i < kIdleAtEnd[opcode]; i++) interp816_idle(cpu);
+  for(int i = 0; cpu->idle && i < I816_RULES.idle_end[opcode]; i++) interp816_idle(cpu);
 #ifdef SNESRECOMP_INTERP_PROFILE
   OPCODE_HIST_END(opcode);
 #endif

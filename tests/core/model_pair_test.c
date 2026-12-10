@@ -2,7 +2,7 @@
 /* A model is a (behavior, timing) pair (spec 6.2a, 6.2b, 6.2f): a model named to the core (core_scpu_init's model, CoreRunOpts.model, --model) sets both
  * axes, so the interpreter runs that model's behavior variant, the compiled module binds that variant, and the S-CPU table is
  * shape65_for_pair(behavior, timing). The program is an emulation-mode read-modify-write (INC dp, INC abs): bsnes runs an internal cycle before the
- * write, MesenCE a dummy write of the old value (mesence_model.inc MESENCE_E_RMW8_DUMMY_WRITE), so the cycle types tell the two behaviors apart.
+ * write, MesenCE a dummy write of the old value (insn_rules.h rmw_e_internal), so the cycle types tell the two behaviors apart.
  * Per model (bsnes, fpga, mesence):
  *   - core_scpu_init with the model: the interpreter's variant is the one the table's behavior model runs (bsnes for bsnes and fpga, mesence for mesence);
  *   - each step of the program: the recorded cycle types equal the table entry's, cycle by cycle;
@@ -180,6 +180,30 @@ static void test_binding(const CeModule *mod, const uint8_t *rom) {
   refused_run("stale hash", "bsnes", &st, rom, "(bsnes, bsnes)", "hash");
 }
 
+/* A module records the hash of the instruction-behavior rows it was built under (per model); it binds only under the same rows (insn-behavior.md section 3). Unchanged rows bind; a
+ * changed row (a copy of the module's record with one bit flipped: as if the unit's row had changed since the build) is refused with the reason. */
+static void test_bind_rows(const CeModule *mod) {
+  static const char *const models[] = { "bsnes", "fpga", "mesence" };
+  for (unsigned i = 0; i < 3; i++) {
+    const ShapeModel *m = shape_model_find(models[i]);
+    CorePlainBus pb; CoreBus bus; CoreScpu c;
+    CHECK(core_plain_bus_init(&pb, &bus));
+    if (!core_scpu_init(&c, &bus, m)) { CHECK(0); core_plain_bus_free(&pb); continue; }
+    char why[400] = "";
+    const int bm = ce_module_match(mod, &c, why, sizeof why);
+    CHECK(bm >= 0);
+    CHECK(mod->rules && mod->rules[bm >= 0 ? bm : 0] == ir_hash(interp816_rules(c.cpu)));
+    uint64_t mut[8]; CHECK(mod->nmodel <= 8);
+    memcpy(mut, mod->rules, mod->nmodel * sizeof mut[0]);
+    if (bm >= 0) mut[bm] ^= 1;
+    CeModule m2 = *mod; m2.rules = mut;
+    CHECK(bm >= 0 && ce_module_match(&m2, &c, why, sizeof why) == -1 && strstr(why, "instruction-behavior rows"));
+    m2.rules = NULL;
+    CHECK(ce_module_match(&m2, &c, why, sizeof why) == -1);
+    core_plain_bus_free(&pb);
+  }
+}
+
 int main(void) {
   static const char *const models[] = { "bsnes", "fpga", "mesence" };
   const char *before = getenv("SNESRECOMP_EXEC_MODEL");
@@ -191,6 +215,7 @@ int main(void) {
   CHECK(mod != NULL);
   if (mod) {
     test_binding(mod, rom);
+    test_bind_rows(mod);
     /* a state loaded under another pair: the run switches to the state's pair (its tables, interpreter variant, the module bound again) and equals
      * the run that stayed under it (spec I10, 6.14, §13 Q2) */
     state_pair_switch("(fpga, fpga) state", "fpga", "fpga", "fpga", "bsnes", mod, rom, ROM_SIZE, 3, 2, 3);

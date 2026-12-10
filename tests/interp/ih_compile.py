@@ -20,12 +20,19 @@ import synth                                                    # noqa: E402
 WINDOW = 0x808000
 fdir = os.path.join(os.path.dirname(os.path.abspath(out)), "facts")
 ftxt = os.path.join(fdir, "shape65_facts.txt")
+import hashlib                                                  # noqa: E402
+# the cache is keyed on the sources of the rows (the unit's instruction-behavior rows, the tool that dumps them): a changed row builds the facts again
+_key = hashlib.sha256(b"".join(open(os.path.join(root, p), "rb").read() for p in (
+    "runner/src/snes/insn_rules.h", "runner/src/snes/insn_rules_data.h", "runner/src/snes/em_scpu.h", "recompiler/newcore/shape65_facts.c"))).hexdigest()
+fkey = os.path.join(fdir, "rows.key")
 try:
-    facts = sf.parse(open(ftxt).read()) if os.path.isfile(ftxt) else None
+    facts = sf.parse(open(ftxt).read()) if os.path.isfile(ftxt) and os.path.isfile(fkey) and open(fkey).read() == _key else None
 except ValueError:      # facts from an older tool (no PAIR rows): built again
     facts = None
 if facts is None:
     facts = sf.build(out_dir=fdir, root=root)
+    with open(fkey, "w") as fh:
+        fh.write(_key)
 with open(os.path.join(out, "rom.bin"), "rb") as fh:
     win = fh.read()
 rom = synth.lorom({0x8000: win}, reset=pc24 & 0xFFFF if (pc24 >> 16) == 0 else 0x8000)

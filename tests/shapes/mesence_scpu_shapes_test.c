@@ -103,7 +103,7 @@ int main(void) {
     expect(o->name && o->cite && o->bsnes && (o->axis == S65_OV_BEHAVIOR || o->axis == S65_OV_TIMING), "override %u names itself, cites MesenCE, says what bsnes does, has an axis", i);
     expect(strstr(o->cite, "Snes"), "override %s cites a MesenCE file", o->name);
   }
-  expect(me->insn_overrides[0].needs && me->insn_overrides[3].needs && !me->insn_overrides[1].needs, "interpreter-dependent overrides say what they need");
+  expect(!me->insn_overrides[0].needs && me->insn_overrides[3].needs && !me->insn_overrides[1].needs, "interpreter-dependent overrides say what they need (the dummy write is the interpreter's own: no needs)");
 
   /* (E) the bsnes table is untouched; fpga re-pinned 2026-12-09 (was 0x198a531e4030c7c2) for FPGA_WAI_THREE_INTERNALS (user decision) */
   expect(shape65_hash(tb) == 0xd43f0132abef46e1ull && shape65_hash(tf) == 0x758ab88619279621ull, "bsnes %016llx fpga %016llx unchanged", (unsigned long long)shape65_hash(tb), (unsigned long long)shape65_hash(tf));
