@@ -580,9 +580,6 @@ static uint32_t interp816_adrImm(Interp816* cpu, uint32_t* low, bool xFlag) {
   return high;
 }
 
-/* Direct-page byte n of the original 6502 modes: the shared rule (insn_rules.h ir_dpadr). */
-static inline uint32_t interp816_dpAdr(const Interp816* cpu, uint32_t n) { return ir_dpadr(cpu->e, cpu->dp, n); }
-
 /* A mode's program (insn_rules.h R2) carried out on the bus: the operand bytes are fetched, the internal cycles taken, the pointer read, the target's low address left in *low and its
  * high address returned (a mode with no target, (a,X) for JMP and JSR, leaves the pointer it read in *low). The conditions and address rules are the shared ir_cond / ir_addr; `prog` is a
  * constant of the engine's compiled instance (I816_RULES), so the loop unrolls to the mode's straight-line code. dpx: the engine's dpx_e_ptr row. */
@@ -620,34 +617,9 @@ done:
 /* ---- The cycles of the instruction about to run, known before it runs (interp816_decodeStart) ----
  * What the producer of the S-CPU's queue needs at an instruction's START (designs/interpreter-queue.md): the dynamic extras that
  * pick the instruction's cycle shape (aot_cycle_shapes: D.l != 0, an index crossing a page, a taken branch) and the bus addresses
- * of its data and stack accesses, from the registers and the operand bytes alone. Pointers (dp), [dp] (sr),y ... are read
- * through the caller's peek, which has no side effects; a byte it cannot give declines the instruction. The address rules are
- * the interp816_adr* functions above (they share interp816_dpAdr), and a test runs every opcode against interp816's own bus
- * cycles on random state (tests/interp816/decode_start_test.c). */
-enum {
-  D_NONE, D_DECLINE, D_R, D_MV, D_DP, D_DPX, D_DPY, D_IDP, D_IDX, D_IDY, D_IDL, D_ILY, D_ISY, D_SR, D_ABS, D_ABX, D_ABY, D_ABL,
-  D_ALX, D_IND, D_IAX, D_IAL, D_PEI, D_JSR, D_JSL, D_JSRIAX, D_RTI, D_RTL, D_PUSH1, D_PUSHN2, D_PULL1, D_PULLN1, D_PULLN2,
-  D_PULL2, D_PHM, D_PHX, D_PLM, D_PLX
-};
-static const uint8_t s_decodeClass[256] = {
-  D_DECLINE, D_IDX, D_DECLINE, D_SR, D_DP, D_DP, D_DP, D_IDL, D_PUSH1, D_NONE, D_NONE, D_PUSHN2, D_ABS, D_ABS, D_ABS, D_ABL,
-  D_R, D_IDY, D_IDP, D_ISY, D_DP, D_DPX, D_DPX, D_ILY, D_NONE, D_ABY, D_NONE, D_NONE, D_ABS, D_ABX, D_ABX, D_ALX,
-  D_JSR, D_IDX, D_JSL, D_SR, D_DP, D_DP, D_DP, D_IDL, D_PULL1, D_NONE, D_NONE, D_PULLN2, D_ABS, D_ABS, D_ABS, D_ABL,
-  D_R, D_IDY, D_IDP, D_ISY, D_DPX, D_DPX, D_DPX, D_ILY, D_NONE, D_ABY, D_NONE, D_NONE, D_ABX, D_ABX, D_ABX, D_ALX,
-  D_RTI, D_IDX, D_NONE, D_SR, D_MV, D_DP, D_DP, D_IDL, D_PHM, D_NONE, D_NONE, D_PUSH1, D_NONE, D_ABS, D_ABS, D_ABL,
-  D_R, D_IDY, D_IDP, D_ISY, D_MV, D_DPX, D_DPX, D_ILY, D_NONE, D_ABY, D_PHX, D_NONE, D_NONE, D_ABX, D_ABX, D_ALX,
-  D_PULL2, D_IDX, D_PUSHN2, D_SR, D_DP, D_DP, D_DP, D_IDL, D_PLM, D_NONE, D_NONE, D_RTL, D_IND, D_ABS, D_ABS, D_ABL,
-  D_R, D_IDY, D_IDP, D_ISY, D_DPX, D_DPX, D_DPX, D_ILY, D_NONE, D_ABY, D_PLX, D_NONE, D_IAX, D_ABX, D_ABX, D_ALX,
-  D_R, D_IDX, D_NONE, D_SR, D_DP, D_DP, D_DP, D_IDL, D_NONE, D_NONE, D_NONE, D_PUSH1, D_ABS, D_ABS, D_ABS, D_ABL,
-  D_R, D_IDY, D_IDP, D_ISY, D_DPX, D_DPX, D_DPY, D_ILY, D_NONE, D_ABY, D_NONE, D_NONE, D_ABS, D_ABX, D_ABX, D_ALX,
-  D_NONE, D_IDX, D_NONE, D_SR, D_DP, D_DP, D_DP, D_IDL, D_NONE, D_NONE, D_NONE, D_PULLN1, D_ABS, D_ABS, D_ABS, D_ABL,
-  D_R, D_IDY, D_IDP, D_ISY, D_DPX, D_DPX, D_DPY, D_ILY, D_NONE, D_ABY, D_NONE, D_NONE, D_ABX, D_ABX, D_ABY, D_ALX,
-  D_NONE, D_IDX, D_NONE, D_SR, D_DP, D_DP, D_DP, D_IDL, D_NONE, D_NONE, D_NONE, D_DECLINE, D_ABS, D_ABS, D_ABS, D_ABL,
-  D_R, D_IDY, D_IDP, D_ISY, D_PEI, D_DPX, D_DPX, D_ILY, D_NONE, D_ABY, D_PHX, D_DECLINE, D_IAL, D_ABX, D_ABX, D_ALX,
-  D_NONE, D_IDX, D_NONE, D_SR, D_DP, D_DP, D_DP, D_IDL, D_NONE, D_NONE, D_NONE, D_NONE, D_ABS, D_ABS, D_ABS, D_ABL,
-  D_R, D_IDY, D_IDP, D_ISY, D_PUSHN2, D_DPX, D_DPX, D_ILY, D_NONE, D_ABY, D_PLX, D_NONE, D_JSRIAX, D_ABX, D_ABX, D_ALX,
-};
-
+ * of its data and stack accesses, from the registers and the operand bytes alone. It runs the SAME mode program the interpreter runs (insn_rules.h R2, the engine's rows) with a
+ * peek in place of the bus: the conditions give the extras, the address rules the addresses. Pointers (dp), [dp], (sr),y ... are read through the caller's peek, which has no
+ * side effects; a byte it cannot give declines the instruction. tests/interp816/decode_start_test.c runs every opcode against interp816's own bus cycles on random state. */
 typedef struct { const Interp816 *c; Interp816PeekFn peek; void *ctx; Interp816Decode *d; uint16_t s; } DecodeCtx;
 static bool decode_byte(const DecodeCtx *x, unsigned i, uint8_t *v) {
   return x->peek(x->ctx, ((uint32_t)x->c->k << 16) | (uint16_t)(x->c->pc + i), v);
@@ -658,156 +630,77 @@ static bool decode_peek16(const DecodeCtx *x, uint32_t lo, uint32_t hi, uint16_t
   *v = (uint16_t)(l | (h << 8));
   return true;
 }
-/* stack accesses: a push writes at S then lowers it, a pull raises it then reads; the original 6502 forms keep S in page 1 in
- * emulation mode at each step, the 65816 additions (n) only when the instruction ends (interp816_stackFixE) */
-static void decode_stack(DecodeCtx *x, bool pull, bool native) {
-  uint16_t *s = &x->s;
-  const bool wrap = x->c->e && !native;
-  if (pull) { (*s)++; if (wrap) *s = (uint16_t)((*s & 0xff) | 0x100); x->d->stack[x->d->n_stack++].lo = *s; }
-  else { x->d->stack[x->d->n_stack++].lo = *s; (*s)--; if (wrap) *s = (uint16_t)((*s & 0xff) | 0x100); }
-}
 
 bool interp816_decodeStart(const Interp816 *c, Interp816PeekFn peek, void *ctx, uint8_t *opcode, Interp816Decode *d) {
   DecodeCtx x = { c, peek, ctx, d, c->sp };
-  uint8_t op, b0 = 0, b1 = 0, b2 = 0;
+  uint8_t op;
   memset(d, 0, sizeof *d);
   if (!decode_byte(&x, 0, &op)) return false;
   *opcode = op;
-  const unsigned cls = s_decodeClass[op];
-  if (cls == D_DECLINE) return false;
-  const uint32_t db = (uint32_t)c->db << 16;
-  const bool dl = (c->dp & 0xff) != 0;
+  const InsnRules *r = interp816_rules_of(c);
+  const IrProg *p = &r->prog[r->op_mode[op]];
+  const IrRegs g = { c->dp, c->sp, c->x, c->y, (uint16_t)(c->pc + 2u), c->db, c->k, c->e, c->mf, c->xf };   /* pc: the next instruction of a short branch */
+  uint32_t opnd = 0, cur = 0;
   Interp816Access t = { 0, 0 };   /* the target of the addressing mode, where the instruction has one */
   bool has_t = false;
   unsigned np = 0;               /* pointer reads before the target */
-#define NEED(n) do { if ((n) >= 1 && !decode_byte(&x, 1, &b0)) return false; if ((n) >= 2 && !decode_byte(&x, 2, &b1)) return false; \
-                     if ((n) >= 3 && !decode_byte(&x, 3, &b2)) return false; } while (0)
-  switch (cls) {
-  case D_NONE: break;
-  case D_R: {
-    bool take;
-    switch (op) {
-      case 0x10: take = !c->n; break; case 0x30: take = c->n; break;
-      case 0x50: take = !c->v; break; case 0x70: take = c->v; break;
-      case 0x90: take = !c->c; break; case 0xb0: take = c->c; break;
-      case 0xd0: take = !c->z; break; case 0xf0: take = c->z; break;
-      default: take = true; break;
+  for (unsigned i = 0; i < IR_MAXSTEPS && p->step[i].kind; i++) {
+    const IrStep s = p->step[i];
+    switch (s.kind) {
+    case IR_K_DECLINE: return false;
+    case IR_K_OPERAND: {
+      uint8_t b[3] = { 0, 0, 0 };
+      for (unsigned k = 0; k < s.arg; k++) if (!decode_byte(&x, 1 + k, &b[k])) return false;
+      opnd = cur = (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16;
+      break;
     }
-    if (take) {
-      d->extras |= INTERP816_X_TAKEN;
-      /* emulation mode: a taken branch onto another page costs one more cycle (INTERP816_X_CROSS) */
-      NEED(1);
-      if (c->e && (uint8_t)((uint16_t)(c->pc + 2u) >> 8) != (uint8_t)((uint16_t)(c->pc + 2u + (int8_t)b0) >> 8)) d->extras |= INTERP816_X_CROSS;
+    case IR_K_IDLE:   /* the extras the conditions stand for (every CYC step has an IDLE step of the same condition) */
+      if (s.cond == IR_C_DL) { if (ir_cond(IR_C_DL, &g, cur)) d->extras |= INTERP816_X_DL; }
+      else if (ir_cross(s.cond, &g, cur)) d->extras |= INTERP816_X_CROSS;
+      break;
+    case IR_K_PTR: case IR_K_PTRX: {
+      const unsigned dpx = r->dpx_e_ptr;
+      Interp816Access *a = &d->data[np++];
+      if (s.arg == 1) { a->lo = ir_addr(s.rule, dpx, &g, opnd, 0); break; }   /* an access with a single address (a block move's bank:index) */
+      a->lo = ir_addr(s.rule, dpx, &g, opnd, 0); a->hi = ir_addr(s.rule, dpx, &g, opnd, 1);
+      if (s.arg == 3) d->data[np++].lo = ir_addr(s.rule, dpx, &g, opnd, 2);
+      if (s.kind == IR_K_PTR) {   /* the pointer's value forms the target's base */
+        uint16_t v; uint8_t pb = 0;
+        if (!decode_peek16(&x, a->lo, a->hi, &v)) return false;
+        if (s.arg == 3 && !peek(ctx, d->data[np - 1].lo, &pb)) return false;
+        cur = v | (uint32_t)pb << 16;
+      }
+      break;
     }
-    break;
-  }
-  case D_MV: NEED(2); d->data[0].lo = ((uint32_t)b1 << 16) | c->x; d->data[1].lo = ((uint32_t)b0 << 16) | c->y; np = 2; break;
-  case D_DP: case D_PEI: NEED(1); if (dl) d->extras |= INTERP816_X_DL;
-    t.lo = (c->dp + b0) & 0xffffu; t.hi = (c->dp + b0 + 1u) & 0xffffu; has_t = true; break;
-  case D_DPX: NEED(1); if (dl) d->extras |= INTERP816_X_DL;
-    t.lo = interp816_dpAdr(c, b0 + c->x); t.hi = interp816_dpAdr(c, b0 + c->x + 1u); has_t = true; break;
-  case D_DPY: NEED(1); if (dl) d->extras |= INTERP816_X_DL;
-    t.lo = interp816_dpAdr(c, b0 + c->y); t.hi = interp816_dpAdr(c, b0 + c->y + 1u); has_t = true; break;
-  case D_IDP: case D_IDY: {
-    NEED(1); if (dl) d->extras |= INTERP816_X_DL;
-    uint16_t p;
-    d->data[0].lo = interp816_dpAdr(c, b0); d->data[0].hi = interp816_dpAdr(c, b0 + 1u);
-    if (!decode_peek16(&x, d->data[0].lo, d->data[0].hi, &p)) return false;
-    np = 1; has_t = true;
-    if (cls == D_IDP) { t.lo = db + p; t.hi = (db + p + 1) & 0xffffff; }
-    else {
-      if ((p >> 8) != (unsigned)((p + c->y) >> 8)) d->extras |= INTERP816_X_CROSS;
-      t.lo = (db + p + c->y) & 0xffffff; t.hi = (db + p + c->y + 1) & 0xffffff;
+    case IR_K_TGT:
+      t.lo = ir_addr(s.rule, r->dpx_e_ptr, &g, cur, 0); t.hi = ir_addr(s.rule, r->dpx_e_ptr, &g, cur, 1); has_t = true;
+      break;
+    case IR_K_BRANCH: {
+      bool take;
+      switch (op) {
+        case 0x10: take = !c->n; break; case 0x30: take = c->n; break;
+        case 0x50: take = !c->v; break; case 0x70: take = c->v; break;
+        case 0x90: take = !c->c; break; case 0xb0: take = c->c; break;
+        case 0xd0: take = !c->z; break; case 0xf0: take = c->z; break;
+        default: take = true; break;
+      }
+      if (take) {
+        uint8_t b0;
+        d->extras |= INTERP816_X_TAKEN;
+        if (!decode_byte(&x, 1, &b0)) return false;
+        if (ir_cond(s.cond, &g, b0)) d->extras |= INTERP816_X_CROSS;   /* emulation mode: a taken branch onto another page costs one more cycle */
+      }
+      break;
     }
-    break;
+    case IR_K_PUSH: case IR_K_PULL:   /* the stack accesses, in program order */
+      if (ir_cond(s.cond, &g, 0)) d->stack[d->n_stack++].lo = s.kind == IR_K_PULL ? ir_stack_pull(c->e, s.arg == IR_ST_NATIVE, &x.s) : ir_stack_push(c->e, s.arg == IR_ST_NATIVE, &x.s);
+      break;
+    default: break;
+    }
   }
-  case D_IDX: {
-    NEED(1); if (dl) d->extras |= INTERP816_X_DL;
-    uint32_t pl, ph;
-    ir_dpx_ptr(interp816_rules_of(c), c->e, c->dp, b0, c->x, &pl, &ph);   /* the engine's pointer rule (SCPU-18), the one the interpreter runs */
-    uint16_t p;
-    d->data[0].lo = pl; d->data[0].hi = ph;
-    if (!decode_peek16(&x, pl, ph, &p)) return false;
-    np = 1; has_t = true;
-    t.lo = db + p; t.hi = (db + p + 1) & 0xffffff;
-    break;
-  }
-  case D_IDL: case D_ILY: {
-    NEED(1); if (dl) d->extras |= INTERP816_X_DL;
-    uint16_t p; uint8_t pb;
-    d->data[0].lo = (c->dp + b0) & 0xffff; d->data[0].hi = (c->dp + b0 + 1) & 0xffff;
-    d->data[1].lo = (c->dp + b0 + 2) & 0xffff;
-    if (!decode_peek16(&x, d->data[0].lo, d->data[0].hi, &p) || !peek(ctx, d->data[1].lo, &pb)) return false;
-    const uint32_t ptr = p | ((uint32_t)pb << 16), y = cls == D_ILY ? c->y : 0u;
-    np = 2; has_t = true;
-    t.lo = (ptr + y) & 0xffffff; t.hi = (ptr + y + 1) & 0xffffff;
-    break;
-  }
-  case D_SR: NEED(1); t.lo = (c->sp + b0) & 0xffff; t.hi = (c->sp + b0 + 1) & 0xffff; has_t = true; break;
-  case D_ISY: {
-    NEED(1);
-    uint16_t p;
-    d->data[0].lo = (c->sp + b0) & 0xffff; d->data[0].hi = (c->sp + b0 + 1) & 0xffff;
-    if (!decode_peek16(&x, d->data[0].lo, d->data[0].hi, &p)) return false;
-    np = 1; has_t = true;
-    t.lo = (db + p + c->y) & 0xffffff; t.hi = (db + p + c->y + 1) & 0xffffff;
-    break;
-  }
-  case D_ABS: case D_ABX: case D_ABY: {
-    NEED(2);
-    const uint16_t a = (uint16_t)(b0 | (b1 << 8));
-    const unsigned idx = cls == D_ABX ? c->x : cls == D_ABY ? c->y : 0u;
-    if (cls != D_ABS && (a >> 8) != (unsigned)((a + idx) >> 8)) d->extras |= INTERP816_X_CROSS;
-    t.lo = (db + a + idx) & 0xffffff; t.hi = (db + a + idx + 1) & 0xffffff; has_t = true;
-    break;
-  }
-  case D_ABL: case D_ALX: {
-    NEED(3);
-    const uint32_t a = b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16), idx = cls == D_ALX ? c->x : 0u;
-    t.lo = (a + idx) & 0xffffff; t.hi = (a + idx + 1) & 0xffffff; has_t = true;
-    break;
-  }
-  case D_IND: case D_IAL: {
-    NEED(2);
-    const uint16_t a = (uint16_t)(b0 | (b1 << 8));
-    d->data[0].lo = a; d->data[0].hi = (a + 1) & 0xffff; np = 1;
-    if (cls == D_IAL) { d->data[1].lo = (a + 2) & 0xffff; np = 2; }
-    break;
-  }
-  case D_IAX: case D_JSRIAX: {
-    NEED(2);
-    const uint16_t a = (uint16_t)(b0 | (b1 << 8));
-    d->data[0].lo = ((uint32_t)c->k << 16) | ((a + c->x) & 0xffff); d->data[0].hi = ((uint32_t)c->k << 16) | ((a + c->x + 1) & 0xffff);
-    np = 1;
-    break;
-  }
-  default: break;
-  }
-#undef NEED
   /* the data accesses after the pointers all touch the target (a read-modify-write reads then writes it) */
   if (has_t) for (unsigned i = np; i < INTERP816_DECODE_DATA; i++) d->data[i] = t;
   d->n_ptr = (uint8_t)np;
-  switch (cls) {   /* the stack accesses, in program order */
-  case D_PUSH1: decode_stack(&x, false, false); break;
-  case D_PUSHN2: decode_stack(&x, false, true); decode_stack(&x, false, true); break;
-  case D_PULL1: decode_stack(&x, true, false); break;
-  case D_PULLN1: decode_stack(&x, true, true); break;
-  case D_PULLN2: decode_stack(&x, true, true); decode_stack(&x, true, true); break;
-  case D_PULL2: decode_stack(&x, true, false); decode_stack(&x, true, false); break;
-  case D_JSR: decode_stack(&x, false, false); decode_stack(&x, false, false); break;
-  case D_JSL: decode_stack(&x, false, true); decode_stack(&x, false, true); decode_stack(&x, false, true); break;
-  case D_JSRIAX: decode_stack(&x, false, true); decode_stack(&x, false, true); break;
-  case D_PEI: decode_stack(&x, false, true); decode_stack(&x, false, true); break;
-  case D_RTL: decode_stack(&x, true, true); decode_stack(&x, true, true); decode_stack(&x, true, true); break;
-  case D_RTI: decode_stack(&x, true, false); decode_stack(&x, true, false); decode_stack(&x, true, false);
-              if (!c->e) decode_stack(&x, true, false);
-              break;
-  case D_PHM: decode_stack(&x, false, false); if (!c->mf) decode_stack(&x, false, false); break;
-  case D_PHX: decode_stack(&x, false, false); if (!c->xf) decode_stack(&x, false, false); break;
-  case D_PLM: decode_stack(&x, true, false); if (!c->mf) decode_stack(&x, true, false); break;
-  case D_PLX: decode_stack(&x, true, false); if (!c->xf) decode_stack(&x, true, false); break;
-  default: break;
-  }
   return true;
 }
 
