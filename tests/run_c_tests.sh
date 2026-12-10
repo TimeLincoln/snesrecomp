@@ -1052,7 +1052,7 @@ for t in scpu scpu_wait bridge bridge_irq bridge_cycles block_fastrom idle_varia
     "$OUT/core_${t}_test"
 done
 # the plain board (core_board): the S-CPU wrapper on WRAM, the cart leaf and the I/O registers; the leaves come from the runner library; video: the host video (core_video); input: the host's controllers (core_run_set_input)
-for t in board ppu irq apu apu_phase reset_entry state halt_predict halt_effects halt_slot run video input reftrace audio sa1 sa1_dev sa1_wrapper sa1_read; do
+for t in board ppu irq apu apu_phase reset_entry refresh_cycle state halt_predict halt_effects halt_slot run video input reftrace audio sa1 sa1_dev sa1_wrapper sa1_read; do
     "$CC" -ffunction-sections -fdata-sections $CORE_CFLAGS -I "$ROOT/runner/src" -I "$ROOT/tests/dma" "$ROOT/tests/core/${t}_test.c" "$CORE_SRC"/core_*.c \
         "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" \
         "$SHP/shape_registry.c" "$SHP/dma_shape.c" "$SHP/scpu_dma_shapes.c" "$SHP/halt_shapes.c" "$SHP/bus_timing.c" "$SHP/dev_shape.c" "$SHP/scpu_timing.c" "$SHP/apu_timing.c" \

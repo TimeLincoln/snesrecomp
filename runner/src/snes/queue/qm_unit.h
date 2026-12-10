@@ -23,6 +23,8 @@ typedef struct QmUnit {
   uint32_t prev_cycle_len;/* clocks of the last bus cycle of the unit published just before (0 = unknown): edge rows with QM_EDGE_PREV_CYCLE need it */
   uint32_t lock_at[8];   /* body offsets where a halt flagged QM_F_LOCKS_START landed in this unit (the cycle starting there is locked); cleared by place */
   uint8_t nlock;
+  uint8_t nin;           /* halts flagged QM_F_IN_CYCLE inserted into this unit: body offset and length (an interrupt sample before them does not move) */
+  uint32_t in_at[8], in_len[8];
   uint32_t cut_mask;     /* TODO(inventory): bit per event class the unit may be cut by (what can cut a DMA); not read by shared code yet */
 } QmUnit;
 

@@ -238,7 +238,12 @@ static int session_build(CoreRunSession *ss, const ShapeModel *bm, const ShapeMo
   if (keep) setenv("SNESRECOMP_BEHAVIOR", keep, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
   free(keep);
   const int scpu_ok = board_ok && (bm ? core_scpu_init_pair(c, &b->bus, bm, tm) : core_scpu_init(c, &b->bus, o->model ? tm : NULL));
-  if (scpu_ok && ss->rt) { core_reftrace_wrap_bus(ss->rt, &c->bus); c->trace = ss->rt; }   /* V records on the S-CPU's bus, C and X at its step ends */
+  if (scpu_ok && ss->rt) {
+    core_reftrace_wrap_bus(ss->rt, &c->bus); c->trace = ss->rt;   /* V records on the S-CPU's bus, C and X at its step ends */
+    uint64_t in_cycle = 0;   /* the halts the run's rules count into a cycle (the model that places the halts: the board's) */
+    for (unsigned k = 0; k < c->model->nrules; k++) if (shape_model_halt_in_cycle(c->model, c->model->rules[k].event_kind)) in_cycle |= QM_EVENT_BIT(c->model->rules[k].event_kind);
+    core_reftrace_in_cycle(ss->rt, in_cycle);
+  }   /* V records on the S-CPU's bus, C and X at its step ends */
   if (!scpu_ok || !core_ppu_init(p, tm) || !core_apu_init_pair(a, (DevRef)shape_ref_parse(tm->name, SHAPE_REF_BSNES), (DevRef)shape_ref_parse(be->name, SHAPE_REF_BSNES))
       || (w && !core_sa1_init_pair(w, b->cart->sa1, &c->log, shape65_behavior(c->table), tm))) {
     snprintf(r->fail, sizeof r->fail, "the board could not be built%s%s", s_failed ? ": " : "", s_fail);

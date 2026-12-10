@@ -28,6 +28,7 @@ struct CoreRefTrace {
   RefStep *steps; size_t nsteps, next; uint16_t held[4]; int have_input, port2_none;
   const char *wram, *sram, *iram;
   int anchored;                            /* records start at the anchor */
+  uint64_t in_cycle;                       /* QM_EVENT_BIT mask of the halts counted into the cycle they end (core_reftrace_in_cycle) */
 };
 
 static void line(CoreRefTrace *t, int s, const char *b, int n) {
@@ -109,6 +110,7 @@ void core_reftrace_free(CoreRefTrace *t) {
   free(t->steps); free(t);
 }
 static void drain(CoreRefTrace *t);
+void core_reftrace_in_cycle(CoreRefTrace *t, uint64_t kinds) { t->in_cycle = kinds; }
 void core_reftrace_anchor(CoreRefTrace *t, Interp816 *cpu, unsigned v, unsigned h) {
   drain(t);   /* the entry's cycles: dropped (line() is off until here) */
   t->pend = 0; t->first = 1; t->anchored = 1;
@@ -179,6 +181,8 @@ static void flush(CoreRefTrace *t) {
 }
 static void log_entry(CoreRefTrace *t, const QmEntry *e) {
   if (e->kind != QM_UNIT_INSN) {
+    /* a halt that is part of the cycle in progress or just ended (it starts at that cycle's end so far): the record runs to its end */
+    if (t->pend && e->kind >= 0x80u && e->kind < 0xc0u && (t->in_cycle & QM_EVENT_BIT(e->kind)) && e->start == t->pe_end) { t->pe_end += e->length; return; }
     if (e->kind == QM_EVENT_WAIT) fprintf(t->dig, "H wait laps skipped at %llu: not comparable record by record\n", (unsigned long long)e->start);
     return;   /* halts (DMA, HDMA, refresh) fall in the gaps; nothing else is a bus cycle */
   }
