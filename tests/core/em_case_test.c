@@ -24,6 +24,7 @@ static const struct { const char *probe, *rom, *golden; unsigned fields; } k_cas
   { "sa1_dma_mar", "tests/core/em_cases/sa1_dma_mar/probe.sfc", "tests/core/em_cases/sa1_dma_mar/golden.dig", 6 },
   { "irq_read_sampled", "tests/core/em_cases/irq_read_sampled/probe.sfc", "tests/core/em_cases/irq_read_sampled/golden.dig", 6 },
   { "sa1_irq_poll", "tests/core/em_cases/sa1_irq_poll/probe.sfc", "tests/core/em_cases/sa1_irq_poll/golden.dig", 20 },
+  { "dma_wait_cycle", "tests/core/em_cases/dma_wait_cycle/probe.sfc", "tests/core/em_cases/dma_wait_cycle/golden.dig", 4 },
   { "sa1_sync_points", "tests/core/em_cases/sa1_sync_points/probe.sfc", "tests/core/em_cases/sa1_sync_points/golden.dig", 6 },   /* structural: no row (bsnes-only conflict walk) */
   { "sa1_vector_override", "tests/core/em_cases/sa1_vector_override/probe.sfc", "tests/core/em_cases/sa1_vector_override/golden.dig", 3 },
 };
