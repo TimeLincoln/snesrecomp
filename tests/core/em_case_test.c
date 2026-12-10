@@ -28,6 +28,7 @@ static const struct { const char *probe, *rom, *golden; unsigned fields; const c
   { "halt_age_prefix", "tests/core/em_cases/halt_age_prefix/probe.sfc", "tests/core/em_cases/halt_age_prefix/golden.dig", 4, NULL },
   { "pad_dpad", "tests/core/em_cases/pad_dpad/probe.sfc", "tests/core/em_cases/pad_dpad/golden.dig", 9, "tests/core/em_cases/pad_dpad/input.txt" },
   { "sa1_sync_points", "tests/core/em_cases/sa1_sync_points/probe.sfc", "tests/core/em_cases/sa1_sync_points/golden.dig", 6, NULL },   /* structural: no row (bsnes-only conflict walk) */
+  { "mosaic_counter", "tests/core/em_cases/mosaic_counter/probe.sfc", "tests/core/em_cases/mosaic_counter/golden.dig", 8, NULL },   /* structural: no row (the PPU leaf's mosaic counter) */
   { "sa1_vector_override", "tests/core/em_cases/sa1_vector_override/probe.sfc", "tests/core/em_cases/sa1_vector_override/golden.dig", 3, NULL },
 };
 enum { NCASES = sizeof k_cases / sizeof k_cases[0] };
@@ -94,7 +95,7 @@ int main(void) {
       seen[c]++;
     }
   }
-  for (unsigned c = 0; c < NCASES; c++) { CHECK(seen[c] == 1 || (seen[c] == 0 && !strcmp(k_cases[c].probe, "sa1_sync_points"))); run_case(c); }
+  for (unsigned c = 0; c < NCASES; c++) { CHECK(seen[c] == 1 || (seen[c] == 0 && (!strcmp(k_cases[c].probe, "sa1_sync_points") || !strcmp(k_cases[c].probe, "mosaic_counter")))); run_case(c); }
   if (g_fail) { fprintf(stderr, "em_case_test: %d failures\n", g_fail); return 1; }
   printf("em_case_test: ok (%u cases)\n", (unsigned)NCASES);
   return 0;
