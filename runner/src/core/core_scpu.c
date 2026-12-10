@@ -553,6 +553,9 @@ static void check_access_clocks(CoreScpu *c, size_t first) {
       again = 0;
       for (size_t i = first; i < c->log.count; i++) { const QmEntry *e = &c->log.e[i]; if (e->kind >= QM_EVENT_FIRST && e->start == got && e->length) { got = e->start + e->length; again = 1; break; } }
     }
+    /* a halt before the last write's access that the scheduler places after the unit (a refresh due at the unit's end): not in the log yet, the access follows it */
+    for (unsigned i = 0; i < c->npred && got != c->acc[a].clock; i++)
+      if (!c->pred[i].placed && c->pred[i].edge == qm_unit_end(&c->unit.insn.unit) && got + c->pred[i].len == c->acc[a].clock) got = c->acc[a].clock;
     if (got != c->acc[a].clock) core_fail("S-CPU: an access clock differs from the published log");
   }
 }
