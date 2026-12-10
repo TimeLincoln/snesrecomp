@@ -80,8 +80,9 @@ static void fixE(void) { if (R.e) R.sp = (R.sp & 0xff) | 0x100; }
 
 static uint8_t rdDirect(uint32_t a) { if (R.e && !(R.dp & 0xff)) return xrd(R.dp | (a & 0xff)); return xrd((R.dp + a) & 0xffff); }
 static void wrDirect(uint32_t a, uint8_t v) { if (R.e && !(R.dp & 0xff)) { xwr(R.dp | (a & 0xff), v); return; } xwr((R.dp + a) & 0xffff, v); }
+/* (dp,X) pointer byte: bsnes v115 wdc65816/memory.cpp:52-55 readDirect(U.l + X.w + off) (instructions-read.cpp:68-69): E-mode with D.l == 0 wraps in the page, every other
+ * case (E-mode with D.l != 0 included) is the 16-bit sum D + operand + X + off */
 static uint8_t rdDirectX(uint32_t a, uint32_t off) {
-    if (R.e && (R.dp & 0xff)) return xrd((((uint32_t)R.dp + a) & 0xffff00u) | (((uint32_t)R.dp + a + off) & 0xff));
     return rdDirect(a + off);
 }
 static uint8_t rdDirectN(uint32_t a) { return xrd((R.dp + a) & 0xffff); }

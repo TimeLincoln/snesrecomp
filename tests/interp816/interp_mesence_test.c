@@ -231,8 +231,9 @@ static void test_idx(void) {
         hi = mc_dir(true, c->dp, (uint16_t)(off + 1));
         if ((c->dp & 0xff) != 0 && (hi & 0xff) == 0) hi = (uint16_t)(hi - 0x100);
       } else {
-        /* bsnes: with D.l != 0 the sum is not cut to 16 bits, the page of the low byte is kept for the high byte */
-        if (c->dp & 0xff) { const uint32_t sum = (uint32_t)c->dp + adr + c->x; lo = sum & 0xffffffu; hi = (sum & 0xffff00u) | ((sum + 1) & 0xff); }
+        /* bsnes v115 wdc65816/memory.cpp:52-55 readDirect (called as readDirect(U.l + X.w + 0 / + 1), instructions-read.cpp:68-69): with D.l != 0 each byte is at the
+         * 16-bit sum D + operand + X (+1): no page wrap of the high byte, no bank-1 carry */
+        if (c->dp & 0xff) { const uint32_t sum = (uint32_t)c->dp + adr + c->x; lo = sum & 0xffffu; hi = (sum + 1) & 0xffffu; }
         else { lo = (c->dp & 0xff00) | (off & 0xff); hi = (c->dp & 0xff00) | ((off + 1) & 0xff); }
       }
       x(&s, EV_R, lo, 0); x(&s, EV_R, hi, 0);
