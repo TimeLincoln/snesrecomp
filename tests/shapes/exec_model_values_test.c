@@ -75,7 +75,7 @@ static long field(const char *model, const char *f) {
   F("wrio_latch", x->wrio_latch); F("irq_lock", x->irq_lock); F("inidisp_oam_reset", x->inidisp_oam_reset);
   F("irq_short_end_due", x->irq_short_end_due); F("irq_short_end_line", x->irq_short_end_line); F("interlace_line", x->interlace_line);
   F("ppu_access_rule", x->ppu_access_rule); F("ppu_power_inidisp", x->ppu_power_inidisp); F("apu_f1_drain", x->apu_f1_drain); F("ppu_hdma_vram_block", x->ppu_hdma_vram_block); F("ppu_vram_read_gate", x->ppu_vram_read_gate); F("ppu_field_power", x->ppu_field_power);
-  F("ppu_power_oam_y", x->ppu_power_oam_y); F("sram_power", x->sram_power); F("apu_power_sp", x->apu_power_sp); F("apu_power_flg", x->apu_power_flg); F("apu_power_psw", x->apu_power_psw); F("reset_keeps_memories", x->reset_keeps_memories); F("ppu_cgram_15bit", x->ppu_cgram_15bit); F("sa1_iram_protect", x->sa1_iram_protect); F("apu_timer2_quirk", x->apu_timer2_quirk); F("apu_dsp_lead", x->apu_dsp_lead);
+  F("ppu_power_oam_y", x->ppu_power_oam_y); F("sram_power", x->sram_power); F("apu_power_sp", x->apu_power_sp); F("apu_power_flg", x->apu_power_flg); F("apu_power_psw", x->apu_power_psw); F("reset_keeps_memories", x->reset_keeps_memories); F("ppu_cgram_15bit", x->ppu_cgram_15bit); F("sa1_iram_protect", x->sa1_iram_protect); F("apu_timer2_quirk", x->apu_timer2_quirk); F("apu_dsp_lead", x->apu_dsp_lead); F("refresh_before_dma", x->refresh_before_dma);
 #undef F
   return -999;
 }
@@ -143,6 +143,7 @@ static const Row k_bsnes[] = {
   { "apu.timer01_first_tick", 127, "smp/timing.cpp:48-78 (Timer<128>::step: stage 1 toggles every 64 cycles, the pulse is its 1->0 edge, so the first pulse ends SPC cycle index 127 and a $FD read in cycle >= 127 sees it), smp/smp.cpp:40-51 (power: timers zeroed, no startup cycles); probe: bsnes v115 SMP $FD read log, visible-from phase 127 mod 128 over 323 transitions (inventory APU-03)" },
   { "apu.timer2_first_tick", 15, "smp/timing.cpp:48-78 Timer<16>: the first pulse ends SPC cycle index 15; probe: visible-from phase 15 mod 16 over 2582 transitions (inventory APU-03)" },
   { "apu_dsp_lead", 1, "smp/memory.cpp:12-35 read/write call wait(address) (timing.cpp:9-24 step -> synchronizeDSP: while(dsp.clock < 0) dsp.main()) before readIO/writeIO, so a $F3 access sees the S-DSP after the clocks of its own cycle (dsp/dsp.cpp:8-16 main: spc_dsp.run(1) per SPC cycle); probe refs/bsnes-probes/U9 ENVX/ENDX transitions; inventory APU-14" },
+  { "refresh_before_dma", 1, "cpu/timing.cpp:52-62 (the refresh runs in step<> of the access in progress), :161-201 + memory.cpp read()/write()/idle() (dmaEdge() at a cycle's start; $420B only sets dmaPending: the DMA runs at the dmaEdge of the cycle after the first): a refresh due inside that first cycle is part of it and precedes the DMA; probe refs/bsnes-probes rf0 (48-clock cycle, then the DMA's 32); inventory REF-02" },
   { "apu_timer2_quirk", 1, "smp/io.cpp:108 (!timer2.enable.raise(data & 0x04) resets stage 2 / 3), :96-106 (timers 0 and 1 on the edge); inventory APU-12" },
 };
 static const Row k_mesence[] = {
@@ -191,6 +192,7 @@ static const Row k_mesence[] = {
   { "apu.timer01_first_tick", 128, HELD " (MesenCE SpcTimer.h:60-69 from stage0 = 0, Spc.cpp:36-48; inventory APU-03)" },
   { "apu.timer2_first_tick", 16, HELD " (MesenCE SpcTimer.h:60-69 SpcTimer<16>; inventory APU-03)" },
   { "apu_dsp_lead", 0, HELD " (the leaf's own: the S-DSP runs through the cycles before the access's own; inventory APU-14)" },
+  { "refresh_before_dma", 0, HELD " (events in due order; inventory REF-02)" },
   { "apu_timer2_quirk", 0, "MesenCE SpcTimer.h:45-52, Spc.cpp:307-322 (the enable's rising edge resets every timer; inventory APU-12)" },
 };
 static const Row k_fpga[] = {
@@ -233,6 +235,7 @@ static const Row k_fpga[] = {
   { "apu.timer01_first_tick", 128, HELD " (MiSTer SMP.vhd TM01_CNT from 0, GHDL first tick 128; inventory APU-03)" },
   { "apu.timer2_first_tick", 16, HELD " (MiSTer SMP.vhd TM2_CNT from 0, GHDL first tick 16; inventory APU-03)" },
   { "apu_dsp_lead", 0, HELD " (the leaf's own: the S-DSP runs through the cycles before the access's own; inventory APU-14)" },
+  { "refresh_before_dma", 0, HELD " (events in due order; inventory REF-02)" },
   { "apu_timer2_quirk", 0, "MEASURED smpt_quirk, MiSTer 3ac236a (a second identical $F1 write does not reset timer 2; inventory APU-12)" },
 };
 
