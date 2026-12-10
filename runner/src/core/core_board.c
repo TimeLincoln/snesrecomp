@@ -312,7 +312,7 @@ static uint8_t b_read(CoreBoard *b, uint8_t adr, uint64_t t) {
   return b->mdr;
 }
 static void b_write(CoreBoard *b, uint8_t adr, uint8_t v, uint64_t t, unsigned kind, uint32_t src) {
-  if (adr < 0x40) { if (b->ppu) core_ppu_write(b->ppu, adr, v, t); return; }
+  if (adr < 0x40) { if (b->ppu) { if (kind == CORE_WK_HDMA_PORT) core_ppu_write_hdma(b->ppu, adr, v, t); else core_ppu_write(b->ppu, adr, v, t); } return; }
   if (adr == 0x80) { const uint32_t w = b->wram_adr; b->wram_adr = (w + 1) & 0x1ffffu; wram_put(b, w, v, kind, src); return; }
   if (adr >= 0x40 && adr < 0x80) { if (b->apu) core_apu_write_port(b->apu, adr & 3, v, apu_write_sample(b, t)); return; }
   if (adr >= 0x81 && adr <= 0x83) { const uint32_t sh = (adr - 0x81u) * 8u; b->wram_adr = ((b->wram_adr & ~(0xffu << sh)) | (uint32_t)v << sh) & 0x1ffffu; return; }

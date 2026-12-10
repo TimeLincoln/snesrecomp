@@ -9,6 +9,8 @@
 extern Snes *g_snes;
 extern void (*g_ppu_latch_position_hook)(uint16_t *h_dot, uint16_t *v);
 extern int g_ppu_access_rule, g_ppu_hdma_vram_block;
+extern bool (*g_ppu_beam_hook)(uint16_t adr, uint16_t *h_clock, uint16_t *v);
+extern uint8_t g_ppu_wlog_src;
 
 static uint32_t line_len(const CorePpu *p, uint32_t v, int field, int interlace) { return halt_shape_native_line_clocks(p->lines, v, field, interlace); }
 static int live_interlace(const CorePpu *p) { return p->ppu && PPU_interlace(p->ppu); }
@@ -97,6 +99,20 @@ uint64_t core_ppu_catch_up(CorePpu *p, uint64_t T) {
   return core_log_frontier(&p->log);
 }
 
+/* ---- the beam the leaf asks for ---- */
+/* The leaf's VRAM data-port gate (ppu.c ppu_vramBusy) asks the host for the beam at the access (g_ppu_beam_hook; the old runner's snes_ppu_beam): here the
+ * beam set for the access by set_ctx_beam (h in master clocks into the line, V), from the execution model's line rows. Only for $2118 / $2119, the gate the
+ * execution model's rules cover (a CPU or HDMA write to the data port while the display is on and V < vdisp is dropped, the address still advances;
+ * ppu_hdma_vram_block says whether an HDMA write is). Every other address answers "no beam", which is what the leaf did before the hook was installed: the
+ * hook is also read by the $2138 / $213B render-read paths (MesenCE's OAM / CGRAM addresses during display; the access rule 0 of mesence and fpga), by the
+ * VRAM read-prefetch gate ($2116 / $2117 / $2139 / $213A) and by the raster journal's INIDISP dot; none of those is an approved rule of the new core's
+ * execution models, so they stay off (questions in handoff/core-ppu-beam.md). */
+static bool beam_hook(uint16_t adr, uint16_t *h_clock, uint16_t *v) {
+  if ((adr != 0x2118 && adr != 0x2119) || !g_snes) return false;
+  *h_clock = g_snes->hPos; *v = g_snes->vPos;
+  return true;
+}
+
 /* ---- registers ---- */
 static CorePpu *s_latching; static uint64_t s_latch_t;
 static void latch_hook(uint16_t *h_dot, uint16_t *v) {
@@ -125,6 +141,13 @@ void core_ppu_write(CorePpu *p, uint8_t adr, uint8_t v, uint64_t t) {
     p->ppu->oamAdr = p->ppu->oamaddl; p->ppu->oamInHigh = p->ppu->oamaddh & 1; p->ppu->oamSecondWrite = false;
   }
   ppu_write(p->ppu, adr, v);
+}
+/* an HDMA port write: the leaf tells HDMA from CPU writes by its source tag (the old runner's common_rtl.c tags the same way) */
+void core_ppu_write_hdma(CorePpu *p, uint8_t adr, uint8_t v, uint64_t t) {
+  const uint8_t saved = g_ppu_wlog_src;
+  g_ppu_wlog_src = kPpuWlogHdma;
+  core_ppu_write(p, adr, v, t);
+  g_ppu_wlog_src = saved;
 }
 
 /* ---- participant ops ---- */
@@ -183,10 +206,12 @@ int core_ppu_init(CorePpu *p, const ShapeModel *model) {
   p->at = origin(p);
   p->vbl_start = p->prev_vbl_start = UINT64_MAX;
   start_line0(p);   /* power-on is at line 0's start */
+  g_ppu_beam_hook = beam_hook;
   return 1;
 }
 void core_ppu_free(CorePpu *p) {
   if (g_snes == p->ctx) g_snes = NULL;
+  if (g_ppu_beam_hook == beam_hook) g_ppu_beam_hook = NULL;
   if (p->ppu) ppu_free(p->ppu);
   free(p->ctx); core_log_free(&p->log); p->ppu = NULL; p->ctx = NULL;
 }
