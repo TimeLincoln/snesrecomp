@@ -23,6 +23,7 @@ static int g_fail;
 static const struct { const char *probe, *rom, *golden; unsigned fields; } k_cases[] = {
   { "sa1_dma_mar", "tests/core/em_cases/sa1_dma_mar/probe.sfc", "tests/core/em_cases/sa1_dma_mar/golden.dig", 6 },
   { "irq_read_sampled", "tests/core/em_cases/irq_read_sampled/probe.sfc", "tests/core/em_cases/irq_read_sampled/golden.dig", 6 },
+  { "sa1_irq_poll", "tests/core/em_cases/sa1_irq_poll/probe.sfc", "tests/core/em_cases/sa1_irq_poll/golden.dig", 20 },
 };
 enum { NCASES = sizeof k_cases / sizeof k_cases[0] };
 
