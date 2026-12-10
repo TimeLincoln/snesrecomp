@@ -353,7 +353,7 @@ static void test_state_load(void) {
   static const CeRange rg[2] = { { 0x7e2000, 2, bytes, NULL }, { 0x000400, 2, bytes, NULL } };
   static const char *const models[1] = { "bsnes" };
   CePair pair = { "bsnes", "bsnes", shape65_hash(c->table) };   /* the module is bound only under a pair it lists, with this build's table hash */
-  const CeModule mod = { CE_ABI, "t", dummy_run, NULL, 0, NULL, 0, NULL, NULL, rg, 2, models, models, 1, -1, &pair, 1 };
+  const CeModule mod = { CE_ABI, "t", dummy_run, NULL, 0, NULL, 0, NULL, NULL, rg, 2, models, models, 1, -1, &pair, 1, NULL };
   CeCtx *x = calloc(1, sizeof *x);
   CHECK(ce_bind(x, &mod, s, &s->member[0], c));
   const uint8_t *bits = ce_wram_code_bits(x);

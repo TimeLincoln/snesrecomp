@@ -24,7 +24,7 @@
 #include "core_block_table.h"
 #include "core_block_record.h"
 
-#define CE_ABI 4u
+#define CE_ABI 5u
 
 enum {
   CE_EXIT_NONE = 0,
@@ -67,6 +67,7 @@ typedef struct CeModule {
   uint32_t nmodel;
   int32_t pin;                        /* built with -DCE_PIN_BEHAVIOR: the index of the one model whose bodies it holds; -1 not pinned */
   const CePair *pair; uint32_t npair; /* every pair it was compiled for: it binds only under one of them, with the same table hash */
+  const uint64_t *rules;              /* per model: ir_hash of the instruction-behavior rows (insn_rules.h) it was built under; it binds only under the same rows */
 } CeModule;
 
 #define CE_MAX_BLOCK_MEMBERS CORE_BRIDGE_MAX_MEMBERS

@@ -58,5 +58,11 @@ static inline bool ir_rmw_dummy_write_rule(unsigned rule, bool e) { return e && 
 static inline bool ir_rmw_dummy_write(const InsnRules *r, bool e) { return ir_rmw_dummy_write_rule(r->rmw_e_internal, e); }
 /* the P byte pushed by an interrupt entry of `kind`; p is the flag byte as the CPU reads it */
 static inline uint8_t ir_int_p(const InsnRules *r, unsigned kind, bool e, uint8_t p) { return e ? (uint8_t)((p & r->int_p_and[kind]) | r->int_p_or[kind]) : p; }
+/* FNV-1a 64 of the rows (pointer-free bytes): the identity of an engine's instruction behavior. A compiled module records it per model and refuses to bind under other rows. */
+static inline uint64_t ir_hash(const InsnRules *r) {
+  uint64_t h = 1469598103934665603ull;
+  for (unsigned i = 0; i < sizeof *r; i++) { h ^= ((const uint8_t *)r)[i]; h *= 1099511628211ull; }
+  return h;
+}
 static inline bool ir_entry_ends_wait(const InsnRules *r) { return r->entry_ends_wait != 0; }
 #endif

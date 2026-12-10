@@ -557,6 +557,7 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
     pairs = [(p.behavior, p.timing, p.table_hash) for p in getattr(facts, "pairs", ()) if p.behavior in models]
     if not pairs:
         raise ValueError("the facts list no (behavior, timing) pair for the module's models: the module could not be bound")
+    w(f"static const uint64_t {name}_rules[{len(models)}] = {{ {', '.join('0x%016xull' % facts.rules[m].hash for m in models)} }};")
     w(f"static const CePair {name}_pairs[{len(pairs)}] = {{")
     out.extend(f'  {{ "{b}", "{t}", 0x{h:016x}ull }},' for b, t, h in pairs)
     w("};")
@@ -755,7 +756,7 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
     w("#define CE_PIN_VALUE (-1)")
     w("#endif")
     w(f"const CeModule {name} = {{ CE_ABI, \"{name}\", {name}_run, {name}_entry, {len(entries)}u, {name}_label, {len(labels)}u, &{name}_block_table, "
-      f"{name}_block, {name}_range, {len(ranges)}u, {name}_models, {name}_variants, {len(models)}u, CE_PIN_VALUE, {name}_pairs, {len(pairs)}u }};")
+      f"{name}_block, {name}_range, {len(ranges)}u, {name}_models, {name}_variants, {len(models)}u, CE_PIN_VALUE, {name}_pairs, {len(pairs)}u, {name}_rules }};")
     single = "\n".join(pre + head[2:] + protos + [ln for t in part_text for ln in t] + tbl_out) + "\n"
     files: List[Tuple[str, str]] = []
     ns = min(max(1, opts.shards), max(1, nparts))

@@ -132,7 +132,7 @@ def test_module_records_its_pairs_and_table_hashes(tmp_path, facts):
     assert [(b, t, int(h, 16)) for b, t, h in rows] == [(p.behavior, p.timing, p.table_hash) for p in facts.pairs]
     assert int(tab.group(1)) == len(facts.pairs) == len(facts.models) ** 2
     init = mod.c[mod.c.index("const CeModule ce_t = {"):]
-    assert f"ce_t_pairs, {len(facts.pairs)}u }};" in init.split("\n")[0]
+    assert f"ce_t_pairs, {len(facts.pairs)}u, ce_t_rules }};" in init.split("\n")[0]
 
 
 def test_unknown_behavior_model_is_an_error():

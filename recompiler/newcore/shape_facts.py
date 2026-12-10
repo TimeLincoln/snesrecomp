@@ -36,6 +36,7 @@ class Pair:
 @dataclass
 class ModelRules:
     """One model's instruction-behavior rows as the S-CPU unit gives them (runner/src/snes/insn_rules.h; the dump's RULES / IDLE / SW / INTP rows)."""
+    hash: int = 0                                                      # ir_hash of the rows: the compiled module records it and binds only under the same
     engine: str = ""                                                   # the interpreter variant that runs these rows
     idle: Dict[str, Dict[int, int]] = field(default_factory=lambda: {"after": {}, "irq": {}, "end": {}})   # R1: opcode -> value (nonzero only)
     sw: Dict[str, int] = field(default_factory=dict)                   # R3 switches
@@ -116,8 +117,9 @@ def parse(text: str) -> Facts:
             f.cycles[(op, mode)] = cyc
         elif w[0] == "VAR" and len(w) == 4 + len(f.models):
             f.variants[(int(w[1], 16), int(w[2]))] = tuple(int(v) for v in w[4:])
-        elif w[0] == "RULES" and len(w) == 3:
-            f.rules.setdefault(w[1], ModelRules()).engine = w[2]
+        elif w[0] == "RULES" and len(w) == 4:
+            r = f.rules.setdefault(w[1], ModelRules())
+            r.engine, r.hash = w[2], int(w[3], 16)
         elif w[0] == "IDLE" and len(w) >= 3 and w[2] in ("after", "irq", "end"):
             f.rules.setdefault(w[1], ModelRules()).idle[w[2]] = {int(a): int(b) for a, b in (t.split(":") for t in w[3:])}
         elif w[0] == "SW" and len(w) == 4:

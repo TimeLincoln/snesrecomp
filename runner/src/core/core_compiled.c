@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "core_compiled.h"
+#include "insn_rules_data.h"
 
 /* The address shape65.c's block composition (d_compose) charges every data and stack cycle at: merged mode runs only while the accesses are at
  * that address's bus speed under the timing model (an address, not a time: the speed comes from the model's bus rows). */
@@ -114,6 +115,14 @@ int ce_module_match(const CeModule *mod, const CoreScpu *c, char *why, size_t n)
     snprintf(why, n, "compiled: bind refused for module %s: its behavior model %s %s; the run is (%s, %s) on the %s interpreter variant: running interpreted", name, bn,
              bm < 0 ? "has no code" : "runs another interpreter variant", bn, tn, ops);
     return -1;
+  }
+  {
+    const InsnRules *rr = c->cpu ? interp816_rules(c->cpu) : &insn_rules_bsnes;
+    if (!mod->rules || mod->rules[bm] != ir_hash(rr)) {
+      snprintf(why, n, "compiled: bind refused for module %s: its instruction-behavior rows for %s (hash %016llx) are not the run's (%016llx) (the rows changed since the build): running interpreted",
+               name, bn, (unsigned long long)(mod->rules ? mod->rules[bm] : 0), (unsigned long long)ir_hash(rr));
+      return -1;
+    }
   }
   if (mod->pin >= 0 && mod->pin != bm) {   /* a pinned build holds one model's bodies */
     snprintf(why, n, "compiled: bind refused for module %s: pinned to behavior model %s (pairs (%s, *)); the run is (%s, %s): running interpreted", name,
