@@ -1047,12 +1047,19 @@ static uint8_t alu_read(CoreBoard *b, uint16_t adr, uint64_t t) {
 static const ShapeAutoJoy *joy_rule(const CoreBoard *b) { return &xp(b)->joy; }
 static uint64_t joy_end(const CoreBoard *b) { return b->joy_start + joy_rule(b)->busy; }
 static uint8_t pad_data(CoreBoard *b, unsigned port);
+/* ShapeScpuPoints.pad_dpad_exclusive (bsnes Gamepad::data(): left & !right, right & !left, up & !down, down & !up): the pad word as the serial port reads it (bit 11 Up, 10 Down, 9 Left, 8 Right) */
+static uint16_t pad_word(const CoreBoard *b, uint16_t w) {
+  if (!xp(b)->pad_dpad_exclusive) return w;
+  if ((w & 0x0c00) == 0x0c00) w &= (uint16_t)~0x0c00;
+  if ((w & 0x0300) == 0x0300) w &= (uint16_t)~0x0300;
+  return w;
+}
 /* one edge of a serial read (ShapeAutoJoy.serial): edge 0 latches the pads and clears the registers, every later one shifts each pad's next bit in
  * ($4218/$421A from port 1 and 2's data bit 0; $421C/$421E from data bit 1, 0 for a standard pad) */
 static void joy_serial_edge(CoreBoard *b, unsigned e) {
   if (!e) {
     b->joy_strobe = 0;
-    for (unsigned p = 0; p < 2; p++) { b->joy_count[p] = 0; b->joy_latched[p] = b->joy_in[p]; }
+    for (unsigned p = 0; p < 2; p++) { b->joy_count[p] = 0; b->joy_latched[p] = pad_word(b, b->joy_in[p]); }
     for (unsigned p = 0; p < 4; p++) b->joy_reg[p] = 0;
     return;
   }
@@ -1105,7 +1112,7 @@ static void pad_latch(CoreBoard *b, uint8_t v, uint64_t t) {
   if (b->ppu) joy_decide(b, t);
   if (b->joy_strobe == (v & 1)) return;
   b->joy_strobe = v & 1;
-  for (unsigned p = 0; p < 2; p++) { b->joy_count[p] = 0; if (!b->joy_strobe) b->joy_latched[p] = b->joy_in[p]; }
+  for (unsigned p = 0; p < 2; p++) { b->joy_count[p] = 0; if (!b->joy_strobe) b->joy_latched[p] = pad_word(b, b->joy_in[p]); }
 }
 static uint8_t pad_read(CoreBoard *b, unsigned port, uint64_t t) {
   if (b->ppu) joy_decide(b, t);

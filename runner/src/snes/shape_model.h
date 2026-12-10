@@ -123,6 +123,8 @@ typedef struct ShapeScpuPoints {
   uint8_t timeup_withdraws_sampled; const char *timeup_withdraws_sampled_source;
   /* a halt request's age counts from its own time even when a prefix of the unit was published past it (bsnes cpu/timing.cpp:76-85,161-193: the S-CPU's cycle sequence alone); 0 = from the prefix's end (QmUnit.age_from_due) */
   uint8_t halt_age_from_due; const char *halt_age_from_due_source;
+  /* a standard pad reads two opposite D-pad directions pressed together as both released (bsnes sfc/controller/gamepad/gamepad.cpp:11-30); 0 = as pressed */
+  uint8_t pad_dpad_exclusive; const char *pad_dpad_exclusive_source;
   /* inidisp_oam_reset: a $2100 write (CPU or DMA) on line vdisp while the old value has force blank resets the OAM address to its base; 0: no reset */
   uint8_t inidisp_oam_reset; const char *inidisp_oam_reset_source;
   /* an H-IRQ whose match falls past the end of the 1360-clock line (HTIME 339): matched on line irq_short_end_line (the next) at its start +
