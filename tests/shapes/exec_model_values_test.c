@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "shape_model.h"
+#include "em_scpu.h"
 #include "shapes/dma_shape.h"
 #include "../queue/qm_base.h"
 
@@ -19,6 +20,12 @@ static long field(const char *model, const char *f) {
   const ShapeModel *m = shape_model_find(model);
   const ShapeScpuPoints *x = shape_model_scpu(m);
   const ShapeAutoJoy *j = &x->joy;
+  if (!strncmp(f, "insn.", 5)) {   /* the S-CPU unit's instruction-behavior switches (insn_rules.h), resolved over the base */
+    InsnRules r;
+    if (!em_scpu_insn_rules(em_scpu_unit_for(model), &r)) return -999;
+    if (!strcmp(f, "insn.plb_e_pull")) return r.plb_e_pull;
+    return -999;
+  }
   if (!strncmp(f, "dma.", 4)) {
     const int h = !strncmp(f, "dma.hdma.", 9);
     const DmaNative *n = x->dma_native ? &x->dma_native[h] : NULL;
@@ -70,6 +77,7 @@ typedef struct Row { const char *field; long value; const char *cite; } Row;
 #define HELD "HELD (the core's rule before the move, unchanged)"
 
 static const Row k_bsnes[] = {
+  { "insn.plb_e_pull", 0, "bsnes v115 wdc65816/instructions-other.cpp:205-211 instructionPullB (B = pull()), memory.cpp:34-37 pull(): in emulation mode S.l++ with S.h kept, then read(S.w): WRAP_PAGE1, the byte at $0100 when S.l == $FF (SCPU-36)" },
   { "nmi_seen", 6, "cpu/timing.cpp:11-16 (polls at hc 2 mod 4), cpu/irq.cpp:7-17 nmiPoll (hc 2 raises nmiLine/nmiHold, hc 6 sets nmiTransition), :89-94 lastCycle" },
   { "joy.from", 0, "cpu/timing.cpp:6-9,15 joypadEdge at every counter.cpu multiple of 256, :204-246 on lines >= vdisp" },
   { "joy.grid", 256, "cpu/timing.cpp:6-9 (counter.cpu & 255) == 0" },
@@ -128,6 +136,7 @@ static const Row k_bsnes[] = {
   { "apu_timer2_quirk", 1, "smp/io.cpp:108 (!timer2.enable.raise(data & 0x04) resets stage 2 / 3), :96-106 (timers 0 and 1 on the edge); inventory APU-12" },
 };
 static const Row k_mesence[] = {
+  { "insn.plb_e_pull", 1, HELD " (SCPU-36: interp816's PLB before the bsnes row, the 65816 pull then the page fix; MesenCE's PLB at S.l == $FF is not measured)" },
   { "nmi_seen", 6, "MesenCE InternalRegisters.h:147-149 (SetNmiFlag at hClock 6), SnesCpu.Shared.h:317-337" },
   { "joy.from", 130, "MesenCE InternalRegisters.cpp:53-150 (autoReadClockStart)" },
   { "joy.grid", 256, "MesenCE InternalRegisters.cpp:53-150" }, { "joy.phase", 0, "MesenCE InternalRegisters.cpp:53-150" },
@@ -172,6 +181,7 @@ static const Row k_mesence[] = {
   { "apu_timer2_quirk", 0, "MesenCE SpcTimer.h:45-52, Spc.cpp:307-322 (the enable's rising edge resets every timer; inventory APU-12)" },
 };
 static const Row k_fpga[] = {
+  { "insn.plb_e_pull", 1, HELD " (SCPU-36: interp816's PLB before the bsnes row; the fpga core's PLB at S.l == $FF is not measured)" },
   { "nmi_seen", 5, "facts/dma-fpga-sim.md \"NMI / $4212 / joypad\" (the flag 5 after VBLANK)" },
   { "joy.from", 3, HELD " (snes.c snes_autojoy_start)" }, { "joy.grid", 256, HELD }, { "joy.phase", 128, HELD " (MiSTer rtl/CPU.vhd:1263-1316)" },
   { "joy.sample", 128, HELD " (MiSTer rtl/CPU.vhd:1263-1316)" }, { "joy.busy", 4352, HELD " (facts: 4224 measured, change held for step (d))" },

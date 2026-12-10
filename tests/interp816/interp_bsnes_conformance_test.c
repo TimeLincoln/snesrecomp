@@ -70,14 +70,13 @@ static bool g_row_known[260][5];   /* the row's first departure is in a known gr
 
 /* Departures are grouped; a group listed as known is reported but does not fail the run, and fails it when it stops
  * occurring (the entry then has to be removed). A fix commit removes its group's entry. */
-enum { CAT_OTHER, CAT_PLB_E, CAT_COUNT };
-static const char *cat_name[CAT_COUNT] = {"unclassified",
-    "PLB in E mode with S.l == $FF: bsnes pull() wraps inside page 1 (instructionPullB), interp816 reads $0200"};
-static const bool cat_known[CAT_COUNT] = { [CAT_OTHER] = false, [CAT_PLB_E] = true };
+enum { CAT_OTHER, CAT_COUNT };
+static const char *cat_name[CAT_COUNT] = {"unclassified"};
+static const bool cat_known[CAT_COUNT] = { [CAT_OTHER] = false };
 static unsigned g_cat_n[CAT_COUNT];
 
 static int category(unsigned op, unsigned mode, const IhGold *g) {
-    if (op == 0xab && mode == 0 && g && (g->in.sp & 0xff) == 0xff) return CAT_PLB_E;
+    (void)op; (void)mode; (void)g;
     return CAT_OTHER;
 }
 

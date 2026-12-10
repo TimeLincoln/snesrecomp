@@ -162,12 +162,12 @@ static void golden_entry(IhCount *cnt, Ih *h, const Pair *p, const IhGold *g, ui
   IH_EXPECT(cnt, ih_point(h, 2)->nentries - e0 == (mode == 0 ? 6u : 7u), "RTI cycles %u in mode %s", ih_point(h, 2)->nentries - e0, k_mode_name[mode]);
 }
 
-/* Known departures from the reference found by the golden traces, not yet fixed (a fix is its own approved value change; handoff/insn-rules-r2.md in the CI tree):
- *   PLB in E mode with S.l == $FF: bsnes v115 pulls with pull() (the stack pointer wraps inside page 1: instructionPullB, instructions-other.cpp), interp816 uses the
- *   native pull and then forces page 1 (reads $0200, not $0100).
- * Strict: a case listed here that no longer departs fails the test, so the entry is removed with the fix. */
-static int known_departure(const IhGold *g) {
-  return g->kind == 'i' && g->ev[0].v == 0xab && g->in.e && (g->in.sp & 0xff) == 0xff;
+/* Known departures from the reference found by the golden traces, held on purpose (a change is its own approved value):
+ *   PLB in E mode with S.l == $FF: bsnes v115 pulls with pull() (the stack pointer wraps inside page 1: instructionPullB, instructions-other.cpp); the bsnes row (plb_e_pull
+ *   WRAP_PAGE1) does that. The mesence and fpga behaviors hold interp816's earlier rule (the 65816 pull, then page 1 forced: reads $0200) until their own PLB is measured (SCPU-36).
+ * Strict: a case listed here that no longer departs fails the test, so the entry is removed when its value changes. */
+static int known_departure(const IhGold *g, const Pair *p) {
+  return strcmp(p->beh, "bsnes") && g->kind == 'i' && g->ev[0].v == 0xab && g->in.e && (g->in.sp & 0xff) == 0xff;
 }
 
 /* every case of the trace file: instructions and interrupt entries */
@@ -176,7 +176,7 @@ static void group_golden(Ih *h, const Pair *p, const IhGold *gold, size_t ngold)
   unsigned long known_cases = 0, known_hits = 0;
   for (size_t i = 0; i < ngold; i++) {
     const IhGold *g = &gold[i];
-    if (g->kind == 'i' && known_departure(g)) {
+    if (g->kind == 'i' && known_departure(g, p)) {
       IhCount tmp = { 0, 0 }; const IhCount saved = ih_total;
       ih_quiet = 1;   /* the known departures are counted, not printed */
       golden_insn(&tmp, h, p, g, (uint32_t)(0x5eed + i), (int)(i & 1), "golden insn (known)");

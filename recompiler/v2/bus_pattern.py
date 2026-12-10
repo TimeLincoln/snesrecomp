@@ -10,7 +10,7 @@ STP publish nothing here.
 """
 from typing import List, Optional
 
-# interp816.c s_decodeClass, in opcode order (the test compares the two).
+# The decoder's class of each opcode, in opcode order: the unit's op_mode row (runner/src/snes/insn_rules_data.h IR_OP_MODE; the test compares the emitted expressions with interp816_decodeStart).
 CLASS = (
     "DECLINE", "IDX", "DECLINE", "SR", "DP", "DP", "DP", "IDL",
     "PUSH1", "NONE", "NONE", "PUSHN2", "ABS", "ABS", "ABS", "ABL",

@@ -12,8 +12,10 @@
  *   RULES <model> <engine> <hash16>              the S-CPU unit's instruction-behavior rows of the model (insn_rules.h, em_scpu.h SCPU_R_IR_*), resolved over its base; <engine> is the
  *                                       compiled interpreter instance whose rows equal them ("none": no variant runs these rows)
  *   IDLE <model> after|irq|end <op>:<n> ...   R1 idle rows (nonzero entries): internal cycles after the opcode fetch, the idleIRQ opcodes, internal cycles at the end
- *   SW <model> <name> <value>           R3 switches: dpx_e_ptr, rmw_e_internal, entry_ends_wait
+ *   SW <model> <name> <value>           R3 switches: dpx_e_ptr, rmw_e_internal, entry_ends_wait, plb_e_pull
  *   INTP <model> <kind> <and> <or>      the P byte an emulation-mode interrupt entry pushes: (P & and) | or, kind irq nmi brk cop
+ *   OPMODE <model> <mode> x256          R2: the mode (IR_M_* name) of every opcode
+ *   PROG <model> <mode> <step> ...      R2: the mode's step program, each step KIND:COND:RULE:ARG (IR_K_* / IR_C_* / IR_A_* names, the argument a number); an empty program has no row
  *   REF <op> <switch> ...               the switches an opcode reads (in emulation mode)
  *   END <nvar>
  * Built and run by shape_facts.py with the same sources the shape tests link. */
@@ -23,6 +25,13 @@
 #include "shape65.h"
 #include "shape65_variants.h"
 #include "em_scpu.h"
+
+#define X(n) #n,
+static const char *const ir_mode_name[] = { IR_MODES(X) };
+static const char *const ir_kind_name[] = { IR_KINDS(X) };
+static const char *const ir_cond_name[] = { IR_CONDS(X) };
+static const char *const ir_rule_name[] = { IR_RULES(X) };
+#undef X
 
 int main(void) {
   shape_models_register_builtins();
@@ -66,23 +75,36 @@ int main(void) {
     const ShapeModel *m = shape_model_at(i);
     InsnRules r;
     if (!em_scpu_insn_rules(em_scpu_unit_for(m->name), &r)) return 1;
-    printf("RULES %s %s %016llx\n", m->name, !memcmp(&r, &insn_rules_bsnes, sizeof r) ? "bsnes" : !memcmp(&r, &insn_rules_mesence, sizeof r) ? "mesence" : "none", (unsigned long long)ir_hash(&r));
+    printf("RULES %s %s %016llx\n", m->name, !memcmp(&r, &insn_rules_bsnes, sizeof r) ? "bsnes" : !memcmp(&r, &insn_rules_mesence, sizeof r) ? "mesence" : !memcmp(&r, &insn_rules_fpga, sizeof r) ? "fpga" : "none", (unsigned long long)ir_hash(&r));
     const struct { const char *nm; const uint8_t *row; } rows[3] = { { "after", r.idle_after }, { "irq", r.idle_irq }, { "end", r.idle_end } };
     for (unsigned k = 0; k < 3; k++) {
       printf("IDLE %s %s", m->name, rows[k].nm);
       for (unsigned op = 0; op < 256; op++) if (rows[k].row[op]) printf(" %u:%u", op, rows[k].row[op]);
       putchar('\n');
     }
-    printf("SW %s dpx_e_ptr %u\nSW %s rmw_e_internal %u\nSW %s entry_ends_wait %u\n", m->name, r.dpx_e_ptr, m->name, r.rmw_e_internal, m->name, r.entry_ends_wait);
+    printf("SW %s dpx_e_ptr %u\nSW %s rmw_e_internal %u\nSW %s entry_ends_wait %u\nSW %s plb_e_pull %u\n", m->name, r.dpx_e_ptr, m->name, r.rmw_e_internal, m->name, r.entry_ends_wait, m->name, r.plb_e_pull);
+    printf("OPMODE %s", m->name);
+    for (unsigned op = 0; op < 256; op++) printf(" %s", ir_mode_name[r.op_mode[op]]);
+    putchar('\n');
+    for (unsigned md = 0; md < IR_NMODES; md++) {
+      if (!r.prog[md].step[0].kind) continue;
+      printf("PROG %s %s", m->name, ir_mode_name[md]);
+      for (unsigned i = 0; i < IR_MAXSTEPS && r.prog[md].step[i].kind; i++) {
+        const IrStep *st = &r.prog[md].step[i];
+        printf(" %s:%s:%s:%u", ir_kind_name[st->kind], ir_cond_name[st->cond], ir_rule_name[st->rule], st->arg);
+      }
+      putchar('\n');
+    }
     static const char *const kinds[IR_INT_KINDS] = { "irq", "nmi", "brk", "cop" };
     for (unsigned k = 0; k < IR_INT_KINDS; k++) printf("INTP %s %s %u %u\n", m->name, kinds[k], r.int_p_and[k], r.int_p_or[k]);
   }
   for (unsigned op = 0; op < 256; op++) {
-    const unsigned f = ir_op_refs((uint8_t)op);
+    const unsigned f = ir_op_refs(&insn_rules_bsnes, (uint8_t)op);
     if (!f) continue;
     printf("REF %u", op);
     if (f & IR_REF_DPX_E) printf(" dpx_e_ptr");
     if (f & IR_REF_RMW_E) printf(" rmw_e_internal");
+    if (f & IR_REF_PLB_E) printf(" plb_e_pull");
     putchar('\n');
   }
   printf("END %u\n", nk);

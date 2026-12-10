@@ -43,7 +43,7 @@ static void setup(Interp816 *c, Bus *b, unsigned op, bool e, unsigned seed_state
   if (c->xf) { c->x &= 0xff; c->y &= 0xff; }
   c->dp = (uint16_t)(rnd() % 4 == 0 ? rnd() & 0xff00 : rnd());
   if (rnd() % 3 == 0) { c->dp |= 1; c->x = (uint16_t)(c->xf ? (0xffu - (c->dp & 0xffu) - b->code[1]) & 0xffu : (0xffu - (c->dp & 0xffu) - b->code[1]) & 0xffffu); }
-  c->sp = e ? (uint16_t)(0x100 | (rnd() & 0xff)) : (uint16_t)rnd(); c->db = (uint8_t)rnd(); c->k = 0x80; c->pc = (uint16_t)b->pc24;
+  c->sp = e ? (uint16_t)(0x100 | (rnd() % 8 == 0 ? 0xffu : (rnd() & 0xff))) : (uint16_t)rnd(); c->db = (uint8_t)rnd(); c->k = 0x80; c->pc = (uint16_t)b->pc24;
   c->n = rnd() & 1; c->v = rnd() & 1; c->z = rnd() & 1; c->c = rnd() & 1; c->d = rnd() & 1;
   rng_s = save;
 }
@@ -55,7 +55,7 @@ static bool same(const Interp816 *x, const Bus *bx, const Interp816 *y, const Bu
 
 int main(void) {
   static unsigned differs[256], refs[256];
-  for (unsigned op = 0; op < 256; op++) refs[op] = ir_op_refs((uint8_t)op);
+  for (unsigned op = 0; op < 256; op++) refs[op] = ir_op_refs(&insn_rules_bsnes, (uint8_t)op);
   for (unsigned trial = 0; trial < 3000; trial++)
   for (unsigned op = 0; op < 256; op++) {
     if (op == 0x00 || op == 0x02 || op == 0xcb || op == 0xdb) continue;   /* BRK COP WAI STP: handed to the core */
