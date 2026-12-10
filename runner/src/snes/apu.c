@@ -177,12 +177,21 @@ static inline void apu_refreshReadSpecial(Apu* apu) {
 
 /* The reset with the power-on points given: c01 / c2 the timers' prescaler counts (the first pulse comes on step c + 1; 0: on the first step),
  * reset_cycles the cycles before the first opcode. */
-static inline void apu_resetWith(Apu* apu, uint8_t c01, uint8_t c2, uint8_t reset_cycles) {
+static inline void apu_resetWith(Apu* apu, uint8_t c01, uint8_t c2, uint8_t reset_cycles, const ApuExecModel* pm) {
+  uint8_t keepRam[sizeof apu->ram], keepDsp[sizeof apu->dsp->ram];
+  const bool keep = pm && pm->keep_memories;
+  if (keep) { memcpy(keepRam, apu->ram, sizeof keepRam); memcpy(keepDsp, apu->dsp->ram, sizeof keepDsp); }
   apu->romReadable = true; // before resetting spc, because it reads reset vector from it
   apu->readSpecial = true;
   spc_reset(apu->spc);
   dsp_reset(apu->dsp);
   memset(apu->ram, 0, sizeof(apu->ram));
+  if (keep) { memcpy(apu->ram, keepRam, sizeof keepRam); memcpy(apu->dsp->ram, keepDsp, sizeof keepDsp); }
+  if (pm) {
+    if (pm->power_sp) apu->spc->sp = pm->power_sp;
+    apu->spc->z = (pm->power_psw & 2) != 0;
+    if (pm->power_flg) apu->dsp->ram[0x6c] = pm->power_flg;
+  }
   apu->dspAdr = 0;
   apu->cycles = 0;
   memset(apu->inPorts, 0, sizeof(apu->inPorts));
@@ -218,11 +227,11 @@ void apu_reset(Apu* apu) {
    * (its $F4 poll then starts on cycle 2404); MesenCE has it land on cycle
    * 2407, which a 3-cycle reset gives this core. */
   const uint8_t reset_cycles = apu_accessCycles() ? (apu_reference_mesen() ? 3 : 0) : 7;
-  apu_resetWith(apu, (uint8_t)(timer_phase ? 128 - timer_phase : 0), (uint8_t)(timer_phase ? 16 - timer_phase : 0), reset_cycles);
+  apu_resetWith(apu, (uint8_t)(timer_phase ? 128 - timer_phase : 0), (uint8_t)(timer_phase ? 16 - timer_phase : 0), reset_cycles, NULL);
 }
 
 void apu_reset_model(Apu* apu, const ApuExecModel* m) {
-  apu_resetWith(apu, (uint8_t)(m->timer01_first - 1), (uint8_t)(m->timer2_first - 1), m->reset_cycles);
+  apu_resetWith(apu, (uint8_t)(m->timer01_first - 1), (uint8_t)(m->timer2_first - 1), m->reset_cycles, m);
   apu->f1Drain = m->f1_drain != 0;
 }
 
