@@ -52,6 +52,19 @@
   .int_p_and = { IR_MESENCE_INT_P_AND_IRQ, IR_MESENCE_INT_P_AND_NMI, IR_BSNES_INT_P_AND_BRK, IR_BSNES_INT_P_AND_COP }, \
   .int_p_or = { IR_MESENCE_INT_P_OR_IRQ, IR_MESENCE_INT_P_OR_NMI, IR_BSNES_INT_P_OR_BRK, IR_BSNES_INT_P_OR_COP } }
 
+/* Which opcodes read an R3 switch (bits of ir_op_refs), both in emulation mode only: the (dp,X) forms read dpx_e_ptr; the 8-bit read-modify-write opcodes (memory forms: ASL LSR ROL
+ * ROR INC DEC TSB TRB at dp, dp,X, abs, abs,X) read rmw_e_internal. The facts dump lists them (REF rows) so the emitter writes one body per distinct value. Replaced by the
+ * mode programs (insn-behavior.md R2), which name the switches each step reads. */
+#define IR_REF_DPX_E 1u
+#define IR_REF_RMW_E 2u
+#define IR_RMW8_OPS 0x04, 0x06, 0x0c, 0x0e, 0x14, 0x16, 0x1c, 0x1e, 0x26, 0x2e, 0x36, 0x3e, 0x46, 0x4e, 0x56, 0x5e, 0x66, 0x6e, 0x76, 0x7e, 0xc6, 0xce, 0xd6, 0xde, 0xe6, 0xee, 0xf6, 0xfe
+static inline unsigned ir_op_refs(uint8_t op) {
+  static const uint8_t rmw8[] = { IR_RMW8_OPS };
+  unsigned m = (op & 0x1f) == 0x01 ? IR_REF_DPX_E : 0;
+  for (unsigned i = 0; i < sizeof rmw8; i++) if (rmw8[i] == op) m |= IR_REF_RMW_E;
+  return m;
+}
+
 /* The compiled instances (the interpreter's per-engine variants read these as constants). fpga is the bsnes object. */
 static const InsnRules insn_rules_bsnes = IR_BSNES_INIT;
 static const InsnRules insn_rules_mesence = IR_MESENCE_INIT;

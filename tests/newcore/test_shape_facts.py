@@ -81,11 +81,17 @@ def test_pairs_name_every_behavior_timing_pair_with_its_table_hash(facts):
 
 def test_parse_is_deterministic_and_rejects_garbage():
     text = ("MODEL bsnes 1\nMODEL mesence 2\nPAIR bsnes bsnes 1\nPAIR bsnes mesence 3\nPAIR mesence bsnes 4\nPAIR mesence mesence 2\n"
+            "RULES bsnes bsnes\nIDLE bsnes after 24:1 96:2\nIDLE bsnes irq 24:1\nIDLE bsnes end\nSW bsnes dpx_e_ptr 0\nSW bsnes rmw_e_internal 0\nINTP bsnes irq 239 0\n"
+            "RULES mesence mesence\nSW mesence dpx_e_ptr 1\nSW mesence rmw_e_internal 1\nREF 1 dpx_e_ptr\n"
             "OP 0 0 0 7\nVAR 000000EE 0 2 0 1\nEND 1\n")
     f = sf.parse(text)
+    assert f.rules["bsnes"].idle_after(96) == 2 and f.rules["bsnes"].idle_irq(24) and f.rules["bsnes"].int_p["irq"] == (239, 0)
+    assert f.rules["mesence"].engine == "mesence" and f.rules["mesence"].sw["dpx_e_ptr"] == 1 and f.refs[1] == ("dpx_e_ptr",)
     assert f.mask[(0, 0)] == 0 and f.cycles[(0, 0)] == 7 and f.variants[(0xEE, 0)] == (0, 1)
     with pytest.raises(ValueError):
         sf.parse(text.replace("END 1", "END 2"))      # the variant count must match
+    with pytest.raises(ValueError):
+        sf.parse(text.replace("RULES mesence mesence\n", ""))      # a model without instruction-behavior rows (an older tool's text)
     with pytest.raises(ValueError):
         sf.parse("MODEL bsnes 1\nPAIR bsnes bsnes 1\nOP 0 0 9 2\nEND 0\n")  # an extras bit outside DL|CROSS|TAKEN
     with pytest.raises(ValueError):

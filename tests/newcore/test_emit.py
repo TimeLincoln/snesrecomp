@@ -17,34 +17,58 @@ import synth
 ROOT = synth.ROOT
 
 
-def _c_table(name: str) -> dict:
-    """An R1 idle row of the S-CPU unit's instruction-behavior data (runner/src/snes/insn_rules_data.h), opcode -> value."""
-    src = open(os.path.join(ROOT, "runner", "src", "snes", "insn_rules_data.h")).read()
-    body = src[src.index(f"#define {name} {{"):]
-    body = body[:body.index("}")]
-    return {int(a, 16): int(b) for a, b in re.findall(r"\[0x([0-9a-fA-F]+)\]=(\d+)", body)}
-
-
-def test_mirrored_tables_are_the_units():
-    assert emit.IDLE_AFTER_OPCODE == _c_table("IR_BSNES_IDLE_AFTER")
-    assert emit.IDLE_IRQ == frozenset(k for k, v in _c_table("IR_BSNES_IDLE_IRQ").items() if v)
-    assert emit.IDLE_AT_END == _c_table("IR_BSNES_IDLE_END")
-
-
-def test_behavior_traits_cover_the_engines_rows():
-    src = open(os.path.join(ROOT, "runner", "src", "snes", "insn_rules_data.h")).read()
-    for m in re.findall(r"#define IR_(\w+)_INIT \{", src):
-        assert m.lower() in emit.BEHAVIOR_TRAITS, f"{m}: an engine with instruction-behavior rows the emitter has no traits for"
-
-
-@pytest.mark.xfail(strict=True, reason="insn-behavior.md step 5: emit.py still holds rule copies (traits, idle tables, address formulas); the emitter reads the facts dump after it")
 def test_emitter_keeps_no_rule_copies():
     """T4 (designs/insn-behavior.md section 4): emit.py contains no opcode table of idle cycles, no engine name and no per-engine trait: instruction
     behavior reaches the generated code from the facts dump (the execution model's rows) only."""
     src = open(os.path.join(ROOT, "recompiler", "newcore", "emit.py")).read()
     code = "\n".join(l.split("#")[0] for l in src.splitlines())
-    for needle in ("BEHAVIOR_TRAITS", "IDLE_AFTER_OPCODE", "IDLE_IRQ", "IDLE_AT_END", "_rel_traits", '"mesence"', '"bsnes"', '"fpga"'):
+    for needle in ("BEHAVIOR_TRAITS", "IDLE_AFTER_OPCODE", "IDLE_IRQ", "IDLE_AT_END", "_rel_traits", '"mesence"', '"bsnes"', '"fpga"', "rmw_e_write", "idx_e"):
         assert needle not in code, f"emit.py keeps a rule copy: {needle}"
+    assert not re.search(r"0x[0-9a-fA-F]{2}: \d", code.split("class _Gen")[0]), "emit.py keeps an opcode -> idle-cycles table"
+
+
+def _regroup(text: str, edit) -> sf.Facts:
+    return sf.parse("\n".join(edit(l) for l in text.splitlines()) + "\n")
+
+
+@pytest.mark.skipif(synth.analyzer_path() is None, reason="needs the analyzer binary")
+@pytest.mark.skipif(shutil.which("gcc") is None, reason="needs gcc")
+def test_generated_behavior_follows_the_dump(tmp_path, facts):
+    """T3/T4 (insn-behavior.md section 4): the code is generated from the dump's rows only. Change a row in a copy of the dump (a mutation: no tool is rebuilt) and the module follows:
+    every body group is explained by the switch values of the dump, and no hidden copy keeps the old behavior."""
+    f2 = sf.build(out_dir=str(tmp_path / "f"))
+    text = open(os.path.join(str(tmp_path / "f"), "shape65_facts.txt")).read()
+    names = [m.name for m in f2.models]
+    code = {0x8000: bytes([0xEE, 0x00, 0x02, 0xA1, 0x10, 0x80, 0xFE])}        # reset is emulation mode: INC $0200; LDA ($10,X); BRA *
+
+    def build(tag, facts_):
+        man, graph = synth.analyze_with_graph(tmp_path / tag, synth.lorom(code))
+        prog = fp.build_program(man, graph, facts_, vectors=fp.Vectors(reset=0x8000))
+        return emit.emit_module(prog, facts_, emit.EmitOptions(name="ce_t"))
+
+    # (1) the unmodified dump: the E-mode RMW and (dp,X) members have one body per distinct switch value, models with equal values share one
+    mod = build("a", f2)
+    assert mod.flagged >= 2 and len({f2.rules[m].sw["rmw_e_internal"] for m in names}) >= 2
+    # (2) mutate: every model takes the first model's switches: the groups collapse, nothing is left over from the other values
+    base = f2.rules[names[0]].sw
+
+    def same(l):
+        w = l.split()
+        if w[:1] == ["SW"] and w[2] in ("rmw_e_internal", "dpx_e_ptr"):
+            return f"SW {w[1]} {w[2]} {base[w[2]]}"
+        return l
+    mod3 = build("b", _regroup(text, same))
+    assert mod3.flagged == 0, "equal switch values must not leave a body per model"
+    # (3) mutate the other way: set the first model's rmw_e_internal to the value another model has: the module's RMW call carries it as a constant
+    other = next(f2.rules[m].sw["rmw_e_internal"] for m in names if f2.rules[m].sw["rmw_e_internal"] != base["rmw_e_internal"])
+    def flip(l):
+        w = l.split()
+        if w[:3] == ["SW", names[0], "rmw_e_internal"]:
+            return f"SW {w[1]} {w[2]} {other}"
+        return l
+    f4 = _regroup(text, flip)
+    mod4 = build("c", f4)
+    assert mod4.c != mod.c and f"ir_rmw_dummy_write_rule({other}u, 1)" in mod4.c
 
 
 @pytest.fixture(scope="module")

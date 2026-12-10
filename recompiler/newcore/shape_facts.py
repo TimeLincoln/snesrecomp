@@ -34,12 +34,32 @@ class Pair:
 
 
 @dataclass
+class ModelRules:
+    """One model's instruction-behavior rows as the S-CPU unit gives them (runner/src/snes/insn_rules.h; the dump's RULES / IDLE / SW / INTP rows)."""
+    engine: str = ""                                                   # the interpreter variant that runs these rows
+    idle: Dict[str, Dict[int, int]] = field(default_factory=lambda: {"after": {}, "irq": {}, "end": {}})   # R1: opcode -> value (nonzero only)
+    sw: Dict[str, int] = field(default_factory=dict)                   # R3 switches
+    int_p: Dict[str, Tuple[int, int]] = field(default_factory=dict)    # kind -> (and, or)
+
+    def idle_after(self, op: int) -> int:
+        return self.idle["after"].get(op, 0)
+
+    def idle_irq(self, op: int) -> bool:
+        return self.idle["irq"].get(op, 0) != 0
+
+    def idle_end(self, op: int) -> int:
+        return self.idle["end"].get(op, 0)
+
+
+@dataclass
 class Facts:
     models: List[Model] = field(default_factory=list)
     pairs: List[Pair] = field(default_factory=list)                         # every (behavior, timing) pair, behavior-major in model order
     mask: Dict[Tuple[int, int], int] = field(default_factory=dict)          # (opcode, mode) -> runtime extras that matter
     cycles: Dict[Tuple[int, int], int] = field(default_factory=dict)        # (opcode, mode) -> most bus cycles of any entry
     variants: Dict[Tuple[int, int], Tuple[int, ...]] = field(default_factory=dict)   # (key, extras) -> group per model
+    rules: Dict[str, ModelRules] = field(default_factory=dict)                       # model -> its instruction-behavior rows
+    refs: Dict[int, Tuple[str, ...]] = field(default_factory=dict)                   # opcode -> the R3 switches it reads (emulation mode)
 
     def pair_hash(self, behavior: str, timing: str) -> Optional[int]:
         for p in self.pairs:
@@ -96,6 +116,16 @@ def parse(text: str) -> Facts:
             f.cycles[(op, mode)] = cyc
         elif w[0] == "VAR" and len(w) == 4 + len(f.models):
             f.variants[(int(w[1], 16), int(w[2]))] = tuple(int(v) for v in w[4:])
+        elif w[0] == "RULES" and len(w) == 3:
+            f.rules.setdefault(w[1], ModelRules()).engine = w[2]
+        elif w[0] == "IDLE" and len(w) >= 3 and w[2] in ("after", "irq", "end"):
+            f.rules.setdefault(w[1], ModelRules()).idle[w[2]] = {int(a): int(b) for a, b in (t.split(":") for t in w[3:])}
+        elif w[0] == "SW" and len(w) == 4:
+            f.rules.setdefault(w[1], ModelRules()).sw[w[2]] = int(w[3])
+        elif w[0] == "INTP" and len(w) == 5:
+            f.rules.setdefault(w[1], ModelRules()).int_p[w[2]] = (int(w[3]), int(w[4]))
+        elif w[0] == "REF" and len(w) >= 3:
+            f.refs[int(w[1])] = tuple(w[2:])
         elif w[0] == "END" and len(w) == 2:
             end = int(w[1])
         else:
@@ -106,6 +136,8 @@ def parse(text: str) -> Facts:
     if [(p.behavior, p.timing) for p in f.pairs] != [(b, t) for b in names for t in names]:
         raise ValueError("the PAIR rows are not every (behavior, timing) pair of the MODEL rows (facts from an older tool?)")
     for m in f.models:
+        if m.name not in f.rules or not f.rules[m.name].engine or not {"dpx_e_ptr", "rmw_e_internal"} <= set(f.rules[m.name].sw):
+            raise ValueError(f"the facts have no instruction-behavior rows for model {m.name} (facts from an older tool?)")
         if f.pair_hash(m.name, m.name) != m.table_hash:
             raise ValueError(f"the pure pair of {m.name} has another hash than its MODEL row")
     return f

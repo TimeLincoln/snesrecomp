@@ -489,6 +489,14 @@ echo "=== interp816 decode at the start of an instruction (cycles known before i
 "$OUT/decode_start_test"
 "$OUT/aot_cycle_shapes_test"
 
+echo "=== interp816: the opcodes that read an engine switch (REF rows of the facts dump) are the opcodes on which the engines differ ==="
+"$CC" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -Wno-unused-parameter -O1 \
+    -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/interp816/insn_refs_test.c" \
+    "$ROOT/runner/src/snes/interp816.c" \
+    -o "$OUT/insn_refs_test" "$RLIB" -lm
+"$OUT/insn_refs_test"
+
 echo "=== interp816 vs bsnes: bus sequence, addresses, values, registers (every opcode, every mode) ==="
 "$CC" -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -Wno-unused-parameter -O1 \
     -I "$ROOT/runner/src/snes" \

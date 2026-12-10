@@ -27,30 +27,11 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 from newcore import block_table as bt
 from newcore import ops65
 from newcore.blocks import IKey, Insn, BlockInfo
+from newcore.shape_facts import ModelRules
 
-# The behavior traits of each model's interpreter variant (runner/src/snes/interp816_behavior_<model>.inc): what the generated body does where
-# the models differ. bsnes is the base; a model without an include of its own (fpga) has the base traits. A model of the facts that is not
-# listed here is an error (a behavior the emitter cannot write).
-#   rmw_e_write  the internal cycle of an 8-bit read-modify-write in emulation mode is a write of the old value (rmwInternal)
-#   idx_e        the (dp,X) pointer address in emulation mode with D.l != 0 (adrIdx): "bsnes" (each byte at the 16-bit sum, bsnes v115
-#                readDirect) or "mesence" (the same sums, a page-straddling high byte read from the previous page)
-#   interp       the interpreter variant the model runs (interp816's Interp816Ops name): the bind matches the S-CPU's by it
-BEHAVIOR_TRAITS: Dict[str, Dict[str, object]] = {
-    "bsnes": {"rmw_e_write": False, "idx_e": "bsnes", "interp": "bsnes"},
-    "fpga": {"rmw_e_write": False, "idx_e": "bsnes", "interp": "bsnes"},
-    "mesence": {"rmw_e_write": True, "idx_e": "mesence", "interp": "mesence"},
-}
-
-# interp816.c's tables of where its internal cycles fall (behavior: the access order), mirrored; tests/newcore/test_emit.py checks them against
-# the C source. kIdleAfterOpcode: internal cycles right after the opcode fetch; kIdleIrq: those become a read of PC while a request is up;
-# kIdleAtEnd: internal cycles after the operation.
-IDLE_AFTER_OPCODE = {0x08: 1, 0x0A: 1, 0x0B: 1, 0x18: 1, 0x1A: 1, 0x1B: 1, 0x28: 2, 0x2A: 1, 0x2B: 2, 0x38: 1, 0x3A: 1, 0x3B: 1, 0x40: 2,
-                     0x48: 1, 0x4A: 1, 0x4B: 1, 0x58: 1, 0x5A: 1, 0x5B: 1, 0x60: 2, 0x68: 2, 0x6A: 1, 0x6B: 2, 0x78: 1, 0x7A: 2, 0x7B: 1,
-                     0x88: 1, 0x8A: 1, 0x8B: 1, 0x98: 1, 0x9A: 1, 0x9B: 1, 0xA8: 1, 0xAA: 1, 0xAB: 2, 0xB8: 1, 0xBA: 1, 0xBB: 1, 0xC8: 1,
-                     0xCA: 1, 0xCB: 2, 0xD8: 1, 0xDA: 1, 0xDB: 2, 0xE8: 1, 0xEA: 1, 0xEB: 2, 0xF8: 1, 0xFA: 2, 0xFB: 1}
-IDLE_IRQ = frozenset({0x18, 0x38, 0x58, 0x78, 0xB8, 0xD8, 0xF8, 0xAA, 0xA8, 0x8A, 0x9B, 0x98, 0xBB, 0x5B, 0x1B, 0x7B, 0x3B, 0xBA, 0x9A,
-                      0x1A, 0x3A, 0xE8, 0xC8, 0xCA, 0x88, 0x0A, 0x4A, 0x2A, 0x6A, 0xEA, 0xFB})
-IDLE_AT_END = {0x44: 2, 0x54: 2, 0x60: 1, 0x80: 1, 0x82: 1, 0xC2: 1, 0xE2: 1}
+# Instruction behavior is the S-CPU unit's: the shape-facts dump (shape_facts.py ModelRules) gives, per model, the R1 idle rows (internal cycles after the opcode fetch, the idleIRQ
+# opcodes, internal cycles at the end) and the R3 switches, and per opcode which switches it reads (REF rows). Nothing here types a value, an opcode set or an engine name: the
+# generated code calls the shared rule functions (runner/src/snes/insn_rules.h) with the dump's values as constants.
 
 DP_MODES = frozenset({"dp", "dp,x", "dp,y", "(dp)", "(dp,x)", "(dp),y", "[dp]", "[dp],y"})
 RMW = {"ASL": "CE_ASL", "LSR": "CE_LSR", "ROL": "CE_ROL", "ROR": "CE_ROR", "INC": "CE_INC", "DEC": "CE_DEC", "TSB": "CE_TSB", "TRB": "CE_TRB"}
@@ -92,8 +73,8 @@ def _hex(v: int, w: int = 6) -> str:
 
 
 class _Gen:
-    def __init__(self, ins: Insn, traits: Dict[str, object], live: bool):
-        self.i, self.t, self.live = ins, traits, live
+    def __init__(self, ins: Insn, rules: ModelRules, live: bool):
+        self.i, self.t, self.live = ins, rules, live
         k = ins.key
         self.e, self.m8, self.x8 = k.e, 1 if (k.e or k.m) else 0, 1 if (k.e or k.x) else 0
         self.pc24, self.bank, self.pc = k.pc24, k.pc24 & 0xFF0000, k.pc24 & 0xFFFF
@@ -132,13 +113,8 @@ class _Gen:
             self.w("const uint32_t lo = ((uint32_t)cpu->db << 16) + p, hi = (((uint32_t)cpu->db << 16) + p + 1u) & 0xffffffu;")
         elif md == "(dp,x)":
             self.w("ce_idle(x);")
-            self.w(f"uint32_t pl = ce_dpadr(cpu, {e}, {b0}u + cpu->x), ph = ce_dpadr(cpu, {e}, {b0}u + cpu->x + 1u);")
-            if e:
-                if self.t["idx_e"] == "bsnes":
-                    self.w(f"if (cpu->dp & 0xff) {{ pl = (uint16_t)(cpu->dp + {b0}u + cpu->x); ph = (uint16_t)(cpu->dp + {b0}u + cpu->x + 1u); }}")
-                else:
-                    self.w(f"if (cpu->dp & 0xff) {{ pl = (uint16_t)(cpu->dp + {b0}u + cpu->x); ph = (uint16_t)(cpu->dp + {b0}u + cpu->x + 1u); "
-                           "if ((ph & 0xff) == 0) ph = (uint16_t)(ph - 0x100); }")
+            self.w("uint32_t pl, ph;")
+            self.w(f"ir_dpx_ptr_rule({self.t.sw['dpx_e_ptr']}u, {e}, cpu->dp, {b0}u, cpu->x, &pl, &ph);")
             self.w("const uint16_t p = ce_rdw(x, pl, ph);")
             self.w("const uint32_t lo = ((uint32_t)cpu->db << 16) + p, hi = (((uint32_t)cpu->db << 16) + p + 1u) & 0xffffffu;")
         elif md == "(dp),y":
@@ -228,8 +204,7 @@ class _Gen:
             return
         if mn in RMW and md != "acc":
             self.adr(write=True)
-            ew = 1 if (e and self.t["rmw_e_write"]) else 0
-            self.w(f"ce_rmw(x, {RMW[mn]}, lo, hi, {self.m8}, {ew});")
+            self.w(f"ce_rmw(x, {RMW[mn]}, lo, hi, {self.m8}, ir_rmw_dummy_write_rule({self.t.sw['rmw_e_internal']}u, {e}));")
             return
         if mn in RMW and md == "acc":
             self.w(f"ce_rmw_a(cpu, {RMW[mn]}, {self.m8});")
@@ -409,13 +384,13 @@ class _Gen:
         """The accesses and effects of the member, interp816 runOpcode order: opcode fetch, internal cycles after it, the operation, the
         internal cycles at its end."""
         self.w(f"(void)ce_fetch(x, {_hex(self.pc24)});")
-        for _ in range(IDLE_AFTER_OPCODE.get(self.op, 0)):
-            if self.op in IDLE_IRQ:
+        for _ in range(self.t.idle_after(self.op)):
+            if self.t.idle_irq(self.op):
                 self.w(f"ce_idle_irq(x, {_hex(self.fa(1))});")
             else:
                 self.w("ce_idle(x);")
         self.body()
-        for _ in range(IDLE_AT_END.get(self.op, 0)):
+        for _ in range(self.t.idle_end(self.op)):
             self.w("ce_idle(x);")
         return self.L
 
@@ -442,41 +417,33 @@ def extras_expr(ins: Insn) -> str:
     return "0u"
 
 
-def _rel_traits(ins: Insn) -> Tuple[str, ...]:
-    mn, md = ops65.OPS[ins.opcode]
-    out = []
-    if ins.key.e and mn in RMW and md != "acc":
-        out.append("rmw_e_write")
-    if ins.key.e and md == "(dp,x)":
-        out.append("idx_e")
-    return tuple(out)
-
-
-def body_groups(ins: Insn, models: Sequence[str]) -> Tuple[Tuple[int, ...], List[Dict[str, object]]]:
-    """Per model its body group (models with the same relevant traits share a body), and per group the traits."""
-    rel = _rel_traits(ins)
-    for m in models:
-        if m not in BEHAVIOR_TRAITS:
-            raise ValueError(f"behavior model {m!r} has no traits in the emitter: its code cannot be written")
+def body_groups(ins: Insn, models: Sequence[str], rules: Dict[str, ModelRules], refs: Dict[int, Tuple[str, ...]]) -> Tuple[Tuple[int, ...], List[ModelRules]]:
+    """Per model its body group, and per group the rows its body is written from. Models share a body when every value the member reads agrees: its own R1 idle rows, and the
+    R3 switches the facts say its opcode reads (only in emulation mode: the REF rows)."""
+    names = refs.get(ins.opcode, ()) if ins.key.e else ()
     sigs: Dict[Tuple, int] = {}
-    groups, reps = [], []
+    groups: List[int] = []
+    reps: List[ModelRules] = []
     for m in models:
-        s = tuple(BEHAVIOR_TRAITS[m][t] for t in rel)
+        r = rules[m]
+        s = (r.idle_after(ins.opcode), r.idle_irq(ins.opcode), r.idle_end(ins.opcode), *(r.sw[n] for n in names))
         if s not in sigs:
             sigs[s] = len(sigs)
-            reps.append(BEHAVIOR_TRAITS[m])
+            reps.append(r)
         groups.append(sigs[s])
-    return tuple(groups), (reps or [BEHAVIOR_TRAITS["bsnes"]])
+    return tuple(groups), reps
 
 
 def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
     """The module of a front-end Program (newcore.program.Program) under the shape-table facts (newcore.shape_facts.Facts)."""
     opts = opts or EmitOptions()
     name = opts.name
-    models = [m.name for m in facts.models] or ["bsnes"]
+    models = [m.name for m in facts.models]
+    if not models:
+        raise ValueError("the facts list no model: the module's behavior cannot be written")
     for m in models:
-        if m not in BEHAVIOR_TRAITS:
-            raise ValueError(f"behavior model {m!r} has no traits in the emitter: its code cannot be written")
+        if m not in getattr(facts, "rules", {}):
+            raise ValueError(f"behavior model {m!r} has no instruction-behavior rows in the facts: its code cannot be written")
     # blocks in the table's order (Program.table)
     order: List[Tuple[object, BlockInfo]] = [(vk, b) for vk in sorted(prog.blocks) for b in prog.blocks[vk]]
     nodes = {vk: {i.key: i for i in v.insns} for vk, v in prog.variants.items()}
@@ -584,7 +551,7 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
     tbl = prog.table()
     w(bt.write_c(tbl, f"{name}_block_table"))
     w(f"static const char *const {name}_models[{len(models)}] = {{ {', '.join(chr(34) + m + chr(34) for m in models)} }};")
-    w(f"static const char *const {name}_variants[{len(models)}] = {{ {', '.join(chr(34) + str(BEHAVIOR_TRAITS[m]['interp']) + chr(34) for m in models)} }};")
+    w(f"static const char *const {name}_variants[{len(models)}] = {{ {', '.join(chr(34) + facts.rules[m].engine + chr(34) for m in models)} }};")
     # the (behavior, timing) pairs the module was compiled for, each with the hash of its 65816 table (spec 6.9, 6.14): the runner binds the module
     # only under a listed pair whose table has that hash; anything else runs interpreted (core_compiled.h ce_module_match)
     pairs = [(p.behavior, p.timing, p.table_hash) for p in getattr(facts, "pairs", ()) if p.behavior in models]
@@ -624,7 +591,7 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
             B(f"  CE_EDGE(x, {_hex(pc24)}, r);")
             B(f"  ce_begin(x, {_hex(key, 8)}, 0u, {_hex(pc24)});")
             B("  {")
-            for s in _Gen(rins, BEHAVIOR_TRAITS[models[0]], False).whole():
+            for s in _Gen(rins, facts.rules[models[0]], False).whole():
                 B("    " + s)
             B("  }")
             B("  ce_end(x);")
@@ -650,7 +617,7 @@ def emit_module(prog, facts, opts: Optional[EmitOptions] = None) -> Module:
         elif ins.opcode == 0x80:
             B("    const int t = 1;")
         B(f"    ce_begin(x, {_hex(key, 8)}, {extras_expr(ins)}, {_hex(pc24)});")
-        groups, reps = body_groups(ins, models)
+        groups, reps = body_groups(ins, models, facts.rules, facts.refs)
         fgroups = facts.groups(bt.s65_key(ins.opcode, mode), facts.mask.get((ins.opcode, mode), 0)) if facts.models else (0,)
         if len(reps) > 1:
             flagged += 1

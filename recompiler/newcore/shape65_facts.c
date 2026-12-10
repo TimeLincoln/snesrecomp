@@ -9,12 +9,20 @@
  *                                       shape65_extras_mask), and the most bus cycles of any of its entries (any model, any extras: a count
  *                                       of accesses, behavior not timing; for the block caps of core_bridge / d_compose)
  *   VAR <key8> <extras> <ngroups> <g0> <g1> ...   the behavior-variant keys (shape65_variant_keys over every model; timing ignored)
+ *   RULES <model> <engine>              the S-CPU unit's instruction-behavior rows of the model (insn_rules.h, em_scpu.h SCPU_R_IR_*), resolved over its base; <engine> is the
+ *                                       compiled interpreter instance whose rows equal them ("none": no variant runs these rows)
+ *   IDLE <model> after|irq|end <op>:<n> ...   R1 idle rows (nonzero entries): internal cycles after the opcode fetch, the idleIRQ opcodes, internal cycles at the end
+ *   SW <model> <name> <value>           R3 switches: dpx_e_ptr, rmw_e_internal, entry_ends_wait
+ *   INTP <model> <kind> <and> <or>      the P byte an emulation-mode interrupt entry pushes: (P & and) | or, kind irq nmi brk cop
+ *   REF <op> <switch> ...               the switches an opcode reads (in emulation mode)
  *   END <nvar>
  * Built and run by shape_facts.py with the same sources the shape tests link. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "shape65.h"
 #include "shape65_variants.h"
+#include "em_scpu.h"
 
 int main(void) {
   shape_models_register_builtins();
@@ -52,6 +60,29 @@ int main(void) {
   for (unsigned i = 0; i < nk && i < cap; i++) {
     printf("VAR %08X %u %u", k[i].key, k[i].extras, k[i].ngroups);
     for (unsigned j = 0; j < n; j++) printf(" %u", k[i].group[j]);
+    putchar('\n');
+  }
+  for (unsigned i = 0; i < n; i++) {
+    const ShapeModel *m = shape_model_at(i);
+    InsnRules r;
+    if (!em_scpu_insn_rules(em_scpu_unit_for(m->name), &r)) return 1;
+    printf("RULES %s %s\n", m->name, !memcmp(&r, &insn_rules_bsnes, sizeof r) ? "bsnes" : !memcmp(&r, &insn_rules_mesence, sizeof r) ? "mesence" : "none");
+    const struct { const char *nm; const uint8_t *row; } rows[3] = { { "after", r.idle_after }, { "irq", r.idle_irq }, { "end", r.idle_end } };
+    for (unsigned k = 0; k < 3; k++) {
+      printf("IDLE %s %s", m->name, rows[k].nm);
+      for (unsigned op = 0; op < 256; op++) if (rows[k].row[op]) printf(" %u:%u", op, rows[k].row[op]);
+      putchar('\n');
+    }
+    printf("SW %s dpx_e_ptr %u\nSW %s rmw_e_internal %u\nSW %s entry_ends_wait %u\n", m->name, r.dpx_e_ptr, m->name, r.rmw_e_internal, m->name, r.entry_ends_wait);
+    static const char *const kinds[IR_INT_KINDS] = { "irq", "nmi", "brk", "cop" };
+    for (unsigned k = 0; k < IR_INT_KINDS; k++) printf("INTP %s %s %u %u\n", m->name, kinds[k], r.int_p_and[k], r.int_p_or[k]);
+  }
+  for (unsigned op = 0; op < 256; op++) {
+    const unsigned f = ir_op_refs((uint8_t)op);
+    if (!f) continue;
+    printf("REF %u", op);
+    if (f & IR_REF_DPX_E) printf(" dpx_e_ptr");
+    if (f & IR_REF_RMW_E) printf(" rmw_e_internal");
     putchar('\n');
   }
   printf("END %u\n", nk);
