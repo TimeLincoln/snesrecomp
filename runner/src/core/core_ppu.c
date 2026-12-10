@@ -1,6 +1,7 @@
 /* core_ppu.c: see core_ppu.h. Compiled only with SNESRECOMP_NEW_CORE. */
 #include "core_build.h"
 #ifdef SNESRECOMP_NEW_CORE
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -140,7 +141,10 @@ void core_ppu_write(CorePpu *p, uint8_t adr, uint8_t v, uint64_t t) {
   if (adr == 0x00 && p->inidisp_oam_reset && (p->ppu->inidisp & 0x80) && b.v == core_ppu_vdisp(p)) {   /* the OAM address reset (as at the vblank line's start) */
     p->ppu->oamAdr = p->ppu->oamaddl; p->ppu->oamInHigh = p->ppu->oamaddh & 1; p->ppu->oamSecondWrite = false;
   }
+  const int cg_second = adr == 0x22 && p->ppu->cgramSecondWrite;
+  const uint8_t cg_at = p->ppu->cgramPointer;
   ppu_write(p->ppu, adr, v);
+  if (cg_second && p->cgram_15bit) { p->ppu->cgram[cg_at] &= 0x7fff; p->ppu->cgram[0] &= 0x7fff; }   /* PPU-38: words are 15 bits (bsnes ppu-fast/io.cpp:439-447); the busy write lands in color 0 */
 }
 /* an HDMA port write: the leaf tells HDMA from CPU writes by its source tag (the old runner's common_rtl.c tags the same way) */
 void core_ppu_write_hdma(CorePpu *p, uint8_t adr, uint8_t v, uint64_t t) {
@@ -151,7 +155,20 @@ void core_ppu_write_hdma(CorePpu *p, uint8_t adr, uint8_t v, uint64_t t) {
 }
 
 /* ---- participant ops ---- */
-static void op_reset(QmParticipant *qp) { CorePpu *p = (CorePpu *)qp; if (p->ppu) { ppu_reset(p->ppu); p->ppu->inidisp |= p->power_inidisp; if (p->at.v == 0) start_line0(p); } }
+static void op_reset(QmParticipant *qp) {
+  CorePpu *p = (CorePpu *)qp;
+  if (!p->ppu) return;
+  Ppu *pp = p->ppu;
+  /* the memories (cgram, oam, highOam, vram: one block): bsnes clears VRAM / CGRAM / objects only at a power-on (ppu-fast/ppu.cpp:186-190), a reset keeps them */
+  const size_t off = offsetof(Ppu, cgram), len = offsetof(Ppu, vram) + sizeof pp->vram - off;
+  uint8_t *keep = p->keep_memories ? malloc(len) : NULL;
+  if (keep) memcpy(keep, (uint8_t *)pp + off, len);
+  ppu_reset(pp);
+  if (keep) { memcpy((uint8_t *)pp + off, keep, len); free(keep); PpuSpriteListsInvalidate(pp); }
+  pp->inidisp |= p->power_inidisp;
+  pp->evenFrame = p->at.v == 0 ? !p->field_power : p->field_power;
+  if (p->at.v == 0) start_line0(p);
+}
 /* the leaf's block, its within-frame ports and counters (the rollback residue: a core save may fall anywhere in a frame), and the beam bookkeeping
  * the clock does not give (the line the frontier is in, the field's V-blank decisions) */
 static void op_saveload(QmParticipant *qp, struct SaveLoadInfo *sli) {

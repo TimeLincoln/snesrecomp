@@ -67,6 +67,22 @@ static void sc_push(CoreSa1 *w, uint64_t start, uint32_t len, uint8_t kind, uint
   w->sc_entry[w->nsc] = entry; w->sc_mem[w->nsc] = (uint8_t)bus_sa1_cpu_memory(w->bus, w->last_addr); w->sc_pos[w->nsc] = pos;
   w->nsc++;
 }
+/* the scanline synchronizations (kind 3, no length, sets nothing) up to `t`: every line start at or before t, in order, before the entries that start at or after it */
+static void push_line_syncs(CoreSa1 *w, uint64_t t, int inclusive) {
+  if (!w->line_after || w->bus->conflict_model != BUS_CONFLICT_CPU_ADDRESS) return;
+  if (!w->sync_init) {
+    uint64_t from = core_log_clock(&w->log);
+    for (unsigned j = 0; j < w->nsc; j++) if (w->sc[j].kind == 3 && w->sc[j].start + 1 > from) from = w->sc[j].start + 1;
+    w->sync_line = w->line_after(w->line_ctx, from); w->sync_init = 1;
+  }
+  while ((inclusive ? w->sync_line <= t : w->sync_line < t) && w->nsc + 2 < CORE_SA1_SCYC) {
+    BusCpuCycle *c = &w->sc[w->nsc];
+    c->start = w->sync_line; c->len = 0; c->addr = w->last_addr; c->kind = 3; c->sets = 0;
+    w->sc_entry[w->nsc] = BUS_ENTRY_CYCLE; w->sc_mem[w->nsc] = (uint8_t)bus_sa1_cpu_memory(w->bus, w->last_addr); w->sc_pos[w->nsc] = 0;
+    w->nsc++;
+    w->sync_line = w->line_after(w->line_ctx, w->sync_line + 1);
+  }
+}
 /* Feed the S-CPU's entries that start before `until` (the rest stay in the cursor). Returns 1 when it stopped on a full buffer. */
 /* The S-CPU's next entry: those a loaded state carried (published before the save, not fed yet) first, then the cursor's. */
 static int peek_entry(const CoreSa1 *w, QmEntry *e) {
@@ -83,9 +99,10 @@ static int feed_until(CoreSa1 *w, uint64_t until) {
   int full = 0;
   while (peek_entry(w, &e)) {
     if (e.start >= until) break;
-    if (w->nsc + 1 >= CORE_SA1_SCYC) { full = 1; break; }
+    if (w->nsc + 3 >= CORE_SA1_SCYC) { full = 1; break; }
     take_entry(w);
     if (!e.length) continue;
+    push_line_syncs(w, e.start, 1);   /* a line that starts at or before this entry's start is synchronized before it */
     if (e.kind == QM_UNIT_INSN || (e.kind == QM_UNIT_BLOCK && e.reserved != CORE_ACC_NONE)) {   /* an instruction's cycle, or a block's from its record (spec 6.15) */
       const int idle = e.reserved == CORE_ACC_IDLE;
       if (!idle) w->last_addr = e.arg & 0xffffffu;
@@ -94,6 +111,21 @@ static int feed_until(CoreSa1 *w, uint64_t until) {
     else if (e.kind >= QM_UNIT_DMA_FIRST && e.kind <= QM_UNIT_DMA_LAST) sc_push(w, e.start, (uint32_t)e.length, 2, 0, BUS_ENTRY_DMA, 0, 0);
   }
   w->fed = core_log_frontier(w->cpu_log);   /* the S-CPU's published time (the SA-1 may run to it) */
+  if (w->line_after && w->bus->conflict_model == BUS_CONFLICT_CPU_ADDRESS) {
+    /* bsnes: the SA-1 catches up at the S-CPU's synchronized steps (a read's step<speed-4,1>, a write, a DMA byte) and at every scanline start, not over its internal cycles
+     * and refresh (cpu/timing.cpp:18-83, 96-100), and a conflict test at SA-1 time T sees the address of the bus cycle that sets r.mar before the first synchronization after
+     * T (bus_sa1_cpu_address_at). So it may run only to the last synchronization published: what follows (internal cycles, refresh) is not yet ended by the bus cycle whose
+     * address those steps see. */
+    push_line_syncs(w, w->fed, 1);
+    uint64_t last = 0; int any = 0;
+    for (unsigned j = w->nsc; j-- > 0 && !any;) {
+      const BusCpuCycle *c = &w->sc[j];
+      if (c->kind == 1 && !c->sets) continue;
+      last = c->kind == 0 ? c->start + c->len - w->bus->conflict_cpu_sync_read_lead : c->kind == 1 ? c->start + c->len : c->kind == 3 ? c->start : c->start + 8; any = 1;
+    }
+    if (!any) last = core_log_clock(&w->log) + 1;   /* nothing synchronized in the list: the SA-1 waits for the next publication */
+    if (last - 1 < w->fed) w->fed = last ? last - 1 : 0;
+  }
   return full;
 }
 void core_sa1_feed(CoreSa1 *w) { (void)feed_until(w, UINT64_MAX); }
@@ -599,7 +631,7 @@ static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) {
     while (core_cursor_next(&c, &e)) sli->func(sli, &e, sizeof e);
   }
   sa1_dev_saveload(w->sa1, sli);
-  if (sli->loading) { core_cursor_detach(&w->cursor); core_cursor_attach(&w->cursor, w->cpu_log); while (core_cursor_next(&w->cursor, &(QmEntry){0})) {} memset(&w->ann, 0, sizeof w->ann); }
+  if (sli->loading) { w->sync_init = 0; core_cursor_detach(&w->cursor); core_cursor_attach(&w->cursor, w->cpu_log); while (core_cursor_next(&w->cursor, &(QmEntry){0})) {} memset(&w->ann, 0, sizeof w->ann); }
 }
 static uint64_t op_catch_up(QmParticipant *p, uint64_t target) { return core_sa1_catch_up((CoreSa1 *)p, target); }
 static uint8_t op_read(QmParticipant *p, uint32_t adr, uint64_t at) { return core_sa1_cpu_read((CoreSa1 *)p, adr, 0, at); }

@@ -1174,19 +1174,22 @@ int core_board_init(CoreBoard *b, int cart_type, const uint8_t *rom, uint32_t ro
   return 1;
 }
 static void attach_cycle_readers(CoreBoard *b);
+/* SCPU-34: the OAM at power-on: every object's Y byte reads back y (bsnes objects[n].y = 0 reads $FF through $2138: ppu-fast/object.cpp:141); the low table word is x | y << 8 */
+static void ppu_power_oam(Ppu *pp, uint8_t y) { if (!y) return; for (unsigned n = 0; n < 128; n++) pp->oam[n * 2] = (uint16_t)(pp->oam[n * 2] & 0xff) | (uint16_t)(y << 8); }
 void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
   b->scpu = c;
   if (c) {   /* power-on register contents: the execution model's (ShapeScpuPoints.power_*) */
     const ShapeScpuPoints *x = xp(b);
     memset(b->dma, x->power_dma, sizeof b->dma); b->alu.wrmpya = x->power_wrmpya; b->alu.wrdiva = x->power_wrdiva;
-    if (b->ppu) { b->ppu->inidisp_oam_reset = x->inidisp_oam_reset; b->ppu->interlace_line = x->interlace_line; b->ppu->access_rule = x->ppu_access_rule; b->ppu->hdma_vram_block = x->ppu_hdma_vram_block; b->ppu->power_inidisp = x->ppu_power_inidisp; b->ppu->ppu->inidisp |= x->ppu_power_inidisp; }
+    if (b->ppu) { b->ppu->inidisp_oam_reset = x->inidisp_oam_reset; b->ppu->interlace_line = x->interlace_line; b->ppu->access_rule = x->ppu_access_rule; b->ppu->hdma_vram_block = x->ppu_hdma_vram_block; b->ppu->power_inidisp = x->ppu_power_inidisp; b->ppu->ppu->inidisp |= x->ppu_power_inidisp; b->ppu->field_power = x->ppu_field_power; b->ppu->ppu->evenFrame = x->ppu_field_power; b->ppu->keep_memories = x->reset_keeps_memories; b->ppu->cgram_15bit = x->ppu_cgram_15bit; ppu_power_oam(b->ppu->ppu, x->ppu_power_oam_y); }
+    if (x->sram_power && b->cart && b->cart->ram) memset(b->cart->ram, x->sram_power, b->cart->ramSize);   /* MEM-01: before any save is loaded */
   }
   if (c) { c->fast = b->memsel; b->ev = scpu_event_table_model(shape_ref_parse(c->model->name, SHAPE_REF_BSNES)); }
   attach_cycle_readers(b);
 }
 void core_board_attach_ppu(CoreBoard *b, CorePpu *p) {
   b->ppu = p;
-  if (p) { p->ctx->ppuLatch = (b->wrio & 0x80) != 0; if (b->scpu) { p->inidisp_oam_reset = xp(b)->inidisp_oam_reset; p->interlace_line = xp(b)->interlace_line; p->access_rule = xp(b)->ppu_access_rule; p->hdma_vram_block = xp(b)->ppu_hdma_vram_block; p->power_inidisp = xp(b)->ppu_power_inidisp; p->ppu->inidisp |= p->power_inidisp; } }
+  if (p) { p->ctx->ppuLatch = (b->wrio & 0x80) != 0; if (b->scpu) { p->inidisp_oam_reset = xp(b)->inidisp_oam_reset; p->interlace_line = xp(b)->interlace_line; p->access_rule = xp(b)->ppu_access_rule; p->hdma_vram_block = xp(b)->ppu_hdma_vram_block; p->power_inidisp = xp(b)->ppu_power_inidisp; p->ppu->inidisp |= p->power_inidisp; p->field_power = xp(b)->ppu_field_power; p->ppu->evenFrame = p->field_power; p->keep_memories = xp(b)->reset_keeps_memories; p->cgram_15bit = xp(b)->ppu_cgram_15bit; ppu_power_oam(p->ppu, xp(b)->ppu_power_oam_y); } }
 }
 static void board_saveload(void *ctx, struct SaveLoadInfo *sli);
 void core_board_attach_sched(CoreBoard *b, struct CoreSched *s) {
@@ -1209,9 +1212,15 @@ static void sa1_irq(void *ctx, int level) {
   if (level) b->scpu->cpu->irqWanted = 1;
   else if (!((b->nmitimen & 0x30) && irq_up(b, core_log_clock(&b->scpu->log)))) b->scpu->cpu->irqWanted = 0;
 }
+static uint64_t sa1_line_after(void *ctx, uint64_t t) {   /* the first scanline start at or after t (the bsnes coprocessor synchronization at hcounter 0) */
+  CoreBoard *b = ctx; CoreBeam bm;
+  if (!b->ppu) return t;
+  core_ppu_beam_at(b->ppu, t, &bm);
+  return bm.line_start >= t ? bm.line_start : bm.line_start + bm.line_len;
+}
 void core_board_attach_sa1(CoreBoard *b, struct CoreSa1 *w) {
   b->sa1 = w;
-  if (w) { w->on_irq = sa1_irq; w->on_irq_ctx = b; }
+  if (w) { w->on_irq = sa1_irq; w->on_irq_ctx = b; w->line_after = sa1_line_after; w->line_ctx = b; }
   attach_cycle_readers(b);
 }
 /* the S-CPU's cycles another device's interaction rules read (spec 6.15): an SA-1's contention reads them (CoreScpu.cycles_read), and an access of

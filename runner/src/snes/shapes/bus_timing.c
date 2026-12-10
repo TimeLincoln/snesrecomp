@@ -180,6 +180,8 @@ uint32_t bus_sa1_cpu_address_at(const Sa1BusTiming *t, const BusCpuCycle *c, uns
   uint32_t mar = initial;
   for (unsigned j = 0; j < n; j++) {
     if (c[j].sets) mar = c[j].addr;
+    if (c[j].kind == 3) { if (c[j].start > T) return mar; continue; }   /* a scanline start: cpu/timing.cpp:96-100 scanline() synchronizes the coprocessors (the cycle list's, no length) */
+    if (c[j].kind == 1 && !c[j].sets) continue;   /* an internal cycle (cpu/memory.cpp:1-7 idle(): step<6,0>) or a refresh does not synchronize: the SA-1 catches up over it at the next synchronized step */
     if (c[j].kind == 2) { if (c[j].start + 4 > T) return mar; if (c[j].start + 8 > T) return mar; continue; }
     const uint64_t sync = c[j].kind == 0 ? c[j].start + c[j].len - t->conflict_cpu_sync_read_lead : c[j].start + c[j].len;
     if (sync > T) return mar;

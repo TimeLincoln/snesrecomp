@@ -146,6 +146,9 @@ typedef struct ApuExecModel {
   uint16_t timer2_first;    /* ... of timer 2 (1..256) */
   uint8_t reset_cycles;     /* SPC cycles the reset spends before the first opcode */
   uint8_t f1_drain;         /* 1: a $F1 write with bit 4/5 set first applies the CPU port writes due by its cycle (bsnes v115 smp/io.cpp:113-122) */
+  uint8_t power_sp, power_psw;  /* the SPC700's S and P after the reset (bsnes v115 spc700.cpp:36-37: $EF, $02); 0: the leaf's own (all clear) */
+  uint8_t power_flg;        /* the S-DSP's FLG after the reset (bsnes SPC_DSP.cpp:879: $E0); 0: the leaf's own */
+  uint8_t keep_memories;    /* 1: a reset keeps ARAM and the DSP registers (bsnes dsp/dsp.cpp:49-65 soft_reset, smp/smp.cpp:40-51) */
 } ApuExecModel;
 void apu_reset_model(Apu* apu, const ApuExecModel* m);
 bool apu_reference_mesen(void);

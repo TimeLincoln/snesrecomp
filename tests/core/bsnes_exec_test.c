@@ -92,7 +92,10 @@
  * vramblk   VRAM port gate while the PPU displays (P28). bsnes v115 ppu-fast/io.cpp:31-32 writeVRAM, MesenCE SnesPpu.cpp:1737-1744 / :2159-2166, the MiSTer
  *           RTL PPU.vhd:775-779: with the display on and the beam on a visible line (line 0 included) a VRAM data write is dropped, whoever makes it. The
  *           execution model's ppu_hdma_vram_block says whether an HDMA write is dropped too (1) or exempt (0: the leaf's old rule). Checked: an HDMA
- *           table writing $2118 on line 0, and a CPU write to $2118 in the middle of a visible line, display on; VRAM read back from the leaf. */
+ *           table writing $2118 on line 0, and a CPU write to $2118 in the middle of a visible line, display on; VRAM read back from the leaf.
+ * field     $213F bit 7, the field flag of a non-interlaced run (PPU-37). bsnes v115 ppu-fast/io.cpp:177 ORs field() = the counter's field (cnt/counter-inline.hpp:
+ *           field = 0 at power-on, counter.hpp:37; ppu-fast/ppu.cpp:179 power -> PPUcounter::reset; it flips when vcounter wraps to 0, :29-31). The execution model's ppu_field_power is the flag of
+ *           the power-on frame; each later frame flips it. Checked: $213F read early in the power-on frame and once per vblank over 5 frames. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -117,6 +120,7 @@ static void e3(Asm *a, uint8_t op, uint16_t x) { e1(a, op); e1(a, (uint8_t)x); e
 enum { EV_MAX = 1 << 15, STEP_MAX = 1 << 16 };
 typedef struct Rec { QmKind kind; uint64_t due; } Rec;
 typedef struct Step { uint64_t start, end; uint32_t pc; uint8_t op; } Step;
+static uint32_t s_rig_ram;   /* the cartridge RAM size of the next rig */
 typedef struct Rig {
   const ShapeModel *em, *cm;
   CoreBoard *b; CoreScpu *c; CorePpu *p; CoreSched s;
@@ -137,7 +141,7 @@ static void rig_init(Rig *r, const char *exec, const char *cost, const Asm *main
   r->rom[0x7fea] = 0x00; r->rom[0x7feb] = 0x90; r->rom[0x7fee] = 0x00; r->rom[0x7fef] = 0x91;
   r->b = calloc(1, sizeof *r->b); r->c = calloc(1, sizeof *r->c); r->p = calloc(1, sizeof *r->p);
   r->st = calloc(STEP_MAX, sizeof *r->st);
-  CHECK(core_board_init(r->b, CART_LOROM, r->rom, 0x10000, 0));
+  CHECK(core_board_init(r->b, CART_LOROM, r->rom, 0x10000, s_rig_ram));
   CHECK(core_scpu_init_pair(r->c, &r->b->bus, r->em, r->cm)); CHECK(core_ppu_init(r->p, r->cm));
   core_sched_init(&r->s); core_sched_add(&r->s, &r->c->part, &r->c->log); core_sched_add(&r->s, &r->p->part, &r->p->log);
   core_board_attach_scpu(r->b, r->c); core_board_attach_ppu(r->b, r->p);
@@ -786,7 +790,7 @@ static void test_ppuwin(const char *exec, const char *cost, unsigned d, unsigned
       const int bs = X(exec)->ppu_access_rule == 1;   /* rule 1: OAM at byte 0 / $0218, CGRAM at entry 0; rule 0 here (no beam hook in the rig): the CPU's addresses */
       const uint8_t *m = &r->b->wram[0x2000];
       const uint8_t want[10] = { bs ? 0x11 : 0x0d, bs ? 0x22 : 0x0c, bs ? 0x77 : 0x00,
-                                 bs ? 0x11 : 0x0b, bs ? 0x22 : 0x0a, bs ? 0x00 : 0x11, bs ? 0x00 : 0x22, bs ? 0x00 : 0x33, bs ? 0x00 : 0x44, bs ? 0x44 : 0x00 };
+                                 bs ? 0x11 : 0x0b, bs ? 0x22 : 0x0a, bs ? 0x00 : 0x11, bs ? 0x00 : 0x22, bs ? 0x00 : 0x33, bs ? (uint8_t)X(exec)->ppu_power_oam_y : 0x44, bs ? 0x44 : 0x00 };
       const uint8_t got[10] = { m[0], m[1], m[2], m[0x10], m[0x11], m[0x12], m[0x13], m[0x14], m[0x15], m[0x16] };
       static const char *const nm[10] = { "CGRAM read lo", "CGRAM read hi", "OAM read", "CGRAM 0 lo", "CGRAM 0 hi", "CGRAM 6 lo", "CGRAM 6 hi", "OAM $10 lo", "OAM $10 hi", "OAM high $18" };
       unsigned bad = 0;
@@ -839,9 +843,78 @@ static void test_vramblk(const char *exec, const char *cost, unsigned line) {
   rig_free(r); free(r);
 }
 
+/* ---- field ---- */
+static unsigned s_field_judged;
+static void test_field(const char *exec, const char *cost) {
+  Asm a = { { 0 }, 0 };
+  enum { N = 5 };
+  e1(&a, 0x18); e1(&a, 0xfb); e2(&a, 0xc2, 0x10);                          /* CLC XCE REP #$10 */
+  e3(&a, 0xad, 0x213f); e1(&a, 0x8f); e3(&a, 0x00, 0x7e21);                /* LDA $213F STA $7E2100: a read in the power-on frame */
+  e3(&a, 0xa2, 0x0000);                                                    /* LDX #0 */
+  const uint16_t loop = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4212); e2(&a, 0x10, 0xfb);                                /* wait: LDA $4212 BPL wait (vblank) */
+  e3(&a, 0xad, 0x213f); e1(&a, 0x9f); e3(&a, 0x00, 0x7e20);                /* LDA $213F STA $7E2000,X */
+  e1(&a, 0xe8);                                                            /* INX */
+  e3(&a, 0xad, 0x4212); e2(&a, 0x30, 0xfb);                                /* wait: LDA $4212 BMI wait (out of vblank) */
+  e3(&a, 0xe0, N); e2(&a, 0xd0, (uint8_t)(loop - (0x8000 + a.n + 2)));     /* CPX #N BNE loop */
+  e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
+  rig_run(r, (N + 1ull) * 262 * 1364 + 20000);
+  const unsigned power = X(exec)->ppu_field_power;
+  for (unsigned k = 0; k <= N; k++) {
+    const uint8_t v = k == 0 ? r->b->wram[0x2100] : r->b->wram[0x2000 + k - 1];
+    const unsigned frame = k ? k - 1 : 0, want = (power ^ frame) & 1;
+    if ((v & 0x03) != 0x03 || (unsigned)(v >> 7) != want) { fprintf(stderr, "  field (%s, %s): $213F read %s%u = %02x, want bit 7 = %u (the power-on frame's flag %u)\n", exec, cost,
+                                                                  k ? "in frame " : "early in frame ", frame, v, want, power); g_fail++; }
+    s_field_judged++;
+  }
+  rig_free(r); free(r);
+}
+
+/* ---- power-on contents and soft reset (SCPU-34 OAM Y, MEM-01 SRAM, SCPU-35 reset keeps VRAM / CGRAM / OAM) ----
+ * The model's values (ppu_power_oam_y, sram_power, reset_keeps_memories) are read from it: a never-written OAM object reads back Y = ppu_power_oam_y through
+ * $2138 (the other bytes 0), the cartridge RAM holds sram_power before any write, and a participant reset keeps (or clears) the PPU's memories. */
+static void test_powerup(const char *exec, const char *cost) {
+  Asm a = { { 0 }, 0 };
+  const ShapeScpuPoints *x = X(exec);
+  e1(&a, 0x18); e1(&a, 0xfb);                                              /* CLC XCE */
+  e2(&a, 0xa9, 0x80); e3(&a, 0x8d, 0x2100);                                /* LDA #$80 STA $2100 (forced blank: the CPU owns OAM) */
+  e3(&a, 0x9c, 0x2102); e3(&a, 0x9c, 0x2103);                              /* STZ $2102 STZ $2103 */
+  for (unsigned i = 0; i < 8; i++) { e3(&a, 0xad, 0x2138); e3(&a, 0x8d, (uint16_t)(0x300 + i)); }
+  e2(&a, 0x80, 0xfe);
+  s_rig_ram = 0x2000;
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
+  s_rig_ram = 0;
+  const unsigned y = x->ppu_power_oam_y;
+  uint8_t before[0x2000]; memcpy(before, r->b->cart->ram, sizeof before);
+  rig_run(r, 4000);
+  const uint8_t want[8] = { 0, (uint8_t)y, 0, 0, 0, (uint8_t)y, 0, 0 };
+  for (unsigned i = 0; i < 8; i++) if (r->b->wram[0x300 + i] != want[i]) {
+    fprintf(stderr, "  power (%s, %s): $2138 read %u = %02x, want %02x (never-written object: x 00, y %02x, 00, 00)\n", exec, cost, i, r->b->wram[0x300 + i], want[i], y); g_fail++; }
+  unsigned bad = 0; for (unsigned i = 0; i < sizeof before; i++) bad += before[i] != x->sram_power;
+  if (bad) { fprintf(stderr, "  power (%s, %s): %u of %zu cartridge RAM bytes are not the power-on content %02x\n", exec, cost, bad, sizeof before, x->sram_power); g_fail++; }
+  /* a reset of the PPU participant keeps the memories (reset_keeps_memories) or clears them */
+  Ppu *pp = r->p->ppu;
+  pp->vram[7] = 0xabcd; pp->cgram[5] = 0x7fff; pp->oam[3] = 0x1234; pp->highOam[2] = 0x55;
+  qm_part_reset(&r->p->part);
+  const int keep = x->reset_keeps_memories;
+  const int ok = keep ? pp->vram[7] == 0xabcd && pp->cgram[5] == 0x7fff && pp->oam[3] == 0x1234 && pp->highOam[2] == 0x55
+                      : pp->vram[7] == 0 && pp->cgram[5] == 0 && pp->oam[3] == 0 && pp->highOam[2] == 0;
+  if (!ok) { fprintf(stderr, "  reset (%s, %s): after a reset VRAM / CGRAM / OAM %s (want %s)\n", exec, cost, keep ? "were cleared" : "were kept", keep ? "kept" : "cleared"); g_fail++; }
+  if (keep && pp->oam[0] != (uint16_t)(y << 8)) { fprintf(stderr, "  reset (%s, %s): OAM word 0 = %04x, want the power-on %04x\n", exec, cost, pp->oam[0], y << 8); g_fail++; }
+  /* PPU-38: CGRAM words are 15 bits: a $FF, $FF write to color 3 leaves $7FFF (ppu_cgram_15bit) or $FFFF */
+  core_ppu_write(r->p, 0x21, 3, 0); core_ppu_write(r->p, 0x22, 0xff, 0); core_ppu_write(r->p, 0x22, 0xff, 0);
+  if (pp->cgram[3] != (x->ppu_cgram_15bit ? 0x7fff : 0xffff)) { fprintf(stderr, "  cgram (%s, %s): color 3 = %04x after $FF, $FF (ppu_cgram_15bit %u)\n", exec, cost, pp->cgram[3], x->ppu_cgram_15bit); g_fail++; }
+  rig_free(r); free(r);
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   shape_models_register_builtins();
+  if (!only || !strcmp(only, "powerup")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) test_powerup(k_models[e], k_models[c]);
+    printf("power: 9 pairs\n");
+  }
   if (!only || !strcmp(only, "nmi_seen")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned al = 0; al < 16; al++) test_nmi_seen(k_models[e], k_models[c], al);
     if (!s_win_hits) { fprintf(stderr, "  nmi_seen: no case decided by a last start at the point + 0..5\n"); g_fail++; }
@@ -920,6 +993,10 @@ int main(int argc, char **argv) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned l = 0; l < 3; l++) test_vramblk(k_models[e], k_models[c], l == 0 ? 0 : l == 1 ? 1 : 100);
     if (!s_vramblk_judged) { fprintf(stderr, "  vramblk: none judged\n"); g_fail++; }
     printf("vramblk: %u cases judged\n", s_vramblk_judged);
+  }
+  if (!only || !strcmp(only, "field")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) test_field(k_models[e], k_models[c]);
+    printf("field: %u reads judged\n", s_field_judged);
   }
   if (g_fail) { printf("core bsnes_exec: %d FAILURES\n", g_fail); return 1; }
   printf("core bsnes_exec: ok\n");

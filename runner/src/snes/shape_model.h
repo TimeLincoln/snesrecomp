@@ -131,6 +131,20 @@ typedef struct ShapeScpuPoints {
   /* the PPU's VRAM port gate while it displays (the leaf's g_ppu_hdma_vram_block): 1 = an HDMA write to $2118/$2119 is dropped as a CPU write is (the address still advances);
    * 0 = the leaf's own (HDMA writes are exempt) */
   uint8_t ppu_hdma_vram_block; const char *ppu_hdma_vram_block_source;
+  /* the $213F bit 7 field flag of the power-on frame (and after a reset): the frame counter's field, which flips at each field's line 0. The leaf's own: 1 (it flips at
+   * the power-on line 0 too); bsnes v115: 0 (the counter's field starts 0 and flips at the first vcounter wrap) */
+  uint8_t ppu_field_power; const char *ppu_field_power_source;
+  /* power-on contents (0 = the leaf's own: zero fill). ppu_power_oam_y: the Y byte every never-written OAM object reads back through $2138 (bsnes v115 $FF: objects[n].y - 1 of y = 0);
+   * sram_power: the byte cartridge battery RAM holds before a save is loaded; apu_power_sp / apu_power_flg: the SPC700 stack pointer (bsnes $EF) and the DSP FLG register (bsnes $E0)
+   * after power-on; reset_keeps_memories: 1 = a soft reset keeps VRAM / CGRAM / OAM and ARAM / DSP RAM (bsnes v115), 0 = the leaf's own (cleared) */
+  uint8_t ppu_power_oam_y; const char *ppu_power_oam_y_source;
+  uint8_t sram_power; const char *sram_power_source;
+  uint8_t apu_power_sp; const char *apu_power_sp_source;
+  uint8_t apu_power_flg; const char *apu_power_flg_source;
+  uint8_t apu_power_psw; const char *apu_power_psw_source;   /* the SPC700's P after power-on (bsnes $02: Z set) */
+  uint8_t reset_keeps_memories; const char *reset_keeps_memories_source;
+  /* CGRAM words are 15 bits: 1 = the high byte's bit 7 is not stored (bsnes v115 ppu-fast/io.cpp:439-447), 0 = the leaf's own (stored) */
+  uint8_t ppu_cgram_15bit; const char *ppu_cgram_15bit_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {

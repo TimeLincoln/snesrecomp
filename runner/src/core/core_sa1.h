@@ -76,7 +76,11 @@ typedef struct CoreSa1 {
   unsigned nsc;
   uint32_t sc_mar;            /* the S-CPU's address before sc[0] */
   uint32_t last_addr;         /* the address of the S-CPU's last bus access fed */
-  uint64_t fed;               /* the S-CPU's published frontier (the SA-1 runs no further) */
+  uint64_t fed;               /* the S-CPU's published frontier (the SA-1 runs no further; the bsnes conflict model: its last synchronization, see feed_until) */
+  /* bsnes synchronizes the coprocessors at every scanline start too (cpu/timing.cpp:96-100 scanline()): `line_after(ctx, t)` is the first line start at or after t (the board's
+   * PPU); the wrapper puts a synchronization (a BusCpuCycle of kind 3) in the S-CPU's cycle list at each. NULL: none (the SA-1 then runs to the S-CPU's frontier). */
+  uint64_t (*line_after)(void *ctx, uint64_t t); void *line_ctx;
+  uint64_t sync_line; uint8_t sync_init;   /* the next line start not in the list yet; 0 = look it up at the next feed */
   QmEntry *pend; uint32_t npend, pend_at;   /* the S-CPU's entries a loaded state carried (published, not fed when it was saved) */
   /* the step */
   CoreSa1Timing tm;
