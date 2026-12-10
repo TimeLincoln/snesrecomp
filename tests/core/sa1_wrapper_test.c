@@ -76,6 +76,10 @@ static uint8_t *make_rom(void) {
     0x80, 0xfe,         /* BRA to itself */
   };
   memcpy(rom + 0x0300, poll, sizeof poll);
+  /* $8400: CLI, then a loop (the SA-1 takes an IRQ); $8420: the IRQ handler, a loop (ROM: the interrupt's target is in ROM) */
+  static const uint8_t irq[] = { 0x58, 0x80, 0xfe };
+  memcpy(rom + 0x0400, irq, sizeof irq);
+  rom[0x0420] = 0x80; rom[0x0421] = 0xfe;
   for (unsigned i = 0; i < 16; i++) rom[0x1000 + i] = (uint8_t)(i * 13 + 7);
   return rom;
 }
@@ -439,6 +443,39 @@ static void test_iram_protect(const char *model) {
   }
 }
 
+/* SA1-04: the SA-1's interrupt entry (bsnes sa1/sa1.cpp:45-55 SA1::interrupt overrides R65816::interrupt): read PC, idle, the pushes; no vector read and no idleJump, so no
+ * jump extra into ROM; MesenCE and the RTL have none either. An entry's cycles are what the model of the reference's cycle lengths gives: nothing past the cycle list
+ * (the S-CPU on WRAM, every cycle 1 SA-1 clock). The IRQ: CIE ($220A, the SA-1's register) bit 7, the S-CPU's CCNT bit 7; the handler at $8420 in ROM. */
+static void test_entry(const char *model, int mi) {
+  Rig r; rig_init(&r, model, ORG + 0x400);
+  cpu_cycles(&r.cpu, 0x7e0000, 8, 3000);
+  core_sa1_cpu_write(r.w, 0x002207, 0x20, 100); core_sa1_cpu_write(r.w, 0x002208, 0x84, 100);   /* CIV = $8420 */
+  sa1_dev_write(r.sa1, 0x00220a, 0x80);                                                      /* CIE: the S-CPU's IRQ line enabled */
+  core_sa1_catch_up(r.w, 3000);
+  core_sa1_cpu_write(r.w, 0x002200, 0x80, 3000);                                             /* CCNT bit 7: the S-CPU raises the SA-1's IRQ */
+  cpu_cycles(&r.cpu, 0x7e0000, 8, 9000);
+  core_sa1_catch_up(r.w, 9000);
+  Ref ref = { mi, mi, 0x7e0000, 8, M_OTHER };
+  QmEntry e, piece[32]; unsigned np = 0, entries = 0, bad = 0;
+  for (int more = 1; more;) {
+    more = core_cursor_next(&r.out, &e);
+    if (more && e.kind == QM_UNIT_INSN && e.unit_offset != 0) { if (np < 32) piece[np++] = e; continue; }
+    if (np >= 5 && piece[0].reserved == CORE_ACC_READ && piece[1].reserved == CORE_ACC_IDLE && piece[2].reserved == CORE_ACC_WRITE && piece[3].reserved == CORE_ACC_WRITE &&
+        piece[4].reserved == CORE_ACC_WRITE) {   /* an interrupt entry: read PC, idle, three pushes (emulation mode), then MesenCE / the RTL's two vector reads */
+      entries++;
+      if (np != (mi == 0 ? 5u : 7u) && bad++ < 4) fprintf(stderr, "  [%s] interrupt entry at %06x: %u cycles, want %u (the vector read: only MesenCE and the RTL make it)\n", model, piece[0].arg, np, mi == 0 ? 5u : 7u);
+      for (unsigned i = 0; i < np; i++) {
+        const unsigned want = ref_cycle(&ref, piece[i].reserved, piece[i].arg, piece[i].start);
+        if (piece[i].length != 2ull * want && bad++ < 4) fprintf(stderr, "  [%s] interrupt entry at %06x cycle %u: %llu clocks, want %u\n", model, piece[0].arg, i, (unsigned long long)piece[i].length, 2 * want);
+      }
+    }
+    np = 0;
+    if (more && e.kind == QM_UNIT_INSN) piece[np++] = e;
+  }
+  CHECK(entries >= 1 && bad == 0);
+  rig_free(&r);
+}
+
 int main(void) {
   static const char *models[3] = { "bsnes", "fpga", "mesence" };
   for (int m = 0; m < 3; m++) {
@@ -454,6 +491,7 @@ int main(void) {
     test_save(models[m]);
     test_write_at_clock(models[m]);
     test_iram_protect(models[m]);
+    test_entry(models[m], m);
   }
   test_sync();
   printf("core sa1 wrapper: %s\n", g_fail ? "FAILED" : "ok");
