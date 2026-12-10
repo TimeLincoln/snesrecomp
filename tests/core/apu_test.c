@@ -303,6 +303,19 @@ static void test_dsp_lead(const char *cost, const char *exec) {
   core_apu_free(ap); free(ap);
 }
 
+/* APU-14: the S-DSP output stage casts each volume product to int16 before the sum (bsnes dsp/SPC_DSP.cpp:683-690 echo_output): -32768 * MVOL -128 >> 7 is
+ * 32768, which wraps to -32768 (clamp16 of the uncast sum would give +32767). */
+static void test_dsp_out_cast(void) {
+  CoreApu *ap = calloc(1, sizeof *ap);
+  CHECK(core_apu_init_pair(ap, (DevRef)shape_ref_parse("bsnes", SHAPE_REF_BSNES), (DevRef)shape_ref_parse("bsnes", SHAPE_REF_BSNES)));
+  DspClock *c = &ap->apu->dsp->clk;
+  c->step = 26; c->out[0] = -32768; c->regs[0x0c] = 0x80; c->regs[0x2c] = 0; c->echoIn[0] = 0;
+  dsp_clock(ap->apu->dsp);
+  if (c->out[0] != -32768) fprintf(stderr, "  dsp output cast: left out %d, want -32768\n", c->out[0]);
+  g_fail += c->out[0] != -32768;
+  core_apu_free(ap); free(ap);
+}
+
 int main(void) {
   static const char *const models[] = { "bsnes", "fpga", "mesence" };
   for (unsigned i = 0; i < 3; i++) test_ipl(models[i]);
@@ -310,6 +323,7 @@ int main(void) {
   for (unsigned i = 0; i < 3; i++) for (unsigned j = 0; j < 3; j++) test_f1clear(models[i], models[j]);
   for (unsigned i = 0; i < 3; i++) for (unsigned j = 0; j < 3; j++) test_timer2(models[i], models[j]);
   for (unsigned i = 0; i < 3; i++) for (unsigned j = 0; j < 3; j++) test_dsp_lead(models[i], models[j]);
+  test_dsp_out_cast();
   if (g_fail) { fprintf(stderr, "core apu: %d failures\n", g_fail); return 1; }
   printf("core apu: ok\n");
   return 0;
