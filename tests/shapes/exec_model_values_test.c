@@ -1,0 +1,170 @@
+/* The execution models' VALUES against their references: one check per model (bsnes, mesence, fpga). Each row names a field of the model's
+ * execution-model points (ShapeScpuPoints, shape_model.h), the value its reference gives and the citation: bsnes = bsnes v115
+ * (~/Projects/reference/bsnes-v115, file:line), mesence = MesenCE (file:line), fpga = the fpga core's facts / bench results. A row marked HELD is a
+ * value kept unchanged from the core's rule before it moved to the execution model (no reference value has been taken for that model yet: the
+ * model's own change is held for its branch); it is still compared, so a change to it is seen.
+ * The MECHANICS (that the engine applies each value, in every execution x cost pair) are tested elsewhere (tests/core/bsnes_exec_test.c,
+ * tests/core/apu_test.c f1clear), with the values read from the model, not from here.
+ * Usage: exec_model_values_test [VALUES]: VALUES (optional) is a file of "model field value" lines that replace the model's values before the
+ * comparison (to show the check against another build's values, e.g. those in effect at an earlier commit). */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "shape_model.h"
+#include "shapes/dma_shape.h"
+#include "../queue/qm_base.h"
+
+/* the field's value in model m (the effective one: a NULL dma_native reads the model's own scpu DMA table rows, as the board does) */
+static long field(const char *model, const char *f) {
+  const ShapeModel *m = shape_model_find(model);
+  const ShapeScpuPoints *x = shape_model_scpu(m);
+  const ShapeAutoJoy *j = &x->joy;
+  if (!strncmp(f, "dma.", 4)) {
+    const int h = !strncmp(f, "dma.hdma.", 9);
+    const DmaNative *n = x->dma_native ? &x->dma_native[h] : NULL;
+    if (!n) {
+      unsigned c = 0; const DmaShape *set = scpu_dma_shapes(shape_ref_parse(model, SHAPE_REF_BSNES), &c);
+      const DmaShape *s = dma_shape_find(set, c, h ? QM_UNIT_DMA_HDMA : QM_UNIT_DMA_GENERAL);
+      if (!s) return -999;
+      n = &s->native;
+    }
+    const char *g = f + (h ? 9 : 12);
+    if (!strcmp(g, "hdma_age_slots")) return n->landing.min_age[DMA_LK_HDMA][DMA_PART_SLOTS];
+    if (!strcmp(g, "hdma_age_setup")) return n->landing.min_age[DMA_LK_HDMA][DMA_PART_SETUP];
+    if (!strcmp(g, "nested_align")) return n->nested.align_grid;
+    if (!strcmp(g, "nested_tail")) return n->nested.tail;
+    return -999;
+  }
+  if (!strncmp(f, "joy.edges[", 10)) { const unsigned i = (unsigned)atoi(f + 10); return i < j->nedges ? (long)j->edges[i] : -1; }
+#define F(name, expr) if (!strcmp(f, name)) return (long)(expr)
+  F("nmi_seen", x->nmi_seen);
+  F("joy.from", j->from); F("joy.grid", j->grid); F("joy.phase", j->phase); F("joy.sample", j->sample); F("joy.busy", j->busy);
+  F("joy.busy_any", j->busy_any); F("joy.nedges", j->nedges); F("joy.serial", j->serial);
+  F("read_sample", x->read_sample); F("read_sample_end", x->read_sample_end);
+  F("rdnmi_set", x->rdnmi_set); F("rdnmi_clear", x->rdnmi_clear); F("rdnmi_keep_from", x->rdnmi_keep_from); F("rdnmi_keep_len", x->rdnmi_keep_len);
+  F("power_dma", x->power_dma); F("power_wrmpya", x->power_wrmpya); F("power_wrdiva", x->power_wrdiva); F("rdio_wrio", x->rdio_wrio);
+  F("dma_unused_open", x->dma_unused_open); F("io_reads_keep_mdr", x->io_reads_keep_mdr); F("timeup_keep_len", x->timeup_keep_len);
+  F("wrio_latch", x->wrio_latch); F("irq_lock", x->irq_lock); F("inidisp_oam_reset", x->inidisp_oam_reset);
+  F("irq_short_end_due", x->irq_short_end_due); F("irq_short_end_line", x->irq_short_end_line); F("interlace_line", x->interlace_line);
+  F("ppu_access_rule", x->ppu_access_rule); F("ppu_power_inidisp", x->ppu_power_inidisp); F("apu_f1_drain", x->apu_f1_drain);
+#undef F
+  return -999;
+}
+
+typedef struct Row { const char *field; long value; const char *cite; } Row;
+#define HELD "HELD (the core's rule before the move, unchanged)"
+
+static const Row k_bsnes[] = {
+  { "nmi_seen", 6, "cpu/timing.cpp:11-16 (polls at hc 2 mod 4), cpu/irq.cpp:7-17 nmiPoll (hc 2 raises nmiLine/nmiHold, hc 6 sets nmiTransition), :89-94 lastCycle" },
+  { "joy.from", 0, "cpu/timing.cpp:6-9,15 joypadEdge at every counter.cpu multiple of 256, :204-246 on lines >= vdisp" },
+  { "joy.grid", 256, "cpu/timing.cpp:6-9 (counter.cpu & 255) == 0" },
+  { "joy.phase", 0, "cpu/timing.cpp:6-9 (from power-on, cpu.cpp:111)" },
+  { "joy.sample", 0, "cpu/timing.cpp:249-252 latch(1), latch(0) at counter 0" },
+  { "joy.busy", 4096, "cpu/timing.cpp:246 autoJoypadActive = counter <= 15: 16 edges x 256" },
+  { "joy.busy_any", 1, "cpu/timing.cpp:246 (whatever the enable)" },
+  { "joy.nedges", 17, "cpu/timing.cpp:249-270 (a clear and 16 bits)" },
+  { "joy.serial", 1, "cpu/timing.cpp:249-270 controllerPort->data(); controller/gamepad/gamepad.cpp latch(), data()" },
+  { "joy.edges[0]", 0, "cpu/timing.cpp:249-252 (clear at counter 0)" }, { "joy.edges[1]", 0, "cpu/timing.cpp:253-270 (bit at counter 0)" },
+  { "joy.edges[2]", 256, "cpu/timing.cpp:253-270" }, { "joy.edges[16]", 3840, "cpu/timing.cpp:253-270 (counter 15)" },
+  { "read_sample_end", 4, "cpu/memory.cpp:9-46 read(): step(len - 4), bus.read, step(4)" },
+  { "rdnmi_set", 2, "cpu/irq.cpp:7-17 nmiPoll at hc 2 of line vdisp" },
+  { "rdnmi_clear", 2, "cpu/irq.cpp:13-16 (vcounter(2) < vdisp at hc 2 of line 0)" },
+  { "rdnmi_keep_from", 2, "cpu/irq.cpp:53-59 rdnmi() keeps nmiLine while nmiHold (hc 2..5)" },
+  { "rdnmi_keep_len", 4, "cpu/irq.cpp:7-11 nmiHold lowered at the next poll (hc 6)" },
+  { "dma.general.hdma_age_slots", 0, "cpu/timing.cpp:161-193 dmaEdge tests hdmaPending only (no request age)" },
+  { "dma.hdma.nested_align", 0, "cpu/timing.cpp:172-181 (dmaEnable(): no alignment), cpu/dma.cpp:35-41" },
+  { "dma.hdma.nested_tail", 0, "cpu/timing.cpp:172-181 (no tail while a DMA is enabled)" },
+  { "power_dma", 0xff, "cpu/cpu.hpp:201-232 (every DMA channel field all ones)" },
+  { "power_wrmpya", 0xff, "cpu/cpu.hpp:138-146" }, { "power_wrdiva", 0xffff, "cpu/cpu.hpp:138-146" },
+  { "rdio_wrio", 1, "cpu/io.cpp:44 ($4213 returns io.pio)" },
+  { "dma_unused_open", 1, "cpu/io.cpp:65-92 readDMA ($43xC-E not decoded, $43xF = $43xB)" },
+  { "io_reads_keep_mdr", 1, "cpu/memory.cpp:43-44 (r.mdr only when (address & 0x40fc00) != 0x4000)" },
+  { "timeup_keep_len", 4, "cpu/irq.cpp:19-32 irqHold for one poll, :61-68 timeup()" },
+  { "wrio_latch", 1, "cpu/io.cpp:138-141 ($4201 bit 7 1 -> 0: ppu.latchCounters())" },
+  { "irq_lock", 1, "cpu/irq.cpp:34-51 nmitimenUpdate irqLock, :89-94 lastCycle" },
+  { "inidisp_oam_reset", 1, "ppu-fast/io.cpp:196-198 (displayDisable && vcounter == vdisp: oamAddressReset)" },
+  { "irq_short_end_due", -1, "cpu/irq.cpp:29 (hcounter(10) == 1360 never on the short line, cnt/counter-inline.hpp:55-58)" },
+  { "interlace_line", 128, "ppu/counter/counter-inline.hpp:20-23 (interlace taken at V = 128)" },
+  { "ppu_access_rule", 1, "ppu-fast/io.cpp:43-77 (OAM / CGRAM at the latches during display)" },
+  { "ppu_power_inidisp", 0x80, "ppu-fast/ppu.cpp:193 (io = {}), ppu.hpp:80 displayDisable = 1" },
+  { "apu_f1_drain", 1, "smp/io.cpp:113-122 ($F1 bits 4/5: synchronizeCPU, then clear)" },
+};
+static const Row k_mesence[] = {
+  { "nmi_seen", 6, "MesenCE InternalRegisters.h:147-149 (SetNmiFlag at hClock 6), SnesCpu.Shared.h:317-337" },
+  { "joy.from", 130, "MesenCE InternalRegisters.cpp:53-150 (autoReadClockStart)" },
+  { "joy.grid", 256, "MesenCE InternalRegisters.cpp:53-150" }, { "joy.phase", 0, "MesenCE InternalRegisters.cpp:53-150" },
+  { "joy.sample", 128, "MesenCE InternalRegisters.cpp:82-108 (strobe down at step 2), BaseControlDevice.cpp:67-75" },
+  { "joy.busy", 4224, "MesenCE InternalRegisters.cpp:53-150 (33 x 128)" }, { "joy.busy_any", 0, "MesenCE InternalRegisters.cpp:53-150 (only when enabled)" },
+  { "joy.nedges", 17, "MesenCE InternalRegisters.cpp:100-125" }, { "joy.serial", 0, HELD },
+  { "joy.edges[0]", 0, "MesenCE InternalRegisters.cpp:100-125 (cleared at busy start)" }, { "joy.edges[1]", 384, "MesenCE InternalRegisters.cpp:100-125 (step 4)" },
+  { "joy.edges[16]", 4224, "MesenCE InternalRegisters.cpp:100-125 (step 34)" },
+  { "read_sample", 2, HELD " (MesenCE SnesMemoryManager.cpp:267-288 is speed - 4: change held for the mesence branch)" }, { "read_sample_end", 0, HELD },
+  { "rdnmi_set", 2, "MesenCE InternalRegisters.h:166-170" }, { "rdnmi_clear", 2, "MesenCE InternalRegisters.h:166-172" },
+  { "rdnmi_keep_from", 0, HELD " (MesenCE InternalRegisters.cpp:231-243 keeps 2..5)" }, { "rdnmi_keep_len", 0, HELD },
+  { "dma.general.hdma_age_slots", 8, "the mesence scpu DMA table rows (scpu_dma_shapes.c build_mesence; MesenCE SnesDmaController.cpp)" },
+  { "dma.hdma.nested_align", 0, "the mesence scpu DMA table rows (scpu_dma_shapes.c build_mesence)" },
+  { "power_dma", 0, HELD }, { "power_wrmpya", 0, HELD }, { "power_wrdiva", 0, HELD }, { "rdio_wrio", 0, HELD }, { "dma_unused_open", 0, HELD },
+  { "io_reads_keep_mdr", 0, HELD " (inventory MS6)" }, { "timeup_keep_len", 0, HELD " (MesenCE InternalRegisters.cpp:253-260)" },
+  { "wrio_latch", 0, HELD }, { "irq_lock", 0, HELD }, { "inidisp_oam_reset", 0, HELD },
+  { "irq_short_end_due", -1, "MesenCE InternalRegisters.h:151-170, SnesPpu.cpp:409 (HTIME 339 absent on the 1360-clock line)" },
+  { "interlace_line", 0, HELD }, { "ppu_access_rule", 0, "the leaf's MesenCE rule (SnesPpu GetOamAddress / CanAccessCgram, ppu.c)" },
+  { "ppu_power_inidisp", 0, HELD }, { "apu_f1_drain", 0, HELD },
+};
+static const Row k_fpga[] = {
+  { "nmi_seen", 5, "facts/dma-fpga-sim.md \"NMI / $4212 / joypad\" (the flag 5 after VBLANK)" },
+  { "joy.from", 3, HELD " (snes.c snes_autojoy_start)" }, { "joy.grid", 256, HELD }, { "joy.phase", 128, HELD " (MiSTer rtl/CPU.vhd:1263-1316)" },
+  { "joy.sample", 128, HELD " (MiSTer rtl/CPU.vhd:1263-1316)" }, { "joy.busy", 4352, HELD " (facts: 4224 measured, change held for step (d))" },
+  { "joy.busy_any", 0, HELD }, { "joy.nedges", 17, HELD }, { "joy.serial", 0, HELD },
+  { "joy.edges[0]", 256, HELD }, { "joy.edges[16]", 4352, HELD },
+  { "read_sample", 2, HELD }, { "read_sample_end", 0, HELD },
+  { "rdnmi_set", 0, HELD }, { "rdnmi_clear", 0, HELD }, { "rdnmi_keep_from", 0, HELD }, { "rdnmi_keep_len", 0, HELD },
+  { "dma.general.hdma_age_slots", 0, "the fpga scpu DMA table rows (scpu_dma_shapes.c build_fpga; facts/dma-fpga-sim.md)" },
+  { "dma.hdma.nested_align", 0, "the fpga scpu DMA table rows (scpu_dma_shapes.c build_fpga)" },
+  { "power_dma", 0, HELD }, { "power_wrmpya", 0, HELD }, { "power_wrdiva", 0, HELD }, { "rdio_wrio", 0, HELD }, { "dma_unused_open", 0, HELD },
+  { "io_reads_keep_mdr", 0, HELD }, { "timeup_keep_len", 0, HELD }, { "wrio_latch", 0, HELD }, { "irq_lock", 0, HELD }, { "inidisp_oam_reset", 0, HELD },
+  { "irq_short_end_due", 0, HELD " (snes.c snes_irq_short_end_match)" }, { "irq_short_end_line", 241, HELD },
+  { "interlace_line", 0, HELD }, { "ppu_access_rule", 0, HELD }, { "ppu_power_inidisp", 0, HELD }, { "apu_f1_drain", 0, HELD },
+};
+
+/* the override file */
+typedef struct Ov { char model[16], field[48]; long value; } Ov;
+static Ov s_ov[256]; static unsigned s_nov;
+static int got(const char *model, const char *f, long *v) {
+  for (unsigned i = 0; i < s_nov; i++) if (!strcmp(s_ov[i].model, model) && !strcmp(s_ov[i].field, f)) { *v = s_ov[i].value; return 1; }
+  *v = field(model, f);
+  return *v != -999;
+}
+
+static unsigned check(const char *model, const Row *rows, unsigned n) {
+  unsigned bad = 0;
+  for (unsigned i = 0; i < n; i++) {
+    long v;
+    if (!got(model, rows[i].field, &v)) { fprintf(stderr, "  [%s] %s: no such field\n", model, rows[i].field); bad++; continue; }
+    if (v != rows[i].value) { fprintf(stderr, "  [%s] %s = %ld, the reference %ld (%s)\n", model, rows[i].field, v, rows[i].value, rows[i].cite); bad++; }
+  }
+  printf("  [%s] %u values, %u differ from the reference\n", model, n, bad);
+  return bad;
+}
+
+int main(int argc, char **argv) {
+  shape_models_register_builtins();
+  if (argc > 1) {
+    FILE *f = fopen(argv[1], "r");
+    if (!f) { fprintf(stderr, "exec model values: cannot read %s\n", argv[1]); return 2; }
+    char line[256];
+    while (fgets(line, sizeof line, f) && s_nov < 256) {
+      Ov *o = &s_ov[s_nov];
+      if (line[0] == '#' || sscanf(line, "%15s %47s %li", o->model, o->field, &o->value) != 3) continue;
+      s_nov++;
+    }
+    fclose(f);
+    printf("exec model values: %u values replaced from %s\n", s_nov, argv[1]);
+  }
+  unsigned bad = 0;
+  bad += check("bsnes", k_bsnes, sizeof k_bsnes / sizeof k_bsnes[0]);
+  bad += check("mesence", k_mesence, sizeof k_mesence / sizeof k_mesence[0]);
+  bad += check("fpga", k_fpga, sizeof k_fpga / sizeof k_fpga[0]);
+  if (bad) { printf("exec_model_values_test: FAIL (%u values)\n", bad); return 1; }
+  printf("exec_model_values_test: PASS\n");
+  return 0;
+}

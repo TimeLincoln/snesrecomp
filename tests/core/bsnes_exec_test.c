@@ -1,9 +1,10 @@
 #define _POSIX_C_SOURCE 200809L
-/* The bsnes execution model's S-CPU / PPU-facing points against bsnes v115 (designs/exec-inventory.md section 2, the ranked WRONG VALUE /
- * MISSING items; reference ~/Projects/reference/bsnes-v115 only, behavior references, nothing copied). Every point is execution model
- * (spec 6.2): it is read from the run's EXECUTION model, so a mixed pair (execution model X, cost model Y) takes X's point. Each section runs
- * every pair: (bsnes, bsnes), the mixed pairs with bsnes as execution model, and the mesence / fpga execution models (their own values
- * unchanged; in a mixed pair they follow their execution model too).
+/* The execution model's S-CPU / PPU-facing points and device rules: MECHANICS. Every point is execution model (spec 6.2): the board reads it from
+ * the run's EXECUTION model (ShapeScpuPoints), so a mixed pair (execution model X, cost model Y) takes X's point. Each section reads the value it
+ * checks from the execution model of the run (X(exec)) and checks that the engine applies it, in every pair of bsnes / mesence / fpga (execution
+ * x cost). No value here is a reference value: what each model's values should be, with their sources (bsnes v115 file:line, MesenCE file:line,
+ * fpga facts / bench), is checked by tests/shapes/exec_model_values_test.c. The rules' descriptions below say what the mechanism does; the
+ * bsnes v115 citations name where the rule comes from (designs/exec-inventory.md section 2). Tier: the interpreted path (core_scpu_step).
  *
  * nmi_seen  the vblank NMI. bsnes v115 sfc/cpu/timing.cpp:11-16 stepOnce polls at every hcounter = 2 mod 4; cpu/irq.cpp:7-17 nmiPoll: the hc 2
  *           poll of line vdisp raises nmiLine and nmiHold, the hc 6 poll lowers nmiHold and (NMI enabled) sets nmiTransition; lastCycle()
@@ -95,6 +96,7 @@
 #include "core_ppu.h"
 #include "core_scpu.h"
 #include "shapes/scpu_timing.h"
+#include "shapes/dma_shape.h"
 
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 void RtlApuLock(void) {}
@@ -156,12 +158,15 @@ static uint64_t line_start(const Rig *r, uint64_t from, uint32_t v) {
   CoreBeam b; uint64_t t = from;
   for (;;) { core_ppu_beam_at(r->p, t, &b); if (b.v == v && b.line_start >= from) return b.line_start; t = b.line_start + b.line_len; }
 }
+/* the run's execution model's points (the values under test are read from it: this file checks that the engine applies them in every pair; the values
+ * themselves are checked against their sources in tests/shapes/exec_model_values_test.c) */
+static const ShapeScpuPoints *X(const char *exec) { return shape_model_scpu(shape_model_find(exec)); }
 /* the cut rules' interrupt sample offset (cost model until step (b)): clocks after the last cycle's start */
 static int nmi_sample(const ShapeModel *cm) { return !strcmp(cm->name, "fpga") ? -1 : 0; }
 
 /* ---- nmi_seen ---- */
-static int nmi_seen_want(const char *exec) { return !strcmp(exec, "fpga") ? 5 : 6; }
-static unsigned s_win_hits;   /* bsnes execution model: cases whose deciding last start fell in 6..11 */
+static int nmi_seen_want(const char *exec) { return X(exec)->nmi_seen; }
+static unsigned s_win_hits;   /* cases whose deciding last start fell in [point, point + 6) */
 static void test_nmi_seen(const char *exec, const char *cost, unsigned align) {
   Asm a = { { 0 }, 0 }, n = { { 0 }, 0 };
   e1(&a, 0x18); e1(&a, 0xfb); e2(&a, 0xa9, 0x80); e3(&a, 0x8d, 0x4200);   /* CLC XCE LDA #$80 STA $4200 */
@@ -193,7 +198,7 @@ static void test_nmi_seen(const char *exec, const char *cost, unsigned align) {
     const int ok = ls + samp >= want && ps + samp < want;
     if (!ok) { fprintf(stderr, "  nmi_seen (%s, %s) align %u field %u: taken after the LDA whose last cycle starts at line + %lld (previous + %lld); want the first at >= %d\n",
                        exec, cost, align, f, (long long)ls, (long long)ps, want - samp); g_fail++; }
-    if (!strcmp(exec, "bsnes") && ls >= 6 && ls < 12) s_win_hits++;
+    if (ls >= want && ls < want + 6) s_win_hits++;
 
   }
   rig_free(r); free(r);
@@ -202,10 +207,10 @@ static void test_nmi_seen(const char *exec, const char *cost, unsigned align) {
 /* ---- autojoy ---- */
 typedef struct Joy { unsigned from, grid, phase, sample, busy, any; uint16_t edges[17]; } Joy;
 static Joy joy_want(const char *exec) {
-  Joy j;
-  if (!strcmp(exec, "bsnes")) { j = (Joy){ 0, 256, 0, 0, 4096, 1, { 0 } }; j.edges[0] = 0; for (unsigned i = 1; i < 17; i++) j.edges[i] = (uint16_t)(256 * (i - 1)); }
-  else if (!strcmp(exec, "mesence")) { j = (Joy){ 130, 256, 0, 128, 4224, 0, { 0 } }; j.edges[0] = 0; for (unsigned i = 1; i < 17; i++) j.edges[i] = (uint16_t)(384 + 256 * (i - 1)); }
-  else { j = (Joy){ 3, 256, 128, 128, 4352, 0, { 0 } }; for (unsigned i = 0; i < 17; i++) j.edges[i] = (uint16_t)(256 * (i + 1)); }
+  const ShapeAutoJoy *x = &X(exec)->joy;
+  Joy j = { x->from, x->grid, x->phase, x->sample, x->busy, x->busy_any, { 0 } };
+  if (x->nedges != 17) { fprintf(stderr, "  %s: the auto read has %u edges; this test reads 17 (a clear and 16 bits)\n", exec, x->nedges); g_fail++; }
+  for (unsigned i = 0; i < 17 && i < x->nedges; i++) j.edges[i] = x->edges[i];
   return j;
 }
 static uint64_t joy_start(const Joy *j, uint64_t vbl) { const uint64_t f = vbl + j->from; return f + (j->phase + j->grid - f % j->grid) % j->grid; }
@@ -315,7 +320,7 @@ static void test_joyser(const char *exec, const char *cost, unsigned d) {
   for (unsigned e = 0; e < 17; e++) if (S + j.edges[e] >= c0 && S + j.edges[e] <= c1) { rig_free(r); free(r); return; }   /* an edge inside the cycle: not judged */
   if (c0 < S + j.sample || c1 >= S + j.busy) { rig_free(r); free(r); return; }   /* only reads inside the auto read */
   uint8_t want_v; uint16_t want_reg;
-  if (!strcmp(exec, "bsnes")) {   /* v115: the edges before the read, the read, the edges after, on one pad counter */
+  if (X(exec)->joy.serial) {   /* serial: the edges before the read, the read, the edges after, on one pad counter */
     unsigned cnt = 0; uint16_t reg = 0; int done = 0; want_v = 0;
     for (unsigned e = 1; e < 17; e++) {
       if (!done && S + j.edges[e] > c0) { want_v = cnt >= 16 ? 1 : (uint8_t)(pad >> (15 - cnt) & 1); cnt++; done = 1; }
@@ -359,25 +364,22 @@ static void test_readpt(const char *exec, const char *cost, unsigned d, unsigned
   if (!x || x->end - x->start != 36) { rig_free(r); free(r); return; }
   const uint64_t c0 = x->start + 24;
   if (c0 + 16 < S || c0 > S + 8) { rig_free(r); free(r); return; }
-  const unsigned point = !strcmp(exec, "bsnes") ? 12 - 4 : 2;
-  const int after = c0 + point >= S + (strcmp(exec, "bsnes") ? j.sample : 0);
+  const ShapeScpuPoints *xp = X(exec);
+  const unsigned point = xp->read_sample_end ? 12u - xp->read_sample_end : xp->read_sample;   /* the 12-clock read's sample point */
+  const int after = c0 + point >= S + (xp->joy.serial ? 0 : j.sample);
   uint8_t want_v; uint16_t want_reg;
-  if (!strcmp(exec, "bsnes")) { want_v = after ? (uint8_t)(pad >> 14 & 1) : 0; want_reg = after ? 0xcb87 : pad; }
+  if (xp->joy.serial) { want_v = after ? (uint8_t)(pad >> 14 & 1) : 0; want_reg = after ? 0xcb87 : pad; }
   else { want_v = after ? 1 : 0; want_reg = pad; }
   const uint8_t got_v = r->b->wram[0x1000] & 1; const uint16_t got_reg = (uint16_t)(r->b->wram[0x1010] | r->b->wram[0x1011] << 8);
   if (got_v != want_v || got_reg != want_reg) { fprintf(stderr, "  readpt (%s, %s): $4016 cycle at S %+lld (sample +%u): %u want %u; $4218 %04x want %04x\n", exec, cost,
                                                         (long long)(c0 - S), point, got_v, want_v, got_reg, want_reg); g_fail++; }
-  if (!strcmp(exec, "bsnes") && c0 + 2 < S && c0 + 8 >= S) s_readpt_win++;
+  if (point != 2 && (c0 + 2 < S) != (c0 + point < S)) s_readpt_win++;
   rig_free(r); free(r);
 }
 
 /* ---- rdnmi ---- */
 typedef struct Rdnmi { unsigned set, clear, keep_from, keep_len; } Rdnmi;
-static Rdnmi rdnmi_want(const char *exec) {
-  if (!strcmp(exec, "bsnes")) return (Rdnmi){ 2, 2, 2, 4 };
-  if (!strcmp(exec, "mesence")) return (Rdnmi){ 2, 2, 0, 0 };
-  return (Rdnmi){ 0, 0, 0, 0 };
-}
+static Rdnmi rdnmi_want(const char *exec) { const ShapeScpuPoints *x = X(exec); return (Rdnmi){ x->rdnmi_set, x->rdnmi_clear, x->rdnmi_keep_from, x->rdnmi_keep_len }; }
 static unsigned s_rdnmi_keep, s_rdnmi_set, s_rdnmi_clear;
 static void test_rdnmi(const char *exec, const char *cost, unsigned d, unsigned nops) {
   Asm a = { { 0 }, 0 };
@@ -413,11 +415,9 @@ static void test_rdnmi(const char *exec, const char *cost, unsigned d, unsigned 
     if (judged) {
       if (got != want && bad++ < 3) fprintf(stderr, "  rdnmi (%s, %s) d %u n %u: read %u at vblank line %+lld / field %+lld = %d, want %d\n", exec, cost, d, nops, k,
                                             (long long)(t - v1), (long long)t - (long long)f1, got, want);
-      if (!strcmp(exec, "bsnes")) {
-        s_rdnmi_keep += t >= v1 + 2 && t < v1 + 6;
-        s_rdnmi_set += t >= v1 && t < v1 + 2;
-        s_rdnmi_clear += t >= f1 && t < f1 + 2;
-      }
+      s_rdnmi_keep += t >= v1 + w.keep_from && t < v1 + w.keep_from + w.keep_len;
+      s_rdnmi_set += t >= v1 && t < v1 + w.set;
+      s_rdnmi_clear += t >= f1 && t < f1 + w.clear;
     }
     last = t; k++;
   }
@@ -427,8 +427,25 @@ static void test_rdnmi(const char *exec, const char *cost, unsigned d, unsigned 
 }
 
 /* ---- hnest ---- */
-static unsigned hnest_age(const char *exec) { return !strcmp(exec, "mesence") ? 8 : 0; }
-static unsigned hnest_setup(const char *cost) { return !strcmp(cost, "fpga") ? 9 : 8; }
+/* the pair's DMA shape of `kind` as the board composes it (core_board.c pair_dma_shape): the cost model's clocks, the execution model's placement */
+static DmaShape pair_shape(const char *exec, const char *cost, uint8_t kind) {
+  unsigned n = 0, m = 0;   /* the set first: n is read after the call fills it */
+  const DmaShape *cset = scpu_dma_shapes(shape_ref_parse(cost, SHAPE_REF_BSNES), &n), *s = dma_shape_find(cset, n, kind);
+  DmaShape out = *s;
+  const DmaNative *x = X(exec)->dma_native ? &X(exec)->dma_native[kind == QM_UNIT_DMA_HDMA] : NULL;
+  const DmaShape *eset = scpu_dma_shapes(shape_ref_parse(exec, SHAPE_REF_BSNES), &m), *e = dma_shape_find(eset, m, kind);
+  if (!x) x = &e->native;
+  out.native.landing = x->landing; out.native.nested = x->nested; out.native.same_edge = x->same_edge;
+  return out;
+}
+/* an HDMA request lands at the first general DMA byte end E with E - D >= the general shape's HDMA landing age (slots part); its first byte is written
+ * at the landing + the HDMA's set-up clocks + one slot (8), with no alignment step (nested align_grid 0: the only nested rule this test covers) */
+static unsigned hnest_age(const char *exec, const char *cost) { return pair_shape(exec, cost, QM_UNIT_DMA_GENERAL).native.landing.min_age[DMA_LK_HDMA][DMA_PART_SLOTS]; }
+static unsigned hnest_setup(const char *exec, const char *cost) {
+  const DmaShape h = pair_shape(exec, cost, QM_UNIT_DMA_HDMA);
+  if (h.native.nested.align_grid) { fprintf(stderr, "  hnest (%s, %s): a nested alignment step (%u): not covered by this test\n", exec, cost, h.native.nested.align_grid); g_fail++; }
+  return h.setup_clocks;
+}
 static unsigned s_hnest_judged;
 static void test_hnest(const char *exec, const char *cost, unsigned d, unsigned nops) {
   Asm a = { { 0 }, 0 };
@@ -452,7 +469,7 @@ static void test_hnest(const char *exec, const char *cost, unsigned d, unsigned 
   uint64_t g0 = UINT64_MAX, g1 = 0;
   for (unsigned i = 0; i < r->nrec; i++) if (r->rec[i].kind == QM_UNIT_DMA_GENERAL) { if (g0 == UINT64_MAX) g0 = r->rec[i].due; g1 = r->rec[i].due; }
   CHECK(g0 != UINT64_MAX);
-  const unsigned age = hnest_age(exec), want_gap = hnest_setup(cost) + 8;
+  const unsigned age = hnest_age(exec, cost), want_gap = hnest_setup(exec, cost) + 8;
   unsigned bad = 0;
   for (unsigned i = 0; i < r->nrec; i++) {
     if (r->rec[i].kind != QM_EVENT_HALT_HDMA) continue;
@@ -464,7 +481,7 @@ static void test_hnest(const char *exec, const char *cost, unsigned d, unsigned 
       if (r->rec[k].kind == QM_UNIT_DMA_HDMA && r->rec[k].due > D && H == UINT64_MAX) H = r->rec[k].due;
     }
     for (unsigned k = 0; k < r->nrec; k++) if (r->rec[k].kind == QM_UNIT_DMA_GENERAL && r->rec[k].due < H) L = r->rec[k].due;
-    s_hnest_judged += !strcmp(exec, "bsnes");
+    s_hnest_judged++;
     if ((L != E || H - L != want_gap) && bad++ < 2)
       fprintf(stderr, "  hnest (%s, %s) d %u n %u: request at line %+lld: landed after the byte at D%+lld (want D%+lld), first HDMA byte at landing + %llu (want + %u)\n",
               exec, cost, d, nops, (long long)(D % 1364), (long long)L - (long long)D, (long long)E - (long long)D, (unsigned long long)(H - L), want_gap);
@@ -493,15 +510,17 @@ static void test_power(const char *exec, const char *cost) {
   e2(&a, 0x80, 0xfe);
   Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
   rig_run(r, 60000);
-  const int bs = !strcmp(exec, "bsnes");
+  const ShapeScpuPoints *x = X(exec);
   const uint8_t *w = &r->b->wram[0x2000];
   unsigned bad = 0;
   for (unsigned i = 0; i < 0x80; i++) {
     const unsigned f = i & 15;
-    const uint8_t want = bs ? (f >= 12 && f <= 14 ? 0x43 : 0xff) : 0x00;
+    const uint8_t want = x->dma_unused_open && f >= 12 && f <= 14 ? 0x43 : x->power_dma;   /* open bus: LDA $43xx,X's operand high byte */
     if (w[i] != want && bad++ < 3) fprintf(stderr, "  power (%s, %s): $43%02X = %02x, want %02x\n", exec, cost, i, w[i], want);
   }
-  const uint8_t want_rest[8] = { bs ? 0xff : 0x42, bs ? 0xfe : 0, bs ? 0x01 : 0, bs ? 0xff : 0, bs ? 0x7f : 0, bs ? 0x01 : 0, 0x00, bs ? 0x5a : 0x00 };
+  const unsigned mul = x->power_wrmpya * 2u, quo = x->power_wrdiva / 2u, rem = x->power_wrdiva % 2u;   /* WRMPYB = 2, WRDIVB = 2 with the power-on WRMPYA / WRDIVA */
+  const uint8_t want_rest[8] = { x->rdio_wrio ? 0xff : 0x42 /* WRIO at power-on $FF, else the open bus */, (uint8_t)mul, (uint8_t)(mul >> 8), (uint8_t)quo, (uint8_t)(quo >> 8),
+                                 (uint8_t)rem, (uint8_t)(rem >> 8), x->dma_unused_open ? 0x5a : x->power_dma };
   static const char *const names[8] = { "$4213", "$4216 (mul)", "$4217 (mul)", "$4214 (div)", "$4215 (div)", "$4216 (div)", "$4217 (div)", "$431B after $431F" };
   for (unsigned i = 0; i < 8; i++) if (w[0x80 + i] != want_rest[i] && bad++ < 6) fprintf(stderr, "  power (%s, %s): %s = %02x, want %02x\n", exec, cost, names[i], w[0x80 + i], want_rest[i]);
   g_fail += bad != 0;
@@ -518,8 +537,8 @@ static void test_mdr(const char *exec, const char *cost) {
   e2(&a, 0x80, 0xfe);
   Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
   rig_run(r, 20000);
-  const int bs = !strcmp(exec, "bsnes");
-  const uint8_t want[3] = { bs ? 0x43 : 0x5a, bs ? 0x42 : 0x00, 0xa5 };
+  const int keep = X(exec)->io_reads_keep_mdr;   /* kept: the open bus is the operand's high byte; else the low byte's read */
+  const uint8_t want[3] = { keep ? 0x43 : 0x5a, keep ? 0x42 : 0x00, 0xa5 };
   static const char *const names[3] = { "$437F", "$421F", "$1FFF" };
   unsigned bad = 0;
   for (unsigned i = 0; i < 3; i++) if (r->b->wram[0x101 + 2 * i] != want[i] && bad++ < 3)
@@ -546,7 +565,7 @@ static void test_timeup(const char *exec, const char *cost, unsigned d, unsigned
   e2(&a, 0x80, 0xfe);
   Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
   rig_run(r, 40000);
-  const unsigned keep = !strcmp(exec, "bsnes") ? 4 : 0;
+  const unsigned keep = X(exec)->timeup_keep_len;
   const DevRef ref = (DevRef)shape_ref_parse(cost, SHAPE_REF_BSNES);
   const uint64_t R = scpu_irq_line_clock(ref, scpu_irq_match_clock(ref, line_start(r, 0, VT), 0, 0));
   int up = 0, risen = 0; unsigned k = 0, bad = 0;   /* the flag over the reads in order: up from R; a read clears it unless inside [R, R + keep) */
@@ -589,7 +608,7 @@ static void test_wriolatch(const char *exec, const char *cost, unsigned d, unsig
   for (unsigned i = 0; i < r->nst && !w; i++) if (r->st[i].pc == wr) w = &r->st[i];
   CHECK(w != NULL);
   if (w) {
-    const int bs = !strcmp(exec, "bsnes");
+    const int bs = X(exec)->wrio_latch != 0;
     const uint8_t *m = &r->b->wram[0x2000];
     const unsigned latched = m[0] >> 6 & 1, h = (unsigned)(m[1] | (m[2] & 1) << 8), v = (unsigned)(m[3] | (m[4] & 1) << 8);
     CoreBeam bm; core_ppu_beam_at(r->p, w->end, &bm);
@@ -622,7 +641,7 @@ static void test_irqlock(const char *exec, const char *cost, int wide, unsigned 
     const uint32_t got = r->st[e - 1].pc;
     /* deferred by bsnes's lock (execution model), or already by the cost model's interrupt cut rule (mesence NMI_ENABLE, fpga sample -1: still the
      * cost model's until step (b), as in nmi_seen) */
-    const int lock = wide && (!strcmp(exec, "bsnes") || strcmp(cost, "bsnes"));
+    const int lock = wide && (X(exec)->irq_lock || strcmp(cost, "bsnes"));   /* the cost side: mesence / fpga cut rules (cost data until step (b)) */
     const uint32_t want = (uint32_t)(lock || !wide ? sta + 3 : sta);
     if (got != want) { fprintf(stderr, "  irqlock (%s, %s) %s n %u: NMI after the instruction at %04x, want %04x\n", exec, cost, wide ? "16-bit" : "8-bit", nops, got, want); g_fail++; }
   }
@@ -655,7 +674,7 @@ static void test_oamreset(const char *exec, const char *cost, int late) {
     CoreBeam bm; core_ppu_beam_at(r->p, w->end, &bm);
     const unsigned vd = core_ppu_vdisp(r->p);
     CHECK(bm.v == vd + (late ? 1u : 0u));
-    const uint8_t want = !late && !strcmp(exec, "bsnes") ? 0x40 : 0x48, got = r->b->wram[0x2000];
+    const uint8_t want = !late && X(exec)->inidisp_oam_reset ? 0x40 : 0x48, got = r->b->wram[0x2000];
     if (got != want) { fprintf(stderr, "  oamreset (%s, %s) %s: $2138 = %02x, want %02x (write on line %u)\n", exec, cost, late ? "line vdisp + 1" : "line vdisp", got, want, bm.v); g_fail++; }
   }
   rig_free(r); free(r);
@@ -674,7 +693,7 @@ static void test_short339(const char *exec, const char *cost) {
   rig_run(r, 3ull * 262 * 1364);
   /* fpga's carried match applies to a match the long lines have (the comparator's rows, still the cost model's: mesence's HTIME 339 match is past every
    * line's end, 10 + 4 * 339 = 1366) */
-  const unsigned want = !strcmp(exec, "fpga") && strcmp(cost, "mesence") ? 1 : 0;
+  const unsigned want = X(exec)->irq_short_end_due >= 0 && strcmp(cost, "mesence") ? 1 : 0;
   uint64_t t = 0;
   for (unsigned f = 0; f < 2; f++) {
     const uint64_t l240 = line_start(r, t + 1, 240), l241 = line_start(r, l240, 241);
@@ -682,7 +701,7 @@ static void test_short339(const char *exec, const char *cost) {
     if (l241 - l240 != 1360) continue;
     unsigned n = 0;
     for (unsigned i = 0; i < r->nrec; i++) if (r->rec[i].kind == QM_EVENT_IRQ && r->rec[i].due >= l241 && r->rec[i].due < l241 + 1364) n++;
-    s_short_fields += !strcmp(exec, "bsnes");
+    s_short_fields++;
     if (n != want) { fprintf(stderr, "  short339 (%s, %s) field %u: %u IRQ events due in line 241, want %u\n", exec, cost, f, n, want); g_fail++; }
   }
   rig_free(r); free(r);
@@ -709,7 +728,8 @@ static void test_interlace(const char *exec, const char *cost, unsigned d) {
   CHECK(k == 2 && w);
   if (k == 2 && w) {
     const unsigned wline = (unsigned)(w->end / 1364);   /* field 0 lines before it are all 1364 clocks */
-    const int il0 = !strcmp(exec, "bsnes") ? wline < 128 : 0;
+    const unsigned il = X(exec)->interlace_line;
+    const int il0 = il ? wline < il : 0;
     const HaltShape *L = r->p->lines;
     uint64_t want = 0;
     for (unsigned v = 225; v < halt_shape_native_field_lines(L, 0, il0); v++) want += halt_shape_native_line_clocks(L, v, 0, il0);
@@ -750,7 +770,7 @@ static void test_ppuwin(const char *exec, const char *cost, unsigned d, unsigned
   sti(&a, 0x0c, 0x2102); sti(&a, 0x01, 0x2103); e3(&a, 0xad, 0x2138); stl8(&a, 0x2016);     /* high table byte $18 */
   e2(&a, 0x80, 0xfe);
   Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
-  if ((r->p->ppu->inidisp & 0x80) != (!strcmp(exec, "bsnes") ? 0x80 : 0)) { fprintf(stderr, "  ppuwin (%s, %s): INIDISP at power-on = %02x\n", exec, cost, r->p->ppu->inidisp); g_fail++; }
+  if ((r->p->ppu->inidisp & 0x80) != (X(exec)->ppu_power_inidisp & 0x80)) { fprintf(stderr, "  ppuwin (%s, %s): INIDISP at power-on = %02x\n", exec, cost, r->p->ppu->inidisp); g_fail++; }
   rig_run(r, 48ull * d + 20000);
   const Step *f = NULL, *l = NULL;
   for (unsigned i = 0; i < r->nst; i++) { if (!f && r->st[i].pc == first) f = &r->st[i]; if (!l && r->st[i].pc == (uint32_t)last + 2u) l = &r->st[i]; }
@@ -759,7 +779,7 @@ static void test_ppuwin(const char *exec, const char *cost, unsigned d, unsigned
     CoreBeam b0, b1; core_ppu_beam_at(r->p, f->start, &b0); core_ppu_beam_at(r->p, l->end, &b1);
     const unsigned vd = core_ppu_vdisp(r->p);
     if (b0.line_start == b1.line_start && b0.v >= 1 && b0.v < vd && f->start - b0.line_start >= 100 && l->end - b0.line_start < 1090) {
-      const int bs = !strcmp(exec, "bsnes");
+      const int bs = X(exec)->ppu_access_rule == 1;   /* rule 1: OAM at byte 0 / $0218, CGRAM at entry 0; rule 0 here (no beam hook in the rig): the CPU's addresses */
       const uint8_t *m = &r->b->wram[0x2000];
       const uint8_t want[10] = { bs ? 0x11 : 0x0d, bs ? 0x22 : 0x0c, bs ? 0x77 : 0x00,
                                  bs ? 0x11 : 0x0b, bs ? 0x22 : 0x0a, bs ? 0x00 : 0x11, bs ? 0x00 : 0x22, bs ? 0x00 : 0x33, bs ? 0x00 : 0x44, bs ? 0x44 : 0x00 };
@@ -780,8 +800,8 @@ int main(int argc, char **argv) {
   shape_models_register_builtins();
   if (!only || !strcmp(only, "nmi_seen")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned al = 0; al < 16; al++) test_nmi_seen(k_models[e], k_models[c], al);
-    if (!s_win_hits) { fprintf(stderr, "  nmi_seen: no bsnes case decided by a last start at line + 6..11\n"); g_fail++; }
-    printf("nmi_seen: %u bsnes cases decided in the 6..11 window\n", s_win_hits);
+    if (!s_win_hits) { fprintf(stderr, "  nmi_seen: no case decided by a last start at the point + 0..5\n"); g_fail++; }
+    printf("nmi_seen: %u cases decided in the point's window\n", s_win_hits);
   }
   if (!only || !strcmp(only, "autojoy")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) {
@@ -796,8 +816,8 @@ int main(int argc, char **argv) {
   }
   if (!only || !strcmp(only, "readpt")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned d = 8266; d < 8296; d++) for (unsigned n = 0; n < 16; n++) test_readpt(k_models[e], k_models[c], d, n);
-    if (!s_readpt_win) { fprintf(stderr, "  readpt: no bsnes case where +2 and +8 differ\n"); g_fail++; }
-    printf("readpt: %u bsnes cases where +2 and +8 differ\n", s_readpt_win);
+    if (!s_readpt_win) { fprintf(stderr, "  readpt: no case where the point and +2 differ\n"); g_fail++; }
+    printf("readpt: %u cases where the point and +2 differ\n", s_readpt_win);
   }
   if (!only || !strcmp(only, "rdnmi")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned n = 0; n < 16; n++) {
@@ -805,12 +825,12 @@ int main(int argc, char **argv) {
       for (unsigned d = 9628; d < 9636; d++) test_rdnmi(k_models[e], k_models[c], d, n);   /* ... and the next field start, no read in between */
     }
     if (!s_rdnmi_keep || !s_rdnmi_set || !s_rdnmi_clear) { fprintf(stderr, "  rdnmi: windows not reached (keep %u, set %u, clear %u)\n", s_rdnmi_keep, s_rdnmi_set, s_rdnmi_clear); g_fail++; }
-    printf("rdnmi: bsnes reads in hc 0..1 of the vblank line %u, in its keep window %u, in hc 0..1 of line 0 %u\n", s_rdnmi_set, s_rdnmi_keep, s_rdnmi_clear);
+    printf("rdnmi: reads before the set point on the vblank line %u, in its keep window %u, before the clear point on line 0 %u\n", s_rdnmi_set, s_rdnmi_keep, s_rdnmi_clear);
   }
   if (!only || !strcmp(only, "hnest")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned d = 150; d < 210; d += 7) for (unsigned n = 0; n < 4; n++) test_hnest(k_models[e], k_models[c], d, n);
     if (!s_hnest_judged) { fprintf(stderr, "  hnest: no request inside a DMA\n"); g_fail++; }
-    printf("hnest: %u bsnes requests judged\n", s_hnest_judged);
+    printf("hnest: %u requests judged\n", s_hnest_judged);
   }
   if (!only || !strcmp(only, "power")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) test_power(k_models[e], k_models[c]);
@@ -823,11 +843,12 @@ int main(int argc, char **argv) {
   if (!only || !strcmp(only, "timeup")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned n = 0; n < 16; n++) for (unsigned d = 0; d < 40; d += 2) test_timeup(k_models[e], k_models[c], 700 + d, n);
     if (!s_timeup_keep) { fprintf(stderr, "  timeup: no read in a keep window\n"); g_fail++; }
-    printf("timeup: %u bsnes reads in the keep window\n", s_timeup_keep);
+    printf("timeup: %u reads in a keep window\n", s_timeup_keep);
   }
   if (!only || !strcmp(only, "wriolatch")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned n = 0; n < 8; n++) for (unsigned d = 100; d < 3000; d += 731) test_wriolatch(k_models[e], k_models[c], d, n);
-    printf("wriolatch: %u bsnes cases judged\n", s_wrio_judged);
+    if (!s_wrio_judged) { fprintf(stderr, "  wriolatch: no latching case judged\n"); g_fail++; }
+    printf("wriolatch: %u latching cases judged\n", s_wrio_judged);
   }
   if (!only || !strcmp(only, "irqlock")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (int w = 0; w < 2; w++) for (unsigned n = 0; n < 8; n++) test_irqlock(k_models[e], k_models[c], w, n);
@@ -840,7 +861,7 @@ int main(int argc, char **argv) {
   if (!only || !strcmp(only, "short339")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) test_short339(k_models[e], k_models[c]);
     if (!s_short_fields) { fprintf(stderr, "  short339: no field with a short line 240\n"); g_fail++; }
-    printf("short339: %u bsnes fields with the short line\n", s_short_fields);
+    printf("short339: %u fields with the short line\n", s_short_fields);
   }
   if (!only || !strcmp(only, "interlace")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) { test_interlace(k_models[e], k_models[c], 3780); test_interlace(k_models[e], k_models[c], 7560); }
@@ -849,7 +870,7 @@ int main(int argc, char **argv) {
   if (!only || !strcmp(only, "ppuwin")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned n = 0; n < 4; n++) for (unsigned d = 400; d < 1600; d += 97) test_ppuwin(k_models[e], k_models[c], d, n);
     if (!s_ppuwin_judged) { fprintf(stderr, "  ppuwin: no case inside a line's window\n"); g_fail++; }
-    printf("ppuwin: %u bsnes cases judged\n", s_ppuwin_judged);
+    printf("ppuwin: %u rule-1 cases judged\n", s_ppuwin_judged);
   }
   if (g_fail) { printf("core bsnes_exec: %d FAILURES\n", g_fail); return 1; }
   printf("core bsnes_exec: ok\n");

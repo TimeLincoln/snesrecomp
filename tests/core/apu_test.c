@@ -14,6 +14,7 @@
 #include "core_ppu.h"
 #include "core_apu.h"
 #include "shapes/apu_timing.h"
+#include "shape_model.h"
 
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 void RtlApuLock(void) {}
@@ -227,10 +228,11 @@ static void test_traffic(const char *model) {
  * sees it): erased iff target <= the opcode's start + the write's cycle (MOV dp,#imm $8F: 5 cycles, the write on cycle 4, smp/instructions.cpp
  * bsnes processor/spc700/instructions.cpp:288-293: opcode, immediate, address, load, store). mesence / fpga: their current rule (the queue drains at opcode starts only: erased iff
  * target <= the opcode's start). The rule is the EXECUTION model's (core_apu_exec_model): every (cost, exec) pair, its exec's rule.
+ * MECHANICS: the rule is read from the execution model; its value per model is checked in tests/shapes/exec_model_values_test.c.
  * Checked at the leaf: $0200 MOV $F1,#$30 (from reset), a CPU write of $5A to port 0 queued at target S - 2 .. S + 8 (S = the opcode's start). */
 static void test_f1clear(const char *cost, const char *exec) {
   const DevRef c = (DevRef)shape_ref_parse(cost, SHAPE_REF_BSNES), x = (DevRef)shape_ref_parse(exec, SHAPE_REF_BSNES);
-  const int drain = !strcmp(exec, "bsnes");
+  const int drain = shape_model_scpu(shape_model_find(exec))->apu_f1_drain;   /* the execution model's rule (its value: tests/shapes/exec_model_values_test.c) */
   unsigned bad = 0;
   for (int dt = -2; dt <= 8; dt++) {
     CoreApu *ap = calloc(1, sizeof *ap);
