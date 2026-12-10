@@ -934,14 +934,14 @@ void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
   if (c) {   /* power-on register contents: the execution model's (ShapeScpuPoints.power_*) */
     const ShapeScpuPoints *x = xp(b);
     memset(b->dma, x->power_dma, sizeof b->dma); b->alu.wrmpya = x->power_wrmpya; b->alu.wrdiva = x->power_wrdiva;
-    if (b->ppu) b->ppu->inidisp_oam_reset = x->inidisp_oam_reset;
+    if (b->ppu) { b->ppu->inidisp_oam_reset = x->inidisp_oam_reset; b->ppu->interlace_line = x->interlace_line; }
   }
   if (c) { c->fast = b->memsel; b->ev = scpu_event_table_model(shape_ref_parse(c->model->name, SHAPE_REF_BSNES)); }
   attach_cycle_readers(b);
 }
 void core_board_attach_ppu(CoreBoard *b, CorePpu *p) {
   b->ppu = p;
-  if (p) { p->ctx->ppuLatch = (b->wrio & 0x80) != 0; if (b->scpu) p->inidisp_oam_reset = xp(b)->inidisp_oam_reset; }
+  if (p) { p->ctx->ppuLatch = (b->wrio & 0x80) != 0; if (b->scpu) { p->inidisp_oam_reset = xp(b)->inidisp_oam_reset; p->interlace_line = xp(b)->interlace_line; } }
 }
 static void board_saveload(void *ctx, struct SaveLoadInfo *sli);
 void core_board_attach_sched(CoreBoard *b, struct CoreSched *s) {

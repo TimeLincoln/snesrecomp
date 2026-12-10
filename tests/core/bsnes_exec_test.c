@@ -77,7 +77,11 @@
  * short339  HTIME 339 on the 1360-clock line (P13). bsnes v115 cpu/irq.cpp:29 compares hcounter(10) with (HTIME + 1) * 4 = 1360, which the short
  *           line never reaches (cnt/counter-inline.hpp:55-58): no match there and none carried to the next line. The old core's rule (kept for
  *           fpga): a match at line 241 H 0. mesence: none (its row). Checked: H-IRQ at HTIME 339 over two fields; in a field whose line 240 is
- *           1360 clocks, the IRQ events due inside line 241 (a match carried from line 240; line 241's own match is due in line 242). */
+ *           1360 clocks, the IRQ events due inside line 241 (a match carried from line 240; line 241's own match is due in line 242).
+ * interlace the interlace bit's sample point (P3). bsnes v115 ppu/counter/counter-inline.hpp:20-23: time.interlace = ppu.interlace() at V = 128,
+ *           and the field's length (vperiod += interlace && !field) and short line follow it. Ours took it at the field start (mesence / fpga
+ *           keep that: held). Checked: $2133 = 1 written at line 100 or 200 of field 0 (interlace off before); the clocks between the NMIs of
+ *           field 0 and field 1 against the line rows with field 0's interlace = the bit at its sample point. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -678,6 +682,38 @@ static void test_short339(const char *exec, const char *cost) {
   rig_free(r); free(r);
 }
 
+/* ---- interlace ---- */
+static void test_interlace(const char *exec, const char *cost, unsigned d) {
+  Asm a = { { 0 }, 0 }, n = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb); e2(&a, 0xc2, 0x10);
+  e2(&a, 0xa9, 0x80); e3(&a, 0x8d, 0x4200);                                                /* NMI on */
+  e3(&a, 0xa2, (uint16_t)d);
+  const uint16_t dl = (uint16_t)(0x8000 + a.n);
+  e1(&a, 0xca); e2(&a, 0xd0, (uint8_t)(dl - (0x8000 + a.n + 2)));
+  const uint16_t wr = (uint16_t)(0x8000 + a.n);
+  e2(&a, 0xa9, 0x01); e3(&a, 0x8d, 0x2133);                                                /* interlace on */
+  e2(&a, 0x80, 0xfe);
+  e1(&n, 0x40);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, &n, NULL);
+  rig_run(r, 2ull * 263 * 1364 + 4000);
+  uint64_t nm[2]; unsigned k = 0;
+  for (unsigned i = 0; i < r->nrec && k < 2; i++) if (r->rec[i].kind == QM_EVENT_NMI) nm[k++] = r->rec[i].due;
+  const Step *w = NULL;
+  for (unsigned i = 0; i < r->nst && !w; i++) if (r->st[i].pc == (uint32_t)wr + 2) w = &r->st[i];
+  CHECK(k == 2 && w);
+  if (k == 2 && w) {
+    const unsigned wline = (unsigned)(w->end / 1364);   /* field 0 lines before it are all 1364 clocks */
+    const int il0 = !strcmp(exec, "bsnes") ? wline < 128 : 0;
+    const HaltShape *L = r->p->lines;
+    uint64_t want = 0;
+    for (unsigned v = 225; v < halt_shape_native_field_lines(L, 0, il0); v++) want += halt_shape_native_line_clocks(L, v, 0, il0);
+    for (unsigned v = 0; v < 225; v++) want += halt_shape_native_line_clocks(L, v, 1, 1);
+    if (nm[1] - nm[0] != want) { fprintf(stderr, "  interlace (%s, %s) written on line %u: NMI to NMI %llu, want %llu (field 0 interlace %d)\n", exec, cost, wline,
+                                         (unsigned long long)(nm[1] - nm[0]), (unsigned long long)want, il0); g_fail++; }
+  }
+  rig_free(r); free(r);
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   shape_models_register_builtins();
@@ -744,6 +780,10 @@ int main(int argc, char **argv) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) test_short339(k_models[e], k_models[c]);
     if (!s_short_fields) { fprintf(stderr, "  short339: no field with a short line 240\n"); g_fail++; }
     printf("short339: %u bsnes fields with the short line\n", s_short_fields);
+  }
+  if (!only || !strcmp(only, "interlace")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) { test_interlace(k_models[e], k_models[c], 3780); test_interlace(k_models[e], k_models[c], 7560); }
+    printf("interlace: done\n");
   }
   if (g_fail) { printf("core bsnes_exec: %d FAILURES\n", g_fail); return 1; }
   printf("core bsnes_exec: ok\n");

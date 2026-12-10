@@ -120,6 +120,8 @@ typedef struct ShapeScpuPoints {
   /* an H-IRQ whose match falls past the end of the 1360-clock line (HTIME 339): matched on line irq_short_end_line (the next) at its start +
    * irq_short_end_due, or (due < 0) not at all (was SCPU_E_IRQ_SHORT_END) */
   int16_t irq_short_end_due; uint16_t irq_short_end_line; const char *irq_short_end_source;
+  /* the interlace bit ($2133 bit 0) a field's length and short line follow is sampled as the beam enters line interlace_line (0: at the field's start) */
+  uint16_t interlace_line; const char *interlace_line_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {

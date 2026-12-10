@@ -107,7 +107,9 @@ static const ShapeScpuPoints k_bsnes_scpu = {
      "skips both interrupt tests while it is set",
   1, "bsnes v115 ppu-fast/io.cpp:196-198: INIDISP write with io.displayDisable (the old value) set and cpu.vcounter() == vdisp() calls oamAddressReset(); refs/bsnes-probes/P31",
   -1, 241, "bsnes v115 cpu/irq.cpp:29: hcounter(10) == (HTIME + 1) * 4 = 1360 is never reached on the 1360-clock line (cnt/counter-inline.hpp:55-58): no match, none carried "
-            "(was SCPU_E_IRQ_SHORT_END: match at line 241 H 0, the old core's)" };
+            "(was SCPU_E_IRQ_SHORT_END: match at line 241 H 0, the old core's)",
+  128, "bsnes v115 ppu/counter/counter-inline.hpp:20-23: time.interlace = ppu.interlace() when vcounter reaches 128; vperiod (+1 when interlace && !field) and the short line "
+       "(:55-58) follow it" };
 static const uint16_t k_fpga_joy_edges[17] = { 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840, 4096, 4352 };
 static const ShapeScpuPoints k_fpga_scpu = {
   5, "fpga: facts/dma-fpga-sim.md \"NMI / $4212 / joypad\": the NMI flag rises 5 clocks after VBLANK rises (the V-blank line start); \"idleIRQ\": "
@@ -125,7 +127,8 @@ static const ShapeScpuPoints k_fpga_scpu = {
   0, "fpga: no latch on $4201 (the board's current rule held)",
   0, "fpga: no lock (the board's current rule held)",
   0, "fpga: no reset on the write (the core's current rule held)",
-  0, 241, "fpga (moved unchanged from SCPU_E_IRQ_SHORT_END, the old core's: snes.c:snes_irq_short_end_match, HTIME 339 on the short line 240 matches at line 241 H 0)" };
+  0, 241, "fpga (moved unchanged from SCPU_E_IRQ_SHORT_END, the old core's: snes.c:snes_irq_short_end_match, HTIME 339 on the short line 240 matches at line 241 H 0)",
+  0, "fpga: at the field's start (the core's current rule held)" };
 
 static ShapeModel k_bsnes = { "bsnes", k_scpu_bus, sizeof k_scpu_bus / sizeof k_scpu_bus[0], 6, k_bsnes_rules, sizeof k_bsnes_rules / sizeof k_bsnes_rules[0],
                               "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0, 0, 0, &k_bsnes_reset,

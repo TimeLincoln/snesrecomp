@@ -13,10 +13,12 @@ static uint32_t line_len(const CorePpu *p, uint32_t v, int field, int interlace)
 static int live_interlace(const CorePpu *p) { return p->ppu && PPU_interlace(p->ppu); }
 static int live_overscan(const CorePpu *p) { return p->ppu && PPU_overscan(p->ppu); }
 
-/* the next line: a field ends after its field lines; the new field takes the interlace bit as it is then */
+/* the next line: a field ends after its field lines; the interlace bit is taken as it is when the beam enters the execution model's line
+ * (p->interlace_line; 0: the field's start) */
 static void next_line(const CorePpu *p, CoreBeam *b) {
   b->line_start += b->line_len;
-  if (++b->v >= halt_shape_native_field_lines(p->lines, b->field, b->interlace)) { b->v = 0; b->field ^= 1; b->interlace = (uint8_t)live_interlace(p); }
+  if (++b->v >= halt_shape_native_field_lines(p->lines, b->field, b->interlace)) { b->v = 0; b->field ^= 1; if (!p->interlace_line) b->interlace = (uint8_t)live_interlace(p); }
+  else if (p->interlace_line && b->v == p->interlace_line) b->interlace = (uint8_t)live_interlace(p);
   b->line_len = line_len(p, b->v, b->field, b->interlace);
 }
 static CoreBeam origin(const CorePpu *p) { CoreBeam b = { 0, 0, 0, 0, (uint8_t)live_interlace(p) }; b.line_len = line_len(p, 0, 0, b.interlace); return b; }
