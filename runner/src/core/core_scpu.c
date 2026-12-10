@@ -393,7 +393,7 @@ static uint64_t walk(CoreScpu *c, unsigned k, uint32_t point, unsigned *moving) 
     QmEvent *ev = s->pend[i];
     if (ev->due >= qm_unit_end(q)) break;
     const QmKind kind = qm_kind(&ev->base);
-    const uint64_t edge = qm_unit_find_edge(q, ev->base.start, kind);
+    const uint64_t edge = qm_event_find_edge(q, ev, ev->base.start);
     if (edge == QM_NO_EDGE) { if (qm_is_interrupt_kind(kind)) { i++; continue; } break; }
     const uint64_t pt = c->step_start + q->inserted + at + point;
     if (!lands_before(edge, pt, point, lenk)) break;
@@ -448,7 +448,7 @@ static void publish_prefix(CoreScpu *c, unsigned k, uint32_t point, unsigned mov
     QmEvent *ev = s->pend[i];
     if (ev->due >= qm_unit_end(q)) break;
     const QmKind kind = qm_kind(&ev->base);
-    const uint64_t edge = qm_unit_find_edge(q, ev->base.start, kind);
+    const uint64_t edge = qm_event_find_edge(q, ev, ev->base.start);
     if (edge == QM_NO_EDGE) { if (qm_is_interrupt_kind(kind)) { i++; continue; } break; }
     if (!lands_before(edge, c->step_start + q->inserted + at + point, point, lenk)) break;
     qm_unit_publish_upto(q, &sink, edge);

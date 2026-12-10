@@ -106,6 +106,22 @@ uint64_t qm_unit_find_edge_default(const QmUnit *u, uint64_t P, QmKind event_kin
   return QM_NO_EDGE;
 }
 
+uint64_t qm_unit_find_edge_accepted(const QmUnit *u, uint64_t P, QmKind event_kind) {
+  const uint64_t cur = qm_unit_cursor(u), end = qm_unit_end(u), q = P > cur ? P : cur;
+  if (q >= end) return QM_NO_EDGE;
+  unsigned n; const QmEdge *ed = unit_edges(u, &n);
+  if (!ed) return q;
+  const uint64_t base = u->base.start + u->inserted, bit = QM_EVENT_BIT(event_kind);
+  uint64_t best = QM_NO_EDGE;
+  for (unsigned i = 0; i < n; i++) {
+    if (!(ed[i].cut_mask & bit) || (ed[i].flags & (QM_EDGE_PREV_CYCLE | QM_EDGE_UNCLAMPED)) || ed[i].back > ed[i].offset) continue;
+    const uint64_t at = base + ed[i].offset, c = at - ed[i].back;   /* its check point where that is an edge (lag 0 at the sample), else the edge itself */
+    const uint64_t e = c >= q && qm_unit_is_edge(u, c) ? c : at;
+    if (e >= q && e < end && e < best) best = e;
+  }
+  return best;
+}
+
 int qm_unit_is_edge(const QmUnit *u, uint64_t P) {
   if (P <= qm_unit_cursor(u) || P >= qm_unit_end(u)) return 1;
   unsigned n; const QmEdge *ed = unit_edges(u, &n);
@@ -193,7 +209,7 @@ void qm_unit_bind_device(QmUnit *u, const QmParticipant *device, QmShapeClass cl
 uint64_t qm_publish_segmented(QmUnit *u, QmSink *sink, QmEventSource *src) {
   QmEvent *ev;
   while ((ev = src->peek(src->ctx, qm_unit_end(u))) != NULL) {
-    const uint64_t edge = qm_unit_find_edge(u, ev->base.start, qm_kind(&ev->base));
+    const uint64_t edge = qm_event_find_edge(u, ev, ev->base.start);
     if (edge == QM_NO_EDGE) break;   /* no allowed edge before the end: the event follows the unit (the scheduler applies it) */
     qm_unit_publish_upto(u, sink, edge);
     src->take(src->ctx);
