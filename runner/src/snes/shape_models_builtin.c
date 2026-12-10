@@ -132,6 +132,7 @@ static void beh_fill_model(ShapeModel *m, BehView *v) {
   VAL(sc, SCPU_R_TIMEUP_KEEP); x->timeup_keep_len = (uint8_t)r->value; x->timeup_keep_source = r->cite;
   U8(sc, SCPU_R_WRIO_LATCH, wrio_latch);
   U8(sc, SCPU_R_IRQ_LOCK, irq_lock);
+  U8(sc, SCPU_R_TIMEUP_SAMPLED, timeup_withdraws_sampled);
   VAL(sc, SCPU_R_IRQ_SHORT_END); x->irq_short_end_due = (int16_t)r->value; x->irq_short_end_line = (uint16_t)(r->value >> 16); SRC(irq_short_end);
   U8(sc, SCPU_R_SRAM_POWER, sram_power);
   U8(sc, SCPU_R_RESET_KEEPS_MEMORIES, reset_keeps_memories);

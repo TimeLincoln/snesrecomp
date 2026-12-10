@@ -43,7 +43,7 @@ enum { SCPU_R_SEQ_PROBE = 1, SCPU_R_EXTRAS = 2, SCPU_R_IDLE_IRQ_EXTRA = 3, SCPU_
 /* The S-CPU's points in time against the beam and its register rules (moved from ShapeScpuPoints, refactor/em-neutral2; scalar rows are packed with the EM_P* macros below). */
 enum { SCPU_R_NMI_SEEN = 0x400, SCPU_R_JOY = 0x401, SCPU_R_READ_SAMPLE = 0x402, SCPU_R_RDNMI = 0x403, SCPU_R_POWER_REGS = 0x404, SCPU_R_OPEN_BUS = 0x405, SCPU_R_TIMEUP_KEEP = 0x406,
        SCPU_R_WRIO_LATCH = 0x407, SCPU_R_IRQ_LOCK = 0x408, SCPU_R_IRQ_SHORT_END = 0x409, SCPU_R_RESET_ENTRY = 0x40a, SCPU_R_HALTS_IN_CYCLE = 0x40b, SCPU_R_HALTS_AFTER_SAMPLE = 0x40c,
-       SCPU_R_SRAM_POWER = 0x40d, SCPU_R_RESET_KEEPS_MEMORIES = 0x40e, SCPU_R_BEH_END = 0x500 };
+       SCPU_R_SRAM_POWER = 0x40d, SCPU_R_RESET_KEEPS_MEMORIES = 0x40e, SCPU_R_TIMEUP_SAMPLED = 0x40f, SCPU_R_BEH_END = 0x500 };
 /* the other devices' behavior rows (ids distinct within the device) */
 enum { DMA_R_NATIVE_GENERAL = 1, DMA_R_NATIVE_HDMA = 2, DMA_R_SETS_MAR = 3 };
 enum { REFRESH_R_BEFORE_DMA = 1, REFRESH_R_BEFORE_WRITE = 2 };
@@ -131,6 +131,8 @@ static inline const EmModelDev *em_model_device(EmDevice d) {
     EM_ROW(SCPU_R_HALTS_AFTER_SAMPLE, EM_RK_VALUE, "halts_after_sample", "the halt kinds that run at a cycle start after that cycle's interrupt sample"),
     EM_ROW(SCPU_R_SRAM_POWER, EM_RK_VALUE, "sram_power", "the byte cartridge battery RAM holds before a save is loaded"),
     EM_ROW(SCPU_R_RESET_KEEPS_MEMORIES, EM_RK_VALUE, "reset_keeps_memories", "whether a soft reset keeps the PPU's and the APU's memories"),
+    { SCPU_R_TIMEUP_SAMPLED, EM_RK_VALUE, "timeup_withdraws_sampled", "whether a read of the IRQ flag in an instruction's last cycle withdraws an interrupt that cycle's start had already sampled",
+      "irq_read_sampled", "tests/core/em_cases/irq_read_sampled/golden.dig" },
   };
   static const EmRowDef dma_rows[] = {
     EM_ROW(DMA_R_NATIVE_GENERAL, EM_RK_ROWS, "dma.native_general", "the S-CPU general DMA's placement rules: where its requests land, nested requests, same-edge requests, the family rules"),

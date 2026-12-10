@@ -156,6 +156,7 @@ uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point);
 uint64_t core_scpu_publish_to_access(CoreScpu *c, uint32_t point);
 /* 1 when the access being made (nrec - 1 of the step) is the step's next-to-last cycle: the cycle after it is the instruction's last */
 int core_scpu_access_next_to_last(const CoreScpu *c);
+int core_scpu_access_is_last(const CoreScpu *c);   /* the access being made is the instruction's last cycle */
 /* Before access nrec-1 of a step (interpreted: the recording bus; compiled: ce_fetch/ce_rd/ce_wr) is made: every pending halt with bus effects
  * (general DMA, HDMA; a refresh has none) that publication lands at an edge at or before the access's cycle start is published there for real, in
  * time order with the events before it (spec 4.2). The guard is one compare against the scheduler's next value; the slow path finds nothing to do

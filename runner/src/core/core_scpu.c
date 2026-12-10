@@ -501,6 +501,11 @@ int core_scpu_access_next_to_last(const CoreScpu *c) {
   const S65Shape *sh = shape65_lookup(c->table, c->step_key, c->step_extras);
   return sh && c->nrec + 1u == sh->sh.n;
 }
+int core_scpu_access_is_last(const CoreScpu *c) {
+  if (!c->stepping || !c->nrec) return 0;
+  const S65Shape *sh = shape65_lookup(c->table, c->step_key, c->step_extras);
+  return sh && c->nrec == sh->sh.n;
+}
 uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
   if (!c->stepping || !c->nrec || !c->step_sched) return core_log_clock(&c->log) + point;
   const unsigned k = c->nrec - 1;   /* the access being made is the last one recorded */

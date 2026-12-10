@@ -269,7 +269,13 @@ static uint8_t read_timeup(CoreBoard *b, uint64_t t) {
   if (up && t < last + xp(b)->timeup_keep_len) return (uint8_t)(1u << 7 | (b->mdr & 0x7f));
   if (up) {   /* the read returns the flag and clears it (SCPU_E_TIMEUP_CLEAR_READ): the line goes down, a pending event is withdrawn */
     b->timeup_cleared = t + ev_due(b, SCPU_E_TIMEUP_CLEAR_READ);
-    cancel_irq_range(b, 0, b->timeup_cleared);   /* the events whose flag is up; later matches stay */
+    /* timeup_withdraws_sampled 0 (bsnes): the last cycle's interrupt test ran before this read (its start is `t` less the read's point): an event due by then is already taken */
+    const int sampled = !xp(b)->timeup_withdraws_sampled && b->scpu && core_scpu_access_is_last(b->scpu);
+    const uint64_t cycle_start = t - read_point(b, 0x4211);
+    for (unsigned i = 0; i < 4; i++) {
+      if (!b->irq[i].busy || b->irq[i].rise > b->timeup_cleared || (sampled && b->irq[i].e.irq.ev.due <= cycle_start)) continue;
+      if (core_sched_cancel(b->sched, &b->irq[i].e.irq.ev)) { b->irq[i].busy = 0; for (unsigned k = 0; k < 8; k++) if (b->rise[k] == b->irq[i].rise) b->rise[k] = 0; }
+    }   /* the events whose flag is up; later matches stay */
     b->scpu->cpu->irqWanted = b->chip_irq;   /* the SA-1's line stays */
   }
   return (uint8_t)(up << 7 | (b->mdr & 0x7f));
