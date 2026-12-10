@@ -198,12 +198,16 @@ class _Gen:
             0xFA: [f"cpu->x = {f'ce_pull(x, {e})' if x8 else f'ce_pullw(x, {e})'}; ce_zn(cpu, cpu->x, {x8});"],
             0x7A: [f"cpu->y = {f'ce_pull(x, {e})' if x8 else f'ce_pullw(x, {e})'}; ce_zn(cpu, cpu->y, {x8});"],
             0x8B: [f"ce_push(x, {e}, cpu->db);"],
-            0xAB: ["cpu->db = ce_pulln(x);", f"ce_fixe(x, {e});", "ce_zn(cpu, cpu->db, 1);"],
             0x0B: ["ce_pushnw(x, cpu->dp);", f"ce_fixe(x, {e});"],
             0x2B: ["cpu->dp = ce_pullnw(x);", f"ce_fixe(x, {e});", "ce_zn(cpu, cpu->dp, 0);"],
             0x4B: [f"ce_push(x, {e}, cpu->k);"],
             0x42: [f"(void)ce_fetch(x, {_hex(self.fa(1))});"],
         }
+        if op == 0xAB:   # PLB: the stack step's argument and the engine's plb_e_pull row choose the pull (insn_rules.h ir_st_native)
+            arg = next(a for k, _, _, a in self.t.program(op) if k == "PULL")
+            self.w(f"cpu->db = ce_plb(x, {arg}u, {self.t.sw['plb_e_pull']}u, {e});")
+            self.w("ce_zn(cpu, cpu->db, 1);")
+            return
         if op in sp:
             for s in sp[op]:
                 self.w(s)

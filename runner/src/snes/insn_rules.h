@@ -21,6 +21,9 @@
 /* dpx_e_ptr: where the pointer bytes of (dp,X) are read in emulation mode with D.l != 0 (SCPU-18) */
 enum { IR_DPX_SUM16 = 0,              /* each byte at the 16-bit sum D + offset + X (+1): no carry into bank 1, no page wrap (bsnes v115) */
        IR_DPX_SUM16_PREV_PAGE = 1 };  /* the same sums; a high byte whose address has a zero low byte is read from the previous page (MesenCE) */
+/* plb_e_pull: how PLB pulls in emulation mode with S.l == $FF (SCPU-36). WRAP_PAGE1: the 6502 form, S.l wraps inside page 1 and the byte is read at $0100 (bsnes v115). PULLN: the 65816 form, the
+ * pointer is incremented as 16 bit ($0200) and then forced back to page 1 (interp816 before this row; MesenCE and the fpga model are held at it: not measured) */
+enum { IR_PLB_WRAP_PAGE1 = 0, IR_PLB_PULLN = 1 };
 /* rmw_e_internal: the cycle between the read and the write of an 8-bit read-modify-write in emulation mode (SCPU-17; native mode always idles) */
 enum { IR_RMW_IDLE = 0, IR_RMW_DUMMY_WRITE = 1 };
 /* the P byte an interrupt entry pushes in emulation mode, per kind: (P & int_p_and) | int_p_or (native mode pushes P as it is) */
@@ -31,7 +34,7 @@ enum { IR_INT_IRQ = 0, IR_INT_NMI = 1, IR_INT_BRK = 2, IR_INT_COP = 3, IR_INT_KI
 /* modes: the shape of an instruction's operand and memory accesses (the interpreter's adr* functions, the decoder's classes). The _W modes are the write forms of the indexed modes (stores and
  * read-modify-writes: the index cycle is always taken). NONE: no operand-derived address (implied, immediate, and the instructions whose addressing the body does itself). */
 #define IR_MODES(X) \
-  X(NONE) X(DECLINE) X(REL) X(MV) X(DP) X(DPX) X(DPY) X(IDP) X(IDX) X(IDY) X(IDL) X(ILY) X(ISY) X(SR) X(ABS) X(ABX) X(ABY) X(ABL) X(ALX) X(IND) X(IAX) X(IAL) X(PEI) X(JSR) X(JSL) X(JSRIAX) X(RTI) X(RTL) X(PUSH1) X(PUSHN2) X(PULL1) X(PULLN1) X(PULLN2) X(PULL2) X(PHM) X(PHX) X(PLM) X(PLX) X(IDY_W) X(ABX_W) X(ABY_W)
+  X(NONE) X(DECLINE) X(REL) X(MV) X(DP) X(DPX) X(DPY) X(IDP) X(IDX) X(IDY) X(IDL) X(ILY) X(ISY) X(SR) X(ABS) X(ABX) X(ABY) X(ABL) X(ALX) X(IND) X(IAX) X(IAL) X(PEI) X(JSR) X(JSL) X(JSRIAX) X(RTI) X(RTL) X(PUSH1) X(PUSHN2) X(PULL1) X(PLB) X(PULLN2) X(PULL2) X(PHM) X(PHX) X(PLM) X(PLX) X(IDY_W) X(ABX_W) X(ABY_W)
 enum {
 #define X(n) IR_M_##n,
   IR_MODES(X)
@@ -68,7 +71,7 @@ enum {
   IR_RULES(X)
 #undef X
   IR_NRULES };
-enum { IR_ST_STEP = 0, IR_ST_NATIVE = 1 };   /* a push or pull of the original 6502 forms keeps S in page 1 in emulation mode at each step; the 65816 additions only when the instruction ends */
+enum { IR_ST_STEP = 0, IR_ST_NATIVE = 1, IR_ST_PLB = 2 };   /* a push or pull of the original 6502 forms keeps S in page 1 in emulation mode at each step; the 65816 additions only when the instruction ends; PLB: the engine's plb_e_pull row chooses (ir_st_native) */
 typedef struct { uint8_t kind, cond, rule, arg; } IrStep;
 #define IR_MAXSTEPS 8
 typedef struct { IrStep step[IR_MAXSTEPS]; } IrProg;
@@ -79,6 +82,7 @@ typedef struct InsnRules {
   uint8_t idle_end[256];     /* R1: internal cycles after the operation */
   uint8_t dpx_e_ptr;         /* R3 SCPU-18 */
   uint8_t rmw_e_internal;    /* R3 SCPU-17 */
+  uint8_t plb_e_pull;        /* R3 SCPU-36 */
   uint8_t entry_ends_wait;   /* R3: an interrupt entry ends the wait state WAI set (bsnes yes; MesenCE no: WAI's own end check takes it) */
   uint8_t int_p_and[IR_INT_KINDS], int_p_or[IR_INT_KINDS];   /* R3: the pushed P in emulation mode, per interrupt kind */
   uint8_t op_mode[256];      /* R2: the mode (IR_M_*) of each opcode */
@@ -154,6 +158,8 @@ IR_INLINE uint32_t ir_addr(unsigned rule, unsigned dpx, IrRegs g, uint32_t b, un
   return 0;
 }
 /* one stack access: a push writes at S then lowers it, a pull raises it then reads; `native`: the 65816 additions keep S in page 1 in emulation mode only when the instruction ends (not here) */
+/* whether a stack step is of the 65816 (native) kind: its arg, with the engine's plb_e_pull row for PLB's step */
+IR_INLINE bool ir_st_native(unsigned arg, unsigned plb_rule) { return arg == IR_ST_NATIVE || (arg == IR_ST_PLB && plb_rule == IR_PLB_PULLN); }
 IR_INLINE uint16_t ir_stack_push(bool e, bool native, uint16_t *s) { const uint16_t a = *s; (*s)--; if (e && !native) *s = (uint16_t)((*s & 0xff) | 0x100); return a; }
 IR_INLINE uint16_t ir_stack_pull(bool e, bool native, uint16_t *s) { (*s)++; if (e && !native) *s = (uint16_t)((*s & 0xff) | 0x100); return *s; }
 /* an interrupt is pending for the idleIRQ read of PC: an NMI, or an IRQ with I clear */
@@ -170,13 +176,17 @@ static inline uint64_t ir_hash(const InsnRules *r) {
   return h;
 }
 /* Which R3 switches an opcode reads, in emulation mode only: the bits of ir_op_refs. Derived from the rows: a mode program with a step of the rule IR_A_DPX_E reads dpx_e_ptr; an 8-bit
- * memory read-modify-write (op_rmw) reads rmw_e_internal. The facts dump lists them (REF rows) so the emitter writes one body per distinct value. */
+ * memory read-modify-write (op_rmw) reads rmw_e_internal; a PULL step of the arg IR_ST_PLB reads plb_e_pull. The facts dump lists them (REF rows) so the emitter writes one body per distinct value. */
 #define IR_REF_DPX_E 1u
 #define IR_REF_RMW_E 2u
+#define IR_REF_PLB_E 4u
 static inline unsigned ir_op_refs(const InsnRules *r, uint8_t op) {
   const IrProg *p = &r->prog[r->op_mode[op]];
   unsigned m = r->op_rmw[op] ? IR_REF_RMW_E : 0u;
-  for (unsigned i = 0; i < IR_MAXSTEPS && p->step[i].kind; i++) if (p->step[i].rule == IR_A_DPX_E) m |= IR_REF_DPX_E;
+  for (unsigned i = 0; i < IR_MAXSTEPS && p->step[i].kind; i++) {
+    if (p->step[i].rule == IR_A_DPX_E) m |= IR_REF_DPX_E;
+    if (p->step[i].kind == IR_K_PULL && p->step[i].arg == IR_ST_PLB) m |= IR_REF_PLB_E;
+  }
   return m;
 }
 static inline bool ir_entry_ends_wait(const InsnRules *r) { return r->entry_ends_wait != 0; }

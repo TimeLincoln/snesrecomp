@@ -32,6 +32,9 @@
 /* The variant index of a behavior reference: 0 = bsnes (and fpga), 1 = mesence. */
 static inline int bv_index(SnesBehaviorRef r) { return r == SNES_BEHAVIOR_MESENCE ? 1 : 0; }
 
+/* The name of the S-CPU interpreter variant a behavior reference runs (Interp816Ops name): the fpga model has its own rows (insn_rules.h) on the bsnes variant's code. */
+static inline const char *bv_interp_name(SnesBehaviorRef r) { return r == SNES_BEHAVIOR_MESENCE ? "mesence" : r == SNES_BEHAVIOR_FPGA ? "fpga" : "bsnes"; }
+
 #ifdef BV_PINNED_NAME
 /* A stale switch naming a variant this build does not contain: said once per translation unit (one chip core), on stderr. */
 static inline void bv_note_pinned(const char *chip, SnesBehaviorRef want) {

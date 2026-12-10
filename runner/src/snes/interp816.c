@@ -694,7 +694,7 @@ bool interp816_decodeStart(const Interp816 *c, Interp816PeekFn peek, void *ctx, 
       break;
     }
     case IR_K_PUSH: case IR_K_PULL:   /* the stack accesses, in program order */
-      if (ir_cond(s.cond, g, 0)) d->stack[d->n_stack++].lo = s.kind == IR_K_PULL ? ir_stack_pull(c->e, s.arg == IR_ST_NATIVE, &x.s) : ir_stack_push(c->e, s.arg == IR_ST_NATIVE, &x.s);
+      if (ir_cond(s.cond, g, 0)) d->stack[d->n_stack++].lo = s.kind == IR_K_PULL ? ir_stack_pull(c->e, ir_st_native(s.arg, r->plb_e_pull), &x.s) : ir_stack_push(c->e, ir_st_native(s.arg, r->plb_e_pull), &x.s);
       break;
     default: break;
     }
@@ -958,6 +958,8 @@ static void interp816_stz(Interp816* cpu, uint32_t low, uint32_t high) {
 #undef I816_V
 #undef I816_RULES
 static const Interp816Ops s_interp816_ops_bsnes = { "bsnes", interp816_runOpcode_bsnes, interp816_replayOpcode_bsnes, &insn_rules_bsnes };
+/* the fpga model: the bsnes variant's code under the fpga rows (insn_rules_fpga: the rows read from the CPU's table at run time, not the variant's constants, are the ones that differ) */
+static const Interp816Ops s_interp816_ops_fpga = { "fpga", interp816_runOpcode_bsnes, interp816_replayOpcode_bsnes, &insn_rules_fpga };
 #endif
 #if BV_HAVE_MESENCE
 #define I816_V(n) interp816_##n##_mesence
@@ -968,18 +970,18 @@ static const Interp816Ops s_interp816_ops_bsnes = { "bsnes", interp816_runOpcode
 static const Interp816Ops s_interp816_ops_mesence = { "mesence", interp816_runOpcode_mesence, interp816_replayOpcode_mesence, &insn_rules_mesence };
 #endif
 
-/* The variant the behavior axis names, chosen once at init (a pinned build has one: bv_note_pinned says so when the other is asked for). The fpga model has no
- * S-CPU behavior differences of its own here: it uses the bsnes variant. */
+/* The variant the behavior axis names, chosen once at init (a pinned build has one: bv_note_pinned says so when the other is asked for). The fpga model runs the bsnes
+ * variant's code under its own rows (s_interp816_ops_fpga). */
 static const Interp816Ops *interp816_select_ops(void) {
   const SnesBehaviorRef want = snes_behavior_ref();
 #if BV_HAVE_BSNES && BV_HAVE_MESENCE
-  return want == SNES_BEHAVIOR_MESENCE ? &s_interp816_ops_mesence : &s_interp816_ops_bsnes;
+  return want == SNES_BEHAVIOR_MESENCE ? &s_interp816_ops_mesence : want == SNES_BEHAVIOR_FPGA ? &s_interp816_ops_fpga : &s_interp816_ops_bsnes;
 #elif BV_HAVE_MESENCE
   bv_note_pinned("interp816", want);
   return &s_interp816_ops_mesence;
 #else
   bv_note_pinned("interp816", want);
-  return &s_interp816_ops_bsnes;
+  return want == SNES_BEHAVIOR_FPGA ? &s_interp816_ops_fpga : &s_interp816_ops_bsnes;
 #endif
 }
 

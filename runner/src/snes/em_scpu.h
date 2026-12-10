@@ -23,7 +23,7 @@ enum { SCPU_R_SEQ_PROBE = 1, SCPU_R_EXTRAS = 2, SCPU_R_IDLE_IRQ_EXTRA = 3, SCPU_
        SCPU_R_CUT = 0x100, SCPU_R_CUT_END = 0x200, SCPU_R_INSN = 0x200, SCPU_R_INSN_END = 0x300,
        /* the instruction-behavior rows (insn_rules.h, designs/insn-behavior.md): R1 idle rows (ROWS, one byte per opcode) and the R3 switches (VALUE) */
        SCPU_R_IR_IDLE_AFTER = 0x300, SCPU_R_IR_IDLE_IRQ = 0x301, SCPU_R_IR_IDLE_END = 0x302, SCPU_R_IR_OP_MODE = 0x303, SCPU_R_IR_OP_RMW = 0x304, SCPU_R_IR_PROGS = 0x305,
-       SCPU_R_IR_DPX_E_PTR = 0x310, SCPU_R_IR_RMW_E_INTERNAL = 0x311, SCPU_R_IR_ENTRY_ENDS_WAIT = 0x312,
+       SCPU_R_IR_DPX_E_PTR = 0x310, SCPU_R_IR_RMW_E_INTERNAL = 0x311, SCPU_R_IR_ENTRY_ENDS_WAIT = 0x312, SCPU_R_IR_PLB_E_PULL = 0x313,
        SCPU_R_IR_INT_P = 0x320,   /* + kind (IR_INT_*): value = and | or << 8 */
        SCPU_R_IR_END = 0x400 };
 #define EM_SCPU_CUT_VALUE(kind, checks, lag) ((int64_t)((uint64_t)(uint32_t)(checks) | (uint64_t)(uint8_t)(lag) << 32 | (uint64_t)(uint8_t)(kind) << 40))
@@ -125,6 +125,8 @@ static const DevEmRule em_scpu_rules_bsnes[] = {
     "bsnes v115 wdc65816/memory.cpp:52-55 readDirect: read(D.w + address & 0xffff), called as readDirect(U.l + X.w + 0 / + 1) (instructions-read.cpp:68-69): each pointer byte at the 16-bit sum, no page wrap (SCPU-18)"),
   EM_SCPU_SCALAR(SCPU_R_IR_RMW_E_INTERNAL, IR_BSNES_RMW_E_INTERNAL, "rmw_e_internal: IDLE",
     "bsnes v115 instructions-modify.cpp instructionBankModify8 / instructionDirectModify8: the cycle between the read and the write is idle() in every mode (SCPU-17)"),
+  EM_SCPU_SCALAR(SCPU_R_IR_PLB_E_PULL, IR_BSNES_PLB_E_PULL, "plb_e_pull: WRAP_PAGE1",
+    "bsnes v115 wdc65816/instructions-other.cpp:205-211 instructionPullB: B = pull(), memory.cpp:34-37 pull(): in emulation mode S.l++ (S.h stays 1), then read(S.w): at S.l == $FF the byte is read at $0100 (SCPU-36)"),
   EM_SCPU_SCALAR(SCPU_R_IR_ENTRY_ENDS_WAIT, IR_BSNES_ENTRY_ENDS_WAIT, "entry_ends_wait: 1",
     "bsnes v115 processor/wdc65816 instructions-other.cpp:73-80 instructionWait: the wait ends only by the wake (irq.cpp irqTest / nmiTest clear r.wai); an entry is never taken while it is set"),
   EM_SCPU_INT_P(IR_INT_IRQ, IR_BSNES_INT_P_AND_IRQ, IR_BSNES_INT_P_OR_IRQ, "int_p IRQ: B clear in E mode", "bsnes v115 wdc65816/instruction.cpp:7 interrupt(): push(EF ? P & ~0x10 : P)"),
@@ -161,6 +163,8 @@ static const DevEmRule em_scpu_rules_fpga[] = {
     "FPGA_WAI_THREE_INTERNALS", "facts/wai-fpga-sim.md (MiSTer S-CPU simulation): WAI = fetch, one internal (WAIExec at its end), then wait cycles; the internal at the fetch's end never samples",
     "bsnes: the opcode fetch and two internal cycles before the wait, the first loop idle sampling at the fetch's end (interp816 shape FII)",
     S65_OV_BEHAVIOR, S65_OVK_REPLACE, 0x1f, 0, em_scpu_ops_fpga_wai, sizeof em_scpu_ops_fpga_wai, EM_K4('F','I','I','I'), NULL),
+  EM_SCPU_SCALAR(SCPU_R_IR_PLB_E_PULL, IR_FPGA_PLB_E_PULL, "plb_e_pull: PULLN (held)",
+    "held: interp816's rule before the bsnes row changed (the 65816 pull, S incremented as 16 bit, then page 1 forced: $0200 at S.l == $FF); the fpga core's PLB at S.l == $FF is not measured (SCPU-36)"),
 };
 static const DevExecUnit em_scpu_unit_fpga = { EM_DEV_SCPU, "fpga", &em_scpu_unit_bsnes, em_scpu_rules_fpga, sizeof em_scpu_rules_fpga / sizeof em_scpu_rules_fpga[0], NULL };
 /* mesence, the 65816 cycle lists: interp816's (bsnes behavior), with MesenCE's differences as named overrides (shape65.h S65Override). Found by comparing an independent model of MesenCE's
@@ -202,6 +206,8 @@ static const DevEmRule em_scpu_rules_mesence[] = {
     "MesenCE SnesCpu.Shared.h:508-533 GetDirectAddress / GetDirectAddressIndirectWordWithPageWrap, SnesCpu.Instructions.h:1306-1311: the 16-bit sums; a high byte at a zero low byte comes from the previous page (SCPU-18)"),
   EM_SCPU_SCALAR(SCPU_R_IR_RMW_E_INTERNAL, IR_MESENCE_RMW_E_INTERNAL, "rmw_e_internal: DUMMY_WRITE",
     "MesenCE SnesCpu.cpp:98-111 IdleOrDummyWrite; SnesCpu.Instructions.h:356,657,679,701,723,1037,1058: in E mode the old value is written back (SCPU-17)"),
+  EM_SCPU_SCALAR(SCPU_R_IR_PLB_E_PULL, IR_MESENCE_PLB_E_PULL, "plb_e_pull: PULLN (held)",
+    "held: interp816's rule before the bsnes row changed (the 65816 pull, S incremented as 16 bit, then page 1 forced: $0200 at S.l == $FF); MesenCE's PLB at S.l == $FF is not measured (SCPU-36)"),
   EM_SCPU_SCALAR(SCPU_R_IR_ENTRY_ENDS_WAIT, IR_MESENCE_ENTRY_ENDS_WAIT, "entry_ends_wait: 0",
     "MesenCE SnesCpu.Instructions.h:523-551 ProcessInterrupt leaves StopState; only ProcessHaltedState's wake does (SnesCpu.cpp:74-85); an interrupt up at WAI's fetch start is entered by WAI's own end check (SnesCpu.cpp:38-39; facts/mesence-wai-render.md D1)"),
   EM_SCPU_INT_P(IR_INT_IRQ, IR_MESENCE_INT_P_AND_IRQ, IR_MESENCE_INT_P_OR_IRQ, "int_p IRQ: bit 4 set in E mode", "MesenCE SnesCpu.Instructions.h:531-534: PushByte(PS | 0x20), and PS has the X flag (bit 4) set in emulation mode"),
@@ -238,8 +244,9 @@ static inline int em_scpu_insn_rules(const DevExecUnit *u, InsnRules *out) {
   }
   if (!emr_unit_find(u, SCPU_R_IR_PROGS, &r, NULL) || r->kind != EM_RK_ROWS || r->nrows != IR_NMODES || r->rowsize != sizeof(IrProg)) return 0;
   memcpy(out->prog, r->rows, sizeof out->prog);
-  const struct { uint32_t id; uint8_t *dst; } sc[3] = { { SCPU_R_IR_DPX_E_PTR, &out->dpx_e_ptr }, { SCPU_R_IR_RMW_E_INTERNAL, &out->rmw_e_internal }, { SCPU_R_IR_ENTRY_ENDS_WAIT, &out->entry_ends_wait } };
-  for (unsigned i = 0; i < 3; i++) {
+  const struct { uint32_t id; uint8_t *dst; } sc[4] = { { SCPU_R_IR_DPX_E_PTR, &out->dpx_e_ptr }, { SCPU_R_IR_RMW_E_INTERNAL, &out->rmw_e_internal }, { SCPU_R_IR_ENTRY_ENDS_WAIT, &out->entry_ends_wait },
+                                                       { SCPU_R_IR_PLB_E_PULL, &out->plb_e_pull } };
+  for (unsigned i = 0; i < 4; i++) {
     if (!emr_unit_find(u, sc[i].id, &r, NULL) || r->kind != EM_RK_VALUE) return 0;
     *sc[i].dst = (uint8_t)r->value;
   }

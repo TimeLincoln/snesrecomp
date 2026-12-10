@@ -44,6 +44,14 @@ static inline void ce_idle_irq(CeCtx *x, uint32_t pc_after_opcode24) {
   if (ir_irq_pending(c->nmiWanted, c->i, c->irqWanted)) (void)ce_rd(x, pc_after_opcode24); else ce_idle(x);
 }
 
+/* PLB (insn_rules.h ir_st_native): the pull of the 65816 kind followed by the page fix in emulation mode, or the 6502 form (S.l wraps in page 1), by the stack step's argument and the engine's plb_e_pull row */
+static inline uint8_t ce_plb(CeCtx *x, unsigned step_arg, unsigned plb_rule, int e) {
+  if (!ir_st_native(step_arg, plb_rule)) return ce_pull(x, e);
+  const uint8_t v = ce_pulln(x);
+  ce_fixe(x, e);
+  return v;
+}
+
 /* the registers the shared conditions and address rules (insn_rules.h ir_cond / ir_addr / ir_cross) read, for generated code: the member's static E / M / X as constants (the compiler folds the
  * conditions that depend on them), pc the next instruction of a branch (0 elsewhere), k the member's program bank */
 #define CE_REGS(c, e_, m_, x_, pc_, k_) ((IrRegs){ (c)->dp, (c)->sp, (c)->x, (c)->y, (pc_), (c)->db, (k_), (e_) != 0, (m_) != 0, (x_) != 0 })

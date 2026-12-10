@@ -1326,8 +1326,11 @@ static void I816_V(doOpcode)(Interp816* cpu, uint8_t opcode) {
       break;
     }
     case 0xab: { // plb imp
-      cpu->db = interp816_pullByteN(cpu);
-      interp816_stackFixE(cpu);
+      /* SCPU-36: in emulation mode the pull is the 6502 form (S.l wraps in page 1: bsnes) or the 65816 form followed by the page fix (the row's other value). Read from the CPU's engine rows
+       * (not the variant's constant: the fpga model runs this code under its own rows). */
+      const bool native = ir_st_native(I816_RULES.prog[IR_M_PLB].step[0].arg, cpu->ops->rules->plb_e_pull);
+      cpu->db = native ? interp816_pullByteN(cpu) : interp816_pullByte(cpu);
+      if(native) interp816_stackFixE(cpu);
       interp816_setZN(cpu, cpu->db, true);
       break;
     }

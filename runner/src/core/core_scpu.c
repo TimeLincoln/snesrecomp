@@ -106,8 +106,8 @@ static uint64_t op_next_event(const QmParticipant *p, uint16_t what, uint64_t no
 const QmParticipantOps core_scpu_ops = { { qm_default_when, qm_default_end, qm_default_place, op_describe },
   op_reset, op_saveload, op_catch_up, op_read, op_write, op_next_event, NULL };
 
-/* The interpreter variant a behavior model runs (behavior_variant.h: fpga, and a model without a variant of its own, run the bsnes one). */
-static const char *variant_name(const ShapeModel *bm) { return bv_index((SnesBehaviorRef)shape_model_ref(bm)) ? "mesence" : "bsnes"; }
+/* The interpreter variant a behavior model runs (behavior_variant.h bv_interp_name: a model without rows of its own runs the bsnes one). */
+static const char *variant_name(const ShapeModel *bm) { return bv_interp_name((SnesBehaviorRef)shape_model_ref(bm)); }
 /* interp816 takes its variant from the behavior axis when it is created (interp816_select_ops, timing_ref.h snes_behavior_ref) and keeps it per
  * instance. The S-CPU's behavior model selects it the way the chip table generators select a chip's reference (chip_shapes.h chip_ref_env_push/pop):
  * the axis switch set for the creation and restored after it, so the process's switches are what they were and each S-CPU holds its own variant. */

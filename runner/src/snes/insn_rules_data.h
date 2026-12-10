@@ -1,7 +1,7 @@
 /* insn_rules_data: the values of the S-CPU's instruction-behavior rows (insn_rules.h) and the compiled instance of each engine's resolved rows. THE ONE place
  * the values are typed: em_scpu.h's unit rules (SCPU_R_IR_*) take them from the macros here, and the engines' InsnRules objects are built from the same macros,
- * so tests/shapes/em_insn_rules_test.c can check the object equals the unit's resolved view byte for byte. bsnes (v115) is the base; mesence holds only the
- * rows that differ; fpga holds none (it takes the base: SCPU-08 bus traces identical; the RTL's (dp,X) row is a separate measured change, central-queue.md Q6).
+ * so tests/shapes/em_insn_rules_test.c can check the object equals the unit's resolved view byte for byte. bsnes (v115) is the base; mesence and fpga hold only the
+ * rows that differ (fpga: plb_e_pull, HELD; otherwise SCPU-08 bus traces identical; the RTL's (dp,X) row is a separate measured change, central-queue.md Q6).
  * Header-only: each tier includes what it reads. */
 #ifndef SNES_INSN_RULES_DATA_H
 #define SNES_INSN_RULES_DATA_H
@@ -24,6 +24,7 @@
 /* R3 values, bsnes (the base) and mesence (only what differs). The int_p columns are IRQ, NMI, BRK, COP. */
 #define IR_BSNES_DPX_E_PTR IR_DPX_SUM16
 #define IR_BSNES_RMW_E_INTERNAL IR_RMW_IDLE
+#define IR_BSNES_PLB_E_PULL IR_PLB_WRAP_PAGE1   /* PLB in E mode pulls with S.l wrapping in page 1 (bsnes v115 instructionPullB: pull()) */
 #define IR_BSNES_ENTRY_ENDS_WAIT 1
 #define IR_BSNES_INT_P_AND_IRQ 0xef   /* IRQ/NMI entry in E mode: the B bit (bit 4) is clear */
 #define IR_BSNES_INT_P_OR_IRQ 0x00
@@ -35,24 +36,28 @@
 #define IR_BSNES_INT_P_OR_COP 0x00
 #define IR_MESENCE_DPX_E_PTR IR_DPX_SUM16_PREV_PAGE
 #define IR_MESENCE_RMW_E_INTERNAL IR_RMW_DUMMY_WRITE
+#define IR_MESENCE_PLB_E_PULL IR_PLB_PULLN   /* HELD: interp816's rule before the bsnes row changed; MesenCE's PLB is not measured */
+#define IR_FPGA_PLB_E_PULL IR_PLB_PULLN      /* HELD: the same, the fpga model's PLB is not measured */
 #define IR_MESENCE_ENTRY_ENDS_WAIT 0
 #define IR_MESENCE_INT_P_AND_IRQ 0xff   /* IRQ/NMI entry in E mode: PushByte(PS | 0x20) with the X flag (bit 4) set */
 #define IR_MESENCE_INT_P_OR_IRQ 0x30
 #define IR_MESENCE_INT_P_AND_NMI 0xff
 #define IR_MESENCE_INT_P_OR_NMI 0x30
 
-#define IR_BSNES_INIT { \
+#define IR_BSNES_FIELDS \
   .idle_after = IR_BSNES_IDLE_AFTER, .idle_irq = IR_BSNES_IDLE_IRQ, .idle_end = IR_BSNES_IDLE_END, \
   .dpx_e_ptr = IR_BSNES_DPX_E_PTR, .rmw_e_internal = IR_BSNES_RMW_E_INTERNAL, .entry_ends_wait = IR_BSNES_ENTRY_ENDS_WAIT, \
   .int_p_and = { IR_BSNES_INT_P_AND_IRQ, IR_BSNES_INT_P_AND_NMI, IR_BSNES_INT_P_AND_BRK, IR_BSNES_INT_P_AND_COP }, \
   .int_p_or = { IR_BSNES_INT_P_OR_IRQ, IR_BSNES_INT_P_OR_NMI, IR_BSNES_INT_P_OR_BRK, IR_BSNES_INT_P_OR_COP }, \
-  .op_mode = IR_OP_MODE, .op_rmw = IR_OP_RMW, .prog = IR_PROGS }
+  .op_mode = IR_OP_MODE, .op_rmw = IR_OP_RMW, .prog = IR_PROGS
+#define IR_BSNES_INIT { IR_BSNES_FIELDS, .plb_e_pull = IR_BSNES_PLB_E_PULL }
+#define IR_FPGA_INIT { IR_BSNES_FIELDS, .plb_e_pull = IR_FPGA_PLB_E_PULL }
 #define IR_MESENCE_INIT { \
   .idle_after = IR_BSNES_IDLE_AFTER, .idle_irq = IR_BSNES_IDLE_IRQ, .idle_end = IR_BSNES_IDLE_END, \
   .dpx_e_ptr = IR_MESENCE_DPX_E_PTR, .rmw_e_internal = IR_MESENCE_RMW_E_INTERNAL, .entry_ends_wait = IR_MESENCE_ENTRY_ENDS_WAIT, \
   .int_p_and = { IR_MESENCE_INT_P_AND_IRQ, IR_MESENCE_INT_P_AND_NMI, IR_BSNES_INT_P_AND_BRK, IR_BSNES_INT_P_AND_COP }, \
   .int_p_or = { IR_MESENCE_INT_P_OR_IRQ, IR_MESENCE_INT_P_OR_NMI, IR_BSNES_INT_P_OR_BRK, IR_BSNES_INT_P_OR_COP }, \
-  .op_mode = IR_OP_MODE, .op_rmw = IR_OP_RMW, .prog = IR_PROGS }
+  .plb_e_pull = IR_MESENCE_PLB_E_PULL, .op_mode = IR_OP_MODE, .op_rmw = IR_OP_RMW, .prog = IR_PROGS }
 
 /* R2: the mode of each opcode (the decoder's old s_decodeClass; the _W forms are the store / read-modify-write forms of the indexed modes the interpreter always called with write = true). */
 #define IR_OP_MODE { \
@@ -66,7 +71,7 @@
   IR_M_REL, IR_M_IDY, IR_M_IDP, IR_M_ISY, IR_M_DPX, IR_M_DPX, IR_M_DPX, IR_M_ILY, IR_M_NONE, IR_M_ABY, IR_M_PLX, IR_M_NONE, IR_M_IAX, IR_M_ABX, IR_M_ABX_W, IR_M_ALX, \
   IR_M_REL, IR_M_IDX, IR_M_NONE, IR_M_SR, IR_M_DP, IR_M_DP, IR_M_DP, IR_M_IDL, IR_M_NONE, IR_M_NONE, IR_M_NONE, IR_M_PUSH1, IR_M_ABS, IR_M_ABS, IR_M_ABS, IR_M_ABL, \
   IR_M_REL, IR_M_IDY_W, IR_M_IDP, IR_M_ISY, IR_M_DPX, IR_M_DPX, IR_M_DPY, IR_M_ILY, IR_M_NONE, IR_M_ABY_W, IR_M_NONE, IR_M_NONE, IR_M_ABS, IR_M_ABX_W, IR_M_ABX_W, IR_M_ALX, \
-  IR_M_NONE, IR_M_IDX, IR_M_NONE, IR_M_SR, IR_M_DP, IR_M_DP, IR_M_DP, IR_M_IDL, IR_M_NONE, IR_M_NONE, IR_M_NONE, IR_M_PULLN1, IR_M_ABS, IR_M_ABS, IR_M_ABS, IR_M_ABL, \
+  IR_M_NONE, IR_M_IDX, IR_M_NONE, IR_M_SR, IR_M_DP, IR_M_DP, IR_M_DP, IR_M_IDL, IR_M_NONE, IR_M_NONE, IR_M_NONE, IR_M_PLB, IR_M_ABS, IR_M_ABS, IR_M_ABS, IR_M_ABL, \
   IR_M_REL, IR_M_IDY, IR_M_IDP, IR_M_ISY, IR_M_DPX, IR_M_DPX, IR_M_DPY, IR_M_ILY, IR_M_NONE, IR_M_ABY, IR_M_NONE, IR_M_NONE, IR_M_ABX, IR_M_ABX, IR_M_ABY, IR_M_ALX, \
   IR_M_NONE, IR_M_IDX, IR_M_NONE, IR_M_SR, IR_M_DP, IR_M_DP, IR_M_DP, IR_M_IDL, IR_M_NONE, IR_M_NONE, IR_M_NONE, IR_M_DECLINE, IR_M_ABS, IR_M_ABS, IR_M_ABS, IR_M_ABL, \
   IR_M_REL, IR_M_IDY, IR_M_IDP, IR_M_ISY, IR_M_PEI, IR_M_DPX, IR_M_DPX, IR_M_ILY, IR_M_NONE, IR_M_ABY, IR_M_PHX, IR_M_DECLINE, IR_M_IAL, IR_M_ABX, IR_M_ABX_W, IR_M_ALX, \
@@ -124,7 +129,7 @@
   [IR_M_PUSH1] = {{ IR_S_PUSH(IR_ST_STEP, 0) }}, \
   [IR_M_PUSHN2] = {{ IR_S_PUSH(IR_ST_NATIVE, 0), IR_S_PUSH(IR_ST_NATIVE, 0) }}, \
   [IR_M_PULL1] = {{ IR_S_PULL(IR_ST_STEP, 0) }}, \
-  [IR_M_PULLN1] = {{ IR_S_PULL(IR_ST_NATIVE, 0) }}, \
+  [IR_M_PLB] = {{ IR_S_PULL(IR_ST_PLB, 0) }}, \
   [IR_M_PULLN2] = {{ IR_S_PULL(IR_ST_NATIVE, 0), IR_S_PULL(IR_ST_NATIVE, 0) }}, \
   [IR_M_PULL2] = {{ IR_S_PULL(IR_ST_STEP, 0), IR_S_PULL(IR_ST_STEP, 0) }}, \
   [IR_M_PHM] = {{ IR_S_PUSH(IR_ST_STEP, 0), IR_S_PUSH(IR_ST_STEP, IR_C_M16) }}, \
@@ -135,4 +140,5 @@
 /* The compiled instances (the interpreter's per-engine variants read these as constants). fpga is the bsnes object. */
 static const InsnRules insn_rules_bsnes = IR_BSNES_INIT;
 static const InsnRules insn_rules_mesence = IR_MESENCE_INIT;
+static const InsnRules insn_rules_fpga = IR_FPGA_INIT;   /* run by the bsnes variant's code (Interp816Ops "fpga"): the rows that differ from bsnes are read at run time, not folded */
 #endif

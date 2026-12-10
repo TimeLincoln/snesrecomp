@@ -43,7 +43,7 @@ static void setup(Interp816 *c, Bus *b, unsigned op, bool e, unsigned seed_state
   if (c->xf) { c->x &= 0xff; c->y &= 0xff; }
   c->dp = (uint16_t)(rnd() % 4 == 0 ? rnd() & 0xff00 : rnd());
   if (rnd() % 3 == 0) { c->dp |= 1; c->x = (uint16_t)(c->xf ? (0xffu - (c->dp & 0xffu) - b->code[1]) & 0xffu : (0xffu - (c->dp & 0xffu) - b->code[1]) & 0xffffu); }
-  c->sp = e ? (uint16_t)(0x100 | (rnd() & 0xff)) : (uint16_t)rnd(); c->db = (uint8_t)rnd(); c->k = 0x80; c->pc = (uint16_t)b->pc24;
+  c->sp = e ? (uint16_t)(0x100 | (rnd() % 8 == 0 ? 0xffu : (rnd() & 0xff))) : (uint16_t)rnd(); c->db = (uint8_t)rnd(); c->k = 0x80; c->pc = (uint16_t)b->pc24;
   c->n = rnd() & 1; c->v = rnd() & 1; c->z = rnd() & 1; c->c = rnd() & 1; c->d = rnd() & 1;
   rng_s = save;
 }

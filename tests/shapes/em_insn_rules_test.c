@@ -31,18 +31,18 @@ static void test_structure(void) {
   unsigned n = 0;
   for (unsigned i = 0; k != ~0u && i < k; i++)
     if (rs[i]->id >= SCPU_R_IR_IDLE_AFTER && rs[i]->id < SCPU_R_IR_END) { n++; expect(rs[i]->cite && strlen(rs[i]->cite) > 20 && rs[i]->name && *rs[i]->name, "every instruction-behavior row has a name and a citation"); }
-  expect(n == 3 + 3 + 3 + IR_INT_KINDS, "the base holds 3 R1 rows, 3 R2 rows (opcode mode, RMW opcodes, mode programs) and 3 + 4 switches");
-  unsigned fo = 0, mo = 0, mo_ok = 0;
-  for (unsigned i = 0; i < f->nrules; i++) fo += f->rules[i].id >= SCPU_R_IR_IDLE_AFTER && f->rules[i].id < SCPU_R_IR_END;
+  expect(n == 3 + 3 + 4 + IR_INT_KINDS, "the base holds 3 R1 rows, 3 R2 rows (opcode mode, RMW opcodes, mode programs) and 4 + 4 switches");
+  unsigned fo = 0, fo_ok = 0, mo = 0, mo_ok = 0;
+  for (unsigned i = 0; i < f->nrules; i++) { const uint32_t id = f->rules[i].id; if (id >= SCPU_R_IR_IDLE_AFTER && id < SCPU_R_IR_END) { fo++; fo_ok += id == SCPU_R_IR_PLB_E_PULL; expect(f->rules[i].cite && strstr(f->rules[i].cite, "held"), "an fpga override of an instruction-behavior row is a held row"); } }
   for (unsigned i = 0; i < m->nrules; i++) {
     const uint32_t id = m->rules[i].id;
     if (id < SCPU_R_IR_IDLE_AFTER || id >= SCPU_R_IR_END) continue;
     mo++;
-    mo_ok += id == SCPU_R_IR_DPX_E_PTR || id == SCPU_R_IR_RMW_E_INTERNAL || id == SCPU_R_IR_ENTRY_ENDS_WAIT || id == SCPU_R_IR_INT_P + IR_INT_IRQ || id == SCPU_R_IR_INT_P + IR_INT_NMI;
+    mo_ok += id == SCPU_R_IR_DPX_E_PTR || id == SCPU_R_IR_PLB_E_PULL || id == SCPU_R_IR_RMW_E_INTERNAL || id == SCPU_R_IR_ENTRY_ENDS_WAIT || id == SCPU_R_IR_INT_P + IR_INT_IRQ || id == SCPU_R_IR_INT_P + IR_INT_NMI;
     expect(m->rules[i].cite && strlen(m->rules[i].cite) > 20, "an override has a citation");
   }
-  expect(fo == 0, "fpga holds no instruction-behavior override (it takes the base)");
-  expect(mo == 5 && mo_ok == 5, "mesence overrides exactly dpx_e_ptr, rmw_e_internal, entry_ends_wait and the IRQ/NMI pushed P");
+  expect(fo == 1 && fo_ok == 1, "fpga overrides exactly plb_e_pull (held at the rule before the bsnes row); everything else it takes from the base");
+  expect(mo == 6 && mo_ok == 6, "mesence overrides exactly dpx_e_ptr, rmw_e_internal, entry_ends_wait, plb_e_pull (held) and the IRQ/NMI pushed P");
   /* R1: the base rows are 50 / 31 / 7 opcodes (insn-behavior.md R1) */
   unsigned a = 0, q = 0, e = 0;
   for (unsigned o = 0; o < 256; o++) { a += insn_rules_bsnes.idle_after[o] != 0; q += insn_rules_bsnes.idle_irq[o] != 0; e += insn_rules_bsnes.idle_end[o] != 0; }
@@ -92,6 +92,9 @@ static const ValueRow value_rows[] = {
   { "bsnes",   SCPU_R_IR_INT_P + IR_INT_COP, 0x00ff, "instructions-other.cpp:54-65" },
   { "mesence", SCPU_R_IR_INT_P + IR_INT_IRQ, 0x30ff, "SnesCpu.Instructions.h:531-534" },
   { "mesence", SCPU_R_IR_INT_P + IR_INT_NMI, 0x30ff, "SnesCpu.Instructions.h:531-534" },
+  { "bsnes",   SCPU_R_IR_PLB_E_PULL, IR_PLB_WRAP_PAGE1, "instructions-other.cpp:205-211" },
+  { "mesence", SCPU_R_IR_PLB_E_PULL, IR_PLB_PULLN, "held" },
+  { "fpga",    SCPU_R_IR_PLB_E_PULL, IR_PLB_PULLN, "held" },
   { "bsnes",   SCPU_R_IR_IDLE_IRQ, -1, "memory.cpp:9 idleIRQ" },     /* rows: only the citation is checked */
   { "bsnes",   SCPU_R_IR_IDLE_AFTER, -1, "WDC W65C816S data sheet table 5-7" },
   { "bsnes",   SCPU_R_IR_IDLE_END, -1, "MVN/MVP" },
