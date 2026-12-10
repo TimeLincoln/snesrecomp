@@ -132,7 +132,8 @@ static const ShapeScpuPoints k_bsnes_scpu = {
   239, "bsnes v115 processor/spc700/spc700.cpp:36 SPC700::power S = 0xef (smp/smp.cpp:40-51)",
   224, "bsnes v115 dsp/SPC_DSP.cpp:879 FLG = 0xE0 at reset/soft_reset (dsp/dsp.cpp:49-65)",
   2, "bsnes v115 processor/spc700/spc700.cpp:37 SPC700::power P = 0x02 (smp/smp.cpp:40-51)",
-  1, "bsnes v115 ppu-fast/ppu.cpp:186-190 clears VRAM/CGRAM/objects only when !reset; dsp/dsp.cpp:49-65 soft_reset keeps the DSP RAM; smp/smp.cpp:40-51 keeps ARAM" };
+  1, "bsnes v115 ppu-fast/ppu.cpp:186-190 clears VRAM/CGRAM/objects only when !reset; dsp/dsp.cpp:49-65 soft_reset keeps the DSP RAM; smp/smp.cpp:40-51 keeps ARAM",
+  1, "bsnes v115 ppu-fast/io.cpp:439-447, 68-75: the CGRAM high byte is written (data & 0x7f) << 8, words are 15 bits" };
 static const uint16_t k_fpga_joy_edges[17] = { 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840, 4096, 4352 };
 static const ShapeScpuPoints k_fpga_scpu = {
   5, "fpga: facts/dma-fpga-sim.md \"NMI / $4212 / joypad\": the NMI flag rises 5 clocks after VBLANK rises (the V-blank line start); \"idleIRQ\": "
@@ -162,7 +163,8 @@ static const ShapeScpuPoints k_fpga_scpu = {
   0, "fpga: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory APU-15)",
   0, "fpga: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory APU-14)",
   0, "fpga: the leaf's own (zero); held, the value is not measured for this engine (inventory APU-15)",
-  0, "fpga: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory SCPU-35)" };
+  0, "fpga: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory SCPU-35)",
+  0, "fpga: the leaf's own (stored); held, the value is not measured for this engine (inventory PPU-38 UNKNOWN)" };
 
 static ShapeModel k_bsnes = { "bsnes", k_scpu_bus, sizeof k_scpu_bus / sizeof k_scpu_bus[0], 6, k_bsnes_rules, sizeof k_bsnes_rules / sizeof k_bsnes_rules[0],
                               "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0, 0, 0, &k_bsnes_reset,

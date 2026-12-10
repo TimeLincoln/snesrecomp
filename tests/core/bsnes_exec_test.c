@@ -902,6 +902,9 @@ static void test_powerup(const char *exec, const char *cost) {
                       : pp->vram[7] == 0 && pp->cgram[5] == 0 && pp->oam[3] == 0 && pp->highOam[2] == 0;
   if (!ok) { fprintf(stderr, "  reset (%s, %s): after a reset VRAM / CGRAM / OAM %s (want %s)\n", exec, cost, keep ? "were cleared" : "were kept", keep ? "kept" : "cleared"); g_fail++; }
   if (keep && pp->oam[0] != (uint16_t)(y << 8)) { fprintf(stderr, "  reset (%s, %s): OAM word 0 = %04x, want the power-on %04x\n", exec, cost, pp->oam[0], y << 8); g_fail++; }
+  /* PPU-38: CGRAM words are 15 bits: a $FF, $FF write to color 3 leaves $7FFF (ppu_cgram_15bit) or $FFFF */
+  core_ppu_write(r->p, 0x21, 3, 0); core_ppu_write(r->p, 0x22, 0xff, 0); core_ppu_write(r->p, 0x22, 0xff, 0);
+  if (pp->cgram[3] != (x->ppu_cgram_15bit ? 0x7fff : 0xffff)) { fprintf(stderr, "  cgram (%s, %s): color 3 = %04x after $FF, $FF (ppu_cgram_15bit %u)\n", exec, cost, pp->cgram[3], x->ppu_cgram_15bit); g_fail++; }
   rig_free(r); free(r);
 }
 

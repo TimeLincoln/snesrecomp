@@ -143,6 +143,8 @@ typedef struct ShapeScpuPoints {
   uint8_t apu_power_flg; const char *apu_power_flg_source;
   uint8_t apu_power_psw; const char *apu_power_psw_source;   /* the SPC700's P after power-on (bsnes $02: Z set) */
   uint8_t reset_keeps_memories; const char *reset_keeps_memories_source;
+  /* CGRAM words are 15 bits: 1 = the high byte's bit 7 is not stored (bsnes v115 ppu-fast/io.cpp:439-447), 0 = the leaf's own (stored) */
+  uint8_t ppu_cgram_15bit; const char *ppu_cgram_15bit_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {

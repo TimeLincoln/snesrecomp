@@ -104,7 +104,8 @@ static const ShapeScpuPoints k_mesence_scpu = {
   0, "mesence: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory APU-15)",
   0, "mesence: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory APU-14)",
   0, "mesence: the leaf's own (zero); held, the value is not measured for this engine (inventory APU-15)",
-  0, "mesence: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory SCPU-35)" };
+  0, "mesence: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory SCPU-35)",
+  0, "mesence: the leaf's own (stored); held, MesenCE does not store bit 15 either (SnesPpu.cpp:2216-2241) but fpga is unknown, so not a shared change (inventory PPU-38)" };
 
 static ShapeModel k_mesence = { "mesence", k_mesence_bus, sizeof k_mesence_bus / sizeof k_mesence_bus[0], 6, k_mesence_rules, sizeof k_mesence_rules / sizeof k_mesence_rules[0],
                          "experimental; referee: MesenCE (nesdev-org/MesenCE 7756516, Core/SNES/, behavior only, never copied). Built from MesenCE's source, not verified against hardware, "

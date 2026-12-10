@@ -61,7 +61,7 @@ static long field(const char *model, const char *f) {
   F("wrio_latch", x->wrio_latch); F("irq_lock", x->irq_lock); F("inidisp_oam_reset", x->inidisp_oam_reset);
   F("irq_short_end_due", x->irq_short_end_due); F("irq_short_end_line", x->irq_short_end_line); F("interlace_line", x->interlace_line);
   F("ppu_access_rule", x->ppu_access_rule); F("ppu_power_inidisp", x->ppu_power_inidisp); F("apu_f1_drain", x->apu_f1_drain); F("ppu_hdma_vram_block", x->ppu_hdma_vram_block); F("ppu_field_power", x->ppu_field_power);
-  F("ppu_power_oam_y", x->ppu_power_oam_y); F("sram_power", x->sram_power); F("apu_power_sp", x->apu_power_sp); F("apu_power_flg", x->apu_power_flg); F("apu_power_psw", x->apu_power_psw); F("reset_keeps_memories", x->reset_keeps_memories);
+  F("ppu_power_oam_y", x->ppu_power_oam_y); F("sram_power", x->sram_power); F("apu_power_sp", x->apu_power_sp); F("apu_power_flg", x->apu_power_flg); F("apu_power_psw", x->apu_power_psw); F("reset_keeps_memories", x->reset_keeps_memories); F("ppu_cgram_15bit", x->ppu_cgram_15bit);
 #undef F
   return -999;
 }
@@ -122,6 +122,7 @@ static const Row k_bsnes[] = {
   { "apu_power_flg", 224, "bsnes v115 dsp/SPC_DSP.cpp:879 FLG = 0xE0 at reset/soft_reset (dsp/dsp.cpp:49-65)" },
   { "apu_power_psw", 2, "bsnes v115 processor/spc700/spc700.cpp:37 SPC700::power P = 0x02 (smp/smp.cpp:40-51)" },
   { "reset_keeps_memories", 1, "bsnes v115 ppu-fast/ppu.cpp:186-190 clears VRAM/CGRAM/objects only when !reset; dsp/dsp.cpp:49-65 soft_reset keeps the DSP RAM; smp/smp.cpp:40-51 keeps ARAM" },
+  { "ppu_cgram_15bit", 1, "ppu-fast/io.cpp:439-447, 68-75 (the CGRAM high byte is written (data & 0x7f) << 8)" },
 };
 static const Row k_mesence[] = {
   { "nmi_seen", 6, "MesenCE InternalRegisters.h:147-149 (SetNmiFlag at hClock 6), SnesCpu.Shared.h:317-337" },
@@ -162,6 +163,7 @@ static const Row k_mesence[] = {
   { "apu_power_flg", 0, HELD " (inventory APU-14: not measured for this engine)" },
   { "apu_power_psw", 0, HELD " (inventory APU-15: not measured for this engine)" },
   { "reset_keeps_memories", 0, HELD " (inventory SCPU-35: not measured for this engine)" },
+  { "ppu_cgram_15bit", 0, HELD " (inventory PPU-38: MesenCE agrees with bsnes, SnesPpu.cpp:2216-2241, but fpga is unknown: not a shared change)" },
 };
 static const Row k_fpga[] = {
   { "nmi_seen", 5, "facts/dma-fpga-sim.md \"NMI / $4212 / joypad\" (the flag 5 after VBLANK)" },
@@ -196,6 +198,7 @@ static const Row k_fpga[] = {
   { "apu_power_flg", 0, HELD " (inventory APU-14: not measured for this engine)" },
   { "apu_power_psw", 0, HELD " (inventory APU-15: not measured for this engine)" },
   { "reset_keeps_memories", 0, HELD " (inventory SCPU-35: not measured for this engine)" },
+  { "ppu_cgram_15bit", 0, HELD " (inventory PPU-38: MesenCE agrees with bsnes, SnesPpu.cpp:2216-2241, but fpga is unknown: not a shared change)" },
 };
 
 /* the override file */
