@@ -99,6 +99,9 @@ typedef struct ShapeScpuPoints {
   /* $4210 bit 7 (was SCPU_E_RDNMI_SET / SCPU_E_RDNMI_CLEAR_FIELD): a read sampled at or after the vblank line's start + rdnmi_set sees it, until it is read
    * or the field's start + rdnmi_clear; a read inside [vblank line + keep_from, + keep_len) returns it and does not clear it (keep_len 0: none) */
   uint8_t rdnmi_set, rdnmi_clear, rdnmi_keep_from, rdnmi_keep_len; const char *rdnmi_source;
+  /* the S-CPU DMA's placement rules (the DmaNative landing, nested and same_edge columns; was the cost model's scpu DMA table rows): [0] general DMA,
+   * [1] HDMA. The board composes the cost model's DMA shape (clocks) with these. NULL: the execution model's own scpu DMA table rows (scpu_dma_shapes) */
+  const struct DmaNative *dma_native; const char *dma_native_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {

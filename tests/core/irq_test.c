@@ -356,7 +356,8 @@ static void test_hdma(const char *model) {
 
 /* An HDMA inside a general DMA (bsnes cpu/timing.cpp:173-190, dma.cpp:35-41): HDMA channel 1 (direct, mode 2 to $2122, repeat $FF) runs at each line
  * point the DMA (channel 0, 600 bytes ROM to the WRAM port, started at the top of the display) spans. Each HDMA inside is charged by the HDMA shape's
- * nested rule (align step to its grid, set-up, work = two slots + the counter read; no tail) and the DMA's tail rounds over the counted part
+ * nested rule, the execution model's (ShapeModel.scpu->dma_native, else its own DMA table row; bsnes v115: no align step; set-up, work = two
+ * slots + the counter read; no tail) and the DMA's tail rounds over the counted part
  * (dma_shape_halt_clocks_nested); refreshes inside are added. The DMA's data still lands. */
 static void test_hdma_in_dma(const char *model) {
   Asm a = { { 0 }, 0 };
@@ -392,11 +393,12 @@ static void test_hdma_in_dma(const char *model) {
   const uint64_t S = E[f].start, end = E[l].start + E[l].length;
   uint64_t reflen = 0, ntotal = 0, ncounted = 0; unsigned nh = 0;
   const uint64_t work = hs->slot_clocks * hs->unit_bytes[2] + dma_shape_hdma_line_work(hs, 2, 0, 0, 0, 0, 0);
+  const ShapeScpuPoints *xpt = shape_model_scpu(shape_model_find(model));
+  const DmaNested *nr = xpt->dma_native ? &xpt->dma_native[1].nested : &hs->native.nested;   /* the execution model's nested rule */
   for (size_t i = f; i <= l; i++) {
     if (E[i].kind == QM_EVENT_HALT_REFRESH) { reflen += E[i].length; continue; }
     if (E[i].kind != QM_UNIT_DMA_HDMA || E[i - 1].kind == QM_UNIT_DMA_HDMA) continue;
     uint64_t hl = 0; size_t j = i; while (j <= l && (E[j].kind == QM_UNIT_DMA_HDMA || E[j].kind == QM_EVENT_HALT_REFRESH)) { if (E[j].kind == QM_UNIT_DMA_HDMA) hl += E[j].length; j++; }
-    const DmaNested *nr = &hs->native.nested;
     const uint64_t al = nr->align_grid ? nr->align_grid - (E[i].start & (nr->align_grid - 1u)) : 0;
     if (hl != al + hs->setup_clocks + work) { bad++; fprintf(stderr, "  [%s] nested HDMA at %llu: %llu, want %llu\n", model, (unsigned long long)E[i].start, (unsigned long long)hl, (unsigned long long)(al + hs->setup_clocks + work)); }
     ntotal += hl; ncounted += (nr->align_counts ? al : 0) + (nr->setup_counts ? hs->setup_clocks + work : 0); nh++;
@@ -404,9 +406,9 @@ static void test_hdma_in_dma(const char *model) {
   size_t pr = l + 1; while (pr < n && E[pr].kind != QM_UNIT_INSN) pr++;
   const uint32_t bytes[1] = { N0 };
   const uint64_t body = dma_shape_body_clocks(gs, 1, bytes);
-  const uint64_t want = hs->native.nested.defined ? dma_shape_halt_clocks_nested(gs, S, body, (uint32_t)E[pr].length, ntotal, ncounted + (gs->refresh_in_resume_rounding ? reflen : 0), NULL, NULL) : 0;
+  const uint64_t want = nr->defined ? dma_shape_halt_clocks_nested(gs, S, body, (uint32_t)E[pr].length, ntotal, ncounted + (gs->refresh_in_resume_rounding ? reflen : 0), NULL, NULL) : 0;
   if (end - S != want + reflen || nh < 2 || bad) fprintf(stderr, "  [%s] DMA with %u HDMAs: %llu, want %llu + refresh %llu (bad %u)\n", model, nh, (unsigned long long)(end - S), (unsigned long long)want, (unsigned long long)reflen, bad);
-  CHECK(!hs->native.nested.defined || (end - S == want + reflen && nh >= 2 && bad == 0));
+  CHECK(!nr->defined || (end - S == want + reflen && nh >= 2 && bad == 0));
   rig_free(r); free(r);
 }
 

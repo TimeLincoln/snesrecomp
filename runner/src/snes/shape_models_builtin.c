@@ -1,6 +1,7 @@
 /* The models of the timing switch: bsnes (default), fpga, and the experimental mesence. Each is data: bus rules and cut rules with their evidence. */
 #include "shape_model.h"
-#include "shape65.h"   /* S65Override (the mesence model's 65816 differences) */
+#include "shape65.h"
+#include "shapes/dma_shape.h"   /* DmaNative (the execution model's DMA placement rules) */   /* S65Override (the mesence model's 65816 differences) */
 
 /* S-CPU bus timing, identical under both references. Evidence: bsnes cpu-memory.cpp read()/write() (the address decode and clockCount
  * per region, FastROM only on banks $80+), the same map as the FPGA core's S-CPU. Rows in decode order; internal cycles are 6. */
@@ -74,6 +75,17 @@ static const ShapeResetEntry k_fpga_reset = { 1, 150, 1, 1, 3, 0x0100, 0x34,
 
 /* The S-CPU's beam points (execution model, ShapeScpuPoints). */
 static const uint16_t k_bsnes_joy_edges[17] = { 0, 0, 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840 };
+/* bsnes v115 DMA placement (execution model). General DMA: an HDMA request lands at the dmaEdge after the set-up step<8> (cpu/dma.cpp:19), after each channel's
+ * step<8> (:111) and after each byte (:117), never in the tail; no request age (cpu/timing.cpp:161-193 tests hdmaPending only; the age rule 1 / 16 was the newer
+ * tree's hdmaRequested); a refresh at every step end (timing.cpp:53; a byte = two step<4>, dma.cpp:64-69). HDMA nested in a running DMA (dmaEnable() true):
+ * no alignment, no tail, hdmaRun's step<8> and the work counted in counter.dma (timing.cpp:172-181, dma.cpp:35-41, Channel::step). same_edge unchanged. */
+static const DmaNative k_bsnes_dma_native[2] = {
+  { .landing = { .land = { { DMA_LAND_PART_END, DMA_LAND_SLOT, DMA_LAND_NONE }, { DMA_LAND_STEP, DMA_LAND_STEP, DMA_LAND_STEP } }, .min_age = { { 0, 0, 0 }, { 0, 0, 0 } },
+                 .slot_step = 4, .channel_step = 8 },
+    .same_edge = { 1, 1, 0, 1, 0 }, .source = "bsnes v115 cpu/timing.cpp:53,161-201, cpu/dma.cpp:16-22,64-69,100-121" },
+  { .landing = { .land = { { DMA_LAND_NONE, DMA_LAND_NONE, DMA_LAND_NONE }, { DMA_LAND_STEP, DMA_LAND_STEP, DMA_LAND_STEP } }, .slot_step = 4, .channel_step = 4 },
+    .nested = { 1, 0, 0, 1, 0 }, .same_edge = { 1, 0, 1, 0, 0 }, .source = "bsnes v115 cpu/timing.cpp:53,170-183, cpu/dma.cpp:35-41,52-55,64-69" },
+};
 static const ShapeScpuPoints k_bsnes_scpu = {
   6, "bsnes v115 sfc/cpu/timing.cpp:11-16 (stepOnce polls at hcounter = 2 mod 4), cpu/irq.cpp:7-17 nmiPoll: the hc 2 poll of line vdisp raises nmiLine and nmiHold, "
      "the hc 6 poll lowers nmiHold and, NMI enabled, sets nmiTransition; lastCycle() (irq.cpp:89-94) at the last cycle's start takes it: seen at the line start + 6",
@@ -84,7 +96,8 @@ static const ShapeScpuPoints k_bsnes_scpu = {
     "registers cleared, then one bit per edge 0..15 (:249-270): bit 0 shifted in at the start, complete at start + 3840; the bits through controllerPort->data() (serial: controller/gamepad/gamepad.cpp latch() resets the pad counter and takes the buttons on the fall, data() returns bit[counter++], 1 from 16 on)" },
   0, 4, "bsnes v115 sfc/cpu/memory.cpp:9-46 read(): dmaEdge, step(clockCount - 4), bus.read, step(4): sampled at the cycle's start + length - 4 (6: +2, 8: +4, 12: +8)",
   2, 2, 2, 4, "bsnes v115 sfc/cpu/irq.cpp:7-17 nmiPoll at every hcounter = 2 mod 4 (timing.cpp:14): the hc 2 poll of line vdisp sets nmiLine and nmiHold, the hc 6 poll "
-              "lowers nmiHold, the hc 2 poll of line 0 (vcounter(2) < vdisp) clears nmiLine; irq.cpp:53-59 rdnmi() clears nmiLine only when nmiHold is 0: a read at hc 2..5 keeps it" };
+              "lowers nmiHold, the hc 2 poll of line 0 (vcounter(2) < vdisp) clears nmiLine; irq.cpp:53-59 rdnmi() clears nmiLine only when nmiHold is 0: a read at hc 2..5 keeps it",
+  k_bsnes_dma_native, "bsnes v115 (k_bsnes_dma_native): HDMA inside a DMA lands with no request age and runs with no alignment (was min_age 1 / 16 and nested align 8, the newer tree's)" };
 static const uint16_t k_fpga_joy_edges[17] = { 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840, 4096, 4352 };
 static const ShapeScpuPoints k_fpga_scpu = {
   5, "fpga: facts/dma-fpga-sim.md \"NMI / $4212 / joypad\": the NMI flag rises 5 clocks after VBLANK rises (the V-blank line start); \"idleIRQ\": "
@@ -94,7 +107,8 @@ static const ShapeScpuPoints k_fpga_scpu = {
     "autoReadClockStart), busy 4352 (17 x 256) only when enabled, edges every 256 from start + 256 (the first clears); pads at start + 128 (MiSTer rtl/CPU.vhd:1263-1316: "
     "AUTO_JOY_STRB falls at the next 128-clock slot). facts: busy 33 x 128 = 4224 measured: an fpga value change held for step (d)" },
   2, 0, "fpga (moved unchanged from SCPU_E_ACCESS_SAMPLE, the old core's constant: 2 clocks into the bus cycle); no fpga measurement of the register sample point",
-  0, 0, 0, 0, "fpga (moved unchanged from SCPU_E_RDNMI_SET / SCPU_E_RDNMI_CLEAR_FIELD, the old core's: the flag at the vblank line start, cleared at the field start; no keep window)" };
+  0, 0, 0, 0, "fpga (moved unchanged from SCPU_E_RDNMI_SET / SCPU_E_RDNMI_CLEAR_FIELD, the old core's: the flag at the vblank line start, cleared at the field start; no keep window)",
+  NULL, "fpga: its own scpu DMA table rows (scpu_dma_shapes.c build_fpga), unchanged" };
 
 static ShapeModel k_bsnes = { "bsnes", k_scpu_bus, sizeof k_scpu_bus / sizeof k_scpu_bus[0], 6, k_bsnes_rules, sizeof k_bsnes_rules / sizeof k_bsnes_rules[0],
                               "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0, 0, 0, &k_bsnes_reset,

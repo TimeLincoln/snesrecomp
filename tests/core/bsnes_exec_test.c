@@ -36,7 +36,14 @@
  *           hc 6 poll lowers nmiHold; the hc 2 poll of line 0 (vcounter(2) < vdisp) clears nmiLine; irq.cpp:53-59 rdnmi(): returns nmiLine and clears
  *           it unless nmiHold: a read sampled at the vblank line's hc 2..5 returns 1 and keeps it. Checked: a loop of $4210 reads swept over the
  *           vblank line start (every even phase) and over the field start (no read in between), each value against that model at its sample clock
- *           (6-clock reads: start + 2). mesence: set and field clear at 2 (its rows), no keep applied by the core; fpga: 0 and 0, no keep. */
+ *           (6-clock reads: start + 2). mesence: set and field clear at 2 (its rows), no keep applied by the core; fpga: 0 and 0, no keep.
+ * hnest     an HDMA inside a running general DMA (D9). bsnes v115 cpu/timing.cpp:161-193 dmaEdge: with dmaActive and hdmaPending the HDMA runs at
+ *           the next dmaEdge (after the set-up step<8> dma.cpp:19, after a channel's step<8> and after each byte, dma.cpp:111,117), no request
+ *           age, and with dmaEnable() true no alignment and no tail: hdmaRun = step<8> + the work (dma.cpp:35-41). So the HDMA lands at the
+ *           first DMA byte end E >= its request D and its first byte is written at E + 8 + 8. The rule before (from the newer tree): age 16
+ *           and an 8-clock alignment step. mesence: E - D >= 8, no alignment; fpga: E >= D, no alignment (their rows, unchanged). The HDMA's
+ *           set-up clocks are the cost model's (bsnes / mesence 8, fpga 9). Checked: a 256-byte DMA to B $FF swept over an HDMA line
+ *           request (HDMA to B $FF, one byte per line), every request inside the byte run. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,7 +63,7 @@ static void e1(Asm *a, uint8_t x) { a->b[a->n++] = x; }
 static void e2(Asm *a, uint8_t op, uint8_t x) { e1(a, op); e1(a, x); }
 static void e3(Asm *a, uint8_t op, uint16_t x) { e1(a, op); e1(a, (uint8_t)x); e1(a, (uint8_t)(x >> 8)); }
 
-enum { EV_MAX = 4096, STEP_MAX = 1 << 16 };
+enum { EV_MAX = 1 << 15, STEP_MAX = 1 << 16 };
 typedef struct Rec { QmKind kind; uint64_t due; } Rec;
 typedef struct Step { uint64_t start, end; uint32_t pc; uint8_t op; } Step;
 typedef struct Rig {
@@ -374,6 +381,53 @@ static void test_rdnmi(const char *exec, const char *cost, unsigned d, unsigned 
   rig_free(r); free(r);
 }
 
+/* ---- hnest ---- */
+static unsigned hnest_age(const char *exec) { return !strcmp(exec, "mesence") ? 8 : 0; }
+static unsigned hnest_setup(const char *cost) { return !strcmp(cost, "fpga") ? 9 : 8; }
+static unsigned s_hnest_judged;
+static void test_hnest(const char *exec, const char *cost, unsigned d, unsigned nops) {
+  Asm a = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb); e2(&a, 0xc2, 0x10);                                         /* CLC XCE REP #$10 */
+  e3(&a, 0xad, 0x4212); e2(&a, 0x10, 0xfb);                                               /* wait for vblank */
+  static const uint16_t regs[][2] = { { 0x4310, 0x00 }, { 0x4311, 0xff }, { 0x4312, 0x00 }, { 0x4313, 0x84 }, { 0x4314, 0x00 }, { 0x420c, 0x02 },   /* HDMA ch 1: $8400 -> B $FF */
+                                      { 0x4300, 0x00 }, { 0x4301, 0xff }, { 0x4302, 0x00 }, { 0x4303, 0x80 }, { 0x4304, 0x00 }, { 0x4305, 0x00 }, { 0x4306, 0x01 } };   /* DMA ch 0: 256 bytes */
+  for (unsigned i = 0; i < sizeof regs / sizeof regs[0]; i++) { e2(&a, 0xa9, (uint8_t)regs[i][1]); e3(&a, 0x8d, regs[i][0]); }
+  e3(&a, 0xad, 0x4212); e2(&a, 0x30, 0xfb);                                               /* wait for the vblank's end (the HDMA init ran) */
+  for (unsigned i = 0; i < nops; i++) e1(&a, 0xea);
+  e3(&a, 0xa2, (uint16_t)d);
+  const uint16_t dl = (uint16_t)(0x8000 + a.n);
+  e1(&a, 0xca); e2(&a, 0xd0, (uint8_t)(dl - (0x8000 + a.n + 2)));
+  e2(&a, 0xa9, 0x01); e3(&a, 0x8d, 0x420b);                                               /* start the DMA */
+  e2(&a, 0x80, 0xfe);
+  CHECK(a.n <= 0x400);
+  a.b[0x400] = 0xff; for (unsigned i = 0; i < 127; i++) a.b[0x401 + i] = 0x11; a.b[0x480] = 0x00; a.n = 0x481;   /* 127 lines, one byte each */
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
+  rig_run(r, 2ull * 262 * 1364);
+  /* the DMA's byte writes and the HDMA's; the HDMA line requests */
+  uint64_t g0 = UINT64_MAX, g1 = 0;
+  for (unsigned i = 0; i < r->nrec; i++) if (r->rec[i].kind == QM_UNIT_DMA_GENERAL) { if (g0 == UINT64_MAX) g0 = r->rec[i].due; g1 = r->rec[i].due; }
+  CHECK(g0 != UINT64_MAX);
+  const unsigned age = hnest_age(exec), want_gap = hnest_setup(cost) + 8;
+  unsigned bad = 0;
+  for (unsigned i = 0; i < r->nrec; i++) {
+    if (r->rec[i].kind != QM_EVENT_HALT_HDMA) continue;
+    const uint64_t D = r->rec[i].due;
+    if (D < g0 + 64 || D + 128 > g1) continue;   /* only requests well inside the byte run */
+    uint64_t E = UINT64_MAX, H = UINT64_MAX, L = 0;
+    for (unsigned k = 0; k < r->nrec; k++) {
+      if (r->rec[k].kind == QM_UNIT_DMA_GENERAL && r->rec[k].due >= D + age && E == UINT64_MAX) E = r->rec[k].due;
+      if (r->rec[k].kind == QM_UNIT_DMA_HDMA && r->rec[k].due > D && H == UINT64_MAX) H = r->rec[k].due;
+    }
+    for (unsigned k = 0; k < r->nrec; k++) if (r->rec[k].kind == QM_UNIT_DMA_GENERAL && r->rec[k].due < H) L = r->rec[k].due;
+    s_hnest_judged += !strcmp(exec, "bsnes");
+    if ((L != E || H - L != want_gap) && bad++ < 2)
+      fprintf(stderr, "  hnest (%s, %s) d %u n %u: request at line %+lld: landed after the byte at D%+lld (want D%+lld), first HDMA byte at landing + %llu (want + %u)\n",
+              exec, cost, d, nops, (long long)(D % 1364), (long long)L - (long long)D, (long long)E - (long long)D, (unsigned long long)(H - L), want_gap);
+  }
+  g_fail += bad != 0;
+  rig_free(r); free(r);
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   shape_models_register_builtins();
@@ -405,6 +459,11 @@ int main(int argc, char **argv) {
     }
     if (!s_rdnmi_keep || !s_rdnmi_set || !s_rdnmi_clear) { fprintf(stderr, "  rdnmi: windows not reached (keep %u, set %u, clear %u)\n", s_rdnmi_keep, s_rdnmi_set, s_rdnmi_clear); g_fail++; }
     printf("rdnmi: bsnes reads in hc 0..1 of the vblank line %u, in its keep window %u, in hc 0..1 of line 0 %u\n", s_rdnmi_set, s_rdnmi_keep, s_rdnmi_clear);
+  }
+  if (!only || !strcmp(only, "hnest")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned d = 150; d < 210; d += 7) for (unsigned n = 0; n < 4; n++) test_hnest(k_models[e], k_models[c], d, n);
+    if (!s_hnest_judged) { fprintf(stderr, "  hnest: no request inside a DMA\n"); g_fail++; }
+    printf("hnest: %u bsnes requests judged\n", s_hnest_judged);
   }
   if (g_fail) { printf("core bsnes_exec: %d FAILURES\n", g_fail); return 1; }
   printf("core bsnes_exec: ok\n");

@@ -267,10 +267,23 @@ static uint64_t apu_write_sample(const CoreBoard *b, uint64_t end) {
 /* ---- general DMA (step 4) ---- */
 static uint8_t board_read(void *ctx, uint32_t a);
 static void board_write_k(CoreBoard *b, uint32_t a, uint8_t v, unsigned kind, uint32_t src);
-static const DmaShape *general_shape(const CoreBoard *b) {
-  unsigned n = 0; const DmaShape *set = scpu_dma_shapes(b->ppu->ref, &n);
-  return dma_shape_find(set, n, QM_UNIT_DMA_GENERAL);
+/* the pair's DMA shape of `kind`: the cost model's (clocks) with the execution model's placement rules (landing, nested, same_edge: ShapeScpuPoints.dma_native,
+ * else the execution model's own scpu DMA table rows), into *out */
+static const DmaShape *pair_dma_shape(const CoreBoard *b, uint8_t kind, DmaShape *out) {
+  unsigned n = 0; const DmaShape *set = scpu_dma_shapes(b->ppu->ref, &n), *s = dma_shape_find(set, n, kind);
+  if (!s) return NULL;
+  const ShapeModel *em = shape65_behavior(b->scpu->table);
+  const DmaNative *x = xp(b)->dma_native ? &xp(b)->dma_native[kind == QM_UNIT_DMA_HDMA] : NULL;
+  if (!x) {
+    unsigned m = 0; const DmaShape *eset = scpu_dma_shapes(shape_ref_parse(em->name, SHAPE_REF_BSNES), &m), *e = dma_shape_find(eset, m, kind);
+    if (!e) return NULL;
+    x = &e->native;
+  }
+  *out = *s;
+  out->native.landing = x->landing; out->native.nested = x->nested; out->native.same_edge = x->same_edge;
+  return out;
 }
+static const DmaShape *general_shape(const CoreBoard *b, DmaShape *out) { return pair_dma_shape(b, QM_UNIT_DMA_GENERAL, out); }
 static int valid_a(uint32_t a) {   /* bsnes cpu/dma.cpp validA: the A bus cannot reach the B bus or the S-CPU's I/O */
   const uint32_t x = a & 0x40ffffu;
   return !((x & 0x40ff00u) == 0x2100 || (x & 0x40fe00u) == 0x4000 || (x & 0x40ffe0u) == 0x4200 || (x & 0x40ff80u) == 0x4300);
@@ -389,7 +402,7 @@ static uint32_t preempted_len(const CoreBoard *b) {
 static void dma_apply(QmEvent *ev, QmSink *sink) {
   CoreDmaHalt *d = (CoreDmaHalt *)ev;
   CoreBoard *b = d->b;
-  const DmaShape *s = general_shape(b);
+  DmaShape sh; const DmaShape *s = general_shape(b, &sh);   /* lives through the unit's publication below */
   BoardDmaUnit *u = calloc(1, sizeof *u);
   if (!s || !u) { core_fail("board: no general DMA shape"); free(u); d->len = 0; return; }
   u->b = b; u->s = s;
@@ -464,10 +477,7 @@ static const HaltShape *hdma_row(const CoreBoard *b, HaltRole role) {
   unsigned n = 0; const HaltShape *set = scpu_halt_shapes(b->ppu->ref, &n);
   return halt_shape_find(set, n, role);
 }
-static const DmaShape *hdma_shape(const CoreBoard *b) {
-  unsigned n = 0; const DmaShape *set = scpu_dma_shapes(b->ppu->ref, &n);
-  return dma_shape_find(set, n, QM_UNIT_DMA_HDMA);
-}
+static const DmaShape *hdma_shape(const CoreBoard *b, DmaShape *out) { return pair_dma_shape(b, QM_UNIT_DMA_HDMA, out); }
 static int hdma_active(const CoreBoard *b, unsigned c) { return (b->hdmaen >> c & 1) && !(b->hdma_done >> c & 1); }
 static int hdma_any_active(const CoreBoard *b) { return (b->hdmaen & ~b->hdma_done & 0xff) != 0; }
 static int hdma_finished(const CoreBoard *b, unsigned c) { for (unsigned k = c + 1; k < 8; k++) if (hdma_active(b, k)) return 0; return 1; }
@@ -556,7 +566,7 @@ static void hdma_apply(QmEvent *ev, QmSink *sink) {
   CoreDmaHalt *d = (CoreDmaHalt *)ev;
   CoreBoard *b = d->b;
   const int line = d->channels != 0;
-  const DmaShape *s = hdma_shape(b);
+  DmaShape sh; const DmaShape *s = hdma_shape(b, &sh);   /* lives through the unit's publication below */
   BoardDmaUnit *u = calloc(1, sizeof *u);
   if (!s || !u) { core_fail("board: no HDMA shape"); free(u); d->len = 0; return; }
   u->b = b; u->s = s; u->dry = b->dry;
