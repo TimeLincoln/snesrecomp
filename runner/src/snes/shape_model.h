@@ -106,6 +106,8 @@ typedef struct ShapeScpuPoints {
    * power-on; rdio_wrio: $4213 reads the WRIO value ($4201), else open bus; dma_unused_open: $43xC-$43xE read open bus and $43xF is the $43xB register,
    * else all 16 bytes are plain storage */
   uint8_t power_dma, power_wrmpya; uint16_t power_wrdiva; uint8_t rdio_wrio, dma_unused_open; const char *power_source;
+  /* the open bus (device rule): io_reads_keep_mdr: an S-CPU read of $4000-$43FF (banks $00-$3F, $80-$BF) leaves the open bus as it was; 0: every read sets it */
+  uint8_t io_reads_keep_mdr; const char *open_bus_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {

@@ -862,7 +862,11 @@ static uint8_t board_read(void *ctx, uint32_t a) {
     if (!core_sa1_timed(a)) return b->mdr = core_sa1_rom_read(b->sa1, a, b->mdr);
     return b->mdr = core_sa1_cpu_read(b->sa1, a, b->mdr, b->bus_at ? b->bus_at : sa1_read_clock(b, a));
   }
-  if (is_io(a)) return b->mdr = io_read(b, (uint16_t)a);
+  if (is_io(a)) {
+    const uint8_t v = io_read(b, (uint16_t)a);
+    if (!(xp(b)->io_reads_keep_mdr && (a & 0x40fc00u) == 0x4000u)) b->mdr = v;   /* the execution model's open-bus rule */
+    return v;
+  }
   const uint8_t bank = (uint8_t)(a >> 16); const uint16_t adr = (uint16_t)a;
   if (!cart_drives(b->cart, bank, adr)) return b->mdr;
   return b->mdr = cart_read(b->cart, bank, adr);

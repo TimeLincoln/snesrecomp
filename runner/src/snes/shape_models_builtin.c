@@ -99,7 +99,8 @@ static const ShapeScpuPoints k_bsnes_scpu = {
               "lowers nmiHold, the hc 2 poll of line 0 (vcounter(2) < vdisp) clears nmiLine; irq.cpp:53-59 rdnmi() clears nmiLine only when nmiHold is 0: a read at hc 2..5 keeps it",
   k_bsnes_dma_native, "bsnes v115 (k_bsnes_dma_native): HDMA inside a DMA lands with no request age and runs with no alignment (was min_age 1 / 16 and nested align 8, the newer tree's)",
   0xff, 0xff, 0xffff, 1, 1, "bsnes v115 cpu/cpu.hpp:138-146 (io.pio $FF, wrmpya $FF, wrdiva $FFFF), :201-232 (every DMA channel field all ones), cpu/io.cpp:44 ($4213 returns "
-                            "io.pio, the $4201 value), :65-92 readDMA ($43xB and $43xF the same register, $43xC-$43xE not decoded: open bus); refs/bsnes-probes/S3" };
+                            "io.pio, the $4201 value), :65-92 readDMA ($43xB and $43xF the same register, $43xC-$43xE not decoded: open bus); refs/bsnes-probes/S3",
+  1, "bsnes v115 cpu/memory.cpp:43-44: read() sets r.mdr only when (address & 0x40fc00) != 0x4000; refs/bsnes-probes/S24" };
 static const uint16_t k_fpga_joy_edges[17] = { 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840, 4096, 4352 };
 static const ShapeScpuPoints k_fpga_scpu = {
   5, "fpga: facts/dma-fpga-sim.md \"NMI / $4212 / joypad\": the NMI flag rises 5 clocks after VBLANK rises (the V-blank line start); \"idleIRQ\": "
@@ -111,7 +112,8 @@ static const ShapeScpuPoints k_fpga_scpu = {
   2, 0, "fpga (moved unchanged from SCPU_E_ACCESS_SAMPLE, the old core's constant: 2 clocks into the bus cycle); no fpga measurement of the register sample point",
   0, 0, 0, 0, "fpga (moved unchanged from SCPU_E_RDNMI_SET / SCPU_E_RDNMI_CLEAR_FIELD, the old core's: the flag at the vblank line start, cleared at the field start; no keep window)",
   NULL, "fpga: its own scpu DMA table rows (scpu_dma_shapes.c build_fpga), unchanged",
-  0, 0, 0, 0, 0, "fpga: the board's current rule held (power-on zeros, $4213 open bus, $43x0-$43xF plain storage); no fpga measurement" };
+  0, 0, 0, 0, 0, "fpga: the board's current rule held (power-on zeros, $4213 open bus, $43x0-$43xF plain storage); no fpga measurement",
+  0, "fpga: the board's current rule held (every read sets the open bus)" };
 
 static ShapeModel k_bsnes = { "bsnes", k_scpu_bus, sizeof k_scpu_bus / sizeof k_scpu_bus[0], 6, k_bsnes_rules, sizeof k_bsnes_rules / sizeof k_bsnes_rules[0],
                               "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0, 0, 0, &k_bsnes_reset,

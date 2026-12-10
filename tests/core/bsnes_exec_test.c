@@ -49,7 +49,11 @@
  *           WRIO value), :65-92 (readDMA: $43x0-$43xB and $43xF, $43xF the $43xB register; $43xC-$43xE open bus). So at power-on: $43xx =
  *           $FF except $43xC-E = open bus, $4213 = $FF, WRMPYB = 2 alone gives $01FE, WRDIVB = 2 alone $7FFF r 1. mesence / fpga: their current
  *           rules (all 0, $43xC-E read back, $4213 open bus). Checked: power-on reads of $4300-$437F (LDA abs,X: open bus = $43), $4213 (open bus
- *           $42), the two ALU results; and that $43xF writes $43xB under bsnes. */
+ *           $42), the two ALU results; and that $43xF writes $43xB under bsnes.
+ * mdr       S-CPU reads of $4000-$43FF do not update the open bus (S24; refs/bsnes-probes/S24). bsnes v115 cpu/memory.cpp:43-44: r.mdr = data
+ *           only when (address & $40FC00) != $4000. Checked as the probe: 16-bit LDA $437F ($437F = $5A written; $4380 unmapped) and LDA $421F
+ *           ($4220 unmapped): the high byte is the open bus after the low byte's read: bsnes the operand's high byte ($43 / $42), mesence / fpga
+ *           (their current rule: every read updates it) $5A / $00; control LDA $1FFF ($2000 unmapped): $A5 under every model. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -469,6 +473,26 @@ static void test_power(const char *exec, const char *cost) {
   rig_free(r); free(r);
 }
 
+/* ---- mdr ---- */
+static void test_mdr(const char *exec, const char *cost) {
+  Asm a = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb);
+  e2(&a, 0xa9, 0x5a); e3(&a, 0x8d, 0x437f); e2(&a, 0xa9, 0xa5); e3(&a, 0x8d, 0x1fff);
+  e2(&a, 0xc2, 0x20);                                                                     /* REP #$20 */
+  e3(&a, 0xad, 0x437f); e3(&a, 0x8d, 0x0100); e3(&a, 0xad, 0x421f); e3(&a, 0x8d, 0x0102); e3(&a, 0xad, 0x1fff); e3(&a, 0x8d, 0x0104);
+  e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
+  rig_run(r, 20000);
+  const int bs = !strcmp(exec, "bsnes");
+  const uint8_t want[3] = { bs ? 0x43 : 0x5a, bs ? 0x42 : 0x00, 0xa5 };
+  static const char *const names[3] = { "$437F", "$421F", "$1FFF" };
+  unsigned bad = 0;
+  for (unsigned i = 0; i < 3; i++) if (r->b->wram[0x101 + 2 * i] != want[i] && bad++ < 3)
+    fprintf(stderr, "  mdr (%s, %s): LDA %s high byte %02x, want %02x\n", exec, cost, names[i], r->b->wram[0x101 + 2 * i], want[i]);
+  g_fail += bad != 0;
+  rig_free(r); free(r);
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   shape_models_register_builtins();
@@ -509,6 +533,10 @@ int main(int argc, char **argv) {
   if (!only || !strcmp(only, "power")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) test_power(k_models[e], k_models[c]);
     printf("power: done\n");
+  }
+  if (!only || !strcmp(only, "mdr")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) test_mdr(k_models[e], k_models[c]);
+    printf("mdr: done\n");
   }
   if (g_fail) { printf("core bsnes_exec: %d FAILURES\n", g_fail); return 1; }
   printf("core bsnes_exec: ok\n");
