@@ -214,6 +214,10 @@ static void scpu_init(void) {
     for (unsigned k = 0; k < 3; k++) {
       evs[k][SCPU_E_AUTOJOY_BUSY].source = "MOVED to the execution model (ShapeModel.scpu->joy: start, busy; bsnes v115 first 256-multiple at or after the vblank line, 4096): not read";
       evs[k][SCPU_E_AUTOJOY_SAMPLE].source = "MOVED to the execution model (ShapeModel.scpu->joy.sample; bsnes v115 0): not read";
+      evs[k][SCPU_E_ACCESS_SAMPLE].source = "MOVED to the execution model (ShapeModel.scpu->read_sample / read_sample_end; bsnes v115 the cycle's length - 4): not read by the core "
+                                            "(tests of 6-clock reads still take its 2, equal to every model's rule there)";
+      if (k == 2) evs[k][SCPU_E_ACCESS_SAMPLE].source = "MOVED to the execution model (ShapeModel.scpu->read_sample): not read by the core. Was: MesenCE SnesMemoryManager.cpp:267-288 "
+                                                        "Read: speed - 4 clocks run, then the handler reads: a 6-clock register read samples 2 clocks into its cycle; = the old core's value";
       uns[k][SCPU_U_AUTOJOY_READ].source = "MOVED to the execution model (ShapeModel.scpu->joy.edges; bsnes v115 clear and bit 0 at the start, one bit per 256): not read";
     } }
   dev_table_init(&s_ev_m, "scpu-events/mesence", DEV_REF_BSNES, QM_SHAPE_EVENT, s_events_mesence, SCPU_E_M_COUNT);

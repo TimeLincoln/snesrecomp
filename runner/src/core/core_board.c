@@ -46,9 +46,14 @@ static uint32_t ev_due(const CoreBoard *b, unsigned id) { return (uint32_t)dev_e
 static const ShapeScpuPoints *xp(const CoreBoard *b) { return shape_model_scpu(shape65_behavior(b->scpu->table)); }
 static uint32_t nmi_seen(const CoreBoard *b) { return (uint32_t)xp(b)->nmi_seen; }
 /* the clock of the access being made: a read at the table's sample point, a write at its cycle's end (the bus row's length) */
-static uint64_t read_clock(const CoreBoard *b) { return b->scpu ? core_scpu_access_clock(b->scpu, ev_due(b, SCPU_E_ACCESS_SAMPLE)) : 0; }
+/* the read's sample point in its cycle: the execution model's rule (ShapeScpuPoints.read_sample / read_sample_end) over the cost model's length of the access */
+static uint32_t read_point(const CoreBoard *b, uint32_t a24) {
+  const ShapeScpuPoints *x = xp(b);
+  return x->read_sample_end ? shape_bus_clocks(b->scpu->model, a24, b->scpu->fast) - x->read_sample_end : x->read_sample;
+}
+static uint64_t read_clock(const CoreBoard *b, uint32_t a24) { return b->scpu ? core_scpu_access_clock(b->scpu, read_point(b, a24)) : 0; }
 /* a read of SA-1 space: the S-CPU's step published up to the read's sample point first, so the SA-1 can run to it (core_scpu_publish_to_access) */
-static uint64_t sa1_read_clock(const CoreBoard *b) { return b->scpu ? core_scpu_publish_to_access(b->scpu, ev_due(b, SCPU_E_ACCESS_SAMPLE)) : 0; }
+static uint64_t sa1_read_clock(const CoreBoard *b, uint32_t a24) { return b->scpu ? core_scpu_publish_to_access(b->scpu, read_point(b, a24)) : 0; }
 static uint64_t write_clock(const CoreBoard *b, uint32_t a24) {
   return b->scpu ? core_scpu_access_clock(b->scpu, shape_bus_clocks(b->scpu->model, a24, b->scpu->fast)) : 0;
 }
@@ -770,24 +775,24 @@ static int joy_busy(CoreBoard *b, uint64_t t) {
 static uint8_t io_read(CoreBoard *b, uint16_t adr) {
   if (adr >= 0x2100 && adr < 0x2140) {
     if (!b->ppu) return b->mdr;
-    const uint8_t v = core_ppu_read(b->ppu, (uint8_t)adr, read_clock(b));
+    const uint8_t v = core_ppu_read(b->ppu, (uint8_t)adr, read_clock(b, adr));
     return ppu_reg_drives_bus((uint8_t)adr) ? v : b->mdr;
   }
   if (adr >= 0x4300 && adr < 0x4380) return b->dma[(adr >> 4) & 7][adr & 15];
-  if (adr >= 0x2140 && adr < 0x2180) return b->apu && b->ppu ? core_apu_read_port(b->apu, adr & 3, read_clock(b)) : b->mdr;
+  if (adr >= 0x2140 && adr < 0x2180) return b->apu && b->ppu ? core_apu_read_port(b->apu, adr & 3, read_clock(b, adr)) : b->mdr;
   switch (adr) {
-    case 0x4210: return b->ppu ? read_rdnmi(b, read_clock(b)) : b->mdr;
-    case 0x4212: return b->ppu ? read_hvbjoy(b, read_clock(b)) : b->mdr;
-    case 0x4211: return b->ppu && b->sched ? read_timeup(b, read_clock(b)) : b->mdr;
+    case 0x4210: return b->ppu ? read_rdnmi(b, read_clock(b, adr)) : b->mdr;
+    case 0x4212: return b->ppu ? read_hvbjoy(b, read_clock(b, adr)) : b->mdr;
+    case 0x4211: return b->ppu && b->sched ? read_timeup(b, read_clock(b, adr)) : b->mdr;
     case 0x420b: case 0x420c: return b->mdr;   /* write-only */
-    case 0x4214: case 0x4215: case 0x4216: case 0x4217: return alu_read(b, adr, read_clock(b));
+    case 0x4214: case 0x4215: case 0x4216: case 0x4217: return alu_read(b, adr, read_clock(b, adr));
     case 0x4218: case 0x4219: case 0x421a: case 0x421b: case 0x421c: case 0x421d: case 0x421e: case 0x421f: {
       if (!b->ppu) return 0;
-      const uint16_t v = joy_value(b, (adr - 0x4218u) >> 1, read_clock(b));
+      const uint16_t v = joy_value(b, (adr - 0x4218u) >> 1, read_clock(b, adr));
       return (uint8_t)(adr & 1 ? v >> 8 : v);
     }
     case 0x2180: { const uint8_t v = b->wram[b->wram_adr]; b->wram_adr = (b->wram_adr + 1) & 0x1ffffu; return v; }
-    case 0x4016: case 0x4017: return pad_read(b, adr & 1, read_clock(b));
+    case 0x4016: case 0x4017: return pad_read(b, adr & 1, read_clock(b, adr));
     default: return b->mdr;   /* no device attached here (yet): open bus */
   }
 }
@@ -837,7 +842,7 @@ static uint8_t board_read(void *ctx, uint32_t a) {
     uint8_t v = b->mdr;
     if (b->dry) { if (!core_sa1_cpu_peek(b->sa1, a, &v)) v = b->mdr; return b->mdr = v; }
     if (!core_sa1_timed(a)) return b->mdr = core_sa1_rom_read(b->sa1, a, b->mdr);
-    return b->mdr = core_sa1_cpu_read(b->sa1, a, b->mdr, b->bus_at ? b->bus_at : sa1_read_clock(b));
+    return b->mdr = core_sa1_cpu_read(b->sa1, a, b->mdr, b->bus_at ? b->bus_at : sa1_read_clock(b, a));
   }
   if (is_io(a)) return b->mdr = io_read(b, (uint16_t)a);
   const uint8_t bank = (uint8_t)(a >> 16); const uint16_t adr = (uint16_t)a;

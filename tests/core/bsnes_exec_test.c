@@ -25,7 +25,13 @@
  *           returns bit[counter++] (1 from 16 on). So a $4016 read during the auto read returns the pad's next bit and takes it from the auto read
  *           ($4218 then holds the remaining bits and a 1 at the end). Checked: a $4016 read swept through the read (one per run, away from the edges),
  *           its value and the final $4218/$4219 against that model. mesence / fpga keep their current rule (the read takes all 16 bits at its sample
- *           point: a later $4016 read returns 1, $4218 = the pad). */
+ *           point: a later $4016 read returns 1, $4218 = the pad).
+ * readpt    the read sample point. bsnes v115 cpu/memory.cpp:9-46 read(): dmaEdge, step(len - 4), bus.read, step(4): a register is sampled at the
+ *           cycle's start + len - 4 (6-clock: +2, 8: +4, 12: +8). Observed through the 12-clock $4016 read against the serial auto read's first
+ *           edge S (joyser): a read whose cycle starts at c0 reads before the edge iff c0 + point < S (then: the pad's bit 15 of the power-on
+ *           latch, 0, and the auto read is clean, $4218 = the pad), else after it (bit 14, and the auto read loses that bit). mesence and fpga keep
+ *           their constant +2 (MesenCE's rule is also speed - 4: a value change held for its own branch). Swept over NOPs and a delay loop from
+ *           power-on so c0 runs through S - 16 .. S + 8. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -268,6 +274,46 @@ static void test_joyser(const char *exec, const char *cost, unsigned d) {
   rig_free(r); free(r);
 }
 
+/* ---- readpt ---- */
+static unsigned s_readpt_win;
+static void test_readpt(const char *exec, const char *cost, unsigned d, unsigned nops) {
+  Asm a = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb); e2(&a, 0xc2, 0x10); e2(&a, 0xa9, 0x01); e3(&a, 0x8d, 0x4200);   /* CLC XCE REP #$10 LDA #1 STA $4200 */
+  for (unsigned i = 0; i < nops; i++) e1(&a, 0xea);
+  e3(&a, 0xa2, (uint16_t)d);                                                  /* LDX #d (16-bit): a delay to the vblank line */
+  const uint16_t dl = (uint16_t)(0x8000 + a.n);
+  e1(&a, 0xca); e2(&a, 0xd0, (uint8_t)(dl - (0x8000 + a.n + 2)));
+  const uint16_t rd = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4016); e3(&a, 0x8d, 0x1000);
+  const uint16_t w2 = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4212); e2(&a, 0x29, 0x01); e2(&a, 0xf0, (uint8_t)(w2 - (0x8000 + a.n + 2)));   /* busy */
+  const uint16_t w3 = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4212); e2(&a, 0x29, 0x01); e2(&a, 0xd0, (uint8_t)(w3 - (0x8000 + a.n + 2)));   /* end */
+  e3(&a, 0xad, 0x4218); e3(&a, 0x8d, 0x1010); e3(&a, 0xad, 0x4219); e3(&a, 0x8d, 0x1011);
+  e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
+  const uint16_t pad = 0xa5c3;
+  r->b->joy_in[0] = pad;
+  const Joy j = joy_want(exec);
+  rig_run(r, 262ull * 1364 + 20000);
+  const uint64_t vbl = line_start(r, 0, core_ppu_vdisp(r->p)), S = joy_start(&j, vbl);
+  const Step *x = NULL;
+  for (unsigned i = 0; i < r->nst && !x; i++) if (r->st[i].pc == rd) x = &r->st[i];
+  if (!x || x->end - x->start != 36) { rig_free(r); free(r); return; }
+  const uint64_t c0 = x->start + 24;
+  if (c0 + 16 < S || c0 > S + 8) { rig_free(r); free(r); return; }
+  const unsigned point = !strcmp(exec, "bsnes") ? 12 - 4 : 2;
+  const int after = c0 + point >= S + (strcmp(exec, "bsnes") ? j.sample : 0);
+  uint8_t want_v; uint16_t want_reg;
+  if (!strcmp(exec, "bsnes")) { want_v = after ? (uint8_t)(pad >> 14 & 1) : 0; want_reg = after ? 0xcb87 : pad; }
+  else { want_v = after ? 1 : 0; want_reg = pad; }
+  const uint8_t got_v = r->b->wram[0x1000] & 1; const uint16_t got_reg = (uint16_t)(r->b->wram[0x1010] | r->b->wram[0x1011] << 8);
+  if (got_v != want_v || got_reg != want_reg) { fprintf(stderr, "  readpt (%s, %s): $4016 cycle at S %+lld (sample +%u): %u want %u; $4218 %04x want %04x\n", exec, cost,
+                                                        (long long)(c0 - S), point, got_v, want_v, got_reg, want_reg); g_fail++; }
+  if (!strcmp(exec, "bsnes") && c0 + 2 < S && c0 + 8 >= S) s_readpt_win++;
+  rig_free(r); free(r);
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   shape_models_register_builtins();
@@ -286,6 +332,11 @@ int main(int argc, char **argv) {
   if (!only || !strcmp(only, "joyser")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned d = 1; d < 110; d += 3) test_joyser(k_models[e], k_models[c], d);
     printf("joyser: %u cases judged\n", s_joyser_judged);
+  }
+  if (!only || !strcmp(only, "readpt")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned d = 8266; d < 8296; d++) for (unsigned n = 0; n < 16; n++) test_readpt(k_models[e], k_models[c], d, n);
+    if (!s_readpt_win) { fprintf(stderr, "  readpt: no bsnes case where +2 and +8 differ\n"); g_fail++; }
+    printf("readpt: %u bsnes cases where +2 and +8 differ\n", s_readpt_win);
   }
   if (g_fail) { printf("core bsnes_exec: %d FAILURES\n", g_fail); return 1; }
   printf("core bsnes_exec: ok\n");

@@ -93,6 +93,9 @@ typedef struct ShapeAutoJoy {
 typedef struct ShapeScpuPoints {
   int16_t nmi_seen; const char *nmi_seen_source;   /* the vblank NMI is seen by the CPU's interrupt logic at the vblank line's start + nmi_seen (was SCPU_E_NMI_SEEN) */
   ShapeAutoJoy joy;                                /* the auto-joypad read */
+  /* a timed read (a register, the APU ports, SA-1 space) samples at its cycle's start + read_sample, or, with read_sample_end, at the start + the
+   * cycle's length (the cost model's) - read_sample_end (was SCPU_E_ACCESS_SAMPLE) */
+  uint8_t read_sample, read_sample_end; const char *read_sample_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {
