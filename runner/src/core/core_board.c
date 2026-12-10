@@ -250,6 +250,9 @@ static void irq_write(CoreBoard *b, uint16_t adr, uint64_t w, uint8_t o_nmitimen
 }
 static uint8_t read_timeup(CoreBoard *b, uint64_t t) {
   const int up = irq_up(b, t);
+  uint64_t last = 0;   /* the latest rise at or before t: inside its keep window (the execution model's timeup_keep_len) the read does not clear */
+  for (unsigned i = 0; i < b->nrise && i < 8; i++) if (b->rise[i] > b->timeup_cleared && b->rise[i] <= t && b->rise[i] > last) last = b->rise[i];
+  if (up && t < last + xp(b)->timeup_keep_len) return (uint8_t)(1u << 7 | (b->mdr & 0x7f));
   if (up) {   /* the read returns the flag and clears it (SCPU_E_TIMEUP_CLEAR_READ): the line goes down, a pending event is withdrawn */
     b->timeup_cleared = t + ev_due(b, SCPU_E_TIMEUP_CLEAR_READ);
     cancel_irq_range(b, 0, b->timeup_cleared);   /* the events whose flag is up; later matches stay */

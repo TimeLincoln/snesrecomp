@@ -53,13 +53,19 @@
  * mdr       S-CPU reads of $4000-$43FF do not update the open bus (S24; refs/bsnes-probes/S24). bsnes v115 cpu/memory.cpp:43-44: r.mdr = data
  *           only when (address & $40FC00) != $4000. Checked as the probe: 16-bit LDA $437F ($437F = $5A written; $4380 unmapped) and LDA $421F
  *           ($4220 unmapped): the high byte is the open bus after the low byte's read: bsnes the operand's high byte ($43 / $42), mesence / fpga
- *           (their current rule: every read updates it) $5A / $00; control LDA $1FFF ($2000 unmapped): $A5 under every model. */
+ *           (their current rule: every read updates it) $5A / $00; control LDA $1FFF ($2000 unmapped): $A5 under every model.
+ * timeup    $4211 bit 7 keep window (P15). bsnes v115 cpu/irq.cpp:19-32 irqPoll: the poll that raises irqLine sets irqHold, the next poll (4 clocks
+ *           later) clears it; :61-68 timeup() clears irqLine only when irqHold is 0: a read sampled in [rise, rise + 4) returns 1 and keeps it.
+ *           mesence / fpga: no keep applied by the core (their current rule; mesence's TIMEUP_KEEP row is not read by the core: held). Checked: a
+ *           V-IRQ (I flag set) and a loop of $4211 reads swept over the rise (rise = the cost model's IRQ rows, as the board), each value against
+ *           that model at its sample clock (start + 2). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "core_board.h"
 #include "core_ppu.h"
 #include "core_scpu.h"
+#include "shapes/scpu_timing.h"
 
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 void RtlApuLock(void) {}
@@ -493,6 +499,47 @@ static void test_mdr(const char *exec, const char *cost) {
   rig_free(r); free(r);
 }
 
+/* ---- timeup ---- */
+static unsigned s_timeup_keep;
+static void test_timeup(const char *exec, const char *cost, unsigned d, unsigned nops) {
+  Asm a = { { 0 }, 0 };
+  enum { N = 12, VT = 20 };
+  e1(&a, 0x18); e1(&a, 0xfb); e1(&a, 0x78); e2(&a, 0xc2, 0x10);                          /* CLC XCE SEI REP #$10 */
+  e2(&a, 0xa9, VT); e3(&a, 0x8d, 0x4209); e3(&a, 0x9c, 0x420a); e2(&a, 0xa9, 0x20); e3(&a, 0x8d, 0x4200);   /* V-IRQ at line VT */
+  for (unsigned i = 0; i < nops; i++) e1(&a, 0xea);
+  e3(&a, 0xa2, (uint16_t)d);
+  const uint16_t dl = (uint16_t)(0x8000 + a.n);
+  e1(&a, 0xca); e2(&a, 0xd0, (uint8_t)(dl - (0x8000 + a.n + 2)));
+  e3(&a, 0xa2, 0x0000);
+  const uint16_t loop = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0xad, 0x4211); e1(&a, 0x9f); e3(&a, 0x00, 0x7e20);                               /* LDA $4211 STA $7E2000,X */
+  e1(&a, 0xe8); e3(&a, 0xe0, N); e2(&a, 0xd0, (uint8_t)(loop - (0x8000 + a.n + 2)));
+  e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
+  rig_run(r, 40000);
+  const unsigned keep = !strcmp(exec, "bsnes") ? 4 : 0;
+  const DevRef ref = (DevRef)shape_ref_parse(cost, SHAPE_REF_BSNES);
+  const uint64_t R = scpu_irq_line_clock(ref, scpu_irq_match_clock(ref, line_start(r, 0, VT), 0, 0));
+  int up = 0, risen = 0; unsigned k = 0, bad = 0;   /* the flag over the reads in order: up from R; a read clears it unless inside [R, R + keep) */
+  for (unsigned i = 0; i < r->nst && k < N; i++) {
+    const Step *x = &r->st[i];
+    if (x->pc != loop) continue;
+    const uint64_t t = x->start + 24 + 2;
+    if (!risen && t >= R) up = risen = 1;
+    const int want = up, in_keep = up && t < R + keep;
+    const int got = r->b->wram[0x2000 + k] >> 7;
+    if (x->end - x->start == 30) {
+      if (got != want && bad++ < 3) fprintf(stderr, "  timeup (%s, %s) d %u n %u: read %u at rise %+lld = %d, want %d\n", exec, cost, d, nops, k, (long long)t - (long long)R, got, want);
+      s_timeup_keep += in_keep && keep;
+    }
+    if (up && !in_keep) up = 0;
+    k++;
+  }
+  CHECK(k == N);
+  g_fail += bad != 0;
+  rig_free(r); free(r);
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   shape_models_register_builtins();
@@ -537,6 +584,11 @@ int main(int argc, char **argv) {
   if (!only || !strcmp(only, "mdr")) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) test_mdr(k_models[e], k_models[c]);
     printf("mdr: done\n");
+  }
+  if (!only || !strcmp(only, "timeup")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned n = 0; n < 16; n++) for (unsigned d = 0; d < 40; d += 2) test_timeup(k_models[e], k_models[c], 700 + d, n);
+    if (!s_timeup_keep) { fprintf(stderr, "  timeup: no read in a keep window\n"); g_fail++; }
+    printf("timeup: %u bsnes reads in the keep window\n", s_timeup_keep);
   }
   if (g_fail) { printf("core bsnes_exec: %d FAILURES\n", g_fail); return 1; }
   printf("core bsnes_exec: ok\n");

@@ -108,6 +108,8 @@ typedef struct ShapeScpuPoints {
   uint8_t power_dma, power_wrmpya; uint16_t power_wrdiva; uint8_t rdio_wrio, dma_unused_open; const char *power_source;
   /* the open bus (device rule): io_reads_keep_mdr: an S-CPU read of $4000-$43FF (banks $00-$3F, $80-$BF) leaves the open bus as it was; 0: every read sets it */
   uint8_t io_reads_keep_mdr; const char *open_bus_source;
+  /* $4211: a read sampled in [the IRQ line's rise, + timeup_keep_len) returns the flag and does not clear it (0: none) */
+  uint8_t timeup_keep_len; const char *timeup_keep_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {
