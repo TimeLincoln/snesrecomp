@@ -3844,12 +3844,15 @@ static int ppu_renderCgramAddress(const Ppu *ppu) {
  * The beam is the exact one at the access: it is asked from the host, which
  * answers only with the master-clock timeline, so frame-quantized hosts keep
  * ungated access. HDMA, scratch PPUs and isolated loaders are not gated, and
- * a journal replay repeats what the live access found. */
+ * a journal replay repeats what the live access found.
+ * The execution model's rule (g_ppu_hdma_vram_block, set by the new core's PPU wrapper before each access; 0 in the old runner): 1 gates an HDMA write
+ * as it gates a CPU write (bsnes v115 ppu-fast/io.cpp:31-32, MesenCE SnesPpu.cpp:1737-1744, MiSTer PPU.vhd:775-779: any writer). */
+int g_ppu_hdma_vram_block;
 bool ppu_vramBusy(const Ppu *ppu, uint8_t adr) {
   if (g_ppu_wlog_src == kPpuWlogReplay) return s_replay_vram_busy;
   uint16_t hc, v;
   if (PPU_forcedBlank(ppu) || !g_ppu_beam_hook || s_guest_scope ||
-      g_ppu_wlog_src == kPpuWlogHdma || !g_snes || ppu != g_snes->ppu)
+      (g_ppu_wlog_src == kPpuWlogHdma && !g_ppu_hdma_vram_block) || !g_snes || ppu != g_snes->ppu)
     return false;
   if (!g_ppu_beam_hook((uint16_t)(0x2100u | adr), &hc, &v)) return false;
   return v < (PPU_overscan(ppu) ? 240 : 225);

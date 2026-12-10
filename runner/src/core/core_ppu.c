@@ -8,7 +8,7 @@
 
 extern Snes *g_snes;
 extern void (*g_ppu_latch_position_hook)(uint16_t *h_dot, uint16_t *v);
-extern int g_ppu_access_rule;
+extern int g_ppu_access_rule, g_ppu_hdma_vram_block;
 
 static uint32_t line_len(const CorePpu *p, uint32_t v, int field, int interlace) { return halt_shape_native_line_clocks(p->lines, v, field, interlace); }
 static int live_interlace(const CorePpu *p) { return p->ppu && PPU_interlace(p->ppu); }
@@ -36,7 +36,7 @@ uint32_t core_ppu_vdisp(const CorePpu *p) {
 
 static void set_ctx_beam(CorePpu *p, const CoreBeam *b, uint64_t t) {
   p->ctx->hPos = (uint16_t)(t - b->line_start); p->ctx->vPos = (uint16_t)b->v;
-  g_snes = p->ctx; g_ppu_access_rule = p->access_rule;
+  g_snes = p->ctx; g_ppu_access_rule = p->access_rule; g_ppu_hdma_vram_block = p->hdma_vram_block;
 }
 
 /* the line `p->at` reaches the model's render point: the leaf takes its state (sprites, windows; pixels are the host's, PpuBeginDrawing, as in the
