@@ -1,0 +1,203 @@
+/* em_scpu: the S-CPU's cost table and execution-model unit as data (refactor/em-scpu; spec 6.2, 6.3; restructure-plan.md step (b)). Header-only so that the model
+ * descriptors (shape_models_builtin.c), the bus-timing view (shapes/bus_timing.c) and the per-pair cache (em_frame.c) read the ONE source text without a new link
+ * dependency. The definition is the unit and table below: bsnes is the base (central-queue.md "Device pattern"), fpga and mesence hold only the rows that differ.
+ * The ShapeModel fields the table generator and the hot path read (bus, nbus, internal_clocks, stop_clocks, rules, nrules, insn_overrides, dummy_write_starts,
+ * stop_blocked) are the RESOLVED VIEW of these rows, filled once when the model is registered (shape_models_builtin.c); no data is written twice.
+ *
+ * Cost table rows (DevCostRow {seg, sel, clocks}): SCPU_SEG_INTERNAL (an internal cycle), SCPU_SEG_STOP (one stopped step, absent = an internal cycle), and the bus map,
+ * four rows per decode-order index `sel`: BUS_BANKS (bank_lo << 8 | bank_hi), BUS_ADDR (adr_lo << 16 | adr_hi), BUS_SLOW, BUS_FAST (clocks at MEMSEL 0 / 1).
+ * Unit rules: SCPU_R_CUT + n a cut rule (EM_SCPU_CUT_VALUE: checks | lag << 32 | event kind << 40; the citation is the evidence), SCPU_R_INSN + n a named override of the
+ * 65816 cycle lists (rows = the opcodes; value: axis | kind << 8 | modes << 16 | cycle << 24 | the replacement cycle kinds, 4 characters, << 32), the scalars
+ * SCPU_R_DUMMY_WRITE_STARTS and SCPU_R_STOP_BLOCKED, and three facts of the shared sequences the builder checks (SCPU_R_SEQ_PROBE ...). A cut rule or override of
+ * another model with the same id replaces the base's. */
+#ifndef SNES_EM_SCPU_H
+#define SNES_EM_SCPU_H
+#include <string.h>
+#include "em_resolve.h"
+#include "shape_model.h"
+#include "shape65.h"
+
+enum { SCPU_SEG_INTERNAL = 1, SCPU_SEG_STOP = 2, SCPU_SEG_BUS_BANKS = 3, SCPU_SEG_BUS_ADDR = 4, SCPU_SEG_BUS_SLOW = 5, SCPU_SEG_BUS_FAST = 6 };
+enum { SCPU_R_SEQ_PROBE = 1, SCPU_R_EXTRAS = 2, SCPU_R_IDLE_IRQ_EXTRA = 3, SCPU_R_DUMMY_WRITE_STARTS = 0x10, SCPU_R_STOP_BLOCKED = 0x11,
+       SCPU_R_CUT = 0x100, SCPU_R_CUT_END = 0x200, SCPU_R_INSN = 0x200, SCPU_R_INSN_END = 0x300 };
+#define EM_SCPU_CUT_VALUE(kind, checks, lag) ((int64_t)((uint64_t)(uint32_t)(checks) | (uint64_t)(uint8_t)(lag) << 32 | (uint64_t)(uint8_t)(kind) << 40))
+#define EM_K4(a, b, c, d) ((uint32_t)(uint8_t)(a) | (uint32_t)(uint8_t)(b) << 8 | (uint32_t)(uint8_t)(c) << 16 | (uint32_t)(uint8_t)(d) << 24)
+#define EM_SCPU_INSN_VALUE(axis, kind, modes, cycle, k4) ((int64_t)((uint64_t)(uint8_t)(axis) | (uint64_t)(uint8_t)(kind) << 8 | (uint64_t)(uint8_t)(modes) << 16 | (uint64_t)(uint8_t)(cycle) << 24 | (uint64_t)(uint32_t)(k4) << 32))
+/* one cost row set of the bus map */
+#define EM_SCPU_BUS(i, blo, bhi, alo, ahi, slow, fast, src) \
+  { SCPU_SEG_BUS_BANKS, (i), ((uint32_t)(blo) << 8) | (bhi), src }, { SCPU_SEG_BUS_ADDR, (i), ((uint32_t)(alo) << 16) | (ahi), src }, \
+  { SCPU_SEG_BUS_SLOW, (i), (slow), src }, { SCPU_SEG_BUS_FAST, (i), (fast), src }
+/* a cut rule (id SCPU_R_CUT + n) */
+#define EM_SCPU_CUT(n, kind, checks, lag, name, src) { SCPU_R_CUT + (n), EM_RK_VALUE, EM_SCPU_CUT_VALUE(kind, checks, lag), NULL, 0, 0, name, src, NULL, NULL }
+/* an override of the cycle lists (S65Override's initializer order; the opcodes are the rule's rows) */
+#define EM_SCPU_INSN(id, name, cite, bsnes, axis, kind, modes, cycle, ops, nops, k4, needs) \
+  { (id), EM_RK_ROWS, EM_SCPU_INSN_VALUE(axis, kind, modes, cycle, k4), (ops), (nops), 1, name, cite, bsnes, needs }
+#define EM_SCPU_SCALAR(id, v, name, src) { (id), EM_RK_VALUE, (v), NULL, 0, 0, name, src, NULL, NULL }
+/* the event kind of a cut rule's n, in the order the rules were always listed (the table hash mixes them in this order) */
+#define EM_SCPU_CUT_HDMA 0
+#define EM_SCPU_CUT_DMA 1
+#define EM_SCPU_CUT_REFRESH 2
+#define EM_SCPU_CUT_IRQ 3
+#define EM_SCPU_CUT_NMI 4
+#define EM_SCPU_CUT_NMI_ENABLE 5
+
+/* ---- the cost table ---- */
+
+/* S-CPU bus timing (cost model). Evidence: bsnes cpu-memory.cpp read()/write() (the address decode and clockCount per region, FastROM only on banks $80+), the same map as the FPGA core's S-CPU;
+ * MesenCE SnesMemoryManager.cpp:88-127 GenerateMasterClockTable, :413-416 GetCpuSpeed (speeds 6, 8, 12); SnesCpu.cpp:88-96 Idle() = SetCpuSpeed(6): the same map (tests/shapes/mesence_bus_test.c),
+ * so fpga and mesence override no bus row. Rows in decode order. The five old hand copies of this rule (cpu_state.c cpu_region_speed, aot_cycle_shapes.c aot_region_speed_for, interp_bridge.c
+ * bridge_region_speed, snes_cycles.h snes_region_speed, recompiler/snes_cycles.py region_speed) are equal to it (tests/shapes/bus_timing_test.c). */
+static const DevCostRow em_scpu_cost_bsnes_rows[] = {
+  { SCPU_SEG_INTERNAL, 0, 6, "bsnes cpu/memory.cpp idle(): step<6,0>; MesenCE SnesCpu.cpp:88-96 Idle() = SetCpuSpeed(6); the FPGA core: 6-clock internal cycles (facts/wai-fpga-sim.md)" },
+  EM_SCPU_BUS(0, 0x40, 0x7f, 0x0000, 0xffff, 8, 8,
+    "bsnes cpu-memory.cpp read()/write() decode, the FPGA core's S-CPU map (HiROM image, WRAM); MesenCE SnesMemoryManager.cpp GenerateMasterClockTable :92-95 banks $40-$7F (HiROM image, WRAM; FX3 ROM banks $40-$6F and FX RAM $70-$71): slow"),
+  EM_SCPU_BUS(1, 0xc0, 0xff, 0x0000, 0xffff, 8, 6,
+    "bsnes cpu-memory.cpp read()/write() decode, the FPGA core's S-CPU map (WS2 HiROM image: fast with MEMSEL); MesenCE SnesMemoryManager.cpp GenerateMasterClockTable :96-99 banks $C0-$FF: slow or fast by MEMSEL"),
+  EM_SCPU_BUS(2, 0x00, 0x3f, 0x8000, 0xffff, 8, 8,
+    "bsnes cpu-memory.cpp read()/write() decode, the FPGA core's S-CPU map (LoROM, slow); MesenCE SnesMemoryManager.cpp GenerateMasterClockTable :117-119 pages $80+ of banks $00-$3F: slow"),
+  EM_SCPU_BUS(3, 0x80, 0xbf, 0x8000, 0xffff, 8, 6,
+    "bsnes cpu-memory.cpp read()/write() decode, the FPGA core's S-CPU map (WS2 LoROM); MesenCE SnesMemoryManager.cpp GenerateMasterClockTable :120-124 pages $80+ of banks $80-$BF: by MEMSEL"),
+  EM_SCPU_BUS(4, 0x00, 0xbf, 0x0000, 0x1fff, 8, 8,
+    "bsnes cpu-memory.cpp read()/write() decode, the FPGA core's S-CPU map (WRAM mirror); MesenCE SnesMemoryManager.cpp GenerateMasterClockTable :102-104"),
+  EM_SCPU_BUS(5, 0x00, 0xbf, 0x2000, 0x3fff, 6, 6,
+    "bsnes cpu-memory.cpp read()/write() decode, the FPGA core's S-CPU map (PPU, APU, I/O); MesenCE SnesMemoryManager.cpp GenerateMasterClockTable :105-107"),
+  EM_SCPU_BUS(6, 0x00, 0xbf, 0x4000, 0x41ff, 12, 12,
+    "bsnes cpu-memory.cpp read()/write() decode, the FPGA core's S-CPU map (manual joypad); MesenCE SnesMemoryManager.cpp GenerateMasterClockTable :108-110 manual joypad: extra slow"),
+  EM_SCPU_BUS(7, 0x00, 0xbf, 0x4200, 0x5fff, 6, 6,
+    "bsnes cpu-memory.cpp read()/write() decode, the FPGA core's S-CPU map (CPU registers, DMA); MesenCE SnesMemoryManager.cpp GenerateMasterClockTable :111-113"),
+  EM_SCPU_BUS(8, 0x00, 0xbf, 0x6000, 0x7fff, 8, 8,
+    "bsnes cpu-memory.cpp read()/write() decode, the FPGA core's S-CPU map (expansion); MesenCE SnesMemoryManager.cpp GenerateMasterClockTable :114-116 (the FX3 registers $7000-$7FFF live here: Gsu.cpp:56-57)"),
+};
+static const DevCostTable em_scpu_cost_bsnes = { EM_DEV_SCPU, "bsnes", NULL, em_scpu_cost_bsnes_rows, sizeof em_scpu_cost_bsnes_rows / sizeof em_scpu_cost_bsnes_rows[0], 0, 0, NULL };
+/* fpga: the bsnes rows (the same map, 6-clock internal cycles; facts/wai-fpga-sim.md for the stopped step: an internal cycle). No override. */
+static const DevCostTable em_scpu_cost_fpga = { EM_DEV_SCPU, "fpga", &em_scpu_cost_bsnes, NULL, 0, 0, 0, NULL };
+/* mesence: one row, the stopped step. stopped (STP): SnesCpu.cpp:63-73 ProcessHaltedState: each Exec while stopped is IncMasterClock4, no CPU cycle, so no ProcessCpuCycle and no ProcessPendingTransfers (SnesCpu.cpp:123-132): 4-clock steps, no HDMA or DMA; the refresh still runs in the 2-clock step that reaches it (SnesMemoryManager.cpp:206-242). Measured, facts/mesence-wai-render.md: 2,991 of 3,000 steps are 4 clocks, 9 are 44 (4 + refresh), zero transfers with HDMA enabled on the lines crossed. Timing (the length and the landings of a step), so the timing model's. */
+static const DevCostRow em_scpu_cost_mesence_rows[] = {
+  { SCPU_SEG_STOP, 0, 4, "MesenCE SnesCpu.cpp:63-73 ProcessHaltedState: each Exec while stopped is IncMasterClock4, no CPU cycle; facts/mesence-wai-render.md (2,991 of 3,000 steps are 4 clocks)" },
+};
+static const DevCostTable em_scpu_cost_mesence = { EM_DEV_SCPU, "mesence", &em_scpu_cost_bsnes, em_scpu_cost_mesence_rows, 1, 0, 0, NULL };
+
+/* ---- the execution-model unit ---- */
+static const char *const k_dma_src = "bsnes cpu/timing.cpp dmaEdge() + facts/dma-end-alignment.md: a $420B write sets dmaPending at the end of its cycle, the next cycle runs whole, "
+                                     "the DMA runs at the start of the one after (lag 1); FPGA: DMA starts after the cycle that follows the write (facts/dma-fpga-sim.md)";
+static const char *const k_hdma_src = "bsnes cpu/timing.cpp step()/dmaEdge(): hdmaPending is set at any step check (read: cc-4 and end; write, internal: end), the next cycle runs "
+                                      "whole, HDMA runs at the start of the one after (lag 1); fpga: no within-instruction measurement (facts/dma-fpga-sim.md gives the stall only): shares this rule";
+
+static const char *const k_bsnes_irq_src = "bsnes sfc/cpu/irq.cpp lastCycle() (line 99), called by the L macro (processor/wdc65816/registers.hpp:30) at the START of the last cycle, before the cycle's "
+                                           "read/idle: the interrupt is pending iff its transition was latched by then (due <= start of the last cycle); the same sample takes the interrupt at the "
+                                           "instruction end and, in the 31 idleIRQ opcodes (processor/wdc65816/memory.cpp:9 idleIRQ), turns the internal cycle into read(PC)";
+static const char *const k_fpga_hdma_src = "facts/dma-fpga-sim.md 'Within-instruction landing' (MiSTer S-CPU simulation, 5130 + 1215 halts): the HBLANK request is sampled by a flop on the "
+                                           "CPU's mid-cycle clock enable, 3 clocks after the cycle start; a request at clock 0..2 of a cycle halts after that cycle and the next (2 cycle ends), "
+                                           "at clock 3.. after 3; same for every cycle kind (F O D W I) and length (6 8 12), read, write and internal; no end-of-cycle check and no 4-before-read-end point";
+static const char *const k_fpga_irq_src = "facts/dma-fpga-sim.md 'idleIRQ, 2026-12-08' (GHDL, fpga-sim/dma idleirq.* tests, 16 M clocks): the due time is the IRQ flag's rise (the pin follows 1 clock later); "
+                                          "an IRQ whose flag rose at or before the last cycle's start + 4 clocks (measured: taken <= +3, not taken >= +5; +4 not reachable) is taken at this "
+                                          "instruction's end, and in the idleIRQ opcodes that last cycle is then a read of PC at its region's speed (100% of 14477 samples)";
+static const char *const k_fpga_nmi_src = "facts/dma-fpga-sim.md 'idleIRQ, 2026-12-08': the due time is the NMI flag's rise (pin 1 clock later); taken at this instruction's end iff the flag rose "
+                                          "before the last cycle's start (measured: taken <= -2, not taken >= 0; -1 not reachable); the idleIRQ opcodes then read PC in that cycle (931 samples)";
+/* the opcodes of the overrides */
+static const uint8_t em_scpu_ops_fpga_wai[] = { 0xcb };
+static const uint8_t em_scpu_ops_rmw8[] = { 0x04, 0x06, 0x0c, 0x0e, 0x14, 0x16, 0x1c, 0x1e, 0x26, 0x2e, 0x36, 0x3e, 0x46, 0x4e, 0x56, 0x5e, 0x66, 0x6e, 0x76, 0x7e, 0xc6, 0xce, 0xd6, 0xde, 0xe6, 0xee, 0xf6, 0xfe };
+static const uint8_t em_scpu_ops_wai[] = { 0xcb }, em_scpu_ops_stp[] = { 0xdb }, em_scpu_ops_xba[] = { 0xeb }, em_scpu_ops_stp_xba[] = { 0xdb, 0xeb };
+static const DevEmRule em_scpu_rules_bsnes[] = {
+  EM_SCPU_SCALAR(SCPU_R_SEQ_PROBE, 1, "sequences: the shared 65816 cycle lists are interp816's (bsnes behavior), found by probing it", "aot_cycle_shapes.c probe; shape65.c base_build: no list is written by hand"),
+  EM_SCPU_SCALAR(SCPU_R_EXTRAS, S65_X_DL | S65_X_CROSS | S65_X_TAKEN, "extras of the dense keys: D.l != 0, index page cross, branch taken", "shape65.h S65_X_*"),
+  EM_SCPU_SCALAR(SCPU_R_IDLE_IRQ_EXTRA, S65_X_IRQ, "the idleIRQ variant of an entry (an interrupt pending at the last cycle of a 2-cycle implied opcode makes the internal cycle a read of PC)", "bsnes processor/wdc65816/memory.cpp:9 idleIRQ; shape65.h S65_X_IRQ"),
+  EM_SCPU_CUT(EM_SCPU_CUT_HDMA, QM_EVENT_HALT_HDMA, SHP_CHK_END | SHP_CHK_READ_PRE, 1, "cut: HDMA halt",
+    k_hdma_src),
+  EM_SCPU_CUT(EM_SCPU_CUT_DMA, QM_EVENT_HALT_DMA, SHP_CHK_END | SHP_CHK_WRITE_ONLY, 1, "cut: DMA halt",
+    k_dma_src),
+  EM_SCPU_CUT(EM_SCPU_CUT_REFRESH, QM_EVENT_HALT_REFRESH, SHP_CHK_END | SHP_CHK_READ_PRE | SHP_LAND_BEFORE_WRITE, 0, "cut: refresh halt",
+    "bsnes cpu/timing.cpp step(): the refresh runs inside step() after each step<> call (read: after cc-4 and after the last 4; write: after the whole step, before bus.write; internal: end)"),
+  EM_SCPU_CUT(EM_SCPU_CUT_IRQ, QM_EVENT_IRQ, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE(0), 0, "cut: IRQ entry",
+    k_bsnes_irq_src),
+  EM_SCPU_CUT(EM_SCPU_CUT_NMI, QM_EVENT_NMI, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE(0), 0, "cut: NMI entry",
+    k_bsnes_irq_src),
+};
+static const DevExecUnit em_scpu_unit_bsnes = { EM_DEV_SCPU, "bsnes", NULL, em_scpu_rules_bsnes, sizeof em_scpu_rules_bsnes / sizeof em_scpu_rules_bsnes[0], NULL };
+/* fpga: The 65816 cycle list the fpga model differs in (shape65.h S65Override, a behavior override like MESENCE_WAI_ONE_FETCH; user decision, 2026-12-09): WAI. facts/wai-fpga-sim.md (GHDL MiSTer S-CPU, 754 wake rows, 0 misses): WAI's opcode fetch, then
+ * one internal cycle at whose end WAIExec rises, then 6-clock wait cycles sampling the interrupt; the internal cycle at the fetch's end never samples, so even an interrupt
+ * pending at WAI waits one wait cycle and the one more after it: the wait ends at fetch end + 18. As a unit: the fetch and three internal cycles (user, 2026-12-09), whose
+ * end row samples at the third one's start (fetch end + 12): the core's wai_after with three internals gives the measured times. interp816 records bsnes's two idles; the
+ * core pads the third (core_scpu_step, the mirror of mesence's drop). */
+static const DevEmRule em_scpu_rules_fpga[] = {
+  EM_SCPU_CUT(EM_SCPU_CUT_HDMA, QM_EVENT_HALT_HDMA, SHP_CHK_START_PLUS(3), 1, "cut: HDMA halt",
+    k_fpga_hdma_src),
+  EM_SCPU_CUT(EM_SCPU_CUT_REFRESH, QM_EVENT_HALT_REFRESH, SHP_CHK_END, 0, "cut: refresh halt",
+    "facts/dma-fpga-sim.md (MiSTer CPU.vhd simulation): the refresh starts at the first CPU cycle boundary after its trigger; old core: bridge_sa1_publish_cycle (published after the cycle holding its point)"),
+  EM_SCPU_CUT(EM_SCPU_CUT_IRQ, QM_EVENT_IRQ, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE(4), 0, "cut: IRQ entry",
+    k_fpga_irq_src),
+  EM_SCPU_CUT(EM_SCPU_CUT_NMI, QM_EVENT_NMI, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE(-1), 0, "cut: NMI entry",
+    k_fpga_nmi_src),
+  EM_SCPU_INSN(0x200,
+    "FPGA_WAI_THREE_INTERNALS", "facts/wai-fpga-sim.md (MiSTer S-CPU simulation): WAI = fetch, one internal (WAIExec at its end), then wait cycles; the internal at the fetch's end never samples",
+    "bsnes: the opcode fetch and two internal cycles before the wait, the first loop idle sampling at the fetch's end (interp816 shape FII)",
+    S65_OV_BEHAVIOR, S65_OVK_REPLACE, 0x1f, 0, em_scpu_ops_fpga_wai, sizeof em_scpu_ops_fpga_wai, EM_K4('F','I','I','I'), NULL),
+};
+static const DevExecUnit em_scpu_unit_fpga = { EM_DEV_SCPU, "fpga", &em_scpu_unit_bsnes, em_scpu_rules_fpga, sizeof em_scpu_rules_fpga / sizeof em_scpu_rules_fpga[0], NULL };
+/* mesence, the 65816 cycle lists: interp816's (bsnes behavior), with MesenCE's differences as named overrides (shape65.h S65Override). Found by comparing an independent model of MesenCE's
+ * access sequence (tests/shapes/mesence_scpu_model.h, all 256 opcodes x 5 modes x 8 extras) with the shared lists: 304 keys differ, in these four groups and no others. */
+/* Cut rules: where each event is seen and where it takes the bus, from MesenCE's own mechanism (nothing here is a bsnes rule).
+ *  HDMA: the HdmaStart event (SnesMemoryManager.cpp:244-248, at hclock 1104 = 276*4) runs BeginHdmaTransfer (SnesDmaController.cpp:364-371): _hdmaPending and _dmaStartDelay.
+ *   ProcessCpuCycle (SnesCpu.cpp:123-132) runs ProcessPendingTransfers (SnesDmaController.cpp:380-417) at the START of every CPU cycle: the first call only clears the delay, the
+ *   next one runs the HDMA. A request at clock d is seen at the first cycle start >= d (= the end of the cycle holding d) and the HDMA takes the bus one whole cycle later:
+ *   seen at cycle ends, lag 1; no 4-clocks-before-a-read's-end check (bsnes), the event fires in the master-clock step (SnesMemoryManager.cpp:206-222).
+ *  DMA: the $420B write (SnesDmaController.cpp:422-436) sets _dmaPending and _dmaStartDelay when the write executes, which is after the cycle's clocks
+ *   (SnesMemoryManager.cpp:345-347); then as above: lag 1 from the write's end. Only a write cycle raises it.
+ *  Refresh: SnesMemoryManager.cpp:211-213 fires the event in the 2-clock step that reaches hClock == _nextEventClock; ProcessEvent (:233-242) runs IncMasterClock40() there, in
+ *   the middle of whatever access is in progress: the stall begins at the refresh point itself (an even clock), at any 2-clock step of a cycle; in a write's cycle always before
+ *   the write (the write follows all of its clocks), in a read before or after the data access by the read's own split (speed - 4, then 4: :267-291).
+ *  IRQ/NMI: SnesCpu.cpp:38-39 Exec: RunOp then CheckForInterrupts; the decision uses PrevIrqSource/NeedNmi, set by ProcessCpuCycle's DetectNmiSignalEdge
+ *   (SnesCpu.Shared.h:317-348) at the START of the last cycle from the sources as they are then (IrqSource set by ProcessIrqCounters, InternalRegisters.h:103+; the vblank NMI is
+ *   SetNmiFlag(1), InternalRegisters.h:148: NeedNmi at the first cycle start after it). The interrupt is taken iff its flag is up by the start of the last cycle (due <= start: sample 0)
+ *   and, for the two-cycle implied opcodes, IdleOrRead (SnesCpu.Shared.h:388-396) turns the idle into a read of PC under the same condition.
+ *  Interrupt counting (data, shape_model.h SHP_SAMPLE_CYCLES / SHP_LOCK_* / SHP_LOCKS_START, ShapeModel.dummy_write_starts):
+ *   the vblank NMI is SetNmiFlag(1) (InternalRegisters.h:147-149): taken when one start at or after its due time falls by the last start = SHP_SAMPLE_CYCLES(0); the $4200-enable NMI is
+ *   SetNmiFlag(2) (InternalRegisters.cpp:316-319): two starts = SHP_SAMPLE_CYCLES(1), its own kind QM_EVENT_NMI_ENABLE; IdleOrDummyWrite runs ProcessCpuCycle twice in E mode (SnesCpu.cpp:98-111):
+ *   dummy_write_starts 2; ProcessCpuCycle sets IrqLock = ProcessPendingTransfers() (SnesCpu.cpp:123-132): a DMA or HDMA that ran at a start locks it: IrqSource is not sampled there
+ *   (PrevIrqSource = 0, SHP_LOCK_SUPPRESS) and the NMI counter reaching 0 there is delayed one start (SHP_LOCK_DEFER; SnesCpu.Shared.h:325-347); the HDMA and DMA rules carry SHP_LOCKS_START (the
+ *   refresh does not: IncMasterClock40 does not touch IrqLock). */
+static const DevEmRule em_scpu_rules_mesence[] = {
+  EM_SCPU_CUT(EM_SCPU_CUT_HDMA, QM_EVENT_HALT_HDMA, SHP_CHK_END | SHP_LOCKS_START, 1, "cut: HDMA halt",
+    "MesenCE SnesDmaController.cpp:364-417, SnesCpu.cpp:123-132: seen at a cycle start (the previous cycle's end), taken one whole cycle later (the start delay)"),
+  EM_SCPU_CUT(EM_SCPU_CUT_DMA, QM_EVENT_HALT_DMA, SHP_CHK_END | SHP_CHK_WRITE_ONLY | SHP_LOCKS_START, 1, "cut: DMA halt",
+    "MesenCE SnesDmaController.cpp:422-436 + SnesMemoryManager.cpp:345-347: set after the write's clocks, taken one whole cycle later"),
+  EM_SCPU_CUT(EM_SCPU_CUT_REFRESH, QM_EVENT_HALT_REFRESH, SHP_CHK_ANY2 | SHP_LAND_BEFORE_WRITE, 0, "cut: refresh halt",
+    "MesenCE SnesMemoryManager.cpp:206-242: at its own clock, inside the access in progress (any 2-clock step)"),
+  EM_SCPU_CUT(EM_SCPU_CUT_IRQ, QM_EVENT_IRQ, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE(0) | SHP_LOCK_SUPPRESS, 0, "cut: IRQ entry",
+    "MesenCE SnesCpu.Shared.h:339-345 (PrevIrqSource at the start of the last cycle; 0 under IrqLock, :343-345), :388-396 IdleOrRead, SnesCpu.cpp:45-60"),
+  EM_SCPU_CUT(EM_SCPU_CUT_NMI, QM_EVENT_NMI, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE_CYCLES(0) | SHP_LOCK_DEFER, 0, "cut: NMI entry",
+    "MesenCE SnesCpu.Shared.h:317-337 (NeedNmi at the cycle start after SetNmiFlag(1), InternalRegisters.h:148; IrqLock delays it one start, :327-332), :388-396, SnesCpu.cpp:45-60"),
+  EM_SCPU_CUT(EM_SCPU_CUT_NMI_ENABLE, QM_EVENT_NMI_ENABLE, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE_CYCLES(1) | SHP_LOCK_DEFER, 0, "cut: NMI entry (enabled in vblank)",
+    "MesenCE InternalRegisters.cpp:316-319 SetNmiFlag(2) when $4200 enables NMI in vblank: two cycle starts (SnesCpu.Shared.h:317-337), :388-396 (NmiFlagCounter == 1), IrqLock as the NMI"),
+  EM_SCPU_INSN(0x210,
+    "MESENCE_E_RMW8_DUMMY_WRITE", "SnesCpu.cpp:98-111 IdleOrDummyWrite; Instructions.h:356 (INC/DEC), 657 (ASL), 679 (LSR), 701 (ROL), 723 (ROR), 1037 (TRB), 1058 (TSB)",
+    "bsnes: the cycle between the read and the write of an 8-bit read-modify-write is an internal cycle in every mode (instructions-modify.cpp instructionBankModify8: idle())",
+    S65_OV_BEHAVIOR, S65_OVK_DUMMY_WRITE, 1u << 0, 0, em_scpu_ops_rmw8, sizeof em_scpu_ops_rmw8, EM_K4(0,0,0,0),
+    "interp816 idles; the E-mode dummy write (the old value written back, a second write to I/O registers) is an interpreter change"),
+  EM_SCPU_INSN(0x211,
+    "MESENCE_WAI_ONE_FETCH", "SnesCpu.Instructions.h:1181-1197 WAI (RunOp 0xCB: no addressing mode, no idle); SnesCpu.cpp:63-86 ProcessHaltedState (one Idle() per Exec, one more after the wake)",
+    "bsnes: the opcode fetch and two internal cycles before the wait (interp816 shape FII)",
+    S65_OV_BEHAVIOR, S65_OVK_REPLACE, 0x1f, 0, em_scpu_ops_wai, sizeof em_scpu_ops_wai, EM_K4('F',0,0,0), NULL),
+  EM_SCPU_INSN(0x212,
+    "MESENCE_STP_FETCH_IDLE", "SnesCpu.Shared.h RunOp 0xDB: AddrMode_Imp(); STP(); Instructions.h:1175-1179; SnesCpu.cpp:69-73 (each Exec while stopped: IncMasterClock4, no CPU cycle)",
+    "bsnes: the opcode fetch and two internal cycles (interp816 shape FII)",
+    S65_OV_BEHAVIOR, S65_OVK_REPLACE, 0x1f, 0, em_scpu_ops_stp, sizeof em_scpu_ops_stp, EM_K4('F','I',0,0), NULL),
+  EM_SCPU_INSN(0x213,
+    "MESENCE_STP_XBA_IDLE_IRQ", "SnesCpu.Shared.h:388-396 IdleOrRead called by AddrMode_Imp (Instructions.h:1357-1360) for RunOp 0xDB (STP) and 0xEB (XBA)",
+    "bsnes: idleIRQ is only the last cycle of the 31 two-cycle implied opcodes (instructions-other.cpp, memory.cpp idleIRQ); XBA and STP have none. Here the variant is the FIRST internal cycle (index 1), "
+    "sampled at its own start: not the instruction's last cycle",
+    S65_OV_BEHAVIOR, S65_OVK_IRQ_IDLE_AT, 0x1f, 1, em_scpu_ops_stp_xba, sizeof em_scpu_ops_stp_xba, EM_K4(0,0,0,0),
+    "interp816 has no idleIRQ read in XBA/STP; the core's variant selection (core_scpu_idle_irq) samples the last cycle only: both need approval/changes"),
+  EM_SCPU_SCALAR(SCPU_R_DUMMY_WRITE_STARTS, 2, "dummy_write_starts: cycle starts a dummy write counts for interrupt sampling", "MesenCE SnesCpu.cpp:98-111 IdleOrDummyWrite runs ProcessCpuCycle twice in E mode"),
+  EM_SCPU_SCALAR(SCPU_R_STOP_BLOCKED, (int64_t)(QM_EVENT_BIT(QM_EVENT_HALT_HDMA) | QM_EVENT_BIT(QM_EVENT_HALT_DMA)), "stop_blocked: the event kinds that never land while stopped (HDMA, DMA)", "MesenCE SnesCpu.cpp:63-73 ProcessHaltedState: 4-clock steps with no ProcessCpuCycle and no ProcessPendingTransfers (SnesCpu.cpp:123-132); facts/mesence-wai-render.md: zero transfers with HDMA enabled on the lines crossed"),
+};
+static const DevExecUnit em_scpu_unit_mesence = { EM_DEV_SCPU, "mesence", &em_scpu_unit_bsnes, em_scpu_rules_mesence, sizeof em_scpu_rules_mesence / sizeof em_scpu_rules_mesence[0], NULL };
+
+/* The definitions of a registered built-in model (NULL for any other name: a model registered with its own fields, e.g. by a test, has no rows here). */
+static inline const DevExecUnit *em_scpu_unit_for(const char *name) {
+  return !strcmp(name, "bsnes") ? &em_scpu_unit_bsnes : !strcmp(name, "fpga") ? &em_scpu_unit_fpga : !strcmp(name, "mesence") ? &em_scpu_unit_mesence : NULL;
+}
+static inline const DevCostTable *em_scpu_cost_for(const char *name) {
+  return !strcmp(name, "bsnes") ? &em_scpu_cost_bsnes : !strcmp(name, "fpga") ? &em_scpu_cost_fpga : !strcmp(name, "mesence") ? &em_scpu_cost_mesence : NULL;
+}
+#endif

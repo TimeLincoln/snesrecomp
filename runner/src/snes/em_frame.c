@@ -1,5 +1,7 @@
 /* See em_frame.h. */
 #include "em_frame.h"
+#include "em_resolve.h"
+#include "em_scpu.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,60 +21,13 @@ static uint64_t h_num(uint64_t h, uint64_t v) {
   return h;
 }
 
-/* ---- the chain: unit -> base -> base ..., nearest first; 0 on a chain longer than EM_MAX_CHAIN (a cycle included) ---- */
-static unsigned unit_chain(const DevExecUnit *u, const DevExecUnit **chain) {
-  unsigned n = 0;
-  for (; u; u = u->base) { if (n == EM_MAX_CHAIN) return 0; chain[n++] = u; }
-  return n;
-}
-static unsigned cost_chain(const DevCostTable *t, const DevCostTable **chain) {
-  unsigned n = 0;
-  for (; t; t = t->base) { if (n == EM_MAX_CHAIN) return 0; chain[n++] = t; }
-  return n;
-}
+int em_unit_find(const DevExecUnit *u, uint32_t id, const DevEmRule **rule, const DevExecUnit **from) { return emr_unit_find(u, id, rule, from); }
 
-int em_unit_find(const DevExecUnit *u, uint32_t id, const DevEmRule **rule, const DevExecUnit **from) {
-  const DevExecUnit *ch[EM_MAX_CHAIN];
-  const unsigned n = u ? unit_chain(u, ch) : 0;
-  for (unsigned i = 0; i < n; i++)
-    for (unsigned r = 0; r < ch[i]->nrules; r++)
-      if (ch[i]->rules[r].id == id) {
-        if (ch[i]->rules[r].kind == EM_RK_REMOVED) return 0;
-        if (rule) *rule = &ch[i]->rules[r];
-        if (from) *from = ch[i];
-        return 1;
-      }
-  return 0;
-}
-
-static int rule_cmp(const void *a, const void *b) {
-  const uint32_t x = (*(const DevEmRule *const *)a)->id, y = (*(const DevEmRule *const *)b)->id;
-  return x < y ? -1 : x > y;
-}
-unsigned em_unit_resolve(const DevExecUnit *u, const DevEmRule **out, unsigned cap) {
-  const DevExecUnit *ch[EM_MAX_CHAIN];
-  const unsigned n = u ? unit_chain(u, ch) : 0;
-  if (!n) return u ? ~0u : 0;
-  unsigned k = 0;
-  /* nearest first: a rule is taken when no nearer unit holds its id (a tombstone included: it hides the base's) */
-  for (unsigned i = 0; i < n; i++)
-    for (unsigned r = 0; r < ch[i]->nrules; r++) {
-      const DevEmRule *ru = &ch[i]->rules[r];
-      int hidden = 0;
-      for (unsigned j = 0; j < i && !hidden; j++)
-        for (unsigned q = 0; q < ch[j]->nrules; q++) if (ch[j]->rules[q].id == ru->id) { hidden = 1; break; }
-      for (unsigned q = 0; q < r && !hidden; q++) if (ch[i]->rules[q].id == ru->id) hidden = 1;   /* a duplicate id inside one unit: the first wins */
-      if (hidden || ru->kind == EM_RK_REMOVED) continue;
-      if (k >= cap) return ~0u;
-      out[k++] = ru;
-    }
-  qsort(out, k, sizeof out[0], rule_cmp);
-  return k;
-}
+unsigned em_unit_resolve(const DevExecUnit *u, const DevEmRule **out, unsigned cap) { return emr_unit_resolve(u, out, cap); }
 
 uint64_t em_unit_hash(const DevExecUnit *u) {
   const DevExecUnit *ch[EM_MAX_CHAIN];
-  const unsigned n = u ? unit_chain(u, ch) : 0;
+  const unsigned n = u ? emr_unit_chain(u, ch) : 0;
   if (!n) return 0;
   unsigned total = 0;
   for (unsigned i = 0; i < n; i++) total += ch[i]->nrules;
@@ -91,46 +46,11 @@ uint64_t em_unit_hash(const DevExecUnit *u) {
   return k == ~0u ? 0 : h;
 }
 
-/* ---- the cost table: the same, keyed by (seg, sel); the ratio is the nearest table's that sets one ---- */
-int em_cost_find(const DevCostTable *t, uint32_t seg, uint32_t sel, const DevCostRow **row, const DevCostTable **from) {
-  const DevCostTable *ch[EM_MAX_CHAIN];
-  const unsigned n = t ? cost_chain(t, ch) : 0;
-  for (unsigned i = 0; i < n; i++)
-    for (unsigned r = 0; r < ch[i]->nrows; r++)
-      if (ch[i]->rows[r].seg == seg && ch[i]->rows[r].sel == sel) {
-        if (row) *row = &ch[i]->rows[r];
-        if (from) *from = ch[i];
-        return 1;
-      }
-  return 0;
-}
-static int row_cmp(const void *a, const void *b) {
-  const DevCostRow *x = *(const DevCostRow *const *)a, *y = *(const DevCostRow *const *)b;
-  if (x->seg != y->seg) return x->seg < y->seg ? -1 : 1;
-  return x->sel < y->sel ? -1 : x->sel > y->sel;
-}
-unsigned em_cost_resolve(const DevCostTable *t, const DevCostRow **out, unsigned cap) {
-  const DevCostTable *ch[EM_MAX_CHAIN];
-  const unsigned n = t ? cost_chain(t, ch) : 0;
-  if (!n) return t ? ~0u : 0;
-  unsigned k = 0;
-  for (unsigned i = 0; i < n; i++)
-    for (unsigned r = 0; r < ch[i]->nrows; r++) {
-      const DevCostRow *ru = &ch[i]->rows[r];
-      int hidden = 0;
-      for (unsigned j = 0; j < i && !hidden; j++)
-        for (unsigned q = 0; q < ch[j]->nrows; q++) if (ch[j]->rows[q].seg == ru->seg && ch[j]->rows[q].sel == ru->sel) { hidden = 1; break; }
-      for (unsigned q = 0; q < r && !hidden; q++) if (ch[i]->rows[q].seg == ru->seg && ch[i]->rows[q].sel == ru->sel) hidden = 1;
-      if (hidden) continue;
-      if (k >= cap) return ~0u;
-      out[k++] = ru;
-    }
-  qsort(out, k, sizeof out[0], row_cmp);
-  return k;
-}
+int em_cost_find(const DevCostTable *t, uint32_t seg, uint32_t sel, const DevCostRow **row, const DevCostTable **from) { return emr_cost_find(t, seg, sel, row, from); }
+unsigned em_cost_resolve(const DevCostTable *t, const DevCostRow **out, unsigned cap) { return emr_cost_resolve(t, out, cap); }
 uint64_t em_cost_hash(const DevCostTable *t) {
   const DevCostTable *ch[EM_MAX_CHAIN];
-  const unsigned n = t ? cost_chain(t, ch) : 0;
+  const unsigned n = t ? emr_cost_chain(t, ch) : 0;
   if (!n) return 0;
   unsigned total = 0;
   for (unsigned i = 0; i < n; i++) total += ch[i]->nrows;
@@ -147,8 +67,14 @@ uint64_t em_cost_hash(const DevCostTable *t) {
 }
 
 /* ---- the builders ---- */
+/* The unit states three facts of the shared sequences (em_scpu.h) that shape65.c's probe-built base must still have; the table is built from the model descriptors
+ * whose S-CPU fields are the resolved view of the unit and cost table (shape_models_builtin.c), the cut rules and stopped-step rows of the COST model's unit as today's
+ * mixed pairs have them (spec 6.6 moves that at the re-pin step). */
 const Shape65Table *em_build_scpu(const DevExecUnit *eu, const DevCostTable *ct) {
   if (!eu || !ct || !eu->legacy || !ct->legacy) return NULL;
+  const DevEmRule *r;
+  if (!em_unit_find(eu, SCPU_R_SEQ_PROBE, &r, NULL) || r->value != 1 || !em_unit_find(eu, SCPU_R_EXTRAS, &r, NULL) || r->value != (S65_X_DL | S65_X_CROSS | S65_X_TAKEN) ||
+      !em_unit_find(eu, SCPU_R_IDLE_IRQ_EXTRA, &r, NULL) || r->value != S65_X_IRQ) return NULL;
   return shape65_for_pair(eu->legacy, ct->legacy);
 }
 static const void *build_scpu(const DevExecUnit *eu, const DevCostTable *ct) { return em_build_scpu(eu, ct); }
@@ -181,6 +107,11 @@ static int slot_of(const ShapeModel *m) {
     s_cost[i][d].dev = (EmDevice)d; s_cost[i][d].model = m->name; s_cost[i][d].legacy = m;
   }
   /* the bsnes definitions are the bases: filled for the bsnes slot first, the others point at them */
+  {   /* the S-CPU's rows of a built-in model (em_scpu.h): its own, the base chain is wired below */
+    const DevExecUnit *du = em_scpu_unit_for(m->name); const DevCostTable *dc = em_scpu_cost_for(m->name);
+    if (du) { s_unit[i][EM_DEV_SCPU].rules = du->rules; s_unit[i][EM_DEV_SCPU].nrules = du->nrules; }
+    if (dc) { s_cost[i][EM_DEV_SCPU].rows = dc->rows; s_cost[i][EM_DEV_SCPU].nrows = dc->nrows; }
+  }
   for (unsigned d = 0; d < EM_DEV_COUNT && base && m != base; d++) {
     const int b = slot_of(base);
     if (b < 0) break;
