@@ -85,6 +85,7 @@ typedef struct CoreSa1 {
   /* the step */
   CoreSa1Timing tm;
   uint8_t pending, polled;    /* the interrupt the CPU's last cycle polled (SA1_DEV_IRQ_*) and whether it was polled */
+  uint64_t access_at;         /* the S-CPU's access being served (a read cut at its access point is a cycle the list holds only to there) */
   uint8_t stepping, in_entry; /* inside interp816_runOpcode; running an interrupt entry */
   struct { uint8_t type, fetch, vector; uint32_t addr; } pred[CORE_SA1_MAX_CYCLES];
   uint32_t plen[CORE_SA1_MAX_CYCLES];   /* master clocks of each predicted cycle */

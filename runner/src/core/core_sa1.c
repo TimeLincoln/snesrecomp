@@ -59,11 +59,11 @@ uint8_t core_sa1_rom_read(CoreSa1 *w, uint32_t a24, uint8_t open_bus) { return s
 static void sc_push(CoreSa1 *w, uint64_t start, uint32_t len, uint8_t kind, uint8_t sets, uint8_t entry, uint16_t pos, int merge) {
   if (merge && w->nsc) {
     BusCpuCycle *p = &w->sc[w->nsc - 1];
-    if (w->sc_entry[w->nsc - 1] == BUS_ENTRY_CYCLE && entry == BUS_ENTRY_CYCLE && w->sc_pos[w->nsc - 1] == pos && p->start + p->len == start) { p->len += len; return; }
+    if (w->sc_entry[w->nsc - 1] == BUS_ENTRY_CYCLE && entry == BUS_ENTRY_CYCLE && w->sc_pos[w->nsc - 1] == pos && p->start + p->len == start) { p->len += len; p->cut = 0; return; }
   }
   if (w->nsc == CORE_SA1_SCYC) { core_fail("SA-1: the wrapper's S-CPU cycle buffer overflowed"); return; }
   BusCpuCycle *c = &w->sc[w->nsc];
-  c->start = start; c->len = len; c->addr = w->last_addr; c->kind = kind; c->sets = sets; c->step = 0; c->slot = 0; c->n = 0; c->off = 0; c->tail = 0; c->align = 0;
+  c->start = start; c->len = len; c->addr = w->last_addr; c->kind = kind; c->sets = sets; c->step = 0; c->slot = 0; c->n = 0; c->off = 0; c->tail = 0; c->align = 0; c->refresh = 0; c->cut = 0;
   w->sc_entry[w->nsc] = entry; w->sc_mem[w->nsc] = (uint8_t)bus_sa1_cpu_memory(w->bus, w->last_addr); w->sc_pos[w->nsc] = pos;
   w->nsc++;
 }
@@ -77,7 +77,7 @@ static void push_line_syncs(CoreSa1 *w, uint64_t t, int inclusive) {
   }
   while ((inclusive ? w->sync_line <= t : w->sync_line < t) && w->nsc + 2 < CORE_SA1_SCYC) {
     BusCpuCycle *c = &w->sc[w->nsc];
-    c->start = w->sync_line; c->len = 0; c->addr = w->last_addr; c->kind = 3; c->sets = 0; c->step = 0; c->slot = 0; c->n = 0; c->off = 0; c->tail = 0; c->align = 0;
+    c->start = w->sync_line; c->len = 0; c->addr = w->last_addr; c->kind = 3; c->sets = 0; c->step = 0; c->slot = 0; c->n = 0; c->off = 0; c->tail = 0; c->align = 0; c->refresh = 0; c->cut = 0;
     w->sc_entry[w->nsc] = BUS_ENTRY_CYCLE; w->sc_mem[w->nsc] = (uint8_t)bus_sa1_cpu_memory(w->bus, w->last_addr); w->sc_pos[w->nsc] = 0;
     w->nsc++;
     w->sync_line = w->line_after(w->line_ctx, w->sync_line + 1);
@@ -107,7 +107,7 @@ static int feed_until(CoreSa1 *w, uint64_t until) {
         BusCpuCycle *c = &w->sc[w->nsc];
         const unsigned stepcode = e.arg >> 24;
         c->start = e.start; c->len = (uint32_t)((uint64_t)e.pos * (e.reserved & 0xff)); c->addr = e.arg & 0xffffffu; c->kind = 4; c->sets = e.pos != 0; c->tail = (e.reserved & 0x4000) != 0;
-        c->step = (int8_t)(stepcode == 1 ? 1 : stepcode == 2 ? -1 : 0); c->slot = (uint8_t)(e.reserved & 0xff); c->n = e.pos; c->align = (e.reserved & 0x2000) != 0;
+        c->step = (int8_t)(stepcode == 1 ? 1 : stepcode == 2 ? -1 : 0); c->slot = (uint8_t)(e.reserved & 0xff); c->n = e.pos; c->align = (e.reserved & 0x2000) != 0; c->refresh = 0; c->cut = 0;
         c->off = e.pos || c->align ? (int32_t)((int64_t)e.unit_offset - (int64_t)e.start) : 0;
         w->sc_entry[w->nsc] = BUS_ENTRY_DMA; w->sc_mem[w->nsc] = (uint8_t)bus_sa1_cpu_memory(w->bus, c->addr); w->sc_pos[w->nsc] = 0;
         w->nsc++;
@@ -119,7 +119,8 @@ static int feed_until(CoreSa1 *w, uint64_t until) {
       const int idle = e.reserved == CORE_ACC_IDLE;
       if (!idle) w->last_addr = e.arg & 0xffffffu;
       sc_push(w, e.start, (uint32_t)e.length, e.reserved == CORE_ACC_READ ? 0 : 1, (uint8_t)!idle, BUS_ENTRY_CYCLE, (uint16_t)e.pos, e.unit_offset != 0);
-    } else if (e.kind == QM_EVENT_HALT_REFRESH) sc_push(w, e.start, (uint32_t)e.length, 1, 0, BUS_ENTRY_REFRESH, 0, 0);
+      if (e.reserved == CORE_ACC_READ && w->access_at && e.start + e.length == w->access_at && w->nsc && w->sc[w->nsc - 1].start == e.start) w->sc[w->nsc - 1].cut = 1;   /* the S-CPU's read in progress, cut at its access point: its synchronization is at the cut */
+    } else if (e.kind == QM_EVENT_HALT_REFRESH) { sc_push(w, e.start, (uint32_t)e.length, 1, 0, BUS_ENTRY_REFRESH, 0, 0); if (w->nsc && w->sc[w->nsc - 1].start == e.start) w->sc[w->nsc - 1].refresh = 1; }
     else if (e.kind >= QM_UNIT_DMA_FIRST && e.kind <= QM_UNIT_DMA_LAST) sc_push(w, e.start, (uint32_t)e.length, 2, 0, BUS_ENTRY_DMA, 0, 0);
   }
   w->fed = core_log_frontier(w->cpu_log);   /* the S-CPU's published time (the SA-1 may run to it) */
@@ -139,7 +140,7 @@ static int feed_until(CoreSa1 *w, uint64_t until) {
         continue;
       }
       if (c->kind == 4) { if (c->n || c->align) { last = c->start + (uint64_t)(int64_t)c->off + c->len; any = 1; } continue; }
-      last = c->kind == 0 ? c->start + c->len - w->bus->conflict_cpu_sync_read_lead : c->kind == 1 ? c->start + c->len : c->kind == 3 ? c->start : c->start + 8; any = 1;
+      last = c->kind == 0 ? c->start + c->len - (c->cut ? 0u : w->bus->conflict_cpu_sync_read_lead) : c->kind == 1 ? c->start + c->len : c->kind == 3 ? c->start : c->start + 8; any = 1;
     }
     if (!any) last = core_log_clock(&w->log) + 1;   /* nothing synchronized in the list: the SA-1 waits for the next publication */
     if (last - 1 < w->fed) w->fed = last ? last - 1 : 0;
@@ -193,7 +194,7 @@ static uint32_t mar_before(const CoreSa1 *w, unsigned j) {
 /* the S-CPU's cycles from the first that can still matter at `at` (bus_sa1_cpu_address_at walks them in order) */
 static unsigned sc_from(const CoreSa1 *w, uint64_t at) {
   unsigned j = 0;
-  while (j < w->nsc && w->sc[j].start + w->sc[j].len + 16 < at) j++;
+  while (j < w->nsc && (j + 1 < w->nsc && w->sc[j + 1].refresh ? w->sc[j + 1].start + w->sc[j + 1].len : w->sc[j].start + w->sc[j].len) + 16 < at) j++;   /* a write's synchronization waits out the refresh after it */
   while (j > 0 && j < w->nsc && w->sc[j - 1].kind == 4 && w->sc[j - 1].start == w->sc[j].start) j--;   /* a DMA piece keeps the byte runs published with it */
   return j;
 }
@@ -584,7 +585,9 @@ static uint64_t horizon(const CoreSa1 *w, uint64_t end) {
 }
 uint8_t core_sa1_cpu_read(CoreSa1 *w, uint32_t a24, uint8_t open_bus, uint64_t t) {
   w->accesses++;
+  w->access_at = t;
   run_to(w, t);
+  w->access_at = 0;
   deliver(w, t);                  /* the S-CPU reads what it wrote before: its writes by t apply now even when the SA-1 is not there yet (writes_early) */
   sa1_dev_set_clock(w->sa1, t);
   const uint8_t v = sa1_cpu_read(w->sa1, (uint8_t)(a24 >> 16), (uint16_t)a24, open_bus);
