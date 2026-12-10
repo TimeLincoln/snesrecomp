@@ -109,6 +109,12 @@ uint8_t core_ppu_read(CorePpu *p, uint8_t adr, uint64_t t) {
   if (adr == 0x37) { s_latching = p; s_latch_t = t + (uint64_t)dev_entry(p->ev, SCPU_E_SLHV_LATCH)->due; g_ppu_latch_position_hook = latch_hook; }
   return ppu_read(p->ppu, adr);
 }
+void core_ppu_latch(CorePpu *p, uint64_t t) {
+  core_ppu_catch_up(p, t);
+  CoreBeam b; core_ppu_beam_at(p, t, &b); set_ctx_beam(p, &b, t);
+  s_latching = p; s_latch_t = t; g_ppu_latch_position_hook = latch_hook;
+  (void)ppu_read(p->ppu, 0x37);   /* the leaf's latch (it latches while its latch line, WRIO bit 7, is up) */
+}
 void core_ppu_write(CorePpu *p, uint8_t adr, uint8_t v, uint64_t t) {
   core_ppu_catch_up(p, t);
   CoreBeam b; core_ppu_beam_at(p, t, &b); set_ctx_beam(p, &b, t);

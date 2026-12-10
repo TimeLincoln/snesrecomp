@@ -841,7 +841,9 @@ static void io_write(CoreBoard *b, uint16_t adr, uint8_t v) {
   }
   switch (adr) {
     case 0x4016: pad_latch(b, v, write_clock(b, adr)); break;   /* bit 0: both ports' latch line ($4017 writes are ignored) */
-    case 0x4201: b->wrio = v; if (b->ppu) b->ppu->ctx->ppuLatch = (v & 0x80) != 0; break;   /* bit 7 drives the PPU's latch line */
+    case 0x4201:   /* bit 7 drives the PPU's latch line; 1 -> 0 latches the counters at the write under the execution model's rule (ShapeScpuPoints.wrio_latch) */
+      if (b->ppu && xp(b)->wrio_latch && (b->wrio & 0x80) && !(v & 0x80)) core_ppu_latch(b->ppu, write_clock(b, adr));
+      b->wrio = v; if (b->ppu) b->ppu->ctx->ppuLatch = (v & 0x80) != 0; break;
     case 0x2180: { const uint32_t w = b->wram_adr; b->wram_adr = (w + 1) & 0x1ffffu; wram_put(b, w, v, CORE_WK_CPU_PORT, 0); break; }
     case 0x2181: b->wram_adr = (b->wram_adr & 0x1ff00u) | v; break;
     case 0x2182: b->wram_adr = (b->wram_adr & 0x100ffu) | ((uint32_t)v << 8); break;

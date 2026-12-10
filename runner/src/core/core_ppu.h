@@ -65,5 +65,6 @@ uint32_t core_ppu_vdisp(const CorePpu *p);
 /* Register access at clock t (catches up first). */
 uint8_t core_ppu_read(CorePpu *p, uint8_t adr, uint64_t t);
 void core_ppu_write(CorePpu *p, uint8_t adr, uint8_t v, uint64_t t);
+void core_ppu_latch(CorePpu *p, uint64_t t);   /* latch the counters at t (a $4201 bit 7 fall under the execution model's rule): the leaf's $2137 latch, the dot from the latch rows at t */
 extern const QmParticipantOps core_ppu_ops;
 #endif

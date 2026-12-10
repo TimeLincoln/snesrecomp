@@ -58,7 +58,11 @@
  *           later) clears it; :61-68 timeup() clears irqLine only when irqHold is 0: a read sampled in [rise, rise + 4) returns 1 and keeps it.
  *           mesence / fpga: no keep applied by the core (their current rule; mesence's TIMEUP_KEEP row is not read by the core: held). Checked: a
  *           V-IRQ (I flag set) and a loop of $4211 reads swept over the rise (rise = the cost model's IRQ rows, as the board), each value against
- *           that model at its sample clock (start + 2). */
+ *           that model at its sample clock (start + 2).
+ * wriolatch $4201 bit 7 going 1 -> 0 latches the counters (P26). bsnes v115 cpu/io.cpp:138-141 (io.pio bit 7 set, data bit 7 clear:
+ *           ppu.latchCounters() at the write, cpu/memory.cpp:79-80 after the cycle's clocks). Checked: STZ $4201 at a swept clock from power-on
+ *           (WRIO $FF), then $213F bit 6 (latched), $213C/$213C/$213D/$213D: bsnes exec latched, V = the write's line, H = the latch dot rows at
+ *           the write's end (as a $2137 latch there); mesence / fpga: not latched (their current rule; held). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -540,6 +544,38 @@ static void test_timeup(const char *exec, const char *cost, unsigned d, unsigned
   rig_free(r); free(r);
 }
 
+/* ---- wriolatch ---- */
+static unsigned s_wrio_judged;
+static void test_wriolatch(const char *exec, const char *cost, unsigned d, unsigned nops) {
+  Asm a = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb); e2(&a, 0xc2, 0x10);
+  for (unsigned i = 0; i < nops; i++) e1(&a, 0xea);
+  e3(&a, 0xa2, (uint16_t)d);
+  const uint16_t dl = (uint16_t)(0x8000 + a.n);
+  e1(&a, 0xca); e2(&a, 0xd0, (uint8_t)(dl - (0x8000 + a.n + 2)));
+  const uint16_t wr = (uint16_t)(0x8000 + a.n);
+  e3(&a, 0x9c, 0x4201);                                                                    /* STZ $4201 */
+  static const uint16_t rd[5] = { 0x213f, 0x213c, 0x213c, 0x213d, 0x213d };
+  for (unsigned i = 0; i < 5; i++) { e3(&a, 0xad, rd[i]); e1(&a, 0x8f); e1(&a, (uint8_t)i); e1(&a, 0x20); e1(&a, 0x7e); }   /* LDA reg STA $7E20xx */
+  e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
+  rig_run(r, 48ull * d + 5000);
+  const Step *w = NULL;
+  for (unsigned i = 0; i < r->nst && !w; i++) if (r->st[i].pc == wr) w = &r->st[i];
+  CHECK(w != NULL);
+  if (w) {
+    const int bs = !strcmp(exec, "bsnes");
+    const uint8_t *m = &r->b->wram[0x2000];
+    const unsigned latched = m[0] >> 6 & 1, h = (unsigned)(m[1] | (m[2] & 1) << 8), v = (unsigned)(m[3] | (m[4] & 1) << 8);
+    CoreBeam bm; core_ppu_beam_at(r->p, w->end, &bm);
+    const unsigned want_h = scpu_latch_dot((DevRef)shape_ref_parse(cost, SHAPE_REF_BSNES), (unsigned)(w->end - bm.line_start), bm.line_len != 1364);
+    int bad = latched != (unsigned)bs;
+    if (bs && !bad) { bad = v != bm.v || h != want_h; s_wrio_judged++; }
+    if (bad) { fprintf(stderr, "  wriolatch (%s, %s) d %u n %u: latched %u h %u v %u, want latched %d h %u v %u\n", exec, cost, d, nops, latched, h, v, bs, want_h, bm.v); g_fail++; }
+  }
+  rig_free(r); free(r);
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   shape_models_register_builtins();
@@ -589,6 +625,10 @@ int main(int argc, char **argv) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned n = 0; n < 16; n++) for (unsigned d = 0; d < 40; d += 2) test_timeup(k_models[e], k_models[c], 700 + d, n);
     if (!s_timeup_keep) { fprintf(stderr, "  timeup: no read in a keep window\n"); g_fail++; }
     printf("timeup: %u bsnes reads in the keep window\n", s_timeup_keep);
+  }
+  if (!only || !strcmp(only, "wriolatch")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned n = 0; n < 8; n++) for (unsigned d = 100; d < 3000; d += 731) test_wriolatch(k_models[e], k_models[c], d, n);
+    printf("wriolatch: %u bsnes cases judged\n", s_wrio_judged);
   }
   if (g_fail) { printf("core bsnes_exec: %d FAILURES\n", g_fail); return 1; }
   printf("core bsnes_exec: ok\n");
