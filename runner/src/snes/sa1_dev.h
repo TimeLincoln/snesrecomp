@@ -29,6 +29,8 @@ struct Interp816 *sa1_dev_cpu(Sa1 *sa1);
 void sa1_dev_set_iram_protect(Sa1 *sa1, int protect);
 /* ShapeScpuPoints.sa1_hcr_at_read: 1 = $2302 latches HCR / VCR at the read's cycle inside the instruction (bsnes), 0 = at its start (the default). */
 void sa1_dev_set_hcr_at_read(Sa1 *sa1, int on);
+/* ShapeScpuPoints.sa1_vector_override_bank0_only: 1 = the S-CPU NMI / IRQ vector registers replace the vector bytes in bank $00 only (bsnes), 0 = in banks $00 and $80. */
+void sa1_dev_set_vector_override_bank0_only(Sa1 *sa1, int on);
 /* The behavior variant (spec 6.2i: sa1_behavior_<variant>.inc) the device interface runs, chosen by the new core per device; returns its name. Unset: bsnes
  * (today's leaf behavior). mesence: the arithmetic result after its latency (5/6 SA-1 clocks from the $2254 write, seen at the next math access), no H/V timer. */
 const char *sa1_dev_select_behavior(Sa1 *sa1, SnesBehaviorRef want);
@@ -54,6 +56,8 @@ bool sa1_dev_held(const Sa1 *sa1);
 void sa1_dev_raise_lines(Sa1 *sa1);
 /* the interrupt the CPU takes next with I = `i`: SA1_DEV_IRQ_* */
 uint8_t sa1_dev_poll(const Sa1 *sa1, bool i);
+uint8_t sa1_dev_poll_state(const Sa1 *sa1);   /* the interrupt conditions (bit 0 NMI, bit 1 IRQ), whatever the I flag */
+uint8_t sa1_dev_poll_from(uint8_t state, bool i);   /* what sa1_dev_poll answers for those conditions */
 /* the vector kind the next vector reads answer with (SA1_DEV_IRQ_*; 0: the ROM's vectors) */
 void sa1_dev_set_vector_kind(Sa1 *sa1, uint8_t kind);
 /* the normal DMA (the accurate model's bus-master transfer): running, its kind, bytes left; one byte moved (its slot ends at `end`) */

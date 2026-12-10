@@ -188,6 +188,12 @@ uint8_t core_scpu_cycle_len(const CoreScpu *c, uint32_t key, unsigned extras, ui
   const unsigned kcls = (key >> 11) & 7;
   return (uint8_t)(kcls == S65_CLS_STP_IDLE || kcls == S65_CLS_WAI_IDLE ? shape65_internal_clocks(c->table, key, extras) : c->model->internal_clocks);
 }
+uint8_t core_scpu_wait_len(const CoreScpu *c) {
+  const Interp816 *cpu = c->cpu;
+  if (!cpu->stopped && !cpu->waiting) return 0;
+  const uint32_t key = S65_KEY(0, aot_shape_mode(cpu->e, cpu->mf, cpu->xf), cpu->stopped ? S65_CLS_STP_IDLE : S65_CLS_WAI_IDLE, 0);
+  return core_scpu_cycle_len(c, key, 0, CORE_ACC_IDLE, 0, 0);
+}
 int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const uint8_t *type, const uint32_t *addr, const uint8_t *fast, unsigned n) {
   CoreInsnUnit *u = &c->unit;
   /* a prefix of this unit is published already (a halt with bus effects landed before one of its accesses): its segment state is kept, and the
@@ -211,6 +217,7 @@ int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const
   qm_unit_init(&u->insn.unit, &s_insn_ops, QM_UNIT_INSN, QM_PART_SCPU, prefix ? kept.base.start : core_log_clock(&c->log), total);
   qm_unit_bind_device(&u->insn.unit, &c->part, QM_SHAPE_INSN, key);
   u->insn.unit.shape_extras = extras;
+  u->insn.unit.age_from_due = shape_model_scpu(shape65_behavior(c->table))->halt_age_from_due;
   u->insn.reps = 1;
   u->insn.unit.prev_cycle_len = c->prev_cycle_len;   /* the previous unit's last bus cycle (0 after a block or a load: unknown) */
   if (prefix) {   /* resume from the prefix: the same cycles up to where it was published, then the rest with their lengths now known */
@@ -218,7 +225,7 @@ int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const
     uint64_t b = 0;
     for (unsigned i = 0; i < n && b < kept.published; b += len[i], i++)
       if (i >= pre.ncyc || pre.cyc[i].type != type[i] || pre.cyc[i].addr != addr[i] || pre.cyc[i].len != len[i]) { core_fail("S-CPU: the cycles of a published prefix changed"); return 0; }
-    u->insn.unit.published = kept.published; u->insn.unit.inserted = kept.inserted; u->insn.unit.resume_pos = kept.resume_pos;
+    u->insn.unit.published = kept.published; u->insn.unit.inserted = kept.inserted; u->insn.unit.clean = kept.clean; u->insn.unit.resume_pos = kept.resume_pos;
     u->insn.unit.nlock = kept.nlock; memcpy(u->insn.unit.lock_at, kept.lock_at, sizeof kept.lock_at);
     u->insn.unit.nin = kept.nin; u->insn.unit.in_after = kept.in_after; memcpy(u->insn.unit.in_at, kept.in_at, sizeof kept.in_at); memcpy(u->insn.unit.in_len, kept.in_len, sizeof kept.in_len);
     u->insn.unit.prev_cycle_len = kept.prev_cycle_len;
@@ -368,10 +375,11 @@ static int unit_upto(CoreScpu *c, CoreInsnUnit *u, unsigned k, uint64_t *at, uin
   qm_unit_init(&u->insn.unit, &s_insn_ops, QM_UNIT_INSN, QM_PART_SCPU, c->step_start, total);
   qm_unit_bind_device(&u->insn.unit, &c->part, QM_SHAPE_INSN, c->step_key);
   u->insn.unit.shape_extras = c->step_extras;
+  u->insn.unit.age_from_due = shape_model_scpu(shape65_behavior(c->table))->halt_age_from_due;
   u->insn.unit.prev_cycle_len = c->prev_cycle_len;
   u->insn.reps = 1;
   if (c->prefix) {
-    u->insn.unit.published = kept.published; u->insn.unit.inserted = kept.inserted; u->insn.unit.resume_pos = kept.resume_pos;
+    u->insn.unit.published = kept.published; u->insn.unit.inserted = kept.inserted; u->insn.unit.clean = kept.clean; u->insn.unit.resume_pos = kept.resume_pos;
     u->insn.unit.nlock = kept.nlock; memcpy(u->insn.unit.lock_at, kept.lock_at, sizeof kept.lock_at);
     u->insn.unit.nin = kept.nin; u->insn.unit.in_after = kept.in_after; memcpy(u->insn.unit.in_at, kept.in_at, sizeof kept.in_at); memcpy(u->insn.unit.in_len, kept.in_len, sizeof kept.in_len);
   }
@@ -500,6 +508,11 @@ int core_scpu_access_next_to_last(const CoreScpu *c) {
   if (!c->stepping || !c->nrec) return 0;
   const S65Shape *sh = shape65_lookup(c->table, c->step_key, c->step_extras);
   return sh && c->nrec + 1u == sh->sh.n;
+}
+int core_scpu_access_is_last(const CoreScpu *c) {
+  if (!c->stepping || !c->nrec) return 0;
+  const S65Shape *sh = shape65_lookup(c->table, c->step_key, c->step_extras);
+  return sh && c->nrec == sh->sh.n;
 }
 uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
   if (!c->stepping || !c->nrec || !c->step_sched) return core_log_clock(&c->log) + point;

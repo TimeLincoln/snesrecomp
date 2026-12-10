@@ -336,84 +336,8 @@ static void test_write_at_clock(const char *model) {
   rig_free(&q);
 }
 
-/* ---- the bsnes synchronization points (SCPU-30 / SA1-14): the SA-1 catches up at the S-CPU's synchronized steps and at each scanline start, not over its internal
- * cycles and refresh (cpu/timing.cpp:18-83 step<N,Synchronize>, 96-100 scanline(); cpu/memory.cpp:1-7 idle() is step<6,0>). A conflict test at SA-1 time T sees the r.mar
- * the S-CPU has set when it reaches the first synchronization after T: a read's step<speed-4,1>, a write's step<speed,1>, a scanline start. Model written here from
- * the source: the S-CPU's cycles as a hand-made log with internal cycles and a refresh, the SA-1 program of make_rom, every SA-1 cycle's steps against the model. */
-typedef struct ScC { unsigned kind; unsigned len; uint32_t addr; } ScC;   /* kind 0 read, 1 write, 2 internal, 3 refresh (40) */
-static uint64_t line_grid(void *ctx, uint64_t t) { (void)ctx; return (t + 1363) / 1364 * 1364; }
-typedef struct Sync { uint64_t at; uint32_t mar; } Sync;
-static unsigned sync_model(const ScC *pat, unsigned np, uint64_t to, int old_rule, Sync *out, unsigned cap) {
-  unsigned n = 0; uint64_t t = 0, line = 0; uint32_t mar = 0;
-  for (unsigned j = 0; t < to; j = (j + 1) % np) {
-    const ScC *c = &pat[j];
-    const unsigned len = c->kind == 3 ? 40 : c->len;
-    while (line <= t && n < cap) { out[n++] = (Sync){ line, mar }; line += 1364; }
-    if (c->kind == 0 || c->kind == 1) mar = c->addr;
-    if (n < cap) {
-      if (c->kind == 0) out[n++] = (Sync){ t + len - 4, mar };
-      else if (c->kind == 1) out[n++] = (Sync){ t + len, mar };
-      else if (old_rule && c->kind == 2) out[n++] = (Sync){ t + len, mar };   /* the table rule before: an internal cycle synchronized at its end */
-    }
-    t += len;
-  }
-  return n;
-}
-static uint32_t sync_mar(const Sync *s, unsigned n, uint64_t T) { for (unsigned i = 0; i < n; i++) if (s[i].at > T) return s[i].mar; return n ? s[n - 1].mar : 0; }
-static unsigned sync_steps(const Sync *s, unsigned n, unsigned type, uint32_t addr, uint64_t t) {
-  if (type == CORE_ACC_IDLE) return 1;
-  static const unsigned base[4] = { 1, 1, 2, 1 }, tests[4] = { 0, 1, 2, 2 };
-  const unsigned mem = sa1_class(addr, 0);
-  unsigned c = base[mem]; uint64_t T = t + 2 * base[mem];
-  for (unsigned i = 0; i < tests[mem]; i++) if (cpu_class(sync_mar(s, n, T)) == mem) { c++; T += 2; }
-  return c;
-}
-static void test_sync(void) {
-  static const ScC pat[] = {
-    { 0, 8, 0x008000 }, { 2, 6, 0 }, { 2, 6, 0 }, { 0, 8, 0x7e0000 }, { 1, 6, 0x003000 }, { 2, 6, 0 }, { 3, 40, 0 }, { 0, 8, 0x006000 }, { 0, 8, 0x008000 },
-    { 2, 6, 0 }, { 0, 6, 0x003001 }, { 1, 8, 0x7e0001 }, { 2, 6, 0 }, { 2, 6, 0 }, { 2, 6, 0 }, { 0, 8, 0x7e0002 }, { 3, 40, 0 }, { 1, 8, 0x006001 },
-  };
-  const unsigned np = sizeof pat / sizeof *pat;
-  Rig r; rig_init(&r, "bsnes", ORG);
-  r.w->line_after = line_grid;
-  for (uint64_t t = 0, j = 0; t < 20000; j++) {
-    const ScC *c = &pat[j % np];
-    const unsigned len = c->kind == 3 ? 40 : c->len;
-    QmEntry e = { t, len, 0, 0, c->addr, c->kind == 3 ? QM_EVENT_HALT_REFRESH : QM_UNIT_INSN, QM_PART_SCPU,
-                  (uint16_t)(c->kind == 0 ? CORE_ACC_READ : c->kind == 1 ? CORE_ACC_WRITE : CORE_ACC_IDLE) };
-    if (c->kind == 3) e.pos = 0;
-    core_log_append(&r.cpu, &e);
-    t += len;
-  }
-  core_sa1_catch_up(r.w, 18000);
-  static Sync sy[4096], sy_old[4096];
-  const unsigned n = sync_model(pat, np, 20000, 0, sy, 4096), n_old = sync_model(pat, np, 20000, 1, sy_old, 4096);
-  QmEntry e; QmEntry piece[32]; unsigned npc = 0, bad = 0, cycles = 0, differs_from_old = 0;
-  for (int more = 1; more;) {
-    more = core_cursor_next(&r.out, &e);
-    if (more && e.kind == QM_UNIT_INSN && e.unit_offset != 0) { if (npc < 32) piece[npc++] = e; continue; }
-    if (npc) {
-      const uint8_t op = r.rom[piece[0].arg & 0x7fff];
-      for (unsigned i = 0; i < npc; i++) {
-        unsigned want = sync_steps(sy, n, piece[i].reserved, piece[i].arg, piece[i].start);
-        const unsigned old = sync_steps(sy_old, n_old, piece[i].reserved, piece[i].arg, piece[i].start);
-        if (i == npc - 1 && op == 0x4c) {   /* JMP into ROM: idleJump = step + a conflict step when the S-CPU is on ROM (sa1/memory.cpp:6-14) */
-          const uint64_t T = piece[i].start + 2ull * want + 2;
-          want += 1 + (cpu_class(sync_mar(sy, n, T)) == M_ROM);
-        } else differs_from_old += want != old;
-        if (piece[i].length != 2ull * want && bad++ < 6)
-          fprintf(stderr, "  [bsnes] sync model: insn %06x cycle %u (%06x type %u) at %llu: %llu clocks, want %u\n", piece[i].arg, i, piece[i].arg, piece[i].reserved,
-                  (unsigned long long)piece[i].start, (unsigned long long)piece[i].length, 2 * want);
-        cycles++;
-      }
-      npc = 0;
-    }
-    if (more && e.kind == QM_UNIT_INSN) piece[npc++] = e;
-  }
-  CHECK(bad == 0 && cycles > 500 && differs_from_old > 5);   /* the pattern reaches cycles the earlier rule (internal cycles synchronize) priced differently */
-  printf("  [bsnes] SA-1 steps follow the S-CPU's synchronized steps and scanline starts: %u cycles, %u where an internal cycle synchronizing would differ\n", cycles, differs_from_old);
-  rig_free(&r);
-}
+/* The bsnes synchronization points (SCPU-30 / SA1-14: cpu/timing.cpp:18-83, 96-100): covered by the em_case sa1_sync_points (tests/core/em_case_test.c; probe ROM + bsnes v115
+ * golden), not by a model written here. */
 
 /* SA-1-13: the I-RAM write protection is the execution model's rule (sa1_iram_protect): protected = a write to a page whose SIWP / CIWP bit is clear is dropped;
  * unprotected = every write lands (bsnes v115 sa1/iram.cpp:15-37). Both writers: the S-CPU's write ($3000-$37FF, SIWP $2229) and the SA-1's own store
@@ -493,7 +417,6 @@ int main(void) {
     test_iram_protect(models[m]);
     test_entry(models[m], m);
   }
-  test_sync();
   printf("core sa1 wrapper: %s\n", g_fail ? "FAILED" : "ok");
   return g_fail != 0;
 }

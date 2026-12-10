@@ -211,7 +211,7 @@ void PpuResetWidescreenOamHistory(Ppu *ppu) {
 #define PPU_PORT_FIELDS(F) \
   F(vramPointer) F(vramReadBuffer) F(vramIncrementOnHigh) F(vramRemapMode) \
   F(vramIncrement) F(cgramPointer) F(cgramSecondWrite) F(cgramBuffer) \
-  F(scrollPrev) F(scrollPrev2) F(m7prev) F(mosaicStartLine) \
+  F(scrollPrev) F(scrollPrev2) F(m7prev) F(mosaicStartLine) F(mosaicCounter) F(mosaicOff) F(mosaicLine) F(mosaicWasOn) \
   F(m7startX) F(m7startY) F(hCount) F(vCount) F(hCountSecond) \
   F(vCountSecond) F(countersLatched) F(timeOver) F(rangeOver) F(evenFrame) \
   F(frameOverscan) F(frameInterlace) F(ppu1Mdr) F(ppu2Mdr)
@@ -986,10 +986,32 @@ static void PpuUpdateMosaicTable(Ppu *ppu) {
 static void PpuPrepareMosaic(Ppu *ppu) {
   PpuUpdateMosaicTable(ppu);
   ppu->mosaicStartLine = 1;
+  ppu->mosaicCounter = 0; ppu->mosaicOff = 0; ppu->mosaicLine = 0; ppu->mosaicWasOn = 0;
+}
+
+/* bsnes ppu-fast PPU::main (sfc/ppu-fast/ppu.cpp:90-96): at a line's render point the vertical mosaic counter is reloaded at line 1 (size + 1 when a
+ * layer's mosaic is on, else 0), then stepped (when it runs out it reloads to size while a layer's mosaic is on, else stops); the line takes
+ * y - (size - counter) as its source row (background.cpp:31, mode7.cpp:8). A MOSAIC write that turns the first layer on reloads it (io.cpp:257-260):
+ * seen here as the registers of a line having a layer on where those of the line before had none (the drawer's copy of the leaf sees the registers
+ * of each line, not the writes). The step is taken once per line (a line drawn again keeps its offset); lines not drawn since are stepped with the
+ * present registers. */
+static void PpuMosaicLine(Ppu *ppu, int line) {
+  if (line < 1 || (int)ppu->mosaicLine == line) return;
+  if (line == 1 || (int)ppu->mosaicLine > line) ppu->mosaicLine = 0;
+  while ((int)ppu->mosaicLine < line) {
+    const int l = (int)++ppu->mosaicLine;
+    const int en = (ppu->mosaic & 15) != 0, size = PPU_mosaicSize(ppu);
+    if (l == 1 || (en && !ppu->mosaicWasOn)) ppu->mosaicCounter = en ? (uint8_t)(size + 1) : 0;
+    ppu->mosaicWasOn = (uint8_t)en;
+    if (ppu->mosaicCounter && !--ppu->mosaicCounter) ppu->mosaicCounter = en ? (uint8_t)size : 0;
+  }
+  /* unsigned in bsnes: a size cut below the counter (a MOSAIC write mid-block) gives a row after the line (size - counter wraps) */
+  ppu->mosaicOff = (int8_t)(PPU_mosaicSize(ppu) - (int)ppu->mosaicCounter);
 }
 
 static void PpuDrawVisibleLine(Ppu *ppu, int line, bool pixels, bool live) {
   PPU_T0_DECL
+  PpuMosaicLine(ppu, line);
   /* Frame-model and detached callers can start directly on a visible line. */
   PpuUpdateMosaicTable(ppu);
   // Cache the brightness computation.
@@ -1652,7 +1674,7 @@ static void PpuDrawBackgroundBig(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y,
   IS_SCREEN_WINDOWED(ppu, sub, layer) ? PpuWindows_Calc(&win, ppu, layer, y)
                                       : PpuWindows_Clear(&win, ppu, layer, y);
   PpuWindows_ClipWorld(&win, ppu, layer, (int)y);
-  const int sy = (int)(mosaic ? ppu->mosaicModulo[y] : y) + ppu->vScroll[layer];
+  const int sy = (int)(mosaic ? (int)y - ppu->mosaicOff : (int)y) + ppu->vScroll[layer];
   const int tileadr = PPU_bgTileAdr(ppu, layer);
   const int words = (bpp == 4) ? 16 : 8;          /* vram words per 8x8 char */
   const unsigned pal_shift = (bpp == 4) ? 6 : 8;
@@ -2095,7 +2117,7 @@ static void PpuDrawBackground_4bpp_mosaic(Ppu *ppu,
     return;  // layer is completely hidden
   PpuWindows win;
   IS_SCREEN_WINDOWED(ppu, sub, layer) ? PpuWindows_Calc(&win, ppu, layer, y) : PpuWindows_Clear(&win, ppu, layer, y);
-  y = ppu->mosaicModulo[y] + ppu->vScroll[layer];
+  y = (int)y - ppu->mosaicOff + ppu->vScroll[layer];
   int sc_offs = PPU_bgTilemapAdr(ppu, layer) + (((y >> 3) & 0x1f) << 5);
   if ((y & 0x100) && PPU_bgTilemapHigher(ppu, layer))
     sc_offs += PPU_bgTilemapWider(ppu, layer) ? 0x800 : 0x400;
@@ -2412,7 +2434,7 @@ static void PpuDrawBackground_2bpp_mosaic(Ppu *ppu, PpuPixelPrioBufs *dstbuf, in
     return;  // layer is completely hidden
   PpuWindows win;
   IS_SCREEN_WINDOWED(ppu, sub, layer) ? PpuWindows_Calc(&win, ppu, layer, y) : PpuWindows_Clear(&win, ppu, layer, y);
-  y = ppu->mosaicModulo[y] + ppu->vScroll[layer];
+  y = (int)y - ppu->mosaicOff + ppu->vScroll[layer];
   int sc_offs = PPU_bgTilemapAdr(ppu, layer) + (((y >> 3) & 0x1f) << 5);
   if ((y & 0x100) && PPU_bgTilemapHigher(ppu, layer))
     sc_offs += PPU_bgTilemapWider(ppu, layer) ? 0x800 : 0x400;
@@ -2483,7 +2505,7 @@ static void PpuDrawBackground_mode7(Ppu *ppu, PpuPixelPrioBufs *dstbuf, uint y, 
   clippedV = (clippedV & 0x2000) ? (clippedV | ~1023) : (clippedV & 1023);
   uint8 mosaic_enabled = PPU_mosaicEnabled(ppu, 0);
   if (mosaic_enabled)
-    y = ppu->mosaicModulo[y];
+    y -= ppu->mosaicOff;
   uint32 ry = PPU_m7yFlip(ppu) ? 255 - y : y;
   uint32 m7startX = (ppu->m7matrix[0] * clippedH & ~63) + (ppu->m7matrix[1] * ry & ~63) +
     (ppu->m7matrix[1] * clippedV & ~63) + (xCenter << 8);
@@ -4610,7 +4632,7 @@ void ppu_write(Ppu* ppu, uint8_t adr, uint8_t val) {
       break;
     case MOSAIC & 0xff:
       ppu->mosaic = val;
-      ppu->mosaicStartLine = 0;// ppu->snes->vPos;
+      ppu->mosaicStartLine = 0;
       break;
     case BG1SC & 0xff:
     case BG2SC & 0xff:

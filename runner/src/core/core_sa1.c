@@ -26,7 +26,10 @@ static void apply_irq(void *ctx, const CoreLinkEntry *e) {
 static void apply_cpu_write(void *ctx, const CoreLinkEntry *e) {
   CoreSa1 *w = ctx;
   const int held = sa1_dev_held(w->sa1);
-  if (core_log_clock(&w->log) < e->time) w->writes_early++;
+  if (core_log_clock(&w->log) < e->time) {
+    w->writes_early++;
+    if (w->poll_last && w->pre_time <= core_log_clock(&w->log)) { w->pre_state = sa1_dev_poll_state(w->sa1); w->pre_time = e->time; }   /* the state the SA-1's polls before this write's time see */
+  }
   sa1_dev_set_clock(w->sa1, e->time);
   sa1_dev_cpu_write(w->sa1, (uint8_t)(e->aux >> 16), (uint16_t)e->aux, (uint8_t)e->value);
   if (held && !sa1_dev_held(w->sa1) && e->time > w->release_at) w->release_at = e->time;
@@ -59,11 +62,11 @@ uint8_t core_sa1_rom_read(CoreSa1 *w, uint32_t a24, uint8_t open_bus) { return s
 static void sc_push(CoreSa1 *w, uint64_t start, uint32_t len, uint8_t kind, uint8_t sets, uint8_t entry, uint16_t pos, int merge) {
   if (merge && w->nsc) {
     BusCpuCycle *p = &w->sc[w->nsc - 1];
-    if (w->sc_entry[w->nsc - 1] == BUS_ENTRY_CYCLE && entry == BUS_ENTRY_CYCLE && w->sc_pos[w->nsc - 1] == pos && p->start + p->len == start) { p->len += len; return; }
+    if (w->sc_entry[w->nsc - 1] == BUS_ENTRY_CYCLE && entry == BUS_ENTRY_CYCLE && w->sc_pos[w->nsc - 1] == pos && p->start + p->len == start) { p->len += len; p->cut = 0; return; }
   }
   if (w->nsc == CORE_SA1_SCYC) { core_fail("SA-1: the wrapper's S-CPU cycle buffer overflowed"); return; }
   BusCpuCycle *c = &w->sc[w->nsc];
-  c->start = start; c->len = len; c->addr = w->last_addr; c->kind = kind; c->sets = sets;
+  c->start = start; c->len = len; c->addr = w->last_addr; c->kind = kind; c->sets = sets; c->step = 0; c->slot = 0; c->n = 0; c->off = 0; c->tail = 0; c->align = 0; c->refresh = 0; c->cut = 0;
   w->sc_entry[w->nsc] = entry; w->sc_mem[w->nsc] = (uint8_t)bus_sa1_cpu_memory(w->bus, w->last_addr); w->sc_pos[w->nsc] = pos;
   w->nsc++;
 }
@@ -77,7 +80,7 @@ static void push_line_syncs(CoreSa1 *w, uint64_t t, int inclusive) {
   }
   while ((inclusive ? w->sync_line <= t : w->sync_line < t) && w->nsc + 2 < CORE_SA1_SCYC) {
     BusCpuCycle *c = &w->sc[w->nsc];
-    c->start = w->sync_line; c->len = 0; c->addr = w->last_addr; c->kind = 3; c->sets = 0;
+    c->start = w->sync_line; c->len = 0; c->addr = w->last_addr; c->kind = 3; c->sets = 0; c->step = 0; c->slot = 0; c->n = 0; c->off = 0; c->tail = 0; c->align = 0; c->refresh = 0; c->cut = 0;
     w->sc_entry[w->nsc] = BUS_ENTRY_CYCLE; w->sc_mem[w->nsc] = (uint8_t)bus_sa1_cpu_memory(w->bus, w->last_addr); w->sc_pos[w->nsc] = 0;
     w->nsc++;
     w->sync_line = w->line_after(w->line_ctx, w->sync_line + 1);
@@ -101,16 +104,30 @@ static int feed_until(CoreSa1 *w, uint64_t until) {
     if (e.start >= until) break;
     if (w->nsc + 3 >= CORE_SA1_SCYC) { full = 1; break; }
     take_entry(w);
-    if (!e.length) continue;
+    if (!e.length) {   /* a DMA's byte run (core_board.c MarRuns): the A-bus address each transfer puts on the S-CPU's address register, for the bsnes conflict model only */
+      if (e.kind >= QM_UNIT_DMA_FIRST && e.kind <= QM_UNIT_DMA_LAST && (e.reserved & 0x8000) && w->bus->conflict_model == BUS_CONFLICT_CPU_ADDRESS) {
+        push_line_syncs(w, e.start, 1);
+        BusCpuCycle *c = &w->sc[w->nsc];
+        const unsigned stepcode = e.arg >> 24;
+        c->start = e.start; c->len = (uint32_t)((uint64_t)e.pos * (e.reserved & 0xff)); c->addr = e.arg & 0xffffffu; c->kind = 4; c->sets = e.pos != 0; c->tail = (e.reserved & 0x4000) != 0;
+        c->step = (int8_t)(stepcode == 1 ? 1 : stepcode == 2 ? -1 : 0); c->slot = (uint8_t)(e.reserved & 0xff); c->n = e.pos; c->align = (e.reserved & 0x2000) != 0; c->refresh = 0; c->cut = 0;
+        c->off = e.pos || c->align ? (int32_t)((int64_t)e.unit_offset - (int64_t)e.start) : 0;
+        w->sc_entry[w->nsc] = BUS_ENTRY_DMA; w->sc_mem[w->nsc] = (uint8_t)bus_sa1_cpu_memory(w->bus, c->addr); w->sc_pos[w->nsc] = 0;
+        w->nsc++;
+      }
+      continue;
+    }
     push_line_syncs(w, e.start, 1);   /* a line that starts at or before this entry's start is synchronized before it */
     if (e.kind == QM_UNIT_INSN || (e.kind == QM_UNIT_BLOCK && e.reserved != CORE_ACC_NONE)) {   /* an instruction's cycle, or a block's from its record (spec 6.15) */
       const int idle = e.reserved == CORE_ACC_IDLE;
       if (!idle) w->last_addr = e.arg & 0xffffffu;
       sc_push(w, e.start, (uint32_t)e.length, e.reserved == CORE_ACC_READ ? 0 : 1, (uint8_t)!idle, BUS_ENTRY_CYCLE, (uint16_t)e.pos, e.unit_offset != 0);
-    } else if (e.kind == QM_EVENT_HALT_REFRESH) sc_push(w, e.start, (uint32_t)e.length, 1, 0, BUS_ENTRY_REFRESH, 0, 0);
+      if (e.reserved == CORE_ACC_READ && w->access_at && e.start + e.length == w->access_at && w->nsc && w->sc[w->nsc - 1].start == e.start) w->sc[w->nsc - 1].cut = 1;   /* the S-CPU's read in progress, cut at its access point: its synchronization is at the cut */
+    } else if (e.kind == QM_EVENT_HALT_REFRESH) { sc_push(w, e.start, (uint32_t)e.length, 1, 0, BUS_ENTRY_REFRESH, 0, 0); if (w->nsc && w->sc[w->nsc - 1].start == e.start) w->sc[w->nsc - 1].refresh = 1; }
     else if (e.kind >= QM_UNIT_DMA_FIRST && e.kind <= QM_UNIT_DMA_LAST) sc_push(w, e.start, (uint32_t)e.length, 2, 0, BUS_ENTRY_DMA, 0, 0);
   }
   w->fed = core_log_frontier(w->cpu_log);   /* the S-CPU's published time (the SA-1 may run to it) */
+  if (full) { QmEntry nx; if (peek_entry(w, &nx) && nx.start < w->fed) w->fed = nx.start; }   /* a full buffer: only what was fed is known (the cycles after it are not in the list yet) */
   if (w->line_after && w->bus->conflict_model == BUS_CONFLICT_CPU_ADDRESS) {
     /* bsnes: the SA-1 catches up at the S-CPU's synchronized steps (a read's step<speed-4,1>, a write, a DMA byte) and at every scanline start, not over its internal cycles
      * and refresh (cpu/timing.cpp:18-83, 96-100), and a conflict test at SA-1 time T sees the address of the bus cycle that sets r.mar before the first synchronization after
@@ -121,7 +138,12 @@ static int feed_until(CoreSa1 *w, uint64_t until) {
     for (unsigned j = w->nsc; j-- > 0 && !any;) {
       const BusCpuCycle *c = &w->sc[j];
       if (c->kind == 1 && !c->sets) continue;
-      last = c->kind == 0 ? c->start + c->len - w->bus->conflict_cpu_sync_read_lead : c->kind == 1 ? c->start + c->len : c->kind == 3 ? c->start : c->start + 8; any = 1;
+      if (c->kind == 2 && j > 0 && w->sc[j - 1].kind == 4 && w->sc[j - 1].start == c->start) {   /* the piece of a DMA whose bytes are runs: its tail step, when it ends the DMA */
+        if (w->sc[j - 1].tail) { last = c->start + c->len; any = 1; last = bus_cpu_refresh_end_after(w->sc, w->nsc, j, last); }
+        continue;
+      }
+      if (c->kind == 4) { if (c->n || c->align) { last = c->start + (uint64_t)(int64_t)c->off + c->len; any = 1; } continue; }
+      last = c->kind == 0 ? c->start + c->len - (c->cut ? 0u : w->bus->conflict_cpu_sync_read_lead) : c->kind == 1 ? c->start + c->len : c->kind == 3 ? c->start : c->start + 8; any = 1;
     }
     if (!any) last = core_log_clock(&w->log) + 1;   /* nothing synchronized in the list: the SA-1 waits for the next publication */
     if (last - 1 < w->fed) w->fed = last ? last - 1 : 0;
@@ -134,7 +156,9 @@ static void sc_trim(CoreSa1 *w) {
   uint64_t keep = core_log_clock(&w->log);
   keep = keep > 64 ? keep - 64 : 0;
   unsigned k = 0;
-  while (k < w->nsc && w->sc[k].start + w->sc[k].len < keep) { if (w->sc[k].sets) w->sc_mar = w->sc[k].addr; k++; }
+  while (k < w->nsc && w->sc[k].start + w->sc[k].len < keep) k++;
+  while (k > 0 && k < w->nsc && w->sc[k - 1].kind == 4 && w->sc[k - 1].start == w->sc[k].start) k--;   /* a DMA piece keeps the byte runs published with it */
+  for (unsigned i = 0; i < k; i++) if (w->sc[i].sets) w->sc_mar = bus_cpu_cycle_end_addr(&w->sc[i]);
   if (!k) return;
   memmove(w->sc, w->sc + k, (w->nsc - k) * sizeof w->sc[0]);
   memmove(w->sc_entry, w->sc_entry + k, (w->nsc - k) * sizeof w->sc_entry[0]);
@@ -167,13 +191,14 @@ static uint64_t free_run(const CoreSa1 *w, unsigned mem, uint64_t at, unsigned r
 /* ---- bus contention: the one call site of the conflict charge (cycle_clocks; the DMA's and the jump's conflict tests are dma_conflict and cpu_on_rom).
  * The conflict models are execution-model behavior to come (user decision 2026-12-09); today they are the bus row's table-driven code. ---- */
 static uint32_t mar_before(const CoreSa1 *w, unsigned j) {
-  while (j > 0) { j--; if (w->sc[j].sets) return w->sc[j].addr; }
+  while (j > 0) { j--; if (w->sc[j].sets) return bus_cpu_cycle_end_addr(&w->sc[j]); }
   return w->sc_mar;
 }
 /* the S-CPU's cycles from the first that can still matter at `at` (bus_sa1_cpu_address_at walks them in order) */
 static unsigned sc_from(const CoreSa1 *w, uint64_t at) {
   unsigned j = 0;
-  while (j < w->nsc && w->sc[j].start + w->sc[j].len + 16 < at) j++;
+  while (j < w->nsc && bus_cpu_refresh_end_after(w->sc, w->nsc, j, w->sc[j].start + w->sc[j].len) + 16 < at) j++;   /* a write's synchronization waits out the refresh after it */
+  while (j > 0 && j < w->nsc && w->sc[j - 1].kind == 4 && w->sc[j - 1].start == w->sc[j].start) j--;   /* a DMA piece keeps the byte runs published with it */
   return j;
 }
 static unsigned cpu_address_clocks(const CoreSa1 *w, unsigned mem, int fetch, uint64_t at) {
@@ -183,7 +208,7 @@ static unsigned cpu_address_clocks(const CoreSa1 *w, unsigned mem, int fetch, ui
 /* SAMPLED: the S-CPU's class and the clocks of its cycle, from its last access that started by `at` (once per SA-1 instruction) */
 static void sampled_cpu(const CoreSa1 *w, uint64_t at, unsigned *cls, unsigned *clocks) {
   uint32_t addr = w->sc_mar; unsigned len = 0;
-  for (unsigned j = 0; j < w->nsc && w->sc[j].start <= at; j++) if (w->sc[j].sets) { addr = w->sc[j].addr; len = w->sc[j].len; }
+  for (unsigned j = 0; j < w->nsc && w->sc[j].start <= at; j++) if (w->sc[j].sets) { addr = bus_cpu_cycle_end_addr(&w->sc[j]); len = w->sc[j].len; }
   *cls = bus_sa1_cpu_memory(w->bus, addr); *clocks = len;
 }
 static unsigned cycle_clocks(CoreSa1 *w, unsigned i, uint64_t at, unsigned scls, unsigned sclk, uint64_t limit) {
@@ -269,6 +294,14 @@ static void rec_add(CoreSa1 *w, uint8_t type, uint32_t addr) {
   if (w->nrec < CORE_SA1_MAX_CYCLES + 8) { w->rec[w->nrec].type = type; w->rec[w->nrec].addr = addr; }
   w->nrec++;
 }
+static int samples_i_before(uint8_t op);
+/* sa1_irq_poll_at_last_cycle: bsnes lastCycle() polls before the instruction's last cycle, so a write of the S-CPU landing after that cycle's start is not seen (the write may be
+ * applied ahead of the SA-1's clock: the state before it is kept) */
+static void early_poll(CoreSa1 *w, unsigned k) {
+  if (!w->poll_last || w->in_entry || w->npred == 0 || k + 1 != w->npred) return;
+  const unsigned ii = samples_i_before(w->cur_op) ? w->cur_ibefore : w->cpu->i;
+  w->early_poll = w->pre_time > access_start(w, k) ? sa1_dev_poll_from(w->pre_state, ii) : sa1_dev_poll(w->sa1, ii);
+}
 static uint8_t rec_read(void *mem, uint32_t a) {
   CoreSa1 *w = mem;
   a &= 0xffffffu;
@@ -277,6 +310,7 @@ static uint8_t rec_read(void *mem, uint32_t a) {
   const unsigned k = w->nrec;
   rec_add(w, CORE_ACC_READ, a);
   if (w->in_entry && k == 0) return 0;   /* the entry's read of PC: no value taken, no effect (interp816 drops it) */
+  early_poll(w, k);
   deliver(w, access_end(w, k));          /* the S-CPU's writes by the access's clock are seen */
   sa1_dev_set_clock(w->sa1, access_end(w, k));
   return sa1_dev_read(w->sa1, a);
@@ -287,11 +321,12 @@ static void rec_write(void *mem, uint32_t a, uint8_t v) {
   if (!w->stepping) { sa1_dev_write(w->sa1, a, v); return; }
   const unsigned k = w->nrec;
   rec_add(w, CORE_ACC_WRITE, a);
+  early_poll(w, k);
   deliver(w, access_end(w, k));
   sa1_dev_set_clock(w->sa1, access_end(w, k));   /* a register write is stamped with its cycle's end (the clock a DMA starts at, a line change is announced at) */
   sa1_dev_write(w->sa1, a, v);
 }
-static void rec_idle(void *mem) { CoreSa1 *w = mem; if (w->stepping) rec_add(w, CORE_ACC_IDLE, 0); }
+static void rec_idle(void *mem) { CoreSa1 *w = mem; if (w->stepping) { early_poll(w, w->nrec); rec_add(w, CORE_ACC_IDLE, 0); } }
 static bool rec_peek(void *ctx, uint32_t a, uint8_t *out) { const CoreSa1 *w = ctx; return sa1_dev_peek(w->sa1, a, out); }
 
 /* ---- the unit: kind data is the cycle list; edges: the step rows over the real lengths ---- */
@@ -478,7 +513,7 @@ static int step(CoreSa1 *w, uint64_t limit) {
   /* 2. run it on the recording bus; every access at its clock */
   const int i_before = c->i;
   const uint32_t pc0 = ((uint32_t)c->k << 16) | c->pc;
-  w->step_start = now; w->nrec = 0; w->unrecorded = 0; w->stepping = 1;
+  w->step_start = now; w->nrec = 0; w->unrecorded = 0; w->stepping = 1; w->early_poll = -1; w->cur_op = entry ? 0 : (uint8_t)(key & 0xff); w->cur_ibefore = (uint8_t)i_before;
   interp816_runOpcode(c);
   w->stepping = 0;
   int ok;
@@ -509,7 +544,7 @@ static int step(CoreSa1 *w, uint64_t limit) {
   /* 3. the poll at the last cycle's start, with the I flag from before SEI CLI PLP REP SEP change it; an entry does not poll */
   if (entry) { w->pending = 0; w->polled = 1; }
   else {
-    w->pending = sa1_dev_poll(sa1, samples_i_before(op0) ? i_before : c->i);
+    w->pending = w->early_poll >= 0 ? (uint8_t)w->early_poll : sa1_dev_poll(sa1, samples_i_before(op0) ? i_before : c->i);
     w->polled = 1;
   }
   (void)last_start;
@@ -563,7 +598,9 @@ static uint64_t horizon(const CoreSa1 *w, uint64_t end) {
 }
 uint8_t core_sa1_cpu_read(CoreSa1 *w, uint32_t a24, uint8_t open_bus, uint64_t t) {
   w->accesses++;
+  w->access_at = t;
   run_to(w, t);
+  w->access_at = 0;
   deliver(w, t);                  /* the S-CPU reads what it wrote before: its writes by t apply now even when the SA-1 is not there yet (writes_early) */
   sa1_dev_set_clock(w->sa1, t);
   const uint8_t v = sa1_cpu_read(w->sa1, (uint8_t)(a24 >> 16), (uint16_t)a24, open_bus);
@@ -598,13 +635,14 @@ uint64_t core_sa1_catch_up(CoreSa1 *w, uint64_t target) {
   return end;
 }
 
-static void op_reset(QmParticipant *p) { CoreSa1 *w = (CoreSa1 *)p; sa1_reset(w->sa1); w->pending = 0; w->polled = 0; w->release_at = 0; memset(&w->tm, 0, sizeof w->tm); }
+static void op_reset(QmParticipant *p) { CoreSa1 *w = (CoreSa1 *)p; sa1_reset(w->sa1); w->pending = 0; w->polled = 0; w->pre_time = 0; w->release_at = 0; memset(&w->tm, 0, sizeof w->tm); }
 /* The leaf's state is in the cart's block (the board saves the cart: cart_saveload -> sa1_saveload); here the wrapper's own: the step's poll, the
  * timing state, the S-CPU's cycles the SA-1 has not passed yet (the cursor restarts at the S-CPU's restored log end), the posting clock, and what
  * the behavior variant keeps (sa1_dev_saveload). */
 static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) {
   CoreSa1 *w = (CoreSa1 *)p;
   sli->func(sli, &w->pending, sizeof w->pending); sli->func(sli, &w->polled, sizeof w->polled);
+  sli->func(sli, &w->pre_state, sizeof w->pre_state); sli->func(sli, &w->pre_time, sizeof w->pre_time);
   sli->func(sli, &w->tm, sizeof w->tm);
   sli->func(sli, &w->last_addr, sizeof w->last_addr); sli->func(sli, &w->posted, sizeof w->posted); sli->func(sli, &w->fed, sizeof w->fed);
   sli->func(sli, &w->release_at, sizeof w->release_at);
@@ -661,6 +699,8 @@ int core_sa1_init_pair(CoreSa1 *w, Sa1 *sa1, CoreLog *cpu_log, const ShapeModel 
   if (sa1_insn_register() || sa1_bus_timing_register() || sa1_bus_timing_register_mesence()) { core_fail("SA-1: shape table registration failed"); return 0; }
   sa1_dev_select_behavior(sa1, br);
   sa1_dev_set_hcr_at_read(sa1, shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_hcr_at_read);
+  sa1_dev_set_vector_override_bank0_only(sa1, shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_vector_override_bank0_only);
+  w->poll_last = shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_irq_poll_at_last_cycle;
   sa1_dev_set_iram_protect(sa1, shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_iram_protect);   /* the behavior axis' model's rule */
   w->cpu = sa1_dev_cpu(sa1);
   w->cpu->mem = w; w->cpu->read = rec_read; w->cpu->write = rec_write; w->cpu->idle = rec_idle;

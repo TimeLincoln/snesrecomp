@@ -119,6 +119,12 @@ typedef struct ShapeScpuPoints {
   /* irq_lock: a $4200 write locks the interrupt test until the next cycle has run: written by an instruction's next-to-last cycle, that instruction
    * takes no interrupt (the ones it would take wait for the next); 0: no lock */
   uint8_t irq_lock; const char *irq_lock_source;
+  /* a $4211 read in an instruction's last cycle (bsnes v115 cpu/irq.cpp:63-68, 89-94): 1 = withdraws the pending interrupt even when the cycle's start had sampled it (the board's rule, held for the other engines); 0 = an interrupt due by the cycle's start is kept */
+  uint8_t timeup_withdraws_sampled; const char *timeup_withdraws_sampled_source;
+  /* a halt request's age counts from its own time even when a prefix of the unit was published past it (bsnes cpu/timing.cpp:76-85,161-193: the S-CPU's cycle sequence alone); 0 = from the prefix's end (QmUnit.age_from_due) */
+  uint8_t halt_age_from_due; const char *halt_age_from_due_source;
+  /* a standard pad reads two opposite D-pad directions pressed together as both released (bsnes sfc/controller/gamepad/gamepad.cpp:11-30); 0 = as pressed */
+  uint8_t pad_dpad_exclusive; const char *pad_dpad_exclusive_source;
   /* inidisp_oam_reset: a $2100 write (CPU or DMA) on line vdisp while the old value has force blank resets the OAM address to its base; 0: no reset */
   uint8_t inidisp_oam_reset; const char *inidisp_oam_reset_source;
   /* an H-IRQ whose match falls past the end of the 1360-clock line (HTIME 339): matched on line irq_short_end_line (the next) at its start +
@@ -172,6 +178,14 @@ typedef struct ShapeScpuPoints {
   uint8_t apu_echo_int16; const char *apu_echo_int16_source;
   /* the SA-1 timer's HCR / VCR latch ($2302 read): 1 = the counters at the read's cycle inside the instruction (bsnes v115 sa1/io.cpp:44-49); 0 = at the instruction's start (the leaf's own, held) */
   uint8_t sa1_hcr_at_read; const char *sa1_hcr_at_read_source;
+  /* the SA-1's interrupt poll (bsnes v115 sa1/sa1.cpp:57-82 lastCycle()): 1 = with the registers as they are at the start of the instruction's last cycle (a write of the S-CPU landing later waits an instruction); 0 = after the instruction (held) */
+  uint8_t sa1_irq_poll_at_last_cycle; const char *sa1_irq_poll_at_last_cycle_source;
+  uint8_t sa1_vector_override_bank0_only; const char *sa1_vector_override_bank0_only_source;
+  /* a DMA / HDMA transfer's A-bus address (bsnes v115 cpu/dma.cpp:97, 152, 162, 166: cpu.r.mar = addressA) is the S-CPU address the SA-1's ROM conflict test reads (sa1/rom.cpp:1-7): 1 = the DMA publishes each byte's
+   * address to the SA-1 wrapper; 0 = the DMA entries carry none (held for the other engines) */
+  uint8_t dma_sets_mar; const char *dma_sets_mar_source;
+  /* a DMA / HDMA halt landing while the S-CPU waits (WAI, STP): 1 = its tail rounds to the wait cycle's length (bsnes cpu/timing.cpp:178-181, clockCount of instructionWait's idle()); 0 = to the instruction fetch at the PC */
+  uint8_t dma_preempts_wait_cycle; const char *dma_preempts_wait_cycle_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {

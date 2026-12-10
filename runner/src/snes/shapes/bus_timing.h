@@ -73,7 +73,14 @@ unsigned bus_sa1_cpu_memory(const Sa1BusTiming *t, uint32_t cpu_addr);
 unsigned bus_sa1_clocks(const Sa1BusTiming *t, unsigned memory, int accurate, int fetch, int fetch_miss);
 /* The bsnes conflict model over a list of S-CPU cycles. kind: 0 a read (synchronizes `lead` clocks before its end), 1 a write or an internal cycle (at its end), 2 a DMA byte
  * (at 4 and 8). `sets`: the cycle sets the address (internal cycles, refresh and DMA overhead do not). A kind 1 cycle that sets nothing (an internal cycle, a refresh) does not synchronize; kind 3 is a synchronization with no length (a scanline start). */
-typedef struct BusCpuCycle { uint64_t start; uint32_t len; uint32_t addr; uint8_t kind; uint8_t sets; } BusCpuCycle;
+/* kind 4: a run of DMA bytes (ShapeScpuPoints.dma_sets_mar): `n` transfers of `slot` clocks on consecutive addresses, the first at start + off (cpu/dma.cpp:97: mar = the byte's A-bus address at its
+ * transfer's start; the transfer's two steps synchronize at +4 and +8, :64-69); addr: the first address, step: +1 / -1 / 0 (the low 16 bits move, the bank stays). It sets the address. align (n == 0): a synchronization at start + off, the end of the DMA's alignment step (cpu/timing.cpp:196-199 step(8 - dmaCounter()) is synchronized); tail: the piece it belongs to ends the DMA, whose tail step (cpu/timing.cpp:196-199, synchronized) ends with the piece. */
+typedef struct BusCpuCycle { uint64_t start; uint32_t len; uint32_t addr; uint8_t kind; uint8_t sets; int8_t step; uint8_t slot; uint32_t n; int32_t off; uint8_t tail, align, refresh, cut; } BusCpuCycle;
+static inline uint32_t bus_cpu_run_addr(const BusCpuCycle *c, uint32_t i) { return (c->addr & 0xff0000u) | ((c->addr + (uint32_t)((int32_t)c->step * (int32_t)i)) & 0xffffu); }
+/* the address a cycle leaves in the register (a run: its last byte's) */
+/* the end of the DRAM refresh that follows cycle j when it ends at `end` (line synchronizations may lie between), else `end` */
+uint64_t bus_cpu_refresh_end_after(const BusCpuCycle *c, unsigned n, unsigned j, uint64_t end);
+static inline uint32_t bus_cpu_cycle_end_addr(const BusCpuCycle *c) { return c->kind == 4 && c->n ? bus_cpu_run_addr(c, c->n - 1) : c->addr; }
 /* The S-CPU's last address as the SA-1 sees it at SA-1 time T: the address set by the first cycle whose synchronized step ends after T (kept from earlier cycles when it sets none). */
 uint32_t bus_sa1_cpu_address_at(const Sa1BusTiming *t, const BusCpuCycle *c, unsigned n, uint64_t T, uint32_t initial);
 /* SA-1 clocks of one access of `memory` starting at SA-1 time `at` (master clocks): the conflict-free cost plus a step per conflict test that finds the S-CPU's address in the same memory. */

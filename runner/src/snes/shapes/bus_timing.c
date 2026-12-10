@@ -183,14 +183,44 @@ int bus_sa1_entry_holds(const Sa1BusTiming *t, unsigned kind, unsigned memory, u
   return 0;
 }
 
+/* the end of the DRAM refresh that follows a cycle ending at `end` (line synchronizations, which have no length, may lie between), or `end` */
+uint64_t bus_cpu_refresh_end_after(const BusCpuCycle *c, unsigned n, unsigned j, uint64_t end) {
+  for (unsigned k = j + 1; k < n; k++) {
+    if (c[k].kind == 3) continue;
+    return c[k].refresh && c[k].start == end ? c[k].start + c[k].len : end;
+  }
+  return end;
+}
 uint32_t bus_sa1_cpu_address_at(const Sa1BusTiming *t, const BusCpuCycle *c, unsigned n, uint64_t T, uint32_t initial) {
   uint32_t mar = initial;
   for (unsigned j = 0; j < n; j++) {
+    if (c[j].kind == 4) {   /* a run of DMA bytes: the first synchronization after T is in the byte whose transfer (start .. +slot) contains T (or the first, before the run) */
+      const uint64_t s0 = c[j].start + (int64_t)c[j].off, end = s0 + (uint64_t)c[j].n * c[j].slot;
+      if (c[j].align) { if ((int64_t)c[j].start + (int64_t)c[j].off > (int64_t)T) return mar; continue; }   /* the DMA's alignment step ended: synchronized, the address still the old one */
+      if (c[j].n && T < end) return bus_cpu_run_addr(&c[j], T < s0 ? 0 : (uint32_t)((T - s0) / c[j].slot));
+      if (c[j].n) mar = bus_cpu_run_addr(&c[j], c[j].n - 1);
+      continue;
+    }
+    if (c[j].kind == 2 && j > 0 && c[j - 1].kind == 4 && c[j - 1].start == c[j].start) {   /* the piece of a DMA whose bytes are runs: they synchronize, not the piece; its tail step, when it ends the DMA */
+      const uint64_t tail_sync = bus_cpu_refresh_end_after(c, n, j, c[j].start + c[j].len);   /* a refresh in the tail step runs before its synchronization (cpu/timing.cpp:45-52, :80) */
+      if (c[j - 1].tail && tail_sync > T) return mar;
+      continue;
+    }
     if (c[j].sets) mar = c[j].addr;
-    if (c[j].kind == 3) { if (c[j].start > T) return mar; continue; }   /* a scanline start: cpu/timing.cpp:96-100 scanline() synchronizes the coprocessors (the cycle list's, no length) */
+    if (c[j].kind == 3) {   /* a scanline start: cpu/timing.cpp:96-100 scanline() synchronizes the coprocessors (the cycle list's, no length), from the tick that ends the line's last clock, inside the S-CPU step that charged the coprocessors its whole length (timing.cpp:18-24): the SA-1 may run to that step's end */
+      uint64_t reach = c[j].start;
+      if (j > 0 && c[j - 1].kind <= 1 && c[j - 1].start < c[j].start && c[j].start < c[j - 1].start + c[j - 1].len) {
+        const uint64_t end = c[j - 1].start + c[j - 1].len, mid = end - (c[j - 1].kind == 0 && !c[j - 1].cut ? t->conflict_cpu_sync_read_lead : 0);   /* a read is two steps (step<len-4,1>, step<4,0>); the others one */
+        reach = c[j].start <= mid ? mid : end;
+      }
+      if (reach > T) return mar;
+      continue;
+    }
     if (c[j].kind == 1 && !c[j].sets) continue;   /* an internal cycle (cpu/memory.cpp:1-7 idle(): step<6,0>) or a refresh does not synchronize: the SA-1 catches up over it at the next synchronized step */
     if (c[j].kind == 2) { if (c[j].start + 4 > T) return mar; if (c[j].start + 8 > T) return mar; continue; }
-    const uint64_t sync = c[j].kind == 0 ? c[j].start + c[j].len - t->conflict_cpu_sync_read_lead : c[j].start + c[j].len;
+    uint64_t sync = c[j].kind == 0 ? c[j].start + c[j].len - (c[j].cut ? 0u : t->conflict_cpu_sync_read_lead) : c[j].start + c[j].len;   /* a read cut at its access point synchronizes at the cut */
+    /* a write is one synchronized step (cpu/memory.cpp:46-62 step<N,1>) and a DRAM refresh that falls in a step runs inside it, before its synchronization (cpu/timing.cpp:45-52 then :80) */
+    if (c[j].kind == 1) sync = bus_cpu_refresh_end_after(c, n, j, sync);
     if (sync > T) return mar;
   }
   return mar;

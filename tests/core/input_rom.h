@@ -68,7 +68,13 @@ static uint8_t *input_rom_make(void) {
 }
 
 /* the runner's 12-bit pad word (B Y Select Start Up Down Left Right A X L R from bit 0) in the serial order (bit 15 = B): what the pad shifts out */
-static uint16_t input_rom_serial(uint16_t pad) { uint16_t w = 0; for (unsigned i = 0; i < 12; i++) if (pad >> i & 1) w |= (uint16_t)(0x8000u >> i); return w; }
+/* the model's row scpu.pad_dpad_exclusive (the test sets it from the model under test): a pad reads opposite D-pad directions pressed together as both released */
+static int input_rom_dpad_exclusive;
+static uint16_t input_rom_pad(uint16_t pad) {
+  if (input_rom_dpad_exclusive) { if ((pad & 0x30) == 0x30) pad &= (uint16_t)~0x30; if ((pad & 0xc0) == 0xc0) pad &= (uint16_t)~0xc0; }   /* bits 4-5 Up Down, 6-7 Left Right */
+  return pad;
+}
+static uint16_t input_rom_serial(uint16_t pad) { uint16_t w = 0; pad = input_rom_pad(pad); for (unsigned i = 0; i < 12; i++) if (pad >> i & 1) w |= (uint16_t)(0x8000u >> i); return w; }
 
 /* Field k's record (k from 0) in `wram` against the runner's input word `inputs` it ran with (`prev`: field k-1's, 0 for the first). Returns the
  * number of mismatching bytes; `why` (when not NULL, 160 bytes) names the first. */

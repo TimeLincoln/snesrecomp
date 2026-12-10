@@ -198,6 +198,12 @@ static const DevEmRule em_scpu_rules_bsnes[] = {
   EM_RULE_VALUE(SCPU_R_RESET_KEEPS_MEMORIES, 1, "reset_keeps_memories",
     "bsnes v115 ppu-fast/ppu.cpp:186-190 clears VRAM/CGRAM/objects only when !reset; dsp/dsp.cpp:49-65 soft_reset keeps the DSP RAM; "
     "smp/smp.cpp:40-51 keeps ARAM"),
+  EM_RULE_VALUE(SCPU_R_TIMEUP_SAMPLED, 0, "timeup_withdraws_sampled",
+    "bsnes v115 cpu/irq.cpp:89-94 lastCycle() runs before the last cycle's access and latches irqTransition into irqPending (irqTest consumes it); the $4211 read of that cycle (cpu/io.cpp:34 timeup(), irq.cpp:63-68) clears irqLine / irqTransition only afterwards, so the interrupt is still taken; gate irq.smc / blobs_irq field 6; inventory SCPU-07"),
+  EM_RULE_VALUE(SCPU_R_HALT_AGE_FROM_DUE, 1, "halt_age_from_due",
+    "bsnes v115 cpu/timing.cpp:76-85 sets hdmaPending at the step end where hcounter >= position and cpu/timing.cpp:161-193 dmaEdge serves it from the second cycle start after, both from the S-CPU cycle sequence alone: how the SA-1 synchronization splits the publication of an instruction does not enter; gate ooooo field 239; inventory SCPU-07 / SA1-14"),
+  EM_RULE_VALUE(SCPU_R_PAD_DPAD_EXCLUSIVE, 1, "pad_dpad_exclusive",
+    "bsnes v115 sfc/controller/gamepad/gamepad.cpp:11-30 Gamepad::data(): up & !down, down & !up, left & !right, right & !left (the D-pad physically prevents opposite directions); gate fzero field 1868"),
   EM_RULE_ROWS(SCPU_R_JOY, &em_scpu_joy_bsnes, 1, sizeof(EmJoyRec), "joy",
     "bsnes v115 sfc/cpu/timing.cpp:6-9,15 (joypadEdge when counter.cpu & 255 == 0; counter.cpu counts from power, cpu.cpp:111), "
     ":103-109 (autoJoypadCounter = 0 at line 0), :204-274 joypadEdge (non-fast path, configuration fastJoypadPolling false): on lines "
@@ -293,6 +299,12 @@ static const DevEmRule em_scpu_rules_fpga[] = {
     "fpga: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory MEM-01)"),
   EM_RULE_VALUE(SCPU_R_RESET_KEEPS_MEMORIES, 0, "reset_keeps_memories",
     "fpga: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory SCPU-35)"),
+  EM_RULE_VALUE(SCPU_R_TIMEUP_SAMPLED, 1, "timeup_withdraws_sampled",
+    "fpga: the flag read withdraws the pending interrupt (the board's current rule held)"),
+  EM_RULE_VALUE(SCPU_R_HALT_AGE_FROM_DUE, 0, "halt_age_from_due",
+    "fpga: the age counts from the end of the published prefix (the board's current rule, held)"),
+  EM_RULE_VALUE(SCPU_R_PAD_DPAD_EXCLUSIVE, 0, "pad_dpad_exclusive",
+    "fpga: the pad word is read as pressed (opposite directions both; held)"),
   EM_RULE_ROWS(SCPU_R_JOY, &em_scpu_joy_fpga, 1, sizeof(EmJoyRec), "joy",
     "fpga (moved unchanged from the S-CPU event/unit tables, the old core's values): start = first clock >= vblank line + 3 at 128 mod "
     "256 (snes.c:snes_autojoy_start, MesenCE autoReadClockStart), busy 4352 (17 x 256) only when enabled, edges every 256 from start + "
@@ -416,6 +428,12 @@ static const DevEmRule em_scpu_rules_mesence[] = {
     "mesence: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory MEM-01)"),
   EM_RULE_VALUE(SCPU_R_RESET_KEEPS_MEMORIES, 0, "reset_keeps_memories",
     "mesence: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory SCPU-35)"),
+  EM_RULE_VALUE(SCPU_R_TIMEUP_SAMPLED, 1, "timeup_withdraws_sampled",
+    "mesence: the flag read withdraws the pending interrupt (the board's current rule held)"),
+  EM_RULE_VALUE(SCPU_R_HALT_AGE_FROM_DUE, 0, "halt_age_from_due",
+    "mesence: the age counts from the end of the published prefix (the board's current rule, held)"),
+  EM_RULE_VALUE(SCPU_R_PAD_DPAD_EXCLUSIVE, 0, "pad_dpad_exclusive",
+    "mesence: the pad word is read as pressed (opposite directions both; held)"),
   EM_RULE_ROWS(SCPU_R_JOY, &em_scpu_joy_mesence, 1, sizeof(EmJoyRec), "joy",
     "MesenCE InternalRegisters.cpp:53-150 (moved unchanged from the S-CPU event/unit tables): busy (step 1 to step 34) 33 x 128 = 4224 "
     "clocks from the first multiple of 256 at or after the vblank line start + 130, only when enabled; :82-108 strobe down at step 2 "

@@ -46,6 +46,11 @@ static const DevEmRule em_dma_rules_bsnes[] = {
     "bsnes v115 cpu/timing.cpp:53,170-183, cpu/dma.cpp:35-41,52-55,64-69",
     "bsnes v115 (k_bsnes_dma_native): HDMA inside a DMA lands with no request age and runs with no alignment (was min_age 1 / 16 and "
     "nested align 8, the newer tree's)"),
+  EM_RULE_VALUE(DMA_R_SETS_MAR, 1, "dma.sets_mar",
+    "bsnes v115 cpu/dma.cpp:97 Channel::transfer sets cpu.r.mar = addressA before every byte's readA / writeA (HDMA: :152, :162, :166 hdmaReload, and the same transfer for each byte); sa1/rom.cpp:1-7 ROM::conflict() tests cpu.r.mar; inventory SA1-13"),
+  EM_RULE_VALUE(DMA_R_PREEMPTS_WAIT_CYCLE, 1, "dma.preempts_wait_cycle",
+    "bsnes v115 cpu/timing.cpp:178-181 step(status.clockCount - counter.dma % status.clockCount): clockCount is the cycle the halt preempts; instructionWait (wdc65816/instructions-other.cpp:74-80) runs idle() (clockCount 6, cpu/memory.cpp:1-7) for every wait cycle; inventory SCPU-15 / REF-08; gate ooooo field 208"),
+
 };
 
 static const DevEmRule em_refresh_rules_bsnes[] = {
@@ -114,6 +119,11 @@ static const DevEmRule em_sa1_rules_bsnes[] = {
   EM_RULE_VALUE(SA1_R_HCR_AT_READ, 1, "sa1_hcr_at_read",
     "bsnes v115 sa1/io.cpp:44-49 (HCR read latches status.hcounter), sa1/memory.cpp read(): the cycle's step() runs before readIOSA1; "
     "inventory SA1-12"),
+  EM_RULE_VALUE(SA1_R_IRQ_POLL_AT_LAST_CYCLE, 1, "sa1_irq_poll_at_last_cycle",
+    "bsnes v115 sa1/sa1.cpp:57-82 lastCycle() sets interruptPending from the registers as they are when the instruction's last cycle starts (the wdc65816 instructions call "
+    "lastCycle() before the last read / write / idle); sa1.cpp:35-39 main() takes it before the next instruction"),
+  EM_RULE_VALUE(SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, 1, "sa1_vector_override_bank0_only",
+    "bsnes v115 sa1/rom.cpp:18-26 readCPU() overrides only the translated address $7fea-$7fef ('00:ffe0-ffef'); the bus mask 0x408000 (rom.cpp:16-17) translates banks $80-$bf to $2xxxxx, so a bank $80 read is ROM"),
 };
 
 static const DevExecUnit em_dma_unit_bsnes = { EM_DEV_DMA, "bsnes", NULL, em_dma_rules_bsnes, sizeof em_dma_rules_bsnes / sizeof em_dma_rules_bsnes[0], NULL };
@@ -130,6 +140,11 @@ static const DevEmRule em_dma_rules_fpga[] = {
   EM_RULE_NONE_N(DMA_R_NATIVE_HDMA, "dma.native_hdma: none",
     "fpga: its own scpu DMA table rows (scpu_dma_shapes.c build_fpga), unchanged",
     "fpga: its own scpu DMA table rows (scpu_dma_shapes.c build_fpga), unchanged"),
+  EM_RULE_VALUE(DMA_R_SETS_MAR, 0, "dma.sets_mar",
+    "fpga: no DMA address reaches the coprocessor's conflict model (its own conflict model; held)"),
+  EM_RULE_VALUE(DMA_R_PREEMPTS_WAIT_CYCLE, 0, "dma.preempts_wait_cycle",
+    "fpga: a halt landing in a wait cycle rounds its tail to the instruction fetch at the PC (held; inventory SCPU-15)"),
+
 };
 
 static const DevEmRule em_refresh_rules_fpga[] = {
@@ -185,6 +200,10 @@ static const DevEmRule em_sa1_rules_fpga[] = {
     "fpga: SNES_MiSTer rtl/SA1.vhd:629-630 gates the I-RAM write by the write-protect bit of its 256-byte page (the leaf's rule, held)"),
   EM_RULE_VALUE(SA1_R_HCR_AT_READ, 0, "sa1_hcr_at_read",
     "fpga: held (no SA-1 measurement)"),
+  EM_RULE_VALUE(SA1_R_IRQ_POLL_AT_LAST_CYCLE, 0, "sa1_irq_poll_at_last_cycle",
+    "fpga: held (the poll after the instruction, with the registers its writes left)"),
+  EM_RULE_VALUE(SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, 0, "sa1_vector_override_bank0_only",
+    "fpga: held (banks $00 and $80 both)"),
 };
 
 static const DevExecUnit em_dma_unit_fpga = { EM_DEV_DMA, "fpga", NULL, em_dma_rules_fpga, sizeof em_dma_rules_fpga / sizeof em_dma_rules_fpga[0], NULL };
@@ -201,6 +220,11 @@ static const DevEmRule em_dma_rules_mesence[] = {
   EM_RULE_NONE_N(DMA_R_NATIVE_HDMA, "dma.native_hdma: none",
     "mesence: its own scpu DMA table rows (scpu_dma_shapes.c build_mesence), unchanged",
     "mesence: its own scpu DMA table rows (scpu_dma_shapes.c build_mesence), unchanged"),
+  EM_RULE_VALUE(DMA_R_SETS_MAR, 0, "dma.sets_mar",
+    "mesence: no DMA address reaches the coprocessor's conflict model (its own conflict model; held)"),
+  EM_RULE_VALUE(DMA_R_PREEMPTS_WAIT_CYCLE, 0, "dma.preempts_wait_cycle",
+    "mesence: a halt landing in a wait cycle rounds its tail to the instruction fetch at the PC (held; inventory SCPU-15)"),
+
 };
 
 static const DevEmRule em_refresh_rules_mesence[] = {
@@ -260,6 +284,10 @@ static const DevEmRule em_sa1_rules_mesence[] = {
     "page is dropped (the leaf's rule, held)"),
   EM_RULE_VALUE(SA1_R_HCR_AT_READ, 0, "sa1_hcr_at_read",
     "mesence: held (the counters of the instruction's start, the leaf's own)"),
+  EM_RULE_VALUE(SA1_R_IRQ_POLL_AT_LAST_CYCLE, 0, "sa1_irq_poll_at_last_cycle",
+    "mesence: held (the poll after the instruction, with the registers its writes left)"),
+  EM_RULE_VALUE(SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, 0, "sa1_vector_override_bank0_only",
+    "mesence: held (banks $00 and $80 both)"),
 };
 
 static const DevExecUnit em_dma_unit_mesence = { EM_DEV_DMA, "mesence", NULL, em_dma_rules_mesence, sizeof em_dma_rules_mesence / sizeof em_dma_rules_mesence[0], NULL };

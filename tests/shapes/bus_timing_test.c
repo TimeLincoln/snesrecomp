@@ -222,6 +222,35 @@ static void test_sa1_bsnes(void) {
   expect(accesses > 20000 && conflicts > 3000, "the random cases reach conflicts");
 }
 
+/* the synchronization points of the bsnes S-CPU (cpu/timing.cpp, cpu/memory.cpp): a DRAM refresh in a write's step runs before its synchronization; a scanline start synchronizes
+ * with the whole step it falls in charged; a read cut at its access point synchronizes there. The address (ROM 0x008046 / WRAM 0x7f8000) the SA-1's test at T sees: */
+static void test_sa1_sync_points(void) {
+  const Sa1BusTiming *t = sa1_bus_timing(SHAPE_REF_BSNES);
+  const uint32_t ROM = 0x008046u, WR = 0x7f8000u;
+  {   /* a write (8) then its refresh (40): the synchronization is after the refresh, so a test inside them sees the write's address */
+    BusCpuCycle c[3] = { { .start = 100, .len = 8, .addr = WR, .kind = 1, .sets = 1 }, { .start = 108, .len = 40, .addr = WR, .kind = 1, .refresh = 1 }, { .start = 160, .len = 8, .addr = ROM, .kind = 0, .sets = 1 } };
+    expect(bus_sa1_cpu_address_at(t, c, 3, 112, 0x108000u) == WR, "a refresh in a write's step: the test inside it sees the write's address");
+    expect(bus_sa1_cpu_address_at(t, c, 3, 140, 0x108000u) == WR, "a refresh in a write's step: the test inside the refresh sees the write's address");
+  }
+  {   /* a read (6: step 2 + step 4) in which a line starts at its first step's end: the test at that clock moves to the next synchronization */
+    BusCpuCycle c[4] = { { .start = 100, .len = 6, .addr = 0x002140u, .kind = 0, .sets = 1 }, { .start = 102, .len = 0, .kind = 3 }, { .start = 106, .len = 8, .addr = ROM, .kind = 0, .sets = 1 }, { .start = 114, .len = 8, .addr = ROM, .kind = 0, .sets = 1 } };
+    expect(bus_sa1_cpu_address_at(t, c, 4, 102, 0x108000u) == ROM, "a line at a step's end: its synchronization does not serve a test at that clock");
+  }
+  {   /* a line that falls inside the step of an internal cycle (6, one step): the SA-1 may run to the step's end */
+    BusCpuCycle c[4] = { { .start = 100, .len = 8, .addr = WR, .kind = 1, .sets = 1 }, { .start = 108, .len = 6, .addr = WR, .kind = 1 }, { .start = 110, .len = 0, .kind = 3 }, { .start = 114, .len = 8, .addr = ROM, .kind = 0, .sets = 1 } };
+    expect(bus_sa1_cpu_address_at(t, c, 4, 112, 0x108000u) == WR, "a line inside a step: the test before the step's end sees the address before the next cycle");
+  }
+  {   /* a DMA's tail step (synchronized) with a refresh inside it: the synchronization is after the refresh */
+    BusCpuCycle c[4] = { { .start = 100, .len = 16, .addr = WR, .kind = 4, .sets = 1, .n = 2, .slot = 8, .off = -4, .tail = 1 }, { .start = 100, .len = 18, .addr = WR, .kind = 2 },
+                         { .start = 118, .len = 40, .addr = WR, .kind = 1, .refresh = 1 }, { .start = 158, .len = 8, .addr = ROM, .kind = 0, .sets = 1 } };
+    expect(bus_sa1_cpu_address_at(t, c, 4, 120, 0x108000u) == WR, "a refresh in a DMA's tail step: the test inside it sees the DMA's address");
+  }
+  {   /* a read cut at its access point (the S-CPU's read in progress): the synchronization is at the cut, the address its own */
+    BusCpuCycle c[3] = { { .start = 100, .len = 8, .addr = 0x108000u, .kind = 0, .sets = 1 }, { .start = 108, .len = 2, .addr = WR, .kind = 0, .sets = 1, .cut = 1 }, { .start = 110, .len = 8, .addr = ROM, .kind = 0, .sets = 1 } };
+    expect(bus_sa1_cpu_address_at(t, c, 3, 109, 0x108000u) == WR, "a cut read synchronizes at its cut");
+  }
+}
+
 int main(int argc, char **argv) {
   if (argc > 1 && !strcmp(argv[1], "dump")) { dump(); return 0; }
   const ShapeRef ref = getenv("SNESRECOMP_TIMING_REF") && !strcmp(getenv("SNESRECOMP_TIMING_REF"), "fpga") ? SHAPE_REF_FPGA : SHAPE_REF_BSNES;
@@ -231,6 +260,7 @@ int main(int argc, char **argv) {
   test_sa1_windows(ref);
   test_sa1_slots(ref);
   test_sa1_bsnes();
+  test_sa1_sync_points();
   device_shape_registry_clear();
   expect(scpu_bus_timing_register() == 0 && sa1_bus_timing_register() == 0, "register bus tables");
   const QmShapeTable *a = device_shape_find("scpu", ref, QM_SHAPE_BUS), *b = device_shape_find("sa1", ref, QM_SHAPE_BUS);

@@ -132,6 +132,9 @@ static void beh_fill_model(ShapeModel *m, BehView *v) {
   VAL(sc, SCPU_R_TIMEUP_KEEP); x->timeup_keep_len = (uint8_t)r->value; x->timeup_keep_source = r->cite;
   U8(sc, SCPU_R_WRIO_LATCH, wrio_latch);
   U8(sc, SCPU_R_IRQ_LOCK, irq_lock);
+  U8(sc, SCPU_R_TIMEUP_SAMPLED, timeup_withdraws_sampled);
+  U8(sc, SCPU_R_HALT_AGE_FROM_DUE, halt_age_from_due);
+  U8(sc, SCPU_R_PAD_DPAD_EXCLUSIVE, pad_dpad_exclusive);
   VAL(sc, SCPU_R_IRQ_SHORT_END); x->irq_short_end_due = (int16_t)r->value; x->irq_short_end_line = (uint16_t)(r->value >> 16); SRC(irq_short_end);
   U8(sc, SCPU_R_SRAM_POWER, sram_power);
   U8(sc, SCPU_R_RESET_KEEPS_MEMORIES, reset_keeps_memories);
@@ -144,6 +147,8 @@ static void beh_fill_model(ShapeModel *m, BehView *v) {
   }
   VAL(sc, SCPU_R_HALTS_IN_CYCLE); m->halts_in_cycle = (uint64_t)r->value; m->halts_in_cycle_source = r->cite;
   VAL(sc, SCPU_R_HALTS_AFTER_SAMPLE); m->halts_after_sample = (uint64_t)r->value; m->halts_after_sample_source = r->cite;
+  U8(dm, DMA_R_SETS_MAR, dma_sets_mar);
+  U8(dm, DMA_R_PREEMPTS_WAIT_CYCLE, dma_preempts_wait_cycle);
   U8(rf, REFRESH_R_BEFORE_DMA, refresh_before_dma);
   U8(rf, REFRESH_R_BEFORE_WRITE, refresh_before_write);
   U8(pp, PPU_R_INIDISP_OAM_RESET, inidisp_oam_reset);
@@ -164,6 +169,8 @@ static void beh_fill_model(ShapeModel *m, BehView *v) {
   U8(ap, APU_R_ECHO_INT16, apu_echo_int16);
   U8(s1, SA1_R_IRAM_PROTECT, sa1_iram_protect);
   U8(s1, SA1_R_HCR_AT_READ, sa1_hcr_at_read);
+  U8(s1, SA1_R_IRQ_POLL_AT_LAST_CYCLE, sa1_irq_poll_at_last_cycle);
+  U8(s1, SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, sa1_vector_override_bank0_only);
 #undef U8
 #undef SRC
 #undef VAL

@@ -220,6 +220,10 @@ struct Ppu {
   uint8_t scrollPrev;
   uint8_t scrollPrev2;
   uint8_t mosaicStartLine;
+  uint8_t mosaicCounter;   /* bsnes ppu-fast io.mosaic.counter (sfc/ppu-fast/ppu.cpp:90-96, io.cpp:251-260) */
+  uint8_t mosaicWasOn;     /* a layer's mosaic was on at the line before */
+  int8_t mosaicOff;        /* size - counter of the line last taken: the lines a mosaic block has already run (negative: a size cut below the counter) */
+  uint16_t mosaicLine;     /* the line mosaicCounter is current for (0: before line 1) */
   uint8_t m7prev;
   // mode 7 internal
   int32_t m7startX;
@@ -771,7 +775,8 @@ typedef struct PpuRollbackResidue {
   uint16_t vramPointer, vramReadBuffer;
   uint8_t vramIncrementOnHigh, vramRemapMode, vramIncrement;
   uint8_t cgramPointer, cgramSecondWrite, cgramBuffer;
-  uint8_t scrollPrev, scrollPrev2, m7prev, mosaicStartLine;
+  uint8_t scrollPrev, scrollPrev2, m7prev, mosaicStartLine, mosaicCounter, mosaicOff, mosaicWasOn;
+  uint16_t mosaicLine;
   int32_t m7startX, m7startY;
   uint16_t hCount, vCount;
   uint8_t hCountSecond, vCountSecond, countersLatched;

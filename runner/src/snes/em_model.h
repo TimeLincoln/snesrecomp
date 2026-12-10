@@ -43,14 +43,14 @@ enum { SCPU_R_SEQ_PROBE = 1, SCPU_R_EXTRAS = 2, SCPU_R_IDLE_IRQ_EXTRA = 3, SCPU_
 /* The S-CPU's points in time against the beam and its register rules (moved from ShapeScpuPoints, refactor/em-neutral2; scalar rows are packed with the EM_P* macros below). */
 enum { SCPU_R_NMI_SEEN = 0x400, SCPU_R_JOY = 0x401, SCPU_R_READ_SAMPLE = 0x402, SCPU_R_RDNMI = 0x403, SCPU_R_POWER_REGS = 0x404, SCPU_R_OPEN_BUS = 0x405, SCPU_R_TIMEUP_KEEP = 0x406,
        SCPU_R_WRIO_LATCH = 0x407, SCPU_R_IRQ_LOCK = 0x408, SCPU_R_IRQ_SHORT_END = 0x409, SCPU_R_RESET_ENTRY = 0x40a, SCPU_R_HALTS_IN_CYCLE = 0x40b, SCPU_R_HALTS_AFTER_SAMPLE = 0x40c,
-       SCPU_R_SRAM_POWER = 0x40d, SCPU_R_RESET_KEEPS_MEMORIES = 0x40e, SCPU_R_BEH_END = 0x500 };
+       SCPU_R_SRAM_POWER = 0x40d, SCPU_R_RESET_KEEPS_MEMORIES = 0x40e, SCPU_R_TIMEUP_SAMPLED = 0x40f, SCPU_R_HALT_AGE_FROM_DUE = 0x410, SCPU_R_PAD_DPAD_EXCLUSIVE = 0x411, SCPU_R_BEH_END = 0x500 };
 /* the other devices' behavior rows (ids distinct within the device) */
-enum { DMA_R_NATIVE_GENERAL = 1, DMA_R_NATIVE_HDMA = 2 };
+enum { DMA_R_NATIVE_GENERAL = 1, DMA_R_NATIVE_HDMA = 2, DMA_R_SETS_MAR = 3, DMA_R_PREEMPTS_WAIT_CYCLE = 4 };
 enum { REFRESH_R_BEFORE_DMA = 1, REFRESH_R_BEFORE_WRITE = 2 };
 enum { PPU_R_INIDISP_OAM_RESET = 1, PPU_R_INTERLACE_LINE = 2, PPU_R_ACCESS_RULE = 3, PPU_R_POWER_INIDISP = 4, PPU_R_HDMA_VRAM_BLOCK = 5, PPU_R_FIELD_POWER = 6, PPU_R_POWER_OAM_Y = 7,
        PPU_R_CGRAM_15BIT = 8, PPU_R_VRAM_READ_GATE = 9 };
 enum { APU_R_F1_DRAIN = 1, APU_R_POWER_SP = 2, APU_R_POWER_FLG = 3, APU_R_POWER_PSW = 4, APU_R_TIMER2_QUIRK = 5, APU_R_DSP_LEAD = 6, APU_R_ECHO_INT16 = 7 };
-enum { SA1_R_IRAM_PROTECT = 1, SA1_R_HCR_AT_READ = 2 };
+enum { SA1_R_IRAM_PROTECT = 1, SA1_R_HCR_AT_READ = 2, SA1_R_IRQ_POLL_AT_LAST_CYCLE = 3, SA1_R_VECTOR_OVERRIDE_BANK0_ONLY = 4 };
 /* Packing of the scalar rows that give several numbers (a row's value is one int64): two bytes, four bytes, the register power-on contents, the short-line H-IRQ rule. */
 #define EM_P2(a, b) ((int64_t)((uint64_t)(uint8_t)(a) | (uint64_t)(uint8_t)(b) << 8))
 #define EM_P4(a, b, c, d) ((int64_t)((uint64_t)(uint8_t)(a) | (uint64_t)(uint8_t)(b) << 8 | (uint64_t)(uint8_t)(c) << 16 | (uint64_t)(uint8_t)(d) << 24))
@@ -131,10 +131,20 @@ static inline const EmModelDev *em_model_device(EmDevice d) {
     EM_ROW(SCPU_R_HALTS_AFTER_SAMPLE, EM_RK_VALUE, "halts_after_sample", "the halt kinds that run at a cycle start after that cycle's interrupt sample"),
     EM_ROW(SCPU_R_SRAM_POWER, EM_RK_VALUE, "sram_power", "the byte cartridge battery RAM holds before a save is loaded"),
     EM_ROW(SCPU_R_RESET_KEEPS_MEMORIES, EM_RK_VALUE, "reset_keeps_memories", "whether a soft reset keeps the PPU's and the APU's memories"),
+    { SCPU_R_TIMEUP_SAMPLED, EM_RK_VALUE, "timeup_withdraws_sampled", "whether a read of the IRQ flag in an instruction's last cycle withdraws an interrupt that cycle's start had already sampled",
+      "irq_read_sampled", "tests/core/em_cases/irq_read_sampled/golden.dig" },
+    { SCPU_R_HALT_AGE_FROM_DUE, EM_RK_VALUE, "halt_age_from_due", "whether a halt request's age (the cycles that must pass before its edge) counts from the request's own time even when a prefix of the instruction's unit was published past that time (the SA-1 wrapper publishes up to an I-RAM access)",
+      "halt_age_prefix", "tests/core/em_cases/halt_age_prefix/golden.dig" },
+    { SCPU_R_PAD_DPAD_EXCLUSIVE, EM_RK_VALUE, "pad_dpad_exclusive", "whether a standard pad reads two opposite D-pad directions pressed together as both released",
+      "pad_dpad", "tests/core/em_cases/pad_dpad/golden.dig" },
   };
   static const EmRowDef dma_rows[] = {
     EM_ROW(DMA_R_NATIVE_GENERAL, EM_RK_ROWS, "dma.native_general", "the S-CPU general DMA's placement rules: where its requests land, nested requests, same-edge requests, the family rules"),
     EM_ROW(DMA_R_NATIVE_HDMA, EM_RK_ROWS, "dma.native_hdma", "the S-CPU HDMA's placement rules: where its requests land, nested requests, same-edge requests"),
+    { DMA_R_SETS_MAR, EM_RK_VALUE, "dma.sets_mar", "whether each DMA / HDMA transfer puts its A-bus address on the S-CPU's last-address register, which a coprocessor's ROM conflict test reads",
+      "sa1_dma_mar", "tests/core/em_cases/sa1_dma_mar/golden.dig" },
+    { DMA_R_PREEMPTS_WAIT_CYCLE, EM_RK_VALUE, "dma.preempts_wait_cycle", "whether a DMA / HDMA halt landing while the S-CPU waits (WAI, STP) rounds its tail to the wait cycle's length instead of the length of the instruction fetch that would come next",
+      "dma_wait_cycle", "tests/core/em_cases/dma_wait_cycle/golden.dig" },
   };
   static const EmRowDef refresh_rows[] = {
     EM_ROW(REFRESH_R_BEFORE_DMA, EM_RK_VALUE, "refresh_before_dma", "the order of a refresh and a general DMA that land at the same cycle"),
@@ -163,6 +173,10 @@ static inline const EmModelDev *em_model_device(EmDevice d) {
   static const EmRowDef sa1_rows[] = {
     EM_ROW(SA1_R_IRAM_PROTECT, EM_RK_VALUE, "sa1_iram_protect", "whether the I-RAM write-protect registers gate writes"),
     EM_ROW(SA1_R_HCR_AT_READ, EM_RK_VALUE, "sa1_hcr_at_read", "whether the SA-1 timer's counters are latched at the read's cycle inside the instruction or at the instruction's start"),
+    { SA1_R_IRQ_POLL_AT_LAST_CYCLE, EM_RK_VALUE, "sa1_irq_poll_at_last_cycle", "whether the SA-1 polls its interrupt conditions at the start of the instruction's last cycle (an S-CPU write landing later waits an instruction) or after the instruction",
+      "sa1_irq_poll", "tests/core/em_cases/sa1_irq_poll/golden.dig" },
+    { SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, EM_RK_VALUE, "sa1_vector_override_bank0_only", "whether the SA-1's S-CPU NMI / IRQ vector registers replace the vector bytes only in bank $00 or also in the mirror bank $80",
+      "sa1_vector_override", "tests/core/em_cases/sa1_vector_override/golden.dig" },
   };
   static const EmModelDev scpu = { EM_DEV_SCPU, scpu_rows, sizeof scpu_rows / sizeof scpu_rows[0] };
   static const EmModelDev dma = { EM_DEV_DMA, dma_rows, sizeof dma_rows / sizeof dma_rows[0] };

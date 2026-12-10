@@ -269,7 +269,13 @@ static uint8_t read_timeup(CoreBoard *b, uint64_t t) {
   if (up && t < last + xp(b)->timeup_keep_len) return (uint8_t)(1u << 7 | (b->mdr & 0x7f));
   if (up) {   /* the read returns the flag and clears it (SCPU_E_TIMEUP_CLEAR_READ): the line goes down, a pending event is withdrawn */
     b->timeup_cleared = t + ev_due(b, SCPU_E_TIMEUP_CLEAR_READ);
-    cancel_irq_range(b, 0, b->timeup_cleared);   /* the events whose flag is up; later matches stay */
+    /* timeup_withdraws_sampled 0 (bsnes): the last cycle's interrupt test ran before this read (its start is `t` less the read's point): an event due by then is already taken */
+    const int sampled = !xp(b)->timeup_withdraws_sampled && b->scpu && core_scpu_access_is_last(b->scpu);
+    const uint64_t cycle_start = t - read_point(b, 0x4211);
+    for (unsigned i = 0; i < 4; i++) {
+      if (!b->irq[i].busy || b->irq[i].rise > b->timeup_cleared || (sampled && b->irq[i].e.irq.ev.due <= cycle_start)) continue;
+      if (core_sched_cancel(b->sched, &b->irq[i].e.irq.ev)) { b->irq[i].busy = 0; for (unsigned k = 0; k < 8; k++) if (b->rise[k] == b->irq[i].rise) b->rise[k] = 0; }
+    }   /* the events whose flag is up; later matches stay */
     b->scpu->cpu->irqWanted = b->chip_irq;   /* the SA-1's line stays */
   }
   return (uint8_t)(up << 7 | (b->mdr & 0x7f));
@@ -341,6 +347,7 @@ typedef struct BoardDmaUnit {
   uint64_t prev_end;                         /* body offset where the last channel finished (its last byte's edge: that channel is still the current one there) */
   /* HDMA: the effects queued at their body offsets (the slot's end; reads were done when the halt was applied) */
   struct { uint64_t off; uint32_t adr, src; uint8_t v, bus; } op[64]; unsigned nop, kop;
+  struct { uint64_t off; uint32_t a; } mk[96]; unsigned nmk, kmk;   /* the A-bus addresses of the transfers and reloads, at their slot starts (dma_sets_mar) */
   uint8_t dry;
 } BoardDmaUnit;
 static void dma_seek(BoardDmaUnit *u, uint64_t pos) {   /* from body offset `pos` (a channel's start) to its first byte */
@@ -353,13 +360,53 @@ static void dma_seek(BoardDmaUnit *u, uint64_t pos) {   /* from body offset `pos
   }
   u->next_end = UINT64_MAX;
 }
+/* ShapeScpuPoints.dma_sets_mar (bsnes cpu/dma.cpp:97, 152, 162, 166: cpu.r.mar = addressA at every transfer): the A-bus addresses of the bytes a piece runs are published for the SA-1
+ * wrapper (sa1/rom.cpp:1-7 conflict() reads mar) as zero-length entries of the DMA's kind in front of the piece's own entry (same start, so the log stays in order): one per run of
+ * bytes on consecutive addresses (unit_offset: the clock the first byte's transfer starts at, pos: the bytes, arg: the first address | step << 24, reserved: DMA_MAR_TAG | slot clocks).
+ * Only a board with an SA-1 publishes them (no other consumer reads them; the other logs and their hashes stay as they were). */
+enum { DMA_MAR_TAG = 0x8000 };
+typedef struct MarRuns { QmEntry e[16]; unsigned n; QmEntry cur; uint8_t ch; } MarRuns;   /* cur: the open run (pos 0: none) */
+static void mar_flush(MarRuns *m) { if (m->cur.pos && m->n < 16) m->e[m->n++] = m->cur; memset(&m->cur, 0, sizeof m->cur); }
+static void mar_byte(MarRuns *m, const QmUnit *qu, uint64_t slot_start, uint32_t slot, uint8_t ch, uint32_t a, unsigned stepcode) {
+  QmEntry *c = &m->cur;
+  const int32_t d = stepcode == 1 ? 1 : stepcode == 2 ? -1 : 0;
+  if (c->pos && m->ch == ch && c->unit_offset + (uint64_t)c->pos * slot == slot_start && (c->arg >> 24) == stepcode &&
+      ((c->arg + (uint32_t)(d * (int32_t)c->pos)) & 0xffffu) == (a & 0xffffu)) { c->pos++; return; }
+  mar_flush(m);
+  *c = (QmEntry){ 0, 0, slot_start, 1, (a & 0xffffffu) | stepcode << 24, qu->base.kind, qu->base.producer, (uint16_t)(DMA_MAR_TAG | slot) };
+  m->ch = ch;
+}
+static void mar_publish(MarRuns *m, QmSink *sink, uint64_t at, int last, uint32_t slot, const QmUnit *qu, int has_align, uint64_t align_at) {   /* last: the piece ends the DMA (its tail step synchronizes at the end) */
+  mar_flush(m);
+  if (last) {
+    if (!m->n) { m->e[0] = (QmEntry){ 0, 0, 0, 0, 0, qu->base.kind, qu->base.producer, (uint16_t)(DMA_MAR_TAG | slot) }; m->n = 1; }
+    m->e[m->n - 1].reserved |= 0x4000;
+  }
+  if (has_align) {   /* the alignment step's end (an n == 0 marker, first) */
+    const QmEntry a = { at, 0, align_at, 0, 0, qu->base.kind, qu->base.producer, (uint16_t)(DMA_MAR_TAG | 0x2000 | slot) };
+    qm_sink_append(sink, &a);
+  }
+  for (unsigned i = 0; i < m->n; i++) { m->e[i].start = at; qm_sink_append(sink, &m->e[i]); }
+}
+static int mar_on(const CoreBoard *b) { return b->sa1 && xp(b)->dma_sets_mar && !b->dry; }
+/* the markers of a piece [from, to) of unit u starting at `at`: the alignment step's end and the tail step's end are synchronizations only of a stand-alone unit (lay.align / lay.tail set) */
+static void mar_piece(BoardDmaUnit *u, MarRuns *runs, QmSink *sink, uint64_t from, uint64_t to, uint64_t at) {
+  const QmUnit *qu = &u->dma.unit;
+  mar_publish(runs, sink, at, u->lay.tail && to >= qu->base.length, u->s->slot_clocks, qu, from < u->lay.align && u->lay.align <= to, at - from + u->lay.align);
+}
 static void dma_unit_piece(QmUnit *qu, QmSink *sink, uint64_t from, uint64_t to, uint64_t at) {
   BoardDmaUnit *u = (BoardDmaUnit *)qu;
   QmEntry e = { at, to - from, from, u->k < u->nch ? u->ch[u->k] : 0xff, 0, qu->base.kind, qu->base.producer, 0 };
-  qm_sink_append(sink, &e);
+  const int mar = mar_on(u->b);
+  MarRuns runs; memset(&runs, 0, sizeof runs);
+  if (!mar) qm_sink_append(sink, &e);
   const uint32_t rd = u->s->native.landing.slot_step ? u->s->native.landing.slot_step : u->s->slot_clocks;
   while (u->next_end <= to && u->k < u->nch) {
     const uint64_t tw = at + (u->next_end - from);
+    if (mar) {
+      const uint8_t *r = u->b->dma[u->ch[u->k]];
+      mar_byte(&runs, qu, tw - u->s->slot_clocks, u->s->slot_clocks, u->ch[u->k], (uint32_t)r[4] << 16 | (uint32_t)r[3] << 8 | r[2], (r[0] & 0x08) ? 0u : (r[0] & 0x10) ? 2u : 1u);
+    }
     if (!u->b->dry) {
       dma_byte(u->b, u->s, u->ch[u->k], u->idx, tw - (u->s->slot_clocks - rd), tw);
       if (u->nodec) { uint8_t *r = u->b->dma[u->ch[u->k]]; const uint16_t das = (uint16_t)((r[6] << 8 | r[5]) + 1); r[5] = (uint8_t)das; r[6] = (uint8_t)(das >> 8); }
@@ -369,6 +416,7 @@ static void dma_unit_piece(QmUnit *qu, QmSink *sink, uint64_t from, uint64_t to,
     if (--u->left) u->next_end += u->s->slot_clocks;
     else { const uint64_t pos = u->next_end; u->prev_end = pos; u->k++; dma_seek(u, pos); }
   }
+  if (mar) { mar_piece(u, &runs, sink, from, to, at); qm_sink_append(sink, &e); }
   qu->resume_pos = (uint32_t)to;
 }
 static const QmEdge *dma_unit_edges(const QmUnit *qu, unsigned *n) { (void)qu; *n = 0; return NULL; }
@@ -430,6 +478,7 @@ static uint32_t preempted_len(const CoreBoard *b) {
   const CoreInsnUnit *iu = b->scpu->stepping ? &b->scpu->prov : &b->scpu->unit;   /* inside a step: the access clock's provisional unit */
   uint64_t off = 0;
   for (uint32_t k = 0; k < iu->ncyc; k++) { if (off == iu->insn.unit.published) return iu->cyc[k].len; off += iu->cyc[k].len; }
+  if (xp(b)->dma_preempts_wait_cycle) { const uint8_t w = core_scpu_wait_len(b->scpu); if (w) return w; }   /* the S-CPU waits: the next cycle is a wait cycle (bsnes instructionWait's idle()) */
   const Interp816 *cpu = b->scpu->cpu;
   return shape_bus_clocks(b->scpu->model, (uint32_t)cpu->k << 16 | cpu->pc, b->scpu->fast);
 }
@@ -603,7 +652,12 @@ static int hdma_finished(const CoreBoard *b, unsigned c) { for (unsigned k = c +
 static void hdma_sync_reset(CoreBoard *b, uint64_t now) {   /* bsnes hdmaReset at the setup position of a frame where HDMA was disabled there */
   if (b->hdma_reset_at && now >= b->hdma_reset_at) { b->hdma_done = 0; b->hdma_xfer = 0; b->hdma_reset_at = 0; }
 }
-static uint8_t hdma_read_a(CoreBoard *b, uint32_t a) { const uint8_t v = valid_a(a) ? board_read(b, a) : 0; b->mdr = v; return v; }
+static BoardDmaUnit *s_mk_unit; static uint64_t s_mk_t;   /* the HDMA unit whose reloads are being run (marks on), and the body offset of the next table read's slot */
+static void hdma_mk(BoardDmaUnit *u, uint64_t off, uint32_t a) { if (u->nmk < sizeof u->mk / sizeof u->mk[0]) { u->mk[u->nmk].off = off; u->mk[u->nmk].a = a & 0xffffffu; u->nmk++; } else core_fail("board: HDMA address marks overflow"); }
+static uint8_t hdma_read_a(CoreBoard *b, uint32_t a) {
+  if (s_mk_unit) { hdma_mk(s_mk_unit, s_mk_t, a); s_mk_t += s_mk_unit->s->slot_clocks; }
+  const uint8_t v = valid_a(a) ? board_read(b, a) : 0; b->mdr = v; return v;
+}
 /* bsnes Channel::hdmaReload: its timing (terminated, a later channel live) for the work row */
 static void hdma_reload(CoreBoard *b, unsigned c, int *terminated, int *later) {
   uint8_t *r = b->dma[c];
@@ -631,12 +685,13 @@ static void hdma_op(BoardDmaUnit *u, uint64_t off, uint32_t adr, uint8_t v, uint
 /* run the init (line = 0) or line work now, queueing the writes at their body offsets from `pos`; returns the work in clocks */
 static uint64_t hdma_work(CoreBoard *b, BoardDmaUnit *u, int line, uint64_t pos) {   /* u->dry: count only (no effects queued, no B-bus reads) */
   const DmaShape *s = u->s; uint64_t t = pos;
+  BoardDmaUnit *const mk = !u->dry && mar_on(b) ? u : NULL;   /* dma_sets_mar: the A-bus addresses are marked (reloads through hdma_read_a, transfers here) */
   if (!line) {
     for (unsigned c = 0; c < 8; c++) {
       b->hdma_xfer |= (uint8_t)(1u << c);
       if (!(b->hdmaen >> c & 1)) continue;
       uint8_t *r = b->dma[c]; r[8] = r[2]; r[9] = r[3]; r[10] = 0;
-      int term, later; hdma_reload(b, c, &term, &later);
+      int term, later; s_mk_unit = mk; s_mk_t = t; hdma_reload(b, c, &term, &later); s_mk_unit = NULL;
       t += dma_shape_hdma_init_work(s, (r[0] & 0x40) != 0, term, later);
     }
     return t - pos;
@@ -651,6 +706,7 @@ static uint64_t hdma_work(CoreBoard *b, BoardDmaUnit *u, int line, uint64_t pos)
       else { const uint16_t ha = (uint16_t)(r[9] << 8 | r[8]); a = (uint32_t)r[4] << 16 | ha; r[8] = (uint8_t)(ha + 1); r[9] = (uint8_t)((ha + 1) >> 8); }
       const uint8_t adr_b = (uint8_t)(r[1] + s->b_offset[mode][i]);
       const int valid = adr_b != 0x80 || ((a & 0xfe0000u) != 0x7e0000u && (a & 0x40e000u) != 0);
+      if (mk) hdma_mk(mk, t, a);
       t += s->slot_clocks;
       if (u->dry) continue;
       if (!(r[0] & 0x80)) { const uint8_t v = hdma_read_a(b, a); if (valid) hdma_op(u, t, adr_b, v, 1, a); }
@@ -662,7 +718,7 @@ static uint64_t hdma_work(CoreBoard *b, BoardDmaUnit *u, int line, uint64_t pos)
     uint8_t *r = b->dma[c];
     r[10]--; b->hdma_xfer = (uint8_t)((b->hdma_xfer & ~(1u << c)) | (unsigned)((r[10] & 0x80) != 0) << c);
     const int reload = (r[10] & 0x7f) == 0;
-    int term, later; hdma_reload(b, c, &term, &later);
+    int term, later; s_mk_unit = mk; s_mk_t = t; hdma_reload(b, c, &term, &later); s_mk_unit = NULL;
     t += dma_shape_hdma_line_work(s, r[0] & 7, (r[0] & 0x40) != 0, 0, reload, term, later);
   }
   return t - pos;
@@ -670,6 +726,11 @@ static uint64_t hdma_work(CoreBoard *b, BoardDmaUnit *u, int line, uint64_t pos)
 static void hdma_unit_piece(QmUnit *qu, QmSink *sink, uint64_t from, uint64_t to, uint64_t at) {
   BoardDmaUnit *u = (BoardDmaUnit *)qu;
   QmEntry e = { at, to - from, from, 0xff, 0, qu->base.kind, qu->base.producer, 0 };
+  if (mar_on(u->b)) {
+    MarRuns runs; memset(&runs, 0, sizeof runs);
+    for (; u->kmk < u->nmk && u->mk[u->kmk].off < to; u->kmk++) mar_byte(&runs, qu, at - from + u->mk[u->kmk].off, u->s->slot_clocks, 0, u->mk[u->kmk].a, 1);
+    mar_piece(u, &runs, sink, from, to, at);
+  }
   qm_sink_append(sink, &e);
   for (; u->kop < u->nop && u->op[u->kop].off <= to; u->kop++) {
     const uint64_t tw = at + (u->op[u->kop].off - from);
@@ -986,12 +1047,19 @@ static uint8_t alu_read(CoreBoard *b, uint16_t adr, uint64_t t) {
 static const ShapeAutoJoy *joy_rule(const CoreBoard *b) { return &xp(b)->joy; }
 static uint64_t joy_end(const CoreBoard *b) { return b->joy_start + joy_rule(b)->busy; }
 static uint8_t pad_data(CoreBoard *b, unsigned port);
+/* ShapeScpuPoints.pad_dpad_exclusive (bsnes Gamepad::data(): left & !right, right & !left, up & !down, down & !up): the pad word as the serial port reads it (bit 11 Up, 10 Down, 9 Left, 8 Right) */
+static uint16_t pad_word(const CoreBoard *b, uint16_t w) {
+  if (!xp(b)->pad_dpad_exclusive) return w;
+  if ((w & 0x0c00) == 0x0c00) w &= (uint16_t)~0x0c00;
+  if ((w & 0x0300) == 0x0300) w &= (uint16_t)~0x0300;
+  return w;
+}
 /* one edge of a serial read (ShapeAutoJoy.serial): edge 0 latches the pads and clears the registers, every later one shifts each pad's next bit in
  * ($4218/$421A from port 1 and 2's data bit 0; $421C/$421E from data bit 1, 0 for a standard pad) */
 static void joy_serial_edge(CoreBoard *b, unsigned e) {
   if (!e) {
     b->joy_strobe = 0;
-    for (unsigned p = 0; p < 2; p++) { b->joy_count[p] = 0; b->joy_latched[p] = b->joy_in[p]; }
+    for (unsigned p = 0; p < 2; p++) { b->joy_count[p] = 0; b->joy_latched[p] = pad_word(b, b->joy_in[p]); }
     for (unsigned p = 0; p < 4; p++) b->joy_reg[p] = 0;
     return;
   }
@@ -1044,7 +1112,7 @@ static void pad_latch(CoreBoard *b, uint8_t v, uint64_t t) {
   if (b->ppu) joy_decide(b, t);
   if (b->joy_strobe == (v & 1)) return;
   b->joy_strobe = v & 1;
-  for (unsigned p = 0; p < 2; p++) { b->joy_count[p] = 0; if (!b->joy_strobe) b->joy_latched[p] = b->joy_in[p]; }
+  for (unsigned p = 0; p < 2; p++) { b->joy_count[p] = 0; if (!b->joy_strobe) b->joy_latched[p] = pad_word(b, b->joy_in[p]); }
 }
 static uint8_t pad_read(CoreBoard *b, unsigned port, uint64_t t) {
   if (b->ppu) joy_decide(b, t);
