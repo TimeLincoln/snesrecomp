@@ -88,7 +88,11 @@
  *           0 < vcounter < vdisp and 88 <= hcounter < 1096 a CGRAM read or write takes latch.cgramAddress; the fast PPU never sets either latch
  *           (ppu.hpp:60-61: 0). The CPU's addresses still advance. mesence / fpga: their current rule in the new core (the CPU's addresses).
  *           Checked: display on, inside one line's window: CGRAM entry 6 written, entry 5 read, OAM word $10 read and written; read back in
- *           force blank. Power-on INIDISP: bsnes v115 ppu-fast/ppu.cpp:193 (io = {}: displayDisable = 1) = $80; mesence / fpga 0 (held). */
+ *           force blank. Power-on INIDISP: bsnes v115 ppu-fast/ppu.cpp:193 (io = {}: displayDisable = 1) = $80; mesence / fpga 0 (held).
+ * vramblk   VRAM port gate while the PPU displays (P28). bsnes v115 ppu-fast/io.cpp:31-32 writeVRAM, MesenCE SnesPpu.cpp:1737-1744 / :2159-2166, the MiSTer
+ *           RTL PPU.vhd:775-779: with the display on and the beam on a visible line (line 0 included) a VRAM data write is dropped, whoever makes it. The
+ *           execution model's ppu_hdma_vram_block says whether an HDMA write is dropped too (1) or exempt (0: the leaf's old rule). Checked: an HDMA
+ *           table writing $2118 on line 0, and a CPU write to $2118 in the middle of a visible line, display on; VRAM read back from the leaf. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -795,6 +799,46 @@ static void test_ppuwin(const char *exec, const char *cost, unsigned d, unsigned
   rig_free(r); free(r);
 }
 
+/* ---- vramblk ---- */
+/* The leaf asks the host for the beam (g_ppu_beam_hook) before it gates a VRAM write; the new core gives it none today, so this test installs one that answers with the
+ * beam the board set for the access (core_ppu set_ctx_beam). The board does not tag an HDMA write either (g_ppu_wlog_src stays kPpuWlogCpu): the test sets the
+ * tag around the write, as the old runner's HDMA does. */
+extern bool (*g_ppu_beam_hook)(uint16_t adr, uint16_t *h_clock, uint16_t *v);
+extern uint8_t g_ppu_wlog_src;
+static const Rig *s_vb_rig;
+static bool vb_beam(uint16_t adr, uint16_t *h, uint16_t *v) { (void)adr; *h = s_vb_rig->p->ctx->hPos; *v = s_vb_rig->p->ctx->vPos; return true; }
+static unsigned s_vramblk_judged;
+static void test_vramblk(const char *exec, const char *cost, unsigned line) {
+  Asm a = { { 0 }, 0 };
+  e1(&a, 0x18); e1(&a, 0xfb); e2(&a, 0x80, 0xfe);
+  Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
+  CorePpu *p = r->p; Ppu *pp = p->ppu;
+  const unsigned vd = core_ppu_vdisp(p), hd = X(exec)->ppu_hdma_vram_block;
+  s_vb_rig = r; g_ppu_beam_hook = vb_beam;
+  uint64_t t = line_start(r, 0, line) + 300;
+  /* one write of `val` to VRAM word `adr` ($2118) with the display on or off, by the CPU (src 0) or HDMA (src 2); returns whether it landed */
+  struct { uint8_t disp, src; } const cs[] = { { 1, kPpuWlogCpu }, { 1, kPpuWlogHdma }, { 0, kPpuWlogCpu }, { 0, kPpuWlogHdma } };
+  for (unsigned i = 0; i < 4; i++) {
+    const uint16_t word = (uint16_t)(0x10 + i);
+    core_ppu_write(p, 0x00, cs[i].disp ? 0x0f : 0x80, t += 8);
+    core_ppu_write(p, 0x15, 0x00, t += 8); core_ppu_write(p, 0x16, (uint8_t)word, t += 8); core_ppu_write(p, 0x17, 0x00, t += 8);
+    pp->vram[word] = 0;
+    g_ppu_wlog_src = cs[i].src; core_ppu_write(p, 0x18, 0xaa, t += 8); g_ppu_wlog_src = kPpuWlogCpu;
+    const int landed = (pp->vram[word] & 0xff) == 0xaa;
+    const int want = !cs[i].disp || (cs[i].src == kPpuWlogHdma && !hd);   /* blocked while the display is on, the HDMA's exempt only without the model's rule */
+    if (landed != want) { fprintf(stderr, "  vramblk (%s, %s) line %u: %s write, display %s: %s, want %s (ppu_hdma_vram_block %u)\n", exec, cost, line, cs[i].src == kPpuWlogHdma ? "HDMA" : "CPU",
+                                  cs[i].disp ? "on" : "off", landed ? "landed" : "dropped", want ? "landed" : "dropped", hd); g_fail++; }
+  }
+  /* the line after the last visible one: both land */
+  t = line_start(r, t, vd) + 300;
+  core_ppu_write(p, 0x00, 0x0f, t += 8); core_ppu_write(p, 0x16, 0x30, t += 8); core_ppu_write(p, 0x17, 0x00, t += 8); pp->vram[0x30] = 0;
+  g_ppu_wlog_src = kPpuWlogHdma; core_ppu_write(p, 0x18, 0xbb, t += 8); g_ppu_wlog_src = kPpuWlogCpu;
+  CHECK((pp->vram[0x30] & 0xff) == 0xbb);
+  g_ppu_beam_hook = NULL;
+  s_vramblk_judged++;
+  rig_free(r); free(r);
+}
+
 int main(int argc, char **argv) {
   const char *only = argc > 1 ? argv[1] : NULL;
   shape_models_register_builtins();
@@ -871,6 +915,11 @@ int main(int argc, char **argv) {
     for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned n = 0; n < 4; n++) for (unsigned d = 400; d < 1600; d += 97) test_ppuwin(k_models[e], k_models[c], d, n);
     if (!s_ppuwin_judged) { fprintf(stderr, "  ppuwin: no case inside a line's window\n"); g_fail++; }
     printf("ppuwin: %u rule-1 cases judged\n", s_ppuwin_judged);
+  }
+  if (!only || !strcmp(only, "vramblk")) {
+    for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) for (unsigned l = 0; l < 3; l++) test_vramblk(k_models[e], k_models[c], l == 0 ? 0 : l == 1 ? 1 : 100);
+    if (!s_vramblk_judged) { fprintf(stderr, "  vramblk: none judged\n"); g_fail++; }
+    printf("vramblk: %u cases judged\n", s_vramblk_judged);
   }
   if (g_fail) { printf("core bsnes_exec: %d FAILURES\n", g_fail); return 1; }
   printf("core bsnes_exec: ok\n");

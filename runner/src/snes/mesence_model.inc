@@ -96,7 +96,8 @@ static const ShapeScpuPoints k_mesence_scpu = {
   0, "mesence: at the field's start (the core's current rule held)",
   0, "mesence: the leaf's rule (MesenCE's GetOamAddress / CanAccessCgram, behind the beam hook)",
   0, "mesence: the leaf's power-on value (the core's current one held)",
-  0, "mesence: the leaf's rule (writes drained at the opcode's start; held)" };
+  0, "mesence: the leaf's rule (writes drained at the opcode's start; held)",
+  1, "mesence: MesenCE SnesPpu.cpp:1737-1744 CanAccessVram, :2159-2166 VMDATAL: the write lands only in V-blank or forced blank, whoever makes it (HDMA included)" };
 
 static ShapeModel k_mesence = { "mesence", k_mesence_bus, sizeof k_mesence_bus / sizeof k_mesence_bus[0], 6, k_mesence_rules, sizeof k_mesence_rules / sizeof k_mesence_rules[0],
                          "experimental; referee: MesenCE (nesdev-org/MesenCE 7756516, Core/SNES/, behavior only, never copied). Built from MesenCE's source, not verified against hardware, "
