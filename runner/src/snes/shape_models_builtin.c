@@ -30,9 +30,8 @@ static const char *const k_bsnes_irq_src = "bsnes sfc/cpu/irq.cpp lastCycle() (l
 static const ShapeCutRule k_bsnes_rules[] = {
   { EV_HDMA, SHP_CHK_END | SHP_CHK_READ_PRE, 1, k_hdma_src },
   { EV_DMA, SHP_CHK_END | SHP_CHK_WRITE_ONLY, 1, k_dma_src },
-  { EV_REF, SHP_CHK_END | SHP_CHK_READ_PRE | SHP_LAND_BEFORE_WRITE | SHP_IN_CYCLE, 0,
-    "bsnes cpu/timing.cpp step(): the refresh runs inside step() after each step<> call (read: after cc-4 and after the last 4; write: after the whole step, before bus.write; internal: end); "
-    "so it is part of the access in progress (memory.cpp read/write/idle return after it), after that cycle's lastCycle() sample (cpu/irq.cpp:89)" },
+  { EV_REF, SHP_CHK_END | SHP_CHK_READ_PRE | SHP_LAND_BEFORE_WRITE, 0,
+    "bsnes cpu/timing.cpp step(): the refresh runs inside step() after each step<> call (read: after cc-4 and after the last 4; write: after the whole step, before bus.write; internal: end)" },
   { QM_EVENT_IRQ, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE(0), 0, k_bsnes_irq_src },
   { QM_EVENT_NMI, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE(0), 0, k_bsnes_irq_src },
 };
@@ -74,7 +73,8 @@ static const ShapeResetEntry k_fpga_reset = { 1, 150, 1, 1, 3, 0x0100, 0x34,
   "(:267), the vector reads (:588-590): the first opcode after 199 clocks, S 01FD, P 34 (:366)" };
 
 static ShapeModel k_bsnes = { "bsnes", k_scpu_bus, sizeof k_scpu_bus / sizeof k_scpu_bus[0], 6, k_bsnes_rules, sizeof k_bsnes_rules / sizeof k_bsnes_rules[0],
-                              "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0, 0, 0, &k_bsnes_reset };   /* stopped: bsnes instructionStop `L idle()`: internal cycles */
+                              "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0, 0, 0, &k_bsnes_reset,
+                              QM_EVENT_BIT(QM_EVENT_HALT_REFRESH), "bsnes cpu/timing.cpp step(): the refresh runs inside step(), called from the access in progress (memory.cpp read/write/idle return after it), after that cycle's lastCycle() sample (cpu/irq.cpp:89)" };   /* stopped: bsnes instructionStop `L idle()`: internal cycles */
 static ShapeModel k_fpga = { "fpga", k_scpu_bus, sizeof k_scpu_bus / sizeof k_scpu_bus[0], 6, k_fpga_rules, sizeof k_fpga_rules / sizeof k_fpga_rules[0],
                              "MiSTer FPGA core (timing axis). Differs from bsnes in: a refresh takes the bus at cycle ends only (request 526 + (line_start & 7)); HDMA is seen at one point, "
                              "cycle start + 3 clocks, and the line request is the HBLANK rise at 1092; DMA set-up 2, body at t = 7 mod 8, HDMA fixed part 9, refresh counted in the "
@@ -83,7 +83,8 @@ static ShapeModel k_fpga = { "fpga", k_scpu_bus, sizeof k_scpu_bus / sizeof k_sc
                              "measured: the HDMA init edge and HDMA arriving while a general DMA is pending (taken to use the same mid-cycle sampling). A start-relative check of the "
                              "previous unit's last cycle needs that cycle's length (QmUnit.prev_cycle_len): known after an interpreted/compiled instruction, unknown (0) after a "
                              "block or a load, where such a request lands one cycle late. 65816 cycle list: WAI is the fetch and three internal cycles (FPGA_WAI_THREE_INTERNALS, measured)",
-                             0, 0, NULL, k_fpga_insn, sizeof k_fpga_insn / sizeof k_fpga_insn[0], 0, 0, 0, &k_fpga_reset };   /* stopped: 6-clock internal cycles (facts/wai-fpga-sim.md) */
+                             0, 0, NULL, k_fpga_insn, sizeof k_fpga_insn / sizeof k_fpga_insn[0], 0, 0, 0, &k_fpga_reset,
+                             0, "facts/wai-fpga-sim.md: the refresh starts at a cycle boundary and stretches the NEXT cycle (\"the stretched cycle (40 + 6) samples like any wait cycle at its end\"); facts/dma-fpga-sim.md: no halt lands mid-cycle" };   /* stopped: 6-clock internal cycles (facts/wai-fpga-sim.md) */
 
 #include "mesence_model.inc"   /* k_mesence */
 

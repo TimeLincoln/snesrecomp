@@ -19,9 +19,12 @@
  *   trace    the reference trace (core_reftrace, the C record: one bus cycle, len from its start to its end, gap = halts between cycles): a run
  *            of one frame without DMA: under bsnes and mesence every refresh is inside a C record (len 46/48, no gap), under fpga it is a gap of
  *            40 before the next record; per pair.
- * Mixed pairs: the cut rules (where a refresh lands) and the rule here are still read from the pair's cost axis (shape65.c: Shape65Table.model
- * "the TIMING model: bus rows, cut rules"; spec 6.6 moves cut rules to the execution model in a later step): this test takes the rule from the
- * model that supplies the cut rules, so the landing and the cycle it belongs to come from one model. */
+ * Mixed pairs: which cycle a refresh belongs to is the EXECUTION model's (ShapeModel.in_cycle, read through the run's execution model, as the
+ * reset entry): (mesence, fpga) counts it into the cycle, (fpga, bsnes) does not. Where it lands is still read from the pair's cost axis (the
+ * cut rules, shape65.c Shape65Table.model; spec 6.6 moves them to the execution model in step (b)): the landing here is the cost model's. So
+ * under (fpga, bsnes) a refresh at a read's L-4 lands inside the last cycle and, belonging to no cycle, moves the sample; and in the trace a
+ * mid-cycle landing is inside its cycle's record whatever the execution model (the record runs from the cycle's start to its end), while a
+ * refresh at a cycle end is inside the record only under an execution model that counts it so. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -79,7 +82,7 @@ static int run_one(const ShapeModel *bm, const ShapeModel *tm, const Lda *l, int
   CoreHaltEvent h;
   if (hdue >= 0) {
     core_halt_init(&h, QM_EVENT_HALT_REFRESH, &r.c.part, c0 + (uint64_t)hdue, 0, HALT_ROLE_REFRESH, 0);
-    core_halt_lock_from_model(&h, tm); core_halt_in_cycle_from_model(&h, tm);   /* the board's: the model that supplies the cut rules */
+    core_halt_lock_from_model(&h, tm); core_halt_in_cycle_from_model(&h, bm);   /* as the board: the lock from the cut rules' model (moves in step (b)), the cycle from the execution model */
     core_sched_schedule(&r.s, &h.h.ev);
   }
   *refused = 0;
@@ -124,7 +127,13 @@ static void sample_pair(const char *exec, const char *cost) {
       for (uint64_t due = 0; due < 200; due++) taken0[due] = run_one(bm, tm, &l, path, kinds[ki], due, -1, &refused);
       for (long hdue = 1; hdue <= (long)len; hdue++) {
         const uint64_t L = landing(rules, &l, (uint64_t)hdue);
-        const int moves = L <= last_start;   /* lands at or before the last cycle's start: before the sample */
+        const int in_cycle = strcmp(exec, "fpga") != 0;   /* the execution model's: bsnes and mesence count it into the cycle it lands in */
+        /* the sample point: the cut rules' (cost axis until step (b)): the last cycle's start + n; fpga: IRQ + 4, NMI - 1 (k_fpga_rules) */
+        const long n = !strcmp(rules, "fpga") ? (kinds[ki] == QM_EVENT_IRQ ? 4 : -1) : 0;
+        /* a refresh that belongs to a cycle moves the sample iff it ends that cycle at or before the sample point; one that is a stretch
+         * before the next cycle (fpga) moves it whenever it lands inside the unit (at or before the last start, or, from the cost axis's rules,
+         * inside the last cycle) */
+        const int moves = in_cycle ? (long)L <= (long)last_start + n : L < len;
         for (uint64_t due = 0; due < 120; due++) {
           const int got = run_one(bm, tm, &l, path, kinds[ki], due, hdue, &refused);
           if (refused) { g_refused++; continue; }
@@ -175,11 +184,12 @@ static void trace_pair(const uint8_t *rom, const char *exec, const char *cost, c
     if (len >= REFRESH_LEN) { long_recs++; if (len != REFRESH_LEN + 6 && len != REFRESH_LEN + 8) bad_len++; }
   }
   if (f) fclose(f);
-  const int inside = strcmp(cost, "fpga") != 0;   /* the cut rules' model (see the header) */
+  const int inside = strcmp(exec, "fpga") != 0;   /* the execution model's (see the header) */
   printf("  [trace (%s, %s)] %u C records: %u with a refresh inside, %u gaps of %u, %u other gaps\n", exec, cost, recs, long_recs, gaps40, REFRESH_LEN, gaps_other);
   CHECK(recs > 1000 && gaps_other == 0 && bad_len == 0);
   if (inside) CHECK(gaps40 == 0 && long_recs > 200);
-  else CHECK(long_recs == 0 && gaps40 > 200);
+  else if (!strcmp(cost, "fpga")) CHECK(long_recs == 0 && gaps40 > 200);
+  else CHECK(gaps40 > 0 && long_recs + gaps40 > 200);   /* end landings are gaps; the cost axis's mid-cycle landings are inside (see the header) */
   free(r); remove(dig); remove(str);
 }
 

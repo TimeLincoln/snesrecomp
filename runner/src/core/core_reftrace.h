@@ -39,7 +39,7 @@ void core_reftrace_wrap_bus(CoreRefTrace *t, CoreBus *bus);
 void core_reftrace_poweron(CoreRefTrace *t, uint8_t *wram, size_t wram_size, uint8_t *sram, size_t sram_size, uint8_t *iram, size_t iram_size, int sa1);
 /* The anchor (the end of the S-CPU's reset entry): records before it are dropped (the references' records start there); the "H anchor" line. */
 void core_reftrace_anchor(CoreRefTrace *t, struct Interp816 *cpu, unsigned v, unsigned h);
-/* The halt kinds (QM_EVENT_BIT mask) that are part of the cycle they land in or at whose end they land (the run's SHP_IN_CYCLE rules, the references'
+/* The halt kinds (QM_EVENT_BIT mask) that are part of the cycle they land in or at whose end they land (the run's execution model: ShapeModel.halts_in_cycle; the references'
  * convention: bsnes and MesenCE count a refresh into the access in progress): a C record runs to the end of such a halt; other halts are gaps. */
 void core_reftrace_in_cycle(CoreRefTrace *t, uint64_t kinds);
 /* An H line into the digest file. */
