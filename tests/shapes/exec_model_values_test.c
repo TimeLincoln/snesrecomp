@@ -60,7 +60,7 @@ static long field(const char *model, const char *f) {
   F("dma_unused_open", x->dma_unused_open); F("io_reads_keep_mdr", x->io_reads_keep_mdr); F("timeup_keep_len", x->timeup_keep_len);
   F("wrio_latch", x->wrio_latch); F("irq_lock", x->irq_lock); F("inidisp_oam_reset", x->inidisp_oam_reset);
   F("irq_short_end_due", x->irq_short_end_due); F("irq_short_end_line", x->irq_short_end_line); F("interlace_line", x->interlace_line);
-  F("ppu_access_rule", x->ppu_access_rule); F("ppu_power_inidisp", x->ppu_power_inidisp); F("apu_f1_drain", x->apu_f1_drain);
+  F("ppu_access_rule", x->ppu_access_rule); F("ppu_power_inidisp", x->ppu_power_inidisp); F("apu_f1_drain", x->apu_f1_drain); F("ppu_hdma_vram_block", x->ppu_hdma_vram_block);
 #undef F
   return -999;
 }
@@ -113,6 +113,7 @@ static const Row k_bsnes[] = {
   { "ppu_access_rule", 1, "ppu-fast/io.cpp:43-77 (OAM / CGRAM at the latches during display)" },
   { "ppu_power_inidisp", 0x80, "ppu-fast/ppu.cpp:193 (io = {}), ppu.hpp:80 displayDisable = 1" },
   { "apu_f1_drain", 1, "smp/io.cpp:113-122 ($F1 bits 4/5: synchronizeCPU, then clear)" },
+  { "ppu_hdma_vram_block", 1, "ppu-fast/io.cpp:31-32 writeVRAM (display on and vcounter < vdisp: return, any writer incl. HDMA)" },
 };
 static const Row k_mesence[] = {
   { "nmi_seen", 6, "MesenCE InternalRegisters.h:147-149 (SetNmiFlag at hClock 6), SnesCpu.Shared.h:317-337" },
@@ -145,6 +146,7 @@ static const Row k_mesence[] = {
   { "irq_short_end_due", -1, "MesenCE InternalRegisters.h:151-170, SnesPpu.cpp:409 (HTIME 339 absent on the 1360-clock line)" },
   { "interlace_line", 0, HELD }, { "ppu_access_rule", 0, "the leaf's MesenCE rule (SnesPpu GetOamAddress / CanAccessCgram, ppu.c)" },
   { "ppu_power_inidisp", 0, HELD }, { "apu_f1_drain", 0, HELD },
+  { "ppu_hdma_vram_block", 1, "MesenCE SnesPpu.cpp:1737-1744 CanAccessVram (V-blank or forced blank only), :2159-2166 VMDATAL: any writer" },
 };
 static const Row k_fpga[] = {
   { "nmi_seen", 5, "facts/dma-fpga-sim.md \"NMI / $4212 / joypad\" (the flag 5 after VBLANK)" },
@@ -171,6 +173,7 @@ static const Row k_fpga[] = {
   { "io_reads_keep_mdr", 0, HELD }, { "timeup_keep_len", 0, HELD }, { "wrio_latch", 0, HELD }, { "irq_lock", 0, HELD }, { "inidisp_oam_reset", 0, HELD },
   { "irq_short_end_due", 0, HELD " (snes.c snes_irq_short_end_match)" }, { "irq_short_end_line", 241, HELD },
   { "interlace_line", 0, HELD }, { "ppu_access_rule", 0, HELD }, { "ppu_power_inidisp", 0, HELD }, { "apu_f1_drain", 0, HELD },
+  { "ppu_hdma_vram_block", 1, "MiSTer rtl/PPU.vhd:775-779 (VRAM1_WRITE / VRAM2_WRITE only while NO_BLANK = '0', any writer)" },
 };
 
 /* the override file */

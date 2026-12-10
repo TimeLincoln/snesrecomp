@@ -128,6 +128,9 @@ typedef struct ShapeScpuPoints {
   uint8_t ppu_power_inidisp; const char *ppu_power_inidisp_source;
   /* the APU's $F1 port clear: 1 = it first applies the CPU port writes due by the $F1 write's cycle (ApuExecModel.f1_drain); 0 = the leaf's own */
   uint8_t apu_f1_drain; const char *apu_f1_drain_source;
+  /* the PPU's VRAM port gate while it displays (the leaf's g_ppu_hdma_vram_block): 1 = an HDMA write to $2118/$2119 is dropped as a CPU write is (the address still advances);
+   * 0 = the leaf's own (HDMA writes are exempt) */
+  uint8_t ppu_hdma_vram_block; const char *ppu_hdma_vram_block_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {

@@ -835,7 +835,7 @@ bool interp816_decodeStart(const Interp816 *c, Interp816PeekFn peek, void *ctx, 
   case D_IDX: {
     NEED(1); if (dl) d->extras |= INTERP816_X_DL;
     uint32_t pl = interp816_dpAdr(c, b0 + c->x), ph = interp816_dpAdr(c, b0 + c->x + 1u);
-    if (c->e && dl) { const uint32_t sum = (uint32_t)c->dp + b0 + c->x; pl = sum & 0xffffffu; ph = (sum & 0xffff00u) | ((sum + 1) & 0xff); }
+    if (c->e && dl) { pl = (uint16_t)(c->dp + b0 + c->x); ph = (uint16_t)(c->dp + b0 + c->x + 1u); }   /* bsnes v115 readDirect: the 16-bit sums (as the bsnes variant's adrIdx) */
     uint16_t p;
     d->data[0].lo = pl; d->data[0].hi = ph;
     if (!decode_peek16(&x, pl, ph, &p)) return false;
