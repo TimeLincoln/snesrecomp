@@ -251,11 +251,43 @@ static void test_f1clear(const char *cost, const char *exec) {
   g_fail += bad != 0;
 }
 
+/* ---- APU-12: timer 2 and the $F1 write ----
+ * bsnes v115 smp/io.cpp:96-111: timers 0 and 1 reset (stage 2 / 3) on the enable's 0 -> 1 edge; timer 2 on every $F1 write that is NOT that edge (the model's apu_timer2_quirk). Other
+ * engines: every timer on the edge only. Checked at the leaf: $FC = 1 (a count per 16 SPC cycles), $F1 = $04 (enable), a delay long enough for several counts, $F1 = $04 again (no edge),
+ * then T2OUT ($FF) read: 0 iff the second write reset the timer. The rule is read from the execution model (values: tests/shapes/exec_model_values_test.c). */
+static void test_timer2(const char *cost, const char *exec) {
+  const DevRef c = (DevRef)shape_ref_parse(cost, SHAPE_REF_BSNES), x = (DevRef)shape_ref_parse(exec, SHAPE_REF_BSNES);
+  const int quirk = shape_model_scpu(shape_model_find(exec))->apu_timer2_quirk;
+  CoreApu *ap = calloc(1, sizeof *ap);
+  CHECK(core_apu_init_pair(ap, c, x));
+  Apu *apu = ap->apu;
+  static const uint8_t prog[] = {
+    0x8f, 0x01, 0xfc,          /* MOV $FC,#1 */
+    0x8f, 0x04, 0xf1,          /* MOV $F1,#4: timer 2 on */
+    0x8f, 0x40, 0x10,          /* MOV $10,#$40: a delay of 64 passes of the loop */
+    0x8f, 0x00, 0x11,          /* (padding: MOV $11,#0) */
+    0xab, 0x10,                /* loop: INC $10 -> counts up to 0 (192 passes) */
+    0xd0, 0xfc,               /*   BNE loop */
+    0x8f, 0x04, 0xf1,          /* MOV $F1,#4 again: not an edge */
+    0xe4, 0xff,                /* MOV A,$FF: T2OUT */
+    0xc5, 0x00, 0x03,          /* MOV $0300,A */
+    0x2f, 0xfe,                /* BRA $ */
+  };
+  memcpy(apu->ram + 0x200, prog, sizeof prog);
+  apu->spc->pc = 0x200;
+  apu_runCycles(apu, 6000);
+  const uint8_t out = apu->ram[0x300];
+  if ((out == 0) != (quirk != 0)) fprintf(stderr, "  timer2 (cost %s, exec %s): T2OUT after the second $F1 write = %u, want %s (apu_timer2_quirk %d)\n", cost, exec, out, quirk ? "0" : "non-zero", quirk);
+  g_fail += (out == 0) != (quirk != 0);
+  core_apu_free(ap); free(ap);
+}
+
 int main(void) {
   static const char *const models[] = { "bsnes", "fpga", "mesence" };
   for (unsigned i = 0; i < 3; i++) test_ipl(models[i]);
   for (unsigned i = 0; i < 3; i++) test_traffic(models[i]);
   for (unsigned i = 0; i < 3; i++) for (unsigned j = 0; j < 3; j++) test_f1clear(models[i], models[j]);
+  for (unsigned i = 0; i < 3; i++) for (unsigned j = 0; j < 3; j++) test_timer2(models[i], models[j]);
   if (g_fail) { fprintf(stderr, "core apu: %d failures\n", g_fail); return 1; }
   printf("core apu: ok\n");
   return 0;

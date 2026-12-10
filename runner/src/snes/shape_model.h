@@ -152,6 +152,9 @@ typedef struct ShapeScpuPoints {
   /* the SA-1's I-RAM write protection (SIWP $2229 for the S-CPU, CIWP $222A for the SA-1; per 256-byte page): 1 = a write to a page whose bit is clear is dropped (MesenCE, the RTL, the leaf's own),
    * 0 = the registers are stored and ignored, every write lands (bsnes v115 sa1/iram.cpp:15-37). The SA-1's own DMA is never subject to it. */
   uint8_t sa1_iram_protect; const char *sa1_iram_protect_source;
+  /* the SMP's $F1 write and timer 2 (bsnes v115 smp/io.cpp:108): 1 = timer 2's stage 2 and 3 are reset by every $F1 write that is NOT its enable's 0 -> 1 edge (timers 0 and 1 reset on the
+   * edge); 0 = every timer is reset on the 0 -> 1 edge only (the leaf's own, MesenCE, the RTL) */
+  uint8_t apu_timer2_quirk; const char *apu_timer2_quirk_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {
