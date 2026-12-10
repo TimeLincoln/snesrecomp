@@ -55,7 +55,7 @@ static bool same(const Interp816 *x, const Bus *bx, const Interp816 *y, const Bu
 
 int main(void) {
   static unsigned differs[256], refs[256];
-  for (unsigned op = 0; op < 256; op++) refs[op] = ir_op_refs((uint8_t)op);
+  for (unsigned op = 0; op < 256; op++) refs[op] = ir_op_refs(&insn_rules_bsnes, (uint8_t)op);
   for (unsigned trial = 0; trial < 3000; trial++)
   for (unsigned op = 0; op < 256; op++) {
     if (op == 0x00 || op == 0x02 || op == 0xcb || op == 0xdb) continue;   /* BRK COP WAI STP: handed to the core */

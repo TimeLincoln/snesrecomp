@@ -45,25 +45,91 @@
   .idle_after = IR_BSNES_IDLE_AFTER, .idle_irq = IR_BSNES_IDLE_IRQ, .idle_end = IR_BSNES_IDLE_END, \
   .dpx_e_ptr = IR_BSNES_DPX_E_PTR, .rmw_e_internal = IR_BSNES_RMW_E_INTERNAL, .entry_ends_wait = IR_BSNES_ENTRY_ENDS_WAIT, \
   .int_p_and = { IR_BSNES_INT_P_AND_IRQ, IR_BSNES_INT_P_AND_NMI, IR_BSNES_INT_P_AND_BRK, IR_BSNES_INT_P_AND_COP }, \
-  .int_p_or = { IR_BSNES_INT_P_OR_IRQ, IR_BSNES_INT_P_OR_NMI, IR_BSNES_INT_P_OR_BRK, IR_BSNES_INT_P_OR_COP } }
+  .int_p_or = { IR_BSNES_INT_P_OR_IRQ, IR_BSNES_INT_P_OR_NMI, IR_BSNES_INT_P_OR_BRK, IR_BSNES_INT_P_OR_COP }, \
+  .op_mode = IR_OP_MODE, .op_rmw = IR_OP_RMW, .prog = IR_PROGS }
 #define IR_MESENCE_INIT { \
   .idle_after = IR_BSNES_IDLE_AFTER, .idle_irq = IR_BSNES_IDLE_IRQ, .idle_end = IR_BSNES_IDLE_END, \
   .dpx_e_ptr = IR_MESENCE_DPX_E_PTR, .rmw_e_internal = IR_MESENCE_RMW_E_INTERNAL, .entry_ends_wait = IR_MESENCE_ENTRY_ENDS_WAIT, \
   .int_p_and = { IR_MESENCE_INT_P_AND_IRQ, IR_MESENCE_INT_P_AND_NMI, IR_BSNES_INT_P_AND_BRK, IR_BSNES_INT_P_AND_COP }, \
-  .int_p_or = { IR_MESENCE_INT_P_OR_IRQ, IR_MESENCE_INT_P_OR_NMI, IR_BSNES_INT_P_OR_BRK, IR_BSNES_INT_P_OR_COP } }
+  .int_p_or = { IR_MESENCE_INT_P_OR_IRQ, IR_MESENCE_INT_P_OR_NMI, IR_BSNES_INT_P_OR_BRK, IR_BSNES_INT_P_OR_COP }, \
+  .op_mode = IR_OP_MODE, .op_rmw = IR_OP_RMW, .prog = IR_PROGS }
 
-/* Which opcodes read an R3 switch (bits of ir_op_refs), both in emulation mode only: the (dp,X) forms read dpx_e_ptr; the 8-bit read-modify-write opcodes (memory forms: ASL LSR ROL
- * ROR INC DEC TSB TRB at dp, dp,X, abs, abs,X) read rmw_e_internal. The facts dump lists them (REF rows) so the emitter writes one body per distinct value. Replaced by the
- * mode programs (insn-behavior.md R2), which name the switches each step reads. */
-#define IR_REF_DPX_E 1u
-#define IR_REF_RMW_E 2u
-#define IR_RMW8_OPS 0x04, 0x06, 0x0c, 0x0e, 0x14, 0x16, 0x1c, 0x1e, 0x26, 0x2e, 0x36, 0x3e, 0x46, 0x4e, 0x56, 0x5e, 0x66, 0x6e, 0x76, 0x7e, 0xc6, 0xce, 0xd6, 0xde, 0xe6, 0xee, 0xf6, 0xfe
-static inline unsigned ir_op_refs(uint8_t op) {
-  static const uint8_t rmw8[] = { IR_RMW8_OPS };
-  unsigned m = (op & 0x1f) == 0x01 ? IR_REF_DPX_E : 0;
-  for (unsigned i = 0; i < sizeof rmw8; i++) if (rmw8[i] == op) m |= IR_REF_RMW_E;
-  return m;
-}
+/* R2: the mode of each opcode (the decoder's old s_decodeClass; the _W forms are the store / read-modify-write forms of the indexed modes the interpreter always called with write = true). */
+#define IR_OP_MODE { \
+  IR_M_DECLINE, IR_M_IDX, IR_M_DECLINE, IR_M_SR, IR_M_DP, IR_M_DP, IR_M_DP, IR_M_IDL, IR_M_PUSH1, IR_M_NONE, IR_M_NONE, IR_M_PUSHN2, IR_M_ABS, IR_M_ABS, IR_M_ABS, IR_M_ABL, \
+  IR_M_REL, IR_M_IDY, IR_M_IDP, IR_M_ISY, IR_M_DP, IR_M_DPX, IR_M_DPX, IR_M_ILY, IR_M_NONE, IR_M_ABY, IR_M_NONE, IR_M_NONE, IR_M_ABS, IR_M_ABX, IR_M_ABX_W, IR_M_ALX, \
+  IR_M_JSR, IR_M_IDX, IR_M_JSL, IR_M_SR, IR_M_DP, IR_M_DP, IR_M_DP, IR_M_IDL, IR_M_PULL1, IR_M_NONE, IR_M_NONE, IR_M_PULLN2, IR_M_ABS, IR_M_ABS, IR_M_ABS, IR_M_ABL, \
+  IR_M_REL, IR_M_IDY, IR_M_IDP, IR_M_ISY, IR_M_DPX, IR_M_DPX, IR_M_DPX, IR_M_ILY, IR_M_NONE, IR_M_ABY, IR_M_NONE, IR_M_NONE, IR_M_ABX, IR_M_ABX, IR_M_ABX_W, IR_M_ALX, \
+  IR_M_RTI, IR_M_IDX, IR_M_NONE, IR_M_SR, IR_M_MV, IR_M_DP, IR_M_DP, IR_M_IDL, IR_M_PHM, IR_M_NONE, IR_M_NONE, IR_M_PUSH1, IR_M_NONE, IR_M_ABS, IR_M_ABS, IR_M_ABL, \
+  IR_M_REL, IR_M_IDY, IR_M_IDP, IR_M_ISY, IR_M_MV, IR_M_DPX, IR_M_DPX, IR_M_ILY, IR_M_NONE, IR_M_ABY, IR_M_PHX, IR_M_NONE, IR_M_NONE, IR_M_ABX, IR_M_ABX_W, IR_M_ALX, \
+  IR_M_PULL2, IR_M_IDX, IR_M_PUSHN2, IR_M_SR, IR_M_DP, IR_M_DP, IR_M_DP, IR_M_IDL, IR_M_PLM, IR_M_NONE, IR_M_NONE, IR_M_RTL, IR_M_IND, IR_M_ABS, IR_M_ABS, IR_M_ABL, \
+  IR_M_REL, IR_M_IDY, IR_M_IDP, IR_M_ISY, IR_M_DPX, IR_M_DPX, IR_M_DPX, IR_M_ILY, IR_M_NONE, IR_M_ABY, IR_M_PLX, IR_M_NONE, IR_M_IAX, IR_M_ABX, IR_M_ABX_W, IR_M_ALX, \
+  IR_M_REL, IR_M_IDX, IR_M_NONE, IR_M_SR, IR_M_DP, IR_M_DP, IR_M_DP, IR_M_IDL, IR_M_NONE, IR_M_NONE, IR_M_NONE, IR_M_PUSH1, IR_M_ABS, IR_M_ABS, IR_M_ABS, IR_M_ABL, \
+  IR_M_REL, IR_M_IDY_W, IR_M_IDP, IR_M_ISY, IR_M_DPX, IR_M_DPX, IR_M_DPY, IR_M_ILY, IR_M_NONE, IR_M_ABY_W, IR_M_NONE, IR_M_NONE, IR_M_ABS, IR_M_ABX_W, IR_M_ABX_W, IR_M_ALX, \
+  IR_M_NONE, IR_M_IDX, IR_M_NONE, IR_M_SR, IR_M_DP, IR_M_DP, IR_M_DP, IR_M_IDL, IR_M_NONE, IR_M_NONE, IR_M_NONE, IR_M_PULLN1, IR_M_ABS, IR_M_ABS, IR_M_ABS, IR_M_ABL, \
+  IR_M_REL, IR_M_IDY, IR_M_IDP, IR_M_ISY, IR_M_DPX, IR_M_DPX, IR_M_DPY, IR_M_ILY, IR_M_NONE, IR_M_ABY, IR_M_NONE, IR_M_NONE, IR_M_ABX, IR_M_ABX, IR_M_ABY, IR_M_ALX, \
+  IR_M_NONE, IR_M_IDX, IR_M_NONE, IR_M_SR, IR_M_DP, IR_M_DP, IR_M_DP, IR_M_IDL, IR_M_NONE, IR_M_NONE, IR_M_NONE, IR_M_DECLINE, IR_M_ABS, IR_M_ABS, IR_M_ABS, IR_M_ABL, \
+  IR_M_REL, IR_M_IDY, IR_M_IDP, IR_M_ISY, IR_M_PEI, IR_M_DPX, IR_M_DPX, IR_M_ILY, IR_M_NONE, IR_M_ABY, IR_M_PHX, IR_M_DECLINE, IR_M_IAL, IR_M_ABX, IR_M_ABX_W, IR_M_ALX, \
+  IR_M_NONE, IR_M_IDX, IR_M_NONE, IR_M_SR, IR_M_DP, IR_M_DP, IR_M_DP, IR_M_IDL, IR_M_NONE, IR_M_NONE, IR_M_NONE, IR_M_NONE, IR_M_ABS, IR_M_ABS, IR_M_ABS, IR_M_ABL, \
+  IR_M_REL, IR_M_IDY, IR_M_IDP, IR_M_ISY, IR_M_PUSHN2, IR_M_DPX, IR_M_DPX, IR_M_ILY, IR_M_NONE, IR_M_ABY, IR_M_PLX, IR_M_NONE, IR_M_JSRIAX, IR_M_ABX, IR_M_ABX_W, IR_M_ALX, }
+/* R2: the 8-bit memory read-modify-write opcodes (ASL LSR ROL ROR INC DEC TSB TRB at dp, dp,X, abs, abs,X): their internal cycle is the rmw_e_internal row (emulation mode only). */
+#define IR_OP_RMW { [0x04]=1, [0x06]=1, [0x0c]=1, [0x0e]=1, [0x14]=1, [0x16]=1, [0x1c]=1, [0x1e]=1, [0x26]=1, [0x2e]=1, [0x36]=1, [0x3e]=1, [0x46]=1, [0x4e]=1, [0x56]=1, [0x5e]=1, [0x66]=1, [0x6e]=1, [0x76]=1, [0x7e]=1, [0xc6]=1, [0xce]=1, [0xd6]=1, [0xde]=1, [0xe6]=1, [0xee]=1, [0xf6]=1, [0xfe]=1 }
+/* R2 mode programs (insn_rules.h): the order of the accesses an addressing mode makes up to its target, from the interpreter's adr* functions (unchanged order and conditions) and the
+ * decoder's class formulas. Shared by every engine (no engine differs in them; the one engine-dependent address, the (dp,X) pointer, is the rule IR_A_DPX_E reading dpx_e_ptr).
+ * bsnes v115 processor/wdc65816/memory.cpp readDirect/readBank/readLong/readStack (the address forms), instructions-read.cpp / -write.cpp / -modify.cpp (the order of the idle cycles);
+ * WDC W65C816S data sheet table 5-7 (the D.l != 0 cycle, the index cycle on a page cross or 16-bit index, the write forms' always-taken index cycle). The old copies (interp816.c adr*,
+ * s_decodeClass and the decoder's formulas, emit.py adr()) are deleted; the conformance traces (tests/interp/golden) pin the result. */
+#define IR_S_OP(n) { IR_K_OPERAND, 0, 0, (n) }
+#define IR_S_CYC(c) { IR_K_CYC, (c), 0, 0 }
+#define IR_S_IDLE(c) { IR_K_IDLE, (c), 0, 0 }
+#define IR_S_PTR(r, n) { IR_K_PTR, 0, (r), (n) }
+#define IR_S_PTRX(r, n) { IR_K_PTRX, 0, (r), (n) }
+#define IR_S_TGT(r) { IR_K_TGT, 0, (r), 0 }
+#define IR_S_BR(c) { IR_K_BRANCH, (c), 0, 0 }
+#define IR_S_PUSH(a, c) { IR_K_PUSH, (c), 0, (a) }
+#define IR_S_PULL(a, c) { IR_K_PULL, (c), 0, (a) }
+#define IR_S_DL IR_S_OP(1), IR_S_CYC(IR_C_DL), IR_S_IDLE(IR_C_DL)   /* a direct-page operand byte, then the D.l != 0 cycle */
+#define IR_PROGS { \
+  [IR_M_DECLINE] = {{ { IR_K_DECLINE, 0, 0, 0 } }}, \
+  [IR_M_REL] = {{ IR_S_BR(IR_C_E_BRANCH_CROSS) }}, \
+  [IR_M_MV] = {{ IR_S_OP(2), IR_S_PTRX(IR_A_MV_SRC, 1), IR_S_PTRX(IR_A_MV_DST, 1) }}, \
+  [IR_M_DP] = {{ IR_S_DL, IR_S_TGT(IR_A_DP) }}, \
+  [IR_M_DPX] = {{ IR_S_DL, IR_S_IDLE(IR_C_ALWAYS), IR_S_TGT(IR_A_DP6502_X) }}, \
+  [IR_M_DPY] = {{ IR_S_DL, IR_S_IDLE(IR_C_ALWAYS), IR_S_TGT(IR_A_DP6502_Y) }}, \
+  [IR_M_IDP] = {{ IR_S_DL, IR_S_PTR(IR_A_DP6502, 2), IR_S_TGT(IR_A_BANK) }}, \
+  [IR_M_IDX] = {{ IR_S_DL, IR_S_IDLE(IR_C_ALWAYS), IR_S_PTR(IR_A_DPX_E, 2), IR_S_TGT(IR_A_BANK) }}, \
+  [IR_M_IDY] = {{ IR_S_DL, IR_S_PTR(IR_A_DP6502, 2), IR_S_CYC(IR_C_XC_Y), IR_S_IDLE(IR_C_XC_Y), IR_S_TGT(IR_A_BANK_Y) }}, \
+  [IR_M_IDY_W] = {{ IR_S_DL, IR_S_PTR(IR_A_DP6502, 2), IR_S_IDLE(IR_C_ALWAYS), IR_S_TGT(IR_A_BANK_Y) }}, \
+  [IR_M_IDL] = {{ IR_S_DL, IR_S_PTR(IR_A_DP, 3), IR_S_TGT(IR_A_LONG) }}, \
+  [IR_M_ILY] = {{ IR_S_DL, IR_S_PTR(IR_A_DP, 3), IR_S_TGT(IR_A_LONG_Y) }}, \
+  [IR_M_SR] = {{ IR_S_OP(1), IR_S_IDLE(IR_C_ALWAYS), IR_S_TGT(IR_A_SP) }}, \
+  [IR_M_ISY] = {{ IR_S_OP(1), IR_S_IDLE(IR_C_ALWAYS), IR_S_PTR(IR_A_SP, 2), IR_S_IDLE(IR_C_ALWAYS), IR_S_TGT(IR_A_BANK_Y) }}, \
+  [IR_M_ABS] = {{ IR_S_OP(2), IR_S_TGT(IR_A_BANK) }}, \
+  [IR_M_ABX] = {{ IR_S_OP(2), IR_S_CYC(IR_C_XC_X), IR_S_IDLE(IR_C_XC_X), IR_S_TGT(IR_A_BANK_X) }}, \
+  [IR_M_ABY] = {{ IR_S_OP(2), IR_S_CYC(IR_C_XC_Y), IR_S_IDLE(IR_C_XC_Y), IR_S_TGT(IR_A_BANK_Y) }}, \
+  [IR_M_ABX_W] = {{ IR_S_OP(2), IR_S_IDLE(IR_C_ALWAYS), IR_S_TGT(IR_A_BANK_X) }}, \
+  [IR_M_ABY_W] = {{ IR_S_OP(2), IR_S_IDLE(IR_C_ALWAYS), IR_S_TGT(IR_A_BANK_Y) }}, \
+  [IR_M_ABL] = {{ IR_S_OP(3), IR_S_TGT(IR_A_LONG) }}, \
+  [IR_M_ALX] = {{ IR_S_OP(3), IR_S_TGT(IR_A_LONG_X) }}, \
+  [IR_M_IND] = {{ IR_S_OP(2), IR_S_PTRX(IR_A_ABS16, 2) }}, \
+  [IR_M_IAL] = {{ IR_S_OP(2), IR_S_PTRX(IR_A_ABS16, 3) }}, \
+  [IR_M_IAX] = {{ IR_S_OP(2), IR_S_IDLE(IR_C_ALWAYS), IR_S_PTRX(IR_A_K_X, 2) }}, \
+  [IR_M_PEI] = {{ IR_S_DL, IR_S_TGT(IR_A_DP), IR_S_PUSH(IR_ST_NATIVE, 0), IR_S_PUSH(IR_ST_NATIVE, 0) }}, \
+  [IR_M_JSR] = {{ IR_S_PUSH(IR_ST_STEP, 0), IR_S_PUSH(IR_ST_STEP, 0) }}, \
+  [IR_M_JSL] = {{ IR_S_PUSH(IR_ST_NATIVE, 0), IR_S_PUSH(IR_ST_NATIVE, 0), IR_S_PUSH(IR_ST_NATIVE, 0) }}, \
+  [IR_M_JSRIAX] = {{ IR_S_OP(2), IR_S_IDLE(IR_C_ALWAYS), IR_S_PTRX(IR_A_K_X, 2), IR_S_PUSH(IR_ST_NATIVE, 0), IR_S_PUSH(IR_ST_NATIVE, 0) }}, \
+  [IR_M_RTI] = {{ IR_S_PULL(IR_ST_STEP, 0), IR_S_PULL(IR_ST_STEP, 0), IR_S_PULL(IR_ST_STEP, 0), IR_S_PULL(IR_ST_STEP, IR_C_NOT_E) }}, \
+  [IR_M_RTL] = {{ IR_S_PULL(IR_ST_NATIVE, 0), IR_S_PULL(IR_ST_NATIVE, 0), IR_S_PULL(IR_ST_NATIVE, 0) }}, \
+  [IR_M_PUSH1] = {{ IR_S_PUSH(IR_ST_STEP, 0) }}, \
+  [IR_M_PUSHN2] = {{ IR_S_PUSH(IR_ST_NATIVE, 0), IR_S_PUSH(IR_ST_NATIVE, 0) }}, \
+  [IR_M_PULL1] = {{ IR_S_PULL(IR_ST_STEP, 0) }}, \
+  [IR_M_PULLN1] = {{ IR_S_PULL(IR_ST_NATIVE, 0) }}, \
+  [IR_M_PULLN2] = {{ IR_S_PULL(IR_ST_NATIVE, 0), IR_S_PULL(IR_ST_NATIVE, 0) }}, \
+  [IR_M_PULL2] = {{ IR_S_PULL(IR_ST_STEP, 0), IR_S_PULL(IR_ST_STEP, 0) }}, \
+  [IR_M_PHM] = {{ IR_S_PUSH(IR_ST_STEP, 0), IR_S_PUSH(IR_ST_STEP, IR_C_M16) }}, \
+  [IR_M_PHX] = {{ IR_S_PUSH(IR_ST_STEP, 0), IR_S_PUSH(IR_ST_STEP, IR_C_X16) }}, \
+  [IR_M_PLM] = {{ IR_S_PULL(IR_ST_STEP, 0), IR_S_PULL(IR_ST_STEP, IR_C_M16) }}, \
+  [IR_M_PLX] = {{ IR_S_PULL(IR_ST_STEP, 0), IR_S_PULL(IR_ST_STEP, IR_C_X16) }} }
 
 /* The compiled instances (the interpreter's per-engine variants read these as constants). fpga is the bsnes object. */
 static const InsnRules insn_rules_bsnes = IR_BSNES_INIT;

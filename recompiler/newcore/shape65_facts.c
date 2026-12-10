@@ -78,7 +78,7 @@ int main(void) {
     for (unsigned k = 0; k < IR_INT_KINDS; k++) printf("INTP %s %s %u %u\n", m->name, kinds[k], r.int_p_and[k], r.int_p_or[k]);
   }
   for (unsigned op = 0; op < 256; op++) {
-    const unsigned f = ir_op_refs((uint8_t)op);
+    const unsigned f = ir_op_refs(&insn_rules_bsnes, (uint8_t)op);
     if (!f) continue;
     printf("REF %u", op);
     if (f & IR_REF_DPX_E) printf(" dpx_e_ptr");

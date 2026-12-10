@@ -472,7 +472,7 @@ static void interp816_setZN(Interp816* cpu, uint16_t value, bool byte) {
 /* A taken short branch in emulation mode that lands on another page spends one more internal cycle (bsnes idle6; the
  * 6502 behavior). BRL has none. */
 static void interp816_branchPageCross(Interp816* cpu, uint8_t value) {
-  if(cpu->e && (uint8_t)(cpu->pc >> 8) != (uint8_t)((uint16_t)(cpu->pc + (int8_t) value) >> 8)) {
+  if(ir_branch_cross(cpu->e, cpu->pc, value)) {
     cpu->cyclesUsed++;
     interp816_idle(cpu);
   }
@@ -583,127 +583,38 @@ static uint32_t interp816_adrImm(Interp816* cpu, uint32_t* low, bool xFlag) {
 /* Direct-page byte n of the original 6502 modes: the shared rule (insn_rules.h ir_dpadr). */
 static inline uint32_t interp816_dpAdr(const Interp816* cpu, uint32_t n) { return ir_dpadr(cpu->e, cpu->dp, n); }
 
-static uint32_t interp816_adrDp(Interp816* cpu, uint32_t* low) {
-  uint8_t adr = interp816_readOpcode(cpu);
-  if(cpu->dp & 0xff) { cpu->cyclesUsed++; interp816_idle(cpu); } // dpr not 0: 1 extra cycle
-  *low = (cpu->dp + adr) & 0xffff;
-  return (cpu->dp + adr + 1) & 0xffff;
-}
-
-static uint32_t interp816_adrDpx(Interp816* cpu, uint32_t* low) {
-  uint8_t adr = interp816_readOpcode(cpu);
-  if(cpu->dp & 0xff) { cpu->cyclesUsed++; interp816_idle(cpu); } // dpr not 0: 1 extra cycle
-  interp816_idle(cpu); // indexing
-  *low = interp816_dpAdr(cpu, adr + cpu->x);
-  return interp816_dpAdr(cpu, adr + cpu->x + 1u);
-}
-
-static uint32_t interp816_adrDpy(Interp816* cpu, uint32_t* low) {
-  uint8_t adr = interp816_readOpcode(cpu);
-  if(cpu->dp & 0xff) { cpu->cyclesUsed++; interp816_idle(cpu); } // dpr not 0: 1 extra cycle
-  interp816_idle(cpu); // indexing
-  *low = interp816_dpAdr(cpu, adr + cpu->y);
-  return interp816_dpAdr(cpu, adr + cpu->y + 1u);
-}
-
-static uint32_t interp816_adrIdp(Interp816* cpu, uint32_t* low) {
-  uint8_t adr = interp816_readOpcode(cpu);
-  if(cpu->dp & 0xff) { cpu->cyclesUsed++; interp816_idle(cpu); } // dpr not 0: 1 extra cycle
-  uint16_t pointer = interp816_readWord(cpu, interp816_dpAdr(cpu, adr), interp816_dpAdr(cpu, adr + 1u));
-  *low = (cpu->db << 16) + pointer;
-  return ((cpu->db << 16) + pointer + 1) & 0xffffff;
-}
-
-
-static uint32_t interp816_adrIdy(Interp816* cpu, uint32_t* low, bool write) {
-  uint8_t adr = interp816_readOpcode(cpu);
-  if(cpu->dp & 0xff) { cpu->cyclesUsed++; interp816_idle(cpu); } // dpr not 0: 1 extra cycle
-  uint16_t pointer = interp816_readWord(cpu, interp816_dpAdr(cpu, adr), interp816_dpAdr(cpu, adr + 1u));
-  bool crossed = (pointer >> 8) != ((pointer + cpu->y) >> 8);
-  // W65C816S cycle-table note 4: read penalty for X=0 OR crossing.
-  // Store/RMW base cycles already include the unconditional indexing cycle.
-  if(!write && (!cpu->xf || crossed)) cpu->cyclesUsed++;
-  if(write || !cpu->xf || crossed) interp816_idle(cpu);
-  *low = ((cpu->db << 16) + pointer + cpu->y) & 0xffffff;
-  return ((cpu->db << 16) + pointer + cpu->y + 1) & 0xffffff;
-}
-
-static uint32_t interp816_adrIdl(Interp816* cpu, uint32_t* low) {
-  uint8_t adr = interp816_readOpcode(cpu);
-  if(cpu->dp & 0xff) { cpu->cyclesUsed++; interp816_idle(cpu); } // dpr not 0: 1 extra cycle
-  uint32_t pointer = interp816_readWord(cpu, (cpu->dp + adr) & 0xffff, (cpu->dp + adr + 1) & 0xffff);
-  pointer |= interp816_read(cpu, (cpu->dp + adr + 2) & 0xffff) << 16;
-  *low = pointer;
-  return (pointer + 1) & 0xffffff;
-}
-
-static uint32_t interp816_adrIly(Interp816* cpu, uint32_t* low) {
-  uint8_t adr = interp816_readOpcode(cpu);
-  if(cpu->dp & 0xff) { cpu->cyclesUsed++; interp816_idle(cpu); } // dpr not 0: 1 extra cycle
-  uint32_t pointer = interp816_readWord(cpu, (cpu->dp + adr) & 0xffff, (cpu->dp + adr + 1) & 0xffff);
-  pointer |= interp816_read(cpu, (cpu->dp + adr + 2) & 0xffff) << 16;
-  *low = (pointer + cpu->y) & 0xffffff;
-  return (pointer + cpu->y + 1) & 0xffffff;
-}
-
-static uint32_t interp816_adrSr(Interp816* cpu, uint32_t* low) {
-  uint8_t adr = interp816_readOpcode(cpu);
-  interp816_idle(cpu);
-  *low = (cpu->sp + adr) & 0xffff;
-  return (cpu->sp + adr + 1) & 0xffff;
-}
-
-static uint32_t interp816_adrIsy(Interp816* cpu, uint32_t* low) {
-  uint8_t adr = interp816_readOpcode(cpu);
-  interp816_idle(cpu);
-  uint16_t pointer = interp816_readWord(cpu, (cpu->sp + adr) & 0xffff, (cpu->sp + adr + 1) & 0xffff);
-  interp816_idle(cpu);
-  *low = ((cpu->db << 16) + pointer + cpu->y) & 0xffffff;
-  return ((cpu->db << 16) + pointer + cpu->y + 1) & 0xffffff;
-}
-
-static uint32_t interp816_adrAbs(Interp816* cpu, uint32_t* low) {
-  uint16_t adr = interp816_readOpcodeWord(cpu);
-  *low = (cpu->db << 16) + adr;
-  return ((cpu->db << 16) + adr + 1) & 0xffffff;
-}
-
-static uint32_t interp816_adrAbx(Interp816* cpu, uint32_t* low, bool write) {
-  uint16_t adr = interp816_readOpcodeWord(cpu);
-  bool crossed = (adr >> 8) != ((adr + cpu->x) >> 8);
-  if(!write && (!cpu->xf || crossed)) cpu->cyclesUsed++;
-  if(write || !cpu->xf || crossed) interp816_idle(cpu);
-  *low = ((cpu->db << 16) + adr + cpu->x) & 0xffffff;
-  return ((cpu->db << 16) + adr + cpu->x + 1) & 0xffffff;
-}
-
-static uint32_t interp816_adrAby(Interp816* cpu, uint32_t* low, bool write) {
-  uint16_t adr = interp816_readOpcodeWord(cpu);
-  bool crossed = (adr >> 8) != ((adr + cpu->y) >> 8);
-  if(!write && (!cpu->xf || crossed)) cpu->cyclesUsed++;
-  if(write || !cpu->xf || crossed) interp816_idle(cpu);
-  *low = ((cpu->db << 16) + adr + cpu->y) & 0xffffff;
-  return ((cpu->db << 16) + adr + cpu->y + 1) & 0xffffff;
-}
-
-static uint32_t interp816_adrAbl(Interp816* cpu, uint32_t* low) {
-  uint32_t adr = interp816_readOpcodeWord(cpu);
-  adr |= interp816_readOpcode(cpu) << 16;
-  *low = adr;
-  return (adr + 1) & 0xffffff;
-}
-
-static uint32_t interp816_adrAlx(Interp816* cpu, uint32_t* low) {
-  uint32_t adr = interp816_readOpcodeWord(cpu);
-  adr |= interp816_readOpcode(cpu) << 16;
-  *low = (adr + cpu->x) & 0xffffff;
-  return (adr + cpu->x + 1) & 0xffffff;
-}
-
-static uint16_t interp816_adrIax(Interp816* cpu) {
-  uint16_t adr = interp816_readOpcodeWord(cpu);
-  interp816_idle(cpu);
-  return interp816_readWord(cpu, (cpu->k << 16) | ((adr + cpu->x) & 0xffff), (cpu->k << 16) | ((adr + cpu->x + 1) & 0xffff));
+/* A mode's program (insn_rules.h R2) carried out on the bus: the operand bytes are fetched, the internal cycles taken, the pointer read, the target's low address left in *low and its
+ * high address returned (a mode with no target, (a,X) for JMP and JSR, leaves the pointer it read in *low). The conditions and address rules are the shared ir_cond / ir_addr; `prog` is a
+ * constant of the engine's compiled instance (I816_RULES), so the loop unrolls to the mode's straight-line code. dpx: the engine's dpx_e_ptr row. */
+static inline __attribute__((always_inline)) uint32_t interp816_runMode(Interp816* cpu, uint32_t* low, const IrProg* p, unsigned dpx) {
+  const IrRegs g = { cpu->dp, cpu->sp, cpu->x, cpu->y, cpu->pc, cpu->db, cpu->k, cpu->e, cpu->mf, cpu->xf };
+  uint32_t opnd = 0, cur = 0, high = 0;
+  bool tgt = false;
+  *low = 0;
+#pragma GCC unroll 8
+  for(unsigned i = 0; i < IR_MAXSTEPS; i++) {
+    const IrStep s = p->step[i];
+    switch(s.kind) {
+    case IR_K_OPERAND:
+      if(s.arg == 1) opnd = interp816_readOpcode(cpu);
+      else { opnd = interp816_readOpcodeWord(cpu); if(s.arg == 3) opnd |= (uint32_t)interp816_readOpcode(cpu) << 16; }
+      cur = opnd;
+      break;
+    case IR_K_CYC: if(ir_cond(s.cond, &g, cur)) cpu->cyclesUsed++; break;
+    case IR_K_IDLE: if(ir_cond(s.cond, &g, cur)) interp816_idle(cpu); break;
+    case IR_K_PTR: case IR_K_PTRX: {
+      const uint32_t a0 = ir_addr(s.rule, dpx, &g, opnd, 0), a1 = ir_addr(s.rule, dpx, &g, opnd, 1);
+      cur = interp816_readWord(cpu, a0, a1);
+      if(s.arg == 3) cur |= (uint32_t)interp816_read(cpu, ir_addr(s.rule, dpx, &g, opnd, 2)) << 16;
+      break;
+    }
+    case IR_K_TGT: *low = ir_addr(s.rule, dpx, &g, cur, 0); high = ir_addr(s.rule, dpx, &g, cur, 1); tgt = true; break;
+    default: goto done;
+    }
+  }
+done:
+  if(!tgt) *low = cur;
+  return high;
 }
 
 /* ---- The cycles of the instruction about to run, known before it runs (interp816_decodeStart) ----

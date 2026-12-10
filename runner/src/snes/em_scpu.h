@@ -22,7 +22,7 @@ enum { SCPU_SEG_INTERNAL = 1, SCPU_SEG_STOP = 2, SCPU_SEG_BUS_BANKS = 3, SCPU_SE
 enum { SCPU_R_SEQ_PROBE = 1, SCPU_R_EXTRAS = 2, SCPU_R_IDLE_IRQ_EXTRA = 3, SCPU_R_DUMMY_WRITE_STARTS = 0x10, SCPU_R_STOP_BLOCKED = 0x11,
        SCPU_R_CUT = 0x100, SCPU_R_CUT_END = 0x200, SCPU_R_INSN = 0x200, SCPU_R_INSN_END = 0x300,
        /* the instruction-behavior rows (insn_rules.h, designs/insn-behavior.md): R1 idle rows (ROWS, one byte per opcode) and the R3 switches (VALUE) */
-       SCPU_R_IR_IDLE_AFTER = 0x300, SCPU_R_IR_IDLE_IRQ = 0x301, SCPU_R_IR_IDLE_END = 0x302,
+       SCPU_R_IR_IDLE_AFTER = 0x300, SCPU_R_IR_IDLE_IRQ = 0x301, SCPU_R_IR_IDLE_END = 0x302, SCPU_R_IR_OP_MODE = 0x303, SCPU_R_IR_OP_RMW = 0x304, SCPU_R_IR_PROGS = 0x305,
        SCPU_R_IR_DPX_E_PTR = 0x310, SCPU_R_IR_RMW_E_INTERNAL = 0x311, SCPU_R_IR_ENTRY_ENDS_WAIT = 0x312,
        SCPU_R_IR_INT_P = 0x320,   /* + kind (IR_INT_*): value = and | or << 8 */
        SCPU_R_IR_END = 0x400 };
@@ -104,7 +104,6 @@ static const char *const k_fpga_nmi_src = "facts/dma-fpga-sim.md 'idleIRQ, 2026-
                                           "before the last cycle's start (measured: taken <= -2, not taken >= 0; -1 not reachable); the idleIRQ opcodes then read PC in that cycle (931 samples)";
 /* the opcodes of the overrides */
 static const uint8_t em_scpu_ops_fpga_wai[] = { 0xcb };
-static const uint8_t em_scpu_ops_rmw8[] = { IR_RMW8_OPS };
 static const uint8_t em_scpu_ops_wai[] = { 0xcb }, em_scpu_ops_stp[] = { 0xdb }, em_scpu_ops_xba[] = { 0xeb }, em_scpu_ops_stp_xba[] = { 0xdb, 0xeb };
 static const DevEmRule em_scpu_rules_bsnes[] = {
   EM_SCPU_SCALAR(SCPU_R_SEQ_PROBE, 1, "sequences: the shared 65816 cycle lists are interp816's (bsnes behavior), found by probing it", "aot_cycle_shapes.c probe; shape65.c base_build: no list is written by hand"),
@@ -116,6 +115,12 @@ static const DevEmRule em_scpu_rules_bsnes[] = {
     "interp816.c kIdleIrq (moved unchanged); bsnes v115 processor/wdc65816/memory.cpp:9 idleIRQ, called by the 31 two-cycle implied opcodes (instructions-other.cpp, instructions-read.cpp)"),
   EM_SCPU_ROWS(SCPU_R_IR_IDLE_END, insn_rules_bsnes.idle_end, 256, 1, "R1 idle at the end (per opcode: internal cycles after the operation)",
     "interp816.c kIdleAtEnd (moved unchanged); bsnes v115 instructions-other.cpp (REP/SEP, BRA/BRL, RTS, block moves MVN/MVP end with idle())"),
+  EM_SCPU_ROWS(SCPU_R_IR_OP_MODE, insn_rules_bsnes.op_mode, 256, 1, "R2 mode of each opcode (IR_M_*; the _W forms are the stores and read-modify-writes of the indexed modes)",
+    "interp816.c s_decodeClass (moved unchanged) and the interpreter's adr* call sites (the write flag, now the _W modes); bsnes v115 processor/wdc65816 instructions-read/-write/-modify.cpp: the addressing function each opcode calls"),
+  EM_SCPU_ROWS(SCPU_R_IR_OP_RMW, insn_rules_bsnes.op_rmw, 256, 1, "R2 8-bit memory read-modify-write opcodes (nonzero: the internal cycle is the rmw_e_internal row)",
+    "bsnes v115 instructions-modify.cpp instructionBankModify8 / instructionDirectModify8 / instructionBankIndexedModify8 / instructionDirectIndexedModify8: ASL LSR ROL ROR INC DEC TSB TRB at dp, dp,X, abs, abs,X (the 28 opcodes interp816 routes through rmwInternal)"),
+  EM_SCPU_ROWS(SCPU_R_IR_PROGS, insn_rules_bsnes.prog, IR_NMODES, sizeof(IrProg), "R2 mode programs (per mode IR_M_*: the steps kind, condition, address rule, argument; a zero kind ends)",
+    "interp816.c adr* (moved unchanged) and the decoder's class formulas; bsnes v115 processor/wdc65816 memory.cpp readDirect/readBank/readLong/readStack, instructions-read/-write/-modify.cpp (order of the accesses and idle cycles); WDC W65C816S data sheet table 5-7"),
   EM_SCPU_SCALAR(SCPU_R_IR_DPX_E_PTR, IR_BSNES_DPX_E_PTR, "dpx_e_ptr: SUM16",
     "bsnes v115 wdc65816/memory.cpp:52-55 readDirect: read(D.w + address & 0xffff), called as readDirect(U.l + X.w + 0 / + 1) (instructions-read.cpp:68-69): each pointer byte at the 16-bit sum, no page wrap (SCPU-18)"),
   EM_SCPU_SCALAR(SCPU_R_IR_RMW_E_INTERNAL, IR_BSNES_RMW_E_INTERNAL, "rmw_e_internal: IDLE",
@@ -225,11 +230,14 @@ static const DevExecUnit em_scpu_unit_mesence = { EM_DEV_SCPU, "mesence", &em_sc
 static inline int em_scpu_insn_rules(const DevExecUnit *u, InsnRules *out) {
   const DevEmRule *r;
   memset(out, 0, sizeof *out);
-  const struct { uint32_t id; uint8_t *dst; } rows[3] = { { SCPU_R_IR_IDLE_AFTER, out->idle_after }, { SCPU_R_IR_IDLE_IRQ, out->idle_irq }, { SCPU_R_IR_IDLE_END, out->idle_end } };
-  for (unsigned i = 0; i < 3; i++) {
+  const struct { uint32_t id; uint8_t *dst; } rows[5] = { { SCPU_R_IR_IDLE_AFTER, out->idle_after }, { SCPU_R_IR_IDLE_IRQ, out->idle_irq }, { SCPU_R_IR_IDLE_END, out->idle_end },
+                                                        { SCPU_R_IR_OP_MODE, out->op_mode }, { SCPU_R_IR_OP_RMW, out->op_rmw } };
+  for (unsigned i = 0; i < 5; i++) {
     if (!emr_unit_find(u, rows[i].id, &r, NULL) || r->kind != EM_RK_ROWS || r->nrows != 256 || r->rowsize != 1) return 0;
     memcpy(rows[i].dst, r->rows, 256);
   }
+  if (!emr_unit_find(u, SCPU_R_IR_PROGS, &r, NULL) || r->kind != EM_RK_ROWS || r->nrows != IR_NMODES || r->rowsize != sizeof(IrProg)) return 0;
+  memcpy(out->prog, r->rows, sizeof out->prog);
   const struct { uint32_t id; uint8_t *dst; } sc[3] = { { SCPU_R_IR_DPX_E_PTR, &out->dpx_e_ptr }, { SCPU_R_IR_RMW_E_INTERNAL, &out->rmw_e_internal }, { SCPU_R_IR_ENTRY_ENDS_WAIT, &out->entry_ends_wait } };
   for (unsigned i = 0; i < 3; i++) {
     if (!emr_unit_find(u, sc[i].id, &r, NULL) || r->kind != EM_RK_VALUE) return 0;
