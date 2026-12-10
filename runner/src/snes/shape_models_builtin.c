@@ -79,7 +79,8 @@ static const ShapeScpuPoints k_bsnes_scpu = {
   1, "bsnes v115 ppu-fast/io.cpp:24-28 readVRAM: !displayDisable && vcounter < vdisp returns 0; the $2116 / $2117 prefetch (:366-376) and the $2139 / $213A reload (:117-133) call it",
   0, "bsnes v115 sa1/iram.cpp:15-37 IRAM::write / writeCPU / writeSA1 store the byte at once; sa1/io.cpp:227 (siwp) and :335 (ciwp) only store the registers, nothing reads them: every write lands",
   1, "bsnes v115 smp/io.cpp:108 `if(!timer2.enable.raise(data & 0x04))` resets timer 2's stage 2 / 3 on every $F1 write that is not its enable's 0 -> 1 edge (timers 0 and 1: :96-106 on the edge); inventory APU-12",
-  1, "bsnes v115 smp/memory.cpp:12-35 read/write call wait(address) -> step() -> synchronizeDSP() (timing.cpp:9-40; dsp.cpp:8-16 main runs spc_dsp.run(1) per SPC cycle) before readIO/writeIO: a $F3 access sees the S-DSP after the clocks of its own cycle; probe refs/bsnes-probes/U9 (ENVX / ENDX transition times equal); inventory APU-14" };
+  1, "bsnes v115 smp/memory.cpp:12-35 read/write call wait(address) -> step() -> synchronizeDSP() (timing.cpp:9-40; dsp.cpp:8-16 main runs spc_dsp.run(1) per SPC cycle) before readIO/writeIO: a $F3 access sees the S-DSP after the clocks of its own cycle; probe refs/bsnes-probes/U9 (ENVX / ENDX transition times equal); inventory APU-14",
+  1, "bsnes v115 cpu/timing.cpp:52-62 (step<> runs the refresh inside the access in progress), :161-201 + memory.cpp read()/write()/idle() (dmaEdge() before the cycle's own step: $420B only sets dmaPending, the DMA runs at the dmaEdge of the cycle after the first); probe refs/bsnes-probes rf0 (the cycle after the write 48 clocks, the DMA's 32 after it); inventory REF-02" };
 static const uint16_t k_fpga_joy_edges[17] = { 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840, 4096, 4352 };
 static const ShapeScpuPoints k_fpga_scpu = {
   5, "fpga: facts/dma-fpga-sim.md \"NMI / $4212 / joypad\": the NMI flag rises 5 clocks after VBLANK rises (the V-blank line start); \"idleIRQ\": "
@@ -114,7 +115,8 @@ static const ShapeScpuPoints k_fpga_scpu = {
   1, "fpga: SNES_MiSTer rtl/PPU.vhd:452-458 ($2116 / $2117 prefetch) and :648-663 ($2139 / $213A reload): VRAMDATA_Prefetch loads the VRAM word only while FORCE_BLANK or IN_VBL, else 0 (the $2116 / $2117 sample is VRAMRD_CNT = 3 later: not modeled)",
   1, "fpga: SNES_MiSTer rtl/SA1.vhd:629-630 gates the I-RAM write by the write-protect bit of its 256-byte page (the leaf's rule, held)",
   0, "fpga: MEASURED (smpt_quirk, MiSTer 3ac236a; inventory APU-12): a second identical $F1 write does not reset timer 2 (unlike the bsnes quirk)",
-  0, "fpga: the leaf's own (the S-DSP runs through the cycles before the access's own); held, not measured for this engine (inventory APU-14)" };
+  0, "fpga: the leaf's own (the S-DSP runs through the cycles before the access's own); held, not measured for this engine (inventory APU-14)",
+  0, "fpga: events in due order; held, not measured for this engine (inventory REF-02)" };
 
 static ShapeModel k_bsnes = { "bsnes", NULL, 0, 0, NULL, 0,
                               "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0, 0, 0, &k_bsnes_reset,

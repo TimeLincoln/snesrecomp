@@ -26,6 +26,8 @@ typedef struct CoreSched {
   unsigned nmember;
   QmEvent *pend[CORE_MAX_EVENTS];   /* pending events sorted by due time, equal due times in schedule order */
   unsigned npend;
+  QmEvent *(*before)(void *ctx, const QmEvent *ev);   /* optional (the board): the pending event the model runs before ev at its edge (qm_unit.h QmEventSource.before) */
+  void *before_ctx;
   uint64_t next;                    /* THE next-event value: min(member next events, pend[0]->due); ANNOUNCE_NEVER when none */
   uint64_t services, services_idle; /* statistics (not state): core_sched_service calls, and those where no member was due and no event was pending by now */
 } CoreSched;

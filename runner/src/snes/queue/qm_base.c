@@ -87,8 +87,14 @@ const QmEdge *qm_unit_edges_default(const QmUnit *u, unsigned *n) {
 }
 static const QmEdge *unit_edges(const QmUnit *u, unsigned *n) { return qm_unit_ops(u)->edges(u, n); }
 
-uint64_t qm_unit_find_edge_default(const QmUnit *u, uint64_t P, QmKind event_kind) {
-  const uint64_t cur = qm_unit_cursor(u), end = qm_unit_end(u), q = P > cur ? P : cur;
+/* the cursor without the in-cycle halts inserted at or after P: where an event of QM_F_KEEPS_AGE due at P is clamped to */
+static uint64_t aged_floor(const QmUnit *u, uint64_t P) {
+  uint64_t cur = qm_unit_cursor(u);
+  for (unsigned k = 0; k < u->nin; k++) if (u->base.start + u->in_at[k] >= P && cur >= u->in_len[k]) cur -= u->in_len[k];
+  return cur;
+}
+static uint64_t find_edge_from(const QmUnit *u, uint64_t P, QmKind event_kind, uint64_t floor) {
+  const uint64_t cur = qm_unit_cursor(u), end = qm_unit_end(u), q = P > floor ? P : floor;
   if (q >= end) return QM_NO_EDGE;
   unsigned n; const QmEdge *ed = unit_edges(u, &n);
   if (!ed) return q;   /* no edge list yet (TODO(inventory)): any clock, any kind */
@@ -105,6 +111,8 @@ uint64_t qm_unit_find_edge_default(const QmUnit *u, uint64_t P, QmKind event_kin
   }
   return QM_NO_EDGE;
 }
+uint64_t qm_unit_find_edge_default(const QmUnit *u, uint64_t P, QmKind event_kind) { return find_edge_from(u, P, event_kind, qm_unit_cursor(u)); }
+uint64_t qm_unit_find_edge_aged(const QmUnit *u, uint64_t P, QmKind event_kind) { return find_edge_from(u, P, event_kind, aged_floor(u, P)); }
 
 uint64_t qm_unit_find_edge_accepted(const QmUnit *u, uint64_t P, QmKind event_kind) {
   const uint64_t cur = qm_unit_cursor(u), end = qm_unit_end(u), q = P > cur ? P : cur;
@@ -209,10 +217,12 @@ void qm_unit_bind_device(QmUnit *u, const QmParticipant *device, QmShapeClass cl
 uint64_t qm_publish_segmented(QmUnit *u, QmSink *sink, QmEventSource *src) {
   QmEvent *ev;
   while ((ev = src->peek(src->ctx, qm_unit_end(u))) != NULL) {
-    const uint64_t edge = qm_event_find_edge(u, ev, ev->base.start);
+    uint64_t edge = qm_event_find_edge(u, ev, ev->base.start);
     if (edge == QM_NO_EDGE) break;   /* no allowed edge before the end: the event follows the unit (the scheduler applies it) */
+    QmEvent *first = qm_source_reorder(u, src, ev, &edge);
+    if (first) ev = first;
     qm_unit_publish_upto(u, sink, edge);
-    src->take(src->ctx);
+    if (first) src->take_ev(src->ctx, first); else src->take(src->ctx);
     qm_unit_insert(u, sink, ev);
   }
   qm_unit_resume(u, sink);

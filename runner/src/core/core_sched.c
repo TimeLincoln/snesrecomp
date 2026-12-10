@@ -91,7 +91,9 @@ void core_sched_take(CoreSched *s) {
 }
 static QmEvent *src_peek(void *ctx, uint64_t before) { return core_sched_peek((CoreSched *)ctx, before); }
 static void src_take(void *ctx) { core_sched_take((CoreSched *)ctx); }
-QmEventSource core_sched_source(CoreSched *s) { return (QmEventSource){ s, src_peek, src_take }; }
+static QmEvent *src_before(void *ctx, const QmEvent *ev) { CoreSched *s = ctx; return s->before ? s->before(s->before_ctx, ev) : NULL; }
+static void src_take_ev(void *ctx, QmEvent *ev) { core_sched_cancel((CoreSched *)ctx, ev); }
+QmEventSource core_sched_source(CoreSched *s) { return (QmEventSource){ s, src_peek, src_take, src_before, src_take_ev }; }
 #else
 typedef int core_sched_disabled;
 #endif

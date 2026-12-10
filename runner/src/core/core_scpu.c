@@ -394,12 +394,17 @@ static uint64_t walk(CoreScpu *c, unsigned k, uint32_t point, unsigned *moving) 
   QmUnit *q = &u->insn.unit;
   const int dry = c->dry_hook != NULL;
   unsigned snaps = 0, taken = 0;
+  QmEventSource rsrc = core_sched_source(s);
+  const QmEvent *done[4]; unsigned ndone = 0;   /* events placed ahead of the one before them in the queue (the model's order) */
   for (unsigned i = 0; i < s->npend;) {
     QmEvent *ev = s->pend[i];
     if (ev->due >= qm_unit_end(q)) break;
+    { unsigned d = 0; while (d < ndone && done[d] != ev) d++; if (d < ndone) { i++; continue; } }
+    uint64_t edge = qm_event_find_edge(q, ev, ev->base.start);
+    if (edge == QM_NO_EDGE) { if (qm_is_interrupt_kind(qm_kind(&ev->base))) { i++; continue; } break; }
+    QmEvent *first = qm_source_reorder(q, &rsrc, ev, &edge);
+    if (first) { ev = first; if (!dry && ndone < 4) done[ndone++] = first; }
     const QmKind kind = qm_kind(&ev->base);
-    const uint64_t edge = qm_event_find_edge(q, ev, ev->base.start);
-    if (edge == QM_NO_EDGE) { if (qm_is_interrupt_kind(kind)) { i++; continue; } break; }
     const uint64_t pt = c->step_start + q->inserted + at + point;
     if (!lands_before(edge, pt, point, lenk)) break;
     q->published = edge - (c->step_start + q->inserted);
@@ -418,7 +423,7 @@ static uint64_t walk(CoreScpu *c, unsigned k, uint32_t point, unsigned *moving) 
       qm_place(&ev->base, edge, l0);
       len = qm_event_length(ev);
       qm_place(&ev->base, s0, l0);
-      i++;
+      if (!first) i++;
     }
     q->inserted += len;
     if (halt_moves_bytes(kind)) (*moving)++;
@@ -449,12 +454,15 @@ static void publish_prefix(CoreScpu *c, unsigned k, uint32_t point, unsigned mov
   if (qm_unit_cursor(q) < core_log_frontier(&c->log)) { core_fail("S-CPU: a prefix would start before the log end"); return; }
   c->stepping = 0;
   core_log_set_inflight(&c->log, q);
+  QmEventSource rsrc = core_sched_source(s);
   for (unsigned i = 0; i < s->npend && (moving || to_point);) {
     QmEvent *ev = s->pend[i];
     if (ev->due >= qm_unit_end(q)) break;
+    uint64_t edge = qm_event_find_edge(q, ev, ev->base.start);
+    if (edge == QM_NO_EDGE) { if (qm_is_interrupt_kind(qm_kind(&ev->base))) { i++; continue; } break; }
+    QmEvent *first = qm_source_reorder(q, &rsrc, ev, &edge);
+    if (first) ev = first;
     const QmKind kind = qm_kind(&ev->base);
-    const uint64_t edge = qm_event_find_edge(q, ev, ev->base.start);
-    if (edge == QM_NO_EDGE) { if (qm_is_interrupt_kind(kind)) { i++; continue; } break; }
     if (!lands_before(edge, c->step_start + q->inserted + at + point, point, lenk)) break;
     qm_unit_publish_upto(q, &sink, edge);
     core_sched_cancel(s, ev);
