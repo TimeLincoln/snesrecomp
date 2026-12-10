@@ -411,6 +411,34 @@ static void test_sync(void) {
   rig_free(&r);
 }
 
+/* SA-1-13: the I-RAM write protection is the execution model's rule (sa1_iram_protect): protected = a write to a page whose SIWP / CIWP bit is clear is dropped;
+ * unprotected = every write lands (bsnes v115 sa1/iram.cpp:15-37). Both writers: the S-CPU's write ($3000-$37FF, SIWP $2229) and the SA-1's own store
+ * (the polling program's STA $3002 once the S-CPU has written its flag, CIWP $222A). Page 0 is written; the mask opens it or not. */
+static void test_iram_protect(const char *model) {
+  const ShapeScpuPoints *x = shape_model_scpu(shape_model_find(model));
+  for (unsigned open = 0; open < 2; open++) {
+    Rig r; rig_init(&r, model, ORG + 0x300);
+    const uint8_t mask = open ? 0x01 : 0x00;
+    cpu_cycles(&r.cpu, 0x7e0000, 8, 3000);
+    core_sa1_cpu_write(r.w, 0x002229, mask, 3000);       /* SIWP */
+    sa1_dev_write(r.sa1, 0x00222a, mask);                /* CIWP: a register the SA-1 side writes */
+    core_sa1_catch_up(r.w, 3000);
+    core_sa1_cpu_write(r.w, 0x003100, 0x77, 3040);       /* the S-CPU's write: page 1 (never opened by this mask) */
+    core_sa1_cpu_write(r.w, 0x003000, 0x5a, 3040);       /* the S-CPU's write: page 0 */
+    cpu_cycles(&r.cpu, 0x7e0000, 8, 9000);
+    core_sa1_catch_up(r.w, 9000);                        /* the SA-1 saw the flag (if it landed) and stored it at $3002 */
+    const uint8_t *ir = sa1_cpu_memory_ptr(r.sa1, 0, 0x3000);
+    const uint8_t cpu0 = ir[0], cpu1 = ir[0x100], sa1w = ir[2];
+    const uint8_t want_cpu0 = !x->sa1_iram_protect || open ? 0x5a : 0, want_cpu1 = !x->sa1_iram_protect ? 0x77 : 0;
+    const uint8_t want_sa1 = !x->sa1_iram_protect || open ? (want_cpu0 ? 0x5a : 0) : 0;
+    if (cpu0 != want_cpu0 || cpu1 != want_cpu1 || sa1w != want_sa1)
+      fprintf(stderr, "  [%s] iram protect %u, mask %02x: S-CPU page 0 %02x (want %02x), page 1 %02x (want %02x), SA-1 store %02x (want %02x)\n", model, x->sa1_iram_protect, mask,
+              cpu0, want_cpu0, cpu1, want_cpu1, sa1w, want_sa1);
+    CHECK(cpu0 == want_cpu0 && cpu1 == want_cpu1 && sa1w == want_sa1);
+    rig_free(&r);
+  }
+}
+
 int main(void) {
   static const char *models[3] = { "bsnes", "fpga", "mesence" };
   for (int m = 0; m < 3; m++) {
@@ -425,6 +453,7 @@ int main(void) {
     test_dma(models[m]);
     test_save(models[m]);
     test_write_at_clock(models[m]);
+    test_iram_protect(models[m]);
   }
   test_sync();
   printf("core sa1 wrapper: %s\n", g_fail ? "FAILED" : "ok");

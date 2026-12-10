@@ -149,6 +149,9 @@ typedef struct ShapeScpuPoints {
   /* the PPU's VRAM read side while it displays (the leaf's g_ppu_vram_read_gate): 1 = with the display on and the beam on a visible line the read prefetch ($2116 / $2117 write)
    * and the read buffer's reload ($2139 / $213A) load 0, not the VRAM word; 0 = they load it */
   uint8_t ppu_vram_read_gate; const char *ppu_vram_read_gate_source;
+  /* the SA-1's I-RAM write protection (SIWP $2229 for the S-CPU, CIWP $222A for the SA-1; per 256-byte page): 1 = a write to a page whose bit is clear is dropped (MesenCE, the RTL, the leaf's own),
+   * 0 = the registers are stored and ignored, every write lands (bsnes v115 sa1/iram.cpp:15-37). The SA-1's own DMA is never subject to it. */
+  uint8_t sa1_iram_protect; const char *sa1_iram_protect_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {

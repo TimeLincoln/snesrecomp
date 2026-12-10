@@ -61,7 +61,7 @@ static long field(const char *model, const char *f) {
   F("wrio_latch", x->wrio_latch); F("irq_lock", x->irq_lock); F("inidisp_oam_reset", x->inidisp_oam_reset);
   F("irq_short_end_due", x->irq_short_end_due); F("irq_short_end_line", x->irq_short_end_line); F("interlace_line", x->interlace_line);
   F("ppu_access_rule", x->ppu_access_rule); F("ppu_power_inidisp", x->ppu_power_inidisp); F("apu_f1_drain", x->apu_f1_drain); F("ppu_hdma_vram_block", x->ppu_hdma_vram_block); F("ppu_vram_read_gate", x->ppu_vram_read_gate); F("ppu_field_power", x->ppu_field_power);
-  F("ppu_power_oam_y", x->ppu_power_oam_y); F("sram_power", x->sram_power); F("apu_power_sp", x->apu_power_sp); F("apu_power_flg", x->apu_power_flg); F("apu_power_psw", x->apu_power_psw); F("reset_keeps_memories", x->reset_keeps_memories); F("ppu_cgram_15bit", x->ppu_cgram_15bit);
+  F("ppu_power_oam_y", x->ppu_power_oam_y); F("sram_power", x->sram_power); F("apu_power_sp", x->apu_power_sp); F("apu_power_flg", x->apu_power_flg); F("apu_power_psw", x->apu_power_psw); F("reset_keeps_memories", x->reset_keeps_memories); F("ppu_cgram_15bit", x->ppu_cgram_15bit); F("sa1_iram_protect", x->sa1_iram_protect);
 #undef F
   return -999;
 }
@@ -124,6 +124,7 @@ static const Row k_bsnes[] = {
   { "reset_keeps_memories", 1, "bsnes v115 ppu-fast/ppu.cpp:186-190 clears VRAM/CGRAM/objects only when !reset; dsp/dsp.cpp:49-65 soft_reset keeps the DSP RAM; smp/smp.cpp:40-51 keeps ARAM" },
   { "ppu_cgram_15bit", 1, "ppu-fast/io.cpp:439-447, 68-75 (the CGRAM high byte is written (data & 0x7f) << 8)" },
   { "ppu_vram_read_gate", 1, "ppu-fast/io.cpp:24-28 readVRAM (display on and vcounter < vdisp: 0), called by the $2116 / $2117 write :366-376 and the $2139 / $213A reads :117-133" },
+  { "sa1_iram_protect", 0, "sa1/iram.cpp:15-37 (write / writeCPU / writeSA1 store at once), sa1/io.cpp:227,335 (siwp / ciwp only stored); inventory SA1-13, probe A4, SA1RamProtectionTest" },
 };
 static const Row k_mesence[] = {
   { "nmi_seen", 6, "MesenCE InternalRegisters.h:147-149 (SetNmiFlag at hClock 6), SnesCpu.Shared.h:317-337" },
@@ -166,6 +167,7 @@ static const Row k_mesence[] = {
   { "reset_keeps_memories", 0, HELD " (inventory SCPU-35: not measured for this engine)" },
   { "ppu_cgram_15bit", 0, HELD " (inventory PPU-38: MesenCE agrees with bsnes, SnesPpu.cpp:2216-2241, but fpga is unknown: not a shared change)" },
   { "ppu_vram_read_gate", 1, "MesenCE SnesPpu.cpp:1795-1800 UpdateVramReadBuffer (CanAccessVram ? vram : 0), called by $2116 / $2117 :2145-2157 and $2139 / $213A :1860-1882" },
+  { "sa1_iram_protect", 1, "MesenCE Sa1.cpp:34-35,174,299,358 (inventory SA1-13: the protection is enforced; unchanged)" },
 };
 static const Row k_fpga[] = {
   { "nmi_seen", 5, "facts/dma-fpga-sim.md \"NMI / $4212 / joypad\" (the flag 5 after VBLANK)" },
@@ -202,6 +204,7 @@ static const Row k_fpga[] = {
   { "reset_keeps_memories", 0, HELD " (inventory SCPU-35: not measured for this engine)" },
   { "ppu_cgram_15bit", 0, HELD " (inventory PPU-38: MesenCE agrees with bsnes, SnesPpu.cpp:2216-2241, but fpga is unknown: not a shared change)" },
   { "ppu_vram_read_gate", 1, "MiSTer rtl/PPU.vhd:452-458 ($2116 / $2117 prefetch, 4 clocks after the write) and :648-663 ($2139 / $213A reload): VRAMDATA_Prefetch takes the VRAM word only while FORCE_BLANK or IN_VBL, else 0" },
+  { "sa1_iram_protect", 1, "MiSTer rtl/SA1.vhd:629-630 (inventory SA1-13: the protection is enforced; unchanged)" },
 };
 
 /* the override file */
