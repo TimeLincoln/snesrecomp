@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "snes/em_frame.h"
+#include "snes/em_model.h"
 
 static int fails;
 #define expect(c, m) do { if (!(c)) { fails++; fprintf(stderr, "FAIL: %s (line %d)\n", m, __LINE__); } } while (0)
@@ -164,6 +165,8 @@ static void test_models(void) {
     if (d == EM_DEV_SCPU) {   /* the S-CPU's data has moved (refactor/em-scpu): the overrides differ, the rows themselves are tested in em_scpu_test.c */
       expect(em_unit_hash(uf) != em_unit_hash(ub) && em_unit_hash(um) != em_unit_hash(ub) && em_cost_hash(cm) != em_cost_hash(cb), "the S-CPU's models hold overrides");
       expect(em_cost_hash(em_cost_table(EM_DEV_SCPU, f)) == em_cost_hash(cb), "fpga's S-CPU cost table is the base's (no row differs)");
+    } else if (em_model_device((EmDevice)d)) {   /* the behavior rows of the DMA, refresh, PPU, APU and SA-1 units (em_devices.h): each engine's own values; the cost tables hold no rows yet */
+      expect(em_unit_hash(uf) != em_unit_hash(ub) && em_unit_hash(um) != em_unit_hash(ub) && em_cost_hash(cm) == em_cost_hash(cb), "the device's units hold the engines' own behavior rows");
     } else expect(em_unit_hash(uf) == em_unit_hash(ub) && em_cost_hash(cm) == em_cost_hash(cb), "no data has moved yet: the units hold no rules, so the hashes are equal");
   }
   expect(strcmp(em_device_name(EM_DEV_SCPU), "S-CPU") == 0 && strcmp(em_device_name((EmDevice)99), "?") == 0, "device names");

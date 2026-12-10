@@ -71,7 +71,11 @@ typedef struct ShapeResetEntry {
   const char *source;
 } ShapeResetEntry;
 
-/* The S-CPU's points in time against the beam, execution-model data (spec 6.2: points and latencies are execution model), read through the run's
+/* THE RESOLVED VIEW of the execution model's behavior rows (refactor/em-neutral2): ShapeScpuPoints, the reset entry (ShapeModel.reset), halts_in_cycle and halts_after_sample are no data
+ * of their own: they are built once, when a built-in model is registered, from the engine's units (em_scpu.h S-CPU, em_devices.h DMA, refresh, PPU, APU, SA-1) whose rows are listed by
+ * the neutral header (em_model.h); every value and its citation is a row of the unit. A model registered with its own fields (a test) is the definition of itself.
+ *
+ * The S-CPU's points in time against the beam, execution-model data (spec 6.2: points and latencies are execution model), read through the run's
  * EXECUTION model (shape65_behavior) by the board, so a mixed pair takes its execution model's points. Moved here from the S-CPU event table
  * (scpu_timing.c, read from the cost model) one row at a time as each is fixed (fix/bsnes-exec); the rest moves in step (b). Every field has its
  * citation. */

@@ -2,6 +2,7 @@
 #include "em_frame.h"
 #include "em_resolve.h"
 #include "em_scpu.h"
+#include "em_devices.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -110,6 +111,10 @@ static int slot_of(const ShapeModel *m) {
   {   /* the S-CPU's rows of a built-in model (em_scpu.h): its own, the base chain is wired below */
     const DevExecUnit *du = em_scpu_unit_for(m->name); const DevCostTable *dc = em_scpu_cost_for(m->name);
     if (du) { s_unit[i][EM_DEV_SCPU].rules = du->rules; s_unit[i][EM_DEV_SCPU].nrules = du->nrules; }
+    for (unsigned d = 0; d < EM_DEV_COUNT; d++) {   /* the other devices' behavior rows (em_devices.h) */
+      const DevExecUnit *dv = em_dev_unit_for((EmDevice)d, m->name);
+      if (dv) { s_unit[i][d].rules = dv->rules; s_unit[i][d].nrules = dv->nrules; }
+    }
     if (dc) { s_cost[i][EM_DEV_SCPU].rows = dc->rows; s_cost[i][EM_DEV_SCPU].nrows = dc->nrows; }
   }
   for (unsigned d = 0; d < EM_DEV_COUNT && base && m != base; d++) {

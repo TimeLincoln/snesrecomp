@@ -1,8 +1,9 @@
 /* The neutral execution-model header (runner/src/snes/em_model.h) and the engines' units against it (refactor/em-neutral).
  *  - completeness: each engine's S-CPU unit gives every header row exactly once, has no base, no rule outside the header, a citation per rule; a unit that lacks a row, gives one
  *    twice, adds one the header does not have, or has a base FAILS (the check is run on such units here);
- *  - resolved identity: the resolved view of each engine's unit (count of visible rules and em_unit_hash, which covers every id, kind, value and record byte of that view) equals
- *    the view the units had before the refactor, when fpga and mesence inherited the bsnes base (the pins are the values of that tree, 8f9bf3d5);
+ *  - resolved identity: the resolved view of each engine's unit restricted to the 29 S-CPU rows of the header's first phase (count of visible rules and em_unit_hash, which covers
+ *    every id, kind, value and record byte of that view) equals the view the units had before em-neutral, when fpga and mesence inherited the bsnes base (the pins are the values of
+ *    that tree, 8f9bf3d5); the whole units (the S-CPU's with the behavior rows of em-neutral2, the DMA, refresh, PPU, APU and SA-1 units) have their own pins;
  *  - neutral: no header text names an engine or a reference;
  *  - case field: each header row names its targeted case (probe ROM id + golden trace path). The rows that existed when the field was introduced are the FROZEN BACKLOG below (they
  *    may lack a case); any row not in it must have both; a backlog row that has a case must be removed from the backlog (the list only shrinks). */
@@ -13,6 +14,7 @@
 #include "shape_model.h"
 #include "em_model.h"
 #include "em_scpu.h"
+#include "em_devices.h"
 
 static int fails;
 #define expect(c, m) do { if (!(c)) { if (fails++ < 60) fprintf(stderr, "FAIL: %s (line %d)\n", m, __LINE__); } } while (0)
@@ -29,10 +31,28 @@ static const uint32_t k_backlog_scpu[] = {
   SCPU_R_IR_DPX_E_PTR, SCPU_R_IR_RMW_E_INTERNAL, SCPU_R_IR_ENTRY_ENDS_WAIT, SCPU_R_IR_PLB_E_PULL,
   SCPU_R_IR_INT_P + 0, SCPU_R_IR_INT_P + 1, SCPU_R_IR_INT_P + 2, SCPU_R_IR_INT_P + 3,
 };
+/* the behavior rows moved under the header by em-neutral2 (they are the old ShapeScpuPoints / ShapeModel fields, not new behavior): also in the frozen backlog */
+static const uint32_t k_backlog_scpu2[] = {
+  SCPU_R_NMI_SEEN, SCPU_R_JOY, SCPU_R_READ_SAMPLE, SCPU_R_RDNMI, SCPU_R_POWER_REGS, SCPU_R_OPEN_BUS, SCPU_R_TIMEUP_KEEP, SCPU_R_WRIO_LATCH, SCPU_R_IRQ_LOCK, SCPU_R_IRQ_SHORT_END,
+  SCPU_R_RESET_ENTRY, SCPU_R_HALTS_IN_CYCLE, SCPU_R_HALTS_AFTER_SAMPLE, SCPU_R_SRAM_POWER, SCPU_R_RESET_KEEPS_MEMORIES,
+};
+static const uint32_t k_backlog_dma[] = { DMA_R_NATIVE_GENERAL, DMA_R_NATIVE_HDMA };
+static const uint32_t k_backlog_refresh[] = { REFRESH_R_BEFORE_DMA, REFRESH_R_BEFORE_WRITE };
+static const uint32_t k_backlog_ppu[] = { PPU_R_INIDISP_OAM_RESET, PPU_R_INTERLACE_LINE, PPU_R_ACCESS_RULE, PPU_R_POWER_INIDISP, PPU_R_HDMA_VRAM_BLOCK, PPU_R_FIELD_POWER, PPU_R_POWER_OAM_Y,
+                                         PPU_R_CGRAM_15BIT, PPU_R_VRAM_READ_GATE };
+static const uint32_t k_backlog_apu[] = { APU_R_F1_DRAIN, APU_R_POWER_SP, APU_R_POWER_FLG, APU_R_POWER_PSW, APU_R_TIMER2_QUIRK, APU_R_DSP_LEAD, APU_R_ECHO_INT16 };
+static const uint32_t k_backlog_sa1[] = { SA1_R_IRAM_PROTECT, SA1_R_HCR_AT_READ };
+#define IN(list) do { for (unsigned i = 0; i < sizeof list / sizeof list[0]; i++) if (list[i] == id) return 1; } while (0)
 static int in_backlog(EmDevice d, uint32_t id) {
-  if (d != EM_DEV_SCPU) return 0;
-  for (unsigned i = 0; i < sizeof k_backlog_scpu / sizeof k_backlog_scpu[0]; i++) if (k_backlog_scpu[i] == id) return 1;
-  return 0;
+  switch (d) {
+    case EM_DEV_SCPU: IN(k_backlog_scpu); IN(k_backlog_scpu2); return 0;
+    case EM_DEV_DMA: IN(k_backlog_dma); return 0;
+    case EM_DEV_REFRESH: IN(k_backlog_refresh); return 0;
+    case EM_DEV_PPU: IN(k_backlog_ppu); return 0;
+    case EM_DEV_APU: IN(k_backlog_apu); return 0;
+    case EM_DEV_SA1: IN(k_backlog_sa1); return 0;
+    default: return 0;
+  }
 }
 /* The case check of one device's header rows: the number of rows that violate it (a row outside the backlog without a probe and a trace; a backlog row that has a case). */
 static unsigned case_violations(const EmModelDev *md, unsigned *without_case, int verbose) {
@@ -60,29 +80,63 @@ int main(void) {
   /* the resolved views before the refactor (tree 8f9bf3d5): visible rules and unit hash */
   static const struct { unsigned rules; uint64_t hash; } pre[3] = { { 22, 0x6c83894829cfdba3ull }, { 23, 0xaf3229c4436f731bull }, { 28, 0x483e9ce319093b48ull } };
 
+  /* the units of the engines, per device: the S-CPU's (em_scpu.h) and the others' (em_devices.h) */
+  static const EmDevice devs[6] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1 };
+  static const unsigned nrows_dev[6] = { 44, 2, 2, 9, 7, 2 };   /* the S-CPU's 29 rows of the first phase + the 15 behavior rows of em-neutral2 */
+  /* the whole units' hashes (em_unit_hash of the resolved view; the S-CPU's moved when the behavior rows were added: old values above) and their visible rule counts, recorded at em-neutral2 */
+  static const struct { unsigned rules; uint64_t hash; } post[6][3] = {
+    { { 37, 0xf6bdcc370aaae9bcull }, { 38, 0x0daba68b5ca892a2ull }, { 43, 0x7008b5a1d321fb4bull } },   /* S-CPU */
+    { { 2, 0xd4d2e9b896d06d20ull }, { 0, 0x392209f14dea4c24ull }, { 0, 0x392209f14dea4c24ull } },   /* DMA */
+    { { 2, 0x6959ddb84e062326ull }, { 2, 0x93ec037611b04d86ull }, { 2, 0x93ec037611b04d86ull } },   /* refresh */
+    { { 9, 0xc3c55c127bc6cb51ull }, { 9, 0x1e16c22740b6104eull }, { 9, 0x1686ddc9dba78e8cull } },   /* PPU */
+    { { 7, 0x1587f2872d8c1e0aull }, { 7, 0xaa956fc3f47e2927ull }, { 7, 0xaa956fc3f47e2927ull } },   /* APU */
+    { { 2, 0x941a817eb7cbf8e0ull }, { 2, 0xbeaca73c7b762340ull }, { 2, 0xbeaca73c7b762340ull } },   /* SA-1 */
+  };
   const EmModelDev *hd = em_model_device(EM_DEV_SCPU);
-  expect(hd && hd->nrows == 29 && !em_model_device(EM_DEV_DMA), "the header has the S-CPU's 29 rows, no other device yet");
-  for (unsigned i = 0; hd && i < hd->nrows; i++) {
-    const EmRowDef *r = &hd->rows[i];
-    expect(r->name && *r->name && r->desc && strlen(r->desc) > 20 && (r->kind == EM_RK_VALUE || r->kind == EM_RK_ROWS) && r->case_probe && r->case_trace, "a header row has an id, name, kind, description and case fields");
-    for (unsigned j = 0; j < i; j++) expect(hd->rows[j].id != r->id && strcmp(hd->rows[j].name, r->name), "header ids and names are distinct");
-    static const char *const banned[] = { "bsnes", "mesence", "mesen", "fpga", "mister", "v115", ".cpp", ".vhd", "snes9x", "ares" };
-    for (unsigned w = 0; w < sizeof banned / sizeof banned[0]; w++) expect(!has_word(r->name, banned[w]) && !has_word(r->desc, banned[w]), "the header names no engine and cites no source");
+  expect(hd && hd->nrows == 44 && em_model_device(EM_DEV_DMA) && !em_model_device(EM_DEV_CX4), "the header has the S-CPU's 44 rows and the DMA, refresh, PPU, APU and SA-1 groups");
+  for (unsigned di = 0; di < 6; di++) {
+    const EmModelDev *md = em_model_device(devs[di]);
+    expect(md && md->nrows == nrows_dev[di], "the device's header group has its rows");
+    for (unsigned i = 0; md && i < md->nrows; i++) {
+      const EmRowDef *r = &md->rows[i];
+      expect(r->name && *r->name && r->desc && strlen(r->desc) > 20 && (r->kind == EM_RK_VALUE || r->kind == EM_RK_ROWS) && r->case_probe && r->case_trace, "a header row has an id, name, kind, description and case fields");
+      for (unsigned j = 0; j < i; j++) expect(md->rows[j].id != r->id && strcmp(md->rows[j].name, r->name), "header ids and names are distinct");
+      static const char *const banned[] = { "bsnes", "mesence", "mesen", "fpga", "mister", "v115", ".cpp", ".vhd", "snes9x", "ares" };
+      for (unsigned w = 0; w < sizeof banned / sizeof banned[0]; w++) expect(!has_word(r->name, banned[w]) && !has_word(r->desc, banned[w]), "the header names no engine and cites no source");
+    }
   }
 
-  /* completeness and resolved identity per engine */
+  /* completeness per engine and device; the S-CPU's resolved identity */
+  static const uint32_t *const old_rows = k_backlog_scpu;
   for (unsigned e = 0; e < 3; e++) {
     const ShapeModel *m = shape_model_find(eng[e]);
-    const DevExecUnit *u = em_exec_unit(EM_DEV_SCPU, m);
-    expect(u && !u->base && em_model_check_unit(em_scpu_unit_for(eng[e]), report, (void *)eng[e]) == 0, "the engine's unit gives every header row exactly once (and has no base, no foreign rule)");
-    const DevEmRule *rs[64];
-    const unsigned k = em_unit_resolve(u, rs, 64);
-    expect(k == pre[e].rules, "the resolved view has the rules it had before the refactor");
-    expect(em_unit_hash(u) == pre[e].hash, "the unit hash (every id, kind, value and record byte of the resolved view) equals the pre-refactor value");
-    for (unsigned i = 0; i < hd->nrows; i++) {   /* every row is a rule of this unit's own: a value (or a tombstone) and a citation */
-      const DevEmRule *own = NULL; unsigned n = 0;
-      for (unsigned r = 0; r < u->nrules; r++) if (u->rules[r].id == hd->rows[i].id) { own = &u->rules[r]; n++; }
-      expect(n == 1 && own && own->cite && *own->cite && own->name && *own->name, "a row is given once with a name and a citation");
+    for (unsigned di = 0; di < 6; di++) {
+      const EmModelDev *md = em_model_device(devs[di]);
+      const DevExecUnit *u = em_exec_unit(devs[di], m);
+      const DevExecUnit *own = devs[di] == EM_DEV_SCPU ? em_scpu_unit_for(eng[e]) : em_dev_unit_for(devs[di], eng[e]);
+      expect(u && !u->base && own && em_model_check_unit(own, report, (void *)eng[e]) == 0, "the engine's unit gives every header row exactly once (and has no base, no foreign rule)");
+      for (unsigned i = 0; i < md->nrows; i++) {   /* every row is a rule of this unit's own: a value (or a tombstone) and a citation */
+        const DevEmRule *r1 = NULL; unsigned n = 0;
+        for (unsigned r = 0; r < u->nrules; r++) if (u->rules[r].id == md->rows[i].id) { r1 = &u->rules[r]; n++; }
+        expect(n == 1 && r1 && r1->cite && *r1->cite && r1->name && *r1->name, "a row is given once with a name and a citation");
+      }
+      const DevEmRule *rs[64];
+      const unsigned k = em_unit_resolve(u, rs, 64);
+      const uint64_t h = em_unit_hash(u);
+      if (post[di][e].hash) expect(k == post[di][e].rules && h == post[di][e].hash, "the whole unit's visible rules and hash are the recorded ones");
+      else printf("RECORD %s %s rules=%u hash=%016llx\n", eng[e], em_device_name(devs[di]), k, (unsigned long long)h);
+    }
+    /* the S-CPU's first-phase rows: the unit restricted to them is the view the units had before the refactor */
+    {
+      const DevExecUnit *u = em_exec_unit(EM_DEV_SCPU, m);
+      DevEmRule sub[64]; unsigned ns = 0;
+      for (unsigned r = 0; r < u->nrules; r++)
+        for (unsigned q = 0; q < 29; q++) if (old_rows[q] == u->rules[r].id) { sub[ns++] = u->rules[r]; break; }
+      DevExecUnit su = *u; su.rules = sub; su.nrules = ns;
+      const DevEmRule *rs[64];
+      expect(ns == 29, "the first-phase subset has the 29 rows");
+      expect(em_unit_resolve(&su, rs, 64) == pre[e].rules, "the first-phase rows have the rules they had before the refactor");
+      expect(em_unit_hash(&su) == pre[e].hash, "their hash (every id, kind, value and record byte of the resolved view) equals the pre-refactor value");
     }
   }
   /* the engines' tombstones and inherited rows are visible in the citation text */
@@ -122,9 +176,15 @@ int main(void) {
 
   /* the case field: today's rows are the frozen backlog */
   {
-    unsigned none = 0;
-    expect(case_violations(hd, &none, 1) == 0, "every header row outside the frozen backlog has a case");
-    expect(none == hd->nrows && hd->nrows == sizeof k_backlog_scpu / sizeof k_backlog_scpu[0], "the backlog is the 29 rows of today, none has a case yet");
+    unsigned total = 0;
+    for (unsigned di = 0; di < 6; di++) {
+      const EmModelDev *md = em_model_device(devs[di]);
+      unsigned none = 0;
+      expect(case_violations(md, &none, 1) == 0, "every header row outside the frozen backlog has a case");
+      expect(none == md->nrows, "no row has a case yet");
+      total += md->nrows;
+    }
+    expect(total == sizeof k_backlog_scpu / sizeof k_backlog_scpu[0] + sizeof k_backlog_scpu2 / sizeof k_backlog_scpu2[0] + 2 + 2 + 9 + 7 + 2 && total == 66, "the backlog is the 66 rows of today (S-CPU 44, DMA 2, refresh 2, PPU 9, APU 7, SA-1 2)");
     /* the mechanism: a new row without a case is a violation, with a case it is not, a backlog row with a case is a violation */
     static EmRowDef fake[3];
     fake[0] = hd->rows[0]; fake[1] = hd->rows[0]; fake[1].id = 0x999; fake[2] = hd->rows[0]; fake[2].id = 0x998;

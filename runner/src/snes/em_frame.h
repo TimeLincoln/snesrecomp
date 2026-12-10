@@ -12,8 +12,9 @@
  * adds, a tombstone removes). bsnes has no base; mesence and fpga hold overrides only. The resolved view of a unit is what its hash covers (spec 6.8).
  *
  * refactor/em-scpu moved the S-CPU's data into them (em_scpu.h: bus map, idle and stopped step as cost rows; cut rules, 65816 cycle-list overrides, dummy_write_starts,
- * stop_blocked as unit rules): the ShapeModel fields the generator and the per-cycle code read are their resolved view, filled at registration. The other devices'
- * units and tables carry no rows yet; their entries (DMA/halt/event views) are today's, reached through `legacy`, the model whose hand-written tables still hold the data
+ * stop_blocked as unit rules): the ShapeModel fields the generator and the per-cycle code read are their resolved view, filled at registration. The behavior rows of
+ * the S-CPU (beam points, register rules, reset entry, halt kinds) and of the DMA, refresh, PPU, APU and SA-1 units (em_devices.h; refactor/em-neutral2) are rows too: ShapeScpuPoints is
+ * their resolved view. The other devices' cost tables carry no rows yet, nor do the other devices' units; their entries (DMA/halt/event views) are today's, reached through `legacy`, the model whose hand-written tables still hold the data
  * (for the S-CPU it is the descriptor whose fields are the resolved view). A device's branch (refactor/em-scpu-events, ...) moves its data into rows the same way. Nothing
  * here is on the per-step path: entries are built once per pair (EmCache) and read through the same pointers as before (spec 6.7).
  *

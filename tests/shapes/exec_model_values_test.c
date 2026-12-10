@@ -1,5 +1,5 @@
 /* The execution models' VALUES against their references: one check per model (bsnes, mesence, fpga). Each row names a field of the model's
- * execution-model points (ShapeScpuPoints, shape_model.h), the value its reference gives and the citation: bsnes = bsnes v115
+ * execution-model points (a row of the engine's unit: em_scpu.h for the S-CPU, em_devices.h for the other devices; the values are read from the unit's rules), the value its reference gives and the citation: bsnes = bsnes v115
  * (~/Projects/reference/bsnes-v115, file:line), mesence = MesenCE (file:line), fpga = the fpga core's facts / bench results. A row marked HELD is a
  * value kept unchanged from the core's rule before it moved to the execution model (no reference value has been taken for that model yet: the
  * model's own change is held for its branch); it is still compared, so a change to it is seen.
@@ -12,15 +12,20 @@
 #include <string.h>
 #include "shape_model.h"
 #include "em_scpu.h"
+#include "em_devices.h"
 #include "shapes/dma_shape.h"
 #include "shapes/apu_timing.h"
 #include "../queue/qm_base.h"
 
-/* the field's value in model m (the effective one: a NULL dma_native reads the model's own scpu DMA table rows, as the board does) */
+/* A row of the engine's unit, read through the unit itself (not through the resolved view the board reads): the unit's own rule of `id` (a value, or the record of a rows rule), NULL for a tombstone. */
+static const DevEmRule *unit_rule(const char *model, EmDevice dev, uint32_t id) {
+  const DevExecUnit *u = dev == EM_DEV_SCPU ? em_scpu_unit_for(model) : em_dev_unit_for(dev, model);
+  const DevEmRule *r;
+  return u && emr_unit_find(u, id, &r, NULL) ? r : NULL;
+}
+/* the field's value in model m, read from the unit's rows (the resolved view is checked against them in em_model_test) */
 static long field(const char *model, const char *f) {
   const ShapeModel *m = shape_model_find(model);
-  const ShapeScpuPoints *x = shape_model_scpu(m);
-  const ShapeAutoJoy *j = &x->joy;
   if (!strncmp(f, "insn.", 5)) {   /* the S-CPU unit's instruction-behavior switches (insn_rules.h), resolved over the base */
     InsnRules r;
     if (!em_scpu_insn_rules(em_scpu_unit_for(model), &r)) return -999;
@@ -35,8 +40,9 @@ static long field(const char *model, const char *f) {
   }
   if (!strncmp(f, "dma.", 4)) {
     const int h = !strncmp(f, "dma.hdma.", 9);
-    const DmaNative *n = x->dma_native ? &x->dma_native[h] : NULL;
-    if (!n) {
+    const DevEmRule *ur = unit_rule(model, EM_DEV_DMA, h ? DMA_R_NATIVE_HDMA : DMA_R_NATIVE_GENERAL);
+    const DmaNative *n = ur ? (const DmaNative *)ur->rows : NULL;   /* the unit's record: the DmaNative up to its source */
+    if (!n) {   /* a tombstone: the engine's own scpu DMA table rows (the board reads them) */
       unsigned c = 0; const DmaShape *set = scpu_dma_shapes(shape_ref_parse(model, SHAPE_REF_BSNES), &c);
       const DmaShape *s = dma_shape_find(set, c, h ? QM_UNIT_DMA_HDMA : QM_UNIT_DMA_GENERAL);
       if (!s) return -999;
@@ -63,22 +69,52 @@ static long field(const char *model, const char *f) {
     }
     return -999;
   }
-  if (!strcmp(f, "halt_after_sample.dma")) return shape_model_halt_after_sample(m, QM_EVENT_HALT_DMA);
-  if (!strcmp(f, "halt_after_sample.hdma")) return shape_model_halt_after_sample(m, QM_EVENT_HALT_HDMA);
-  if (!strncmp(f, "joy.edges[", 10)) { const unsigned i = (unsigned)atoi(f + 10); return i < j->nedges ? (long)j->edges[i] : -1; }
-#define F(name, expr) if (!strcmp(f, name)) return (long)(expr)
-  F("nmi_seen", x->nmi_seen);
-  F("joy.from", j->from); F("joy.grid", j->grid); F("joy.phase", j->phase); F("joy.sample", j->sample); F("joy.busy", j->busy);
-  F("joy.busy_any", j->busy_any); F("joy.nedges", j->nedges); F("joy.serial", j->serial);
-  F("read_sample", x->read_sample); F("read_sample_end", x->read_sample_end);
-  F("rdnmi_set", x->rdnmi_set); F("rdnmi_clear", x->rdnmi_clear); F("rdnmi_keep_from", x->rdnmi_keep_from); F("rdnmi_keep_len", x->rdnmi_keep_len);
-  F("power_dma", x->power_dma); F("power_wrmpya", x->power_wrmpya); F("power_wrdiva", x->power_wrdiva); F("rdio_wrio", x->rdio_wrio);
-  F("dma_unused_open", x->dma_unused_open); F("io_reads_keep_mdr", x->io_reads_keep_mdr); F("timeup_keep_len", x->timeup_keep_len);
-  F("wrio_latch", x->wrio_latch); F("irq_lock", x->irq_lock); F("inidisp_oam_reset", x->inidisp_oam_reset);
-  F("irq_short_end_due", x->irq_short_end_due); F("irq_short_end_line", x->irq_short_end_line); F("interlace_line", x->interlace_line);
-  F("ppu_access_rule", x->ppu_access_rule); F("ppu_power_inidisp", x->ppu_power_inidisp); F("apu_f1_drain", x->apu_f1_drain); F("ppu_hdma_vram_block", x->ppu_hdma_vram_block); F("ppu_vram_read_gate", x->ppu_vram_read_gate); F("ppu_field_power", x->ppu_field_power);
-  F("ppu_power_oam_y", x->ppu_power_oam_y); F("sram_power", x->sram_power); F("apu_power_sp", x->apu_power_sp); F("apu_power_flg", x->apu_power_flg); F("apu_power_psw", x->apu_power_psw); F("reset_keeps_memories", x->reset_keeps_memories); F("ppu_cgram_15bit", x->ppu_cgram_15bit); F("sa1_iram_protect", x->sa1_iram_protect); F("apu_timer2_quirk", x->apu_timer2_quirk); F("apu_dsp_lead", x->apu_dsp_lead); F("refresh_before_dma", x->refresh_before_dma); F("refresh_before_write", x->refresh_before_write); F("apu_echo_int16", x->apu_echo_int16); F("sa1_hcr_at_read", x->sa1_hcr_at_read);
-#undef F
+  if (!strncmp(f, "halt_after_sample.", 18)) {
+    const DevEmRule *r = unit_rule(model, EM_DEV_SCPU, SCPU_R_HALTS_AFTER_SAMPLE);
+    const QmKind k = !strcmp(f, "halt_after_sample.dma") ? QM_EVENT_HALT_DMA : !strcmp(f, "halt_after_sample.hdma") ? QM_EVENT_HALT_HDMA : (QmKind)0;
+    return r && k ? ((uint64_t)r->value & QM_EVENT_BIT(k)) != 0 : -999;
+  }
+  if (!strncmp(f, "joy.", 4)) {
+    const DevEmRule *r = unit_rule(model, EM_DEV_SCPU, SCPU_R_JOY);
+    const EmJoyRec *j = r ? r->rows : NULL;
+    if (!j) return -999;
+    if (!strncmp(f, "joy.edges[", 10)) { const unsigned i = (unsigned)atoi(f + 10); return i < j->nedges ? (long)j->edges[i] : -1; }
+    if (!strcmp(f, "joy.from")) return j->from;
+    if (!strcmp(f, "joy.grid")) return j->grid;
+    if (!strcmp(f, "joy.phase")) return j->phase;
+    if (!strcmp(f, "joy.sample")) return j->sample;
+    if (!strcmp(f, "joy.busy")) return j->busy;
+    if (!strcmp(f, "joy.busy_any")) return j->busy_any;
+    if (!strcmp(f, "joy.nedges")) return j->nedges;
+    if (!strcmp(f, "joy.serial")) return j->serial;
+    return -999;
+  }
+  /* the scalar rows: field -> (device, row id, byte shift, width in bytes, signed) */
+  static const struct { const char *name; EmDevice dev; uint32_t id; unsigned shift, bytes; int sign; } sc[] = {
+    { "nmi_seen", EM_DEV_SCPU, SCPU_R_NMI_SEEN, 0, 2, 1 },
+    { "read_sample", EM_DEV_SCPU, SCPU_R_READ_SAMPLE, 0, 1, 0 }, { "read_sample_end", EM_DEV_SCPU, SCPU_R_READ_SAMPLE, 8, 1, 0 },
+    { "rdnmi_set", EM_DEV_SCPU, SCPU_R_RDNMI, 0, 1, 0 }, { "rdnmi_clear", EM_DEV_SCPU, SCPU_R_RDNMI, 8, 1, 0 }, { "rdnmi_keep_from", EM_DEV_SCPU, SCPU_R_RDNMI, 16, 1, 0 }, { "rdnmi_keep_len", EM_DEV_SCPU, SCPU_R_RDNMI, 24, 1, 0 },
+    { "power_dma", EM_DEV_SCPU, SCPU_R_POWER_REGS, 0, 1, 0 }, { "power_wrmpya", EM_DEV_SCPU, SCPU_R_POWER_REGS, 8, 1, 0 }, { "power_wrdiva", EM_DEV_SCPU, SCPU_R_POWER_REGS, 16, 2, 0 },
+    { "rdio_wrio", EM_DEV_SCPU, SCPU_R_POWER_REGS, 32, 1, 0 }, { "dma_unused_open", EM_DEV_SCPU, SCPU_R_POWER_REGS, 40, 1, 0 },
+    { "io_reads_keep_mdr", EM_DEV_SCPU, SCPU_R_OPEN_BUS, 0, 1, 0 }, { "timeup_keep_len", EM_DEV_SCPU, SCPU_R_TIMEUP_KEEP, 0, 1, 0 }, { "wrio_latch", EM_DEV_SCPU, SCPU_R_WRIO_LATCH, 0, 1, 0 },
+    { "irq_lock", EM_DEV_SCPU, SCPU_R_IRQ_LOCK, 0, 1, 0 }, { "irq_short_end_due", EM_DEV_SCPU, SCPU_R_IRQ_SHORT_END, 0, 2, 1 }, { "irq_short_end_line", EM_DEV_SCPU, SCPU_R_IRQ_SHORT_END, 16, 2, 0 },
+    { "sram_power", EM_DEV_SCPU, SCPU_R_SRAM_POWER, 0, 1, 0 }, { "reset_keeps_memories", EM_DEV_SCPU, SCPU_R_RESET_KEEPS_MEMORIES, 0, 1, 0 },
+    { "refresh_before_dma", EM_DEV_REFRESH, REFRESH_R_BEFORE_DMA, 0, 1, 0 }, { "refresh_before_write", EM_DEV_REFRESH, REFRESH_R_BEFORE_WRITE, 0, 1, 0 },
+    { "inidisp_oam_reset", EM_DEV_PPU, PPU_R_INIDISP_OAM_RESET, 0, 1, 0 }, { "interlace_line", EM_DEV_PPU, PPU_R_INTERLACE_LINE, 0, 2, 0 }, { "ppu_access_rule", EM_DEV_PPU, PPU_R_ACCESS_RULE, 0, 1, 0 },
+    { "ppu_power_inidisp", EM_DEV_PPU, PPU_R_POWER_INIDISP, 0, 1, 0 }, { "ppu_hdma_vram_block", EM_DEV_PPU, PPU_R_HDMA_VRAM_BLOCK, 0, 1, 0 }, { "ppu_field_power", EM_DEV_PPU, PPU_R_FIELD_POWER, 0, 1, 0 },
+    { "ppu_power_oam_y", EM_DEV_PPU, PPU_R_POWER_OAM_Y, 0, 1, 0 }, { "ppu_cgram_15bit", EM_DEV_PPU, PPU_R_CGRAM_15BIT, 0, 1, 0 }, { "ppu_vram_read_gate", EM_DEV_PPU, PPU_R_VRAM_READ_GATE, 0, 1, 0 },
+    { "apu_f1_drain", EM_DEV_APU, APU_R_F1_DRAIN, 0, 1, 0 }, { "apu_power_sp", EM_DEV_APU, APU_R_POWER_SP, 0, 1, 0 }, { "apu_power_flg", EM_DEV_APU, APU_R_POWER_FLG, 0, 1, 0 },
+    { "apu_power_psw", EM_DEV_APU, APU_R_POWER_PSW, 0, 1, 0 }, { "apu_timer2_quirk", EM_DEV_APU, APU_R_TIMER2_QUIRK, 0, 1, 0 }, { "apu_dsp_lead", EM_DEV_APU, APU_R_DSP_LEAD, 0, 1, 0 },
+    { "apu_echo_int16", EM_DEV_APU, APU_R_ECHO_INT16, 0, 1, 0 }, { "sa1_iram_protect", EM_DEV_SA1, SA1_R_IRAM_PROTECT, 0, 1, 0 }, { "sa1_hcr_at_read", EM_DEV_SA1, SA1_R_HCR_AT_READ, 0, 1, 0 },
+  };
+  (void)m;
+  for (unsigned i = 0; i < sizeof sc / sizeof sc[0]; i++) {
+    if (strcmp(f, sc[i].name)) continue;
+    const DevEmRule *r = unit_rule(model, sc[i].dev, sc[i].id);
+    if (!r || r->kind != EM_RK_VALUE) return -999;
+    const uint64_t v = ((uint64_t)r->value >> sc[i].shift) & (sc[i].bytes == 1 ? 0xffull : 0xffffull);
+    return sc[i].sign ? (long)(int16_t)v : (long)v;
+  }
   return -999;
 }
 

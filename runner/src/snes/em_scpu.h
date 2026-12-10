@@ -1,6 +1,6 @@
 /* em_scpu: the S-CPU's cost table and execution-model unit as data (refactor/em-scpu; spec 6.2, 6.3; restructure-plan.md step (b)). Header-only so that the model
  * descriptors (shape_models_builtin.c), the bus-timing view (shapes/bus_timing.c) and the per-pair cache (em_frame.c) read the ONE source text without a new link
- * dependency. The definition is the cost table and the execution-model unit of each engine below. The execution-model units are FULL (em_model.h, the neutral header): each engine gives every header row, no engine inherits from another; the cost tables still have bsnes as base (not part of refactor/em-neutral).
+ * dependency. The definition is the cost table and the execution-model unit of each engine below. The execution-model units are FULL (em_model.h, the neutral header; the S-CPU's behavior rows of em-neutral2 (beam points, register rules, reset entry, halt kinds) are rules of these units too): each engine gives every header row, no engine inherits from another; the cost tables still have bsnes as base (not part of refactor/em-neutral).
  * The ShapeModel fields the table generator and the hot path read (bus, nbus, internal_clocks, stop_clocks, rules, nrules, insn_overrides, dummy_write_starts,
  * stop_blocked) are the RESOLVED VIEW of these rows, filled once when the model is registered (shape_models_builtin.c); no data is written twice.
  *
@@ -106,6 +106,17 @@ static const DevCostTable em_scpu_cost_mesence = { EM_DEV_SCPU, "mesence", &em_s
 static const uint8_t em_scpu_ops_fpga_wai[] = { 0xcb };
 static const uint8_t em_scpu_ops_wai[] = { 0xcb }, em_scpu_ops_stp[] = { 0xdb }, em_scpu_ops_xba[] = { 0xeb }, em_scpu_ops_stp_xba[] = { 0xdb, 0xeb };
 
+/* ---- the record rows of the behavior rows (em_model.h EmJoyRec, EmResetRec) ---- */
+static const EmJoyRec em_scpu_joy_bsnes = { 0, 256, 0, 0, 4096, 1, 17, 1, 0,
+  { 0, 0, 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840 } };
+static const EmResetRec em_scpu_reset_bsnes = { 22, 0, 1, 0, 0, 0x01ff, 0x34, 0 };
+static const EmJoyRec em_scpu_joy_fpga = { 3, 256, 128, 128, 4352, 0, 17, 0, 0,
+  { 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840, 4096, 4352 } };
+static const EmResetRec em_scpu_reset_fpga = { 1, 150, 1, 1, 3, 0x0100, 0x34, 0 };
+static const EmJoyRec em_scpu_joy_mesence = { 130, 256, 0, 128, 4224, 0, 17, 0, 0,
+  { 0, 384, 640, 896, 1152, 1408, 1664, 1920, 2176, 2432, 2688, 2944, 3200, 3456, 3712, 3968, 4224 } };
+static const EmResetRec em_scpu_reset_mesence = { 93, 2, 0, 0, 0, 0x01ff, 0x34, 0 };
+
 /* ---- bsnes ---- */
 static const DevEmRule em_scpu_rules_bsnes[] = {
   EM_SCPU_SCALAR(SCPU_R_SEQ_PROBE, 1, "sequences: the shared 65816 cycle lists are interp816's (bsnes behavior), found by probing it", C_SEQ_PROBE),
@@ -145,6 +156,60 @@ static const DevEmRule em_scpu_rules_bsnes[] = {
     "bsnes v115 instructions-modify.cpp: the cycle between the read and the write of an 8-bit read-modify-write is idle() in every mode (no dummy write: nothing counted)"),
   EM_SCPU_NONE(SCPU_R_STOP_BLOCKED, "stop_blocked: none",
     "bsnes v115 instructions-other.cpp instructionStop `L idle()`: the stopped CPU runs internal cycles, so no event kind is blocked while stopped"),
+  /* the beam points, register rules and reset entry (moved from ShapeScpuPoints / ShapeModel, em-neutral2) */
+  EM_RULE_VALUE(SCPU_R_NMI_SEEN, 6, "nmi_seen",
+    "bsnes v115 sfc/cpu/timing.cpp:11-16 (stepOnce polls at hcounter = 2 mod 4), cpu/irq.cpp:7-17 nmiPoll: the hc 2 poll of line vdisp "
+    "raises nmiLine and nmiHold, the hc 6 poll lowers nmiHold and, NMI enabled, sets nmiTransition; lastCycle() (irq.cpp:89-94) at the "
+    "last cycle's start takes it: seen at the line start + 6"),
+  EM_RULE_VALUE(SCPU_R_READ_SAMPLE, EM_P2(0, 4), "read_sample",
+    "bsnes v115 sfc/cpu/memory.cpp:9-46 read(): dmaEdge, step(clockCount - 4), bus.read, step(4): sampled at the cycle's start + "
+    "length - 4 (6: +2, 8: +4, 12: +8)"),
+  EM_RULE_VALUE(SCPU_R_RDNMI, EM_P4(2, 2, 2, 4), "rdnmi",
+    "bsnes v115 sfc/cpu/irq.cpp:7-17 nmiPoll at every hcounter = 2 mod 4 (timing.cpp:14): the hc 2 poll of line vdisp sets nmiLine and "
+    "nmiHold, the hc 6 poll lowers nmiHold, the hc 2 poll of line 0 (vcounter(2) < vdisp) clears nmiLine; irq.cpp:53-59 rdnmi() clears "
+    "nmiLine only when nmiHold is 0: a read at hc 2..5 keeps it"),
+  EM_RULE_VALUE(SCPU_R_POWER_REGS, EM_POWER_REGS(255, 255, 65535, 1, 1), "power_regs",
+    "bsnes v115 cpu/cpu.hpp:138-146 (io.pio $FF, wrmpya $FF, wrdiva $FFFF), :201-232 (every DMA channel field all ones), cpu/io.cpp:44 "
+    "($4213 returns io.pio, the $4201 value), :65-92 readDMA ($43xB and $43xF the same register, $43xC-$43xE not decoded: open bus); "
+    "refs/bsnes-probes/S3"),
+  EM_RULE_VALUE(SCPU_R_OPEN_BUS, 1, "io_reads_keep_mdr",
+    "bsnes v115 cpu/memory.cpp:43-44: read() sets r.mdr only when (address & 0x40fc00) != 0x4000; refs/bsnes-probes/S24"),
+  EM_RULE_VALUE(SCPU_R_TIMEUP_KEEP, 4, "timeup_keep_len",
+    "bsnes v115 cpu/irq.cpp:19-32 irqPoll: the raising poll sets irqHold, the next poll (4 clocks later) clears it; :61-68 timeup() "
+    "clears irqLine only when irqHold is 0"),
+  EM_RULE_VALUE(SCPU_R_WRIO_LATCH, 1, "wrio_latch",
+    "bsnes v115 cpu/io.cpp:138-141: $4201 with io.pio bit 7 set and data bit 7 clear calls ppu.latchCounters() (ppu-fast/io.cpp:7-11: "
+    "hdot, vcounter) at the write, after its cycle's clocks (cpu/memory.cpp:79-80)"),
+  EM_RULE_VALUE(SCPU_R_IRQ_LOCK, 1, "irq_lock",
+    "bsnes v115 cpu/irq.cpp:34-51 nmitimenUpdate sets status.irqLock; cpu/memory.cpp:39,80 (and idle) clear it after the next cycle's "
+    "clocks; irq.cpp:89-94 lastCycle() skips both interrupt tests while it is set"),
+  EM_RULE_VALUE(SCPU_R_IRQ_SHORT_END, EM_SHORT_END(-1, 241), "irq_short_end",
+    "bsnes v115 cpu/irq.cpp:29: hcounter(10) == (HTIME + 1) * 4 = 1360 is never reached on the 1360-clock line "
+    "(cnt/counter-inline.hpp:55-58): no match, none carried (was SCPU_E_IRQ_SHORT_END: match at line 241 H 0, the old core's)"),
+  EM_RULE_VALUE(SCPU_R_HALTS_IN_CYCLE, (int64_t)0x2ull, "halts_in_cycle",
+    "bsnes cpu/timing.cpp step(): the refresh runs inside step(), called from the access in progress (memory.cpp read/write/idle "
+    "return after it), after that cycle's lastCycle() sample (cpu/irq.cpp:89)"),
+  EM_RULE_VALUE(SCPU_R_HALTS_AFTER_SAMPLE, (int64_t)0x5ull, "halts_after_sample",
+    "bsnes v115 cpu/memory.cpp:3-8,9-46,60-80 read()/write()/idle(): dmaEdge() (cpu/timing.cpp:161-201: dmaRun, hdmaRun) is the first "
+    "thing the access does, after the opcode's lastCycle() (cpu/irq.cpp:89-94, processor/wdc65816/registers.hpp:30 `L` before the last "
+    "access): an interrupt that becomes due inside the DMA is sampled at the next opcode's last cycle (gate fzero field 123)"),
+  EM_RULE_VALUE(SCPU_R_SRAM_POWER, 255, "sram_power",
+    "bsnes v115 memory/writable.hpp:8 allocate() fills $FF (cartridge/load.cpp:119-125)"),
+  EM_RULE_VALUE(SCPU_R_RESET_KEEPS_MEMORIES, 1, "reset_keeps_memories",
+    "bsnes v115 ppu-fast/ppu.cpp:186-190 clears VRAM/CGRAM/objects only when !reset; dsp/dsp.cpp:49-65 soft_reset keeps the DSP RAM; "
+    "smp/smp.cpp:40-51 keeps ARAM"),
+  EM_RULE_ROWS(SCPU_R_JOY, &em_scpu_joy_bsnes, 1, sizeof(EmJoyRec), "joy",
+    "bsnes v115 sfc/cpu/timing.cpp:6-9,15 (joypadEdge when counter.cpu & 255 == 0; counter.cpu counts from power, cpu.cpp:111), "
+    ":103-109 (autoJoypadCounter = 0 at line 0), :204-274 joypadEdge (non-fast path, configuration fastJoypadPolling false): on lines "
+    ">= vdisp; counter 0 caches $4200 bit 0 (:245); autoJoypadActive = counter <= 15 at every edge, whatever the enable (:246; $4212 "
+    "bit 0, io.cpp:39): busy from edge 0 to edge 16 = 4096; enabled: at counter 0 latch(1), latch(0) (pads taken at the start) and the "
+    "registers cleared, then one bit per edge 0..15 (:249-270): bit 0 shifted in at the start, complete at start + 3840; the bits "
+    "through controllerPort->data() (serial: controller/gamepad/gamepad.cpp latch() resets the pad counter and takes the buttons on "
+    "the fall, data() returns bit[counter++], 1 from 16 on)"),
+  EM_RULE_ROWS(SCPU_R_RESET_ENTRY, &em_scpu_reset_bsnes, 1, sizeof(EmResetRec), "reset_entry",
+    "bsnes sfc/cpu/cpu.cpp main() resetPending: 22 x step<6,0>() (no bus cycle, no DMA edge), then interrupt() "
+    "(processor/wdc65816/instruction.cpp:1-14) from power() (wdc65816.cpp:17-35: PC 000000, S 01FF, P 34, E 1): read(PC), idle(), push "
+    "PC.h, PC.l, P & ~0x10 (memory.cpp:39-42: written; E: S.l--), read 00FFFC/D"),
 };
 static const DevExecUnit em_scpu_unit_bsnes = { EM_DEV_SCPU, "bsnes", NULL, em_scpu_rules_bsnes, sizeof em_scpu_rules_bsnes / sizeof em_scpu_rules_bsnes[0], NULL };
 
@@ -196,6 +261,48 @@ static const DevEmRule em_scpu_rules_fpga[] = {
   EM_SCPU_NONE(SCPU_R_INSN_IDLE_IRQ_FIRST, "insn.idle_irq_first: none", EM_INH_NONE("fpga")),
   EM_SCPU_NONE(SCPU_R_DUMMY_WRITE_STARTS, "dummy_write_starts: none", EM_INH_NONE("fpga")),
   EM_SCPU_NONE(SCPU_R_STOP_BLOCKED, "stop_blocked: none", EM_INH_NONE("fpga")),
+  /* the beam points, register rules and reset entry (moved from ShapeScpuPoints / ShapeModel, em-neutral2) */
+  EM_RULE_VALUE(SCPU_R_NMI_SEEN, 5, "nmi_seen",
+    "fpga: facts/dma-fpga-sim.md \"NMI / $4212 / joypad\": the NMI flag rises 5 clocks after VBLANK rises (the V-blank line start); "
+    "\"idleIRQ\": taken when the flag's rise <= the last cycle's start - 1 (the model's sample rule)"),
+  EM_RULE_VALUE(SCPU_R_READ_SAMPLE, EM_P2(2, 0), "read_sample",
+    "fpga (moved unchanged from SCPU_E_ACCESS_SAMPLE, the old core's constant: 2 clocks into the bus cycle); no fpga measurement of "
+    "the register sample point"),
+  EM_RULE_VALUE(SCPU_R_RDNMI, EM_P4(0, 0, 0, 0), "rdnmi",
+    "fpga (moved unchanged from SCPU_E_RDNMI_SET / SCPU_E_RDNMI_CLEAR_FIELD, the old core's: the flag at the vblank line start, "
+    "cleared at the field start; no keep window)"),
+  EM_RULE_VALUE(SCPU_R_POWER_REGS, EM_POWER_REGS(0, 0, 0, 0, 0), "power_regs",
+    "fpga: the board's current rule held (power-on zeros, $4213 open bus, $43x0-$43xF plain storage); no fpga measurement"),
+  EM_RULE_VALUE(SCPU_R_OPEN_BUS, 0, "io_reads_keep_mdr",
+    "fpga: the board's current rule held (every read sets the open bus)"),
+  EM_RULE_VALUE(SCPU_R_TIMEUP_KEEP, 0, "timeup_keep_len",
+    "fpga: no keep window (the board's current rule held)"),
+  EM_RULE_VALUE(SCPU_R_WRIO_LATCH, 0, "wrio_latch",
+    "fpga: no latch on $4201 (the board's current rule held)"),
+  EM_RULE_VALUE(SCPU_R_IRQ_LOCK, 0, "irq_lock",
+    "fpga: no lock (the board's current rule held)"),
+  EM_RULE_VALUE(SCPU_R_IRQ_SHORT_END, EM_SHORT_END(0, 241), "irq_short_end",
+    "fpga (moved unchanged from SCPU_E_IRQ_SHORT_END, the old core's: snes.c:snes_irq_short_end_match, HTIME 339 on the short line 240 "
+    "matches at line 241 H 0)"),
+  EM_RULE_VALUE(SCPU_R_HALTS_IN_CYCLE, (int64_t)0x0ull, "halts_in_cycle",
+    "facts/wai-fpga-sim.md: the refresh starts at a cycle boundary and stretches the NEXT cycle (\"the stretched cycle (40 + 6) "
+    "samples like any wait cycle at its end\"); facts/dma-fpga-sim.md: no halt lands mid-cycle"),
+  EM_RULE_VALUE(SCPU_R_HALTS_AFTER_SAMPLE, (int64_t)0x0ull, "halts_after_sample",
+    "fpga: held (not measured for this engine)"),
+  EM_RULE_VALUE(SCPU_R_SRAM_POWER, 0, "sram_power",
+    "fpga: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory MEM-01)"),
+  EM_RULE_VALUE(SCPU_R_RESET_KEEPS_MEMORIES, 0, "reset_keeps_memories",
+    "fpga: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory SCPU-35)"),
+  EM_RULE_ROWS(SCPU_R_JOY, &em_scpu_joy_fpga, 1, sizeof(EmJoyRec), "joy",
+    "fpga (moved unchanged from the S-CPU event/unit tables, the old core's values): start = first clock >= vblank line + 3 at 128 mod "
+    "256 (snes.c:snes_autojoy_start, MesenCE autoReadClockStart), busy 4352 (17 x 256) only when enabled, edges every 256 from start + "
+    "256 (the first clears); pads at start + 128 (MiSTer rtl/CPU.vhd:1263-1316: AUTO_JOY_STRB falls at the next 128-clock slot). "
+    "facts: busy 33 x 128 = 4224 measured: an fpga value change held for step (d)"),
+  EM_RULE_ROWS(SCPU_R_RESET_ENTRY, &em_scpu_reset_fpga, 1, sizeof(EmResetRec), "reset_entry",
+    "facts/fpga-reset-points.md (MiSTer 3ac236a, GHDL whole-console bench): CPU.vhd:268-305 holds the 65C816 150 clocks after RST_N; a "
+    "partial 3-clock fetch of 00:0000 (the 8-clock divider runs from the release), an internal cycle, three pushes as reads with the "
+    "write suppressed (P65C816.vhd:467-472) from SP 0100 (:267), the vector reads (:588-590): the first opcode after 199 clocks, S "
+    "01FD, P 34 (:366)"),
 };
 static const DevExecUnit em_scpu_unit_fpga = { EM_DEV_SCPU, "fpga", NULL, em_scpu_rules_fpga, sizeof em_scpu_rules_fpga / sizeof em_scpu_rules_fpga[0], NULL };
 
@@ -273,6 +380,50 @@ static const DevEmRule em_scpu_rules_mesence[] = {
   EM_SCPU_SCALAR(SCPU_R_DUMMY_WRITE_STARTS, 2, "dummy_write_starts: cycle starts a dummy write counts for interrupt sampling", "MesenCE SnesCpu.cpp:98-111 IdleOrDummyWrite runs ProcessCpuCycle twice in E mode"),
   EM_SCPU_SCALAR(SCPU_R_STOP_BLOCKED, (int64_t)(QM_EVENT_BIT(QM_EVENT_HALT_HDMA) | QM_EVENT_BIT(QM_EVENT_HALT_DMA)), "stop_blocked: the event kinds that never land while stopped (HDMA, DMA)", "MesenCE SnesCpu.cpp:63-73 ProcessHaltedState: 4-clock steps with no ProcessCpuCycle and no ProcessPendingTransfers (SnesCpu.cpp:123-132); facts/mesence-wai-render.md: zero transfers with HDMA enabled on the lines crossed"),
   EM_SCPU_NONE(SCPU_R_INSN_WAI_A, "insn.wai_cycles_a: none", EM_INH_NONE("mesence")),
+  /* the beam points, register rules and reset entry (moved from ShapeScpuPoints / ShapeModel, em-neutral2) */
+  EM_RULE_VALUE(SCPU_R_NMI_SEEN, 6, "nmi_seen",
+    "MesenCE InternalRegisters.h:147-149 SetNmiFlag(1) at hClock 6, SnesCpu.Shared.h:317-337: NeedNmi at the first cycle start after "
+    "it (the cut rule samples at the start of the last cycle)"),
+  EM_RULE_VALUE(SCPU_R_READ_SAMPLE, EM_P2(2, 0), "read_sample",
+    "moved unchanged from SCPU_E_ACCESS_SAMPLE (constant 2). MesenCE SnesMemoryManager.cpp:267-288 Read runs speed - 4 clocks before "
+    "the handler (the same rule as bsnes: read_sample_end 4): a value change held for the mesence branch"),
+  EM_RULE_VALUE(SCPU_R_RDNMI, EM_P4(2, 2, 0, 0), "rdnmi",
+    "moved unchanged from SCPU_E_RDNMI_SET / SCPU_E_RDNMI_CLEAR_FIELD: MesenCE InternalRegisters.h:166-172 _nmiFlag set at hClock 2 of "
+    "the NMI line, cleared at hClock 2 of line 0. The keep window (InternalRegisters.cpp:231-243, row SCPU_E_M_RDNMI_KEEP 2..5) is not "
+    "applied by the core today: keep_len 0 here, a change held for the mesence branch"),
+  EM_RULE_VALUE(SCPU_R_POWER_REGS, EM_POWER_REGS(0, 0, 0, 0, 0), "power_regs",
+    "mesence: the board's current rule held (power-on zeros, $4213 open bus, $43x0-$43xF plain storage): a change held for the mesence "
+    "branch"),
+  EM_RULE_VALUE(SCPU_R_OPEN_BUS, 0, "io_reads_keep_mdr",
+    "mesence: the board's current rule held (every read sets the open bus); inventory row MS6 says MesenCE keeps it for $4000-$43FF "
+    "too: a change held for the mesence branch"),
+  EM_RULE_VALUE(SCPU_R_TIMEUP_KEEP, 0, "timeup_keep_len",
+    "mesence: no keep window applied by the core (its row SCPU_E_M_TIMEUP_KEEP, MesenCE InternalRegisters.cpp:253-260, is not read): a "
+    "change held for the mesence branch"),
+  EM_RULE_VALUE(SCPU_R_WRIO_LATCH, 0, "wrio_latch",
+    "mesence: no latch on $4201 (the board's current rule held): a change held for the mesence branch"),
+  EM_RULE_VALUE(SCPU_R_IRQ_LOCK, 0, "irq_lock",
+    "mesence: no lock (the board's current rule held)"),
+  EM_RULE_VALUE(SCPU_R_IRQ_SHORT_END, EM_SHORT_END(-1, 241), "irq_short_end",
+    "moved unchanged from SCPU_E_IRQ_SHORT_END: MesenCE InternalRegisters.h:151-170, SnesPpu.cpp:409: HTIME 339 does not exist on the "
+    "1360-clock line (no match)"),
+  EM_RULE_VALUE(SCPU_R_HALTS_IN_CYCLE, (int64_t)0x2ull, "halts_in_cycle",
+    "MesenCE SnesMemoryManager.cpp:206-242: the refresh fires in the 2-clock Exec of the access in progress (part of that access), "
+    "after the interrupt sample at its cycle start (SnesCpu.Shared.h:317-345)"),
+  EM_RULE_VALUE(SCPU_R_HALTS_AFTER_SAMPLE, (int64_t)0x0ull, "halts_after_sample",
+    "mesence: held (value not set; MesenCE locks the start a DMA landed at: SHP_LOCK_*, inventory SCPU-31)"),
+  EM_RULE_VALUE(SCPU_R_SRAM_POWER, 0, "sram_power",
+    "mesence: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory MEM-01)"),
+  EM_RULE_VALUE(SCPU_R_RESET_KEEPS_MEMORIES, 0, "reset_keeps_memories",
+    "mesence: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory SCPU-35)"),
+  EM_RULE_ROWS(SCPU_R_JOY, &em_scpu_joy_mesence, 1, sizeof(EmJoyRec), "joy",
+    "MesenCE InternalRegisters.cpp:53-150 (moved unchanged from the S-CPU event/unit tables): busy (step 1 to step 34) 33 x 128 = 4224 "
+    "clocks from the first multiple of 256 at or after the vblank line start + 130, only when enabled; :82-108 strobe down at step 2 "
+    "(start + 128), BaseControlDevice.cpp:67-75 pads taken on the falling edge; :100-125 registers cleared at busy start and shifted "
+    "at steps 4,6..34 (offsets 384 + 256 i)"),
+  EM_RULE_ROWS(SCPU_R_RESET_ENTRY, &em_scpu_reset_mesence, 1, sizeof(EmResetRec), "reset_entry",
+    "MesenCE SnesConsole.cpp:144-148, SnesMemoryManager.cpp:187-192 IncMasterClockStartup (186/2 Exec steps of 2 clocks), "
+    "SnesCpu.Shared.h:1-14 PowerOn (vector by peek, S 01FF, P 34)"),
 };
 static const DevExecUnit em_scpu_unit_mesence = { EM_DEV_SCPU, "mesence", NULL, em_scpu_rules_mesence, sizeof em_scpu_rules_mesence / sizeof em_scpu_rules_mesence[0], NULL };
 
