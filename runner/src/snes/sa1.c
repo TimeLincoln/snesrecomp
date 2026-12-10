@@ -1784,8 +1784,13 @@ static uint8_t io_read_sa1(Sa1 *sa1, uint16_t address) {
           | (sa1->io.sa1_irq_flag ? 0x80 : 0));
     case 0x2302:
       sa1->writes++;
-      sa1->io.latched_h_count = (uint16_t)(sa1->h_counter >> 2);
-      sa1->io.latched_v_count = sa1->v_counter;
+      {   /* the counters at the read's cycle (bsnes sa1/io.cpp:44-49, memory.cpp read(): the cycle's step(), then readIOSA1): the timer is advanced
+           * per instruction, so a read inside one adds the clocks the instruction has run to the end of this access */
+        const uint64_t ahead = sa1->ev_running && sa1_timing() != SA1_TIMING_HYBRID ? sa1->ev_clock - sa1->step.start : 0;
+        const uint64_t hp = sa1->io.timer_linear ? 2048 : 1364, vp = sa1->io.timer_linear ? 512 : 262, total = sa1->h_counter + ahead;
+        sa1->io.latched_h_count = (uint16_t)((total % hp) >> 2);
+        sa1->io.latched_v_count = (uint16_t)((sa1->v_counter + total / hp) % vp);
+      }
       return (uint8_t)sa1->io.latched_h_count;
     case 0x2303: return (uint8_t)(sa1->io.latched_h_count >> 8);
     case 0x2304: return (uint8_t)sa1->io.latched_v_count;
