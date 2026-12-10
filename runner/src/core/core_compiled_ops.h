@@ -1,5 +1,5 @@
 /* core_compiled_ops.h: the 65816 operations the generated code calls (designs/new-emitter.md §1, C1-C21). Behavior only, written to do exactly
- * what interp816 does (interp816.c, interp816_core.inc, interp816_behavior_*.inc: the referee of I6), on the interpreter's register file. Widths,
+ * what interp816 does (interp816.c, interp816_core.inc and the engine's instruction-behavior rows, insn_rules.h: the referee of I6), on the interpreter's register file. Widths,
  * E and the behavior variant are parameters the generator passes as constants, so each call folds to one body. Accesses go through
  * ce_fetch (the member's own operand bytes) or ce_rd / ce_wr / ce_idle (data, stack, internal), in interp816's order; no timing anywhere. */
 #ifndef CORE_COMPILED_OPS_H
@@ -119,7 +119,7 @@ static inline void ce_sbc(Interp816 *c, uint16_t value, int w8) {
 }
 
 /* ---- read-modify-write on memory (interp816 asl/lsr/rol/ror/inc/dec/tsb/trb). `ew`: the behavior variant writes the old value back in the
- * internal cycle (the model's trait, emulation mode only: interp816_behavior_mesence.inc rmwInternal); otherwise an internal cycle. ---- */
+ * internal cycle (the engine's rmw_e_internal row, emulation mode only: insn_rules.h ir_rmw_dummy_write); otherwise an internal cycle. ---- */
 enum { CE_ASL, CE_LSR, CE_ROL, CE_ROR, CE_INC, CE_DEC, CE_TSB, CE_TRB };
 static inline void ce_rmw(CeCtx *x, int op, uint32_t lo, uint32_t hi, int w8, int ew) {
   Interp816 *c = x->cpu;

@@ -127,8 +127,8 @@ static const uint8_t k_rmw8[] = { 0x04, 0x06, 0x0c, 0x0e, 0x14, 0x16, 0x1c, 0x1e
                                   0xc6, 0xce, 0xd6, 0xde, 0xe6, 0xee, 0xf6, 0xfe };
 static void test_mesence(void) {
   if (!ih_have_mesence_behavior()) {
-    printf("interp harness models mesence: SKIPPED (not a failure): this build's interp816 has no mesence behavior variant (interp816_behavior_mesence.inc absent: "
-           "feat/interp-mesence is not merged). Activates by itself when the file is on the include path.\n");
+    printf("interp harness models mesence: SKIPPED (not a failure): this build's interp816 has no mesence behavior variant (a build pinned to bsnes: "
+           "SNESRECOMP_PIN_BEHAVIOR_BSNES).\n");
     return;
   }
   IhCount cnt = { 0, 0 };

@@ -18,24 +18,23 @@ ROOT = synth.ROOT
 
 
 def _c_table(name: str) -> dict:
-    src = open(os.path.join(ROOT, "runner", "src", "snes", "interp816.c")).read()
-    body = src[src.index(f"static const uint8_t {name}[256] = {{"):]
-    body = body[:body.index("};")]
+    """An R1 idle row of the S-CPU unit's instruction-behavior data (runner/src/snes/insn_rules_data.h), opcode -> value."""
+    src = open(os.path.join(ROOT, "runner", "src", "snes", "insn_rules_data.h")).read()
+    body = src[src.index(f"#define {name} {{"):]
+    body = body[:body.index("}")]
     return {int(a, 16): int(b) for a, b in re.findall(r"\[0x([0-9a-fA-F]+)\]=(\d+)", body)}
 
 
-def test_mirrored_tables_are_interp816s():
-    assert emit.IDLE_AFTER_OPCODE == _c_table("kIdleAfterOpcode")
-    assert emit.IDLE_IRQ == frozenset(k for k, v in _c_table("kIdleIrq").items() if v)
-    assert emit.IDLE_AT_END == _c_table("kIdleAtEnd")
+def test_mirrored_tables_are_the_units():
+    assert emit.IDLE_AFTER_OPCODE == _c_table("IR_BSNES_IDLE_AFTER")
+    assert emit.IDLE_IRQ == frozenset(k for k, v in _c_table("IR_BSNES_IDLE_IRQ").items() if v)
+    assert emit.IDLE_AT_END == _c_table("IR_BSNES_IDLE_END")
 
 
-def test_behavior_traits_cover_the_behavior_includes():
-    inc = os.path.join(ROOT, "runner", "src", "snes")
-    for f in os.listdir(inc):
-        m = re.match(r"interp816_behavior_(\w+)\.inc$", f)
-        if m:
-            assert m.group(1) in emit.BEHAVIOR_TRAITS, f"{f}: a behavior variant the emitter has no traits for"
+def test_behavior_traits_cover_the_engines_rows():
+    src = open(os.path.join(ROOT, "runner", "src", "snes", "insn_rules_data.h")).read()
+    for m in re.findall(r"#define IR_(\w+)_INIT \{", src):
+        assert m.lower() in emit.BEHAVIOR_TRAITS, f"{m}: an engine with instruction-behavior rows the emitter has no traits for"
 
 
 @pytest.mark.xfail(strict=True, reason="insn-behavior.md step 5: emit.py still holds rule copies (traits, idle tables, address formulas); the emitter reads the facts dump after it")

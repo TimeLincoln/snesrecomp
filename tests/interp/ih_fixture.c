@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "behavior_variant.h"
 #include "ih_fixture.h"
 
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }   /* the runner's hook, not part of the harness */
@@ -114,14 +115,7 @@ const char *ih_behavior(const Ih *h) { return h->behavior->name; }
 const char *ih_timing(const Ih *h) { return h->timing->name; }
 const char *ih_error(const Ih *h) { (void)h; return g_nerr ? g_err : ""; }
 
-int ih_have_mesence_behavior(void) {
-#if defined(__has_include)
-#if __has_include("interp816_behavior_mesence.inc")
-  return 1;
-#endif
-#endif
-  return 0;
-}
+int ih_have_mesence_behavior(void) { return BV_HAVE_MESENCE; }   /* the engine's rows and variant are in this build (a build pinned to bsnes has none) */
 
 void ih_reset(Ih *h) {
   memset(h->slot, 0, h->cap * sizeof *h->slot); h->n = 0;
