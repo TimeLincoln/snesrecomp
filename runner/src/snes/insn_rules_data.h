@@ -85,6 +85,7 @@
 #define IR_S_PTR(r, n) { IR_K_PTR, 0, (r), (n) }
 #define IR_S_PTRX(r, n) { IR_K_PTRX, 0, (r), (n) }
 #define IR_S_TGT(r) { IR_K_TGT, 0, (r), 0 }
+#define IR_S_XTRA(c) { IR_K_EXTRA, (c), 0, 0 }
 #define IR_S_BR(c) { IR_K_BRANCH, (c), 0, 0 }
 #define IR_S_PUSH(a, c) { IR_K_PUSH, (c), 0, (a) }
 #define IR_S_PULL(a, c) { IR_K_PULL, (c), 0, (a) }
@@ -99,7 +100,7 @@
   [IR_M_IDP] = {{ IR_S_DL, IR_S_PTR(IR_A_DP6502, 2), IR_S_TGT(IR_A_BANK) }}, \
   [IR_M_IDX] = {{ IR_S_DL, IR_S_IDLE(IR_C_ALWAYS), IR_S_PTR(IR_A_DPX_E, 2), IR_S_TGT(IR_A_BANK) }}, \
   [IR_M_IDY] = {{ IR_S_DL, IR_S_PTR(IR_A_DP6502, 2), IR_S_CYC(IR_C_XC_Y), IR_S_IDLE(IR_C_XC_Y), IR_S_TGT(IR_A_BANK_Y) }}, \
-  [IR_M_IDY_W] = {{ IR_S_DL, IR_S_PTR(IR_A_DP6502, 2), IR_S_IDLE(IR_C_ALWAYS), IR_S_TGT(IR_A_BANK_Y) }}, \
+  [IR_M_IDY_W] = {{ IR_S_DL, IR_S_PTR(IR_A_DP6502, 2), IR_S_IDLE(IR_C_ALWAYS), IR_S_XTRA(IR_C_XC_Y), IR_S_TGT(IR_A_BANK_Y) }}, \
   [IR_M_IDL] = {{ IR_S_DL, IR_S_PTR(IR_A_DP, 3), IR_S_TGT(IR_A_LONG) }}, \
   [IR_M_ILY] = {{ IR_S_DL, IR_S_PTR(IR_A_DP, 3), IR_S_TGT(IR_A_LONG_Y) }}, \
   [IR_M_SR] = {{ IR_S_OP(1), IR_S_IDLE(IR_C_ALWAYS), IR_S_TGT(IR_A_SP) }}, \
@@ -107,8 +108,8 @@
   [IR_M_ABS] = {{ IR_S_OP(2), IR_S_TGT(IR_A_BANK) }}, \
   [IR_M_ABX] = {{ IR_S_OP(2), IR_S_CYC(IR_C_XC_X), IR_S_IDLE(IR_C_XC_X), IR_S_TGT(IR_A_BANK_X) }}, \
   [IR_M_ABY] = {{ IR_S_OP(2), IR_S_CYC(IR_C_XC_Y), IR_S_IDLE(IR_C_XC_Y), IR_S_TGT(IR_A_BANK_Y) }}, \
-  [IR_M_ABX_W] = {{ IR_S_OP(2), IR_S_IDLE(IR_C_ALWAYS), IR_S_TGT(IR_A_BANK_X) }}, \
-  [IR_M_ABY_W] = {{ IR_S_OP(2), IR_S_IDLE(IR_C_ALWAYS), IR_S_TGT(IR_A_BANK_Y) }}, \
+  [IR_M_ABX_W] = {{ IR_S_OP(2), IR_S_IDLE(IR_C_ALWAYS), IR_S_XTRA(IR_C_XC_X), IR_S_TGT(IR_A_BANK_X) }}, \
+  [IR_M_ABY_W] = {{ IR_S_OP(2), IR_S_IDLE(IR_C_ALWAYS), IR_S_XTRA(IR_C_XC_Y), IR_S_TGT(IR_A_BANK_Y) }}, \
   [IR_M_ABL] = {{ IR_S_OP(3), IR_S_TGT(IR_A_LONG) }}, \
   [IR_M_ALX] = {{ IR_S_OP(3), IR_S_TGT(IR_A_LONG_X) }}, \
   [IR_M_IND] = {{ IR_S_OP(2), IR_S_PTRX(IR_A_ABS16, 2) }}, \

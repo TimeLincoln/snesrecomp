@@ -597,6 +597,7 @@ static inline __attribute__((always_inline)) uint32_t interp816_runMode(Interp81
       else { opnd = interp816_readOpcodeWord(cpu); if(s.arg == 3) opnd |= (uint32_t)interp816_readOpcode(cpu) << 16; }
       cur = opnd;
       break;
+    case IR_K_EXTRA: break;   /* the decoder's extras only */
     case IR_K_CYC: if(ir_cond(s.cond, &g, cur)) cpu->cyclesUsed++; break;
     case IR_K_IDLE: if(ir_cond(s.cond, &g, cur)) interp816_idle(cpu); break;
     case IR_K_PTR: case IR_K_PTRX: {
@@ -654,7 +655,7 @@ bool interp816_decodeStart(const Interp816 *c, Interp816PeekFn peek, void *ctx, 
       opnd = cur = (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16;
       break;
     }
-    case IR_K_IDLE:   /* the extras the conditions stand for (every CYC step has an IDLE step of the same condition) */
+    case IR_K_IDLE: case IR_K_EXTRA:   /* the extras the conditions stand for (every CYC step has an IDLE step of the same condition) */
       if (s.cond == IR_C_DL) { if (ir_cond(IR_C_DL, &g, cur)) d->extras |= INTERP816_X_DL; }
       else if (ir_cross(s.cond, &g, cur)) d->extras |= INTERP816_X_CROSS;
       break;

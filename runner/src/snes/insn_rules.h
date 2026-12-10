@@ -30,29 +30,44 @@ enum { IR_INT_IRQ = 0, IR_INT_NMI = 1, IR_INT_BRK = 2, IR_INT_COP = 3, IR_INT_KI
 #define IR_INLINE static inline __attribute__((always_inline))
 /* modes: the shape of an instruction's operand and memory accesses (the interpreter's adr* functions, the decoder's classes). The _W modes are the write forms of the indexed modes (stores and
  * read-modify-writes: the index cycle is always taken). NONE: no operand-derived address (implied, immediate, and the instructions whose addressing the body does itself). */
-enum { IR_M_NONE = 0, IR_M_DECLINE, IR_M_REL, IR_M_MV, IR_M_DP, IR_M_DPX, IR_M_DPY, IR_M_IDP, IR_M_IDX, IR_M_IDY, IR_M_IDL, IR_M_ILY, IR_M_ISY, IR_M_SR, IR_M_ABS, IR_M_ABX, IR_M_ABY,
-       IR_M_ABL, IR_M_ALX, IR_M_IND, IR_M_IAX, IR_M_IAL, IR_M_PEI, IR_M_JSR, IR_M_JSL, IR_M_JSRIAX, IR_M_RTI, IR_M_RTL, IR_M_PUSH1, IR_M_PUSHN2, IR_M_PULL1, IR_M_PULLN1, IR_M_PULLN2,
-       IR_M_PULL2, IR_M_PHM, IR_M_PHX, IR_M_PLM, IR_M_PLX, IR_M_IDY_W, IR_M_ABX_W, IR_M_ABY_W, IR_NMODES };
+#define IR_MODES(X) \
+  X(NONE) X(DECLINE) X(REL) X(MV) X(DP) X(DPX) X(DPY) X(IDP) X(IDX) X(IDY) X(IDL) X(ILY) X(ISY) X(SR) X(ABS) X(ABX) X(ABY) X(ABL) X(ALX) X(IND) X(IAX) X(IAL) X(PEI) X(JSR) X(JSL) X(JSRIAX) X(RTI) X(RTL) X(PUSH1) X(PUSHN2) X(PULL1) X(PULLN1) X(PULLN2) X(PULL2) X(PHM) X(PHX) X(PLM) X(PLX) X(IDY_W) X(ABX_W) X(ABY_W)
+enum {
+#define X(n) IR_M_##n,
+  IR_MODES(X)
+#undef X
+  IR_NMODES };
+
 /* step kinds. OPERAND n: the instruction's operand bytes (arg = 1..3). CYC: the cycle count the instruction reports grows by one (when cond). IDLE: an internal cycle (when cond).
  * PTR: read a pointer (arg bytes 2 or 3) at the addresses of `rule` over the operand; the value becomes the base of the target. PTRX: the same access, but its value forms no later address
  * (the decoder records the addresses without peeking). TGT: the target's low and high byte addresses by `rule` over the current base. BRANCH: a branch, taken or not (the decoder: taken
- * sets X_TAKEN, and X_CROSS when cond holds). PUSH / PULL: one stack access (arg: IR_ST_*; cond). DECLINE: the decoder cannot know the cycles at the start. A zero kind ends the program. */
-enum { IR_K_END = 0, IR_K_DECLINE, IR_K_OPERAND, IR_K_CYC, IR_K_IDLE, IR_K_PTR, IR_K_PTRX, IR_K_TGT, IR_K_BRANCH, IR_K_PUSH, IR_K_PULL };
+ * sets X_TAKEN, and X_CROSS when cond holds). EXTRA: no cycle; the decoder's extras of cond (D.l != 0, page cross) where the cycle itself is not conditional (the write forms). PUSH / PULL: one stack access (arg: IR_ST_*; cond). DECLINE: the decoder cannot know the cycles at the start. A zero kind ends the program. */
+#define IR_KINDS(X) \
+  X(END) X(DECLINE) X(OPERAND) X(CYC) X(IDLE) X(PTR) X(PTRX) X(TGT) X(BRANCH) X(PUSH) X(PULL) X(EXTRA)
+enum {
+#define X(n) IR_K_##n,
+  IR_KINDS(X)
+#undef X
+  IR_NKINDS };
 /* conditions: ALWAYS; DL (D.l != 0); XC_X / XC_Y (X or Y 16 bit, or indexing the current base crosses a page); NOT_E, M16, X16 (stack steps); E_BRANCH_CROSS (emulation mode, the taken
  * branch lands on another page than the next instruction). */
-enum { IR_C_ALWAYS = 0, IR_C_DL, IR_C_XC_X, IR_C_XC_Y, IR_C_NOT_E, IR_C_M16, IR_C_X16, IR_C_E_BRANCH_CROSS };
-/* address rules: the address of byte n of an access formed over base b */
-enum { IR_A_NONE = 0,
-       IR_A_DP,         /* bank 0, D + b + n, 16 bit: the 65816's own direct modes (never wrap in the page) */
-       IR_A_DP6502,     /* the original 6502 modes: ir_dpadr(e, D, b + n) */
-       IR_A_DP6502_X, IR_A_DP6502_Y,   /* the same with the index added */
-       IR_A_DPX_E,      /* (dp,X) pointer bytes: ir_dpx_ptr_rule with the engine's dpx_e_ptr row */
-       IR_A_SP,         /* bank 0, S + b + n, 16 bit */
-       IR_A_BANK, IR_A_BANK_X, IR_A_BANK_Y,   /* data bank, 24 bit: DB:b + index + n */
-       IR_A_LONG, IR_A_LONG_X, IR_A_LONG_Y,   /* b + index + n, 24 bit */
-       IR_A_K_X,        /* program bank, 16 bit wrap: K:(b + X + n) */
-       IR_A_ABS16,      /* bank 0, (b + n) & 0xffff */
-       IR_A_MV_SRC, IR_A_MV_DST };   /* block move: operand = dest | src << 8; source bank:X, destination bank:Y */
+#define IR_CONDS(X) \
+  X(ALWAYS) X(DL) X(XC_X) X(XC_Y) X(NOT_E) X(M16) X(X16) X(E_BRANCH_CROSS)
+enum {
+#define X(n) IR_C_##n,
+  IR_CONDS(X)
+#undef X
+  IR_NCONDS };
+/* address rules: the address of byte n of an access formed over base b (ir_addr). DP: bank 0, D + b + n, 16 bit (the 65816's own direct modes never wrap in the page); DP6502 / DP6502_X / DP6502_Y: the original
+ * 6502 modes, ir_dpadr(e, D, b + index + n); DPX_E: the (dp,X) pointer bytes, ir_dpx_ptr_rule with the engine's dpx_e_ptr row; SP: bank 0, S + b + n; BANK[_X|_Y]: DB:b + index + n, 24 bit;
+ * LONG[_X|_Y]: b + index + n, 24 bit; K_X: program bank, 16 bit wrap; ABS16: bank 0, 16 bit; MV_SRC / MV_DST: a block move's source bank:X and destination bank:Y (operand = dest | src << 8). */
+#define IR_RULES(X) \
+  X(NONE) X(DP) X(DP6502) X(DP6502_X) X(DP6502_Y) X(DPX_E) X(SP) X(BANK) X(BANK_X) X(BANK_Y) X(LONG) X(LONG_X) X(LONG_Y) X(K_X) X(ABS16) X(MV_SRC) X(MV_DST)
+enum {
+#define X(n) IR_A_##n,
+  IR_RULES(X)
+#undef X
+  IR_NRULES };
 enum { IR_ST_STEP = 0, IR_ST_NATIVE = 1 };   /* a push or pull of the original 6502 forms keeps S in page 1 in emulation mode at each step; the 65816 additions only when the instruction ends */
 typedef struct { uint8_t kind, cond, rule, arg; } IrStep;
 #define IR_MAXSTEPS 8
