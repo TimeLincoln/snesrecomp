@@ -35,7 +35,7 @@ static void e3(Asm *a, uint8_t op, uint16_t x) { e1(a, op); e1(a, (uint8_t)x); e
 static void sta(Asm *a, uint8_t v, uint16_t reg) { e2(a, 0xa9, v); e3(a, 0x8d, reg); }
 
 static void run(const char *model) {
-  setenv("SNESRECOMP_BEHAVIOR", model, 1);
+  setenv("SNESRECOMP_EXEC_MODEL", model, 1);
   Asm a = { { 0 }, 0 };
   e1(&a, 0x18); e1(&a, 0xfb);                                          /* CLC XCE */
   sta(&a, 0x00, 0x4310); sta(&a, 0x22, 0x4311); sta(&a, 0x00, 0x4312); sta(&a, 0x88, 0x4313); sta(&a, 0x00, 0x4314);   /* HDMA: table $00:8800 */

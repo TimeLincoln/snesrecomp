@@ -61,7 +61,7 @@ static void report(const char *an, const Shape65Table *ta, const char *bn, const
 }
 
 int main(void) {
-  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_TIMING"); unsetenv("SNESRECOMP_BEHAVIOR");
+  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_COST_MODEL"); unsetenv("SNESRECOMP_EXEC_MODEL");
   shape_models_register_builtins();
   ShapeModel *b = shape_model_find("bsnes"), *f = shape_model_find("fpga"), *me = shape_model_find("mesence");
   if (!b || !f || !me) { fprintf(stderr, "FAIL: models\n"); return 1; }

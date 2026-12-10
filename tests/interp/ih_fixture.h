@@ -2,7 +2,7 @@
  *
  * The S-CPU is created only through core_scpu_init (which makes the interp816 instance itself), with the timing model chosen BY NAME through the model
  * registry: a behavior model and a timing model (spec 6.2a, 6.2b, 6.2f; "bsnes", "fpga", "mesence"), mixed pairs included. The fixture runs the same
- * resolver the runner does (SNESRECOMP_BEHAVIOR / SNESRECOMP_TIMING, shape_model_current / shape_behavior_current) so a pair is exactly what a run
+ * resolver the runner does (SNESRECOMP_EXEC_MODEL / SNESRECOMP_COST_MODEL, shape_model_current / shape_behavior_current) so a pair is exactly what a run
  * with those switches would build; the switches are restored afterwards.
  *
  * Synthetic memory: a sparse overlay (pokes and writes) over a background that is either a hash of (seed, address) or one fill byte. Nothing is mapped:

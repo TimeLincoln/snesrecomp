@@ -85,7 +85,7 @@ static uint8_t *make_reads_rom(void) {
 
 static void test_pair(const char *exec, const char *cost, const uint8_t *rom, const CeModule *mod) {
   enum { N = 12 };
-  setenv("SNESRECOMP_BEHAVIOR", exec, 1); setenv("SNESRECOMP_TIMING", cost, 1);
+  setenv("SNESRECOMP_EXEC_MODEL", exec, 1); setenv("SNESRECOMP_COST_MODEL", cost, 1);
   CoreRunResult *ri = calloc(1, sizeof *ri), *rc = calloc(1, sizeof *rc), *rm = calloc(1, sizeof *rm);
   CoreRunOpts oi = { .frames = N }, oc = oi, om = oi;
   oc.module = mod; oc.merged = 0; om.module = mod; om.merged = 1;
@@ -131,15 +131,15 @@ static void test_pair(const char *exec, const char *cost, const uint8_t *rom, co
 
 int main(void) {
   static const char *const models[] = { "bsnes", "mesence", "fpga" };
-  const char *b0 = getenv("SNESRECOMP_BEHAVIOR"), *t0 = getenv("SNESRECOMP_TIMING");
+  const char *b0 = getenv("SNESRECOMP_EXEC_MODEL"), *t0 = getenv("SNESRECOMP_COST_MODEL");
   char *kb = b0 ? strdup(b0) : NULL, *kt = t0 ? strdup(t0) : NULL;
   uint8_t *rom = make_reads_rom();
   char rom_path[600];
   const CeModule *mod = build_module(rom, rom_path, sizeof rom_path, "build", NULL);
   CHECK(mod != NULL);
   if (mod) for (unsigned e = 0; e < 3; e++) for (unsigned c = 0; c < 3; c++) test_pair(models[e], models[c], rom, mod);
-  if (kb) setenv("SNESRECOMP_BEHAVIOR", kb, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
-  if (kt) setenv("SNESRECOMP_TIMING", kt, 1); else unsetenv("SNESRECOMP_TIMING");
+  if (kb) setenv("SNESRECOMP_EXEC_MODEL", kb, 1); else unsetenv("SNESRECOMP_EXEC_MODEL");
+  if (kt) setenv("SNESRECOMP_COST_MODEL", kt, 1); else unsetenv("SNESRECOMP_COST_MODEL");
   free(kb); free(kt); free(rom);
   if (g_fail) { fprintf(stderr, "ppu display reads (compiled): %d failures\n", g_fail); return 1; }
   printf("ppu display reads (compiled): ok\n");

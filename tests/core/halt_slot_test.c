@@ -11,7 +11,7 @@
  * Synthetic program (assembled here): a JSR to a routine that starts a general DMA (ROM to CGDATA $2122, 1..255 bytes, a size that changes every
  * pass) and returns with RTS (its opcode fetch, then the DMA, then two idles and the two stack reads: the refresh after the DMA lands before the
  * reads), then a pass-dependent delay loop, so the refresh sweeps across the DMA's end. (behavior, timing) pairs: (bsnes, bsnes), (fpga, fpga),
- * (mesence, mesence): SNESRECOMP_BEHAVIOR selects interp816's variant, the model passed selects the tables. */
+ * (mesence, mesence): SNESRECOMP_EXEC_MODEL selects interp816's variant, the model passed selects the tables. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,7 +35,7 @@ static void e3(Asm *a, uint8_t op, uint16_t x) { e1(a, op); e1(a, (uint8_t)x); e
 static void sta(Asm *a, uint8_t v, uint16_t reg) { e2(a, 0xa9, v); e3(a, 0x8d, reg); }
 
 static void run(const char *model) {
-  setenv("SNESRECOMP_BEHAVIOR", model, 1);
+  setenv("SNESRECOMP_EXEC_MODEL", model, 1);
   Asm a = { { 0 }, 0 };
   e1(&a, 0x18); e1(&a, 0xfb);                                          /* CLC XCE (native, 8-bit A and X) */
   sta(&a, 0x00, 0x4300); sta(&a, 0x22, 0x4301); sta(&a, 0x00, 0x4304);   /* channel 0: A to B, $2122 (CGDATA), bank $00 */

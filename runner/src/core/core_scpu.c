@@ -111,12 +111,12 @@ static const char *variant_name(const ShapeModel *bm) { return bv_index((SnesBeh
  * instance. The S-CPU's behavior model selects it the way the chip table generators select a chip's reference (chip_shapes.h chip_ref_env_push/pop):
  * the axis switch set for the creation and restored after it, so the process's switches are what they were and each S-CPU holds its own variant. */
 static Interp816 *interp_for(CoreScpu *c, const ShapeModel *bm) {
-  const char *v = getenv("SNESRECOMP_BEHAVIOR");
+  const char *v = getenv("SNESRECOMP_EXEC_MODEL");
   char *keep = v ? strdup(v) : NULL;
   if (v && !keep) return NULL;
-  setenv("SNESRECOMP_BEHAVIOR", bm->name, 1);
+  setenv("SNESRECOMP_EXEC_MODEL", bm->name, 1);
   Interp816 *cpu = interp816_init(c, rec_read, rec_write);
-  if (keep) setenv("SNESRECOMP_BEHAVIOR", keep, 1); else unsetenv("SNESRECOMP_BEHAVIOR");
+  if (keep) setenv("SNESRECOMP_EXEC_MODEL", keep, 1); else unsetenv("SNESRECOMP_EXEC_MODEL");
   free(keep);
   return cpu;
 }

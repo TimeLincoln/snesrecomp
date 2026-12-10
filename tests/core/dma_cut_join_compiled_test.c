@@ -67,7 +67,7 @@ static uint8_t *make_cut_join_rom(void) {
 
 static void test_cut_join(const char *model, const uint8_t *rom, const CeModule *mod) {
   enum { N = 6 };
-  setenv("SNESRECOMP_BEHAVIOR", model, 1);
+  setenv("SNESRECOMP_EXEC_MODEL", model, 1);
   CoreRunResult *ri = calloc(1, sizeof *ri), *rc = calloc(1, sizeof *rc), *rm = calloc(1, sizeof *rm);
   CoreRunOpts oi = { .frames = N, .model = model };
   CoreRunOpts oc = { .frames = N, .model = model }; oc.module = mod; oc.merged = 0;

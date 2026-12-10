@@ -4786,7 +4786,7 @@ static int NewCoreSessionMain(const SnesrecompHostArgs *args, bool capture_mode,
   size_t size = 0;
   uint8 *rom = ReadWholeFile(args->rom, &size);
   if (!rom) { fprintf(stderr, "new core session: cannot read the ROM\n"); return 2; }
-  CoreRunOpts o = { .frames = 0, .model = g_new_core_args.model, .merged = g_new_core_args.merged };
+  CoreRunOpts o = { .frames = 0, .model = g_new_core_args.model, .exec_model = g_new_core_args.exec_model, .cost_model = g_new_core_args.cost_model, .merged = g_new_core_args.merged };
   void *dl = NULL;
   if (g_new_core_args.module) {
     char err[512];
@@ -4821,7 +4821,7 @@ static int NewCoreSessionMain(const SnesrecompHostArgs *args, bool capture_mode,
     fprintf(stderr, "new core session: refused: %s\n", g_new_core_result.fail);
     status = 2;
   } else {
-    host_report_breadcrumb("new core session: model %s, %s", o.model ? o.model : shape_model_current()->name,
+    host_report_breadcrumb("new core session: execution model %s, cost model %s, %s", g_new_core_result.behavior, g_new_core_result.timing,
                            o.module ? "compiled module" : "interpreted");
     RtlSetAudioSource(core_run_audio(s));
     core_run_set_audio_lock(s, NewCoreAudioLock);

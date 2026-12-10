@@ -50,7 +50,7 @@ static uint64_t sim_hdma(const Unit *u, int64_t p) {
 static void layout(const DmaShape *s, const Unit *u, DmaLayout *L) { dma_shape_layout_general(s, u->align, u->nch, u->bytes, u->tail, L); }
 
 int main(void) {
-  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_TIMING"); unsetenv("SNESRECOMP_BEHAVIOR");
+  unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_COST_MODEL"); unsetenv("SNESRECOMP_EXEC_MODEL");
   const DmaShape *g = D(QM_UNIT_DMA_GENERAL), *h = D(QM_UNIT_DMA_HDMA), *gb, *hb;
   { unsigned n; const DmaShape *b = scpu_dma_shapes(SHAPE_REF_BSNES, &n); gb = dma_shape_find(b, n, QM_UNIT_DMA_GENERAL); hb = dma_shape_find(b, n, QM_UNIT_DMA_HDMA); }
   CHECK(g && h && gb && hb && g != gb, "tables");
