@@ -38,7 +38,7 @@ static uint32_t op_after(Sa1 *s, uint8_t mode, uint16_t a, uint16_t b, unsigned 
 }
 /* The jump costs per behavior against the references as written (independent of the includes):
  *  bsnes memory.cpp:6-19 idleJump (into ROM: a step, a step more on rom.conflict()), idleBranch (odd target: idleJump); called by JMP/JML/JSR/JSL/RTS/RTL/RTI
- *  (instructions-pc.cpp), taken branches and BRL, and interrupt() (instruction.cpp:13);
+ *  (instructions-pc.cpp), taken branches and BRL; not by the SA-1's interrupt entry (SA1::interrupt, sa1/sa1.cpp:45-55, replaces the 65816's whose last step is idleJump, instruction.cpp:13);
  *  MesenCE Sa1Cpu.cpp:98-120 IdleEndJump (into ROM +1, +1 more when the S-CPU's class is ROM), IdleTakeBranch (odd ROM target +1); no entry cost;
  *  fpga (MiSTer RTL): none. */
 static const uint8_t k_end_jump[] = { 0x4c, 0x5c, 0x6c, 0x7c, 0xdc, 0x20, 0x22, 0xfc, 0x60, 0x6b, 0x40 };
@@ -58,7 +58,7 @@ static void test_jumps(uint8_t *rom, uint8_t *bw) {
         const int rom_t = (t & 0x408000) == 0x008000 || (t & 0xc00000) == 0xc00000;
         const int ej = in_list(k_end_jump, sizeof k_end_jump, (uint8_t)op), br = in_list(k_branch, sizeof k_branch, (uint8_t)op);
         unsigned want_base = 0, want_conf = 0;
-        if (b == 0 && rom_t && (entry || ej || (br && taken && (t & 1)))) { want_base = 1; want_conf = 1; }
+        if (b == 0 && rom_t && !entry && (ej || (br && taken && (t & 1)))) { want_base = 1; want_conf = 1; }
         if (b == 1 && rom_t && !entry && ej) { want_base = 1; want_conf = 1; }
         if (b == 1 && rom_t && !entry && br && taken && (t & 1)) want_base = 1;
         unsigned conf = 99;
