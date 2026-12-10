@@ -2,7 +2,7 @@
 /* A model is a (behavior, timing) pair (spec 6.2a, 6.2b, 6.2f): a model named to the core (core_scpu_init's model, CoreRunOpts.model, --model) sets both
  * axes, so the interpreter runs that model's behavior variant, the compiled module binds that variant, and the S-CPU table is
  * shape65_for_pair(behavior, timing). The program is an emulation-mode read-modify-write (INC dp, INC abs): bsnes runs an internal cycle before the
- * write, MesenCE a dummy write of the old value (mesence_model.inc MESENCE_E_RMW8_DUMMY_WRITE), so the cycle types tell the two behaviors apart.
+ * write, MesenCE a dummy write of the old value (insn_rules.h rmw_e_internal), so the cycle types tell the two behaviors apart.
  * Per model (bsnes, fpga, mesence):
  *   - core_scpu_init with the model: the interpreter's variant is the one the table's behavior model runs (bsnes for bsnes and fpga, mesence for mesence);
  *   - each step of the program: the recorded cycle types equal the table entry's, cycle by cycle;
