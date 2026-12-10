@@ -16,8 +16,9 @@
  *   Interrupts: NMI ($4200 bit 7) and the H/V IRQ ($4200 bits 4-5, HTIME, VTIME, $4211 TIMEUP) as interrupt events of the scheduler (core_board_attach_sched).
  *   Controllers: two standard pads (bsnes sfc/controller/gamepad) on $4016/$4017: a $4016 write drives the latch line (bit 0; the pads take the
  *   host's buttons when it falls), a read shifts the port's next bit into bit 0 (after 16 bits: 1; with the latch high: the B button now);
- *   $4016 keeps open bus in bits 2-7, $4017 in bits 5-7 with bits 2-4 set (bsnes cpu/io.cpp). The auto-joypad read (step 5) latches the pads at
- *   its start and leaves each pad's counter at 16, as its 16 serial reads do; its effects apply at the first access at or after its start (a
+ *   $4016 keeps open bus in bits 2-7, $4017 in bits 5-7 with bits 2-4 set (bsnes cpu/io.cpp). The auto-joypad read (step 5) follows the run's execution
+ *   model (ShapeModel.scpu->joy): serial (bsnes v115) it latches the pads at its first edge and shifts their bits in through the pads' serial
+ *   counters, edge by edge; otherwise it takes the 16 bits at its sample point and leaves each pad's counter at 16; its effects apply at the first access at or after the point (a
  *   register read, a $4016/$4017 access, a $4200 write, the next frame's plan, or a host input change). The host's buttons: core_board_set_pads.
  *   PPU ($2100-$213F) through the PPU participant at the access's clock (core_scpu_access_clock: a read at its sample point from the event
  *   table, a write at its cycle's end); $4210 RDNMI and $4212 V-blank/H-blank from the event table's rows over the PPU's beam; $4201 WRIO
@@ -73,11 +74,11 @@ typedef struct CoreBoard {
     uint64_t start_cycle, start_clock; unsigned done;   /* the starting write's cycle and clock; steps applied */
   } alu;
   uint16_t joy_in[4];        /* the controllers' buttons now, as the host set them (bit 15 = B ... bit 4 = R, the serial order; core_board_set_pads) */
-  uint16_t joy_read[4];      /* the buttons this frame's auto-joypad read shifts in: joy_in at its sample point (scpu_autojoy_sample) */
-  uint16_t joy_reg[4];       /* $4218-$421F as of joy_at */
-  uint64_t joy_start, joy_vbl;   /* this frame's auto-joypad read start (scpu_autojoy_start) and its V-blank line's start; 0 none planned */
+  uint16_t joy_read[4];      /* the buttons this frame's auto-joypad read shifts in: joy_in at its sample point (the execution model's ShapeModel.scpu->joy.sample) */
+  uint16_t joy_reg[4];       /* $4218-$421F as of the last read's end (a serial read: as its edges so far left them) */
+  uint64_t joy_start, joy_vbl;   /* this frame's auto-joypad read start (shape_autojoy_start of the execution model's ShapeModel.scpu->joy) and its V-blank line's start; 0 none planned */
   uint8_t joy_en;            /* 1: the read at joy_start runs ($4200 bit 0 as of joy_start), 2: not yet decided */
-  uint8_t joy_taken;         /* the running read has taken the pads (its sample point is past) */
+  uint8_t joy_taken;         /* the running read's progress: it has taken the pads (its sample point is past); a serial read (ShapeAutoJoy.serial): the edges run */
   uint8_t joy_strobe;        /* $4016 bit 0 as written (the controllers' latch line, bsnes status.cpuLatch) */
   uint8_t joy_count[2];      /* per port: the pad's shift counter (bsnes Gamepad::counter; 16 and up: the pad returns 1) */
   uint16_t joy_latched[2];   /* per port: the buttons the pad took when its latch fell (bsnes Gamepad::latch), the serial order */
@@ -109,7 +110,7 @@ int core_board_init(CoreBoard *b, int cart_type, const uint8_t *rom, uint32_t ro
 void core_board_attach_scpu(CoreBoard *b, CoreScpu *c);
 void core_board_attach_ppu(CoreBoard *b, CorePpu *p);
 /* The scheduler the board's events go to; plans the first two lines (needs the S-CPU and the PPU attached). NMI and the H/V IRQ are interrupt events
- * with due times from the event table (SCPU_E_NMI_SEEN; scpu_irq_seen_clock over scpu_irq_match_clock), planned a line ahead from the PPU's line hook
+ * with due times from the event table (the NMI: the execution model's ShapeModel.scpu->nmi_seen; scpu_irq_seen_clock over scpu_irq_match_clock), planned a line ahead from the PPU's line hook
  * (the PPU's next_event is its next line start: the step's compare runs core_sched_service), re-planned by the writes that change them ($4200,
  * $4207-$420A, $2133). */
 void core_board_attach_apu(CoreBoard *b, struct CoreApu *a);

@@ -71,6 +71,65 @@ typedef struct ShapeResetEntry {
   const char *source;
 } ShapeResetEntry;
 
+/* The S-CPU's points in time against the beam, execution-model data (spec 6.2: points and latencies are execution model), read through the run's
+ * EXECUTION model (shape65_behavior) by the board, so a mixed pair takes its execution model's points. Moved here from the S-CPU event table
+ * (scpu_timing.c, read from the cost model) one row at a time as each is fixed (fix/bsnes-exec); the rest moves in step (b). Every field has its
+ * citation. */
+/* The auto-joypad read (was SCPU_E_AUTOJOY_BUSY / SCPU_E_AUTOJOY_SAMPLE / SCPU_U_AUTOJOY_READ): it starts at the first clock at or after the vblank line's
+ * start + `from` with clock % grid == phase (a clock divider of the model, counted from power-on); the pads are taken at start + sample; $4212 bit 0 is
+ * set from the start to start + busy (busy_any: even when $4200 bit 0 was clear at the start, the read then shifting nothing); $4218-$421F change at
+ * the edges: edges[0] clears them (enabled), every later edge shifts one bit in (bit 15 of the pad word first). Points (execution model); the bit
+ * period inside them is a cost segment and moves to the cost model in step (b). */
+typedef struct ShapeAutoJoy {
+  uint16_t from, grid, phase, sample, busy;
+  uint8_t busy_any, nedges;
+  /* serial: the read goes through the pads' serial ports (a device rule): edges[0] latches the pads (their counter to 0, the buttons taken) and clears the
+   * registers, every later edge shifts the pad's next serial bit in (its counter + 1; 1 from 16 on), so a $4016/$4017 read during the read takes a bit
+   * from it. 0: the read takes the 16 bits at `sample` and leaves the pads' counters at 16 */
+  uint8_t serial;
+  const uint16_t *edges;
+  const char *source;
+} ShapeAutoJoy;
+typedef struct ShapeScpuPoints {
+  int16_t nmi_seen; const char *nmi_seen_source;   /* the vblank NMI is seen by the CPU's interrupt logic at the vblank line's start + nmi_seen (was SCPU_E_NMI_SEEN) */
+  ShapeAutoJoy joy;                                /* the auto-joypad read */
+  /* a timed read (a register, the APU ports, SA-1 space) samples at its cycle's start + read_sample, or, with read_sample_end, at the start + the
+   * cycle's length (the cost model's) - read_sample_end (was SCPU_E_ACCESS_SAMPLE) */
+  uint8_t read_sample, read_sample_end; const char *read_sample_source;
+  /* $4210 bit 7 (was SCPU_E_RDNMI_SET / SCPU_E_RDNMI_CLEAR_FIELD): a read sampled at or after the vblank line's start + rdnmi_set sees it, until it is read
+   * or the field's start + rdnmi_clear; a read inside [vblank line + keep_from, + keep_len) returns it and does not clear it (keep_len 0: none) */
+  uint8_t rdnmi_set, rdnmi_clear, rdnmi_keep_from, rdnmi_keep_len; const char *rdnmi_source;
+  /* the S-CPU DMA's placement rules (the DmaNative landing, nested and same_edge columns; was the cost model's scpu DMA table rows): [0] general DMA,
+   * [1] HDMA. The board composes the cost model's DMA shape (clocks) with these. NULL: the execution model's own scpu DMA table rows (scpu_dma_shapes) */
+  const struct DmaNative *dma_native; const char *dma_native_source;
+  /* power-on register contents and S-CPU register device rules: every $43xx channel byte = power_dma, WRMPYA = power_wrmpya, WRDIVA = power_wrdiva at
+   * power-on; rdio_wrio: $4213 reads the WRIO value ($4201), else open bus; dma_unused_open: $43xC-$43xE read open bus and $43xF is the $43xB register,
+   * else all 16 bytes are plain storage */
+  uint8_t power_dma, power_wrmpya; uint16_t power_wrdiva; uint8_t rdio_wrio, dma_unused_open; const char *power_source;
+  /* the open bus (device rule): io_reads_keep_mdr: an S-CPU read of $4000-$43FF (banks $00-$3F, $80-$BF) leaves the open bus as it was; 0: every read sets it */
+  uint8_t io_reads_keep_mdr; const char *open_bus_source;
+  /* $4211: a read sampled in [the IRQ line's rise, + timeup_keep_len) returns the flag and does not clear it (0: none) */
+  uint8_t timeup_keep_len; const char *timeup_keep_source;
+  /* wrio_latch: a $4201 write taking bit 7 from 1 to 0 latches the PPU's counters at the write (as a $2137 latch there); 0: it does not */
+  uint8_t wrio_latch; const char *wrio_latch_source;
+  /* irq_lock: a $4200 write locks the interrupt test until the next cycle has run: written by an instruction's next-to-last cycle, that instruction
+   * takes no interrupt (the ones it would take wait for the next); 0: no lock */
+  uint8_t irq_lock; const char *irq_lock_source;
+  /* inidisp_oam_reset: a $2100 write (CPU or DMA) on line vdisp while the old value has force blank resets the OAM address to its base; 0: no reset */
+  uint8_t inidisp_oam_reset; const char *inidisp_oam_reset_source;
+  /* an H-IRQ whose match falls past the end of the 1360-clock line (HTIME 339): matched on line irq_short_end_line (the next) at its start +
+   * irq_short_end_due, or (due < 0) not at all (was SCPU_E_IRQ_SHORT_END) */
+  int16_t irq_short_end_due; uint16_t irq_short_end_line; const char *irq_short_end_source;
+  /* the interlace bit ($2133 bit 0) a field's length and short line follow is sampled as the beam enters line interlace_line (0: at the field's start) */
+  uint16_t interlace_line; const char *interlace_line_source;
+  /* the PPU's OAM / CGRAM access rule while it displays (the leaf's g_ppu_access_rule): 0 the leaf's own (MesenCE's, behind the beam hook), 1 bsnes v115's fast PPU */
+  uint8_t ppu_access_rule; const char *ppu_access_rule_source;
+  /* INIDISP at power-on and reset (the PPU leaf's inidisp after ppu_reset): bsnes v115 $80 (force blank), the others 0 (the leaf's own) */
+  uint8_t ppu_power_inidisp; const char *ppu_power_inidisp_source;
+  /* the APU's $F1 port clear: 1 = it first applies the CPU port writes due by the $F1 write's cycle (ApuExecModel.f1_drain); 0 = the leaf's own */
+  uint8_t apu_f1_drain; const char *apu_f1_drain_source;
+} ShapeScpuPoints;
+
 typedef struct ShapeModel {
   const char *name;
   const ShapeBusRule *bus; unsigned nbus; uint8_t internal_clocks;
@@ -92,6 +151,7 @@ typedef struct ShapeModel {
    * cycle (fpga). The event creator sets QM_F_IN_CYCLE from it (shape_model_halt_in_cycle). */
   uint64_t halts_in_cycle;
   const char *halts_in_cycle_source;
+  const ShapeScpuPoints *scpu;  /* the S-CPU's beam points (execution model; above); NULL: the S-CPU event table's rows (a model registered without them) */
 } ShapeModel;
 /* The model is experimental: built from a third-party emulator's source (user, 2026-12-08), referee = that emulator, not verified against hardware. */
 #define SHM_F_EXPERIMENTAL 0x1u
@@ -118,6 +178,9 @@ int shape_model_idle_reads_pc(const ShapeModel *m, QmKind kind);
 /* Does a halt of `kind` lock the cycle start it lands at (its rule has SHP_LOCKS_START)? */
 int shape_model_halt_in_cycle(const ShapeModel *m, QmKind kind);   /* the kind is in m->halts_in_cycle (pass the EXECUTION model) */
 int shape_model_halt_locks(const ShapeModel *m, QmKind kind);
+/* The S-CPU points of an execution model: its own, or the default model's (bsnes) for a model registered without them. */
+const ShapeScpuPoints *shape_model_scpu(const ShapeModel *exec);
+uint64_t shape_autojoy_start(const ShapeAutoJoy *j, uint64_t vblank_line_start);
 
 unsigned shape_bus_clocks(const ShapeModel *m, uint32_t addr24, int fast);
 

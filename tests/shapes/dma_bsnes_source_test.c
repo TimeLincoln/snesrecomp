@@ -7,7 +7,9 @@
  *       model's step checks do (a read is two steps, the last 4 clocks being the second; DMA/HDMA take the bus at the start of the cycle after the one after).
  *   (C) fields: every number of the bsnes rows with the bsnes line that defines it; the refresh publication (mid-read), the HDMA/DMA rows' publication (cycle
  *       start, through dmaEdge), no init-event delay (bsnes has none).
- *   (D) the uniform format's landing granularity per event kind and part, nested-unit charge and same-edge order, against a model of the complete dmaEdge. */
+ *   (D) the uniform format's landing granularity per event kind and part, nested-unit charge and same-edge order, against a model of bsnes v115's dmaEdge.
+ *       These are execution model (ShapeModel.scpu->dma_native): the shapes under test are the bsnes table's clocks with the bsnes execution model's
+ *       placement columns, as the board composes them (the table's own native columns, the newer tree's, are MOVED and not read by the board). */
 #include "snes/shapes/dma_shape.h"
 #include "snes/shapes/halt_shapes.h"
 #include "snes/shapes/scpu_timing.h"
@@ -25,6 +27,15 @@ static uint64_t rng = 0x9e3779b97f4a7c15ull;
 static uint32_t rnd(uint32_t n) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return (uint32_t)((rng >> 11) % n); }
 
 static const DmaShape *D(uint8_t kind) { unsigned n; const DmaShape *t = scpu_dma_shapes(SHAPE_REF_BSNES, &n); return dma_shape_find(t, n, kind); }
+/* the bsnes table's shape with the bsnes execution model's placement columns (landing, nested, same_edge: ShapeModel.scpu->dma_native), as the board composes it */
+static const DmaShape *DX(uint8_t kind) {
+  static DmaShape out[2];
+  const DmaShape *t = D(kind);
+  const DmaNative *x = &shape_model_find("bsnes")->scpu->dma_native[kind == QM_UNIT_DMA_HDMA];
+  DmaShape *o = &out[kind == QM_UNIT_DMA_HDMA];
+  *o = *t; o->native.landing = x->landing; o->native.nested = x->nested; o->native.same_edge = x->same_edge;
+  return o;
+}
 static const HaltShape *H(HaltRole r) { unsigned n; const HaltShape *t = scpu_halt_shapes(SHAPE_REF_BSNES, &n); return halt_shape_find(t, n, r); }
 
 /* ------------------------------------------------------------------------------------------------------------------------------------------------
@@ -292,9 +303,9 @@ static void test_fields(void) {
 
 /* ------------------------------------------------------------------------------------------------------------------------------------------------
  * (D) the three data field groups of the uniform DMA format (landing granularity per event kind per part, the nested-unit charge, the same-edge order),
- * against a model of the COMPLETE bsnes dmaEdge (cpu/timing.cpp:165-216 with hdmaRequested, cpu/dma.cpp:16-122): the nested HDMA runs after
- * `step(8 - dmaCounter())` (not counted in counter.dma), `counter.dma += 8; step<8,0>()` and its work (counted), with no tail; an HDMA request is seen
- * only at an edge where age = hcounter - position is != 0 (age >= 16 while the channel loop runs, dmaTransferring); the refresh runs inside every step(). */
+ * against a model of bsnes v115's dmaEdge (cpu/timing.cpp:161-201, cpu/dma.cpp:16-122): with a DMA channel enabled the HDMA runs with no alignment:
+ * `counter.dma += 8; step<8,0>()` and its work (counted), with no tail; an HDMA request is served at the next edge, whatever its age (v115 has no
+ * hdmaRequested; the newer tree's age 1 / 16 and its nested `step(8 - dmaCounter())` are gone); the refresh runs inside every step(). */
 static int dmaActive, dmaPending, hdmaPending, hdmaMode, dmaTransferring, hd_trig, hd_armed, dma_left;
 static uint64_t hd_pos[2], hd_land_at, hd_work_at, hd_end_at;
 static unsigned cc_count;
@@ -306,11 +317,7 @@ static void trig_check(void) {   /* timing.cpp:63-78, after the refresh block of
 static void step2(unsigned n) {   /* step<n,s>(): the refresh block, then the HDMA triggers */
   step(n); trig_check();
 }
-static int hdma_requested(void) {   /* timing.cpp:213-217 */
-  if (!hdmaPending) return 0;
-  const uint64_t age = cnt_cpu - hd_pos[hdmaMode];
-  return dmaTransferring ? age >= 16 : age != 0;
-}
+static int hdma_requested(void) { (void)dmaTransferring; return hdmaPending; }   /* v115 timing.cpp:170: status.hdmaPending, no age */
 static void dma_edge(void);
 static void dchstep(unsigned n) { cnt_dma += n; step2(n); }
 static void sim_dma_run(const unsigned *nb, unsigned nch) {   /* dma.cpp:16-22, Channel::dmaRun 107-122 */
@@ -331,8 +338,7 @@ static void dma_edge(void) {   /* timing.cpp:165-206 */
       hdmaPending = 0;
       if (hdma_enable_any()) {
         hd_land_at = cnt_cpu;
-        if (!dma_left) { cnt_dma = 8 - (cnt_cpu & 7); step2((unsigned)cnt_dma); }
-        else step2(8 - (unsigned)(cnt_cpu & 7));
+        if (!dma_left) { cnt_dma = 8 - (cnt_cpu & 7); step2((unsigned)cnt_dma); }   /* v115 timing.cpp:173-175: aligned only when no DMA channel is enabled */
         hd_work_at = cnt_cpu;
         hdmaMode == 0 ? hdma_setup() : hdma_run();
         trig_check();
@@ -366,8 +372,8 @@ static unsigned line_work_from_flags(const Ch *snap) {
   return work;
 }
 static void test_new_fields(void) {
-  const DmaShape *g = D(QM_UNIT_DMA_GENERAL);
-  hd = D(QM_UNIT_DMA_HDMA);
+  const DmaShape *g = DX(QM_UNIT_DMA_GENERAL);
+  hd = DX(QM_UNIT_DMA_HDMA);
   const unsigned ccs[3] = { 6, 8, 12 };
   unsigned landed = 0, nolanded = 0, refl = 0, hdl = 0, same = 0;
   for (unsigned it = 0; it < 6000; it++) {
@@ -480,55 +486,50 @@ static void test_new_fields(void) {
 }
 /* the values, with the bsnes line each comes from */
 static void test_new_values(void) {
-  const DmaShape *g = D(QM_UNIT_DMA_GENERAL), *h = D(QM_UNIT_DMA_HDMA);
+  const DmaShape *g = DX(QM_UNIT_DMA_GENERAL), *h = DX(QM_UNIT_DMA_HDMA);
   const DmaNative *gn = &g->native, *hn = &h->native;
-  /* landing: HDMA is served by a nested dmaEdge() after the set-up step<8> (dma.cpp:19; dmaTransferring not yet set: age != 0), after each channel's step<8>
-   * (dma.cpp:111) and each byte (dma.cpp:117) (dmaTransferring: age >= 16, timing.cpp:213-217); never during the tail (a step(uint), no edge after it) */
+  /* landing: HDMA is served by a nested dmaEdge() after the set-up step<8> (dma.cpp:19), after each channel's step<8> (dma.cpp:111) and each byte
+   * (dma.cpp:117), with no request age (v115 timing.cpp:170); never during the tail (a step(uint), no edge after it) */
   CHECK(gn->landing.land[DMA_LK_HDMA][0] == DMA_LAND_PART_END && gn->landing.land[DMA_LK_HDMA][1] == DMA_LAND_SLOT && gn->landing.land[DMA_LK_HDMA][2] == DMA_LAND_NONE, "DMA: HDMA lands at the set-up end, then slot ends, never in the tail");
-  CHECK(gn->landing.min_age[DMA_LK_HDMA][0] == 1 && gn->landing.min_age[DMA_LK_HDMA][1] == 16 && gn->landing.min_age[DMA_LK_HDMA][2] == 0, "DMA: HDMA age != 0 at the set-up end, >= 16 in the channel loop (timing.cpp:216)");
+  CHECK(gn->landing.min_age[DMA_LK_HDMA][0] == 0 && gn->landing.min_age[DMA_LK_HDMA][1] == 0 && gn->landing.min_age[DMA_LK_HDMA][2] == 0, "DMA: no HDMA request age (v115 timing.cpp:170)");
   /* the refresh is checked after every step<> of the DMA: the align step, the 8-clock set-up, the 8-clock channel step, the two 4-clock halves of a byte, the tail step */
   CHECK(gn->landing.land[DMA_LK_REFRESH][0] == DMA_LAND_STEP && gn->landing.land[DMA_LK_REFRESH][1] == DMA_LAND_STEP && gn->landing.land[DMA_LK_REFRESH][2] == DMA_LAND_STEP, "DMA: refresh at every step end (timing.cpp:53)");
   CHECK(gn->landing.slot_step == 4 && gn->landing.channel_step == 8, "DMA: a byte is two 4-clock steps (dma.cpp:64-69), a channel overhead one 8-clock step (dma.cpp:110)");
   CHECK(hn->landing.land[DMA_LK_HDMA][0] == DMA_LAND_NONE && hn->landing.land[DMA_LK_HDMA][1] == DMA_LAND_NONE && hn->landing.land[DMA_LK_HDMA][2] == DMA_LAND_NONE, "HDMA: no HDMA cuts an HDMA (a pending one is served after it)");
   CHECK(hn->landing.land[DMA_LK_REFRESH][0] == DMA_LAND_STEP && hn->landing.land[DMA_LK_REFRESH][1] == DMA_LAND_STEP && hn->landing.land[DMA_LK_REFRESH][2] == DMA_LAND_STEP && hn->landing.slot_step == 4 && hn->landing.channel_step == 4,
         "HDMA: a refresh cuts it at 4-clock step ends (readA, dma.cpp:64-69), also nested");
-  /* nested charge: dmaEdge() timing.cpp:173-190 (complete source: an else branch aligns with step(8 - dmaCounter()) outside counter.dma), hdmaRun dma.cpp:35-41 */
-  CHECK(hn->nested.defined && hn->nested.align_grid == 8 && !hn->nested.align_counts && hn->nested.setup_counts && !hn->nested.tail, "HDMA nested: align step (8 - dmaCounter(), not in counter.dma), 8 + work counted, no tail");
+  /* nested charge: v115 dmaEdge() timing.cpp:172-181 (aligned only when !dmaEnable()), hdmaRun dma.cpp:35-41 */
+  CHECK(hn->nested.defined && hn->nested.align_grid == 0 && !hn->nested.align_counts && hn->nested.setup_counts && !hn->nested.tail, "HDMA nested: no align step, 8 + work counted, no tail");
   /* same edge: dmaEdge() runs the HDMA branch before the DMA branch (timing.cpp:170-195); the DMA branch assigns counter.dma again (timing.cpp:197) */
   CHECK(hn->same_edge.defined && hn->same_edge.rank < g->native.same_edge.rank && hn->same_edge.unaligned && g->native.same_edge.realign, "same edge: HDMA first with the nested charge, the DMA realigns");
 }
 
 
 /* ------------------------------------------------------------------------------------------------------------------------------------------------
- * (E) the auto-joypad busy window (cpu/timing.cpp:212-264, cpu/io.cpp:41, cpu/cpu.hpp:123): joypadEdge() runs every 128 clocks of counter.cpu (stepOnce, timing.cpp:11);
- * on the V-blank line (vcounter == vdisp), at a counter.cpu multiple of 256 with hcounter in 130..384, autoJoypadCounter becomes 0; every later edge counts up and
- * $4212 bit 0 is set while the counter is below 33: 33 x 128 = 4224 clocks. The counter is idle (33) otherwise. */
+ * (E) the auto-joypad read, bsnes v115 (the execution model's rule, ShapeModel.scpu->joy; the S-CPU event/unit table rows are no longer read):
+ * cpu/timing.cpp:6-16 joypadEdge() when counter.cpu & 255 == 0 (counter.cpu counts from power-on, cpu.cpp:111); :103-109 autoJoypadCounter = 0 at line 0;
+ * :204-274 on lines >= vdisp: counter 0 caches $4200 bit 0, autoJoypadActive = counter <= 15 at every edge (whatever the enable; $4212 bit 0, io.cpp:39),
+ * enabled: at counter 0 the pads are latched and the registers cleared, and every edge 0..15 shifts one bit in; counter++ at every edge. */
 static void test_joypad(void) {
-  const DevTable *tb = scpu_event_table(DEV_REF_BSNES), *tf = scpu_event_table(DEV_REF_FPGA);
-  const DevEntry *b = dev_entry(tb, SCPU_E_AUTOJOY_BUSY);
-  unsigned started = 0, none = 0;
+  shape_models_register_builtins();
+  const ShapeAutoJoy *j = &shape_model_find("bsnes")->scpu->joy;
   for (unsigned it = 0; it < 4000; it++) {
-    const uint64_t vbl = 1000000 + 2 * (uint64_t)rnd(100000);   /* the V-blank line's first clock: any even counter.cpu */
-    /* the model: every clock pair, counter.cpu += 2; an edge every 128 */
-    unsigned counter = 33; uint64_t first = 0, last = 0;
-    for (uint64_t t = vbl; t < vbl + 1364 + 4400; t += 2) {
-      const uint64_t h = t - vbl;                 /* hcounter on the vblank line (and, beyond 1364, the next lines: vcounter != vdisp) */
-      if ((t & 127) == 0) {
-        if (h < 1364 && (t & 255) == 0 && h >= 130 && h <= 384) counter = 0; else if (counter < 33) counter++;
+    const uint64_t vbl = 1000000 + 2 * (uint64_t)rnd(100000);   /* the V-blank line's first clock (any even clock: lines are 1364 / 1360 from power-on) */
+    unsigned counter = 0; int active = 0; uint64_t first = UINT64_MAX, fall = 0, bits_at[16]; unsigned nbits = 0;
+    for (uint64_t t = vbl; t < vbl + 8000; t += 2) {       /* every lines >= vdisp: the whole vblank fits */
+      if ((t & 255) == 0) {
+        active = counter <= 15;
+        if (active) { if (first == UINT64_MAX) first = t; if (nbits < 16) bits_at[nbits++] = t; }
+        else if (!fall && first != UINT64_MAX) fall = t;
+        counter++;
       }
-      if (counter < 33) { if (!first) first = t; last = t; }
     }
-    const uint64_t st = scpu_autojoy_start(DEV_REF_BSNES, vbl), en = scpu_autojoy_end(DEV_REF_BSNES, vbl);
-    /* the window 130..384 holds 128 even clocks of every 256: a start always exists (hcounter is even) */
-    started += first != 0;
-    CHECK(first && st == first && en == last + 2 && en - st == 4224, "auto-joypad busy: model [%" PRIu64 ", %" PRIu64 "), table [%" PRIu64 ", %" PRIu64 ")", first, last + 2, st, en);
+    const uint64_t st = shape_autojoy_start(j, vbl);
+    CHECK(st == first && first + j->busy == fall, "auto-joypad: model [%" PRIu64 ", %" PRIu64 "), rule [%" PRIu64 ", %" PRIu64 ")", first, fall, st, st + j->busy);
+    CHECK(j->nedges == 17 && j->edges[0] == 0, "edge 0 clears at the start");
+    for (unsigned k = 0; k < 16; k++) CHECK(st + j->edges[k + 1] == bits_at[k], "bit %u shifted at %" PRIu64 ", rule %" PRIu64, k, bits_at[k], st + j->edges[k + 1]);
   }
-  CHECK(started == 4000 && none == 0, "joypad cases all start (%u)", started);
-  CHECK(b->length == 4224 && b->due == 130 && b->period == 256 && b->phase == 0 && b->count == 1, "bsnes autojoy_busy: 4224 from the first 256-multiple at or after clock 130 of the V-blank line, one line (timing.cpp:223, io.cpp:41)");
-  CHECK(dev_entry(tf, SCPU_E_AUTOJOY_BUSY)->length == 4352 && dev_entry(tf, SCPU_E_AUTOJOY_BUSY)->count == 6, "the fpga row keeps the old core's value (not changed here)");
-  const QmShapeTable *u = scpu_unit_shapes(DEV_REF_BSNES); unsigned n = 0;
-  const QmEdge *e = u->edges(u->table, SCPU_U_AUTOJOY_READ, 0, &n);
-  CHECK(u->length(u->table, SCPU_U_AUTOJOY_READ, 0) == 4224 && n == 17 && e[0].offset == 0 && e[1].offset == 3 * 128 && e[16].offset == 33 * 128, "bsnes read unit: 4224; the joy registers change at counter 0 (cleared) and at the odd counters 3..33 (timing.cpp:231-264)");
+  CHECK(j->sample == 0 && j->busy_any == 1, "pads latched at counter 0 (latch(1), latch(0) at once); busy whatever the enable (timing.cpp:246)");
 }
 
 /* ------------------------------------------------------------------------------------------------------------------------------------------------

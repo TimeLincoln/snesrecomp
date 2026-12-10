@@ -223,6 +223,7 @@ void apu_reset(Apu* apu) {
 
 void apu_reset_model(Apu* apu, const ApuExecModel* m) {
   apu_resetWith(apu, (uint8_t)(m->timer01_first - 1), (uint8_t)(m->timer2_first - 1), m->reset_cycles);
+  apu->f1Drain = m->f1_drain != 0;
 }
 
 void apu_clearPortQueue(Apu* apu) {
@@ -806,6 +807,8 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
         }
         apu->timer[i].enabled = val & (1 << i);
       }
+      if ((val & 0x30) && apu->f1Drain && apu_accessCycles() && apu->spc->accessCycle && !apu->spc->dry)
+        apu_drainPortQueueTo(apu, apu->portClock + apu->spc->accessCycle);   /* the CPU writes landed by this write (the execution model's rule) */
       if(val & 0x10) {
         apu->inPorts[0] = 0;
         apu->inPorts[1] = 0;

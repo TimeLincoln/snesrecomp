@@ -8,15 +8,18 @@
 
 extern Snes *g_snes;
 extern void (*g_ppu_latch_position_hook)(uint16_t *h_dot, uint16_t *v);
+extern int g_ppu_access_rule;
 
 static uint32_t line_len(const CorePpu *p, uint32_t v, int field, int interlace) { return halt_shape_native_line_clocks(p->lines, v, field, interlace); }
 static int live_interlace(const CorePpu *p) { return p->ppu && PPU_interlace(p->ppu); }
 static int live_overscan(const CorePpu *p) { return p->ppu && PPU_overscan(p->ppu); }
 
-/* the next line: a field ends after its field lines; the new field takes the interlace bit as it is then */
+/* the next line: a field ends after its field lines; the interlace bit is taken as it is when the beam enters the execution model's line
+ * (p->interlace_line; 0: the field's start) */
 static void next_line(const CorePpu *p, CoreBeam *b) {
   b->line_start += b->line_len;
-  if (++b->v >= halt_shape_native_field_lines(p->lines, b->field, b->interlace)) { b->v = 0; b->field ^= 1; b->interlace = (uint8_t)live_interlace(p); }
+  if (++b->v >= halt_shape_native_field_lines(p->lines, b->field, b->interlace)) { b->v = 0; b->field ^= 1; if (!p->interlace_line) b->interlace = (uint8_t)live_interlace(p); }
+  else if (p->interlace_line && b->v == p->interlace_line) b->interlace = (uint8_t)live_interlace(p);
   b->line_len = line_len(p, b->v, b->field, b->interlace);
 }
 static CoreBeam origin(const CorePpu *p) { CoreBeam b = { 0, 0, 0, 0, (uint8_t)live_interlace(p) }; b.line_len = line_len(p, 0, 0, b.interlace); return b; }
@@ -33,7 +36,7 @@ uint32_t core_ppu_vdisp(const CorePpu *p) {
 
 static void set_ctx_beam(CorePpu *p, const CoreBeam *b, uint64_t t) {
   p->ctx->hPos = (uint16_t)(t - b->line_start); p->ctx->vPos = (uint16_t)b->v;
-  g_snes = p->ctx;
+  g_snes = p->ctx; g_ppu_access_rule = p->access_rule;
 }
 
 /* the line `p->at` reaches the model's render point: the leaf takes its state (sprites, windows; pixels are the host's, PpuBeginDrawing, as in the
@@ -109,14 +112,23 @@ uint8_t core_ppu_read(CorePpu *p, uint8_t adr, uint64_t t) {
   if (adr == 0x37) { s_latching = p; s_latch_t = t + (uint64_t)dev_entry(p->ev, SCPU_E_SLHV_LATCH)->due; g_ppu_latch_position_hook = latch_hook; }
   return ppu_read(p->ppu, adr);
 }
+void core_ppu_latch(CorePpu *p, uint64_t t) {
+  core_ppu_catch_up(p, t);
+  CoreBeam b; core_ppu_beam_at(p, t, &b); set_ctx_beam(p, &b, t);
+  s_latching = p; s_latch_t = t; g_ppu_latch_position_hook = latch_hook;
+  (void)ppu_read(p->ppu, 0x37);   /* the leaf's latch (it latches while its latch line, WRIO bit 7, is up) */
+}
 void core_ppu_write(CorePpu *p, uint8_t adr, uint8_t v, uint64_t t) {
   core_ppu_catch_up(p, t);
   CoreBeam b; core_ppu_beam_at(p, t, &b); set_ctx_beam(p, &b, t);
+  if (adr == 0x00 && p->inidisp_oam_reset && (p->ppu->inidisp & 0x80) && b.v == core_ppu_vdisp(p)) {   /* the OAM address reset (as at the vblank line's start) */
+    p->ppu->oamAdr = p->ppu->oamaddl; p->ppu->oamInHigh = p->ppu->oamaddh & 1; p->ppu->oamSecondWrite = false;
+  }
   ppu_write(p->ppu, adr, v);
 }
 
 /* ---- participant ops ---- */
-static void op_reset(QmParticipant *qp) { CorePpu *p = (CorePpu *)qp; if (p->ppu) { ppu_reset(p->ppu); if (p->at.v == 0) start_line0(p); } }
+static void op_reset(QmParticipant *qp) { CorePpu *p = (CorePpu *)qp; if (p->ppu) { ppu_reset(p->ppu); p->ppu->inidisp |= p->power_inidisp; if (p->at.v == 0) start_line0(p); } }
 /* the leaf's block, its within-frame ports and counters (the rollback residue: a core save may fall anywhere in a frame), and the beam bookkeeping
  * the clock does not give (the line the frontier is in, the field's V-blank decisions) */
 static void op_saveload(QmParticipant *qp, struct SaveLoadInfo *sli) {

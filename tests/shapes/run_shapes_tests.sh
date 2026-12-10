@@ -205,3 +205,9 @@ echo "=== shapes: source attribution (behavior_source / timing_source per entry 
 "$CC" -std=gnu11 -Wall -Wextra -O1 "${INC[@]}" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/source_attribution_test.c" "$SH/source_summary.c" "$SH/shape_registry.c" "$SH/device_use.c" "$SH/fx3_shapes.c" "$SH/fx3_dev_timing.c" "$SH/scpu_dma_shapes.c" "$SH/dma_shape.c" "$SH/halt_shapes.c" "$SH/scpu_timing.c" "$SH/dev_shape.c" \
     "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" "$ROOT/runner/src/snes/shape_models_builtin.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" -o "$OUT/source_attribution_test" "$RLIB_CORE" -lm
 "$OUT/source_attribution_test"
+
+echo "=== shapes: the execution models' values (ShapeScpuPoints) against their references (bsnes v115, MesenCE, fpga facts), one check per model ==="
+"$CC" -std=gnu11 -Wall -Wextra -Werror -O1 "${INC[@]}" -I "$ROOT/runner/src/snes/queue" "$ROOT/tests/shapes/exec_model_values_test.c" "$SH/scpu_dma_shapes.c" "$SH/dma_shape.c" \
+    "$SH/shape_registry.c" "$SH/halt_shapes.c" "$SH/scpu_timing.c" "$SH/dev_shape.c" "$ROOT/runner/src/snes/shape65.c" "$ROOT/runner/src/snes/shape_model.c" \
+    "$ROOT/runner/src/snes/shape_models_builtin.c" "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" -o "$OUT/exec_model_values_test" "$RLIB_CORE" -lm
+"$OUT/exec_model_values_test"

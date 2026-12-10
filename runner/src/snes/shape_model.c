@@ -177,3 +177,13 @@ unsigned shape_policy_edges(const ShapeModel *m, const ShapeCyc *cyc, unsigned n
   }
   return o;
 }
+
+const ShapeScpuPoints *shape_model_scpu(const ShapeModel *m) {
+  if (m && m->scpu) return m->scpu;
+  const ShapeModel *d = shape_model_find("bsnes");
+  return d ? d->scpu : NULL;
+}
+uint64_t shape_autojoy_start(const ShapeAutoJoy *j, uint64_t vbl) {
+  const uint64_t from = vbl + j->from;
+  return from + (j->phase + j->grid - from % j->grid) % j->grid;
+}

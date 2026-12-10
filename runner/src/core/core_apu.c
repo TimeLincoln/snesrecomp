@@ -6,6 +6,7 @@
 #include "core_apu.h"
 #include "core_sched.h"
 #include "shapes/apu_timing.h"
+#include "shape_model.h"
 
 /* TO_CHIP: the leaf queues the write at the first SPC cycle that sees it */
 static void apply_port_write(void *ctx, const CoreLinkEntry *e) {
@@ -89,6 +90,8 @@ int core_apu_exec_model(DevRef exec, ApuExecModel *out) {
   const uint32_t rc = t->count > APU_ME_RESET_CYCLES ? dev_entry(t, APU_ME_RESET_CYCLES)->count : 0u;
   if (t01 < 1 || t01 > 256 || t2 < 1 || t2 > 256 || rc > 255) return 0;
   out->timer01_first = (uint16_t)t01; out->timer2_first = (uint16_t)t2; out->reset_cycles = (uint8_t)rc;
+  const ShapeModel *m = shape_model_find(shape_ref_name((ShapeRef)exec));   /* the execution model's device rules */
+  out->f1_drain = m ? shape_model_scpu(m)->apu_f1_drain : 0;
   return 1;
 }
 

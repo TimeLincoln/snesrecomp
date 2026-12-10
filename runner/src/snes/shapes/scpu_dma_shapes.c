@@ -37,7 +37,7 @@ static const DmaShape s_scpu[2] = {
     .native = { .landing = { .land = { { DMA_LAND_PART_END, DMA_LAND_SLOT, DMA_LAND_NONE }, { DMA_LAND_STEP, DMA_LAND_STEP, DMA_LAND_STEP } },
                              .min_age = { { 1, 16, 0 }, { 0, 0, 0 } }, .slot_step = 4, .channel_step = 8 },
                 .same_edge = { 1, 1, 0, 1 },
-                .source = "bsnes cpu/timing.cpp:53,165-216, cpu/dma.cpp:16-122 (complete source)" } },
+                .source = "MOVED (landing, nested, same_edge) to the execution model (ShapeModel.scpu->dma_native, bsnes v115: no request age, no nested alignment): not read by the new core's board. Was: bsnes cpu/timing.cpp:53,165-216, cpu/dma.cpp:16-122 (complete source)" } },
   { .name = "scpu.hdma", .unit_kind = QM_UNIT_DMA_HDMA, .edge_granularity = DMA_EDGE_NONE,
     .flags = DMA_F_HALTS_CPU | DMA_F_START_NEEDS_EDGE | DMA_F_PER_LINE,
     .overrides = DMA_OV_TRANSFER_BYTE | DMA_OV_START_PLACE,
@@ -54,7 +54,7 @@ static const DmaShape s_scpu[2] = {
      * tail rounding, and no tail. The partial copy of bsnes lacked the align step (it charged 8 + work). */
     .native = { .landing = { .land = { { DMA_LAND_NONE, DMA_LAND_NONE, DMA_LAND_NONE }, { DMA_LAND_STEP, DMA_LAND_STEP, DMA_LAND_STEP } }, .slot_step = 4, .channel_step = 4 },
                 .nested = { 1, 8, 0, 1, 0 }, .same_edge = { 1, 0, 1, 0 },
-                .source = "bsnes cpu/timing.cpp:53,165-216, cpu/dma.cpp:28-41,64-69 (complete source)" } },
+                .source = "MOVED (landing, nested, same_edge) to the execution model (ShapeModel.scpu->dma_native, bsnes v115: no request age, no nested alignment): not read by the new core's board. Was: bsnes cpu/timing.cpp:53,165-216, cpu/dma.cpp:28-41,64-69 (complete source)" } },
 };
 
 /* The fpga set (spec 1.3a, D6): the same behavior, the MiSTer S-CPU's timing where the old core never modeled it (facts/dma-fpga-sim.md "General DMA",

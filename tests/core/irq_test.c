@@ -3,7 +3,7 @@
  * ahead from the PPU's line hook, driven by the scheduler's next-event value (the PPU's next_event = its next line start; the S-CPU step's
  * one compare runs core_sched_service). Synthetic programs (assembled here); bsnes, fpga, mesence. Every due time is checked against the
  * tables (scpu_event_table_model rows, scpu_irq_* evaluators) over the PPU's beam:
- *   - NMI enabled: one NMI event per field at the V-blank line start + SCPU_E_NMI_SEEN; the handler runs once per field, after it;
+ *   - NMI enabled: one NMI event per field at the V-blank line start + the model's ShapeModel.scpu->nmi_seen; the handler runs once per field, after it;
  *   - enabling NMI while the RDNMI flag is up raises an NMI at the $4200 write's clock;
  *   - H+V IRQ (HTIME, VTIME): one event per field at scpu_irq_seen_clock(scpu_irq_match_clock(line VTIME)); the handler's $4211 read
  *     returns bit 7 and clears it (a second read returns 0); V-only: at the line start + the V-only row; H-only: one per line;
@@ -84,7 +84,7 @@ static void test_nmi(const char *model) {
   const uint64_t field = 262ull * 1364;   /* run length only */
   rig_run(r, 2 * field + 2000);
   const uint32_t vdisp = core_ppu_vdisp(r->p);
-  const uint64_t v1 = line_start(r, 0, vdisp), v2 = line_start(r, v1 + 1, vdisp), seen = (uint64_t)dev_entry(r->ev, SCPU_E_NMI_SEEN)->due;
+  const uint64_t v1 = line_start(r, 0, vdisp), v2 = line_start(r, v1 + 1, vdisp), seen = (uint64_t)r->m->scpu->nmi_seen;   /* the execution model's (ShapeModel.scpu) */
   CHECK(r->b->wram[0x10] == 2);
   unsigned k = 0; uint64_t want[2] = { v1 + seen, v2 + seen };
   for (unsigned i = 0; i < r->nrec; i++) if (r->rec[i].kind == QM_EVENT_NMI) { if (k < 2 && r->rec[i].due != want[k]) fprintf(stderr, "  [%s] NMI #%u due %llu want %llu\n", model, k, (unsigned long long)r->rec[i].due, (unsigned long long)want[k]); CHECK(k >= 2 || r->rec[i].due == want[k]); k++; }
@@ -356,7 +356,8 @@ static void test_hdma(const char *model) {
 
 /* An HDMA inside a general DMA (bsnes cpu/timing.cpp:173-190, dma.cpp:35-41): HDMA channel 1 (direct, mode 2 to $2122, repeat $FF) runs at each line
  * point the DMA (channel 0, 600 bytes ROM to the WRAM port, started at the top of the display) spans. Each HDMA inside is charged by the HDMA shape's
- * nested rule (align step to its grid, set-up, work = two slots + the counter read; no tail) and the DMA's tail rounds over the counted part
+ * nested rule, the execution model's (ShapeModel.scpu->dma_native, else its own DMA table row; bsnes v115: no align step; set-up, work = two
+ * slots + the counter read; no tail) and the DMA's tail rounds over the counted part
  * (dma_shape_halt_clocks_nested); refreshes inside are added. The DMA's data still lands. */
 static void test_hdma_in_dma(const char *model) {
   Asm a = { { 0 }, 0 };
@@ -392,11 +393,12 @@ static void test_hdma_in_dma(const char *model) {
   const uint64_t S = E[f].start, end = E[l].start + E[l].length;
   uint64_t reflen = 0, ntotal = 0, ncounted = 0; unsigned nh = 0;
   const uint64_t work = hs->slot_clocks * hs->unit_bytes[2] + dma_shape_hdma_line_work(hs, 2, 0, 0, 0, 0, 0);
+  const ShapeScpuPoints *xpt = shape_model_scpu(shape_model_find(model));
+  const DmaNested *nr = xpt->dma_native ? &xpt->dma_native[1].nested : &hs->native.nested;   /* the execution model's nested rule */
   for (size_t i = f; i <= l; i++) {
     if (E[i].kind == QM_EVENT_HALT_REFRESH) { reflen += E[i].length; continue; }
     if (E[i].kind != QM_UNIT_DMA_HDMA || E[i - 1].kind == QM_UNIT_DMA_HDMA) continue;
     uint64_t hl = 0; size_t j = i; while (j <= l && (E[j].kind == QM_UNIT_DMA_HDMA || E[j].kind == QM_EVENT_HALT_REFRESH)) { if (E[j].kind == QM_UNIT_DMA_HDMA) hl += E[j].length; j++; }
-    const DmaNested *nr = &hs->native.nested;
     const uint64_t al = nr->align_grid ? nr->align_grid - (E[i].start & (nr->align_grid - 1u)) : 0;
     if (hl != al + hs->setup_clocks + work) { bad++; fprintf(stderr, "  [%s] nested HDMA at %llu: %llu, want %llu\n", model, (unsigned long long)E[i].start, (unsigned long long)hl, (unsigned long long)(al + hs->setup_clocks + work)); }
     ntotal += hl; ncounted += (nr->align_counts ? al : 0) + (nr->setup_counts ? hs->setup_clocks + work : 0); nh++;
@@ -404,9 +406,9 @@ static void test_hdma_in_dma(const char *model) {
   size_t pr = l + 1; while (pr < n && E[pr].kind != QM_UNIT_INSN) pr++;
   const uint32_t bytes[1] = { N0 };
   const uint64_t body = dma_shape_body_clocks(gs, 1, bytes);
-  const uint64_t want = hs->native.nested.defined ? dma_shape_halt_clocks_nested(gs, S, body, (uint32_t)E[pr].length, ntotal, ncounted + (gs->refresh_in_resume_rounding ? reflen : 0), NULL, NULL) : 0;
+  const uint64_t want = nr->defined ? dma_shape_halt_clocks_nested(gs, S, body, (uint32_t)E[pr].length, ntotal, ncounted + (gs->refresh_in_resume_rounding ? reflen : 0), NULL, NULL) : 0;
   if (end - S != want + reflen || nh < 2 || bad) fprintf(stderr, "  [%s] DMA with %u HDMAs: %llu, want %llu + refresh %llu (bad %u)\n", model, nh, (unsigned long long)(end - S), (unsigned long long)want, (unsigned long long)reflen, bad);
-  CHECK(!hs->native.nested.defined || (end - S == want + reflen && nh >= 2 && bad == 0));
+  CHECK(!nr->defined || (end - S == want + reflen && nh >= 2 && bad == 0));
   rig_free(r); free(r);
 }
 
@@ -470,7 +472,7 @@ static void test_math(const char *model) {
 }
 
 /* Auto-joypad (step 5): $4200 bit 0 on; the program waits for $4212 bit 0, reads $4218 at once (mid-read) and again after busy ends ($4218-$421B).
- * The mid-read value is the controller's bits shifted in by the unit row's edges at the read's sample clock (edge 0 clears); the final values are the
+ * The mid-read value is the controller's bits shifted in by the execution model's edges (ShapeModel.scpu->joy) at the read's sample clock (edge 0 clears); the final values are the
  * controllers'; busy is seen. */
 static void test_joy(const char *model) {
   Asm a = { { 0 }, 0 };
@@ -497,10 +499,10 @@ static void test_joy(const char *model) {
     const uint64_t t = E[i].start + dev_entry(ev, SCPU_E_ACCESS_SAMPLE)->due;
     CoreBeam bm; core_ppu_beam_at(r->p, t, &bm);
     const uint64_t vbl = line_start(r, t - 3 * 1364, core_ppu_vdisp(r->p));
-    const uint64_t S = scpu_autojoy_start((DevRef)r->ref, vbl);
-    const DevEntry *u = dev_entry(scpu_unit_table_model(r->ref), SCPU_U_AUTOJOY_READ);
-    unsigned k = 0; for (unsigned e = 0; e < u->nedges; e++) if (S + u->edges[e].offset <= t) k = e + 1;
-    const unsigned bits = k ? k - 1 : 0, nb = u->nedges - 1;
+    const ShapeAutoJoy *u = &r->m->scpu->joy;
+    const uint64_t S = shape_autojoy_start(u, vbl);
+    unsigned k = 0; for (unsigned e = 0; e < u->nedges; e++) if (S + u->edges[e] <= t) k = e + 1;
+    const unsigned bits = k ? k - 1 : 0, nb = u->nedges - 1u;
     const uint16_t want = bits >= nb ? 0xa5c3 : (uint16_t)(0xa5c3 >> (nb - bits));
     const uint8_t got = r->b->wram[0x1000];
     if (got != (uint8_t)want || t < S || bits >= nb) fprintf(stderr, "  [%s] joy mid-read at %llu (start %llu): %02x want %02x (%u bits)\n", model, (unsigned long long)t, (unsigned long long)S, got, (uint8_t)want, bits);
@@ -511,8 +513,7 @@ static void test_joy(const char *model) {
 
 /* The pad sample point: the read takes the controllers' buttons when the auto read's strobe falls, not at its start. The host changes the pads at a
  * clock between the read's start and that point (taken) and again after it (not taken). The expected offset from the read's start, per model:
- *   bsnes   cpu/timing.cpp:228-240 joypadEdge: counter 0 latches 1 (at the start), counter 1 (128 clocks later) latches 0; Gamepad::latch
- *           (controller/gamepad/gamepad.cpp) samples the buttons on that falling edge;
+ *   bsnes   v115 takes them at the start (latch 1 and 0 at counter 0): not run here, see tests/core/bsnes_exec_test.c autojoy;
  *   mesence InternalRegisters.cpp:82-108: strobe up at step 0, busy at step 1 (the start), strobe down at step 2 (start + 128); BaseControlDevice.cpp:67-75
  *           refreshes the state on the falling edge;
  *   fpga    MiSTer rtl/CPU.vhd:1263-1316: AUTO_JOY_STRB up with JOYRD_BUSY, down at the next 128-clock slot (facts/dma-fpga-sim.md gives the busy window only). */
@@ -529,14 +530,14 @@ static void test_joy_sample(const char *model, unsigned want_off) {
   Rig *r = calloc(1, sizeof *r); rig_init(r, model, &a, NULL, NULL);
   const uint16_t pa[2] = { 0x1111, 0 }, pb[2] = { 0xa5c3, 0 }, pc[2] = { 0x5a3c, 0 };
   core_board_set_pads(r->b, pa, 0);
-  const uint64_t vbl = line_start(r, 0, core_ppu_vdisp(r->p)), S = scpu_autojoy_start((DevRef)r->ref, vbl), P = S + want_off;
+  const uint64_t vbl = line_start(r, 0, core_ppu_vdisp(r->p)), S = shape_autojoy_start(&r->m->scpu->joy, vbl), P = S + want_off;
   rig_run(r, S + 1);
   const uint64_t t1 = core_log_clock(&r->c->log);
   core_board_set_pads(r->b, pb, t1);
   rig_run(r, P + 1);
   const uint64_t t2 = core_log_clock(&r->c->log);
   core_board_set_pads(r->b, pc, t2);
-  rig_run(r, scpu_autojoy_end((DevRef)r->ref, vbl) + 2000);
+  rig_run(r, S + r->m->scpu->joy.busy + 2000);
   const uint16_t got = (uint16_t)(r->b->wram[0x1010] | r->b->wram[0x1011] << 8);
   if (got != 0xa5c3 || !(t1 > S && t1 < P && t2 > P)) fprintf(stderr, "  [%s] joy sample: start %llu, pads at %llu and %llu, read %04x want a5c3 (sampled at start + %u)\n", model,
       (unsigned long long)S, (unsigned long long)t1, (unsigned long long)t2, got, want_off);
@@ -544,6 +545,7 @@ static void test_joy_sample(const char *model, unsigned want_off) {
   rig_free(r); free(r);
 }
 
+static unsigned r_joy_sample(const char *model) { return shape_model_find(model)->scpu->joy.sample; }
 int main(void) {
   shape_models_register_builtins();
   static const char *models[] = { "bsnes", "fpga", "mesence" };
@@ -560,7 +562,7 @@ int main(void) {
     test_hdma_in_dma(models[i]);
     test_math(models[i]);
     test_joy(models[i]);
-    test_joy_sample(models[i], 128);
+    if (r_joy_sample(models[i])) test_joy_sample(models[i], r_joy_sample(models[i]));   /* bsnes v115 takes the pads at the start (0): tests/core/bsnes_exec_test.c autojoy */
   }
   if (g_fail) { fprintf(stderr, "core irq: %d failures\n", g_fail); return 1; }
   printf("core irq: ok\n"); return 0;

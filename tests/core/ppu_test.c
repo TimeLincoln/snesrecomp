@@ -138,10 +138,10 @@ static void test_registers(const char *model) {
         fprintf(stderr, "  [%s] $4212 #%u v %u h %u: %02x want vb %d hb %d\n", model, k12 - 1, bm.v, h, got, want_vb, want_hb);
     } else if (rd[i].reg == 0x4210) {
       const uint8_t got = b->wram[0x18000 + k10++];
-      /* RDNMI: set at the V-blank line start + its row of this field; the first read at or after it returns it and clears it */
+      /* RDNMI: set at the V-blank line start + the execution model's rdnmi_set; the first read at or after it returns it and clears it */
       uint64_t vbl_start = bm.line_start;
       for (uint32_t v = vdisp; v < bm.v; v++) vbl_start -= halt_shape_native_line_clocks(hs, v, bm.field, 0);
-      const uint64_t set = vbl_start + (uint64_t)dev_entry(ev, SCPU_E_RDNMI_SET)->due;
+      const uint64_t set = vbl_start + (uint64_t)shape_model_find(model)->scpu->rdnmi_set;   /* the execution model's (ShapeModel.scpu) */
       const int want = bm.v >= vdisp && rd[i].clock >= set && cleared < set;
       if (want) { cleared = rd[i].clock; nmi++; }
       if (((got >> 7) & 1) != want || (got & 0x70) != 0x40 || (got & 0x0f) != 2) if (bad++ < 3)

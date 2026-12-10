@@ -48,6 +48,10 @@ struct CorePpu {
   uint64_t vbl_start;        /* the clock the field's V-blank line started, UINT64_MAX before it */
   uint64_t prev_vbl_start, field_start;   /* the previous field's, and the clock the current field started */
   uint32_t render_point;     /* the model's line render point (SCPU_E_LINE_RENDER), clocks from the line start */
+  uint8_t inidisp_oam_reset;   /* the execution model's ShapeScpuPoints.inidisp_oam_reset (set by the board; configuration, not state) */
+  uint16_t interlace_line;     /* the execution model's ShapeScpuPoints.interlace_line (set by the board; configuration) */
+  uint8_t access_rule;         /* the execution model's ShapeScpuPoints.ppu_access_rule (the leaf's g_ppu_access_rule at each access) */
+  uint8_t power_inidisp;       /* the execution model's ShapeScpuPoints.ppu_power_inidisp (or'd into the leaf's INIDISP at power-on / reset) */
   uint8_t rendered;          /* the line `at` has had its state taken */
   void (*on_line)(void *ctx, CorePpu *p); void *on_line_ctx;   /* called when the frontier enters a line (p->at): the board plans the next line's events.
                                                                  * With it set, next_event is the next line start (the scheduler's compare brings the catch-up). */
@@ -65,5 +69,6 @@ uint32_t core_ppu_vdisp(const CorePpu *p);
 /* Register access at clock t (catches up first). */
 uint8_t core_ppu_read(CorePpu *p, uint8_t adr, uint64_t t);
 void core_ppu_write(CorePpu *p, uint8_t adr, uint8_t v, uint64_t t);
+void core_ppu_latch(CorePpu *p, uint64_t t);   /* latch the counters at t (a $4201 bit 7 fall under the execution model's rule): the leaf's $2137 latch, the dot from the latch rows at t */
 extern const QmParticipantOps core_ppu_ops;
 #endif

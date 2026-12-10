@@ -74,6 +74,30 @@ static const ShapeCutRule k_mesence_rules[] = {
 static const ShapeResetEntry k_mesence_reset = { 93, 2, 0, 0, 0, 0x01ff, 0x34,
   "MesenCE SnesConsole.cpp:144-148, SnesMemoryManager.cpp:187-192 IncMasterClockStartup (186/2 Exec steps of 2 clocks), SnesCpu.Shared.h:1-14 PowerOn (vector by peek, S 01FF, P 34)" };
 
+static const uint16_t k_mesence_joy_edges[17] = { 0, 384, 640, 896, 1152, 1408, 1664, 1920, 2176, 2432, 2688, 2944, 3200, 3456, 3712, 3968, 4224 };
+static const ShapeScpuPoints k_mesence_scpu = {
+  6, "MesenCE InternalRegisters.h:147-149 SetNmiFlag(1) at hClock 6, SnesCpu.Shared.h:317-337: NeedNmi at the first cycle start after it (the cut rule samples at the start of the last cycle)",
+  { 130, 256, 0, 128, 4224, 0, 17, 0, k_mesence_joy_edges,
+    "MesenCE InternalRegisters.cpp:53-150 (moved unchanged from the S-CPU event/unit tables): busy (step 1 to step 34) 33 x 128 = 4224 clocks from the first multiple of 256 at or "
+    "after the vblank line start + 130, only when enabled; :82-108 strobe down at step 2 (start + 128), BaseControlDevice.cpp:67-75 pads taken on the falling edge; :100-125 "
+    "registers cleared at busy start and shifted at steps 4,6..34 (offsets 384 + 256 i)" },
+  2, 0, "moved unchanged from SCPU_E_ACCESS_SAMPLE (constant 2). MesenCE SnesMemoryManager.cpp:267-288 Read runs speed - 4 clocks before the handler (the same rule as bsnes: "
+        "read_sample_end 4): a value change held for the mesence branch",
+  2, 2, 0, 0, "moved unchanged from SCPU_E_RDNMI_SET / SCPU_E_RDNMI_CLEAR_FIELD: MesenCE InternalRegisters.h:166-172 _nmiFlag set at hClock 2 of the NMI line, cleared at hClock 2 of "
+              "line 0. The keep window (InternalRegisters.cpp:231-243, row SCPU_E_M_RDNMI_KEEP 2..5) is not applied by the core today: keep_len 0 here, a change held for the mesence branch",
+  NULL, "mesence: its own scpu DMA table rows (scpu_dma_shapes.c build_mesence), unchanged",
+  0, 0, 0, 0, 0, "mesence: the board's current rule held (power-on zeros, $4213 open bus, $43x0-$43xF plain storage): a change held for the mesence branch",
+  0, "mesence: the board's current rule held (every read sets the open bus); inventory row MS6 says MesenCE keeps it for $4000-$43FF too: a change held for the mesence branch",
+  0, "mesence: no keep window applied by the core (its row SCPU_E_M_TIMEUP_KEEP, MesenCE InternalRegisters.cpp:253-260, is not read): a change held for the mesence branch",
+  0, "mesence: no latch on $4201 (the board's current rule held): a change held for the mesence branch",
+  0, "mesence: no lock (the board's current rule held)",
+  0, "mesence: no reset on the write (the core's current rule held)",
+  -1, 241, "moved unchanged from SCPU_E_IRQ_SHORT_END: MesenCE InternalRegisters.h:151-170, SnesPpu.cpp:409: HTIME 339 does not exist on the 1360-clock line (no match)",
+  0, "mesence: at the field's start (the core's current rule held)",
+  0, "mesence: the leaf's rule (MesenCE's GetOamAddress / CanAccessCgram, behind the beam hook)",
+  0, "mesence: the leaf's power-on value (the core's current one held)",
+  0, "mesence: the leaf's rule (writes drained at the opcode's start; held)" };
+
 static ShapeModel k_mesence = { "mesence", k_mesence_bus, sizeof k_mesence_bus / sizeof k_mesence_bus[0], 6, k_mesence_rules, sizeof k_mesence_rules / sizeof k_mesence_rules[0],
                          "experimental; referee: MesenCE (nesdev-org/MesenCE 7756516, Core/SNES/, behavior only, never copied). Built from MesenCE's source, not verified against hardware, "
                          "bsnes or the fpga core; every difference from bsnes is a behavior override or timing data, listed in facts/mesence-conformance.md",
@@ -83,4 +107,4 @@ static ShapeModel k_mesence = { "mesence", k_mesence_bus, sizeof k_mesence_bus /
                           * (SnesMemoryManager.cpp:206-242). Measured, facts/mesence-wai-render.md: 2,991 of 3,000 steps are 4 clocks, 9 are 44 (4 + refresh), zero
                           * transfers with HDMA enabled on the lines crossed. Timing (the length and the landings of a step), so the timing model's. */
                          4, QM_EVENT_BIT(QM_EVENT_HALT_HDMA) | QM_EVENT_BIT(QM_EVENT_HALT_DMA), &k_mesence_reset,
-                         QM_EVENT_BIT(QM_EVENT_HALT_REFRESH), "MesenCE SnesMemoryManager.cpp:206-242: the refresh fires in the 2-clock Exec of the access in progress (part of that access), after the interrupt sample at its cycle start (SnesCpu.Shared.h:317-345)" };
+                         QM_EVENT_BIT(QM_EVENT_HALT_REFRESH), "MesenCE SnesMemoryManager.cpp:206-242: the refresh fires in the 2-clock Exec of the access in progress (part of that access), after the interrupt sample at its cycle start (SnesCpu.Shared.h:317-345)", &k_mesence_scpu };

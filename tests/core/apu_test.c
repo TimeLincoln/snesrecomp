@@ -14,6 +14,7 @@
 #include "core_ppu.h"
 #include "core_apu.h"
 #include "shapes/apu_timing.h"
+#include "shape_model.h"
 
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 void RtlApuLock(void) {}
@@ -221,10 +222,40 @@ static void test_traffic(const char *model) {
   CHECK(now.services * 20 < now.steps);
 }
 
+/* ---- U11: the $F1 port clear (bits 4/5) against the CPU writes queued before it ----
+ * bsnes v115 smp/io.cpp:96-122: the $F1 write syncs the CPU first (synchronizeCPU), then clears the CPU-side input ports: a CPU $2140 write is
+ * erased iff it lands at or before the SMP's $F1 write. In the leaf's SPC-cycle terms (a queued write's target = the first SPC cycle that
+ * sees it): erased iff target <= the opcode's start + the write's cycle (MOV dp,#imm $8F: 5 cycles, the write on cycle 4, smp/instructions.cpp
+ * bsnes processor/spc700/instructions.cpp:288-293: opcode, immediate, address, load, store). mesence / fpga: their current rule (the queue drains at opcode starts only: erased iff
+ * target <= the opcode's start). The rule is the EXECUTION model's (core_apu_exec_model): every (cost, exec) pair, its exec's rule.
+ * MECHANICS: the rule is read from the execution model; its value per model is checked in tests/shapes/exec_model_values_test.c.
+ * Checked at the leaf: $0200 MOV $F1,#$30 (from reset), a CPU write of $5A to port 0 queued at target S - 2 .. S + 8 (S = the opcode's start). */
+static void test_f1clear(const char *cost, const char *exec) {
+  const DevRef c = (DevRef)shape_ref_parse(cost, SHAPE_REF_BSNES), x = (DevRef)shape_ref_parse(exec, SHAPE_REF_BSNES);
+  const int drain = shape_model_scpu(shape_model_find(exec))->apu_f1_drain;   /* the execution model's rule (its value: tests/shapes/exec_model_values_test.c) */
+  unsigned bad = 0;
+  for (int dt = -2; dt <= 8; dt++) {
+    CoreApu *ap = calloc(1, sizeof *ap);
+    CHECK(core_apu_init_pair(ap, c, x));
+    Apu *apu = ap->apu;
+    apu->ram[0x200] = 0x8f; apu->ram[0x201] = 0x30; apu->ram[0x202] = 0xf1; apu->ram[0x203] = 0x2f; apu->ram[0x204] = 0xfe;   /* MOV $F1,#$30; BRA $ */
+    apu->spc->pc = 0x200;
+    const uint64_t S = apu->portClock + apu->cpuCyclesLeft;
+    if ((int64_t)S + dt < 0) { core_apu_free(ap); free(ap); continue; }
+    CHECK(apu_enqueuePortWriteAt(apu, 0, 0x5a, S + (uint64_t)(int64_t)dt));
+    apu_runCycles(apu, (uint32_t)S + 40u);
+    const int erased = apu->inPorts[0] == 0, want = dt <= (drain ? 4 : 0);
+    if (erased != want && bad++ < 4) fprintf(stderr, "  f1clear (cost %s, exec %s): write at S%+d %s, want %s\n", cost, exec, dt, erased ? "erased" : "kept", want ? "erased" : "kept");
+    core_apu_free(ap); free(ap);
+  }
+  g_fail += bad != 0;
+}
+
 int main(void) {
   static const char *const models[] = { "bsnes", "fpga", "mesence" };
   for (unsigned i = 0; i < 3; i++) test_ipl(models[i]);
   for (unsigned i = 0; i < 3; i++) test_traffic(models[i]);
+  for (unsigned i = 0; i < 3; i++) for (unsigned j = 0; j < 3; j++) test_f1clear(models[i], models[j]);
   if (g_fail) { fprintf(stderr, "core apu: %d failures\n", g_fail); return 1; }
   printf("core apu: ok\n");
   return 0;
