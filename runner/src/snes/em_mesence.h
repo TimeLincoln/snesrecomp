@@ -215,6 +215,8 @@ static const DevEmRule em_ppu_rules_mesence[] = {
   EM_RULE_VALUE(PPU_R_FIELD_POWER, 1, "ppu_field_power",
     "mesence: the leaf's power-on field flag (the core's current one held; MesenCE's field starts 0 as bsnes' does: a value change "
     "held for the mesence branch)"),
+  EM_RULE_VALUE(PPU_R_FIELD_AT_SYNC, 0, "ppu_field_at_sync",
+    "mesence: the field flag flips at the field's first line (the leaf's own); held, not measured for this engine"),
   EM_RULE_VALUE(PPU_R_POWER_OAM_Y, 0, "ppu_power_oam_y",
     "mesence: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory SCPU-34)"),
   EM_RULE_VALUE(PPU_R_CGRAM_15BIT, 0, "ppu_cgram_15bit",
@@ -238,6 +240,8 @@ static const DevEmRule em_apu_rules_mesence[] = {
     "mesence: the leaf's own (zero); held, the value is not measured for this engine (inventory APU-15)"),
   EM_RULE_VALUE(APU_R_TIMER2_QUIRK, 0, "apu_timer2_quirk",
     "mesence: MesenCE SpcTimer.h:45-52, Spc.cpp:307-322: every timer resets on the enable's rising edge only (inventory APU-12)"),
+  EM_RULE_VALUE(APU_R_DSP_RAM_SYNC, 0, "apu_dsp_ram_sync",
+    "mesence: the S-DSP runs after the opcode that made the access (the leaf's own, held)"),
   EM_RULE_VALUE(APU_R_DSP_LEAD, 0, "apu_dsp_lead",
     "mesence: the leaf's own (the S-DSP runs through the cycles before the access's own); held, not taken from MesenCE for this row "
     "(inventory APU-14)"),

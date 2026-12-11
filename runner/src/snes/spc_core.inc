@@ -129,7 +129,7 @@ SPC_FN uint8_t spc_read(Spc* spc, uint16_t adr) {
   spc_busLog(spc->busIdx - 1, cycle, adr, 0, 0);
 #endif
   spc->accessCycle = cycle;
-  if (__builtin_expect(SPC_PLAIN_ADR(adr), 1)) return spc->apu->ram[adr];
+  if (__builtin_expect(SPC_PLAIN_ADR(adr), 1)) { if (APU_ECHO_HIT(spc->apu, adr)) apu_dspSync(spc->apu); return spc->apu->ram[adr]; }
   return apu_cpuRead(spc->apu, adr);
 }
 
@@ -139,7 +139,7 @@ SPC_FN void spc_write(Spc* spc, uint16_t adr, uint8_t val) {
   spc_busLog(spc->busIdx - 1, spc->accessCycle, adr, 1, val);
 #endif
 #if SPC_PLAIN_WRITE_OK
-  if (__builtin_expect((uint16_t)(adr - 0xf0u) >= 0x10u, 1)) { spc->apu->ram[adr] = val; return; }
+  if (__builtin_expect((uint16_t)(adr - 0xf0u) >= 0x10u, 1)) { if (APU_ECHO_HIT(spc->apu, adr)) apu_dspSync(spc->apu); spc->apu->ram[adr] = val; return; }
 #endif
   /* A TEST write is the last access of every opcode that runs here (INCW, DECW, MOVW and DBNZ run in the general variant). The run loop is told to leave
    * the fast variant by apu_cpuWrite (apu.c apu_leaveFastLoop); the opcode's charge is the owner's, after the run (apu.c apu_chargeOpcode). */

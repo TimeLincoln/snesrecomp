@@ -55,6 +55,17 @@ static void dsp_publish(Dsp *dsp, uint8_t adr, uint8_t val) {
 }
 static uint8_t ram8(const Dsp *dsp, uint16_t a) { return dsp->apu_ram[a]; }
 
+/* The RAM span the S-DSP's echo buffer accesses can touch: the hull of the registers' (ESA, EDL) and the latched (esa, echoLen) spans, at least the four bytes of an EDL 0 buffer. */
+void dsp_echoSpan(const Dsp *dsp, uint16_t *lo, uint16_t *len) {
+  const DspClock *c = &dsp->clk;
+  const uint32_t l1 = (uint32_t)c->regs[R_ESA] << 8, n1 = (uint32_t)(c->regs[R_EDL] & 15) << 11;
+  const uint32_t l2 = (uint32_t)c->esa << 8, n2 = c->echoLen;
+  const uint32_t a = l1 < l2 ? l1 : l2;
+  const uint32_t e1 = l1 + (n1 < 4 ? 4 : n1), e2 = l2 + (n2 < 4 ? 4 : n2);
+  const uint32_t e = e1 > e2 ? e1 : e2, n = e - a;
+  *lo = (uint16_t)a; *len = (uint16_t)(n > 0xffffu ? 0xffffu : n);
+}
+
 void dsp_clockReset(Dsp *dsp) {
   DspClock *c = &dsp->clk;
   memset(c, 0, sizeof(*c));

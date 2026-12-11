@@ -1267,7 +1267,7 @@ void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
   if (c) {   /* power-on register contents: the execution model's (ShapeScpuPoints.power_*) */
     const ShapeScpuPoints *x = xp(b);
     memset(b->dma, x->power_dma, sizeof b->dma); b->alu.wrmpya = x->power_wrmpya; b->alu.wrdiva = x->power_wrdiva;
-    if (b->ppu) { b->ppu->inidisp_oam_reset = x->inidisp_oam_reset; b->ppu->interlace_line = x->interlace_line; b->ppu->access_rule = x->ppu_access_rule; b->ppu->hdma_vram_block = x->ppu_hdma_vram_block; b->ppu->vram_read_gate = x->ppu_vram_read_gate; b->ppu->power_inidisp = x->ppu_power_inidisp; b->ppu->ppu->inidisp |= x->ppu_power_inidisp; b->ppu->field_power = x->ppu_field_power; b->ppu->ppu->evenFrame = x->ppu_field_power; b->ppu->keep_memories = x->reset_keeps_memories; b->ppu->cgram_15bit = x->ppu_cgram_15bit; ppu_power_oam(b->ppu->ppu, x->ppu_power_oam_y); }
+    if (b->ppu) { b->ppu->inidisp_oam_reset = x->inidisp_oam_reset; b->ppu->interlace_line = x->interlace_line; b->ppu->access_rule = x->ppu_access_rule; b->ppu->hdma_vram_block = x->ppu_hdma_vram_block; b->ppu->vram_read_gate = x->ppu_vram_read_gate; b->ppu->power_inidisp = x->ppu_power_inidisp; b->ppu->ppu->inidisp |= x->ppu_power_inidisp; b->ppu->field_power = x->ppu_field_power; b->ppu->field_at_sync = x->ppu_field_at_sync; b->ppu->ppu->evenFrame = x->ppu_field_power; b->ppu->keep_memories = x->reset_keeps_memories; b->ppu->cgram_15bit = x->ppu_cgram_15bit; ppu_power_oam(b->ppu->ppu, x->ppu_power_oam_y); }
     if (b->cart && b->cart->loromLowHalfOpen != !x->lorom_low_half) { b->cart->loromLowHalfOpen = !x->lorom_low_half; cart_rom_pages_rebuild(b->cart); }   /* SCPU-34: the board's ROM map */
     if (x->sram_power && b->cart && b->cart->ram) memset(b->cart->ram, x->sram_power, b->cart->ramSize);   /* MEM-01: before any save is loaded */
   }
@@ -1276,7 +1276,7 @@ void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
 }
 void core_board_attach_ppu(CoreBoard *b, CorePpu *p) {
   b->ppu = p;
-  if (p) { p->ctx->ppuLatch = (b->wrio & 0x80) != 0; if (b->scpu) { p->inidisp_oam_reset = xp(b)->inidisp_oam_reset; p->interlace_line = xp(b)->interlace_line; p->access_rule = xp(b)->ppu_access_rule; p->hdma_vram_block = xp(b)->ppu_hdma_vram_block; p->vram_read_gate = xp(b)->ppu_vram_read_gate; p->power_inidisp = xp(b)->ppu_power_inidisp; p->ppu->inidisp |= p->power_inidisp; p->field_power = xp(b)->ppu_field_power; p->ppu->evenFrame = p->field_power; p->keep_memories = xp(b)->reset_keeps_memories; p->cgram_15bit = xp(b)->ppu_cgram_15bit; ppu_power_oam(p->ppu, xp(b)->ppu_power_oam_y); } }
+  if (p) { p->ctx->ppuLatch = (b->wrio & 0x80) != 0; if (b->scpu) { p->inidisp_oam_reset = xp(b)->inidisp_oam_reset; p->interlace_line = xp(b)->interlace_line; p->access_rule = xp(b)->ppu_access_rule; p->hdma_vram_block = xp(b)->ppu_hdma_vram_block; p->vram_read_gate = xp(b)->ppu_vram_read_gate; p->power_inidisp = xp(b)->ppu_power_inidisp; p->ppu->inidisp |= p->power_inidisp; p->field_power = xp(b)->ppu_field_power; p->field_at_sync = xp(b)->ppu_field_at_sync; p->ppu->evenFrame = p->field_power; p->keep_memories = xp(b)->reset_keeps_memories; p->cgram_15bit = xp(b)->ppu_cgram_15bit; ppu_power_oam(p->ppu, xp(b)->ppu_power_oam_y); } }
 }
 static void board_saveload(void *ctx, struct SaveLoadInfo *sli);
 void core_board_attach_sched(CoreBoard *b, struct CoreSched *s) {

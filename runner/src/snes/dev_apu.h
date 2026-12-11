@@ -4,7 +4,7 @@
 #include "dev_spec.h"
 #include "cost_devices.h"
 
-enum { APU_R_F1_DRAIN = 1, APU_R_POWER_SP = 2, APU_R_POWER_FLG = 3, APU_R_POWER_PSW = 4, APU_R_TIMER2_QUIRK = 5, APU_R_DSP_LEAD = 6, APU_R_ECHO_INT16 = 7, APU_R_WAIT_SCALED = 8 };
+enum { APU_R_F1_DRAIN = 1, APU_R_POWER_SP = 2, APU_R_POWER_FLG = 3, APU_R_POWER_PSW = 4, APU_R_TIMER2_QUIRK = 5, APU_R_DSP_LEAD = 6, APU_R_ECHO_INT16 = 7, APU_R_WAIT_SCALED = 8, APU_R_DSP_RAM_SYNC = 9 };
 
 static const EmRowDef dev_apu_rows[] = {
   EM_ROW(APU_R_F1_DRAIN, EM_RK_VALUE, "apu_f1_drain", "whether the APU's port clear first applies the CPU port writes due by the control register write's cycle"),
@@ -16,6 +16,8 @@ static const EmRowDef dev_apu_rows[] = {
   EM_ROW(APU_R_ECHO_INT16, EM_RK_VALUE, "apu_echo_int16", "whether each echo volume product is cast to 16 bits before the sum"),
   { APU_R_WAIT_SCALED, EM_RK_VALUE, "apu_wait_scaled", "whether, with wait states selected, an SPC bus access (port, DSP register) lands at the cycle where the opcode's accumulated wait cost puts it, not at its nominal cycle number",
     "spc_test_write", "tests/core/em_cases/spc_test_write/golden.dig" },
+  { APU_R_DSP_RAM_SYNC, EM_RK_VALUE, "apu_dsp_ram_sync", "whether the DSP has run the clocks of an SPC access's own cycle before the access reads or writes RAM inside the echo buffer (the DSP's echo accesses and the SPC's land in cycle order)",
+    "spc_echo_ram", "tests/core/em_cases/spc_echo_ram/golden.dig" },
 };
 static const EmModelDev dev_apu_spec = { EM_DEV_APU, dev_apu_rows, sizeof dev_apu_rows / sizeof dev_apu_rows[0], "apu", EM_DK_CPU, &cost_apu_spec,
   { EM_SEC_DEFINED, "the instruction key is the opcode (extras: the branch taken); a stopped core is one step; the cost table is shapes/spc_cost.h (steps, taken steps, access steps) and the apu.events wait-state rows (core_apu.c wrap_start)" },

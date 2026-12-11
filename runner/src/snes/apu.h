@@ -101,6 +101,8 @@ struct Apu {
   bool f1Drain;
   bool timer2Quirk;   /* ApuExecModel.timer2_quirk (configuration, not state; 0 in the old runner) */
   uint8_t waitScaled; /* ApuExecModel.wait_scaled (configuration, not state; 0 in the old runner) */
+  uint8_t dspRamSync; /* ApuExecModel.dsp_ram_sync: the S-DSP runs to an SPC access's cycle before an access to its echo buffer span (configuration, not state; 0 in the old runner) */
+  uint16_t echoLo, echoLen;   /* that span (derived from the DSP registers by apu_echoUpdate; echoLen 0: none) */
   uint8_t dspLead;    /* ApuExecModel.dsp_lead: DSP clocks of the access's own cycle run before a $F3 access (configuration, not state; 0 in the old runner) */
   /* Cycles each timer has already been advanced past portClock, by a timer
    * access on its own cycle inside the running opcode (apu.c). */
@@ -160,9 +162,14 @@ typedef struct ApuExecModel {
   uint8_t timer2_quirk;     /* 1: a $F1 write that is not timer 2's enable 0 -> 1 edge resets timer 2 (bsnes v115 smp/io.cpp:108) */
   uint8_t echo_int16;       /* 1: the S-DSP echo output stage casts each volume product to int16 (bsnes v115 dsp/SPC_DSP.cpp:683-690); 0: the leaf's own */
   uint8_t wait_scaled;      /* 1: with wait states an SPC bus access lands where its opcode's accumulated wait cost puts it (bsnes v115 smp/memory.cpp:11-35) */
+  uint8_t dsp_ram_sync;     /* 1: the S-DSP has run the clocks of an SPC access's own cycle before the access reads or writes RAM the echo buffer covers (bsnes v115 smp/memory.cpp:11-35, timing.cpp:30-35) */
   uint8_t dsp_lead;         /* 1: a $F3 access sees the S-DSP after the clocks of its own cycle (bsnes v115 smp/memory.cpp:12-35, timing.cpp:9-40) */
 } ApuExecModel;
 void apu_reset_model(Apu* apu, const ApuExecModel* m);
+/* The echo buffer span the SPC's RAM accesses synchronize the S-DSP for (the execution model's apu_dsp_ram_sync): refreshed after a DSP register write, a reset and a load. */
+void apu_echoUpdate(Apu* apu);
+void apu_dspSync(Apu* apu);   /* the S-DSP to the running access's cycle (apu_dspTo) */
+#define APU_ECHO_HIT(apu, adr) (__builtin_expect((uint16_t)((adr) - (apu)->echoLo) < (apu)->echoLen, 0))
 bool apu_reference_mesen(void);
 void apu_cycle(Apu* apu);
 /* Advance one bounded job. The build selects scalar clocks or native event

@@ -177,6 +177,8 @@ static const DevEmRule em_ppu_rules_fpga[] = {
     "fpga: SNES_MiSTer rtl/PPU.vhd:775-779: VRAM1/2_WRITE only while NO_BLANK = '0', whoever makes the write (HDMA included)"),
   EM_RULE_VALUE(PPU_R_FIELD_POWER, 1, "ppu_field_power",
     "fpga: the leaf's power-on field flag (the core's current one held; the power-on phase is not measured, inventory PPU-37)"),
+  EM_RULE_VALUE(PPU_R_FIELD_AT_SYNC, 0, "ppu_field_at_sync",
+    "fpga: the field flag flips at the field's first line (the leaf's own); held, not measured for this engine"),
   EM_RULE_VALUE(PPU_R_POWER_OAM_Y, 0, "ppu_power_oam_y",
     "fpga: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory SCPU-34)"),
   EM_RULE_VALUE(PPU_R_CGRAM_15BIT, 0, "ppu_cgram_15bit",
@@ -200,6 +202,8 @@ static const DevEmRule em_apu_rules_fpga[] = {
   EM_RULE_VALUE(APU_R_TIMER2_QUIRK, 0, "apu_timer2_quirk",
     "fpga: MEASURED (smpt_quirk, MiSTer 3ac236a; inventory APU-12): a second identical $F1 write does not reset timer 2 (unlike the "
     "bsnes quirk)"),
+  EM_RULE_VALUE(APU_R_DSP_RAM_SYNC, 0, "apu_dsp_ram_sync",
+    "fpga: the S-DSP runs after the opcode that made the access (the leaf's own, held)"),
   EM_RULE_VALUE(APU_R_DSP_LEAD, 0, "apu_dsp_lead",
     "fpga: the leaf's own (the S-DSP runs through the cycles before the access's own); held, not measured for this engine (inventory "
     "APU-14)"),

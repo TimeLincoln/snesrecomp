@@ -148,6 +148,7 @@ typedef struct ShapeScpuPoints {
   /* the $213F bit 7 field flag of the power-on frame (and after a reset): the frame counter's field, which flips at each field's line 0. The leaf's own: 1 (it flips at
    * the power-on line 0 too); bsnes v115: 0 (the counter's field starts 0 and flips at the first vcounter wrap) */
   uint8_t ppu_field_power; const char *ppu_field_power_source;
+  uint8_t ppu_field_at_sync; const char *ppu_field_at_sync_source;   /* $213F bit 7 read after the start of the field's last line: the next field's flag (the PPU thread finishes the line when synchronized) */
   /* power-on contents (0 = the leaf's own: zero fill). ppu_power_oam_y: the Y byte every never-written OAM object reads back through $2138 (bsnes v115 $FF: objects[n].y - 1 of y = 0);
    * sram_power: the byte cartridge battery RAM holds before a save is loaded; apu_power_sp / apu_power_flg: the SPC700 stack pointer (bsnes $EF) and the DSP FLG register (bsnes $E0)
    * after power-on; reset_keeps_memories: 1 = a soft reset keeps VRAM / CGRAM / OAM and ARAM / DSP RAM (bsnes v115), 0 = the leaf's own (cleared) */
@@ -171,6 +172,8 @@ typedef struct ShapeScpuPoints {
   /* the S-DSP at an SPC $F3 access (bsnes v115 smp/memory.cpp:12-35, timing.cpp:9-40): the DSP clocks run for the access's own cycle before the register is read or written, so the
    * DSP has run (preceding cycles + this) clocks: 1 = those clocks of the access's own cycle too; 0 = only the preceding cycles' (the leaf's own: MesenCE, the RTL, held) */
   uint8_t apu_dsp_lead; const char *apu_dsp_lead_source;
+  /* an SPC access to RAM the S-DSP's echo buffer covers first runs the S-DSP through the access's own cycle (bsnes: every SMP step synchronizes the DSP); 0 = the leaf's own (the DSP runs after the opcode) */
+  uint8_t apu_dsp_ram_sync; const char *apu_dsp_ram_sync_source;
   /* a refresh and a general DMA that land at the same cycle (bsnes v115 cpu/timing.cpp:52-62, :161-201): 1 = the refresh due inside that cycle runs first (it is part of the cycle, the DMA runs at the
    * next cycle's dmaEdge, after it); 0 = the events run in due order (the DMA first, the refresh inside it; held for the other engines) */
   uint8_t refresh_before_dma; const char *refresh_before_dma_source;
