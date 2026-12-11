@@ -30,6 +30,10 @@ static const struct { const char *probe, *rom, *golden; unsigned fields; const c
   { "sa1_sync_points", "tests/core/em_cases/sa1_sync_points/probe.sfc", "tests/core/em_cases/sa1_sync_points/golden.dig", 6, NULL },   /* structural: no row (bsnes-only conflict walk) */
   { "mosaic_counter", "tests/core/em_cases/mosaic_counter/probe.sfc", "tests/core/em_cases/mosaic_counter/golden.dig", 8, NULL },   /* structural: no row (the PPU leaf's mosaic counter) */
   { "sa1_vector_override", "tests/core/em_cases/sa1_vector_override/probe.sfc", "tests/core/em_cases/sa1_vector_override/golden.dig", 3, NULL },
+  { "sa1_cut_write", "tests/core/em_cases/sa1_cut_write/probe.sfc", "tests/core/em_cases/sa1_cut_write/golden.dig", 12, NULL },
+  { "sa1_cut_read_ahead", "tests/core/em_cases/sa1_cut_read_ahead/probe.sfc", "tests/core/em_cases/sa1_cut_read_ahead/golden.dig", 12, NULL },   /* guards of sa1_catchup_edge: no row of their own */
+  { "sa1_cut_irq_poll", "tests/core/em_cases/sa1_cut_irq_poll/probe.sfc", "tests/core/em_cases/sa1_cut_irq_poll/golden.dig", 12, NULL },
+  { "sa1_cut_entry", "tests/core/em_cases/sa1_cut_entry/probe.sfc", "tests/core/em_cases/sa1_cut_entry/golden.dig", 12, NULL },
 };
 enum { NCASES = sizeof k_cases / sizeof k_cases[0] };
 
@@ -95,7 +99,13 @@ int main(void) {
       seen[c]++;
     }
   }
-  for (unsigned c = 0; c < NCASES; c++) { CHECK(seen[c] == 1 || (seen[c] == 0 && (!strcmp(k_cases[c].probe, "sa1_sync_points") || !strcmp(k_cases[c].probe, "mosaic_counter")))); run_case(c); }
+  static const char *const k_structural[] = { "sa1_sync_points", "mosaic_counter", "sa1_cut_write", "sa1_cut_read_ahead", "sa1_cut_irq_poll", "sa1_cut_entry" };   /* cases no row names */
+  for (unsigned c = 0; c < NCASES; c++) {
+    unsigned st = 0;
+    for (unsigned j = 0; j < sizeof k_structural / sizeof k_structural[0]; j++) st += !strcmp(k_cases[c].probe, k_structural[j]);
+    CHECK(seen[c] == 1 || (seen[c] == 0 && st));
+    run_case(c);
+  }
   if (g_fail) { fprintf(stderr, "em_case_test: %d failures\n", g_fail); return 1; }
   printf("em_case_test: ok (%u cases)\n", (unsigned)NCASES);
   return 0;
