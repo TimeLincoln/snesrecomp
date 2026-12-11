@@ -124,7 +124,7 @@ void ih_reset(Ih *h) {
   g_nerr = 0; g_err[0] = 0;
   core_log_restart(&h->c.log, 0);
   core_sched_init(&h->s); core_sched_add(&h->s, &h->c.part, &h->c.log);
-  h->c.prev_cycle_len = 0; h->c.idle_armed = 0; h->c.variant = 0; h->c.fast = 0; h->c.nrec = 0;
+  h->c.prev_cycle_len = 0; h->c.idle_armed = 0; h->c.variant = 0; h->c.fast = 0; h->c.rec.n = 0;
   Interp816 *cpu = h->c.cpu;
   cpu->irqWanted = cpu->nmiWanted = false; cpu->waiting = cpu->stopped = false; cpu->irqSample = 0;
   IhRegs r = { 0 }; r.e = true; r.mf = r.xf = true; r.sp = 0x1ff; r.k = 0x80; r.pc = 0x8000;

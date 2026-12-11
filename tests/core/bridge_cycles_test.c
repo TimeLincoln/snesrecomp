@@ -49,14 +49,14 @@ static void one(const char *model, uint8_t pb, int fast) {
   /* the interpreter: the reference */
   Rig a; rig_init(&a, m, pb, fast);
   core_scpu_step(&a.s, &a.s.member[0], &a.c);
-  const uint32_t key = a.c.last_key; const unsigned n = a.c.nrec;
+  const uint32_t key = a.c.last_key; const unsigned n = a.c.rec.n;
   uint32_t addr[CORE_SCPU_MAX_CYCLES]; uint8_t fs[CORE_SCPU_MAX_CYCLES];
-  for (unsigned i = 0; i < n; i++) { addr[i] = a.c.rec[i].addr; fs[i] = a.c.rec[i].fast; }
+  for (unsigned i = 0; i < n; i++) { addr[i] = a.c.rec.cyc[i].addr; fs[i] = a.c.rec.cyc[i].fast; }
   g_changed += fs[0] != fs[n - 1];
   /* the compiled tier: the instruction already ran (its $420D write set MEMSEL); it hands the MEMSEL of each access */
   Rig b; rig_init(&b, m, pb, fast);
   b.c.fast = a.c.fast;   /* the compiled code's write happened before the publication */
-  uint8_t ty[CORE_SCPU_MAX_CYCLES]; for (unsigned i = 0; i < n; i++) ty[i] = a.c.rec[i].type;
+  uint8_t ty[CORE_SCPU_MAX_CYCLES]; for (unsigned i = 0; i < n; i++) ty[i] = a.c.rec.cyc[i].type;
   CHECK(core_bridge_publish_insn_cycles(&b.br, key, 0, ty, addr, fs, n) != 0);
   CHECK(a.c.log.count == b.c.log.count);
   for (unsigned i = 0; i < a.c.log.count && i < b.c.log.count; i++) {
@@ -92,12 +92,12 @@ static void idleirq(const char *model, int fast) {
     CHECK(!x->c.cpu->i && x->c.cpu->irqWanted);
   }
   core_scpu_step(&r[0].s, &r[0].s.member[0], &r[0].c);   /* NOP, interpreted */
-  const uint32_t key = r[0].c.last_key; const unsigned n = r[0].c.nrec;
+  const uint32_t key = r[0].c.last_key; const unsigned n = r[0].c.rec.n;
   uint8_t ty[CORE_SCPU_MAX_CYCLES], fs[CORE_SCPU_MAX_CYCLES]; uint32_t ad[CORE_SCPU_MAX_CYCLES];
-  for (unsigned i = 0; i < n; i++) { ty[i] = r[0].c.rec[i].type; ad[i] = r[0].c.rec[i].addr; fs[i] = r[0].c.rec[i].fast; }
+  for (unsigned i = 0; i < n; i++) { ty[i] = r[0].c.rec.cyc[i].type; ad[i] = r[0].c.rec.cyc[i].addr; fs[i] = r[0].c.rec.cyc[i].fast; }
   CHECK(n == 2 && ty[1] == CORE_ACC_READ && ad[1] == 0x808002);   /* interp816's idleIRQ read */
   /* the compiled code runs the NOP (its effect, with the line up as it was), then publishes what it recorded */
-  r[1].c.nrec = 0; interp816_runOpcode(r[1].c.cpu);
+  r[1].c.rec.n = 0; interp816_runOpcode(r[1].c.cpu);
   CHECK(core_bridge_publish_insn_cycles(&r[1].br, key, 0, ty, ad, fs, n) != 0);
   for (int t = 0; t < 2; t++) core_scpu_step(&r[t].s, &r[t].s.member[0], &r[t].c);   /* the entry */
   CHECK(r[0].c.log.count == r[1].c.log.count && r[0].c.log.count >= 2 + 2 + 8);
