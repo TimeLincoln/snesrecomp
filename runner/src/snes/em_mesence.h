@@ -240,6 +240,8 @@ static const DevEmRule em_apu_rules_mesence[] = {
     "mesence: the leaf's own (zero); held, the value is not measured for this engine (inventory APU-15)"),
   EM_RULE_VALUE(APU_R_TIMER2_QUIRK, 0, "apu_timer2_quirk",
     "mesence: MesenCE SpcTimer.h:45-52, Spc.cpp:307-322: every timer resets on the enable's rising edge only (inventory APU-12)"),
+  EM_RULE_VALUE(APU_R_PORT_WRITE_AHEAD, 0, "apu_port_write_ahead",
+    "mesence: an opcode with a port access past the S-CPU's clock waits whole (the leaf's own, held)"),
   EM_RULE_VALUE(APU_R_DSP_RAM_SYNC, 0, "apu_dsp_ram_sync",
     "mesence: the S-DSP runs after the opcode that made the access (the leaf's own, held)"),
   EM_RULE_VALUE(APU_R_DSP_LEAD, 0, "apu_dsp_lead",

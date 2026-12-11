@@ -37,6 +37,7 @@ const QmShapeTable *apu_event_shapes(DevRef ref);
 
 /* Evaluators from the table (the tests compare them with the old core). */
 uint64_t apu_port_write_target(DevRef ref, uint64_t write_sample_master);   /* first SPC cycle whose port read sees a CPU write whose access samples at this clock */
+uint64_t apu_port_write_seen(DevRef ref, uint64_t spc_cycle);   /* first CPU read sample that sees the SPC port write made at this SPC cycle (strictly after its cycle's end) */
 uint64_t apu_port_read_last(DevRef ref, uint64_t read_sample_master);       /* last SPC cycle whose port write a CPU read sampling at this clock sees; 0 before any */
 uint64_t apu_spc_cycle_master(DevRef ref, uint64_t spc_cycle);              /* the master clock SPC cycle c starts at */
 int apu_timing_register(void);   /* registers into the device's DeviceShapeSet: 0, or -1 when a class slot is taken by another table */

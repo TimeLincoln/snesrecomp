@@ -261,6 +261,10 @@ static const DevEmRule em_apu_rules_bsnes[] = {
     "bsnes v115 smp/memory.cpp:11-35 read() / write(): wait(address) -> step() -> synchronizeDSP() (smp/timing.cpp:30-35: while(dsp.clock < 0) dsp.main(), one S-DSP clock per SMP cycle, dsp/dsp.cpp:8-16) runs before every "
     "bus access, RAM included: the S-DSP's echo read (clock 22/23) and echo write (clock 29/30) of RAM land in cycle order with the SPC's reads and writes of the same bytes (case spc_echo_ram; sweep spc_dsp6 field 112, "
     "the echo buffer polled at $FFF0)"),
+  EM_RULE_VALUE(APU_R_PORT_WRITE_AHEAD, 1, "apu_port_write_ahead",
+    "bsnes v115 smp/smp.cpp:11-13 synchronizeCPU() (resumes the S-CPU only if the SMP's clock is not behind it) called by smp/io.cpp:34-46, :114-120, :138-153 (the $F4-$F7 reads and writes, after the cycle's wait): the SMP thread runs on through every "
+    "access whose clock is behind the S-CPU's and stops before the first port access that is not, so the port writes before it are made and it and later ones are not; an opcode's second port write (MOVW $F6,YA) is not seen with its first; "
+    "case spc_port_ahead; sweep spctest field 45"),
   EM_RULE_VALUE(APU_R_ECHO_INT16, 1, "apu_echo_int16",
     "bsnes v115 dsp/SPC_DSP.cpp:683-690 echo_output: each product is cast to int16 before the sum; inventory APU-14"),
 };
