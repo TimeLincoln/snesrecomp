@@ -20,19 +20,20 @@
  *     the wrapper charges each step's length (SPC cycles, then master clocks by the table's clock ratio) and gives the leaf the opcode's total (Apu.startHook).
  *   - the instruction is a unit (CoreDevUnit: one cycle per step {access type, address, length}, edge rows from the step table) published into the APU's log as it is
  *     caught up: the catch-up runs the shared catch-up loop (core_dev_cpu_run_to) over this device's step; a unit's cycles past the catch-up target (the SPC's clock
- *     leads the S-CPU's inside an opcode) are published by the next catch-up (pending entries); the log still ends at the target.
+ *     leads the S-CPU's inside an opcode) are the unit's unpublished rest, published by the next catch-up through core_publish_unit on a local CoreSched (the SA-1's context); the log still ends at the target.
  * The bsnes granularity of the catch-up is an instruction boundary (SMP::Enter, sfc/smp/smp.cpp): the opcode runs whole at its first clock and its remaining cycles pass
  * in the catch-up that reaches them, so a cut inside an instruction changes nothing the S-CPU can see. */
 #ifndef CORE_APU_H
 #define CORE_APU_H
 #include "core_dev_cpu.h"
 #include "core_link.h"
+#include "core_sched.h"
 #include "core_log.h"
 #include "snes/apu.h"
 #include "shapes/dev_shape.h"
 
 enum { CORE_APU_TO_CHIP_PORT = 0, CORE_APU_TO_CPU_PORT = 4 };
-#define CORE_APU_PEND 96   /* entries held for the log: an instruction is at most 14 steps (two entries each when cut) */   /* route ids: + port number */
+#define CORE_APU_UNITS 4   /* units of instructions not fully in the log (the cut one and those that start past the target) */
 
 typedef struct CoreApu {
   QmParticipant part;
@@ -49,8 +50,9 @@ typedef struct CoreApu {
   uint8_t rec_step[CORE_DEV_REC_MAX];   /* the hardware step each recorded access lands on (the cost table's) */
   int shape_ref;            /* SnesTimingRef: the step table's view (bsnes' call order, or the hardware numbering) */
   uint8_t recording;        /* the leaf is running an opcode for a step: its accesses are recorded */
-  QmEntry pend[CORE_APU_PEND];   /* the entries of the instructions run, not yet in the log (in time order) */
-  unsigned npend;
+  CoreSched sched;          /* the publishing context of core_publish_unit (as the SA-1's): this member only, no events */
+  CoreDevUnit unit[CORE_APU_UNITS];   /* the instructions run, not yet fully in the log (a ring: head, nunit) */
+  unsigned head, nunit;
   uint64_t limit;           /* the master clock the catch-up in progress publishes to */
   uint64_t instructions, mismatches, cuts;
   void (*host_lock)(int enter);   /* host audio: called with 1 before and 0 after each run of the leaf (its S-DSP output ring is the host's
