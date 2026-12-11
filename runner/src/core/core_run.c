@@ -318,8 +318,9 @@ CoreRunSession *core_run_open(const uint8_t *rom, size_t len, const CoreRunOpts 
   if (!load_cart(rom, len, r, &img, &img_size)) return NULL;
   {   /* a device the execution model declares unsupported (dev_spec.h EmStub) is refused at open, for the devices this run has */
     const ShapeModel *xm = bm ? bm : m;
-    const EmDevice used[6] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1 };
-    for (unsigned i = 0; i < (r->cart_type == CART_SA1 ? 6u : 5u); i++) {
+    const EmDevice used[7] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_SFX };
+    for (unsigned i = 0; i < 7u; i++) {
+      if ((i == 5 && r->cart_type != CART_SA1) || (i == 6 && r->cart_type != CART_SUPERFX)) continue;
       const DevExecUnit *u = em_exec_unit(used[i], xm);
       if (u && u->stub == EM_STUB_UNSUPPORTED) { snprintf(r->fail, sizeof r->fail, "execution model %s does not support the %s device", xm->name, em_device_name(used[i])); free(img); return NULL; }
     }
@@ -653,7 +654,7 @@ int core_run_main(int argc, char **argv, FILE *out) {
     fprintf(out, "core run: %ld bytes, %s, SRAM %u, execution model %s, cost model %s, interpreter %s, S-CPU unit %016llx, S-CPU cost table %016llx\n", n, map_name(r->cart_type), (unsigned)r->ram_size, r->behavior, r->timing, r->interp,
             (unsigned long long)em_unit_hash(em_exec_unit(EM_DEV_SCPU, bm)), (unsigned long long)em_cost_hash(em_cost_table(EM_DEV_SCPU, tm)));
     for (unsigned d = 0; bm && d < EM_DEV_COUNT; d++) {   /* a device this run has that the execution model borrows (dev_spec.h EmStub): marked and named */
-      if (d == EM_DEV_FX3 || (d == EM_DEV_SA1 && r->cart_type != CART_SA1)) continue;   /* boards without these devices */
+      if (d == EM_DEV_FX3 || (d == EM_DEV_SA1 && r->cart_type != CART_SA1) || (d == EM_DEV_SFX && r->cart_type != CART_SUPERFX)) continue;   /* boards without these devices */
       const DevExecUnit *u = em_exec_unit((EmDevice)d, bm);
       if (u && u->stub == EM_STUB_BORROWED) fprintf(out, "core run: device %s borrowed from the %s execution model (execution model %s has none of its own)\n", em_device_name((EmDevice)d), u->stub_from, r->behavior);
     }

@@ -242,6 +242,8 @@ static const DevExecUnit em_dma_unit_fpga = { EM_DEV_DMA, "fpga", NULL, em_dma_r
 static const DevExecUnit em_refresh_unit_fpga = { EM_DEV_REFRESH, "fpga", NULL, em_refresh_rules_fpga, sizeof em_refresh_rules_fpga / sizeof em_refresh_rules_fpga[0], NULL, 0, NULL };
 static const DevExecUnit em_ppu_unit_fpga = { EM_DEV_PPU, "fpga", NULL, em_ppu_rules_fpga, sizeof em_ppu_rules_fpga / sizeof em_ppu_rules_fpga[0], NULL, 0, NULL };
 static const DevExecUnit em_apu_unit_fpga = { EM_DEV_APU, "fpga", NULL, em_apu_rules_fpga, sizeof em_apu_rules_fpga / sizeof em_apu_rules_fpga[0], NULL, 0, NULL };
+/* Super FX: device work is bsnes-only for now (user decision 2026-12-11): the engine borrows the bsnes unit and cost table until its own rows and tables are completed */
+static const DevExecUnit em_sfx_unit_fpga = EM_STUB_UNIT(EM_DEV_SFX, "fpga", EM_STUB_BORROWED, "bsnes");
 static const DevExecUnit em_sa1_unit_fpga = { EM_DEV_SA1, "fpga", NULL, em_sa1_rules_fpga, sizeof em_sa1_rules_fpga / sizeof em_sa1_rules_fpga[0], NULL, 0, NULL };
 
 
@@ -267,7 +269,7 @@ static const DevExecUnit em_port_unit_fpga = { EM_DEV_PORT, "fpga", NULL, em_por
 static const EmEngine em_engine_fpga = {
   "fpga",
   { [EM_DEV_SCPU] = &em_scpu_unit_fpga, [EM_DEV_DMA] = &em_dma_unit_fpga, [EM_DEV_REFRESH] = &em_refresh_unit_fpga, [EM_DEV_PPU] = &em_ppu_unit_fpga,
-    [EM_DEV_APU] = &em_apu_unit_fpga, [EM_DEV_SA1] = &em_sa1_unit_fpga, [EM_DEV_FX3] = &em_fx3_unit_fpga, [EM_DEV_PORT] = &em_port_unit_fpga },
+    [EM_DEV_APU] = &em_apu_unit_fpga, [EM_DEV_SA1] = &em_sa1_unit_fpga, [EM_DEV_FX3] = &em_fx3_unit_fpga, [EM_DEV_SFX] = &em_sfx_unit_fpga, [EM_DEV_PORT] = &em_port_unit_fpga },
   { [EM_DEV_SCPU] = &em_scpu_cost_fpga },
 };
 #endif

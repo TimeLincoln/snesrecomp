@@ -310,6 +310,13 @@ static const DevExecUnit em_dma_unit_bsnes = { EM_DEV_DMA, "bsnes", NULL, em_dma
 static const DevExecUnit em_refresh_unit_bsnes = { EM_DEV_REFRESH, "bsnes", NULL, em_refresh_rules_bsnes, sizeof em_refresh_rules_bsnes / sizeof em_refresh_rules_bsnes[0], NULL, 0, NULL };
 static const DevExecUnit em_ppu_unit_bsnes = { EM_DEV_PPU, "bsnes", NULL, em_ppu_rules_bsnes, sizeof em_ppu_rules_bsnes / sizeof em_ppu_rules_bsnes[0], NULL, 0, NULL };
 static const DevExecUnit em_apu_unit_bsnes = { EM_DEV_APU, "bsnes", NULL, em_apu_rules_bsnes, sizeof em_apu_rules_bsnes / sizeof em_apu_rules_bsnes[0], NULL, 0, NULL };
+static const DevEmRule em_sfx_rules_bsnes[] = {
+  EM_RULE_VALUE(GSU_R_CATCHUP_EDGE, GSU_EDGE_STEP, "gsu_catchup_edge",
+    "bsnes v115 sfc/coprocessor/superfx/timing.cpp:1-19 SuperFX::step (clock += clocks * cpu.frequency; synchronizeCPU() hands over to the S-CPU when clock >= 0, inside the step) and cpu/timing.cpp:19-33,cpu/cpu.cpp:21-25 "
+    "(the S-CPU resumes the processor while its clock is below zero, at every S-CPU step): every step of an instruction yields, the code after the step runs when the S-CPU next resumes it; at the S-CPU's "
+    "synchronization t the effects of the steps that ended before t are seen (probe tests/core/em_cases/gsu_step_cut: R1 and SFR read at 256 phases of a running loop)"),
+};
+static const DevExecUnit em_sfx_unit_bsnes = { EM_DEV_SFX, "bsnes", NULL, em_sfx_rules_bsnes, sizeof em_sfx_rules_bsnes / sizeof em_sfx_rules_bsnes[0], NULL, 0, NULL };
 static const DevExecUnit em_sa1_unit_bsnes = { EM_DEV_SA1, "bsnes", NULL, em_sa1_rules_bsnes, sizeof em_sa1_rules_bsnes / sizeof em_sa1_rules_bsnes[0], NULL, 0, NULL };
 
 
@@ -335,7 +342,7 @@ static const DevExecUnit em_port_unit_bsnes = { EM_DEV_PORT, "bsnes", NULL, em_p
 static const EmEngine em_engine_bsnes = {
   "bsnes",
   { [EM_DEV_SCPU] = &em_scpu_unit_bsnes, [EM_DEV_DMA] = &em_dma_unit_bsnes, [EM_DEV_REFRESH] = &em_refresh_unit_bsnes, [EM_DEV_PPU] = &em_ppu_unit_bsnes,
-    [EM_DEV_APU] = &em_apu_unit_bsnes, [EM_DEV_SA1] = &em_sa1_unit_bsnes, [EM_DEV_FX3] = &em_fx3_unit_bsnes, [EM_DEV_PORT] = &em_port_unit_bsnes },
+    [EM_DEV_APU] = &em_apu_unit_bsnes, [EM_DEV_SA1] = &em_sa1_unit_bsnes, [EM_DEV_FX3] = &em_fx3_unit_bsnes, [EM_DEV_SFX] = &em_sfx_unit_bsnes, [EM_DEV_PORT] = &em_port_unit_bsnes },
   { [EM_DEV_SCPU] = &em_scpu_cost_bsnes },
 };
 #endif

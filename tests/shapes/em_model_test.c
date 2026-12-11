@@ -89,10 +89,10 @@ int main(void) {
   static const struct { unsigned rules; uint64_t hash; } pre[3] = { { 22, 0x6c83894829cfdba3ull }, { 23, 0xaf3229c4436f731bull }, { 28, 0x483e9ce319093b48ull } };
 
   /* the units of the engines, per device: every device's (the engine headers, em_engines.h) */
-  static const EmDevice devs[8] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_FX3, EM_DEV_PORT };
-  static const unsigned nrows_dev[8] = { 49, 5, 2, 13, 10, 8, 15, 5 };   /* the S-CPU's 29 rows of the first phase + the 15 behavior rows of em-neutral2 */
+  static const EmDevice devs[9] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_FX3, EM_DEV_PORT, EM_DEV_SFX };
+  static const unsigned nrows_dev[9] = { 49, 5, 2, 13, 10, 8, 15, 5, 1 };   /* the S-CPU's 29 rows of the first phase + the 15 behavior rows of em-neutral2 */
   /* the whole units' hashes (em_unit_hash of the resolved view; the S-CPU's moved when the behavior rows were added: old values above) and their visible rule counts, recorded at em-neutral2 */
-  static const struct { unsigned rules; uint64_t hash; } post[8][3] = {
+  static const struct { unsigned rules; uint64_t hash; } post[9][3] = {
     { { 42, 0x16af08569bd2bd29ull }, { 43, 0x7a105e215af97b62ull }, { 48, 0x3eb45e472d5eafbfull } },   /* S-CPU (port device: pad_dpad_exclusive moved to dev_port.h, same values; before: 43 / 0xa0584311db0a242d, 44 / 0xd9551384903e93e3, 49 / 0x61bc54b784d0d6b6; bsnes pass 12: + cart_ram_header (bsnes 1, fpga / mesence 0 held); before: 42 / 0x39555b765c1c7cd4, 43 / 0xd5dc21bb169c30cf, 48 / 0xcce1cb043dc07be2; bsnes pass 7: + lorom_low_half (bsnes 0, fpga / mesence 1 held) and chip_irq_at_sync (bsnes 1, fpga / mesence 0 held); after lorom_low_half only: 41 / 0x9e25cfc94504cfa4, 42 / 0x0b7fa551c68b75fa, 47 / 0xb8d06d4c8efe86bb; before: 40 / 0x3e68da1eeb83d862, 41 / 0x50fb8ac20d6be5e1, 46 / 0x8161189225253ca0; pass 6: + timeup_withdraws_sampled, halt_age_from_due, pad_dpad_exclusive; after halt_age_from_due: 39 / 0x146be9ce1afbebcc, 40 / 0xc712c3bdd12a314a, 45 / 0xf0fb4273afe8879f; was was 38 / 0x86119640d355eac9, 39 / 0xcd4891e4e6116f3a, 44 / 0x94f314dee5ec1837 after timeup_withdraws_sampled alone; was 37 / 0xf6bdcc370aaae9bc, 38 / 0x0daba68b5ca892a2, 43 / 0x7008b5a1d321fb4b) */
     { { 5, 0x5bfca66837ba3accull }, { 5, 0x0209c0446f3b0263ull }, { 5, 0x7aa37549dc8f6303ull } },   /* DMA (em-neutral3b: + dma.halt_triggers in all three, the fpga and mesence placement rules moved here from the DMA shape table: values instead of tombstones) */
     { { 2, 0x6959ddb84e062326ull }, { 2, 0x93ec037611b04d86ull }, { 2, 0x93ec037611b04d86ull } },   /* refresh */
@@ -101,15 +101,16 @@ int main(void) {
     { { 8, 0x16d6eaf7a43bf920ull }, { 8, 0xec59c7bc2a03e920ull }, { 8, 0xec59c7bc2a03e920ull } },   /* SA-1 (bsnes pass 11: + sa1_reset_regs, sa1_bwram_banks (bsnes 0, fpga / mesence 1 held) (before: 6 / 0x2884a5303c62bec1, 6 / 0x8ff1ea444930e121 x2); bsnes pass 10: + sa1_bwram_protect (bsnes 0, fpga / mesence 1 held); before: 5 / 0x373c50e829a5fec5, 5 / 0x98585510cfe31c64 x2; device-CPU step 2: + sa1_catchup_edge; was 4 / 0x633d8079c57e75a1, 4 / 0xac16155585ec6da1 x2) */
     { { 0, 0x4f0ee3c20cbd3eaeull }, { 0, 0x4f0ee3c20cbd3eaeull }, { 15, 0x50bd353e3cf0881dull } },   /* FX3: bsnes and fpga are declared stubs (borrowed from mesence): no rule */
     { { 5, 0x4a7f9b5d272be02dull }, { 5, 0xee6617d89888290cull }, { 5, 0xee6617d89888290cull } },   /* port (dev_port.h: pad_dpad_exclusive moved here from the S-CPU, + empty_data, post_data, live_b, data2: new device section) */
+    { { 1, 0xcca1ecf420a0fb83ull }, { 0, 0xea23f4293ad533e3ull }, { 0, 0xea23f4293ad533e3ull } },   /* Super FX (dev_gsu.h: new device; bsnes holds gsu_catchup_edge, fpga and mesence are declared stubs borrowed from bsnes) */
   };
   const EmModelDev *hd = em_model_device(EM_DEV_SCPU);
   expect(hd && hd->nrows == 49 && em_model_device(EM_DEV_DMA) && !em_model_device(EM_DEV_CX4), "the header has the S-CPU's 44 rows and the DMA, refresh, PPU, APU and SA-1 groups");
-  expect(EM_SPEC_NDEV == 8, "eight device headers (S-CPU, DMA, refresh, PPU, APU, SA-1, FX3, port)");
-  for (unsigned di = 0; di < 8; di++) {
+  expect(EM_SPEC_NDEV == 9, "nine device headers (S-CPU, DMA, refresh, PPU, APU, SA-1, FX3, port, Super FX)");
+  for (unsigned di = 0; di < 9; di++) {
     const EmModelDev *md = em_model_device(devs[di]);
     expect(md && em_spec_device(di) == devs[di], "the spec lists the devices in order");
     expect(em_model_check_spec(md, report, (void *)"spec") == 0, "a device header names its cost-table header, defines (or schedules) the sections of a device CPU, has distinct rows");
-    expect(md && md->cost && (md->kind == EM_DK_CPU) == (devs[di] == EM_DEV_SCPU || devs[di] == EM_DEV_APU || devs[di] == EM_DEV_SA1 || devs[di] == EM_DEV_FX3), "the device CPUs are S-CPU, SA-1, APU, FX3");
+    expect(md && md->cost && (md->kind == EM_DK_CPU) == (devs[di] == EM_DEV_SCPU || devs[di] == EM_DEV_APU || devs[di] == EM_DEV_SA1 || devs[di] == EM_DEV_FX3 || devs[di] == EM_DEV_SFX), "the device CPUs are S-CPU, SA-1, APU, FX3, Super FX");
     {   /* the sections and the cost header are neutral too */
       static const char *const banned[] = { "bsnes", "mesence", "mesen", "fpga", "mister", "v115", ".cpp", ".vhd", "snes9x", "ares" };
       const char *txt[6] = { md->id, md->entry_classes.where, md->edge_rows.where, md->block_data.where, md->cost->name, md->cost->tables };
@@ -135,12 +136,12 @@ int main(void) {
       const EmEngine *eo = em_engine_find(eng[e]);
       expect(eo && !strcmp(eo->name, eng[e]) && em_model_check_engine(eo, report, (void *)eng[e]) == 0, "the engine object implements every device header and its cost headers");
       unsigned stubs = 0;
-      for (unsigned di = 0; eo && di < 8; di++) stubs += eo->unit[devs[di]]->stub != 0;
-      expect(stubs == (e == 2 ? 0u : 1u), "the stubs: FX3 under bsnes and fpga, none under mesence");
+      for (unsigned di = 0; eo && di < 9; di++) stubs += eo->unit[devs[di]]->stub != 0;
+      expect(stubs == (e == 1 ? 2u : 1u), "the stubs: FX3 under bsnes and fpga, the Super FX under fpga and mesence");
       expect(e == 2 || (eo->unit[EM_DEV_FX3]->stub == EM_STUB_BORROWED && !strcmp(eo->unit[EM_DEV_FX3]->stub_from, "mesence") && em_engine_borrowed_from(eo->unit[EM_DEV_FX3], eo) == em_engine_find("mesence")), "FX3 under bsnes and fpga is borrowed from mesence");
       expect(e != 2 || (eo->unit[EM_DEV_FX3]->stub == 0 && eo->unit[EM_DEV_FX3]->nrules == 15 && em_engine_borrowed_from(eo->unit[EM_DEV_FX3], eo) == eo), "FX3 under mesence holds its 15 rows");
     }
-    for (unsigned di = 0; di < 8; di++) {
+    for (unsigned di = 0; di < 9; di++) {
       const EmModelDev *md = em_model_device(devs[di]);
       const DevExecUnit *u = em_exec_unit(devs[di], m);
       const DevExecUnit *own = em_engine_unit(eng[e], devs[di]);
@@ -208,14 +209,14 @@ int main(void) {
   /* the case field: today's rows are the frozen backlog */
   {
     unsigned total = 0;
-    for (unsigned di = 0; di < 8; di++) {
+    for (unsigned di = 0; di < 9; di++) {
       const EmModelDev *md = em_model_device(devs[di]);
       unsigned none = 0;
       expect(case_violations(md, &none, 1) == 0, "every header row outside the frozen backlog has a case");
-      expect(none == md->nrows - (devs[di] == EM_DEV_SA1 ? 6u : devs[di] == EM_DEV_DMA ? 2u : devs[di] == EM_DEV_SCPU ? 5u : devs[di] == EM_DEV_PORT ? 5u : devs[di] == EM_DEV_APU ? 3u : devs[di] == EM_DEV_PPU ? 3u : 0u), "the backlog rows have no case yet; the rows added since have one (pass 6: dma.sets_mar, timeup_withdraws_sampled, sa1_irq_poll_at_last_cycle, sa1_vector_override_bank0_only, dma.preempts_wait_cycle, halt_age_from_due, pad_dpad_exclusive, lorom_low_half, apu_wait_scaled, chip_irq_at_sync; pass 8: apu_dsp_ram_sync, ppu_field_at_sync; pass 9: apu_port_write_ahead; pass 10: ppu_obj_over_vblank, ppu_obj_over_layer, sa1_bwram_protect; pass 11: sa1_reset_regs, sa1_bwram_banks; pass 12: cart_ram_header; device-CPU step 2: sa1_catchup_edge)");
+      expect(none == md->nrows - (devs[di] == EM_DEV_SFX ? 1u : devs[di] == EM_DEV_SA1 ? 6u : devs[di] == EM_DEV_DMA ? 2u : devs[di] == EM_DEV_SCPU ? 5u : devs[di] == EM_DEV_PORT ? 5u : devs[di] == EM_DEV_APU ? 3u : devs[di] == EM_DEV_PPU ? 3u : 0u), "the backlog rows have no case yet; the rows added since have one (pass 6: dma.sets_mar, timeup_withdraws_sampled, sa1_irq_poll_at_last_cycle, sa1_vector_override_bank0_only, dma.preempts_wait_cycle, halt_age_from_due, pad_dpad_exclusive, lorom_low_half, apu_wait_scaled, chip_irq_at_sync; pass 8: apu_dsp_ram_sync, ppu_field_at_sync; pass 9: apu_port_write_ahead; pass 10: ppu_obj_over_vblank, ppu_obj_over_layer, sa1_bwram_protect; pass 11: sa1_reset_regs, sa1_bwram_banks; pass 12: cart_ram_header; device-CPU step 2: sa1_catchup_edge)");
       total += md->nrows;
     }
-    expect(total == sizeof k_backlog_scpu / sizeof k_backlog_scpu[0] + sizeof k_backlog_scpu2 / sizeof k_backlog_scpu2[0] + 2 + 2 + 9 + 7 + 2 + 14 + 17 + 3 + 2 + 1 + 4 && total == 107,
+    expect(total == sizeof k_backlog_scpu / sizeof k_backlog_scpu[0] + sizeof k_backlog_scpu2 / sizeof k_backlog_scpu2[0] + 2 + 2 + 9 + 7 + 2 + 14 + 17 + 3 + 2 + 1 + 4 + 1 && total == 108,
            "the header has the 66 frozen backlog rows (S-CPU 44, DMA 2, refresh 2, PPU 9, APU 7, SA-1 2), the 19 rows added since (pass 6, sa1_catchup_edge, pass 7, pass 8 x2, pass 9, pass 10 x3, pass 11 x2, pass 12, each with a case) and the 17 rows moved from the shape tables by em-neutral3b (dma.halt_triggers, ppu_counter, 15 FX3)");
     /* the mechanism: a new row without a case is a violation, with a case it is not, a backlog row with a case is a violation */
     static EmRowDef fake[3];
