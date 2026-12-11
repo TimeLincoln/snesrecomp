@@ -96,6 +96,7 @@ static void apu_timersTo(Apu* apu, uint8_t k) {
   if (apu_waitSelected(apu)) {
     until = 0;
     for (unsigned c = 0; c <= k && c < sizeof apu->spc->cycTick; c++) until += apu->spc->cycTick[c];
+    if (until && apu->waitScaled) until--;   /* the timers' phase is calibrated as `k` ticks before cycle k (a one-tick cycle); a longer cycle's own ticks beyond that one come before its access too */
   }
   for (int i = 0; i < 3; i++)
     while (apu->timerAhead[i] < until) { apu_timerStep(apu, i); apu->timerAhead[i]++; }
