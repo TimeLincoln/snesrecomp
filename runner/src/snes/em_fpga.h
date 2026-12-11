@@ -177,6 +177,8 @@ static const DevEmRule em_ppu_rules_fpga[] = {
     "fpga: SNES_MiSTer rtl/PPU.vhd:775-779: VRAM1/2_WRITE only while NO_BLANK = '0', whoever makes the write (HDMA included)"),
   EM_RULE_VALUE(PPU_R_FIELD_POWER, 1, "ppu_field_power",
     "fpga: the leaf's power-on field flag (the core's current one held; the power-on phase is not measured, inventory PPU-37)"),
+  EM_RULE_VALUE(PPU_R_FIELD_AT_SYNC, 0, "ppu_field_at_sync",
+    "fpga: the field flag flips at the field's first line (the leaf's own); held, not measured for this engine"),
   EM_RULE_VALUE(PPU_R_POWER_OAM_Y, 0, "ppu_power_oam_y",
     "fpga: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory SCPU-34)"),
   EM_RULE_VALUE(PPU_R_CGRAM_15BIT, 0, "ppu_cgram_15bit",

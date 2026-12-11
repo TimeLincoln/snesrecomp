@@ -135,6 +135,12 @@ uint8_t core_ppu_read(CorePpu *p, uint8_t adr, uint64_t t) {
   core_ppu_catch_up(p, t);
   CoreBeam b; core_ppu_beam_at(p, t, &b); set_ctx_beam(p, &b, t);
   if (adr == 0x37) { s_latching = p; s_latch_t = t + (uint64_t)dev_entry(p->ev, SCPU_E_SLHV_LATCH)->due; g_ppu_latch_position_hook = latch_hook; }
+  if (adr == 0x3f && p->field_at_sync && b.v + 1 == halt_shape_native_field_lines(p->lines, b.field, b.interlace) && t > b.line_start) {
+    p->ppu->evenFrame ^= 1;   /* ppu_field_at_sync: the PPU finishes the field's last line when the read synchronizes it, flipping its counter's field */
+    const uint8_t r = ppu_read(p->ppu, adr);
+    p->ppu->evenFrame ^= 1;
+    return r;
+  }
   return ppu_read(p->ppu, adr);
 }
 void core_ppu_latch(CorePpu *p, uint64_t t) {

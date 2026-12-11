@@ -215,6 +215,8 @@ static const DevEmRule em_ppu_rules_mesence[] = {
   EM_RULE_VALUE(PPU_R_FIELD_POWER, 1, "ppu_field_power",
     "mesence: the leaf's power-on field flag (the core's current one held; MesenCE's field starts 0 as bsnes' does: a value change "
     "held for the mesence branch)"),
+  EM_RULE_VALUE(PPU_R_FIELD_AT_SYNC, 0, "ppu_field_at_sync",
+    "mesence: the field flag flips at the field's first line (the leaf's own); held, not measured for this engine"),
   EM_RULE_VALUE(PPU_R_POWER_OAM_Y, 0, "ppu_power_oam_y",
     "mesence: the leaf's own (zero / cleared); held, the value is not measured for this engine (inventory SCPU-34)"),
   EM_RULE_VALUE(PPU_R_CGRAM_15BIT, 0, "ppu_cgram_15bit",

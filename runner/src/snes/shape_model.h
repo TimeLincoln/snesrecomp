@@ -148,6 +148,7 @@ typedef struct ShapeScpuPoints {
   /* the $213F bit 7 field flag of the power-on frame (and after a reset): the frame counter's field, which flips at each field's line 0. The leaf's own: 1 (it flips at
    * the power-on line 0 too); bsnes v115: 0 (the counter's field starts 0 and flips at the first vcounter wrap) */
   uint8_t ppu_field_power; const char *ppu_field_power_source;
+  uint8_t ppu_field_at_sync; const char *ppu_field_at_sync_source;   /* $213F bit 7 read after the start of the field's last line: the next field's flag (the PPU thread finishes the line when synchronized) */
   /* power-on contents (0 = the leaf's own: zero fill). ppu_power_oam_y: the Y byte every never-written OAM object reads back through $2138 (bsnes v115 $FF: objects[n].y - 1 of y = 0);
    * sram_power: the byte cartridge battery RAM holds before a save is loaded; apu_power_sp / apu_power_flg: the SPC700 stack pointer (bsnes $EF) and the DSP FLG register (bsnes $E0)
    * after power-on; reset_keeps_memories: 1 = a soft reset keeps VRAM / CGRAM / OAM and ARAM / DSP RAM (bsnes v115), 0 = the leaf's own (cleared) */

@@ -223,6 +223,10 @@ static const DevEmRule em_ppu_rules_bsnes[] = {
     "bsnes v115 ppu-fast/io.cpp:177 ORs the counter's field() into $213F bit 7; the field is 0 at power (ppu/counter/counter.hpp:37, "
     "counter-inline.hpp:78-83 reset via ppu-fast/ppu.cpp:179) and flips when vcounter wraps to 0 (:29-31), so the power-on frame reads "
     "0, the next 1 (the leaf's own power-on flip made it 1)"),
+  EM_RULE_VALUE(PPU_R_FIELD_AT_SYNC, 1, "ppu_field_at_sync",
+    "bsnes v115 ppu-fast/io.cpp:177 reads field() of the PPU's own counter; the PPU thread runs whole steps (ppu-fast/ppu.cpp main: the line's end for lines outside 1..239, "
+    "the render point then the end for lines 1..239) and a register read synchronizes it first (cpu/memory.cpp readBus -> synchronizePPU), so a $213F read after the start of the "
+    "field's last line sees the counter after that line's end, the next field's flag; case ppu_field_sync, sweep test_irqb f11"),
   EM_RULE_VALUE(PPU_R_POWER_OAM_Y, 255, "ppu_power_oam_y",
     "bsnes v115 ppu-fast/object.cpp:141 readObject returns objects[n].y - 1 and objects[] power up zero (ppu-fast/ppu.cpp power), so a "
     "never-written object's Y reads $FF"),

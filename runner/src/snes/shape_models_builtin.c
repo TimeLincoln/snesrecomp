@@ -159,6 +159,7 @@ static void beh_fill_model(ShapeModel *m, BehView *v) {
   U8(pp, PPU_R_POWER_INIDISP, ppu_power_inidisp);
   U8(pp, PPU_R_HDMA_VRAM_BLOCK, ppu_hdma_vram_block);
   U8(pp, PPU_R_FIELD_POWER, ppu_field_power);
+  U8(pp, PPU_R_FIELD_AT_SYNC, ppu_field_at_sync);
   U8(pp, PPU_R_POWER_OAM_Y, ppu_power_oam_y);
   U8(pp, PPU_R_CGRAM_15BIT, ppu_cgram_15bit);
   U8(pp, PPU_R_VRAM_READ_GATE, ppu_vram_read_gate);
