@@ -123,7 +123,7 @@ int main(void) {
   for (unsigned c = 0; c < NCASES; c++) {
     unsigned st = 0;
     for (unsigned j = 0; j < sizeof k_structural / sizeof k_structural[0]; j++) st += !strcmp(k_cases[c].probe, k_structural[j]);
-    CHECK(seen[c] == 1 || (seen[c] == 0 && st));
+    CHECK(seen[c] >= 1 || (seen[c] == 0 && st));   /* a case is named by a row; one case may serve rows of one mechanism (gsu_irq_poll: gsu_line_sync, gsu_line_at_poll) */
     run_case(c);
   }
   if (g_fail) { fprintf(stderr, "em_case_test: %d failures\n", g_fail); return 1; }
