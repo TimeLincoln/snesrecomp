@@ -9,7 +9,9 @@
  *      guest's input word in the session (HandleCommand no longer drops them);
  *   5. sound: tests/core/tone_rom.h's ROM (a 1001.25 Hz square wave through the S-DSP) with --capture-wav: the WAV holds the capture's
  *      frames for N host frames (HeadlessCapture_AudioFramesFor), it is not silent, and its tone is the ROM's (sign changes per second);
- *      with the audio device on (SDL's dummy driver: nothing reaches the speakers), the device consumed the session's samples. */
+ *      with the audio device on (SDL's dummy driver: nothing reaches the speakers), the device consumed the session's samples;
+ *   6. battery file (srm_rom.h's ROMs): the session loads the cartridge RAM from <save root>/save.srm (RtlSramFilePath, the old runner's name) after the
+ *      RAM is sized and power-filled, and writes it at exit, with the old runner's size handling (short file: prefix then the fill; long file: cut). */
 #include "desktop/host_main.c"
 #define CORE_VIDEO_TEST_SCENES_ONLY
 #define CORE_VIDEO_TEST_NO_STUBS
@@ -17,6 +19,7 @@
 #include "../core/video_test.c"
 #include "../core/input_rom.h"
 #include "../core/tone_rom.h"
+#include "srm_rom.h"
 
 static const SnesDesktopHostGame kTestGame = { .display_name = "new core session test" };
 static uint64_t pixels_hash(const void *p) { const uint8_t *b = p; uint64_t h = 0xcbf29ce484222325ull; for (size_t i = 0; i < (size_t)W * H * 4; i++) h = (h ^ b[i]) * 0x100000001b3ull; return h; }
@@ -108,6 +111,61 @@ static void test_input(void) {
   printf("new core session: input script, %u fields, %u records checked\n", r->frames, NIN - 1);
 }
 
+/* 6. the battery file: the old runner's name (RtlSramFilePath = <save root>/save.srm), load after the power-on fill, write at exit, size
+ * handling as RtlReadSram / RtlWriteSram (a short file fills a prefix, a long one is cut and the file is rewritten at the RAM's size) */
+static size_t file_size_of(const char *path, uint8_t *buf, size_t cap) {
+  FILE *f = fopen(path, "rb"); if (!f) return (size_t)-1;
+  size_t n = fread(buf, 1, cap, f); fclose(f); return n;
+}
+static int put_file(const char *path, const uint8_t *b, size_t n) { FILE *f = fopen(path, "wb"); if (!f) return 0; const size_t w = fwrite(b, 1, n, f); fclose(f); return w == n; }
+static void test_srm(void) {
+  char dir[] = "/tmp/new_core_srm_XXXXXX", wpath[] = "/tmp/new_core_srm_w_XXXXXX", rpath[] = "/tmp/new_core_srm_r_XXXXXX";
+  CHECK(mkdtemp(dir) != NULL);
+  uint8_t *wrom = srm_rom_make(0), *rrom = srm_rom_make(1);
+  int fd = mkstemp(wpath); CHECK(fd >= 0 && write(fd, wrom, SRM_ROM_SIZE) == SRM_ROM_SIZE); close(fd);
+  fd = mkstemp(rpath); CHECK(fd >= 0 && write(fd, rrom, SRM_ROM_SIZE) == SRM_ROM_SIZE); close(fd);
+  CHECK(RtlSetSaveBaseRoot(dir));
+  char file[RTL_SAVE_PATH_MAX]; RtlSramFilePath(file, sizeof file);
+  CHECK(strlen(file) > 8 && !strcmp(file + strlen(file) - 9, "/save.srm"));
+  static uint8_t buf[4096], seed[4096];
+  /* a. no file: the reader sees the power-on fill (bsnes model: sram_power $FF); the exit writes the whole RAM */
+  CHECK(file_size_of(file, buf, sizeof buf) == (size_t)-1);
+  CHECK(run_session(rpath, 4, NULL) == 0 && g_new_core_result.ok);
+  { unsigned bad = 0; for (unsigned i = 0; i < 256; i++) bad += g_new_core_result.wram[0x100 + i] != 0xff; CHECK(bad == 0); }
+  CHECK(file_size_of(file, buf, sizeof buf) == SRM_RAM_SIZE);
+  { unsigned bad = 0; for (unsigned i = 0; i < SRM_RAM_SIZE; i++) bad += buf[i] != 0xff; CHECK(bad == 0); }
+  /* b. the writer's RAM goes to the file at exit; a fresh instance (the reader) loads it */
+  remove(file);
+  CHECK(run_session(wpath, 4, NULL) == 0 && g_new_core_result.ok);
+  CHECK(file_size_of(file, buf, sizeof buf) == SRM_RAM_SIZE);
+  { unsigned bad = 0; for (unsigned i = 0; i < 256; i++) bad += buf[i] != (uint8_t)(i ^ 0xa5); for (unsigned i = 256; i < SRM_RAM_SIZE; i++) bad += buf[i] != 0xff; CHECK(bad == 0); }
+  CHECK(run_session(rpath, 4, NULL) == 0 && g_new_core_result.ok);
+  { unsigned bad = 0; for (unsigned i = 0; i < 256; i++) bad += g_new_core_result.wram[0x100 + i] != (uint8_t)(i ^ 0xa5); CHECK(bad == 0); }
+  /* c. a file the old runner wrote (RtlWriteSramImage: its writer, with the one-revision backup) loads the same */
+  for (unsigned i = 0; i < sizeof seed; i++) seed[i] = (uint8_t)(i * 7 + 3);
+  remove(file);
+  CHECK(RtlWriteSramImage(file, seed, SRM_RAM_SIZE));
+  CHECK(run_session(rpath, 4, NULL) == 0 && g_new_core_result.ok);
+  { unsigned bad = 0; for (unsigned i = 0; i < 256; i++) bad += g_new_core_result.wram[0x100 + i] != seed[i]; CHECK(bad == 0); }
+  /* d. a short file: its bytes, then the power-on fill; the exit rewrites the RAM at its full size */
+  CHECK(put_file(file, seed, 100));
+  CHECK(run_session(rpath, 4, NULL) == 0 && g_new_core_result.ok);
+  { unsigned bad = 0; for (unsigned i = 0; i < 100; i++) bad += g_new_core_result.wram[0x100 + i] != seed[i];
+    for (unsigned i = 100; i < 256; i++) bad += g_new_core_result.wram[0x100 + i] != 0xff; CHECK(bad == 0); }
+  CHECK(file_size_of(file, buf, sizeof buf) == SRM_RAM_SIZE && !memcmp(buf, seed, 100) && buf[100] == 0xff && buf[SRM_RAM_SIZE - 1] == 0xff);
+  /* e. a long file: cut at the RAM's size; the exit rewrites it at that size */
+  CHECK(put_file(file, seed, 4096));
+  CHECK(run_session(rpath, 4, NULL) == 0 && g_new_core_result.ok);
+  { unsigned bad = 0; for (unsigned i = 0; i < 256; i++) bad += g_new_core_result.wram[0x100 + i] != seed[i]; CHECK(bad == 0); }
+  CHECK(file_size_of(file, buf, sizeof buf) == SRM_RAM_SIZE && !memcmp(buf, seed, SRM_RAM_SIZE));
+  /* f. the old runner's own reader (RtlSramLoadBytes, what RtlReadSram runs) reads the new core's file the same way */
+  { static uint8_t back[SRM_RAM_SIZE]; memset(back, 0x5a, sizeof back); CHECK(RtlSramLoadBytes(back, sizeof back) && !memcmp(back, seed, SRM_RAM_SIZE)); }
+  printf("new core session: battery file: load after the fill, write at exit, short/long files, old writer and reader, checked\n");
+  RtlSetSaveBaseRoot("saves");
+  unlink(wpath); unlink(rpath); free(wrom); free(rrom);
+  remove(file); { char bak[RTL_SAVE_PATH_MAX + 8]; snprintf(bak, sizeof bak, "%s.bak", file); remove(bak); } rmdir(dir);
+}
+
 int main(void) {
   setenv("SDL_VIDEODRIVER", "offscreen", 1);
   setenv("SDL_AUDIODRIVER", "dummy", 1);
@@ -152,6 +210,7 @@ int main(void) {
   }
   rmdir(dir);
   test_input();
+  test_srm();
   test_sound();
   unlink(path);
   unlink("keybinds.ini");

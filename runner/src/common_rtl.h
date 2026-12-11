@@ -324,6 +324,10 @@ bool RtlUploadSpcImageFromDp(CpuState *cpu);
 bool RtlUploadSpcImageFromDpLive(CpuState *cpu);
 bool RtlRunFrame(uint32 inputs);
 void RtlReadSram();
+/* The battery file (RtlSramFilePath) read into / written from a caller-owned buffer: the same name, folder, size handling and backup as
+ * RtlReadSram / RtlWriteSram. Load: 1 when the file opened (a short file fills a prefix, a long one is cut). Store: 1 when replaced. */
+int RtlSramLoadBytes(uint8 *dst, size_t size);
+int RtlSramStoreBytes(const uint8 *bytes, size_t size);
 /* Returns 1 when the battery file was durably replaced, 0 on any failure
  * (the previous file is left in place). */
 int RtlWriteSram(void);

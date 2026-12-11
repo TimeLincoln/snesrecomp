@@ -464,6 +464,13 @@ struct Dsp *core_run_audio(CoreRunSession *ss) { return ss->a->apu->dsp; }
 struct CoreApu *core_run_apu(CoreRunSession *ss) { return ss->a; }
 struct CoreScpu *core_run_scpu(CoreRunSession *ss) { return ss->c; }
 struct CoreBoard *core_run_board(CoreRunSession *ss) { return ss->b; }
+uint8_t *core_run_cart_ram(CoreRunSession *ss, uint32_t *size) {
+  Cart *cart = ss->b->cart;
+  if (!s_failed && ss->w) core_sa1_bring(ss->w, core_log_clock(&ss->c->log));   /* BW-RAM writes the SA-1 still owes */
+  if (!cart || !cart->ram || cart->ramSize <= 0) { if (size) *size = 0; return NULL; }
+  if (size) *size = (uint32_t)cart->ramSize;
+  return cart->ram;
+}
 void core_run_set_audio_lock(CoreRunSession *ss, void (*lock)(int enter)) { ss->a->host_lock = lock; }
 
 void core_run_close(CoreRunSession *ss) {

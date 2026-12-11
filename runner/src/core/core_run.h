@@ -139,6 +139,9 @@ struct CoreApu *core_run_apu(CoreRunSession *s);
 /* The session's S-CPU participant and board (tests: the state after the reset entry, the registers and memory the run left). */
 struct CoreScpu *core_run_scpu(CoreRunSession *s);
 struct CoreBoard *core_run_board(CoreRunSession *s);
+/* The cartridge RAM (battery SRAM / SA-1 BW-RAM: cart->ram, as the old runner'''s g_sram) after the SA-1 is brought to the S-CPU'''s clock, between fields; NULL and size 0
+ * when the board has none. Valid until core_run_close. The host'''s battery file (host_main.c) loads it after open (after the sized, power-filled RAM) and stores it before close. */
+uint8_t *core_run_cart_ram(CoreRunSession *s, uint32_t *size);
 /* lock(1) before and lock(0) after each run of the APU leaf: the ring's producer side, as the old host's RtlApuLock/RtlApuUnlock (NULL: none). */
 void core_run_set_audio_lock(CoreRunSession *s, void (*lock)(int enter));
 /* End the run: the PPU and the APU caught up to the end clock, the hashes and host video stats into r; r->ok when no core_fail stopped it
