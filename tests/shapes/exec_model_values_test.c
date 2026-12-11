@@ -158,7 +158,7 @@ static const Row k_bsnes[] = {
   { "irq_lock", 1, "cpu/irq.cpp:34-51 nmitimenUpdate irqLock, :89-94 lastCycle" },
   { "inidisp_oam_reset", 1, "ppu-fast/io.cpp:196-198 (displayDisable && vcounter == vdisp: oamAddressReset)" },
   { "irq_short_end_due", -1, "cpu/irq.cpp:29 (hcounter(10) == 1360 never on the short line, cnt/counter-inline.hpp:55-58)" },
-  { "interlace_line", 128, "ppu/counter/counter-inline.hpp:20-23 (interlace taken at V = 128)" },
+  { "interlace_line", 0, "ppu/counter/counter-inline.hpp:20-23 (V = 128 reads ppu.interlace()) + ppu-fast/ppu.cpp:113 (display.interlace latched at the PPU's line 0): the bit at the field's start" },
   { "ppu_access_rule", 1, "ppu-fast/io.cpp:43-77 (OAM / CGRAM at the latches during display)" },
   { "ppu_power_inidisp", 0x80, "ppu-fast/ppu.cpp:193 (io = {}), ppu.hpp:80 displayDisable = 1" },
   { "apu_f1_drain", 1, "smp/io.cpp:113-122 ($F1 bits 4/5: synchronizeCPU, then clear)" },

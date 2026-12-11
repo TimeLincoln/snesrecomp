@@ -209,9 +209,10 @@ static const DevEmRule em_ppu_rules_bsnes[] = {
   EM_RULE_VALUE(PPU_R_INIDISP_OAM_RESET, 1, "inidisp_oam_reset",
     "bsnes v115 ppu-fast/io.cpp:196-198: INIDISP write with io.displayDisable (the old value) set and cpu.vcounter() == vdisp() calls "
     "oamAddressReset(); refs/bsnes-probes/P31"),
-  EM_RULE_VALUE(PPU_R_INTERLACE_LINE, 128, "interlace_line",
-    "bsnes v115 ppu/counter/counter-inline.hpp:20-23: time.interlace = ppu.interlace() when vcounter reaches 128; vperiod (+1 when "
-    "interlace && !field) and the short line (:55-58) follow it"),
+  EM_RULE_VALUE(PPU_R_INTERLACE_LINE, 0, "interlace_line",
+    "bsnes v115 ppu/counter/counter-inline.hpp:20-23: time.interlace = ppu.interlace() when vcounter reaches 128, and ppu.interlace() is the PPU's display.interlace, latched from io.interlace "
+    "at the PPU's line 0 (ppu-fast/ppu.cpp:113, ppu/main.cpp:11; a $2133 write synchronizes the PPU first, ppu-fast/io.cpp:193), so the bit the field's length (vperiod +1 when interlace && !field) "
+    "and the short line (:55-58) follow is the one at the field's start; a write after line 0 acts from the next field (sweep demo_irq field 21; was 128: the live bit)"),
   EM_RULE_VALUE(PPU_R_ACCESS_RULE, 1, "ppu_access_rule",
     "bsnes v115 ppu-fast/io.cpp:43-77: display on, V < vdisp: OAM read at latch.oamAddress, OAM write to $0218; display on, 0 < V < "
     "vdisp, 88 <= H < 1096: CGRAM at latch.cgramAddress; neither latch is ever set (ppu.hpp:60-61): 0"),
