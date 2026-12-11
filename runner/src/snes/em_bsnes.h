@@ -315,6 +315,12 @@ static const DevEmRule em_sfx_rules_bsnes[] = {
     "bsnes v115 sfc/coprocessor/superfx/timing.cpp:1-19 SuperFX::step (clock += clocks * cpu.frequency; synchronizeCPU() hands over to the S-CPU when clock >= 0, inside the step) and cpu/timing.cpp:19-33,cpu/cpu.cpp:21-25 "
     "(the S-CPU resumes the processor while its clock is below zero, at every S-CPU step): every step of an instruction yields, the code after the step runs when the S-CPU next resumes it; at the S-CPU's "
     "synchronization t the effects of the steps that ended before t are seen (probe tests/core/em_cases/gsu_step_cut: R1 and SFR read at 256 phases of a running loop)"),
+  EM_RULE_VALUE(GSU_R_LINE_SYNC, 1, "gsu_line_sync",
+    "bsnes v115 sfc/cpu/timing.cpp CPU::scanline() (called at hcounter 0) calls synchronizeCoprocessors(), and cpu/irq.cpp lastCycle() polls r.irq before the last cycle: the processor is also run at every scanline start, "
+    "so a STOP whose step falls between the last bus synchronization and the poll is seen up to that scanline start (probe tests/core/em_cases/gsu_irq_poll: 256 trials of a start, a counting loop and the IRQ entry, 12 fields)"),
+  EM_RULE_VALUE(GSU_R_LINE_AT_POLL, 1, "gsu_line_at_poll",
+    "bsnes v115 sfc/cpu/irq.cpp lastCycle() reads r.irq (set by the processor's STOP, superfx/instructions.cpp) in the poll before an instruction's last cycle; processor/wdc65816/memory.cpp idleIRQ() then turns that cycle into a bus read "
+    "(interruptPending), and an SEI/CLI is tested with the I flag from before it changes: the line decides the instruction's own variant and sample (probe tests/core/em_cases/gsu_irq_poll: INC A loop, entries after 8-clock reads, a CLI before the line)"),
 };
 static const DevExecUnit em_sfx_unit_bsnes = { EM_DEV_SFX, "bsnes", NULL, em_sfx_rules_bsnes, sizeof em_sfx_rules_bsnes / sizeof em_sfx_rules_bsnes[0], NULL, 0, NULL };
 static const DevExecUnit em_sa1_unit_bsnes = { EM_DEV_SA1, "bsnes", NULL, em_sa1_rules_bsnes, sizeof em_sa1_rules_bsnes / sizeof em_sa1_rules_bsnes[0], NULL, 0, NULL };

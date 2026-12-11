@@ -77,6 +77,8 @@ typedef struct CoreScpu {
   /* optional (a board): around the access clock's walk, begin (1) saves the owner's state and the scheduler and turns bus effects off, end (0)
    * puts them back; the walk then applies the halts it places, so their lengths are publication's */
   void (*dry_hook)(void *ctx, int begin); void *dry_ctx;   /* after an interrupt entry unit is published (cls: S65_CLS_IRQ / _NMI): a level line still up re-raises */
+  int (*chip_line_peek)(void *ctx, uint64_t limit, uint64_t *due);   /* the chip's line raised by `limit` and not yet consumed (the chip brought up to limit); 0 none */
+  uint8_t chip_peek; uint64_t chip_peek_due;   /* for the unit being published: the line is up at the instruction's own poll (the idleIRQ variant takes it) */
   uint64_t (*chip_line_at)(void *ctx, uint64_t t); void *chip_line_ctx;   /* a chip the S-CPU is also synchronized with at every scanline start (the row gsu_line_sync): the start of the scanline holding t; NULL: no such chip */
   /* the board: another device's interaction rules read the S-CPU's cycles (an SA-1: its contention reads the S-CPU's addresses). Blocks the compiled
    * tier runs merged then keep a current-block record and publish its cycles (spec 6.15, core_block_record.h), and an access for which

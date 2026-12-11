@@ -64,6 +64,8 @@ void core_gsu_cpu_write(CoreGsu *w, uint32_t a24, uint8_t v, uint64_t t);
 int core_gsu_cpu_peek(CoreGsu *w, uint32_t a24, uint8_t *out);   /* no side effects; 0 where nothing can be given (registers) */
 uint64_t core_gsu_catch_up(CoreGsu *w, uint64_t target);
 void core_gsu_bring(CoreGsu *w, uint64_t t);
+/* the line raised by `limit` and not yet consumed by the S-CPU (the processor brought up to limit first): 1 and the raise's time, else 0 */
+int core_gsu_line_peek(CoreGsu *w, uint64_t limit, uint64_t *due);
 static inline uint64_t core_gsu_clock(const CoreGsu *w) { return core_log_clock(&w->log); }
 extern const QmParticipantOps core_gsu_ops;
 #endif
