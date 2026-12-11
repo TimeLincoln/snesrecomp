@@ -230,7 +230,7 @@ static unsigned wrap_start(void *ctx, bool general) {
   const uint64_t ustart = apu_spc_cycle_master(a->ref, c0);
   const uint64_t ann = QM_EVENT_BIT(QM_EVENT_ANNOUNCE);
   const CoreDevStepRows rows = { QM_ANY_EVENT, ann, QM_EDGE_MEMBER_END, 0u };
-  if (a->nunit == CORE_APU_UNITS) core_fail("APU: the SPC's clock leads the log by more than the unit list holds");
+  if (a->nunit == CORE_APU_UNITS) publish_pending(a, UINT64_MAX);   /* the leaf was run on its own (apu_runCycles outside a catch-up): the units go into the log whole, the log past the last target */
   CoreDevUnit *su = &a->unit[(a->head + a->nunit) % CORE_APU_UNITS];
   core_dev_unit_build_steps(su, &s_unit_ops, QM_UNIT_INSN, QM_PART_APU, ustart, &a->part, QM_SHAPE_INSN, op, taken ? SPC_X_TAKEN : 0u, pred, plen, n, &rows);
   su->owner = a;
