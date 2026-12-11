@@ -28,6 +28,7 @@ typedef struct CoreSched {
   unsigned npend;
   QmEvent *(*before)(void *ctx, const QmEvent *ev);   /* optional (the board): the pending event the model runs before ev at its edge (qm_unit.h QmEventSource.before) */
   void *before_ctx;
+  uint64_t link_limit;              /* a service delivers a linked chip's entries for the S-CPU only up to here (the poll rule chip_irq_at_sync, set by the S-CPU step); UINT64_MAX: up to now */
   uint64_t next;                    /* THE next-event value: min(member next events, pend[0]->due); ANNOUNCE_NEVER when none */
   uint64_t services, services_idle; /* statistics (not state): core_sched_service calls, and those where no member was due and no event was pending by now */
 } CoreSched;

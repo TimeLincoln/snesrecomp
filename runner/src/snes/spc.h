@@ -51,6 +51,9 @@ struct Spc {
   /* Timer ticks of each cycle of the running opcode under wait states (host scratch, not serialized): a timer access
    * on cycle k sees the ticks of cycles 0..k (apu.c apu_timersTo). */
   uint8_t cycTick[16];
+  /* With wait states selected and the execution model's apu_wait_scaled: the SPC cycle (from the opcode's first) the access in progress lands on as a write or
+   * a $F3 access (the last cycle of its wait) and as a $F4-$F7 read (the middle of its wait). Host scratch, not serialized (apu.c apu_writeOff / apu_readOff). */
+  uint16_t writeOff, readOff;
 };
 
 Spc* spc_init(Apu* apu);

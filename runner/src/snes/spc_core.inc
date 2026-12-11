@@ -94,15 +94,18 @@ SPC_FN uint8_t spc_read(Spc* spc, uint16_t adr) {
   if (!spc->dry) spc_busLog(spc->busIdx - 1, cycle, adr, 0, 0);
 #endif
   if (spc->dry) {
+    const bool scaled = spc->apu->waitScaled && apu_waitStates(spc->apu);
+    if (scaled) spc_accountAccess(spc, adr, cycle);
     if (adr >= 0xf4 && adr <= 0xf7) {
-      if ((int)cycle > spc->dryLastPort) spc->dryLastPort = (int8_t)cycle;
+      const int at = scaled ? spc->readOff : cycle;
+      if (at > spc->dryLastPort) spc->dryLastPort = (int8_t)(at > 126 ? 126 : at);
       return spc->apu->inPorts[adr - 0xf4];
     }
     if (adr >= 0xfd && adr <= 0xff) return 0;  /* timer reads clear the counter */
     return apu_cpuRead(spc->apu, adr);  /* plain memory: no side effect */
   }
   spc->accessCycle = cycle;
-  if (__builtin_expect(apu_waitStates(spc->apu), 0)) spc_accountAccess(spc, adr);
+  if (__builtin_expect(apu_waitStates(spc->apu), 0)) spc_accountAccess(spc, adr, cycle);
   return apu_cpuRead(spc->apu, adr);
 }
 
@@ -112,10 +115,13 @@ SPC_FN void spc_write(Spc* spc, uint16_t adr, uint8_t val) {
   if (!spc->dry) spc_busLog(spc->busIdx - 1, spc->accessCycle, adr, 1, val);
 #endif
   if (spc->dry) {
-    if (adr >= 0xf4 && adr <= 0xf7 && (int)spc->accessCycle > spc->dryLastPort) spc->dryLastPort = (int8_t)spc->accessCycle;
+    const bool scaled = spc->apu->waitScaled && apu_waitStates(spc->apu);
+    if (scaled) spc_accountAccess(spc, adr, spc->accessCycle);
+    const int at = scaled ? spc->writeOff : spc->accessCycle;
+    if (adr >= 0xf4 && adr <= 0xf7 && at > spc->dryLastPort) spc->dryLastPort = (int8_t)(at > 126 ? 126 : at);
     return;
   }
-  if (__builtin_expect(apu_waitStates(spc->apu), 0)) spc_accountAccess(spc, adr);
+  if (__builtin_expect(apu_waitStates(spc->apu), 0)) spc_accountAccess(spc, adr, spc->accessCycle);
   apu_cpuWrite(spc->apu, adr, val);
 }
 #else
@@ -211,7 +217,7 @@ SPC_FN int spc_run(Spc* spc) {
   }
 #if SPC_GENERAL
   /* With wait states selected the cost is accounted per access. */
-  if (__builtin_expect(apu_waitStates(spc->apu), 0)) return spc_waitOpcodeCost(spc);
+  if (__builtin_expect(apu_waitStates(spc->apu) || (spc->costAcc && spc->apu->waitScaled), 0)) return spc_waitOpcodeCost(spc);   /* an opcode that ended the wait states has the cost of the accesses it made under them */
 #endif
   /* No wait state: the cost fields are already zero (apu_cpuWrite clears them when TEST drops its wait states). The fast
    * variant has no test here: a TEST write set cyclesUsed itself (spc_write, the delegated opcodes below). */

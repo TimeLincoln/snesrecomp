@@ -1228,14 +1228,19 @@ static void board_write_k(CoreBoard *b, uint32_t a, uint8_t v, unsigned kind, ui
   cart_write(b->cart, (uint8_t)(a >> 16), (uint16_t)a, v);
 }
 static void board_write(void *ctx, uint32_t a, uint8_t v) { board_write_k(ctx, a, v, CORE_WK_CPU, 0); }
-/* No side effects: memory only; I/O is never peeked. */
+/* No side effects: memory only; the one I/O peeked is the APU port window ($2140-$217f, mirrored every 4), which the S-CPU may execute from (bsnes reads it as any
+ * access): the instruction's decode reads the byte as of the fetch's sample clock, the clock the access itself is then made at. Other I/O is never peeked. */
 static bool board_peek(void *ctx, uint32_t a, uint8_t *out) {
   CoreBoard *b = ctx;
   a &= 0xffffffu;
   const int w = wram_offset(a);
   if (w >= 0) { *out = b->wram[w]; return true; }
   if (b->sa1 && core_sa1_space(a)) return core_sa1_cpu_peek(b->sa1, a, out) != 0;
-  if (is_io(a)) return false;
+  if (is_io(a)) {
+    if (!(b->apu && b->ppu && b->scpu && (a & 0xffffu) >= 0x2140u && (a & 0xffffu) < 0x2180u && (a >> 16 & 0x7fu) < 0x40u)) return false;
+    *out = core_apu_read_port(b->apu, a & 3u, read_clock(b, a));
+    return true;
+  }
   const uint8_t bank = (uint8_t)(a >> 16); const uint16_t adr = (uint16_t)a;
   *out = cart_drives(b->cart, bank, adr) ? cart_read(b->cart, bank, adr) : b->mdr;
   return true;
@@ -1263,6 +1268,7 @@ void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
     const ShapeScpuPoints *x = xp(b);
     memset(b->dma, x->power_dma, sizeof b->dma); b->alu.wrmpya = x->power_wrmpya; b->alu.wrdiva = x->power_wrdiva;
     if (b->ppu) { b->ppu->inidisp_oam_reset = x->inidisp_oam_reset; b->ppu->interlace_line = x->interlace_line; b->ppu->access_rule = x->ppu_access_rule; b->ppu->hdma_vram_block = x->ppu_hdma_vram_block; b->ppu->vram_read_gate = x->ppu_vram_read_gate; b->ppu->power_inidisp = x->ppu_power_inidisp; b->ppu->ppu->inidisp |= x->ppu_power_inidisp; b->ppu->field_power = x->ppu_field_power; b->ppu->ppu->evenFrame = x->ppu_field_power; b->ppu->keep_memories = x->reset_keeps_memories; b->ppu->cgram_15bit = x->ppu_cgram_15bit; ppu_power_oam(b->ppu->ppu, x->ppu_power_oam_y); }
+    if (b->cart && b->cart->loromLowHalfOpen != !x->lorom_low_half) { b->cart->loromLowHalfOpen = !x->lorom_low_half; cart_rom_pages_rebuild(b->cart); }   /* SCPU-34: the board's ROM map */
     if (x->sram_power && b->cart && b->cart->ram) memset(b->cart->ram, x->sram_power, b->cart->ramSize);   /* MEM-01: before any save is loaded */
   }
   if (c) { c->fast = b->memsel; b->ev = scpu_event_table_model(shape_ref_parse(c->model->name, SHAPE_REF_BSNES)); }
