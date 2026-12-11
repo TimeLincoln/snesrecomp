@@ -121,8 +121,8 @@ static void test_insn_cycles(const char *model) {
   for (unsigned i = 0; i < 6; i++) {
     core_scpu_step(&a->r.s, &a->r.s.member[0], &a->r.c);
     uint32_t addr[CORE_SCPU_MAX_CYCLES]; uint8_t fast[CORE_SCPU_MAX_CYCLES], type[CORE_SCPU_MAX_CYCLES];
-    for (uint32_t k = 0; k < a->r.c.nrec; k++) { addr[k] = a->r.c.rec[k].addr; fast[k] = a->r.c.rec[k].fast; type[k] = a->r.c.rec[k].type; }
-    const uint32_t key = a->r.c.last_key; const unsigned extras = a->r.c.last_extras, n = a->r.c.nrec;
+    for (uint32_t k = 0; k < a->r.c.rec.n; k++) { addr[k] = a->r.c.rec.cyc[k].addr; fast[k] = a->r.c.rec.cyc[k].fast; type[k] = a->r.c.rec.cyc[k].type; }
+    const uint32_t key = a->r.c.last_key; const unsigned extras = a->r.c.last_extras, n = a->r.c.rec.n;
     interp816_runOpcode(b->r.c.cpu); interp816_runOpcode(c->r.c.cpu);
     CHECK(core_bridge_publish_insn_cycles(&b->r.br, key, extras, type, addr, fast, n) == core_log_clock(&a->r.c.log));
     core_bridge_publish_insn(&c->r.br, key, extras, addr, n);   /* today's publish_insn: types from the shape, MEMSEL at publication */

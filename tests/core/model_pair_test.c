@@ -47,12 +47,12 @@ static void test_rig(const char *model) {
     core_scpu_step(&s, &s.member[0], &c);
     const S65Shape *sh = shape65_lookup(c.table, S65_KEY(op, mode, S65_CLS_INSN, 0), extras);
     CHECK(sh != NULL); if (!sh) break;
-    int same = sh->sh.n == c.nrec;
-    for (unsigned k = 0; same && k < c.nrec; k++) same = c.rec[k].type == core_scpu_kind_type(sh->sh.c[k].kind);
-    for (unsigned k = 0; k < c.nrec; k++) writes += c.rec[k].type == CORE_ACC_WRITE;
+    int same = sh->sh.n == c.rec.n;
+    for (unsigned k = 0; same && k < c.rec.n; k++) same = c.rec.cyc[k].type == core_scpu_kind_type(sh->sh.c[k].kind);
+    for (unsigned k = 0; k < c.rec.n; k++) writes += c.rec.cyc[k].type == CORE_ACC_WRITE;
     if (!same && bad++ < 2) {
       fprintf(stderr, "  [%s] opcode %02x mode %u: recorded", model, op, mode);
-      for (unsigned k = 0; k < c.nrec; k++) fprintf(stderr, " %u", c.rec[k].type);
+      for (unsigned k = 0; k < c.rec.n; k++) fprintf(stderr, " %u", c.rec.cyc[k].type);
       fprintf(stderr, "; table");
       for (unsigned k = 0; k < sh->sh.n; k++) fprintf(stderr, " %u", core_scpu_kind_type(sh->sh.c[k].kind));
       fprintf(stderr, "\n");

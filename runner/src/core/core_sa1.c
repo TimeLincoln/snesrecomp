@@ -290,10 +290,6 @@ static uint64_t access_end(const CoreSa1 *w, unsigned k) {
   return t;
 }
 static uint64_t access_start(const CoreSa1 *w, unsigned k) { return k ? access_end(w, k - 1) : w->step_start; }
-static void rec_add(CoreSa1 *w, uint8_t type, uint32_t addr) {
-  if (w->nrec < CORE_SA1_MAX_CYCLES + 8) { w->rec[w->nrec].type = type; w->rec[w->nrec].addr = addr; }
-  w->nrec++;
-}
 static int samples_i_before(uint8_t op);
 /* sa1_irq_poll_at_last_cycle: bsnes lastCycle() polls before the instruction's last cycle, so a write of the S-CPU landing after that cycle's start is not seen (the write may be
  * applied ahead of the SA-1's clock: the state before it is kept) */
@@ -302,71 +298,40 @@ static void early_poll(CoreSa1 *w, unsigned k) {
   const unsigned ii = samples_i_before(w->cur_op) ? w->cur_ibefore : w->cpu->i;
   w->early_poll = w->pre_time > access_start(w, k) ? sa1_dev_poll_from(w->pre_state, ii) : sa1_dev_poll(w->sa1, ii);
 }
+/* the shared recording bus (core_dev_cpu.h) with this device's access hook: the poll before the instruction's last cycle, the S-CPU's writes by the
+ * access's clock, the device clock stamped with the cycle's end */
+static void sa1_hook(void *owner, unsigned k, uint8_t type) {
+  CoreSa1 *w = owner;
+  early_poll(w, k);
+  if (type == CORE_ACC_IDLE) return;
+  deliver(w, access_end(w, k));          /* the S-CPU's writes by the access's clock are seen */
+  sa1_dev_set_clock(w->sa1, access_end(w, k));   /* a register write is stamped with its cycle's end (the clock a DMA starts at, a line change is announced at) */
+}
+static uint8_t io_read(void *ctx, uint32_t a) { return sa1_dev_read(ctx, a); }
+static void io_write(void *ctx, uint32_t a, uint8_t v) { sa1_dev_write(ctx, a, v); }
 static uint8_t rec_read(void *mem, uint32_t a) {
   CoreSa1 *w = mem;
   a &= 0xffffffu;
   if (!w->stepping) return sa1_dev_read(w->sa1, a);
-  if (w->in_entry && w->nrec >= w->npred) { w->unrecorded++; return sa1_dev_read(w->sa1, a); }   /* a read the behavior makes no cycle of (bsnes: the entry's vector) */
-  const unsigned k = w->nrec;
-  rec_add(w, CORE_ACC_READ, a);
-  if (w->in_entry && k == 0) return 0;   /* the entry's read of PC: no value taken, no effect (interp816 drops it) */
-  early_poll(w, k);
-  deliver(w, access_end(w, k));          /* the S-CPU's writes by the access's clock are seen */
-  sa1_dev_set_clock(w->sa1, access_end(w, k));
-  return sa1_dev_read(w->sa1, a);
+  if (w->in_entry && w->rec.n >= w->npred) { w->unrecorded++; return sa1_dev_read(w->sa1, a); }   /* a read the behavior makes no cycle of (bsnes: the entry's vector) */
+  if (w->in_entry && w->rec.n == 0) { core_dev_rec_add(&w->rec, CORE_ACC_READ, a); return 0; }   /* the entry's read of PC: no value taken, no effect (interp816 drops it) */
+  return core_dev_rec_read(&w->rec, a);
 }
 static void rec_write(void *mem, uint32_t a, uint8_t v) {
   CoreSa1 *w = mem;
-  a &= 0xffffffu;
-  if (!w->stepping) { sa1_dev_write(w->sa1, a, v); return; }
-  const unsigned k = w->nrec;
-  rec_add(w, CORE_ACC_WRITE, a);
-  early_poll(w, k);
-  deliver(w, access_end(w, k));
-  sa1_dev_set_clock(w->sa1, access_end(w, k));   /* a register write is stamped with its cycle's end (the clock a DMA starts at, a line change is announced at) */
-  sa1_dev_write(w->sa1, a, v);
+  if (!w->stepping) { sa1_dev_write(w->sa1, a & 0xffffffu, v); return; }
+  core_dev_rec_write(&w->rec, a, v);
 }
-static void rec_idle(void *mem) { CoreSa1 *w = mem; if (w->stepping) { early_poll(w, w->nrec); rec_add(w, CORE_ACC_IDLE, 0); } }
+static void rec_idle(void *mem) { CoreSa1 *w = mem; if (w->stepping) core_dev_rec_idle(&w->rec); }
 static bool rec_peek(void *ctx, uint32_t a, uint8_t *out) { const CoreSa1 *w = ctx; return sa1_dev_peek(w->sa1, a, out); }
 
-/* ---- the unit: kind data is the cycle list; edges: the step rows over the real lengths ---- */
-static void unit_piece(QmUnit *u, QmSink *sink, uint64_t from, uint64_t to, uint64_t at) {
-  const CoreSa1Unit *su = (const CoreSa1Unit *)u;
-  uint64_t b = 0;
-  for (uint32_t k = 0; k < su->ncyc; k++) {
-    const uint64_t e = b + su->cyc[k].len, lo = from > b ? from : b, hi = to < e ? to : e;
-    if (lo < hi) {
-      QmEntry en = { at + (lo - from), hi - lo, lo, k, su->cyc[k].addr, u->base.kind, u->base.producer, su->cyc[k].type };
-      qm_sink_append(sink, &en);
-    }
-    b = e;
-  }
-  u->resume_pos = (uint32_t)to;
-}
-static const QmEdge *unit_edges(const QmUnit *u, unsigned *n) { const CoreSa1Unit *su = (const CoreSa1Unit *)u; *n = su->nedge; return su->edge; }
+/* ---- the unit: the shared one (core_dev_cpu.h); the step rows (sa1_insn_shapes.h): the instruction start takes every event, every later cycle start none ---- */
 static QmUnitOps s_unit_ops;
-static void unit_ops_init(void) {
-  if (s_unit_ops.piece) return;
-  s_unit_ops = qm_unit_default_ops;
-  s_unit_ops.piece = unit_piece;
-  s_unit_ops.edges = unit_edges;
-}
+static void unit_ops_init(void) { if (!s_unit_ops.piece) core_dev_unit_ops_init(&s_unit_ops); }
 static void publish(CoreSa1 *w, QmKind kind, QmShapeClass cls, uint32_t key, unsigned extras) {
+  static const CoreDevStepRows rows = { QM_ANY_EVENT, 0u, QM_EDGE_MEMBER_END, 0u };
   CoreSa1Unit *u = &w->unit;
-  memset(u, 0, sizeof *u);
-  uint64_t total = 0;
-  for (unsigned i = 0; i < w->npred; i++) {
-    u->cyc[i].type = w->pred[i].type; u->cyc[i].addr = w->pred[i].addr; u->cyc[i].len = w->plen[i];
-    /* the step rows (sa1_insn_shapes.h): the instruction start takes every event, every later cycle start none */
-    u->edge[i] = (QmEdge){ (uint32_t)total, i ? 0u : QM_ANY_EVENT, 0u, i ? 0u : QM_EDGE_MEMBER_END };
-    total += w->plen[i];
-  }
-  u->ncyc = w->npred; u->nedge = w->npred ? w->npred : 1u;
-  if (!w->npred) u->edge[0] = (QmEdge){ 0, QM_ANY_EVENT, 0u, QM_EDGE_MEMBER_END };
-  qm_unit_init(&u->insn.unit, &s_unit_ops, kind, QM_PART_SA1, core_log_clock(&w->log), total);
-  qm_unit_bind_device(&u->insn.unit, &w->part, cls, key);
-  u->insn.unit.shape_extras = extras;
-  u->insn.reps = 1;
+  core_dev_unit_build_steps(u, &s_unit_ops, kind, QM_PART_SA1, core_log_clock(&w->log), &w->part, cls, key, extras, w->pred, w->plen, w->npred, &rows);
   core_publish_unit(&w->sched, &w->sched.member[0], &u->insn.unit);
 }
 static void publish_idle(CoreSa1 *w, uint64_t clocks) {
@@ -513,7 +478,7 @@ static int step(CoreSa1 *w, uint64_t limit) {
   /* 2. run it on the recording bus; every access at its clock */
   const int i_before = c->i;
   const uint32_t pc0 = ((uint32_t)c->k << 16) | c->pc;
-  w->step_start = now; w->nrec = 0; w->unrecorded = 0; w->stepping = 1; w->early_poll = -1; w->cur_op = entry ? 0 : (uint8_t)(key & 0xff); w->cur_ibefore = (uint8_t)i_before;
+  w->step_start = now; w->rec.n = 0; w->unrecorded = 0; w->stepping = 1; w->early_poll = -1; w->cur_op = entry ? 0 : (uint8_t)(key & 0xff); w->cur_ibefore = (uint8_t)i_before;
   interp816_runOpcode(c);
   w->stepping = 0;
   int ok;
@@ -522,19 +487,17 @@ static int step(CoreSa1 *w, uint64_t limit) {
      * agree; the internal cycles are the table's (as core_scpu's wait). */
     unsigned a = 0, b = 0;
     for (unsigned i = 0; i < w->npred; i++) a += w->pred[i].type != CORE_ACC_IDLE;
-    for (unsigned i = 0; i < w->nrec && i < CORE_SA1_MAX_CYCLES + 8; i++) b += w->rec[i].type != CORE_ACC_IDLE;
-    ok = a == b && w->nrec && w->rec[0].type == w->pred[0].type && w->rec[0].addr == w->pred[0].addr && w->unrecorded == 0;
+    for (unsigned i = 0; i < w->rec.n && i < CORE_DEV_REC_MAX; i++) b += w->rec.cyc[i].type != CORE_ACC_IDLE;
+    ok = a == b && w->rec.n && w->rec.cyc[0].type == w->pred[0].type && w->rec.cyc[0].addr == w->pred[0].addr && w->unrecorded == 0;
   } else {
-    ok = w->nrec == w->npred && w->unrecorded == (entry && w->behavior == SHAPE_REF_BSNES ? 2u : 0u);
-    for (unsigned i = 0; ok && i < w->npred; i++) ok = w->rec[i].type == w->pred[i].type && (w->pred[i].type == CORE_ACC_IDLE || w->rec[i].addr == w->pred[i].addr);
+    ok = w->unrecorded == (entry && w->behavior == SHAPE_REF_BSNES ? 2u : 0u) && core_dev_rec_matches(&w->rec, w->pred, w->npred);
   }
   if (!ok) {
     w->mismatches++;
-    unsigned k = 0;
-    while (k < w->npred && k < w->nrec && w->rec[k].type == w->pred[k].type && (w->pred[k].type == CORE_ACC_IDLE || w->rec[k].addr == w->pred[k].addr)) k++;
+    const unsigned k = core_dev_rec_first_diff(&w->rec, w->pred, w->npred);
     char m[224];
     snprintf(m, sizeof m, "SA-1: the accesses of the instruction at %06x differ from its prediction (%u recorded, %u predicted; cycle %u: recorded %u/%06x, predicted %u/%06x)",
-             pc0, w->nrec, w->npred, k, k < w->nrec ? w->rec[k].type : 0u, k < w->nrec ? w->rec[k].addr : 0u, k < w->npred ? w->pred[k].type : 0u, k < w->npred ? w->pred[k].addr : 0u);
+             pc0, w->rec.n, w->npred, k, k < w->rec.n ? w->rec.cyc[k].type : 0u, k < w->rec.n ? w->rec.cyc[k].addr : 0u, k < w->npred ? w->pred[k].type : 0u, k < w->npred ? w->pred[k].addr : 0u);
     core_fail(m);
   }
   const uint32_t pc = ((uint32_t)c->k << 16) | c->pc;
@@ -575,21 +538,16 @@ static void post_lines(CoreSa1 *w) {
   if (posted && w->cpu_sched) core_sched_pull(w->cpu_sched, w->posted);
 }
 
-/* run whole instructions up to `target`, never past the S-CPU's published frontier (spec 4.6) */
-static void run_to(CoreSa1 *w, uint64_t target) {
-  for (;;) {
-    /* the S-CPU's cycles up to the target (more cannot matter to an instruction that ends by it); a full buffer: run to its last cycle, trim, go on */
-    const int full = feed_until(w, target);
-    uint64_t limit = target < w->fed ? target : w->fed;
-    if (full && w->nsc && w->sc[w->nsc - 1].start < limit) limit = w->sc[w->nsc - 1].start;
-    const uint64_t before = core_log_clock(&w->log);
-    while (core_log_clock(&w->log) < limit && step(w, limit)) {}
-    const unsigned had = w->nsc;
-    sc_trim(w);
-    if (!full) break;
-    if (w->nsc == had && core_log_clock(&w->log) == before) { core_fail("SA-1: the S-CPU's cycles outrun the SA-1 (the wrapper's buffer is full)"); break; }
-  }
-}
+/* run whole instructions up to `target`, never past the S-CPU's published frontier (spec 4.6): the shared catch-up loop over this device's feed, step and trim */
+static int dop_feed(void *d, uint64_t target) { return feed_until(d, target); }
+static uint64_t dop_frontier(void *d) { return ((CoreSa1 *)d)->fed; }
+static uint64_t dop_clock(void *d) { return core_log_clock(&((CoreSa1 *)d)->log); }
+static int dop_step(void *d, uint64_t limit) { return step(d, limit); }
+static int dop_last_start(void *d, uint64_t *start) { const CoreSa1 *w = d; if (!w->nsc) return 0; *start = w->sc[w->nsc - 1].start; return 1; }
+static unsigned dop_held(void *d) { return ((CoreSa1 *)d)->nsc; }
+static void dop_trim(void *d) { sc_trim(d); }
+static const CoreDevCpuOps k_dev_ops = { "SA-1: the S-CPU's cycles outrun the SA-1 (the wrapper's buffer is full)", dop_feed, dop_frontier, dop_clock, dop_step, dop_last_start, dop_held, dop_trim };
+static void run_to(CoreSa1 *w, uint64_t target) { core_dev_cpu_run_to(w, &k_dev_ops, target); }
 /* the S-CPU's quiet horizon of the line: none while the S-CPU's IRQ from the SA-1 is off or the SA-1 is held; now while it is up; else unknown */
 static uint64_t horizon(const CoreSa1 *w, uint64_t end) {
   if (!sa1_cpu_irq_enabled(w->sa1) || sa1_dev_held(w->sa1)) return ANNOUNCE_NEVER;
@@ -703,6 +661,8 @@ int core_sa1_init_pair(CoreSa1 *w, Sa1 *sa1, CoreLog *cpu_log, const ShapeModel 
   w->poll_last = shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_irq_poll_at_last_cycle;
   sa1_dev_set_iram_protect(sa1, shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_iram_protect);   /* the behavior axis' model's rule */
   w->cpu = sa1_dev_cpu(sa1);
+  w->io = (CoreBus){ sa1, io_read, io_write, NULL };
+  w->rec.io = &w->io; w->rec.owner = w; w->rec.hook = sa1_hook; w->rec.hook_idle = 1;
   w->cpu->mem = w; w->cpu->read = rec_read; w->cpu->write = rec_write; w->cpu->idle = rec_idle;
   w->cpu->read_word = NULL; w->cpu->write_word = NULL;
   sa1_set_link(sa1, &w->ann);   /* the leaf announces its S-CPU line here */

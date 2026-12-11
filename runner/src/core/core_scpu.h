@@ -14,6 +14,7 @@
 #ifndef CORE_SCPU_H
 #define CORE_SCPU_H
 #include "core_bus.h"
+#include "core_dev_cpu.h"
 #include "core_events.h"
 #include "core_segment.h"
 #include "interp816.h"
@@ -24,17 +25,11 @@
 #include "shapes/bus_timing.h"
 #include "shapes/scpu_timing.h"
 
-#define CORE_SCPU_MAX_CYCLES 24
-#define CORE_SCPU_MAX_EDGES 64
+#define CORE_SCPU_MAX_CYCLES CORE_DEV_MAX_CYCLES
+#define CORE_SCPU_MAX_EDGES CORE_DEV_MAX_EDGES
 
-typedef struct CoreInsnUnit {
-  QmInsnUnit insn;                           /* the unit base; unit.shape = the device's table, unit.shape_key/extras the entry */
-  struct { uint8_t type; uint32_t addr; uint8_t len, fast; } cyc[CORE_SCPU_MAX_CYCLES];   /* the unit's body cycles: access, address, clocks, MEMSEL as it started */
-  uint32_t ncyc;
-  QmEdge edge[CORE_SCPU_MAX_EDGES];          /* exact edges of this execution (shape65_edges_at over the real cycle lengths) */
-  unsigned nedge;
-  struct CoreScpu *owner;                    /* the S-CPU whose step it is (check builds compare its predicted halts at insertion) */
-} CoreInsnUnit;
+/* the shared unit (core_dev_cpu.h): unit.shape = the device's table, unit.shape_key/extras the entry; owner = the S-CPU whose step it is (check builds compare its predicted halts at insertion) */
+typedef CoreDevUnit CoreInsnUnit;
 
 typedef struct CoreScpu {
   QmParticipant part;
@@ -46,8 +41,7 @@ typedef struct CoreScpu {
   uint32_t prev_cycle_len;                   /* clocks of the last bus cycle published (0 unknown): edge rows of start-relative checks use it */
   int fast;                                  /* MEMSEL: fast banks run at their fast speed */
   uint32_t last_pc24;                        /* PB:PC of the last instruction run (debug/trace) */
-  struct { uint8_t type, fast; uint32_t addr; } rec[CORE_SCPU_MAX_CYCLES + 8];   /* recording of the opcode being run; fast = MEMSEL as the access starts */
-  unsigned nrec;
+  CoreDevRec rec;                                /* the recording bus of the opcode being run (core_dev_cpu.h); fast = MEMSEL as the access starts */
   uint32_t last_key; unsigned last_extras;    /* shape entry of the last published unit (the compiled tier replays it by id) */
   uint8_t idle_armed, idle_irq_open;         /* the unit made last may become the idleIRQ variant at publication (core_scpu_idle_arm); an IRQ counts only when unmasked */
   uint8_t variant;                           /* the unit published last was re-formed as the variant (its cycle variant_cycle a read of PC) */
@@ -94,7 +88,7 @@ typedef struct CoreScpu {
 } CoreScpu;
 
 /* The index of the S-CPU cycle running now: inside a step the access being made (its place in the unit), else the next cycle. */
-static inline uint64_t core_scpu_cycle_now(const CoreScpu *c) { return c->cycles + (c->stepping && c->nrec ? c->nrec - 1u : 0u); }
+static inline uint64_t core_scpu_cycle_now(const CoreScpu *c) { return c->cycles + (c->stepping && c->rec.n ? c->rec.n - 1u : 0u); }
 /* Create the S-CPU on `bus` under `model` (NULL: the selected model). Registers nothing. 0 on failure. */
 int core_scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *model);
 /* The same under an explicit (behavior, timing) pair (a state load that switches the run to the state's pair, core_run.h). */
