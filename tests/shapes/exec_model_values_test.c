@@ -93,7 +93,7 @@ static long field(const char *model, const char *f) {
     { "rdio_wrio", EM_DEV_SCPU, SCPU_R_POWER_REGS, 32, 1, 0 }, { "dma_unused_open", EM_DEV_SCPU, SCPU_R_POWER_REGS, 40, 1, 0 },
     { "io_reads_keep_mdr", EM_DEV_SCPU, SCPU_R_OPEN_BUS, 0, 1, 0 }, { "timeup_keep_len", EM_DEV_SCPU, SCPU_R_TIMEUP_KEEP, 0, 1, 0 }, { "wrio_latch", EM_DEV_SCPU, SCPU_R_WRIO_LATCH, 0, 1, 0 },
     { "irq_lock", EM_DEV_SCPU, SCPU_R_IRQ_LOCK, 0, 1, 0 }, { "irq_short_end_due", EM_DEV_SCPU, SCPU_R_IRQ_SHORT_END, 0, 2, 1 }, { "irq_short_end_line", EM_DEV_SCPU, SCPU_R_IRQ_SHORT_END, 16, 2, 0 },
-    { "sram_power", EM_DEV_SCPU, SCPU_R_SRAM_POWER, 0, 1, 0 }, { "reset_keeps_memories", EM_DEV_SCPU, SCPU_R_RESET_KEEPS_MEMORIES, 0, 1, 0 }, { "timeup_withdraws_sampled", EM_DEV_SCPU, SCPU_R_TIMEUP_SAMPLED, 0, 1, 0 }, { "halt_age_from_due", EM_DEV_SCPU, SCPU_R_HALT_AGE_FROM_DUE, 0, 1, 0 }, { "pad_dpad_exclusive", EM_DEV_SCPU, SCPU_R_PAD_DPAD_EXCLUSIVE, 0, 1, 0 }, { "lorom_low_half", EM_DEV_SCPU, SCPU_R_LOROM_LOW_HALF, 0, 1, 0 }, { "cart_ram_header", EM_DEV_SCPU, SCPU_R_CART_RAM_HEADER, 0, 1, 0 }, { "chip_irq_at_sync", EM_DEV_SCPU, SCPU_R_CHIP_IRQ_AT_SYNC, 0, 1, 0 }, { "halt_age_from_due", EM_DEV_SCPU, SCPU_R_HALT_AGE_FROM_DUE, 0, 1, 0 },
+    { "sram_power", EM_DEV_SCPU, SCPU_R_SRAM_POWER, 0, 1, 0 }, { "reset_keeps_memories", EM_DEV_SCPU, SCPU_R_RESET_KEEPS_MEMORIES, 0, 1, 0 }, { "timeup_withdraws_sampled", EM_DEV_SCPU, SCPU_R_TIMEUP_SAMPLED, 0, 1, 0 }, { "halt_age_from_due", EM_DEV_SCPU, SCPU_R_HALT_AGE_FROM_DUE, 0, 1, 0 }, { "pad_dpad_exclusive", EM_DEV_PORT, PORT_R_PAD_DPAD_EXCLUSIVE, 0, 1, 0 }, { "empty_data", EM_DEV_PORT, PORT_R_EMPTY_DATA, 0, 1, 0 }, { "post_data", EM_DEV_PORT, PORT_R_POST_DATA, 0, 1, 0 }, { "live_b", EM_DEV_PORT, PORT_R_LIVE_B, 0, 1, 0 }, { "data2", EM_DEV_PORT, PORT_R_DATA2, 0, 1, 0 }, { "lorom_low_half", EM_DEV_SCPU, SCPU_R_LOROM_LOW_HALF, 0, 1, 0 }, { "cart_ram_header", EM_DEV_SCPU, SCPU_R_CART_RAM_HEADER, 0, 1, 0 }, { "chip_irq_at_sync", EM_DEV_SCPU, SCPU_R_CHIP_IRQ_AT_SYNC, 0, 1, 0 }, { "halt_age_from_due", EM_DEV_SCPU, SCPU_R_HALT_AGE_FROM_DUE, 0, 1, 0 },
     { "dma_sets_mar", EM_DEV_DMA, DMA_R_SETS_MAR, 0, 1, 0 }, { "dma_preempts_wait_cycle", EM_DEV_DMA, DMA_R_PREEMPTS_WAIT_CYCLE, 0, 1, 0 }, { "refresh_before_dma", EM_DEV_REFRESH, REFRESH_R_BEFORE_DMA, 0, 1, 0 }, { "refresh_before_write", EM_DEV_REFRESH, REFRESH_R_BEFORE_WRITE, 0, 1, 0 },
     { "inidisp_oam_reset", EM_DEV_PPU, PPU_R_INIDISP_OAM_RESET, 0, 1, 0 }, { "interlace_line", EM_DEV_PPU, PPU_R_INTERLACE_LINE, 0, 2, 0 }, { "ppu_access_rule", EM_DEV_PPU, PPU_R_ACCESS_RULE, 0, 1, 0 },
     { "ppu_power_inidisp", EM_DEV_PPU, PPU_R_POWER_INIDISP, 0, 1, 0 }, { "ppu_hdma_vram_block", EM_DEV_PPU, PPU_R_HDMA_VRAM_BLOCK, 0, 1, 0 }, { "ppu_field_power", EM_DEV_PPU, PPU_R_FIELD_POWER, 0, 1, 0 },
@@ -117,6 +117,10 @@ typedef struct Row { const char *field; long value; const char *cite; } Row;
 #define HELD "HELD (the core's rule before the move, unchanged)"
 
 static const Row k_bsnes[] = {
+  { "empty_data", 0, "controller/controller.cpp:41 ControllerPort::connect(None) builds the base Controller, controller.hpp:20 data() returns 0 (DEV-01; case port_none)" },
+  { "post_data", 1, "controller/gamepad/gamepad.cpp:7 `if(counter >= 16) return 1` (case port_post16)" },
+  { "live_b", 1, "controller/gamepad/gamepad.cpp:8 latched == 1 returns inputPoll(B) now (case port_live_b)" },
+  { "data2", 0, "controller/gamepad/gamepad.cpp:6 data() returns bit 0 only; cpu/timing.cpp:231-237 shifts bit 1 into joy3 / joy4 (case port_data2)" },
   { "insn.plb_e_pull", 0, "bsnes v115 wdc65816/instructions-other.cpp:205-211 instructionPullB (B = pull()), memory.cpp:34-37 pull(): in emulation mode S.l++ with S.h kept, then read(S.w): WRAP_PAGE1, the byte at $0100 when S.l == $FF (SCPU-36)" },
   { "nmi_seen", 6, "cpu/timing.cpp:11-16 (polls at hc 2 mod 4), cpu/irq.cpp:7-17 nmiPoll (hc 2 raises nmiLine/nmiHold, hc 6 sets nmiTransition), :89-94 lastCycle" },
   { "joy.from", 0, "cpu/timing.cpp:6-9,15 joypadEdge at every counter.cpu multiple of 256, :204-246 on lines >= vdisp" },
@@ -205,6 +209,10 @@ static const Row k_bsnes[] = {
   { "apu_timer2_quirk", 1, "smp/io.cpp:108 (!timer2.enable.raise(data & 0x04) resets stage 2 / 3), :96-106 (timers 0 and 1 on the edge); inventory APU-12" },
 };
 static const Row k_mesence[] = {
+  { "empty_data", 0, "MesenCE SNES/SnesControlManager.cpp:40-41,92-102,115-124 (no device for ControllerType::None)" },
+  { "post_data", 1, "MesenCE SNES/Input/SnesController.cpp:88-107 (_stateBuffer |= 0x8000)" },
+  { "live_b", 1, "MesenCE Shared/BaseControlDevice.cpp:60-65 StrobeProcessRead" },
+  { "data2", 0, "MesenCE SNES/Input/SnesController.cpp:88-107 (bit 0 only)" },
   { "insn.plb_e_pull", 1, HELD " (SCPU-36: interp816's PLB before the bsnes row, the 65816 pull then the page fix; MesenCE's PLB at S.l == $FF is not measured)" },
   { "nmi_seen", 6, "MesenCE InternalRegisters.h:147-149 (SetNmiFlag at hClock 6), SnesCpu.Shared.h:317-337" },
   { "joy.from", 130, "MesenCE InternalRegisters.cpp:53-150 (autoReadClockStart)" },
@@ -279,6 +287,10 @@ static const Row k_mesence[] = {
   { "apu_timer2_quirk", 0, "MesenCE SpcTimer.h:45-52, Spc.cpp:307-322 (the enable's rising edge resets every timer; inventory APU-12)" },
 };
 static const Row k_fpga[] = {
+  { "empty_data", 0, "HELD (an empty port reads 0: the board's rule; MiSTer ioport.sv has no empty state)" },
+  { "post_data", 1, "HELD (the reads after 16 bits return 1; ioport.sv:36-43 not measured)" },
+  { "live_b", 1, "MiSTer 3ac236a rtl/ioport.sv:36-43 (JOY_LATCH reloaded while PORT_LATCH is high)" },
+  { "data2", 0, "HELD (ioport.sv:25 PORT_DO[1] reads 1 on a port without a tap: to be measured, not applied)" },
   { "insn.plb_e_pull", 1, HELD " (SCPU-36: interp816's PLB before the bsnes row; the fpga core's PLB at S.l == $FF is not measured)" },
   { "nmi_seen", 5, "facts/dma-fpga-sim.md \"NMI / $4212 / joypad\" (the flag 5 after VBLANK)" },
   { "joy.from", 3, HELD " (snes.c snes_autojoy_start)" }, { "joy.grid", 256, HELD }, { "joy.phase", 128, HELD " (MiSTer rtl/CPU.vhd:1263-1316)" },

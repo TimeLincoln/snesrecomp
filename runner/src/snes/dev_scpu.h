@@ -15,7 +15,7 @@ enum { SCPU_R_SEQ_PROBE = 1, SCPU_R_EXTRAS = 2, SCPU_R_IDLE_IRQ_EXTRA = 3, SCPU_
 /* The S-CPU's points in time against the beam and its register rules (moved from ShapeScpuPoints, refactor/em-neutral2; scalar rows are packed with the EM_P* macros below). */
 enum { SCPU_R_NMI_SEEN = 0x400, SCPU_R_JOY = 0x401, SCPU_R_READ_SAMPLE = 0x402, SCPU_R_RDNMI = 0x403, SCPU_R_POWER_REGS = 0x404, SCPU_R_OPEN_BUS = 0x405, SCPU_R_TIMEUP_KEEP = 0x406,
        SCPU_R_WRIO_LATCH = 0x407, SCPU_R_IRQ_LOCK = 0x408, SCPU_R_IRQ_SHORT_END = 0x409, SCPU_R_RESET_ENTRY = 0x40a, SCPU_R_HALTS_IN_CYCLE = 0x40b, SCPU_R_HALTS_AFTER_SAMPLE = 0x40c,
-       SCPU_R_SRAM_POWER = 0x40d, SCPU_R_RESET_KEEPS_MEMORIES = 0x40e, SCPU_R_TIMEUP_SAMPLED = 0x40f, SCPU_R_HALT_AGE_FROM_DUE = 0x410, SCPU_R_PAD_DPAD_EXCLUSIVE = 0x411, SCPU_R_LOROM_LOW_HALF = 0x412, SCPU_R_CHIP_IRQ_AT_SYNC = 0x413, SCPU_R_CART_RAM_HEADER = 0x414, SCPU_R_BEH_END = 0x500 };
+       SCPU_R_SRAM_POWER = 0x40d, SCPU_R_RESET_KEEPS_MEMORIES = 0x40e, SCPU_R_TIMEUP_SAMPLED = 0x40f, SCPU_R_HALT_AGE_FROM_DUE = 0x410, SCPU_R_LOROM_LOW_HALF = 0x412, SCPU_R_CHIP_IRQ_AT_SYNC = 0x413, SCPU_R_CART_RAM_HEADER = 0x414, SCPU_R_BEH_END = 0x500 };
 /* the event kind of a cut rule's n, in the order the rules were always listed (the table hash mixes them in this order) */
 #define EM_SCPU_CUT_HDMA 0
 #define EM_SCPU_CUT_DMA 1
@@ -86,8 +86,6 @@ static const EmRowDef dev_scpu_rows[] = {
     "irq_read_sampled", "tests/core/em_cases/irq_read_sampled/golden.dig" },
   { SCPU_R_HALT_AGE_FROM_DUE, EM_RK_VALUE, "halt_age_from_due", "whether a halt request's age (the cycles that must pass before its edge) counts from the request's own time even when a prefix of the instruction's unit was published past that time (the SA-1 wrapper publishes up to an I-RAM access)",
     "halt_age_prefix", "tests/core/em_cases/halt_age_prefix/golden.dig" },
-  { SCPU_R_PAD_DPAD_EXCLUSIVE, EM_RK_VALUE, "pad_dpad_exclusive", "whether a standard pad reads two opposite D-pad directions pressed together as both released",
-    "pad_dpad", "tests/core/em_cases/pad_dpad/golden.dig" },
   { SCPU_R_LOROM_LOW_HALF, EM_RK_VALUE, "lorom_low_half", "whether the ROM of a LoROM board larger than 2 MiB is also decoded in the lower halves ($0000-$7FFF) of banks $40-$7D / $C0-$FF (a mirror of the upper half)",
     "lorom_low_half", "tests/core/em_cases/lorom_low_half/golden.dig" },
   { SCPU_R_CHIP_IRQ_AT_SYNC, EM_RK_VALUE, "chip_irq_at_sync", "whether the S-CPU's poll for a coprocessor's IRQ line (the SA-1's) at its last cycle sees what the chip has made by the S-CPU's last synchronization of it (the end of the latest synchronizing bus step before the last cycle), not by the last cycle's start",

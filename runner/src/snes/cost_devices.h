@@ -11,4 +11,5 @@ static const EmCostSpec cost_ppu_spec = { EM_DEV_PPU, EM_COST_NONE, "ppu", NULL,
 static const EmCostSpec cost_apu_spec = EM_COST_TABLES(EM_DEV_APU, "apu", "apu.events (clock ratio, port points), spc steps (the instruction step table)");
 static const EmCostSpec cost_sa1_spec = EM_COST_TABLES(EM_DEV_SA1, "sa1", "sa1.insn (instruction shapes), sa1.dma, sa1 timing events");
 static const EmCostSpec cost_fx3_spec = EM_COST_TABLES(EM_DEV_FX3, "fx3", "fx3 (instruction shapes, units of a quarter master clock), fx3 events");
+static const EmCostSpec cost_port_spec = EM_COST_TABLES(EM_DEV_PORT, "port", "scpu.joy (the S-CPU joy row: the auto-joypad read's start, its edges, one latch or clock per edge, and the busy flag's length)");
 #endif

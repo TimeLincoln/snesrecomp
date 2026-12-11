@@ -135,8 +135,6 @@ static const DevEmRule em_scpu_rules_mesence[] = {
     "mesence: the flag read withdraws the pending interrupt (the board's current rule held)"),
   EM_RULE_VALUE(SCPU_R_HALT_AGE_FROM_DUE, 0, "halt_age_from_due",
     "mesence: the age counts from the end of the published prefix (the board's current rule, held)"),
-  EM_RULE_VALUE(SCPU_R_PAD_DPAD_EXCLUSIVE, 0, "pad_dpad_exclusive",
-    "mesence: the pad word is read as pressed (opposite directions both; held)"),
   EM_RULE_VALUE(SCPU_R_CHIP_IRQ_AT_SYNC, 0, "chip_irq_at_sync",
     "mesence: the coprocessor's line is taken at the S-CPU's step boundary as the leaf does (held)"),
   EM_RULE_VALUE(SCPU_R_CART_RAM_HEADER, 0, "cart_ram_header",
@@ -323,11 +321,25 @@ static const DevEmRule em_fx3_rules_mesence[] = {
 static const DevExecUnit em_fx3_unit_mesence = { EM_DEV_FX3, "mesence", NULL, em_fx3_rules_mesence, sizeof em_fx3_rules_mesence / sizeof em_fx3_rules_mesence[0], NULL, 0, NULL };
 
 
+static const DevEmRule em_port_rules_mesence[] = {
+  EM_RULE_VALUE(PORT_R_PAD_DPAD_EXCLUSIVE, 0, "pad_dpad_exclusive",
+    "mesence: the pad word is read as pressed (opposite directions both; held). MesenCE 7756516 Input/SnesController.cpp:44-55 filters them unless AllowInvalidInput; the harness setting is not confirmed"),
+  EM_RULE_VALUE(PORT_R_EMPTY_DATA, 0, "empty_data",
+    "MesenCE 7756516 SNES/SnesControlManager.cpp:40-41 ControllerType::None creates no device, :92-102 registers none, :115-124 Read() ORs only the registered devices into the open-bus masked value: data bit 0 is 0 (DEV-01; case port_none)"),
+  EM_RULE_VALUE(PORT_R_POST_DATA, 1, "post_data",
+    "MesenCE 7756516 SNES/Input/SnesController.cpp:88-107 ReadRam(): after each shift `_stateBuffer |= 0x8000`, so the reads after 16 bits return 1 (case port_post16)"),
+  EM_RULE_VALUE(PORT_R_LIVE_B, 1, "live_b",
+    "MesenCE 7756516 Shared/BaseControlDevice.cpp:60-65 StrobeProcessRead(): while the strobe is set every read refreshes the state buffer (B now), SnesController.cpp:88-107 (case port_live_b)"),
+  EM_RULE_VALUE(PORT_R_DATA2, 0, "data2",
+    "MesenCE 7756516 SNES/Input/SnesController.cpp:88-107 ReadRam(): a pad on port 0 / 1 returns bit 0 only; SnesControlManager.cpp:115-124 ($4017: 0x1C or-ed, no bit 1 from a pad) (case port_data2)"),
+};
+static const DevExecUnit em_port_unit_mesence = { EM_DEV_PORT, "mesence", NULL, em_port_rules_mesence, sizeof em_port_rules_mesence / sizeof em_port_rules_mesence[0], NULL, 0, NULL };
+
 /* the engine object: selecting this engine selects every unit and cost table below */
 static const EmEngine em_engine_mesence = {
   "mesence",
   { [EM_DEV_SCPU] = &em_scpu_unit_mesence, [EM_DEV_DMA] = &em_dma_unit_mesence, [EM_DEV_REFRESH] = &em_refresh_unit_mesence, [EM_DEV_PPU] = &em_ppu_unit_mesence,
-    [EM_DEV_APU] = &em_apu_unit_mesence, [EM_DEV_SA1] = &em_sa1_unit_mesence, [EM_DEV_FX3] = &em_fx3_unit_mesence },
+    [EM_DEV_APU] = &em_apu_unit_mesence, [EM_DEV_SA1] = &em_sa1_unit_mesence, [EM_DEV_FX3] = &em_fx3_unit_mesence, [EM_DEV_PORT] = &em_port_unit_mesence },
   { [EM_DEV_SCPU] = &em_scpu_cost_mesence },
 };
 #endif

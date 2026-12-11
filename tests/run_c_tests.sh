@@ -850,6 +850,14 @@ echo "=== automatic joypad register byte order ==="
     -o "$OUT/auto_joypad_test" "$RLIB" -lm
 "$OUT/auto_joypad_test"
 
+echo "=== port device layer (PortSet: latch, clock, empty port, automatic read, dev_port.h rows) ==="
+"$CC" -std=c11 -Wall -Wextra -Werror -O1 \
+    -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \
+    "$ROOT/tests/joypad/port_set_test.c" \
+    "$ROOT/runner/src/snes/joypad.c" \
+    -o "$OUT/port_set_test" "$RLIB" -lm
+"$OUT/port_set_test"
+
 echo "=== Super Multitap protocol ==="
 "$CC" -std=c11 -Wall -Wextra -Werror -O1 \
     -I "$ROOT/runner/src" -I "$ROOT/runner/src/snes" \

@@ -102,8 +102,6 @@ static const DevEmRule em_scpu_rules_fpga[] = {
     "fpga: the flag read withdraws the pending interrupt (the board's current rule held)"),
   EM_RULE_VALUE(SCPU_R_HALT_AGE_FROM_DUE, 0, "halt_age_from_due",
     "fpga: the age counts from the end of the published prefix (the board's current rule, held)"),
-  EM_RULE_VALUE(SCPU_R_PAD_DPAD_EXCLUSIVE, 0, "pad_dpad_exclusive",
-    "fpga: the pad word is read as pressed (opposite directions both; held)"),
   EM_RULE_VALUE(SCPU_R_CHIP_IRQ_AT_SYNC, 0, "chip_irq_at_sync",
     "fpga: the coprocessor's line is taken at the S-CPU's step boundary as the leaf does (held)"),
   EM_RULE_VALUE(SCPU_R_CART_RAM_HEADER, 0, "cart_ram_header",
@@ -251,11 +249,25 @@ static const DevExecUnit em_sa1_unit_fpga = { EM_DEV_SA1, "fpga", NULL, em_sa1_r
  * SNESRECOMP_FX3_ANY_MODEL, device_shape_support in fx3_shapes.c) */
 static const DevExecUnit em_fx3_unit_fpga = EM_STUB_UNIT(EM_DEV_FX3, "fpga", EM_STUB_BORROWED, "mesence");
 
+static const DevEmRule em_port_rules_fpga[] = {
+  EM_RULE_VALUE(PORT_R_PAD_DPAD_EXCLUSIVE, 0, "pad_dpad_exclusive",
+    "fpga: the pad word is read as pressed (opposite directions both; held). MiSTer 3ac236a rtl/ioport.sv:19-31 passes JOYSTICK bits through; whether the console glue filters is not measured"),
+  EM_RULE_VALUE(PORT_R_EMPTY_DATA, 0, "empty_data",
+    "fpga: an empty port reads 0 (held). MiSTer 3ac236a rtl/ioport.sv has no empty-port state; the value is the board's current rule (DEV-01; case port_none)"),
+  EM_RULE_VALUE(PORT_R_POST_DATA, 1, "post_data",
+    "fpga: the reads after 16 bits return 1 (held; the board's current rule). MiSTer 3ac236a rtl/ioport.sv:36-43 shifts zeros into JOY_LATCH (inverted at the console input); not measured (case port_post16)"),
+  EM_RULE_VALUE(PORT_R_LIVE_B, 1, "live_b",
+    "fpga: a read with the latch line high returns B now (held). MiSTer 3ac236a rtl/ioport.sv:36-43 reloads JOY_LATCH from the buttons while PORT_LATCH is high (case port_live_b)"),
+  EM_RULE_VALUE(PORT_R_DATA2, 0, "data2",
+    "fpga: a plain pad's second line reads 0 (held). MiSTer 3ac236a rtl/ioport.sv:25 PORT_DO[1] = (JOY_LATCH1[15] & ~PORT_LATCH) | ~MULTITAP reads 1 on a port without a tap; to be measured against the board, not applied (case port_data2)"),
+};
+static const DevExecUnit em_port_unit_fpga = { EM_DEV_PORT, "fpga", NULL, em_port_rules_fpga, sizeof em_port_rules_fpga / sizeof em_port_rules_fpga[0], NULL, 0, NULL };
+
 /* the engine object: selecting this engine selects every unit and cost table below */
 static const EmEngine em_engine_fpga = {
   "fpga",
   { [EM_DEV_SCPU] = &em_scpu_unit_fpga, [EM_DEV_DMA] = &em_dma_unit_fpga, [EM_DEV_REFRESH] = &em_refresh_unit_fpga, [EM_DEV_PPU] = &em_ppu_unit_fpga,
-    [EM_DEV_APU] = &em_apu_unit_fpga, [EM_DEV_SA1] = &em_sa1_unit_fpga, [EM_DEV_FX3] = &em_fx3_unit_fpga },
+    [EM_DEV_APU] = &em_apu_unit_fpga, [EM_DEV_SA1] = &em_sa1_unit_fpga, [EM_DEV_FX3] = &em_fx3_unit_fpga, [EM_DEV_PORT] = &em_port_unit_fpga },
   { [EM_DEV_SCPU] = &em_scpu_cost_fpga },
 };
 #endif

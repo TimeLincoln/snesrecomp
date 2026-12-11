@@ -1,0 +1,9 @@
+ports pad none
+1 -
+2 B+A
+3 2:B+A
+4 B+A+2:Y
+5 -
+6 L+R
+7 B
+8 -

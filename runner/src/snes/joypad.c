@@ -421,6 +421,100 @@ uint8_t joypad_auto_read_reg_addr(Snes *snes, uint16_t reg)
                                 : (g_jp.auto_word[slot] & 0xffu));
 }
 
+/* ── port devices (dev_port.h) ───────────────────────────────────────── */
+
+void port_set_init(PortSet *ps, const PortRules *rules)
+{
+    memset(ps, 0, sizeof *ps);
+    if (rules)
+        ps->rules = *rules;
+    ps->wrio = 0xffu;
+}
+
+void port_set_device(PortSet *ps, unsigned port, unsigned dev)
+{
+    if (port < SNES_CONTROLLER_PORTS)
+        ps->dev[port] = (uint8_t)dev;
+}
+
+void port_set_buttons(PortSet *ps, unsigned port, uint16_t word)
+{
+    if (port < SNES_CONTROLLER_PORTS)
+        ps->live[port] = word;
+}
+
+/* the pad word as the serial port reads it (bit 11 Up, 10 Down, 9 Left, 8 Right) */
+static uint16_t port_pad_word(const PortSet *ps, uint16_t w)
+{
+    if (!ps->rules.dpad_exclusive)
+        return w;
+    if ((w & 0x0c00u) == 0x0c00u)
+        w &= (uint16_t)~0x0c00u;
+    if ((w & 0x0300u) == 0x0300u)
+        w &= (uint16_t)~0x0300u;
+    return w;
+}
+
+void port_strobe(PortSet *ps, unsigned level)
+{
+    unsigned p;
+
+    level &= 1u;
+    if (ps->strobe == level)
+        return;
+    ps->strobe = (uint8_t)level;
+    for (p = 0; p < SNES_CONTROLLER_PORTS; p++) {
+        ps->counter[p] = 0;
+        if (!level)
+            ps->latched[p] = port_pad_word(ps, ps->live[p]);
+    }
+}
+
+unsigned port_clock(PortSet *ps, unsigned port)
+{
+    unsigned d1;
+
+    if (port >= SNES_CONTROLLER_PORTS)
+        return 0;
+    if (ps->dev[port] == PORT_DEV_NONE)
+        return ps->rules.empty_data ? 3u : 0u;
+    if (ps->counter[port] >= 16)
+        d1 = ps->rules.post_data & 1u;
+    else if (ps->strobe)
+        d1 = (ps->rules.live_b ? ps->live[port] : ps->latched[port]) >> 15 & 1u;
+    else
+        d1 = ps->latched[port] >> (15 - ps->counter[port]++) & 1u;
+    return d1 | (unsigned)(ps->rules.data2 & 1u) << 1;
+}
+
+void port_auto_read(PortSet *ps, uint16_t regs[4])
+{
+    const uint8_t was = ps->strobe;
+    unsigned i, p;
+
+    ps->strobe = 1u;   /* the automatic read raises the latch line and lowers it: the buttons are taken, the counters zeroed */
+    port_strobe(ps, 0);
+    for (p = 0; p < 4; p++)
+        regs[p] = 0;
+    for (i = 0; i < 16; i++)
+        for (p = 0; p < SNES_CONTROLLER_PORTS; p++) {
+            const unsigned d = port_clock(ps, p);
+            regs[p] = (uint16_t)(regs[p] << 1 | (d & 1u));
+            regs[2 + p] = (uint16_t)(regs[2 + p] << 1 | (d >> 1 & 1u));
+        }
+    ps->strobe = was;
+}
+
+void port_iobit_write(PortSet *ps, uint8_t wrio)
+{
+    ps->wrio = wrio;
+}
+
+uint8_t port_iobit_read(const PortSet *ps)
+{
+    return ps->wrio;
+}
+
 /* ── savestate / digest ──────────────────────────────────────────────── */
 
 void joypad_saveload(SaveLoadInfo *sli)
