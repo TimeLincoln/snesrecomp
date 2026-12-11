@@ -253,6 +253,10 @@ static const DevEmRule em_apu_rules_bsnes[] = {
     "refs/bsnes-probes/U9 (ENVX / ENDX transition times equal); inventory APU-14"),
   EM_RULE_VALUE(APU_R_WAIT_SCALED, 1, "apu_wait_scaled",
     "bsnes v115 smp/memory.cpp:11-35 read() / write(): wait(address) -> step(cycleWaitStates[w] >> half) (smp/timing.cpp:10-23, {2,4,10,20} clocks by TEST bits 4-7: external RAM bits 4-5, I/O $F0-$FF, the IPL ROM and idle cycles bits 6-7) precedes the access, so a port write lands at the end of its wait, a $F4-$F7 read (wait(address, 1) twice) at the middle of it, a $F3 access after it; every earlier cycle of the opcode has taken its own wait; case spc_test_write; gate test_speed field 11; inventory APU-05"),
+  EM_RULE_VALUE(APU_R_DSP_RAM_SYNC, 1, "apu_dsp_ram_sync",
+    "bsnes v115 smp/memory.cpp:11-35 read() / write(): wait(address) -> step() -> synchronizeDSP() (smp/timing.cpp:30-35: while(dsp.clock < 0) dsp.main(), one S-DSP clock per SMP cycle, dsp/dsp.cpp:8-16) runs before every "
+    "bus access, RAM included: the S-DSP's echo read (clock 22/23) and echo write (clock 29/30) of RAM land in cycle order with the SPC's reads and writes of the same bytes (case spc_echo_ram; sweep spc_dsp6 field 112, "
+    "the echo buffer polled at $FFF0)"),
   EM_RULE_VALUE(APU_R_ECHO_INT16, 1, "apu_echo_int16",
     "bsnes v115 dsp/SPC_DSP.cpp:683-690 echo_output: each product is cast to int16 before the sum; inventory APU-14"),
 };

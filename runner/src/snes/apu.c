@@ -111,6 +111,11 @@ static void apu_dspTo(Apu* apu, uint8_t k) {
  * wait states selected where the accumulated wait cost puts it (spc.c spc_accountAccess). */
 static inline unsigned apu_writeOff(const Apu* apu) { return apu->waitScaled && apu_waitStates(apu) ? apu->spc->writeOff : apu->spc->accessCycle; }
 static inline unsigned apu_readOff(const Apu* apu) { return apu->waitScaled && apu_waitStates(apu) ? apu->spc->readOff : apu->spc->accessCycle; }
+void apu_dspSync(Apu* apu) { if (!apu->spc->dry) apu_dspTo(apu, apu_writeOff(apu)); }
+void apu_echoUpdate(Apu* apu) {
+  if (!apu->dspRamSync || !dsp_perClock()) { apu->echoLo = apu->echoLen = 0; return; }
+  dsp_echoSpan(apu->dsp, &apu->echoLo, &apu->echoLen);
+}
 /* SNESRECOMP_PORT_LOG=1: every SPC access to $F4 on stderr, "[pl] S<R|W> <val> <spc cycle>". */
 int g_apu_port_log = -1;
 /* SNESRECOMP_DSP_LOG=1: every SPC access to $F3, "[pl] SD|SE <val> <spc cycle> <dsp reg>". */
@@ -343,6 +348,8 @@ void apu_reset_model(Apu* apu, const ApuExecModel* m) {
   apu->timer2Quirk = m->timer2_quirk != 0;
   apu->dspLead = m->dsp_lead != 0;
   apu->waitScaled = m->wait_scaled != 0;
+  apu->dspRamSync = m->dsp_ram_sync != 0;
+  apu_echoUpdate(apu);
   apu->dsp->echoCast16 = m->echo_int16 != 0;
 }
 
@@ -674,6 +681,7 @@ void apu_saveload(Apu *apu, SaveLoadInfo *sli) {
   sli->func(sli, &apu->dspAhead, sizeof(apu->dspAhead));
   dsp_saveload(apu->dsp, sli);
   spc_saveload(apu->spc, sli);
+  apu_echoUpdate(apu);
   apu->readSpecial = apu->romReadable || (apu->pad[0] & 0x04);  /* apu_refreshReadSpecial, after a load; harmless on a save */
 }
 
@@ -842,6 +850,7 @@ uint8_t apu_cpuRead(Apu* apu, uint16_t adr) {
     }
     if(apu->pad[0] & 0x04) return 0x5a;  /* TEST bit 2 (the power-on value has it clear, as pad[0] holds TEST xor $0A): RAM reads return $5A */
   }
+  if (APU_ECHO_HIT(apu, adr)) apu_dspSync(apu);
   return apu->ram[adr];
 }
 
@@ -953,7 +962,7 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
         fprintf(stderr, "[pl] SE %02X %llu %02X\n", val,
                 (unsigned long long)(apu->portClock + apu->spc->accessCycle), apu->dspAdr);
       apu_dspTo(apu, apu_writeOff(apu));
-      if(apu->dspAdr < 0x80) dsp_write(apu->dsp, apu->dspAdr, val);
+      if(apu->dspAdr < 0x80) { dsp_write(apu->dsp, apu->dspAdr, val); if (apu->dspRamSync && ((apu->dspAdr & 0x7f) == 0x6d || (apu->dspAdr & 0x7f) == 0x7d)) apu_echoUpdate(apu); }
       break;
     }
     case 0xf4:
@@ -988,6 +997,7 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
     }
   }
 #endif
+  if (APU_ECHO_HIT(apu, adr)) apu_dspSync(apu);
   /* TEST bit 1 write enable (set at power-on), bit 2 RAM disable: pad[0] holds TEST xor $0A, so both clear = enabled. */
   if(!(apu->pad[0] & 0x06)) apu->ram[adr] = val;
 }

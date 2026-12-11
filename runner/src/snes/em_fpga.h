@@ -200,6 +200,8 @@ static const DevEmRule em_apu_rules_fpga[] = {
   EM_RULE_VALUE(APU_R_TIMER2_QUIRK, 0, "apu_timer2_quirk",
     "fpga: MEASURED (smpt_quirk, MiSTer 3ac236a; inventory APU-12): a second identical $F1 write does not reset timer 2 (unlike the "
     "bsnes quirk)"),
+  EM_RULE_VALUE(APU_R_DSP_RAM_SYNC, 0, "apu_dsp_ram_sync",
+    "fpga: the S-DSP runs after the opcode that made the access (the leaf's own, held)"),
   EM_RULE_VALUE(APU_R_DSP_LEAD, 0, "apu_dsp_lead",
     "fpga: the leaf's own (the S-DSP runs through the cycles before the access's own); held, not measured for this engine (inventory "
     "APU-14)"),

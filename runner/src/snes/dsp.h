@@ -169,6 +169,7 @@ void dsp_reportServices(FILE *stream, uint64_t reference_clocks);
 uint64_t dsp_referenceClocks(void);
 void dsp_clock(Dsp* dsp);
 void dsp_clockReset(Dsp* dsp);
+void dsp_echoSpan(const Dsp* dsp, uint16_t* lo, uint16_t* len);
 void dsp_clockWrite(Dsp* dsp, uint8_t adr, uint8_t val);
 /* Internal DAC-only mirror for the clocked mixer; never executes voices or
  * writes canonical APU memory. NULL means ordinary unfiltered publication. */

@@ -36,6 +36,7 @@ static const struct { const char *probe, *rom, *golden; unsigned fields; const c
   { "sa1_line_sync", "tests/core/em_cases/sa1_line_sync/probe.sfc", "tests/core/em_cases/sa1_line_sync/golden.dig", 4, NULL },
   { "lorom_low_half", "tests/core/em_cases/lorom_low_half/probe.sfc", "tests/core/em_cases/lorom_low_half/golden.dig", 4, NULL },
   { "spc_test_write", "tests/core/em_cases/spc_test_write/probe.sfc", "tests/core/em_cases/spc_test_write/golden.dig", 6, NULL },
+  { "spc_echo_ram", "tests/core/em_cases/spc_echo_ram/probe.sfc", "tests/core/em_cases/spc_echo_ram/golden.dig", 6, NULL },
   { "sa1_cut_entry", "tests/core/em_cases/sa1_cut_entry/probe.sfc", "tests/core/em_cases/sa1_cut_entry/golden.dig", 12, NULL },
 };
 enum { NCASES = sizeof k_cases / sizeof k_cases[0] };

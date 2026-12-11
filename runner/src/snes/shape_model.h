@@ -171,6 +171,8 @@ typedef struct ShapeScpuPoints {
   /* the S-DSP at an SPC $F3 access (bsnes v115 smp/memory.cpp:12-35, timing.cpp:9-40): the DSP clocks run for the access's own cycle before the register is read or written, so the
    * DSP has run (preceding cycles + this) clocks: 1 = those clocks of the access's own cycle too; 0 = only the preceding cycles' (the leaf's own: MesenCE, the RTL, held) */
   uint8_t apu_dsp_lead; const char *apu_dsp_lead_source;
+  /* an SPC access to RAM the S-DSP's echo buffer covers first runs the S-DSP through the access's own cycle (bsnes: every SMP step synchronizes the DSP); 0 = the leaf's own (the DSP runs after the opcode) */
+  uint8_t apu_dsp_ram_sync; const char *apu_dsp_ram_sync_source;
   /* a refresh and a general DMA that land at the same cycle (bsnes v115 cpu/timing.cpp:52-62, :161-201): 1 = the refresh due inside that cycle runs first (it is part of the cycle, the DMA runs at the
    * next cycle's dmaEdge, after it); 0 = the events run in due order (the DMA first, the refresh inside it; held for the other engines) */
   uint8_t refresh_before_dma; const char *refresh_before_dma_source;
