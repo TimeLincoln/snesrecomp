@@ -3487,23 +3487,41 @@ void RtlMigrateLegacySram(const char *legacy_title) {
   fprintf(stderr, "[saves] migrated legacy %s -> %s\n", legacy, cur_path);
 }
 
+/* The battery file into `dst` (size bytes): the old runner's read, shared with the new core's session (host_main.c). A missing file leaves
+ * dst as it is; a shorter file fills its prefix (and reports); a longer one is read up to size. Returns 1 when the file was opened. */
+int RtlSramLoadBytes(uint8 *dst, size_t size) {
+  char path[RTL_SAVE_PATH_MAX];
+  RtlMigrateLegacySram(g_rtl_game_info ? g_rtl_game_info->title : NULL);
+  RtlSramFilePath(path, sizeof(path));
+  if (!path[0]) {
+    fprintf(stderr, "[saves] Battery save read FAILED\n");
+    return 0;
+  }
+  FILE *f = fopen(path, "rb");
+  if (!f) return 0;
+  if (fread(dst, 1, size, f) != size)
+    fprintf(stderr, "Error reading %s\n", path);
+  fclose(f);
+  return 1;
+}
+
 void RtlReadSram(void) {
   if (!g_sram || g_sram_size <= 0)
     return;
   cart_catch_up_coprocessors(g_snes->cart);
+  RtlSramLoadBytes(g_sram, (size_t)g_sram_size);
+}
+
+/* The battery file from `bytes` (size bytes), as RtlTryWriteSram writes g_sram: save folder made, one-revision backup. 1: replaced. */
+int RtlSramStoreBytes(const uint8 *bytes, size_t size) {
   char path[RTL_SAVE_PATH_MAX];
-  RtlMigrateLegacySram(g_rtl_game_info->title);
+  RtlEnsureSaveDir();
   RtlSramFilePath(path, sizeof(path));
   if (!path[0]) {
-    fprintf(stderr, "[saves] Battery save read FAILED\n");
-    return;
+    fprintf(stderr, "[saves] Battery save write FAILED\n");
+    return 0;
   }
-  FILE *f = fopen(path, "rb");
-  if (f) {
-    if (fread(g_sram, 1, g_sram_size, f) != g_sram_size)
-      fprintf(stderr, "Error reading %s\n", path);
-    fclose(f);
-  }
+  return RtlWriteSramImage(path, bytes, size);
 }
 
 int RtlWriteSramImage(const char *path, const uint8 *bytes, size_t size) {

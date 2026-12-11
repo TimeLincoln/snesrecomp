@@ -4825,6 +4825,11 @@ static int NewCoreSessionMain(const SnesrecompHostArgs *args, bool capture_mode,
   } else {
     host_report_breadcrumb("new core session: execution model %s, cost model %s, %s", g_new_core_result.behavior, g_new_core_result.timing,
                            o.module ? "compiled module" : "interpreted");
+    /* the battery file, the old title loop's way (RtlReadSram after SnesInit, RtlWriteSram at exit): same name and folder (RtlSramFilePath under
+     * the save root, SNESRECOMP_SAVE_DIR for test runs), same size handling. Loaded after the RAM is sized and power-filled (core_board_attach_scpu),
+     * so the file overrides the fill. The headless runs (core_run_main: gates, sweeps, ids) never come here. */
+    { uint32_t ram_size = 0; uint8_t *ram = core_run_cart_ram(s, &ram_size);
+      if (ram) RtlSramLoadBytes(ram, ram_size); }
     RtlSetAudioSource(core_run_audio(s));
     core_run_set_audio_lock(s, NewCoreAudioLock);
     SetAudioPaused(false);
@@ -4891,6 +4896,8 @@ static int NewCoreSessionMain(const SnesrecompHostArgs *args, bool capture_mode,
       if (exit_frame && frame >= exit_frame) { running = false; exit_reason = "exit frame reached"; }
     }
     SetAudioPaused(true);   /* the device's callback no longer runs */
+    { uint32_t ram_size = 0; uint8_t *ram = core_run_cart_ram(s, &ram_size);
+      if (ram) RtlSramStoreBytes(ram, ram_size); }
     core_run_set_audio_lock(s, NULL);
     RtlApuLock();
     g_new_core_audio_consumed = core_run_audio(s)->sampleRead;

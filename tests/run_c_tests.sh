@@ -1220,7 +1220,7 @@ if [ -n "$NCS_SDL" ] && pkg-config --exists gl 2>/dev/null; then
         "$NCS_SHP/shape_registry.c" "$NCS_SHP/dma_shape.c" "$NCS_SHP/scpu_dma_shapes.c" "$NCS_SHP/halt_shapes.c" "$NCS_SHP/bus_timing.c" "$NCS_SHP/dev_shape.c" "$NCS_SHP/scpu_timing.c" "$NCS_SHP/apu_timing.c" \
         "$NCS_SHP/source_summary.c" "$NCS_SHP/device_use.c" "$NCS_SHP/fx3_shapes.c" "$NCS_SHP/fx3_dev_timing.c" \
         "$ROOT/runner/src/snes/aot_cycle_shapes.c" "$ROOT/runner/src/snes/interp816.c" "$OUT/ncs_region_speed.c" \
-        "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/new_core_session_test" $GC_SECTIONS_LINKER $STUB_WINS \
+        "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" "$ROOT/external/shared-cores/recomp-persistence-core/src/atomic_file.c" -o "$OUT/new_core_session_test" $GC_SECTIONS_LINKER $STUB_WINS \
         "$RLIB_CORE" $(pkg-config --libs "$NCS_SDL" gl) -lm -ldl
     env -u DISPLAY -u WAYLAND_DISPLAY SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy "$OUT/new_core_session_test"
 else
