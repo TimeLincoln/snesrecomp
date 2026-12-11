@@ -602,7 +602,7 @@ static void wai_after(CoreScpu *c, int wanted_before, size_t first) {
  * synchronization before that cycle (bsnes cpu/timing.cpp step<N,1>: a read synchronizes N-4 clocks into its cycle, a write at its end, an idle cycle not at all), strictly: a chip write ending
  * at that clock is made after the S-CPU's step. The entries delivered at the service end with the clock before it; UINT64_MAX: no limit (the row off, or no instruction to take it from). */
 static int entry_is_halt(const QmEntry *e) { return (e->kind >= QM_UNIT_DMA_FIRST && e->kind <= QM_UNIT_DMA_LAST) || (e->kind >= QM_EVENT_HALT_HDMA && e->kind <= QM_EVENT_HALT_LAST); }
-static uint64_t chip_line_limit(const CoreScpu *c) {
+static uint64_t chip_line_sync_limit(const CoreScpu *c, uint64_t *poll) {
   if (!shape_model_scpu(shape65_behavior(c->table))->chip_irq_at_sync || c->unit.ncyc < 2 || c->unit.ncyc > CORE_SCPU_MAX_CYCLES) return UINT64_MAX;
   /* Halts (an HDMA/DMA/refresh) placed at the instruction's end, or at the start of its last cycle, run in a bus step after the poll (bsnes read(): lastCycle() before
    * dmaEdge(); the halt after the last access follows it): the poll's clock is the end of the cycle before them. */
@@ -613,6 +613,13 @@ static uint64_t chip_line_limit(const CoreScpu *c) {
     break;
   }
   uint64_t t = end - c->unit.cyc[c->unit.ncyc - 1].len;   /* the start of the last cycle */
+  {   /* a halt inside the instruction (a refresh) that landed at the start of the last cycle or after it runs in that cycle's bus step, after the poll */
+    uint64_t boff = 0;
+    for (unsigned i = 0; i + 1 < c->unit.ncyc; i++) boff += c->unit.cyc[i].len;
+    const QmUnit *u = &c->unit.insn.unit;
+    for (unsigned k = 0; k < u->nin; k++) if (u->in_at[k] >= boff && t >= u->in_len[k]) t -= u->in_len[k];
+  }
+  *poll = t;
   for (size_t i = c->log.count; i-- > 0; ) {
     const QmEntry *e = &c->log.e[i];
     if (entry_is_halt(e) && e->start + e->length == t) { t = e->start; continue; }
@@ -626,6 +633,17 @@ static uint64_t chip_line_limit(const CoreScpu *c) {
     t -= c->unit.cyc[i].len;
   }
   return t >= 1 ? t - 1 : 0;   /* none: the instruction's start */
+}
+
+/* A chip that is also synchronized at every scanline start (CPU::scanline, hcounter 0) made what it makes by that start: a start between the last bus synchronization and the poll moves the limit up to it (strictly, as above). */
+static uint64_t chip_line_limit(const CoreScpu *c) {
+  uint64_t poll = 0;
+  uint64_t lim = chip_line_sync_limit(c, &poll);
+  if (lim != UINT64_MAX && c->chip_line_at) {
+    const uint64_t l = c->chip_line_at(c->chip_line_ctx, poll);
+    if (l >= 1 && l <= poll && l - 1 > lim) lim = l - 1;
+  }
+  return lim;
 }
 
 /* ---- one step ---- */

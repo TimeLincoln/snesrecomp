@@ -68,6 +68,9 @@ struct SuperFxOps;
 /* The new core's time (core_gsu.c, SNESRECOMP_NEW_CORE): NULL in the old core, whose timing path is the leaf's own (credit and literals). With it set the leaf charges nothing: at each
  * point where the processor spends time it names the KIND of step (shapes/gsu_cost.h SFX_K_*), the length comes from `len` (the engine's cost table, by kind and CLSR) and the step is
  * handed to `step`, which advances the owner's clock (and the budget in `clock_credit`, which the owner sets before each run: the clocks left until the S-CPU's time). Host state. */
+/* A step the leaf will take, named before the instruction runs (the decode-ahead of the step list): the kind and its clocks (a wait's clocks are the buffer's remaining count). */
+typedef struct SfxStepPred { uint8_t kind; uint16_t clocks; } SfxStepPred;
+enum { SFX_PRED_MAX = 64 };
 typedef struct SuperFxTime {
   const uint8_t (*len)[2];                                   /* the engine's cost table: len[kind][CLSR] */
   void *ctx;
@@ -75,6 +78,7 @@ typedef struct SuperFxTime {
   void (*access)(void *ctx, uint32_t addr, int write);       /* a Game Pak ROM / RAM access of the processor (after its step) */
   void (*insn)(void *ctx, int phase);                        /* 0: an instruction starts, 1: it ends (a resumed one ends once) */
   uint64_t (*now)(void *ctx);                                /* the master clock the processor (or the S-CPU's access being served) is at */
+  void (*decode)(void *ctx, const SfxStepPred *steps, int n);   /* before an instruction starts: its step list, predicted from the state (n < 0: not predictable, the S-CPU owns a resource the instruction needs); NULL: not wanted */
 } SuperFxTime;
 typedef struct SuperFxFlight {
   SuperFxFlightState st;
@@ -222,6 +226,8 @@ void superfx_set_time(SuperFx *fx, const SuperFxTime *t);
 void superfx_nc_sync(SuperFx *fx);
 /* 1: an instruction is stopped between two steps (bsnes timing), 2: it waits for the S-CPU to grant SCMR RON / RAN, 0: none */
 int superfx_nc_inflight(const SuperFx *fx);
+/* 1: an S-CPU access was applied to the instruction in flight (its step list may differ from the prediction made at its start) */
+int superfx_nc_perturbed(const SuperFx *fx);
 /* Synchronize to the S-CPU's monotonically increasing SNES master clock. */
 void superfx_sync(SuperFx *fx, uint64_t master_clock);
 struct AnnounceChannel;

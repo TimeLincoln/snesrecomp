@@ -14,7 +14,7 @@ static const EmRowDef dev_gsu_rows[] = {
     "gsu_step_cut", "tests/core/em_cases/gsu_step_cut/golden.dig" },
 };
 static const EmModelDev dev_gsu_spec = { EM_DEV_SFX, dev_gsu_rows, sizeof dev_gsu_rows / sizeof dev_gsu_rows[0], "gsu", EM_DK_CPU, &cost_gsu_spec,
-  { EM_SEC_DEFINED, "the instruction key of the leaf (opcode, ALT prefix bits, clock select, multiplier bit): the leaf names the kind of each step (gsu_cost.h SFX_K_*), core_gsu.c t_step" },
-  { EM_SEC_DEFINED, "one log entry per step (a run of idle quanta is one entry), cut at the step that spends the catch-up budget where gsu_catchup_edge cuts at steps (the leaf's instruction in flight: superfx.c SuperFxFlight)" },
-  { EM_SEC_PENDING, "designs/device-cpu-unify.md step 5: no decode-ahead step list and no unit per instruction yet; no compiled member of the key space" } };
+  { EM_SEC_DEFINED, "the instruction's step list, named before it runs (the decode-ahead: the leaf's own code run once on a snapshot of its state, superfx.c sfx_decode_steps; core_gsu.c t_decode): the kind of each step (gsu_cost.h SFX_K_*) and its clocks, from the opcode, ALT prefix bits, buffer and cache state, clock select and multiplier bit" },
+  { EM_SEC_DEFINED, "one edge row per step start: the first takes every event kind, a later one the catch-up announcement where gsu_catchup_edge cuts at steps, else none (core_gsu.c t_decode); the leaf's instruction in flight (superfx.c SuperFxFlight) is the cut and its replay resume" },
+  { EM_SEC_DEFINED, "the unit of one instruction (core_dev_cpu.h CoreDevUnit: one cycle per step, its length in the log's clocks) built from the predicted step list; the recorded steps are checked against it as they are charged (core_gsu.c t_step, t_insn: core_fail on a different, extra or missing step); a step list is not predicted (and not checked) where the S-CPU owns a resource the instruction waits for, or after an S-CPU access reached the instruction in flight; no merged block: a member of the key space is one instruction" } };
 #endif

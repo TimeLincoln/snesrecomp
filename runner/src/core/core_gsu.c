@@ -2,6 +2,7 @@
 #include "core_build.h"
 #ifdef SNESRECOMP_NEW_CORE
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "core_gsu.h"
 #include "core_sched.h"
@@ -42,8 +43,16 @@ static void flush_held(CoreGsu *w, uint64_t upto) {
 }
 /* the processor's clock n in the log's units: a clock lasts master / gsu master clocks (1 where the processor runs on the master clock) */
 static inline uint64_t at_clock(const CoreGsu *w, uint64_t n) { return w->clk->gsu == w->clk->master ? n : n * w->clk->master / w->clk->gsu; }
+static void pred_fail(CoreGsu *w, const char *what, unsigned k, const SfxStepPred *got);
 static void t_step(void *ctx, unsigned kind, unsigned clocks) {
   CoreGsu *w = ctx; SuperFx *f = w->fx;
+  if (w->npred >= 0) {
+    const SfxStepPred got = { (uint8_t)kind, (uint16_t)clocks };
+    if (superfx_nc_perturbed(f)) w->npred = -1;   /* an S-CPU access reached the instruction in flight: its steps are no longer the prediction's */
+    else if (w->kpred >= (unsigned)w->npred) pred_fail(w, "more steps than predicted", w->kpred, &got);
+    else if (w->pred[w->kpred].kind != kind || w->pred[w->kpred].clocks != clocks) pred_fail(w, "a different step", w->kpred, &got);
+    else w->kpred++;
+  }
   f->clock_credit -= (int64_t)clocks;
   const uint64_t start = at_clock(w, w->g), end = at_clock(w, w->g + clocks);
   w->g += clocks;
@@ -55,10 +64,51 @@ static void t_step(void *ctx, unsigned kind, unsigned clocks) {
   const QmEntry e = { start, len, 0, kind, 0, QM_PART_SUPERFX, QM_PART_SUPERFX, 0 };
   w->held = e;
 }
+/* ---- the decode-ahead: the instruction's step list, named before it runs; the unit built from it; the recorded steps checked against it ---- */
+static QmUnitOps s_unit_ops;
+static uint8_t step_type(unsigned kind) {
+  switch (kind) {
+  case SFX_K_FETCH_ROM: case SFX_K_FETCH_RAM: case SFX_K_HIT: return CORE_ACC_READ;
+  case SFX_K_RAM_ACCESS: case SFX_K_RAM_CE: case SFX_K_RAM_CE_LOAD: case SFX_K_PLANE: case SFX_K_FILL_BYTE: case SFX_K_FILL_TAIL: case SFX_K_RPIX_TAIL: return CORE_ACC_WRITE;
+  default: return CORE_ACC_IDLE;
+  }
+}
+static void pred_fail(CoreGsu *w, const char *what, unsigned k, const SfxStepPred *got) {
+  char m[200];
+  snprintf(m, sizeof m, "GSU: the steps of the instruction differ from its prediction (%s; step %u: recorded %u/%u, predicted %u/%u of %d)", what, k, got ? got->kind : 0u, got ? got->clocks : 0u,
+           k < (unsigned)w->npred ? w->pred[k].kind : 0u, k < (unsigned)w->npred ? w->pred[k].clocks : 0u, w->npred);
+  core_fail(m);
+  w->npred = -1;
+}
+static void t_decode(void *ctx, const SfxStepPred *steps, int n) {
+  CoreGsu *w = ctx;
+  if (w->npred >= 0 && w->kpred != (unsigned)w->npred) pred_fail(w, "an idle quantum ended short", w->kpred, NULL);
+  w->decoded++;
+  w->kpred = 0;
+  if (n < 0) { w->npred = -1; w->unpredicted++; return; }
+  memcpy(w->pred, steps, (size_t)n * sizeof *steps);
+  w->npred = n;
+  CoreDevPred p[SFX_PRED_MAX]; uint32_t plen[SFX_PRED_MAX];
+  uint64_t g = w->g;
+  for (int i = 0; i < n; i++) {
+    p[i] = (CoreDevPred){ step_type(steps[i].kind), 0, 0, steps[i].kind };
+    plen[i] = (uint32_t)(at_clock(w, g + steps[i].clocks) - at_clock(w, g));
+    g += steps[i].clocks;
+  }
+  const int cut = !w->fx->fpga && !w->fx->mesence;   /* the row gsu_catchup_edge: a catch-up cuts at the start of every step */
+  const CoreDevStepRows rows = { QM_ANY_EVENT, cut ? QM_EVENT_BIT(QM_EVENT_ANNOUNCE) : 0u, QM_EDGE_MEMBER_END, 0u };
+  core_dev_unit_build_steps(&w->unit, &s_unit_ops, QM_UNIT_INSN, QM_PART_SUPERFX, at_clock(w, w->g), &w->part, QM_SHAPE_INSN, 0, 0, p, plen, (unsigned)n, &rows);
+  w->unit.owner = w;
+  w->units++;
+}
 static void t_access(void *ctx, uint32_t addr, int write) { (void)addr; (void)write; ((CoreGsu *)ctx)->instructions += 0; }
 static void t_insn(void *ctx, int phase) {
   CoreGsu *w = ctx;
-  if (phase == 1) w->instructions++;
+  if (phase == 1) {
+    w->instructions++;
+    if (w->npred >= 0 && !superfx_nc_perturbed(w->fx) && w->kpred != (unsigned)w->npred) pred_fail(w, "fewer steps than predicted", w->kpred, NULL);
+    w->npred = -2;
+  }
 }
 /* the clock an event of the processor is at: the S-CPU's access being served (a register read that clears the line), else where the processor is (its last step's end) */
 static uint64_t t_now(void *ctx) { CoreGsu *w = ctx; return w->at ? w->at : at_clock(w, w->g); }
@@ -76,7 +126,11 @@ static void post_lines(CoreGsu *w) {
     w->ann.wire = a->value;
     ann_remove(&w->ann, i);
   }
-  w->link.horizon = horizon(w);   /* an access may start or stop the processor (R15, CFGR): the quiet horizon follows it, not only the acks */
+  const uint64_t h = horizon(w);   /* an access may start or stop the processor (R15, CFGR): the quiet horizon follows it, not only the acks */
+  if (h != w->link.horizon) {
+    w->link.horizon = h;
+    if (h == 0 && w->cpu_sched) core_sched_pull(w->cpu_sched, core_sched_now(w->cpu_sched));   /* started: the S-CPU's next compare takes it up */
+  }
   if (posted && w->cpu_sched) core_sched_pull(w->cpu_sched, w->posted);
 }
 /* the processor run to `t` (never set back: an access earlier than the clock it has been brought to finds it ahead and observes it there) */
@@ -171,7 +225,7 @@ static void op_reset(QmParticipant *p) {
 static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) {
   CoreGsu *w = (CoreGsu *)p;
   sli->func(sli, &w->held, sizeof w->held); sli->func(sli, &w->posted, sizeof w->posted); sli->func(sli, &w->g, sizeof w->g); sli->func(sli, &w->x, sizeof w->x);
-  if (sli->loading) memset(&w->ann, 0, sizeof w->ann);
+  if (sli->loading) { memset(&w->ann, 0, sizeof w->ann); w->npred = -2; w->kpred = 0; }
 }
 static uint64_t op_catch_up(QmParticipant *p, uint64_t target) { return core_gsu_catch_up((CoreGsu *)p, target); }
 static uint8_t op_read(QmParticipant *p, uint32_t adr, uint64_t at) { (void)p; (void)adr; (void)at; return 0; }
@@ -187,7 +241,9 @@ int core_gsu_init(CoreGsu *w, SuperFx *fx, DevRef cost, DevRef exec) {
   if (!w->clk) { core_fail("GSU: no clock ratio for the engine"); return 0; }
   if (!w->rows) { core_fail("GSU: no cost table for the engine"); return 0; }
   for (unsigned k = 0; k < SFX_K_COUNT; k++) { w->len[k][0] = w->rows[k].len[0]; w->len[k][1] = w->rows[k].len[1]; }
-  w->time = (SuperFxTime){ w->len, w, t_step, t_access, t_insn, t_now };
+  if (!s_unit_ops.piece) core_dev_unit_ops_init(&s_unit_ops);
+  w->npred = -2;
+  w->time = (SuperFxTime){ w->len, w, t_step, t_access, t_insn, t_now, t_decode };
   fx->fpga = cost == DEV_REF_FPGA;   /* the timing numbering: the hardware's (MiSTer) or the reference simulator's */
   fx->oc_pct = 100;
   superfx_set_time(fx, &w->time);

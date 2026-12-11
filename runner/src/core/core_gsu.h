@@ -38,6 +38,12 @@ typedef struct CoreGsu {
   int64_t x;                  /* the clock ratio's remainder: -clock of the reference simulator, in 1/master units (what the processor is behind the S-CPU) */
   DevRef cost, exec;
   QmEntry held;               /* the step (or run of idle steps) not yet in the log: the log takes it when the next step is not its continuation or at the end of a catch-up */
+  /* the instruction in progress (device-CPU block data): its step list predicted before it ran (the leaf's decode-ahead), the unit built from it, and where the recorded steps are */
+  SfxStepPred pred[SFX_PRED_MAX];
+  int npred;                  /* steps predicted: -1 not predictable (checked no further), -2 none (before the first instruction, or the last one ended) */
+  unsigned kpred;             /* steps recorded of the instruction (a cut one keeps counting after its resume) */
+  CoreDevUnit unit;           /* the instruction's unit: one cycle per step (its length in the log's clocks), one edge row per step start */
+  uint64_t units, decoded, unpredicted;   /* statistics */
   uint64_t posted;            /* the time of the last TO_CPU entry */
   struct CoreSched *cpu_sched;
   void (*on_irq)(void *ctx, int level); void *on_irq_ctx;   /* the board: the S-CPU's IRQ line from the GSU */

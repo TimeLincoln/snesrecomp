@@ -1268,8 +1268,11 @@ int core_board_init(CoreBoard *b, int cart_type, const uint8_t *rom, uint32_t ro
 static void attach_cycle_readers(CoreBoard *b);
 /* SCPU-34: the OAM at power-on: every object's Y byte reads back y (bsnes objects[n].y = 0 reads $FF through $2138: ppu-fast/object.cpp:141); the low table word is x | y << 8 */
 static void ppu_power_oam(Ppu *pp, uint8_t y) { if (!y) return; for (unsigned n = 0; n < 128; n++) pp->oam[n * 2] = (uint16_t)(pp->oam[n * 2] & 0xff) | (uint16_t)(y << 8); }
+static uint64_t gsu_line_at(void *ctx, uint64_t t) { CoreBoard *b = ctx; CoreBeam bm; if (!b->ppu) return 0; core_ppu_beam_at(b->ppu, t, &bm); return bm.line_start; }
+
 void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
   b->scpu = c;
+  if (b->gsu && c) { c->chip_line_at = gsu_line_at; c->chip_line_ctx = b; }   /* the S-CPU's poll for the GSU's line: the chip is synchronized at every scanline start (CPU::scanline) */
   if (c) {   /* power-on register contents: the execution model's (ShapeScpuPoints.power_*) */
     const ShapeScpuPoints *x = xp(b);
     b->ports.rules = (PortRules){ x->pad_dpad_exclusive, x->port_empty_data, x->port_post_data, x->port_live_b, x->port_data2 };   /* the port device's rows */

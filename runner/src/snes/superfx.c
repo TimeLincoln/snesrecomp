@@ -501,9 +501,42 @@ static void sfx_run_armed(SuperFx *f, const bool hooked, const bool traced) {
   fl->skip = 0; fl->no_abort = 0;
   sfx_flight_run(f);
 }
+/* The decode-ahead (SuperFxTime.decode): the step list of the instruction about to start, named before it runs. The leaf's own code is the decode: the instruction runs once on the
+ * state of the flight snapshot (registers, buffers, cache, pixel caches, the RAM bytes it writes: all journaled) with a recorder for the time, and the state is rolled back. No
+ * announcement leaves it (the link is off), no hook runs, nothing is charged. -1: not predictable (the S-CPU owns a resource the instruction would wait for, or a title hook runs). */
+typedef struct { SfxStepPred *out; unsigned n, max; } SfxDryRec;
+static void sfx_dry_step(void *ctx, unsigned kind, unsigned clocks) { SfxDryRec *r = ctx; if (r->n < r->max) { r->out[r->n].kind = (uint8_t)kind; r->out[r->n].clocks = (uint16_t)clocks; } r->n++; }
+static void sfx_dry_access(void *ctx, uint32_t addr, int write) { (void)ctx; (void)addr; (void)write; }
+static void sfx_dry_insn(void *ctx, int phase) { (void)ctx; (void)phase; }
+static uint64_t sfx_dry_now(void *ctx) { (void)ctx; return 0; }
+static int sfx_decode_steps(SuperFx *f, SfxStepPred *out, unsigned max) {
+  if (!(f->sfr & SFR_G)) { out[0].kind = SFX_K_IDLE; out[0].clocks = (uint16_t)SFX_L(f, SFX_K_IDLE, 6); return 1; }
+  if ((f->scmr & 0x18) != 0x18 || f->pc_hook_count || f->flight.st.active) return -1;
+  SfxDryRec rec = { out, 0, max };
+  const SuperFxTime *saved = f->time;
+  SuperFxTime dry = *saved;
+  dry.ctx = &rec; dry.step = sfx_dry_step; dry.access = sfx_dry_access; dry.insn = sfx_dry_insn; dry.now = sfx_dry_now; dry.decode = NULL;
+  struct AnnounceChannel *const link = f->link; const uint64_t ic = f->instruction_count; const int64_t cc = f->clock_credit;
+  f->time = &dry; f->link = NULL;
+  sfx_flight_snapshot(f, 0);
+  uint8_t op;
+  if (run_begin_bsnes(f, false, false, &op)) run_body_bsnes(f, op);
+  sfx_flight_rollback(f);
+  f->flight.st.active = 0; f->flight.st.nramlog = 0;
+  f->time = saved; f->link = link; f->instruction_count = ic; f->clock_credit = cc;
+  return rec.n > max ? -1 : (int)rec.n;
+}
+int superfx_nc_perturbed(const SuperFx *f) {
+#if BV_HAVE_BSNES
+  return !f->fpga && f->flight.st.active && f->flight.st.ninputs != 0;
+#else
+  (void)f; return 0;
+#endif
+}
 /* One step of the sync loop for the bsnes timing reference: an instruction, the rest of the one in progress, or an idle quantum. */
 static inline void sfx_run_bsnes(SuperFx *f, const bool hooked, const bool traced) {
   if (f->flight.st.active) { sfx_flight_resume(f); return; }
+  if (f->time && f->time->decode && !f->mesence) { SfxStepPred p[SFX_PRED_MAX]; const int n = sfx_decode_steps(f, p, SFX_PRED_MAX); f->time->decode(f->time->ctx, p, n); }
   if (!(f->sfr & SFR_G)) { step_clocks_bsnes(f, SFX_K_IDLE, SFX_L(f, SFX_K_IDLE, 6)); return; }
   if (f->clock_credit >= kSfxSnapCredit && (f->scmr & 0x18) == 0x18) {
     if (traced) run_one_traced_bsnes(f); else if (hooked) run_one_bsnes(f); else run_one_plain_bsnes(f);
