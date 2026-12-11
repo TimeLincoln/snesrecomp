@@ -133,38 +133,7 @@ static uint8_t wrap_access(Spc *spc, uint8_t idx, uint16_t adr, int write) {
 /* The units not yet fully in the log, oldest first (a.unit[(head+i) % CORE_APU_UNITS], i < nunit): the SPC's clock leads the log inside an opcode (bsnes granularity: the opcode
  * runs whole at its first clock and the catch-up that reaches its cycles publishes them), so the part of an instruction past the catch-up target waits as the unit's unpublished
  * rest, as the SA-1's unit does; the log ends exactly at the target. Each is published through the shared segment driver (core_publish_unit) on the local scheduler. */
-static void unit_cut_edge(CoreDevUnit *u, uint64_t off) {   /* the catch-up target as an edge of the unit (the announcement row): a prefix may end there */
-  for (unsigned i = 0; i < u->nedge; i++) if (u->edge[i].offset == off) return;
-  if (u->nedge >= CORE_DEV_MAX_EDGES) core_fail("APU: the unit has no room for a cut edge");
-  unsigned i = u->nedge++;
-  while (i && u->edge[i - 1].offset > off) { u->edge[i] = u->edge[i - 1]; i--; }
-  u->edge[i] = (QmEdge){ (uint32_t)off, QM_EVENT_BIT(QM_EVENT_ANNOUNCE), 0u, 0u };
-}
-/* The oldest unit up to `upto` (a master clock); 1 when it is fully in the log. The log's clock may lead the unit (the SPC's clock was behind: a hold, a reset, a load): the part
- * of the unit before it is skipped (the unit's cursor moves there), and where the SPC's clock is ahead of the log the time between is the span's (a gap entry). */
-static int publish_front(CoreApu *a, uint64_t upto) {
-  CoreDevUnit *u = &a->unit[a->head];
-  QmUnit *q = &u->insn.unit;
-  const uint64_t start = q->base.start, end = start + q->base.length;
-  const uint64_t lc = core_log_clock(&a->log);
-  if (end <= lc) return 1;
-  if (lc >= upto) return 0;
-  if (start < lc) q->published = (uint32_t)(lc - start);
-  if (start > lc) {
-    const uint64_t to = start < upto ? start : upto;
-    const QmEntry g = { lc, to - lc, 0, 0, 0, QM_PART_APU, QM_PART_APU, 0 };
-    core_log_append(&a->log, &g);
-    if (to < start) return 0;
-  }
-  if (end > upto) {   /* cut at the target: the rest waits for the next catch-up */
-    QmSink sink = core_log_sink(&a->log);
-    unit_cut_edge(u, upto - start);
-    qm_unit_publish_upto(q, &sink, upto);
-    return 0;
-  }
-  core_publish_unit(&a->sched, &a->sched.member[0], q);
-  return 1;
-}
+static int publish_front(CoreApu *a, uint64_t upto) { return core_dev_publish_front(&a->sched, &a->sched.member[0], &a->unit[a->head], &a->log, QM_PART_APU, upto); }
 static void publish_pending(CoreApu *a, uint64_t upto) {
   while (a->nunit && publish_front(a, upto)) { a->head = (a->head + 1) % CORE_APU_UNITS; a->nunit--; }
 }
