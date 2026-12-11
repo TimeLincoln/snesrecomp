@@ -15,7 +15,7 @@ enum { SCPU_R_SEQ_PROBE = 1, SCPU_R_EXTRAS = 2, SCPU_R_IDLE_IRQ_EXTRA = 3, SCPU_
 /* The S-CPU's points in time against the beam and its register rules (moved from ShapeScpuPoints, refactor/em-neutral2; scalar rows are packed with the EM_P* macros below). */
 enum { SCPU_R_NMI_SEEN = 0x400, SCPU_R_JOY = 0x401, SCPU_R_READ_SAMPLE = 0x402, SCPU_R_RDNMI = 0x403, SCPU_R_POWER_REGS = 0x404, SCPU_R_OPEN_BUS = 0x405, SCPU_R_TIMEUP_KEEP = 0x406,
        SCPU_R_WRIO_LATCH = 0x407, SCPU_R_IRQ_LOCK = 0x408, SCPU_R_IRQ_SHORT_END = 0x409, SCPU_R_RESET_ENTRY = 0x40a, SCPU_R_HALTS_IN_CYCLE = 0x40b, SCPU_R_HALTS_AFTER_SAMPLE = 0x40c,
-       SCPU_R_SRAM_POWER = 0x40d, SCPU_R_RESET_KEEPS_MEMORIES = 0x40e, SCPU_R_TIMEUP_SAMPLED = 0x40f, SCPU_R_HALT_AGE_FROM_DUE = 0x410, SCPU_R_PAD_DPAD_EXCLUSIVE = 0x411, SCPU_R_LOROM_LOW_HALF = 0x412, SCPU_R_CHIP_IRQ_AT_SYNC = 0x413, SCPU_R_BEH_END = 0x500 };
+       SCPU_R_SRAM_POWER = 0x40d, SCPU_R_RESET_KEEPS_MEMORIES = 0x40e, SCPU_R_TIMEUP_SAMPLED = 0x40f, SCPU_R_HALT_AGE_FROM_DUE = 0x410, SCPU_R_PAD_DPAD_EXCLUSIVE = 0x411, SCPU_R_LOROM_LOW_HALF = 0x412, SCPU_R_CHIP_IRQ_AT_SYNC = 0x413, SCPU_R_CART_RAM_HEADER = 0x414, SCPU_R_BEH_END = 0x500 };
 /* the event kind of a cut rule's n, in the order the rules were always listed (the table hash mixes them in this order) */
 #define EM_SCPU_CUT_HDMA 0
 #define EM_SCPU_CUT_DMA 1
@@ -92,6 +92,8 @@ static const EmRowDef dev_scpu_rows[] = {
     "lorom_low_half", "tests/core/em_cases/lorom_low_half/golden.dig" },
   { SCPU_R_CHIP_IRQ_AT_SYNC, EM_RK_VALUE, "chip_irq_at_sync", "whether the S-CPU's poll for a coprocessor's IRQ line (the SA-1's) at its last cycle sees what the chip has made by the S-CPU's last synchronization of it (the end of the latest synchronizing bus step before the last cycle), not by the last cycle's start",
     "sa1_line_sync", "tests/core/em_cases/sa1_line_sync/golden.dig" },
+  { SCPU_R_CART_RAM_HEADER, EM_RK_VALUE, "cart_ram_header", "whether the cartridge RAM of a plain board is sized by the header's two RAM-size nibbles ($FFD8 low nibble, else the extended header's $FFBD low nibble when $FFDA is $33), as the reference's cartridge heuristics read them (an unused byte holding $FF gives 256 KiB), not by the loader's own header decode",
+    "cart_ram_header", "tests/core/em_cases/cart_ram_header/golden.dig" },
 };
 static const EmModelDev dev_scpu_spec = { EM_DEV_SCPU, dev_scpu_rows, sizeof dev_scpu_rows / sizeof dev_scpu_rows[0], "scpu", EM_DK_CPU, &cost_scpu_spec,
   { EM_SEC_DEFINED, "entry classes: instruction (opcode key with the register-width mode bits), interrupt entries (IRQ, NMI, BRK, COP, reset), wait and stop entries (shape65.h S65_CLS_*)" },

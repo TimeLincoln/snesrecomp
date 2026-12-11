@@ -133,6 +133,10 @@ static const DevEmRule em_scpu_rules_bsnes[] = {
     "(memory.cpp:1-7 step<6,0>) does not; sfc/coprocessor/sa1/sa1.cpp:88-90 SA1::step (clock += 2 master; synchronizeCPU() hands over when clock >= 0) and sa1/memory.cpp:65-73 write(): step() then writeIOSA1, "
     "so an SA-1 write ending at the synchronization time is made after it; sa1/io.cpp:115-124 ($2209) cpu.irq(1); sfc/cpu/irq.cpp:77-82,90-95 lastCycle() reads r.irq before the last cycle's bus step. The poll sees an SA-1 "
     "write that ended strictly before the last synchronization (case sa1_line_sync; gate ooooo field 1973; inventory SCPU-29)"),
+  EM_RULE_VALUE(SCPU_R_CART_RAM_HEADER, 1, "cart_ram_header",
+    "bsnes v115 heuristics/super-famicom.cpp:490-508 ramSize() = 1024 << min(data[header+0x28] & 15, 8) (0 = none) and expansionRamSize() = the same of data[header+0x0d] when data[header+0x2a] == 0x33 (a GSU board: 32 KiB), "
+    "header = $7fb0 / $ffb0 / $407fb0 / $40ffb0; :92-98 manifest: one RAM Save memory each, the board's RAM is the first; the type, chipset and RAM bytes are not consulted otherwise, so a header of $FF in the unused bytes "
+    "(hvdma $FFBD with maker $33, hvdma_max all $FF) gives 256 KiB, filled with sram_power; case cart_ram_header; hvdma, hvdma_max"),
   EM_RULE_VALUE(SCPU_R_LOROM_LOW_HALF, 0, "lorom_low_half",
     "bsnes v115 target-bsnes/resource/system/boards.bml `board: LOROM` / `LOROM-RAM` (selected by heuristics/super-famicom.cpp:253,296-307 for a LoROM header; the `#A` variant only up to 2 MiB): ROM at 00-7d,80-ff:8000-ffff only, so $40-$7D / $C0-$FF:0000-7FFF is unmapped and reads open bus (the ROM above 2 MiB is not mirrored into the lower halves); gate celeste field 1612; inventory SCPU-34"),
   EM_RULE_ROWS(SCPU_R_JOY, &em_scpu_joy_bsnes, 1, sizeof(EmJoyRec), "joy",

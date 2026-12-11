@@ -106,6 +106,8 @@ static const DevEmRule em_scpu_rules_fpga[] = {
     "fpga: the pad word is read as pressed (opposite directions both; held)"),
   EM_RULE_VALUE(SCPU_R_CHIP_IRQ_AT_SYNC, 0, "chip_irq_at_sync",
     "fpga: the coprocessor's line is taken at the S-CPU's step boundary as the leaf does (held)"),
+  EM_RULE_VALUE(SCPU_R_CART_RAM_HEADER, 0, "cart_ram_header",
+    "fpga: the cartridge RAM is the loader's size (the header's $FFD8 byte as the loader decodes it; held)"),
   EM_RULE_VALUE(SCPU_R_LOROM_LOW_HALF, 1, "lorom_low_half",
     "fpga: the ROM above 2 MiB is read in the lower halves of banks $40-$7D / $C0-$FF as a mirror of the upper half (the leaf's mapping, held)"),
   EM_RULE_ROWS(SCPU_R_JOY, &em_scpu_joy_fpga, 1, sizeof(EmJoyRec), "joy",

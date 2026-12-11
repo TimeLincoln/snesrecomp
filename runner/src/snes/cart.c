@@ -107,6 +107,29 @@ void cart_saveload(Cart *cart, SaveLoadInfo *sli) {
   cart->lazyClock = cart_chip_clock(cart);
 }
 
+uint32_t cart_header_ram_size(const Cart *cart) {
+  uint32_t h;
+  switch (cart->type) {
+    case CART_LOROM: h = 0x7fb0; break;
+    case CART_HIROM: h = 0xffb0; break;
+    case CART_EXLOROM: h = 0x407fb0; break;
+    case CART_EXHIROM: h = 0x40ffb0; break;
+    default: return cart->ramSize;
+  }
+  if (!cart->rom || cart->romSize < 0 || (uint32_t)cart->romSize < h + 0x2b) return cart->ramSize;
+  unsigned n = cart->rom[h + 0x28] & 15u;
+  if (!n && cart->rom[h + 0x2a] == 0x33) n = cart->rom[h + 0x0d] & 15u;
+  if (n > 8) n = 8;
+  return n ? 1024u << n : 0;
+}
+
+void cart_ram_resize(Cart *cart, uint32_t size) {
+  free(cart->ram);
+  cart->ram = size ? calloc(size, 1) : NULL;
+  cart->ramSize = cart->ram ? size : 0;
+  (void)cart_rom_pages_rebuild(cart);
+}
+
 void cart_load(Cart* cart, int type, uint8_t* rom, int romSize, int ramSize) {
   superfx_destroy(cart->superfx);
   cart->superfx = NULL;
