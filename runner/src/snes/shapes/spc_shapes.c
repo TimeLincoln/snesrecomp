@@ -4,6 +4,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include "spc_cost.h"
 
 /* The core's test seam (spc_core.inc, SNESRECOMP_SPC_BUS_LOG): this module is its one consumer in a shapes build. */
 static SpcProbeLog *g_log;
@@ -49,7 +50,7 @@ void spc_shape_probe_setup(Apu *apu, uint8_t opcode, uint64_t *rng) {
 
 int spc_shape_probe_run(Apu *apu, int general, SpcProbeLog *log) {
   log->n = 0; g_log = log;
-  const int cycles = general ? spc_runOpcodeGeneral(apu->spc) : spc_runOpcodeFast(apu->spc);
+  const int cycles = (int)apu_stepOpcode(apu, general != 0);   /* the leaf's behavior, then the cost table's steps (apu.c apu_chargeOpcode) */
   g_log = NULL;
   return cycles;
 }
@@ -152,6 +153,25 @@ static void probe_ref(SnesTimingRef ref, SpcRefParams *out) {
   free(save); free(savep);
 }
 
+/* The rest of a table once its hardware entries and masks are set: the bsnes view, the step rows, the references' parameters, the hash. NULL (the table freed) on a mismatch. */
+static SpcShapeTable *finish_table(SpcShapeTable *t) {
+  int ok = 1;
+  for (unsigned op = 0; op < 256 && ok; op++)
+    for (unsigned k = 0; k < 2 && ok; k++) ok = place_bsnes(&t->shape_bsnes[op][k], &t->shape[op][k], kBsnesSteps[op][(k && t->mask[op]) ? 1 : 0]);
+  for (unsigned op = 0; op < 256 && ok; op++)
+    for (unsigned k = 0; k < 2 && ok; k++)
+      for (unsigned r = 0; r < 2 && ok; r++) {
+        const unsigned outcome = (k && t->mask[op]) ? 1u : 0u;
+        ok = build_edges(&t->edge[r][op][k], &t->shape[op][outcome], r == SNES_TIMING_REF_BSNES, kBsnesSteps[op][outcome]);
+      }
+  if (!ok) { free(t); return NULL; }
+  probe_ref(SNES_TIMING_REF_BSNES, &t->ref[SNES_TIMING_REF_BSNES]);
+  probe_ref(SNES_TIMING_REF_FPGA, &t->ref[SNES_TIMING_REF_FPGA]);
+  t->hash_entries = hash_entries(t->shape, t->mask);
+  return t;
+}
+
+/* By probing the core (needs the bus-log seam of a SNESRECOMP_SPC_BUS_LOG build: the tests). */
 SpcShapeTable *spc_shape_table_build(void) {
   SpcShapeTable *t = calloc(1, sizeof *t);
   Apu *apu = apu_init();
@@ -175,27 +195,33 @@ SpcShapeTable *spc_shape_table_build(void) {
     if (!ok) break;
     t->shape[op][0] = v[0]; t->shape[op][1] = v[nv == 2 ? 1 : 0];
     t->mask[op] = nv == 2 ? SPC_X_TAKEN : 0;
-    for (unsigned k = 0; k < 2 && ok; k++) ok = place_bsnes(&t->shape_bsnes[op][k], &t->shape[op][k], kBsnesSteps[op][(k && t->mask[op]) ? 1 : 0]);
   }
   apu_free(apu);
-  for (unsigned op = 0; op < 256 && ok; op++)
-    for (unsigned k = 0; k < 2 && ok; k++)
-      for (unsigned r = 0; r < 2 && ok; r++) {
-        const unsigned outcome = (k && t->mask[op]) ? 1u : 0u;
-        ok = build_edges(&t->edge[r][op][k], &t->shape[op][outcome], r == SNES_TIMING_REF_BSNES, kBsnesSteps[op][outcome]);
-      }
   if (!ok) { free(t); return NULL; }
-  probe_ref(SNES_TIMING_REF_BSNES, &t->ref[SNES_TIMING_REF_BSNES]);
-  probe_ref(SNES_TIMING_REF_FPGA, &t->ref[SNES_TIMING_REF_FPGA]);
-  t->hash_entries = hash_entries(t->shape, t->mask);
-  return t;
+  return finish_table(t);
+}
+
+/* From the cost header (spc_cost.h: the steps, the access steps, the accesses' direction and class): no probing. The test compares it with the probed table. */
+SpcShapeTable *spc_shape_table_static(void) {
+  SpcShapeTable *t = calloc(1, sizeof *t);
+  for (unsigned op = 0; op < 256; op++) {
+    const SpcCostAccess *ci = &spc_cost_access_info[op];
+    for (unsigned k = 0; k < 2; k++) {
+      SpcShape *s = &t->shape[op][k];
+      s->cycles = (uint8_t)spc_cost_opcode_steps((uint8_t)op, k && ci->has_taken);
+      s->len = ci->len; s->n_acc = ci->n_acc;
+      for (unsigned i = 0; i < ci->n_acc; i++) { s->acc[i].cycle = spc_cost_access_step[op][i]; s->acc[i].write = (ci->write >> i) & 1u; s->acc[i].cls = (ci->cls >> (2 * i)) & 3u; }
+    }
+    t->mask[op] = ci->has_taken ? SPC_X_TAKEN : 0;
+  }
+  return finish_table(t);
 }
 
 void spc_shape_table_free(SpcShapeTable *t) { free(t); }
 
 static SpcShapeTable *g_table;
 const SpcShapeTable *spc_shape_table(void) {
-  if (!g_table) g_table = spc_shape_table_build();
+  if (!g_table) g_table = spc_shape_table_static();
   return g_table;
 }
 

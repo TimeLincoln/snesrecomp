@@ -82,7 +82,7 @@ def build_cli(out_dir: str, lib_dir: str, cc: str) -> str:
     sources = [os.path.join(ROOT, "tools", "newcore_run_main.c"), *sorted(os.path.join(core, f) for f in os.listdir(core) if f.startswith("core_") and f.endswith(".c")),
                *(os.path.join(src, "snes", f) for f in ("shape65.c", "shape_model.c", "shape_models_builtin.c", "aot_cycle_shapes.c", "interp816.c")),
                *(os.path.join(shp, f) for f in ("shape_registry.c", "dma_shape.c", "scpu_dma_shapes.c", "halt_shapes.c", "bus_timing.c", "dev_shape.c",
-                                                 "scpu_timing.c", "apu_timing.c", "source_summary.c", "device_use.c", "fx3_shapes.c", "fx3_dev_timing.c")),
+                                                 "scpu_timing.c", "apu_timing.c", "spc_shapes.c", "source_summary.c", "device_use.c", "fx3_shapes.c", "fx3_dev_timing.c")),
                speed, os.path.join(src, "snes", "queue", "qm_base.c"), os.path.join(src, "snes", "announce.c")]
     exe = os.path.join(out_dir, "core_run_cli")
     # the glue a module calls (ce_*) is exported; the sources named here win over their library copies (the board harness's link)

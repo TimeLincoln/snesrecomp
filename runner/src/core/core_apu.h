@@ -9,15 +9,30 @@
  * only the APU's own catch-up. It takes no part in the S-CPU's next-event value (spec 3.2, main's ruling 2026-12-09: the S-CPU leads): the APU
  * reaches the S-CPU only through $2140-$2143, which the S-CPU sees only when it reads them, and that read calls it (bsnes sfc/cpu/io.cpp:5-6
  * readAPU and :105-106 writeAPU synchronize the SMP at the access). There is no APU-to-S-CPU event (no interrupt line): its declaration has
- * no RAISES row. */
+ * no RAISES row.
+ *
+ * The SPC700 runs on the shared device-CPU component (core_dev_cpu.h; designs/device-cpu-unify.md step 3), as the SA-1 does:
+ *   - one step = one instruction: the leaf (snes/spc.c) executes it and charges no time; its bus accesses are recorded as the leaf makes them (the leaf's `access`
+ *     seam, the recording bus of core_dev_cpu: CoreDevRec) and, before it runs, its opcode is decoded ahead (the byte at PC) and after it the recorded accesses are
+ *     compared with the instruction's shape in the engine's step table (spc_shapes.h: count, direction, the step each lands on, the fetches at PC..): a difference is
+ *     a core_fail.
+ *   - its steps come from the cost table (shapes/spc_cost.h: the opcode's steps and the taken branch's; the apu.events table's wait-state rows for a TEST wait state);
+ *     the wrapper charges each step's length (SPC cycles, then master clocks by the table's clock ratio) and gives the leaf the opcode's total (Apu.startHook).
+ *   - the instruction is a unit (CoreDevUnit: one cycle per step {access type, address, length}, edge rows from the step table) published into the APU's log as it is
+ *     caught up: the catch-up runs the shared catch-up loop (core_dev_cpu_run_to) over this device's step; a unit's cycles past the catch-up target (the SPC's clock
+ *     leads the S-CPU's inside an opcode) are published by the next catch-up (pending entries); the log still ends at the target.
+ * The bsnes granularity of the catch-up is an instruction boundary (SMP::Enter, sfc/smp/smp.cpp): the opcode runs whole at its first clock and its remaining cycles pass
+ * in the catch-up that reaches them, so a cut inside an instruction changes nothing the S-CPU can see. */
 #ifndef CORE_APU_H
 #define CORE_APU_H
+#include "core_dev_cpu.h"
 #include "core_link.h"
 #include "core_log.h"
 #include "snes/apu.h"
 #include "shapes/dev_shape.h"
 
-enum { CORE_APU_TO_CHIP_PORT = 0, CORE_APU_TO_CPU_PORT = 4 };   /* route ids: + port number */
+enum { CORE_APU_TO_CHIP_PORT = 0, CORE_APU_TO_CPU_PORT = 4 };
+#define CORE_APU_PEND 96   /* entries held for the log: an instruction is at most 14 steps (two entries each when cut) */   /* route ids: + port number */
 
 typedef struct CoreApu {
   QmParticipant part;
@@ -29,6 +44,14 @@ typedef struct CoreApu {
   ApuExecModel model;       /* the leaf's power-on points (timer first ticks, reset cycles), from `exec`'s rows; every reset of the leaf takes them */
   uint64_t posted;          /* the time of the last TO_CPU entry (entries go in start order) */
   uint8_t shown[4];         /* the value last posted per port */
+  CoreDevRec rec;           /* the running opcode's accesses (type, address) in the order the leaf makes them */
+  uint8_t rec_step[CORE_DEV_REC_MAX];   /* the hardware step each recorded access lands on (the cost table's) */
+  int shape_ref;            /* SnesTimingRef: the step table's view (bsnes' call order, or the hardware numbering) */
+  uint8_t recording;        /* the leaf is running an opcode for a step: its accesses are recorded */
+  QmEntry pend[CORE_APU_PEND];   /* the entries of the instructions run, not yet in the log (in time order) */
+  unsigned npend;
+  uint64_t limit;           /* the master clock the catch-up in progress publishes to */
+  uint64_t instructions, mismatches, cuts;
   void (*host_lock)(int enter);   /* host audio: called with 1 before and 0 after each run of the leaf (its S-DSP output ring is the host's
                                    * producer side: RtlApuLock's contract, apu.h); NULL: none. Host state, not saved. */
 } CoreApu;

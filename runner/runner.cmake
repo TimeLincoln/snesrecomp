@@ -421,6 +421,7 @@ if(SNESRECOMP_NEW_CORE)
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/dev_shape.c
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/scpu_timing.c
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/apu_timing.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/spc_shapes.c
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/source_summary.c
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/device_use.c
         ${SNESRECOMP_RUNNER_ROOT}/src/snes/shapes/fx3_shapes.c

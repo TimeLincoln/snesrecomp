@@ -13,6 +13,7 @@
 #include "spc.h"
 #include "dsp.h"
 #include "../audio_trace.h"
+#include "shapes/spc_cost.h"
 
 #ifndef SNESRECOMP_TRACE
 #define SNESRECOMP_TRACE 0
@@ -136,19 +137,112 @@ static int apu_accessCycles(void) {
 
 /* Before an opcode starts at portClock: true if it must wait, because one of
  * its port accesses lands after the clock the CPU has reached. */
-static bool apu_holdOpcode(Apu* apu) {
+bool apu_holdOpcode(Apu* apu) {
   if (!apu->holdActive) return false;
   if (apu->portClock + 16u <= apu->holdTarget && !(apu->waitScaled && apu_waitStates(apu))) return false;  /* fits whole (an opcode under wait states is longer) */
-  int c = spc_probePortCycle(apu->spc);
+  uint8_t op = 0; bool taken = false;
+  int c = spc_probePortCycle(apu->spc, &op, &taken);
+  const int steps = (int)spc_cost_opcode_steps(op, taken);   /* the probe's last port cycle is capped by the opcode's steps (cost table), but for wait states that scale it */
+  if (c >= steps && !(apu->waitScaled && apu_waitStates(apu))) c = steps - 1;
   if (c < 0) return false;
   int bias = s_read_bias > s_write_bias ? s_read_bias : s_write_bias;
   int64_t at = (int64_t)apu->portClock + c + bias;
   return at > (int64_t)apu->holdTarget;
 }
 
+/* ---- the opcode's time: the cost owner (the leaf, spc.c, charges none) ---- */
+/* The step an access of the running opcode lands on: the cost table's (spc_cost_access_step; the core's accesses in its order, an access beyond the table on its own
+ * ordinal), and with wait states selected the access's own wait accounting (a probe run only with the scaled rule). Out of line and by value: taking the address of
+ * spc_read's argument there would cost every access a stack slot. */
+__attribute__((noinline, cold)) static void apu_accountAccess(Spc* spc, uint16_t adr, uint8_t cycle) {
+  uint8_t cost, ticks, idle, idleTicks;
+  apu_cycleCost(spc->apu, &adr, &cost, &ticks);
+  apu_cycleCost(spc->apu, NULL, &idle, &idleTicks);
+  /* Where the access lands (execution-model row apu_wait_scaled; bsnes smp/memory.cpp:11-35, wait(address) before the access): the cycles before it are the
+   * accesses so far at their costs and the idle cycles before its hardware cycle (cycle - its ordinal) at the internal wait state; a write ends its own wait
+   * (its last cycle), a $F4-$F7 read samples at the middle of it (wait(address, 1) on both sides). */
+  const unsigned start = spc->costAcc + (unsigned)(cycle - (spc->busIdx - 1)) * idle;
+  spc->writeOff = (uint16_t)(start + cost - 1);
+  spc->readOff = (uint16_t)(start + (cost - 1) / 2);
+  spc->costAcc += cost;
+  spc->tickAcc += ticks;
+  if (cycle < sizeof spc->cycTick) spc->cycTick[cycle] = ticks;
+}
+uint8_t apu_busAccess(Spc* spc, uint8_t idx, uint16_t adr, int write) {
+  (void)write;
+  const uint8_t cycle = idx < sizeof(spc_cost_access_step[0]) ? spc_cost_access_step[spc->op][idx] : idx;
+  const Apu* apu = spc->apu;
+  if (spc->dry) { if (apu->waitScaled && apu_waitStates(apu)) apu_accountAccess(spc, adr, cycle); }
+  else if (__builtin_expect(apu_waitStates(apu), 0)) apu_accountAccess(spc, adr, cycle);
+  return cycle;
+}
+/* The opcode that just ran, with a wait state selected: its cost in SPC cycles, and its timer ticks for the APU. The cycles the core does not make as bus accesses
+ * (internal operation, taken-branch cycles) are idle cycles at the internal wait state. */
+__attribute__((noinline, cold)) static int apu_waitOpcodeCost(Spc* spc) {
+  uint8_t cost, ticks;
+  apu_cycleCost(spc->apu, NULL, &cost, &ticks);
+  const int idle = spc->cyclesUsed > spc->busIdx ? spc->cyclesUsed - spc->busIdx : 0;
+  const unsigned c = spc->costAcc + idle * cost, t = spc->tickAcc + idle * ticks;
+  apu_setOpCost(spc->apu, c, t);
+  return c > 255 ? 255 : (int)c;
+}
+/* The cycles the opcode that just ran takes: the cost table's steps for the opcode and its branch outcome, a stopped core's step, or with a wait state selected (or an
+ * opcode that ended them) the cost of the accesses it made under them. */
+unsigned apu_chargeOpcode(Apu* apu) {
+  Spc* spc = apu->spc;
+  if (spc->skipped) { spc->cyclesUsed = 0; apu_setOpCost(apu, 0, 0); return SPC_COST_STOPPED; }
+  spc->cyclesUsed = (uint8_t)spc_cost_opcode_steps(spc->op, spc->taken);
+  if (__builtin_expect(apu_waitStates(apu) || (spc->costAcc && apu->waitScaled), 0)) return (unsigned)apu_waitOpcodeCost(spc);
+  return spc->cyclesUsed;
+}
+/* The leaf's behavior for one opcode, in the variant the caller chose. */
+void apu_runLeaf(Apu* apu, bool general) {
+  if (general) {
+    if (apu_waitStates(apu)) {   /* cycles that make no access are idle cycles at the internal wait state */
+      uint8_t cost, ticks;
+      apu_cycleCost(apu, NULL, &cost, &ticks);
+      memset(apu->spc->cycTick, ticks, sizeof apu->spc->cycTick);
+    }
+    spc_runOpcodeGeneral(apu->spc);
+  } else spc_runOpcodeFast(apu->spc);
+}
+unsigned apu_stepOpcode(Apu* apu, bool general) {
+  apu_runLeaf(apu, general);
+  return apu_chargeOpcode(apu);
+}
+/* The work the cycle loop does at an opcode boundary before it runs the opcode (the per-cycle build; the native build does none): the cost fields of an opcode that ended the
+ * wait states end with it, and the opt-in execution log (SNESRECOMP_SPC_EXEC_LOG=lo-hi, SPC cycles). */
+void apu_beginOpcode(Apu* apu) {
+#if !SNESRECOMP_APU_NATIVE
+  if (__builtin_expect(apu->pad[1], 0) && apu->waitScaled && !apu_waitStates(apu)) apu_setOpCost(apu, 0, 0);
+  { static long long lo = -2, hi = 0;
+    if (lo == -2) { const char *e = getenv("SNESRECOMP_SPC_EXEC_LOG"); lo = -1; if (e) sscanf(e, "%lld-%lld", &lo, &hi); }
+    if (lo >= 0 && (long long)apu->portClock >= lo && (long long)apu->portClock <= hi)
+      fprintf(stderr, "[sx] %04X %llu %02X %02X %02X a=%02X y=%02X\n", apu->spc->pc, (unsigned long long)apu->portClock,
+              apu->ram[apu->spc->pc], apu->ram[(uint16_t)(apu->spc->pc + 1)], apu->ram[(uint16_t)(apu->spc->pc + 2)],
+              apu->spc->a, apu->spc->y); }
+#else
+  (void)apu;
+#endif
+}
+/* The byte at `adr` as the core's opcode fetch sees it, without side effects; -1 where a register answers ($F0-$FF) */
+int apu_peek(const Apu* apu, uint16_t adr) {
+  if (adr >= 0xf0 && adr <= 0xff) return -1;
+  if (apu->readSpecial) {
+    if (apu->romReadable && adr >= 0xffc0) return bootRom[adr - 0xffc0];
+    if (apu->pad[0] & 0x04) return 0x5a;
+  }
+  return apu->ram[adr];
+}
+/* The opcode start of the run loops: the leaf and the cost owner (apu_stepOpcode), or the new core's wrapper (Apu.startHook) */
+static inline unsigned apu_startOpcode(Apu* apu, bool general) {
+  return __builtin_expect(apu->startHook != NULL, 0) ? apu->startHook(apu->startCtx, general) : apu_stepOpcode(apu, general);
+}
+
 Apu* apu_init(void) {
   Apu* apu = calloc(1, sizeof(Apu));  /* zero padding: saveload/co-sim hash determinism */
   apu->spc = spc_init(apu);
+  memcpy(apu->waitLen, spc_cost_wait_length, sizeof apu->waitLen); memcpy(apu->waitTicks, spc_cost_wait_ticks, sizeof apu->waitTicks);
   apu->dsp = dsp_init(apu->ram);
   apu_clearPortQueue(apu);
   return apu;
@@ -315,7 +409,7 @@ bool apu_schedulePortWrite(Apu* apu, uint8_t port, uint8_t val,
 }
 
 /* Apply all CPU bus events due before this SPC cycle executes. */
-static void apu_drainPortQueue(Apu* apu) {
+void apu_drainPortQueue(Apu* apu) {
   while (apu->portQHead != apu->portQTail) {
     ApuPortWrite *w = &apu->portQueue[apu->portQHead & (APU_PORT_QUEUE_LEN - 1)];
     if (w->target_cycle > apu->portClock)
@@ -618,25 +712,15 @@ static inline __attribute__((always_inline)) bool apu_cycle_impl(Apu* apu, const
   apu_drainPortQueue(apu);
   if(apu->cpuCyclesLeft == 0) {
     if (apu_holdOpcode(apu)) { apu->held = true; return false; }
-    if (__builtin_expect(apu->pad[1], 0) && apu->waitScaled && !apu_waitStates(apu)) apu_setOpCost(apu, 0, 0);   /* the previous opcode ended the wait states: its cost fields end with it */
-    { static long long lo = -2, hi = 0;
-      if (lo == -2) { const char *e = getenv("SNESRECOMP_SPC_EXEC_LOG"); lo = -1; if (e) sscanf(e, "%lld-%lld", &lo, &hi); }
-      if (lo >= 0 && (long long)apu->portClock >= lo && (long long)apu->portClock <= hi)
-        fprintf(stderr, "[sx] %04X %llu %02X %02X %02X a=%02X y=%02X\n", apu->spc->pc, (unsigned long long)apu->portClock,
-                apu->ram[apu->spc->pc], apu->ram[(uint16_t)(apu->spc->pc + 1)], apu->ram[(uint16_t)(apu->spc->pc + 2)],
-                apu->spc->a, apu->spc->y); }
+    apu_beginOpcode(apu);
     /* Sample PC right BEFORE running the opcode â€” so PC reflects the
      * instruction we're about to execute, not the post-opcode PC. */
 #if SNESRECOMP_SPC_DIAGNOSTICS
     g_spc_pc_histogram[apu->spc->pc]++;
     if (apu->spc->pc > g_spc_pc_max_seen) g_spc_pc_max_seen = apu->spc->pc;
 #endif
-    if (general) {
-      apu->cpuCyclesLeft = (uint8_t)spc_runOpcodeGeneral(apu->spc);
-      reselect = !APU_GENERAL(apu);
-    } else {
-      apu->cpuCyclesLeft = (uint8_t)spc_runOpcodeFast(apu->spc);
-    }
+    apu->cpuCyclesLeft = (uint8_t)apu_startOpcode(apu, general);
+    if (general) reselect = !APU_GENERAL(apu);
   }
   apu->cpuCyclesLeft--;
 
@@ -764,7 +848,7 @@ uint8_t apu_cpuRead(Apu* apu, uint16_t adr) {
  * states of TEST: external RAM uses bits 4-5, the I/O registers $F0-$FF, the IPL ROM and idle cycles bits 6-7.
  * Waits {0,1,2,3} stretch a cycle to {1,2,5,10} SPC cycles and give the timers {1,2,4,8}. */
 void apu_cycleCost(const Apu* apu, const uint16_t* adr, uint8_t* cost, uint8_t* ticks) {
-  static const uint8_t costs[4] = {1, 2, 5, 10}, tick[4] = {1, 2, 4, 8};
+  const uint8_t* costs = apu->waitLen, *tick = apu->waitTicks;   /* the cost table's wait-state steps (spc_cost.h, or the engine's apu.events rows) */
   const uint8_t t = apu_test(apu);
   unsigned w = (t >> 4) & 3;  /* external */
   if(!adr || (*adr & 0xfff0) == 0x00f0 || (*adr >= 0xffc0 && apu->romReadable)) w = (t >> 6) & 3;

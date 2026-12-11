@@ -80,7 +80,7 @@ SPC_FN uint16_t spc_pullWord(Spc* spc);
 SPC_FN void spc_pushWord(Spc* spc, uint16_t value);
 SPC_FN uint16_t spc_readWord(Spc* spc, uint16_t adrl, uint16_t adrh);
 SPC_FN void spc_writeWord(Spc* spc, uint16_t adrl, uint16_t adrh, uint16_t value);
-SPC_FN int spc_run(Spc* spc);
+SPC_FN void spc_run(Spc* spc);
 SPC_FN void spc_doOpcode(Spc* spc, uint8_t opcode);
 
 #if !SPC_GENERAL
@@ -89,13 +89,12 @@ SPC_FN void spc_doOpcode_g(Spc* spc, uint8_t opcode);
 
 #if SPC_GENERAL
 SPC_FN uint8_t spc_read(Spc* spc, uint16_t adr) {
-  uint8_t cycle = spc_hwCycle(spc, spc->busIdx++);
+  uint8_t cycle = spc->access(spc, spc->busIdx++, adr, 0);   /* the step it lands on (the bus owner: the cost table's, and the wait-state accounting) */
 #ifdef SNESRECOMP_SPC_BUS_LOG
   if (!spc->dry) spc_busLog(spc->busIdx - 1, cycle, adr, 0, 0);
 #endif
   if (spc->dry) {
     const bool scaled = spc->apu->waitScaled && apu_waitStates(spc->apu);
-    if (scaled) spc_accountAccess(spc, adr, cycle);
     if (adr >= 0xf4 && adr <= 0xf7) {
       const int at = scaled ? spc->readOff : cycle;
       if (at > spc->dryLastPort) spc->dryLastPort = (int8_t)(at > 126 ? 126 : at);
@@ -105,30 +104,27 @@ SPC_FN uint8_t spc_read(Spc* spc, uint16_t adr) {
     return apu_cpuRead(spc->apu, adr);  /* plain memory: no side effect */
   }
   spc->accessCycle = cycle;
-  if (__builtin_expect(apu_waitStates(spc->apu), 0)) spc_accountAccess(spc, adr, cycle);
   return apu_cpuRead(spc->apu, adr);
 }
 
 SPC_FN void spc_write(Spc* spc, uint16_t adr, uint8_t val) {
-  spc->accessCycle = spc_hwCycle(spc, spc->busIdx++);
+  spc->accessCycle = spc->access(spc, spc->busIdx++, adr, 1);
 #ifdef SNESRECOMP_SPC_BUS_LOG
   if (!spc->dry) spc_busLog(spc->busIdx - 1, spc->accessCycle, adr, 1, val);
 #endif
   if (spc->dry) {
     const bool scaled = spc->apu->waitScaled && apu_waitStates(spc->apu);
-    if (scaled) spc_accountAccess(spc, adr, spc->accessCycle);
     const int at = scaled ? spc->writeOff : spc->accessCycle;
     if (adr >= 0xf4 && adr <= 0xf7 && at > spc->dryLastPort) spc->dryLastPort = (int8_t)(at > 126 ? 126 : at);
     return;
   }
-  if (__builtin_expect(apu_waitStates(spc->apu), 0)) spc_accountAccess(spc, adr, spc->accessCycle);
   apu_cpuWrite(spc->apu, adr, val);
 }
 #else
 /* TEST at its power-on value, no probe run: no wait state to account, RAM outside $F0-$FF and the IPL window reads and
  * writes directly. Everything else goes through the APU. */
 SPC_FN uint8_t spc_read(Spc* spc, uint16_t adr) {
-  uint8_t cycle = spc_hwCycle(spc, spc->busIdx++);
+  uint8_t cycle = spc->access(spc, spc->busIdx++, adr, 0);
 #ifdef SNESRECOMP_SPC_BUS_LOG
   spc_busLog(spc->busIdx - 1, cycle, adr, 0, 0);
 #endif
@@ -138,37 +134,31 @@ SPC_FN uint8_t spc_read(Spc* spc, uint16_t adr) {
 }
 
 SPC_FN void spc_write(Spc* spc, uint16_t adr, uint8_t val) {
-  spc->accessCycle = spc_hwCycle(spc, spc->busIdx++);
+  spc->accessCycle = spc->access(spc, spc->busIdx++, adr, 1);
 #ifdef SNESRECOMP_SPC_BUS_LOG
   spc_busLog(spc->busIdx - 1, spc->accessCycle, adr, 1, val);
 #endif
 #if SPC_PLAIN_WRITE_OK
   if (__builtin_expect((uint16_t)(adr - 0xf0u) >= 0x10u, 1)) { spc->apu->ram[adr] = val; return; }
 #endif
+  /* A TEST write is the last access of every opcode that runs here (INCW, DECW, MOVW and DBNZ run in the general variant). The run loop is told to leave
+   * the fast variant by apu_cpuWrite (apu.c apu_leaveFastLoop); the opcode's charge is the owner's, after the run (apu.c apu_chargeOpcode). */
   apu_cpuWrite(spc->apu, adr, val);
-  /* A TEST write is the last access of every opcode that runs here (INCW, DECW, MOVW and DBNZ run in the general variant):
-   * with wait states selected the opcode costs what the general variant would account, set here instead of by a test at
-   * the end of every opcode. The run loop is told to leave the fast variant by apu_cpuWrite (apu.c apu_leaveFastLoop). */
-  if (__builtin_expect(adr == 0xf0, 0) && apu_waitStates(spc->apu)) spc->cyclesUsed = (uint8_t)spc_waitOpcodeCost(spc);
 }
 #endif
 
-SPC_FN int spc_run(Spc* spc) {
-  spc->cyclesUsed = 0;
+/* One opcode's behavior: the leaf charges no time (the cost owner does, apu.c apu_chargeOpcode, from the cost table spc_cost.h): it reports the branch outcome (Spc.taken) and
+ * whether it ran at all (Spc.skipped: the core was stopped). */
+SPC_FN void spc_run(Spc* spc) {
   spc->busIdx = 0;
   spc->accessCycle = 0;
   spc->costAcc = spc->tickAcc = 0;
-#if SPC_GENERAL
-  if (apu_waitStates(spc->apu)) {   /* cycles that make no access are idle cycles at the internal wait state */
-    uint8_t cost, ticks;
-    apu_cycleCost(spc->apu, NULL, &cost, &ticks);
-    memset(spc->cycTick, ticks, sizeof spc->cycTick);
-  }
-#endif
-  if(spc->stopped) { apu_setOpCost(spc->apu, 0, 0); return 1; }
+  spc->taken = false;
+  spc->skipped = false;
+  if(spc->stopped) { spc->skipped = true; return; }
   spc->opPc = spc->pc;
 #if SPC_GENERAL
-  spc->op = apu_cpuRead(spc->apu, spc->pc);  /* plain memory: spc_hwCycle needs it first */
+  spc->op = apu_cpuRead(spc->apu, spc->pc);  /* plain memory: the bus owner's step table needs it first */
 #else
   spc->op = SPC_PLAIN_READ(spc->apu, spc->pc);
 #endif
@@ -199,7 +189,6 @@ SPC_FN int spc_run(Spc* spc) {
     }
   }
 #endif
-  spc->cyclesUsed = cyclesPerOpcode[opcode];
   spc_doOpcode(spc, opcode);
   if (spc->stopped && s_spc_trace_on) {
     fprintf(stderr, "[spc] HALT at pc=%04x opcode=%02x (%s) after %u traced insns\n",
@@ -215,13 +204,6 @@ SPC_FN int spc_run(Spc* spc) {
     }
     s_spc_trace_count = 0;  /* dump once */
   }
-#if SPC_GENERAL
-  /* With wait states selected the cost is accounted per access. */
-  if (__builtin_expect(apu_waitStates(spc->apu) || (spc->costAcc && spc->apu->waitScaled), 0)) return spc_waitOpcodeCost(spc);   /* an opcode that ended the wait states has the cost of the accesses it made under them */
-#endif
-  /* No wait state: the cost fields are already zero (apu_cpuWrite clears them when TEST drops its wait states). The fast
-   * variant has no test here: a TEST write set cyclesUsed itself (spc_write, the delegated opcodes below). */
-  return spc->cyclesUsed;
 }
 
 SPC_FN uint8_t spc_readOpcode(Spc* spc) {
@@ -263,7 +245,7 @@ SPC_FN void spc_setZN(Spc* spc, uint8_t value) {
 
 SPC_FN void spc_doBranch(Spc* spc, uint8_t value, bool check) {
   if(check) {
-    spc->cyclesUsed += 2; // taken branch: 2 extra cycles
+    spc->taken = true;   // the branch is taken: the cost owner adds the taken branch's steps (spc_cost.h)
     spc->pc += (int8_t) value;
   }
 }
@@ -569,8 +551,6 @@ SPC_FN void spc_doOpcode(Spc* spc, uint8_t opcode) {
     case 0x6e:
     case 0xda:
       spc_doOpcode_g(spc, opcode);
-      /* The general variant made the accesses under whatever TEST the write set; the cost is as at the end of its run. */
-      if (__builtin_expect(apu_waitStates(spc->apu), 0)) spc->cyclesUsed = (uint8_t)spc_waitOpcodeCost(spc);
       break;
 #endif
     case 0x00: { // nop imp
