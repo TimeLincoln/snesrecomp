@@ -19,7 +19,7 @@ int g_tier2_capture_active;
 void tier2_capture_cpu_instruction(uint8_t processor, uint32_t pc, uint8_t mx, uint8_t emulation, unsigned guest_cycles) { (void)processor; (void)pc; (void)mx; (void)emulation; (void)guest_cycles; }
 
 #define PIN_SCPU_BUS_HASH 0x282ee98b14e96b90ull
-#define PIN_SA1_BUS_HASH 0x740612d6d2f62464ull         /* bsnes: the conflict model (test_sa1_bsnes) */
+#define PIN_SA1_BUS_HASH 0x8873ef8dbc9dcf74ull         /* bsnes: the conflict model (test_sa1_bsnes); pass 11: the BW-RAM linear window is $40-$4F (was 0x740612d6d2f62464) */
 #define PIN_SA1_BUS_FPGA_HASH 0x617d49766a376689ull
 
 static int fails;
@@ -58,6 +58,7 @@ static void test_sa1_classes(ShapeRef ref) {
     for (uint32_t off = 0; off < 0x100u; off += 0x7f) {
       const uint32_t x = a + off;
       unsigned want_sa1 = sa1_rom_address(x) ? SA1_MEM_ROM : sa1_bwram_address(x) ? SA1_MEM_BWRAM : sa1_iram_address(x) ? SA1_MEM_IRAM : SA1_MEM_OTHER;
+      if (ref == SHAPE_REF_BSNES && ((x >> 16) & 0xf0u) == 0x50u) want_sa1 = SA1_MEM_OTHER;   /* the bsnes row's linear window is $40-$4F (sa1/memory.cpp:30): $50-$5F is no BW-RAM (row sa1_bwram_banks) */
       if (bus_sa1_memory(t, x) != want_sa1) { fprintf(stderr, "%06x: sa1 class old %u table %u\n", x, want_sa1, bus_sa1_memory(t, x)); expect(0, "SA-1 address class"); return; }
       if (bus_sa1_cpu_memory(t, x) != (unsigned)cpu_memory(x)) { fprintf(stderr, "%06x: cpu class old %d table %u\n", x, cpu_memory(x), bus_sa1_cpu_memory(t, x)); expect(0, "S-CPU-side address class"); return; }
     }

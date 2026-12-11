@@ -43,6 +43,10 @@ static const struct { const char *probe, *rom, *golden; unsigned fields; const c
   { "ppu_obj_over", "tests/core/em_cases/ppu_obj_over/probe.sfc", "tests/core/em_cases/ppu_obj_over/golden.dig", 6, NULL },
   { "ppu_obj_layer", "tests/core/em_cases/ppu_obj_layer/probe.sfc", "tests/core/em_cases/ppu_obj_layer/golden.dig", 6, NULL },
   { "sa1_bwram_protect", "tests/core/em_cases/sa1_bwram_protect/probe.sfc", "tests/core/em_cases/sa1_bwram_protect/golden.dig", 6, NULL },
+  { "sa1_dma_line", "tests/core/em_cases/sa1_dma_line/probe.sfc", "tests/core/em_cases/sa1_dma_line/golden.dig", 8, NULL },   /* structural: no row (the line synchronization inside a DMA's first steps) */
+  { "sa1_hcr_read", "tests/core/em_cases/sa1_hcr_read/probe.sfc", "tests/core/em_cases/sa1_hcr_read/golden.dig", 4, NULL },   /* structural: the row sa1_hcr_at_read has no case of its own (backlog) */
+  { "sa1_bwram_banks", "tests/core/em_cases/sa1_bwram_banks/probe.sfc", "tests/core/em_cases/sa1_bwram_banks/golden.dig", 6, NULL },
+  { "sa1_reset_regs", "tests/core/em_cases/sa1_reset_regs/probe.sfc", "tests/core/em_cases/sa1_reset_regs/golden.dig", 6, NULL },
 };
 enum { NCASES = sizeof k_cases / sizeof k_cases[0] };
 
@@ -108,7 +112,7 @@ int main(void) {
       seen[c]++;
     }
   }
-  static const char *const k_structural[] = { "sa1_sync_points", "mosaic_counter", "sa1_cut_read_ahead", "sa1_cut_irq_poll", "sa1_cut_entry" };   /* cases no row names */
+  static const char *const k_structural[] = { "sa1_sync_points", "mosaic_counter", "sa1_cut_read_ahead", "sa1_cut_irq_poll", "sa1_cut_entry", "sa1_dma_line", "sa1_hcr_read" };   /* cases no row names */
   for (unsigned c = 0; c < NCASES; c++) {
     unsigned st = 0;
     for (unsigned j = 0; j < sizeof k_structural / sizeof k_structural[0]; j++) st += !strcmp(k_cases[c].probe, k_structural[j]);

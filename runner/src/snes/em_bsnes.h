@@ -284,6 +284,12 @@ static const DevEmRule em_sa1_rules_bsnes[] = {
   EM_RULE_VALUE(SA1_R_BWRAM_PROTECT, 0, "sa1_bwram_protect",
     "bsnes v115 sa1/bwram.cpp:1-90 (write / writeCPU / writeSA1 / writeLinear / writeBitmap store the byte at once), sa1/dma.cpp (the DMA writes bwram directly): sa1/io.cpp:215,221,329 "
     "(swen, bwp, cwen) only store the registers, nothing reads them: every write lands; case sa1_bwram_protect, sweep SA1RamProtectionTest f2"),
+  EM_RULE_VALUE(SA1_R_RESET_REGS, 0, "sa1_reset_regs",
+    "bsnes v115 sa1/io.cpp:109-113 writeIOCPU $2200: a write that releases the reset sets r.pc.d = mmio.crv and nothing else of the CPU's registers (sa1.cpp power(): WDC65816::power() "
+    "(wdc65816.cpp:17-35: S = $01FF, P = $34, e = 1, the rest 0) once); case sa1_reset_regs, sweep SA1RamProtectionTest f3"),
+  EM_RULE_VALUE(SA1_R_BWRAM_BANKS, 0, "sa1_bwram_banks",
+    "bsnes v115 sa1/memory.cpp:30-31 (read) and :80-81 (write) decode the BW-RAM linear window as (address & 0xf00000) == 0x400000, banks $40-$4F; $50-$5F falls to the end of read() "
+    "(step(); return data: the bus value r.mdr) and write() (step(); nothing stored), costing one cycle; sa1/bwram.cpp:2-7 conflict() the same masks; case sa1_bwram_banks, sweep SA1RamProtectionTest f40"),
   EM_RULE_VALUE(SA1_R_HCR_AT_READ, 1, "sa1_hcr_at_read",
     "bsnes v115 sa1/io.cpp:44-49 (HCR read latches status.hcounter), sa1/memory.cpp read(): the cycle's step() runs before readIOSA1; "
     "inventory SA1-12"),

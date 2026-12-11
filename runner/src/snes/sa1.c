@@ -348,6 +348,8 @@ struct Sa1 {
   bool ev_stopped;
   bool ev_resumed;             /* the ROM controller is past the replayed events */
   bool ev_running;             /* an instruction is being run (ev_* describe it) */
+  bool timer_base_set;         /* the new core's wrapper runs an instruction: the timer counters (h_counter, v_counter) are those of timer_base (the instruction's, or its resume's, start); master_clock is the access's end (not saved) */
+  uint64_t timer_base;
   bool ev_blocked;             /* the access waits on a DMA that outlasts ev_target */
   uint32_t ev_events;          /* bus and internal cycles, for the self-check */
   uint32_t tpl_a[SA1_EVENT_LOG];   /* the instruction's cycles as timed (the iteration template; not saved) */
@@ -388,6 +390,8 @@ struct Sa1 {
   Sa1C *comp;
   uint8_t vec_bank0_only;  /* the execution model's sa1_vector_override_bank0_only (sa1_dev_set_vector_override_bank0_only) */
   uint8_t hcr_at_read;   /* the execution model's sa1_hcr_at_read (sa1_dev_set_hcr_at_read); 0: $2302 latches the counters of the instruction's start */
+  uint8_t bwram_narrow;  /* the execution model's sa1_bwram_banks = 0 (sa1_dev_set_bwram_banks): the SA-1's linear BW-RAM window is banks $40-$4F, not $40-$5F */
+  uint8_t reset_keeps;  /* the execution model's sa1_reset_regs = 0 (sa1_dev_set_reset_regs): a release of the reset sets only PC and the program bank; power-on S = $01FF */
   uint8_t bwram_open;   /* the execution model's sa1_bwram_protect = 0 (sa1_dev_set_bwram_protect): every BW-RAM write lands */
   uint8_t iram_open;   /* the execution model's sa1_iram_protect = 0 (set by the new core only: sa1_dev_set_iram_protect); 0 = SIWP / CIWP gate the writes */
 #ifdef SNESRECOMP_NEW_CORE
@@ -1790,7 +1794,9 @@ static uint8_t io_read_sa1(Sa1 *sa1, uint16_t address) {
       sa1->writes++;
       {   /* the counters at the read's cycle (bsnes sa1/io.cpp:44-49, memory.cpp read(): the cycle's step(), then readIOSA1): the timer is advanced
            * per instruction, so a read inside one adds the clocks the instruction has run to the end of this access */
-        const uint64_t ahead = sa1->hcr_at_read && sa1->ev_running && sa1_timing() != SA1_TIMING_HYBRID ? sa1->ev_clock - sa1->step.start : 0;
+        const uint64_t ahead = !sa1->hcr_at_read || sa1_timing() == SA1_TIMING_HYBRID ? 0
+                             : sa1->ev_running ? sa1->ev_clock - sa1->step.start
+                             : sa1->timer_base_set && sa1->master_clock > sa1->timer_base ? sa1->master_clock - sa1->timer_base : 0;
         const uint64_t hp = sa1->io.timer_linear ? 2048 : 1364, vp = sa1->io.timer_linear ? 512 : 262, total = sa1->h_counter + ahead;
         sa1->io.latched_h_count = (uint16_t)((total % hp) >> 2);
         sa1->io.latched_v_count = (uint16_t)((sa1->v_counter + total / hp) % vp);
@@ -2290,12 +2296,17 @@ static void io_write_cpu(Sa1 *sa1, uint16_t address, uint8_t data) {
       bool was_reset = sa1->io.sa1_reset;
       bool reset = (data & 0x20) != 0;
       if (was_reset && !reset) {
-        interp816_reset(sa1->cpu);
-        sa1->cpu->pc = sa1->io.reset_vector;
-        sa1->cpu->k = 0;
-        sa1->cpu->db = 0;
-        sa1->cpu->stopped = false;
-        sa1->cpu->waiting = false;
+        if (sa1->reset_keeps) {   /* bsnes sa1/io.cpp:109-113: r.pc.d = crv, nothing else */
+          sa1->cpu->pc = sa1->io.reset_vector;
+          sa1->cpu->k = 0;
+        } else {
+          interp816_reset(sa1->cpu);
+          sa1->cpu->pc = sa1->io.reset_vector;
+          sa1->cpu->k = 0;
+          sa1->cpu->db = 0;
+          sa1->cpu->stopped = false;
+          sa1->cpu->waiting = false;
+        }
         sa1->io.sa1_iram_write_mask = 0;
       }
       sa1->io.smeg = data & 0x0f;
@@ -2709,7 +2720,7 @@ static uint8_t sa1_bus_read_raw(Sa1 *sa1, uint32_t address) {
   } else if (canonical < 0x40 && lo >= 0x6000 && lo < 0x8000) {
     sa1->extra_cycles++;
     result = bwram_read_sa1_window(sa1, lo);
-  } else if (bank >= 0x40 && bank < 0x60) {
+  } else if (bank >= 0x40 && bank < (sa1->bwram_narrow ? 0x50 : 0x60)) {
     sa1->extra_cycles++;
     result = bwram_read_raw(sa1, ((uint32_t)(bank - 0x40) << 16) | lo);
   } else if (bank >= 0x60 && bank < 0x70) {
@@ -2789,7 +2800,7 @@ static void sa1_bus_write_raw(Sa1 *sa1, uint32_t address, uint8_t data) {
     sa1->extra_cycles++;
     bwram_write_sa1_window(sa1, lo, data);
     if (__builtin_expect(sa1->watch_n, 0)) watch_note(sa1, SA1_WATCH_BWRAM, mirror_offset((uint32_t)sa1->io.sa1_bwram_page * 0x2000u + (lo & 0x1fffu), sa1->bwram_size), 1, data, true);
-  } else if (bank >= 0x40 && bank < 0x60) {
+  } else if (bank >= 0x40 && bank < (sa1->bwram_narrow ? 0x50 : 0x60)) {
     sa1->extra_cycles++;
     uint32_t offset = ((uint32_t)(bank - 0x40) << 16) | lo;
     if (bwram_write_allowed(sa1, offset)) { s_rp_bwk = RK_SA1_STORE; bwram_write_raw(sa1, offset, data, RCT_P_SA1_STORE); s_rp_bwk = RK_SCPU_STORE; }
@@ -3001,6 +3012,7 @@ void sa1_reset(Sa1 *sa1) {
   memset(sa1->iram, 0, sizeof(sa1->iram));
   rct_bump_all();
   interp816_reset(sa1->cpu);
+  if (sa1->reset_keeps) sa1->cpu->sp = 0x1ff;   /* WDC65816::power() */
   interp816_set_brk_hook_enabled(sa1->cpu, false);
   sa1->step.partial = false;
   sa1->step.count = 0;
@@ -4457,6 +4469,7 @@ void sa1_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
 }
 
 void sa1_dev_set_hcr_at_read(Sa1 *sa1, int on) { sa1->hcr_at_read = on ? 1 : 0; }
+void sa1_dev_set_timer_base(Sa1 *sa1, uint64_t clock, int set) { sa1->timer_base = clock; sa1->timer_base_set = set != 0; }
 void sa1_dev_set_vector_override_bank0_only(Sa1 *sa1, int on) { sa1->vec_bank0_only = on ? 1 : 0; }
 #ifdef SNESRECOMP_NEW_CORE
 /* ---- the device interface of the new core (sa1_dev.h): thin wrappers over the functions above; compiled only with the new core ---- */
@@ -4536,6 +4549,8 @@ void sa1_dev_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
 struct Interp816 *sa1_dev_cpu(Sa1 *sa1) { return sa1->cpu; }
 void sa1_dev_set_iram_protect(Sa1 *sa1, int protect) { sa1->iram_open = protect ? 0 : 1; }
 void sa1_dev_set_bwram_protect(Sa1 *sa1, int protect) { sa1->bwram_open = protect ? 0 : 1; }
+void sa1_dev_set_bwram_banks(Sa1 *sa1, int wide) { sa1->bwram_narrow = wide ? 0 : 1; }
+void sa1_dev_set_reset_regs(Sa1 *sa1, int reset) { sa1->reset_keeps = reset ? 0 : 1; if (sa1->reset_keeps && sa1->cpu && sa1->io.sa1_reset) sa1->cpu->sp = 0x1ff; }
 unsigned sa1_dev_jump_extra(const Sa1 *sa1, uint8_t op, bool entry, bool taken, uint32_t target, unsigned *conflict) {
   *conflict = 0;
   return dev_ops(sa1)->jump_extra(sa1, op, entry, taken, target & 0xffffffu, conflict);
