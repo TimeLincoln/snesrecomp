@@ -148,6 +148,8 @@ typedef struct ShapeScpuPoints {
   /* the $213F bit 7 field flag of the power-on frame (and after a reset): the frame counter's field, which flips at each field's line 0. The leaf's own: 1 (it flips at
    * the power-on line 0 too); bsnes v115: 0 (the counter's field starts 0 and flips at the first vcounter wrap) */
   uint8_t ppu_field_power; const char *ppu_field_power_source;
+  uint8_t ppu_obj_over_layer; const char *ppu_obj_over_layer_source;   /* 1: a line with the object layer off on both screens sets no range / time-over flag (bsnes renderObject returns first), 0: every displayed line does */
+  uint8_t ppu_obj_over_vblank; const char *ppu_obj_over_vblank_source;   /* $213E bits 6-7 (sprite range / time over): 1: the flags the field's lines set become readable when the V-blank line starts, 0: each line's, as evaluated */
   uint8_t ppu_field_at_sync; const char *ppu_field_at_sync_source;   /* $213F bit 7 read after the start of the field's last line: the next field's flag (the PPU thread finishes the line when synchronized) */
   /* power-on contents (0 = the leaf's own: zero fill). ppu_power_oam_y: the Y byte every never-written OAM object reads back through $2138 (bsnes v115 $FF: objects[n].y - 1 of y = 0);
    * sram_power: the byte cartridge battery RAM holds before a save is loaded; apu_power_sp / apu_power_flg: the SPC700 stack pointer (bsnes $EF) and the DSP FLG register (bsnes $E0)
@@ -166,6 +168,7 @@ typedef struct ShapeScpuPoints {
   /* the SA-1's I-RAM write protection (SIWP $2229 for the S-CPU, CIWP $222A for the SA-1; per 256-byte page): 1 = a write to a page whose bit is clear is dropped (MesenCE, the RTL, the leaf's own),
    * 0 = the registers are stored and ignored, every write lands (bsnes v115 sa1/iram.cpp:15-37). The SA-1's own DMA is never subject to it. */
   uint8_t sa1_iram_protect; const char *sa1_iram_protect_source;
+  uint8_t sa1_bwram_protect; const char *sa1_bwram_protect_source;   /* 1: BWPA / SWEN / CWEN gate BW-RAM writes (the leaf's own), 0: every write lands (bsnes) */
   /* the SMP's $F1 write and timer 2 (bsnes v115 smp/io.cpp:108): 1 = timer 2's stage 2 and 3 are reset by every $F1 write that is NOT its enable's 0 -> 1 edge (timers 0 and 1 reset on the
    * edge); 0 = every timer is reset on the 0 -> 1 edge only (the leaf's own, MesenCE, the RTL) */
   uint8_t apu_timer2_quirk; const char *apu_timer2_quirk_source;

@@ -40,6 +40,9 @@ static const struct { const char *probe, *rom, *golden; unsigned fields; const c
   { "ppu_field_sync", "tests/core/em_cases/ppu_field_sync/probe.sfc", "tests/core/em_cases/ppu_field_sync/golden.dig", 6, NULL },
   { "spc_port_ahead", "tests/core/em_cases/spc_port_ahead/probe.sfc", "tests/core/em_cases/spc_port_ahead/golden.dig", 6, NULL },
   { "sa1_cut_entry", "tests/core/em_cases/sa1_cut_entry/probe.sfc", "tests/core/em_cases/sa1_cut_entry/golden.dig", 12, NULL },
+  { "ppu_obj_over", "tests/core/em_cases/ppu_obj_over/probe.sfc", "tests/core/em_cases/ppu_obj_over/golden.dig", 6, NULL },
+  { "ppu_obj_layer", "tests/core/em_cases/ppu_obj_layer/probe.sfc", "tests/core/em_cases/ppu_obj_layer/golden.dig", 6, NULL },
+  { "sa1_bwram_protect", "tests/core/em_cases/sa1_bwram_protect/probe.sfc", "tests/core/em_cases/sa1_bwram_protect/golden.dig", 6, NULL },
 };
 enum { NCASES = sizeof k_cases / sizeof k_cases[0] };
 

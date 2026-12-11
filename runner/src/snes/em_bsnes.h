@@ -224,6 +224,13 @@ static const DevEmRule em_ppu_rules_bsnes[] = {
     "bsnes v115 ppu-fast/io.cpp:177 ORs the counter's field() into $213F bit 7; the field is 0 at power (ppu/counter/counter.hpp:37, "
     "counter-inline.hpp:78-83 reset via ppu-fast/ppu.cpp:179) and flips when vcounter wraps to 0 (:29-31), so the power-on frame reads "
     "0, the next 1 (the leaf's own power-on flip made it 1)"),
+  EM_RULE_VALUE(PPU_R_OBJ_OVER_VBLANK, 1, "ppu_obj_over_vblank",
+    "bsnes v115 ppu-fast/ppu.cpp main caches each line (Line::cache) and cpu/timing.cpp step() runs PPUfast::Line::flush when vcounter() == ppu.vdisp() (also ppu.cpp scanline at 240), which "
+    "renders the cached lines (line.cpp:4-24: renderObject, object.cpp:95-96 sets io.obj.rangeOver / timeOver); io.cpp:169 reads them, ppu.cpp:119-120 clears them at vcounter 0: "
+    "$213E bits 6-7 read the field's flags only from the V-blank line; case ppu_obj_over, sweep speed_test_v51 f43"),
+  EM_RULE_VALUE(PPU_R_OBJ_OVER_LAYER, 1, "ppu_obj_over_layer",
+    "bsnes v115 ppu-fast/object.cpp:2 renderObject returns when neither aboveEnable ($212C bit 4) nor belowEnable ($212D bit 4) is set, before the range / time evaluation of object.cpp:95-96: "
+    "a line rendered with the object layer off on both screens sets no flag; case ppu_obj_layer, sweep speed_test_v51 f43"),
   EM_RULE_VALUE(PPU_R_FIELD_AT_SYNC, 1, "ppu_field_at_sync",
     "bsnes v115 ppu-fast/io.cpp:177 reads field() of the PPU's own counter; the PPU thread runs whole steps (ppu-fast/ppu.cpp main: the line's end for lines outside 1..239, "
     "the render point then the end for lines 1..239) and a register read synchronizes it first (cpu/memory.cpp readBus -> synchronizePPU), so a $213F read after the start of the "
@@ -274,6 +281,9 @@ static const DevEmRule em_sa1_rules_bsnes[] = {
   EM_RULE_VALUE(SA1_R_IRAM_PROTECT, 0, "sa1_iram_protect",
     "bsnes v115 sa1/iram.cpp:15-37 IRAM::write / writeCPU / writeSA1 store the byte at once; sa1/io.cpp:227 (siwp) and :335 (ciwp) "
     "only store the registers, nothing reads them: every write lands"),
+  EM_RULE_VALUE(SA1_R_BWRAM_PROTECT, 0, "sa1_bwram_protect",
+    "bsnes v115 sa1/bwram.cpp:1-90 (write / writeCPU / writeSA1 / writeLinear / writeBitmap store the byte at once), sa1/dma.cpp (the DMA writes bwram directly): sa1/io.cpp:215,221,329 "
+    "(swen, bwp, cwen) only store the registers, nothing reads them: every write lands; case sa1_bwram_protect, sweep SA1RamProtectionTest f2"),
   EM_RULE_VALUE(SA1_R_HCR_AT_READ, 1, "sa1_hcr_at_read",
     "bsnes v115 sa1/io.cpp:44-49 (HCR read latches status.hcounter), sa1/memory.cpp read(): the cycle's step() runs before readIOSA1; "
     "inventory SA1-12"),

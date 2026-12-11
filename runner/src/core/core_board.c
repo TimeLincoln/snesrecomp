@@ -93,7 +93,13 @@ static void irq_take(void *ctx, const QmInterruptEvent *ie) {
   CoreBoard *b = ctx;
   for (unsigned i = 0; i < 4; i++) if (&b->irq[i].e.irq == ie) b->irq[i].busy = 0;
   for (unsigned i = 0; i < 2; i++) if (&b->nmi[i].e.irq == ie) b->nmi[i].busy = 0;
-  if (qm_kind(&ie->ev.base) == QM_EVENT_IRQ) b->scpu->cpu->irqWanted = 1; else b->scpu->cpu->nmiWanted = 1;
+  /* WAI places its wake sample at the due of the interrupt that became wanted last (core_scpu wai_after) */
+  if (qm_kind(&ie->ev.base) != QM_EVENT_IRQ) { if (!b->scpu->cpu->nmiWanted) b->scpu->wake_due[1] = ie->ev.due; b->scpu->cpu->nmiWanted = 1; return; }
+  /* an IRQ the last cycle's start had sampled and the same cycle's $4211 read then cleared (read_timeup kept its event, timeup_withdraws_sampled 0): bsnes irqTest at lastCycle consumed
+   * irqTransition and the read took the line down, so it is taken only when the I flag is clear; masked, nothing stays (no level: a WAI is not woken, a later CLI takes nothing) */
+  for (unsigned i = 0; i < 4; i++) if (&b->irq[i].e.irq == ie && b->irq[i].rise <= b->timeup_cleared && !interp816_irqOpen(b->scpu->cpu)) return;
+  if (!b->scpu->cpu->irqWanted) b->scpu->wake_due[0] = ie->ev.due;
+  b->scpu->cpu->irqWanted = 1;
 }
 /* after an IRQ entry: the line is a level (bsnes irqPoll re-raises the transition while irqLine): still up, it is wanted again */
 static void entry_hook(void *ctx, unsigned cls) {
@@ -1272,7 +1278,7 @@ void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
   if (c) {   /* power-on register contents: the execution model's (ShapeScpuPoints.power_*) */
     const ShapeScpuPoints *x = xp(b);
     memset(b->dma, x->power_dma, sizeof b->dma); b->alu.wrmpya = x->power_wrmpya; b->alu.wrdiva = x->power_wrdiva;
-    if (b->ppu) { b->ppu->inidisp_oam_reset = x->inidisp_oam_reset; b->ppu->interlace_line = x->interlace_line; b->ppu->access_rule = x->ppu_access_rule; b->ppu->hdma_vram_block = x->ppu_hdma_vram_block; b->ppu->vram_read_gate = x->ppu_vram_read_gate; b->ppu->power_inidisp = x->ppu_power_inidisp; b->ppu->ppu->inidisp |= x->ppu_power_inidisp; b->ppu->field_power = x->ppu_field_power; b->ppu->field_at_sync = x->ppu_field_at_sync; b->ppu->ppu->evenFrame = x->ppu_field_power; b->ppu->keep_memories = x->reset_keeps_memories; b->ppu->cgram_15bit = x->ppu_cgram_15bit; ppu_power_oam(b->ppu->ppu, x->ppu_power_oam_y); }
+    if (b->ppu) { b->ppu->inidisp_oam_reset = x->inidisp_oam_reset; b->ppu->interlace_line = x->interlace_line; b->ppu->access_rule = x->ppu_access_rule; b->ppu->hdma_vram_block = x->ppu_hdma_vram_block; b->ppu->vram_read_gate = x->ppu_vram_read_gate; b->ppu->power_inidisp = x->ppu_power_inidisp; b->ppu->ppu->inidisp |= x->ppu_power_inidisp; b->ppu->field_power = x->ppu_field_power; b->ppu->field_at_sync = x->ppu_field_at_sync; b->ppu->obj_over_vblank = x->ppu_obj_over_vblank; b->ppu->obj_over_layer = x->ppu_obj_over_layer; b->ppu->ppu->evenFrame = x->ppu_field_power; b->ppu->keep_memories = x->reset_keeps_memories; b->ppu->cgram_15bit = x->ppu_cgram_15bit; ppu_power_oam(b->ppu->ppu, x->ppu_power_oam_y); }
     if (b->cart && b->cart->loromLowHalfOpen != !x->lorom_low_half) { b->cart->loromLowHalfOpen = !x->lorom_low_half; cart_rom_pages_rebuild(b->cart); }   /* SCPU-34: the board's ROM map */
     if (x->sram_power && b->cart && b->cart->ram) memset(b->cart->ram, x->sram_power, b->cart->ramSize);   /* MEM-01: before any save is loaded */
   }
@@ -1281,7 +1287,7 @@ void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
 }
 void core_board_attach_ppu(CoreBoard *b, CorePpu *p) {
   b->ppu = p;
-  if (p) { p->ctx->ppuLatch = (b->wrio & 0x80) != 0; if (b->scpu) { p->inidisp_oam_reset = xp(b)->inidisp_oam_reset; p->interlace_line = xp(b)->interlace_line; p->access_rule = xp(b)->ppu_access_rule; p->hdma_vram_block = xp(b)->ppu_hdma_vram_block; p->vram_read_gate = xp(b)->ppu_vram_read_gate; p->power_inidisp = xp(b)->ppu_power_inidisp; p->ppu->inidisp |= p->power_inidisp; p->field_power = xp(b)->ppu_field_power; p->field_at_sync = xp(b)->ppu_field_at_sync; p->ppu->evenFrame = p->field_power; p->keep_memories = xp(b)->reset_keeps_memories; p->cgram_15bit = xp(b)->ppu_cgram_15bit; ppu_power_oam(p->ppu, xp(b)->ppu_power_oam_y); } }
+  if (p) { p->ctx->ppuLatch = (b->wrio & 0x80) != 0; if (b->scpu) { p->inidisp_oam_reset = xp(b)->inidisp_oam_reset; p->interlace_line = xp(b)->interlace_line; p->access_rule = xp(b)->ppu_access_rule; p->hdma_vram_block = xp(b)->ppu_hdma_vram_block; p->vram_read_gate = xp(b)->ppu_vram_read_gate; p->power_inidisp = xp(b)->ppu_power_inidisp; p->ppu->inidisp |= p->power_inidisp; p->field_power = xp(b)->ppu_field_power; p->field_at_sync = xp(b)->ppu_field_at_sync; p->obj_over_vblank = xp(b)->ppu_obj_over_vblank; p->obj_over_layer = xp(b)->ppu_obj_over_layer; p->ppu->evenFrame = p->field_power; p->keep_memories = xp(b)->reset_keeps_memories; p->cgram_15bit = xp(b)->ppu_cgram_15bit; ppu_power_oam(p->ppu, xp(b)->ppu_power_oam_y); } }
 }
 static void board_saveload(void *ctx, struct SaveLoadInfo *sli);
 void core_board_attach_sched(CoreBoard *b, struct CoreSched *s) {

@@ -27,6 +27,8 @@ enum { SA1_DEV_IRQ_NONE = 0, SA1_DEV_IRQ_NMI = 1, SA1_DEV_IRQ_IRQ = 2 };   /* th
 struct Interp816 *sa1_dev_cpu(Sa1 *sa1);
 /* The I-RAM write protection rule of the execution model (ShapeScpuPoints.sa1_iram_protect): 1 = SIWP / CIWP gate the writes (the leaf's own, the default), 0 = every write lands (bsnes). */
 void sa1_dev_set_iram_protect(Sa1 *sa1, int protect);
+/* The BW-RAM write protection rule (ShapeScpuPoints.sa1_bwram_protect): 1 = BWPA / SWEN / CWEN gate the writes (the leaf's own), 0 = every write lands (bsnes). */
+void sa1_dev_set_bwram_protect(Sa1 *sa1, int protect);
 /* ShapeScpuPoints.sa1_hcr_at_read: 1 = $2302 latches HCR / VCR at the read's cycle inside the instruction (bsnes), 0 = at its start (the default). */
 void sa1_dev_set_hcr_at_read(Sa1 *sa1, int on);
 /* ShapeScpuPoints.sa1_vector_override_bank0_only: 1 = the S-CPU NMI / IRQ vector registers replace the vector bytes in bank $00 only (bsnes), 0 = in banks $00 and $80. */
