@@ -19,6 +19,6 @@ static const EmRowDef dev_apu_rows[] = {
 };
 static const EmModelDev dev_apu_spec = { EM_DEV_APU, dev_apu_rows, sizeof dev_apu_rows / sizeof dev_apu_rows[0], "apu", EM_DK_CPU, &cost_apu_spec,
   { EM_SEC_DEFINED, "the instruction key is the opcode (extras: the branch taken); a stopped core is one step; the cost table is shapes/spc_cost.h (steps, taken steps, access steps) and the apu.events wait-state rows (core_apu.c wrap_start)" },
-  { EM_SEC_DEFINED, "one edge row per step from the step table (spc_shapes.h): row 0 every event kind, later rows the catch-up announcement; the bsnes catch-up is an instruction boundary (SMP::Enter): the SPC runs an opcode whole at its first clock, its remaining cycles pass in the catch-up that reaches them" },
+  { EM_SEC_DEFINED, "one edge row per step from the step table (spc_shapes.h): row 0 every event kind, later rows the catch-up announcement; the catch-up granularity is an instruction boundary: the SPC runs an opcode whole at its first clock, its remaining cycles pass in the catch-up that reaches them" },
   { EM_SEC_PENDING, "designs/device-cpu-unify.md: no block assembly for this device yet" } };
 #endif
