@@ -44,16 +44,18 @@ static void flush_held(CoreGsu *w, uint64_t upto) {
 /* the processor's clock n in the log's units: a clock lasts master / gsu master clocks (1 where the processor runs on the master clock) */
 static inline uint64_t at_clock(const CoreGsu *w, uint64_t n) { return w->clk->gsu == w->clk->master ? n : n * w->clk->master / w->clk->gsu; }
 static void pred_fail(CoreGsu *w, const char *what, unsigned k, const SfxStepPred *got);
+static void leave_units(CoreGsu *w);
 static void t_step(void *ctx, unsigned kind, unsigned clocks) {
   CoreGsu *w = ctx; SuperFx *f = w->fx;
   if (w->npred >= 0) {
     const SfxStepPred got = { (uint8_t)kind, (uint16_t)clocks };
-    if (superfx_nc_perturbed(f)) w->npred = -1;   /* an S-CPU access reached the instruction in flight: its steps are no longer the prediction's */
+    if (superfx_nc_perturbed(f)) { w->npred = -1; leave_units(w); }   /* an S-CPU access reached the instruction in flight: its steps are no longer the prediction's */
     else if (w->kpred >= (unsigned)w->npred) pred_fail(w, "more steps than predicted", w->kpred, &got);
     else if (w->pred[w->kpred].kind != kind || w->pred[w->kpred].clocks != clocks) pred_fail(w, "a different step", w->kpred, &got);
     else w->kpred++;
   }
   f->clock_credit -= (int64_t)clocks;
+  if (w->pubmode) { w->g += clocks; w->steps++; w->kind_steps[kind < SFX_K_COUNT ? kind : 0]++; return; }   /* published as a unit with the instruction */
   const uint64_t start = at_clock(w, w->g), end = at_clock(w, w->g + clocks);
   w->g += clocks;
   w->steps++; w->kind_steps[kind < SFX_K_COUNT ? kind : 0]++;
@@ -73,33 +75,49 @@ static uint8_t step_type(unsigned kind) {
   default: return CORE_ACC_IDLE;
   }
 }
+/* publish the steps pub_from..to-1 of the instruction as one unit through the scheduler's publisher (core_publish_unit, as the SA-1's publish_range): the first part takes every event kind at its start,
+ * a later part (the rest of an instruction a catch-up cut) the catch-up announcement where the row gsu_catchup_edge cuts at steps */
+static void publish_range(CoreGsu *w, unsigned to) {
+  const unsigned from = w->pub_from;
+  if (to <= from) return;
+  const uint64_t later = (!w->fx->fpga && !w->fx->mesence) ? QM_EVENT_BIT(QM_EVENT_ANNOUNCE) : 0u;   /* the row gsu_catchup_edge */
+  const CoreDevStepRows rows = { from ? later : QM_ANY_EVENT, later, from ? 0u : QM_EDGE_MEMBER_END, 0u };
+  core_dev_unit_build_steps(&w->unit, &s_unit_ops, QM_UNIT_INSN, QM_PART_SUPERFX, core_log_clock(&w->log), &w->part, QM_SHAPE_INSN, 0, 0, w->dp + from, w->dplen + from, to - from, &rows);
+  w->unit.first = from; w->unit.owner = w;
+  core_publish_unit(&w->sched, &w->sched.member[0], &w->unit.insn.unit);
+  core_part_sync(&w->part, &w->log);
+  w->pub_from = to;
+  w->units++;
+}
+static void leave_units(CoreGsu *w) { if (w->pubmode) { publish_range(w, w->kpred); w->pubmode = 0; } }
 static void pred_fail(CoreGsu *w, const char *what, unsigned k, const SfxStepPred *got) {
   char m[200];
   snprintf(m, sizeof m, "GSU: the steps of the instruction differ from its prediction (%s; step %u: recorded %u/%u, predicted %u/%u of %d)", what, k, got ? got->kind : 0u, got ? got->clocks : 0u,
            k < (unsigned)w->npred ? w->pred[k].kind : 0u, k < (unsigned)w->npred ? w->pred[k].clocks : 0u, w->npred);
   core_fail(m);
+  if (w->pubmode) { publish_range(w, w->kpred < (unsigned)w->npred ? w->kpred : (unsigned)w->npred); w->pubmode = 0; }
   w->npred = -1;
 }
 static void t_decode(void *ctx, const SfxStepPred *steps, int n) {
   CoreGsu *w = ctx;
   if (w->npred >= 0 && w->kpred != (unsigned)w->npred) pred_fail(w, "an idle quantum ended short", w->kpred, NULL);
   w->decoded++;
-  w->kpred = 0;
+  w->kpred = 0; w->pub_from = 0; w->pubmode = 0;
   if (n < 0) { w->npred = -1; w->unpredicted++; return; }
   memcpy(w->pred, steps, (size_t)n * sizeof *steps);
   w->npred = n;
-  CoreDevPred p[SFX_PRED_MAX]; uint32_t plen[SFX_PRED_MAX];
   uint64_t g = w->g;
   for (int i = 0; i < n; i++) {
-    p[i] = (CoreDevPred){ step_type(steps[i].kind), 0, 0, steps[i].kind };
-    plen[i] = (uint32_t)(at_clock(w, g + steps[i].clocks) - at_clock(w, g));
+    w->dp[i] = (CoreDevPred){ step_type(steps[i].kind), 0, 0, steps[i].kind };
+    w->dplen[i] = (uint32_t)(at_clock(w, g + steps[i].clocks) - at_clock(w, g));
     g += steps[i].clocks;
   }
-  const int cut = !w->fx->fpga && !w->fx->mesence;   /* the row gsu_catchup_edge: a catch-up cuts at the start of every step */
-  const CoreDevStepRows rows = { QM_ANY_EVENT, cut ? QM_EVENT_BIT(QM_EVENT_ANNOUNCE) : 0u, QM_EDGE_MEMBER_END, 0u };
-  core_dev_unit_build_steps(&w->unit, &s_unit_ops, QM_UNIT_INSN, QM_PART_SUPERFX, at_clock(w, w->g), &w->part, QM_SHAPE_INSN, 0, 0, p, plen, (unsigned)n, &rows);
-  w->unit.owner = w;
-  w->units++;
+  if (n == 1 && steps[0].kind == SFX_K_IDLE) return;   /* an idle quantum: runs of them are one held entry */
+  /* an instruction: the log up to its start (the idle before it), then its steps are published as units; where the log is already past the start the steps go per step as entries */
+  flush_held(w, UINT64_MAX);
+  const uint64_t start = at_clock(w, w->g), lc = core_log_clock(&w->log);
+  if (lc < start) { const QmEntry gap = { lc, start - lc, 0, 0, 0, QM_PART_SUPERFX, QM_PART_SUPERFX, 0 }; core_log_append(&w->log, &gap); }
+  w->pubmode = lc <= start;
 }
 static void t_access(void *ctx, uint32_t addr, int write) { (void)addr; (void)write; ((CoreGsu *)ctx)->instructions += 0; }
 static void t_insn(void *ctx, int phase) {
@@ -107,6 +125,8 @@ static void t_insn(void *ctx, int phase) {
   if (phase == 1) {
     w->instructions++;
     if (w->npred >= 0 && !superfx_nc_perturbed(w->fx) && w->kpred != (unsigned)w->npred) pred_fail(w, "fewer steps than predicted", w->kpred, NULL);
+    if (w->pubmode && w->npred >= 0) publish_range(w, (unsigned)w->npred);
+    w->pubmode = 0;
     w->npred = -2;
   }
 }
@@ -154,6 +174,7 @@ static uint64_t horizon(const CoreGsu *w) { return superfx_irq_possible(w->fx) ?
 static void advance(CoreGsu *w, uint64_t t) {
   run_to(w, t);
   post_lines(w);
+  if (w->pubmode) publish_range(w, w->kpred);   /* the instruction a catch-up cut: the steps made so far */
   flush_held(w, t);
   const uint64_t lc = core_log_clock(&w->log);
   if (lc < t) {   /* nothing ran (the processor is ahead, or time before its first step): the span */
@@ -232,7 +253,7 @@ static void op_reset(QmParticipant *p) {
 static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) {
   CoreGsu *w = (CoreGsu *)p;
   sli->func(sli, &w->held, sizeof w->held); sli->func(sli, &w->posted, sizeof w->posted); sli->func(sli, &w->g, sizeof w->g); sli->func(sli, &w->x, sizeof w->x);
-  if (sli->loading) { memset(&w->ann, 0, sizeof w->ann); w->npred = -2; w->kpred = 0; }
+  if (sli->loading) { memset(&w->ann, 0, sizeof w->ann); w->npred = -2; w->kpred = 0; w->pubmode = 0; w->pub_from = 0; }
 }
 static uint64_t op_catch_up(QmParticipant *p, uint64_t target) { return core_gsu_catch_up((CoreGsu *)p, target); }
 static uint8_t op_read(QmParticipant *p, uint32_t adr, uint64_t at) { (void)p; (void)adr; (void)at; return 0; }
@@ -257,6 +278,8 @@ int core_gsu_init(CoreGsu *w, SuperFx *fx, DevRef cost, DevRef exec) {
   superfx_set_link(fx, &w->ann);
   qm_part_init(&w->part, &core_gsu_ops, QM_PART_SUPERFX);
   core_log_init(&w->log, 0);
+  core_sched_init(&w->sched);
+  if (!core_sched_add(&w->sched, &w->part, &w->log)) { core_log_free(&w->log); return 0; }
   if (!core_link_init(&w->link, QM_PART_SUPERFX, k_decl, sizeof k_decl / sizeof k_decl[0], w, w)) { core_log_free(&w->log); return 0; }
   return 1;
 }
