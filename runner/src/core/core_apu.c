@@ -42,7 +42,10 @@ static uint8_t wrap_access(Spc *spc, uint8_t idx, uint16_t adr, int write) {
   return step;
 }
 static void pend_push(CoreApu *a, const QmEntry *e) {
-  if (a->npend == CORE_APU_PEND) { core_fail("APU: the pending entries are full"); return; }
+  if (a->npend == CORE_APU_PEND) {   /* the SPC's clock leads the log by more than the list holds: its two oldest entries become one (the log's detail past the target is coarser, not lost) */
+    a->pend[0].length = a->pend[1].start + a->pend[1].length - a->pend[0].start;
+    memmove(&a->pend[1], &a->pend[2], (a->npend - 2) * sizeof a->pend[0]); a->npend--;
+  }
   a->pend[a->npend++] = *e;
 }
 static void pend_sink(void *ctx, const QmEntry *e) { pend_push(ctx, e); }
