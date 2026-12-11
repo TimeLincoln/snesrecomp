@@ -54,9 +54,9 @@ static void flush_pending(CoreApu *a, uint64_t upto) {
   while (i < a->npend) {
     QmEntry e = a->pend[i];
     const uint64_t lc = core_log_clock(&a->log);
-    if (lc >= upto) break;
     const uint64_t end = e.start + e.length;
-    if (end <= lc) { i++; continue; }
+    if (end <= lc) { i++; continue; }   /* the log is past it (the SPC's clock was behind: a reset, a load) */
+    if (lc >= upto) break;
     if (e.start < lc) { e.unit_offset += lc - e.start; e.length = end - lc; e.start = lc; }
     if (e.start > lc) {   /* the SPC's clock is ahead of the log: the time between is the span's */
       const uint64_t to = e.start < upto ? e.start : upto;
