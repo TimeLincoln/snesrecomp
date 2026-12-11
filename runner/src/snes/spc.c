@@ -86,6 +86,7 @@ void spc_reset(Spc* spc) {
   spc->accessCycle = 0;
   spc->dry = false;
   spc->dryLastPort = -1;
+  spc->dryLastPortRead = -1;
   spc->dryWrites = 0;
   memset(spc->dryPortWrite, 0, sizeof(spc->dryPortWrite));
   spc->dryPortWrites = 0;
@@ -101,12 +102,13 @@ void spc_saveload(Spc *spc, SaveLoadInfo *sli) {
 
 /* The hardware cycle of the last port access of the next opcode (the access steps of the cost table, through the bus owner), as the dry run saw it; -1 for none.
  * *op and *taken: the opcode and its branch outcome, for the owner's cap by the opcode's steps (apu.c apu_holdOpcode). */
-int spc_probePortCycle(Spc* spc, uint8_t *op, bool *taken) {
+int spc_probePortCycle(Spc* spc, uint8_t *op, bool *taken, int *lastRead) {
   if (spc->stopped) return -1;
   Spc saved = *spc;
   spc->dry = true;
   spc->busIdx = 0;
   spc->dryLastPort = -1;
+  spc->dryLastPortRead = -1;
   spc->dryWrites = 0;
   spc->dryPortWrites = 0;
   spc->taken = false;
@@ -116,6 +118,7 @@ int spc_probePortCycle(Spc* spc, uint8_t *op, bool *taken) {
   uint8_t opcode = spc_readOpcode_g(spc);
   spc_doOpcode_g(spc, opcode);
   const int last = spc->dryLastPort;
+  if (lastRead) *lastRead = spc->dryLastPortRead;
   *op = opcode; *taken = spc->taken;
   *spc = saved;
   return last;

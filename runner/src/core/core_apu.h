@@ -44,6 +44,7 @@ typedef struct CoreApu {
   ApuExecModel model;       /* the leaf's power-on points (timer first ticks, reset cycles), from `exec`'s rows; every reset of the leaf takes them */
   uint64_t posted;          /* the time of the last TO_CPU entry (entries go in start order) */
   uint8_t shown[4];         /* the value last posted per port */
+  uint32_t pubn[4];         /* the port announcements (apu.pub) already posted, per port (host state: apu_port_write_ahead posts each announced write) */
   CoreDevRec rec;           /* the running opcode's accesses (type, address) in the order the leaf makes them */
   uint8_t rec_step[CORE_DEV_REC_MAX];   /* the hardware step each recorded access lands on (the cost table's) */
   int shape_ref;            /* SnesTimingRef: the step table's view (bsnes' call order, or the hardware numbering) */

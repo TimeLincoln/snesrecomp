@@ -100,7 +100,7 @@ static long field(const char *model, const char *f) {
     { "ppu_power_oam_y", EM_DEV_PPU, PPU_R_POWER_OAM_Y, 0, 1, 0 }, { "ppu_cgram_15bit", EM_DEV_PPU, PPU_R_CGRAM_15BIT, 0, 1, 0 }, { "ppu_vram_read_gate", EM_DEV_PPU, PPU_R_VRAM_READ_GATE, 0, 1, 0 },
     { "apu_f1_drain", EM_DEV_APU, APU_R_F1_DRAIN, 0, 1, 0 }, { "apu_power_sp", EM_DEV_APU, APU_R_POWER_SP, 0, 1, 0 }, { "apu_power_flg", EM_DEV_APU, APU_R_POWER_FLG, 0, 1, 0 },
     { "apu_power_psw", EM_DEV_APU, APU_R_POWER_PSW, 0, 1, 0 }, { "apu_timer2_quirk", EM_DEV_APU, APU_R_TIMER2_QUIRK, 0, 1, 0 }, { "apu_dsp_lead", EM_DEV_APU, APU_R_DSP_LEAD, 0, 1, 0 },
-    { "apu_echo_int16", EM_DEV_APU, APU_R_ECHO_INT16, 0, 1, 0 }, { "apu_wait_scaled", EM_DEV_APU, APU_R_WAIT_SCALED, 0, 1, 0 }, { "apu_dsp_ram_sync", EM_DEV_APU, APU_R_DSP_RAM_SYNC, 0, 1, 0 }, { "ppu_field_at_sync", EM_DEV_PPU, PPU_R_FIELD_AT_SYNC, 0, 1, 0 }, { "sa1_iram_protect", EM_DEV_SA1, SA1_R_IRAM_PROTECT, 0, 1, 0 }, { "sa1_hcr_at_read", EM_DEV_SA1, SA1_R_HCR_AT_READ, 0, 1, 0 }, { "sa1_irq_poll_at_last_cycle", EM_DEV_SA1, SA1_R_IRQ_POLL_AT_LAST_CYCLE, 0, 1, 0 }, { "sa1_vector_override_bank0_only", EM_DEV_SA1, SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, 0, 1, 0 }, { "sa1_catchup_edge", EM_DEV_SA1, SA1_R_CATCHUP_EDGE, 0, 1, 0 },
+    { "apu_echo_int16", EM_DEV_APU, APU_R_ECHO_INT16, 0, 1, 0 }, { "apu_wait_scaled", EM_DEV_APU, APU_R_WAIT_SCALED, 0, 1, 0 }, { "apu_dsp_ram_sync", EM_DEV_APU, APU_R_DSP_RAM_SYNC, 0, 1, 0 }, { "apu_port_write_ahead", EM_DEV_APU, APU_R_PORT_WRITE_AHEAD, 0, 1, 0 }, { "ppu_field_at_sync", EM_DEV_PPU, PPU_R_FIELD_AT_SYNC, 0, 1, 0 }, { "sa1_iram_protect", EM_DEV_SA1, SA1_R_IRAM_PROTECT, 0, 1, 0 }, { "sa1_hcr_at_read", EM_DEV_SA1, SA1_R_HCR_AT_READ, 0, 1, 0 }, { "sa1_irq_poll_at_last_cycle", EM_DEV_SA1, SA1_R_IRQ_POLL_AT_LAST_CYCLE, 0, 1, 0 }, { "sa1_vector_override_bank0_only", EM_DEV_SA1, SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, 0, 1, 0 }, { "sa1_catchup_edge", EM_DEV_SA1, SA1_R_CATCHUP_EDGE, 0, 1, 0 },
   };
   (void)m;
   for (unsigned i = 0; i < sizeof sc / sizeof sc[0]; i++) {
@@ -158,7 +158,7 @@ static const Row k_bsnes[] = {
   { "irq_lock", 1, "cpu/irq.cpp:34-51 nmitimenUpdate irqLock, :89-94 lastCycle" },
   { "inidisp_oam_reset", 1, "ppu-fast/io.cpp:196-198 (displayDisable && vcounter == vdisp: oamAddressReset)" },
   { "irq_short_end_due", -1, "cpu/irq.cpp:29 (hcounter(10) == 1360 never on the short line, cnt/counter-inline.hpp:55-58)" },
-  { "interlace_line", 128, "ppu/counter/counter-inline.hpp:20-23 (interlace taken at V = 128)" },
+  { "interlace_line", 0, "ppu/counter/counter-inline.hpp:20-23 (V = 128 reads ppu.interlace()) + ppu-fast/ppu.cpp:113 (display.interlace latched at the PPU's line 0): the bit at the field's start" },
   { "ppu_access_rule", 1, "ppu-fast/io.cpp:43-77 (OAM / CGRAM at the latches during display)" },
   { "ppu_power_inidisp", 0x80, "ppu-fast/ppu.cpp:193 (io = {}), ppu.hpp:80 displayDisable = 1" },
   { "apu_f1_drain", 1, "smp/io.cpp:113-122 ($F1 bits 4/5: synchronizeCPU, then clear)" },
@@ -181,6 +181,7 @@ static const Row k_bsnes[] = {
   { "apu_echo_int16", 1, "dsp/SPC_DSP.cpp:683-690 echo_output: each product cast to int16 before the sum; inventory APU-14" },
   { "apu_wait_scaled", 1, "smp/memory.cpp:11-35 read() / write(): wait(address) (smp/timing.cpp:10-23 {2,4,10,20} clocks by TEST bits 4-7, I/O, IPL ROM and idle cycles at bits 6-7) before the access: a write lands at the end of its wait, a $F4-$F7 read at the middle (wait(address, 1) twice), a $F3 access after it; case spc_test_write (probe + golden); gate test_speed field 11; inventory APU-05" },
   { "apu_dsp_ram_sync", 1, "smp/memory.cpp:11-35 read() / write() and smp/timing.cpp:30-35 step(): every SMP bus cycle first runs the DSP up to it, so an access to the echo buffer sees the echo writes made earlier in the opcode; case spc_echo_ram" },
+  { "apu_port_write_ahead", 1, "smp/smp.cpp:11-13 + smp/io.cpp:34-46, :138-153: the SMP thread runs on through port accesses whose clock is behind the S-CPU's and stops at the first that is not, so an opcode's first port write is seen and its second is not; case spc_port_ahead" },
   { "ppu_field_at_sync", 1, "ppu-fast/io.cpp:177 (field()), ppu-fast/ppu.cpp main (whole-line steps), cpu/memory.cpp readBus synchronizePPU: a $213F read after the start of the last line sees the next field; case ppu_field_sync" },
   { "sa1_irq_poll_at_last_cycle", 1, "sa1/sa1.cpp:57-82 lastCycle() polls before the instruction's last cycle; sa1.cpp:35-39 main() takes it" },
   { "dma_preempts_wait_cycle", 1, "cpu/timing.cpp:178-181 dmaEdge tail step(status.clockCount - counter.dma % status.clockCount); wdc65816/instructions-other.cpp:74-80 instructionWait runs idle() (cpu/memory.cpp:1-7: clockCount 6) for each wait cycle; case dma_wait_cycle (probe + golden); gate ooooo field 208; inventory SCPU-15" },
@@ -248,6 +249,7 @@ static const Row k_mesence[] = {
   { "apu_echo_int16", 0, HELD " (the leaf's own: no cast; inventory APU-14)" },
   { "apu_wait_scaled", 0, HELD " (an access lands at its nominal cycle of the opcode; inventory APU-05)" },
   { "apu_dsp_ram_sync", 0, HELD " (the DSP is run per cycle after the opcode's accesses; a value change held)" },
+  { "apu_port_write_ahead", 0, HELD " (an opcode with a port access past the S-CPU's clock waits whole; a value change held)" },
   { "ppu_field_at_sync", 0, HELD " (the field flag flips at the field's first line; a value change held)" },
   { "sa1_hcr_at_read", 0, HELD " (the instruction's start; inventory SA1-12)" },
   { "sa1_irq_poll_at_last_cycle", 0, HELD " (the poll after the instruction)" },
@@ -309,6 +311,7 @@ static const Row k_fpga[] = {
   { "apu_echo_int16", 0, HELD " (the leaf's own: no cast; inventory APU-14)" },
   { "apu_wait_scaled", 0, HELD " (an access lands at its nominal cycle of the opcode; inventory APU-05)" },
   { "apu_dsp_ram_sync", 0, HELD " (the DSP is run per cycle after the opcode's accesses; a value change held)" },
+  { "apu_port_write_ahead", 0, HELD " (an opcode with a port access past the S-CPU's clock waits whole; a value change held)" },
   { "ppu_field_at_sync", 0, HELD " (the field flag flips at the field's first line; a value change held)" },
   { "sa1_hcr_at_read", 0, HELD " (the instruction's start; inventory SA1-12)" },
   { "sa1_irq_poll_at_last_cycle", 0, HELD " (the poll after the instruction)" },

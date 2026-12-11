@@ -105,6 +105,11 @@ uint64_t apu_port_read_last(DevRef r, uint64_t sample) {
   const int64_t num = (int64_t)sample * H - 2 * M;   /* last c with (2c + 2) half-cycles strictly before the sample point */
   return num <= 0 ? 0u : (uint64_t)((num - 1) / (2 * M));
 }
+uint64_t apu_port_write_seen(DevRef r, uint64_t c) {
+  const DevTable *t = apu_event_table(r);
+  const uint64_t M = dev_entry(t, APU_E_SMP_RATIO)->length, H = dev_entry(t, APU_E_SMP_RATIO)->period;
+  return (2u * c + 2u) * M / H + 1u;   /* the first sample T with (2c + 2) half-cycles strictly before it: (2c + 2) * M < T * H */
+}
 uint64_t apu_spc_cycle_master(DevRef r, uint64_t c) {
   return r == DEV_REF_MESENCE ? dev_spc_mesen_to_master(c) : dev_spc_to_master(c);
 }

@@ -143,6 +143,18 @@ uint8_t core_ppu_read(CorePpu *p, uint8_t adr, uint64_t t) {
   }
   return ppu_read(p->ppu, adr);
 }
+/* The value core_ppu_read returns at t, without its side effects (the S-CPU's decode looks ahead at a register it executes from; the access itself reads and latches at its cycle). */
+uint8_t core_ppu_peek(CorePpu *p, uint8_t adr, uint64_t t) {
+  core_ppu_catch_up(p, t);
+  CoreBeam b; core_ppu_beam_at(p, t, &b); set_ctx_beam(p, &b, t);
+  if (adr == 0x3f && p->field_at_sync && b.v + 1 == halt_shape_native_field_lines(p->lines, b.field, b.interlace) && t > b.line_start) {
+    p->ppu->evenFrame ^= 1;
+    const uint8_t r = ppu_peek(p->ppu, adr);
+    p->ppu->evenFrame ^= 1;
+    return r;
+  }
+  return ppu_peek(p->ppu, adr);
+}
 void core_ppu_latch(CorePpu *p, uint64_t t) {
   core_ppu_catch_up(p, t);
   CoreBeam b; core_ppu_beam_at(p, t, &b); set_ctx_beam(p, &b, t);

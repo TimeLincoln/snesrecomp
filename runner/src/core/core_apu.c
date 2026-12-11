@@ -185,17 +185,44 @@ uint64_t core_apu_catch_up(CoreApu *a, uint64_t target) {
   a->apu->holdActive = false; a->apu->held = false;
   if (a->host_lock) a->host_lock(0);
   /* the ports' new values, at the SPC write's master clock (the latest announced write), in the window of this call */
-  for (unsigned p = 0; p < 4; p++) {
-    const uint8_t v = a->apu->outPorts[p];
-    if (v == a->shown[p]) continue;
-    uint64_t t = target;
+  if (a->apu->portWriteAhead) {
+    /* apu_port_write_ahead: the opcode that ran past the target made its writes with it; every announced write is posted, each at the first sample that sees it (a write past the
+     * target is seen only from then; two writes of one port in a call are two entries), in clock order */
+    typedef struct { uint64_t t; unsigned p; uint8_t v; } PortEv;
+    PortEv ev[4 * APU_PUB_DEPTH]; unsigned n = 0;
     const ApuPortPub *pub = &a->apu->pub;
-    if (apu_pub_valid(a->apu, p) && pub->count[p]) t = apu_spc_cycle_master(a->ref, pub->cycle[p][(pub->count[p] - 1) % APU_PUB_DEPTH]);
-    if (t < from) t = from;
-    if (t > target) t = target;
-    if (t < a->posted) t = a->posted;
-    core_link_post(&a->link, CORE_LINK_PORT, (uint16_t)(CORE_APU_TO_CPU_PORT + p), v, 0, t);
-    a->posted = t; a->shown[p] = v;
+    for (unsigned p = 0; p < 4; p++) {
+      if (!apu_pub_valid(a->apu, p)) {   /* no announcement describes the port (a load, a reset): its value as of the target */
+        if (a->apu->outPorts[p] != a->shown[p]) { ev[n].t = target; ev[n].p = p; ev[n].v = a->apu->outPorts[p]; n++; }
+        a->pubn[p] = pub->count[p];
+        continue;
+      }
+      uint32_t i = a->pubn[p] > pub->count[p] ? 0 : a->pubn[p];
+      if (pub->count[p] - i > APU_PUB_DEPTH) i = pub->count[p] - APU_PUB_DEPTH;
+      for (; i < pub->count[p]; i++) { ev[n].t = apu_port_write_seen(a->ref, pub->cycle[p][i % APU_PUB_DEPTH]); ev[n].p = p; ev[n].v = pub->value[p][i % APU_PUB_DEPTH]; n++; }
+      a->pubn[p] = pub->count[p];
+    }
+    for (unsigned i = 1; i < n; i++) { const PortEv o = ev[i]; unsigned j = i; for (; j > 0 && ev[j - 1].t > o.t; j--) ev[j] = ev[j - 1]; ev[j] = o; }
+    for (unsigned i = 0; i < n; i++) {
+      uint64_t t = ev[i].t;
+      if (t < from) t = from;
+      if (t < a->posted) t = a->posted;
+      core_link_post(&a->link, CORE_LINK_PORT, (uint16_t)(CORE_APU_TO_CPU_PORT + ev[i].p), ev[i].v, 0, t);
+      a->posted = t; a->shown[ev[i].p] = ev[i].v;
+    }
+  } else {
+    for (unsigned p = 0; p < 4; p++) {
+      const uint8_t v = a->apu->outPorts[p];
+      if (v == a->shown[p]) continue;
+      uint64_t t = target;
+      const ApuPortPub *pub = &a->apu->pub;
+      if (apu_pub_valid(a->apu, p) && pub->count[p]) t = apu_spc_cycle_master(a->ref, pub->cycle[p][(pub->count[p] - 1) % APU_PUB_DEPTH]);
+      if (t < from) t = from;
+      if (t > target) t = target;
+      if (t < a->posted) t = a->posted;
+      core_link_post(&a->link, CORE_LINK_PORT, (uint16_t)(CORE_APU_TO_CPU_PORT + p), v, 0, t);
+      a->posted = t; a->shown[p] = v;
+    }
   }
   flush_pending(a, target);   /* the instructions' entries to the target, the span a gap where the SPC's clock is behind it */
   if (core_log_clock(&a->log) < target) {
@@ -248,6 +275,7 @@ int core_apu_exec_model(DevRef exec, ApuExecModel *out) {
   out->timer2_quirk = m ? shape_model_scpu(m)->apu_timer2_quirk : 0;
   out->dsp_lead = m ? shape_model_scpu(m)->apu_dsp_lead : 0;
   out->dsp_ram_sync = m ? shape_model_scpu(m)->apu_dsp_ram_sync : 0;
+  out->port_write_ahead = m ? shape_model_scpu(m)->apu_port_write_ahead : 0;
   out->echo_int16 = m ? shape_model_scpu(m)->apu_echo_int16 : 0;
   out->wait_scaled = m ? shape_model_scpu(m)->apu_wait_scaled : 0;
   return 1;

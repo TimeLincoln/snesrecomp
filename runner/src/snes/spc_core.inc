@@ -98,6 +98,7 @@ SPC_FN uint8_t spc_read(Spc* spc, uint16_t adr) {
     if (adr >= 0xf4 && adr <= 0xf7) {
       const int at = scaled ? spc->readOff : cycle;
       if (at > spc->dryLastPort) spc->dryLastPort = (int8_t)(at > 126 ? 126 : at);
+      if (at > spc->dryLastPortRead) spc->dryLastPortRead = (int8_t)(at > 126 ? 126 : at);
       return spc->apu->inPorts[adr - 0xf4];
     }
     if (adr >= 0xfd && adr <= 0xff) return 0;  /* timer reads clear the counter */

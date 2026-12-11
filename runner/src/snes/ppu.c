@@ -3886,6 +3886,7 @@ bool ppu_vramBusy(const Ppu *ppu, uint8_t adr) {
   return v < (PPU_overscan(ppu) ? 240 : 225);
 }
 
+static bool s_peeking;   /* ppu_peek is running: nothing is journaled */
 uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
   const bool vram_busy = (adr == 0x39 || adr == 0x3a) && ppu_vramBusy(ppu, adr);
   raster_note_read(ppu, adr, vram_busy);
@@ -4008,6 +4009,21 @@ uint8_t ppu_read(Ppu* ppu, uint8_t adr) {
     default:
       return 0;  /* not driven: the bus side reads open bus (ppu_reg_drives_bus) */
   }
+}
+
+/* The value a read of $21xx would return, with no side effect: the read runs and the state it moves is put back (the SLHV latch included: a peek never latches). */
+uint8_t ppu_peek(Ppu* ppu, uint8_t adr) {
+  const uint8_t m1 = ppu->ppu1Mdr, m2 = ppu->ppu2Mdr;
+  const uint16_t oam = ppu->oamAdr, vbuf = ppu->vramReadBuffer, vptr = ppu->vramPointer;
+  const bool oih = ppu->oamInHigh, o2 = ppu->oamSecondWrite, c2 = ppu->cgramSecondWrite, hs = ppu->hCountSecond, vs = ppu->vCountSecond, cl = ppu->countersLatched;
+  const uint8_t cp = ppu->cgramPointer; const uint16_t hc = ppu->hCount, vc = ppu->vCount;
+  s_peeking = true;
+  const uint8_t v = ppu_read(ppu, adr);
+  s_peeking = false;
+  ppu->ppu1Mdr = m1; ppu->ppu2Mdr = m2; ppu->oamAdr = oam; ppu->vramReadBuffer = vbuf; ppu->vramPointer = vptr;
+  ppu->oamInHigh = oih; ppu->oamSecondWrite = o2; ppu->cgramSecondWrite = c2; ppu->hCountSecond = hs; ppu->vCountSecond = vs; ppu->countersLatched = cl;
+  ppu->cgramPointer = cp; ppu->hCount = hc; ppu->vCount = vc;
+  return v;
 }
 
 bool ppu_reg_drives_bus(uint8_t adr) {
@@ -4238,7 +4254,7 @@ void ppu_rasterRecord(uint16_t reg, uint16_t line, uint8_t val) {
 }
 
 static void raster_note_read(Ppu *ppu, uint8_t adr, bool vram_busy) {
-  if (s_raster_memory && ppu == raster_machine_ppu() && adr >= 0x38 && adr <= 0x3b)
+  if (!s_peeking && s_raster_memory && ppu == raster_machine_ppu() && adr >= 0x38 && adr <= 0x3b)
     ppu_rasterRecord((uint16_t)(0xa100u | adr | (vram_busy ? RASTER_VRAM_BUSY : 0u)),
                      g_snes->vPos, 0);
 }

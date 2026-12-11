@@ -1228,7 +1228,7 @@ static void board_write_k(CoreBoard *b, uint32_t a, uint8_t v, unsigned kind, ui
   cart_write(b->cart, (uint8_t)(a >> 16), (uint16_t)a, v);
 }
 static void board_write(void *ctx, uint32_t a, uint8_t v) { board_write_k(ctx, a, v, CORE_WK_CPU, 0); }
-/* No side effects: memory only; the one I/O peeked is the APU port window ($2140-$217f, mirrored every 4), which the S-CPU may execute from (bsnes reads it as any
+/* No side effects: memory only; the I/O peeked is the APU port window ($2140-$217f, mirrored every 4) and the PPU registers ($2100-$213f), which the S-CPU may execute from (bsnes reads it as any
  * access): the instruction's decode reads the byte as of the fetch's sample clock, the clock the access itself is then made at. Other I/O is never peeked. */
 static bool board_peek(void *ctx, uint32_t a, uint8_t *out) {
   CoreBoard *b = ctx;
@@ -1237,6 +1237,11 @@ static bool board_peek(void *ctx, uint32_t a, uint8_t *out) {
   if (w >= 0) { *out = b->wram[w]; return true; }
   if (b->sa1 && core_sa1_space(a)) return core_sa1_cpu_peek(b->sa1, a, out) != 0;
   if (is_io(a)) {
+    if ((a & 0xffffu) >= 0x2100u && (a & 0xffffu) < 0x2140u && (a >> 16 & 0x7fu) < 0x40u) {   /* a PPU register the S-CPU executes from: the value the read returns (open bus where the register has no read path, SLHV $2137 included), without its side effects: the read's latch is the access's, not the peek's */
+      if (!b->ppu) return false;
+      *out = ppu_reg_drives_bus((uint8_t)a) ? core_ppu_peek(b->ppu, (uint8_t)a, read_clock(b, a)) : b->mdr;
+      return true;
+    }
     if (!(b->apu && b->ppu && b->scpu && (a & 0xffffu) >= 0x2140u && (a & 0xffffu) < 0x2180u && (a >> 16 & 0x7fu) < 0x40u)) return false;
     *out = core_apu_read_port(b->apu, a & 3u, read_clock(b, a));
     return true;

@@ -101,6 +101,7 @@ struct Apu {
   bool f1Drain;
   bool timer2Quirk;   /* ApuExecModel.timer2_quirk (configuration, not state; 0 in the old runner) */
   uint8_t waitScaled; /* ApuExecModel.wait_scaled (configuration, not state; 0 in the old runner) */
+  uint8_t portWriteAhead; /* ApuExecModel.port_write_ahead: an opcode whose only port accesses after the catch-up target are writes starts (configuration, not state; 0 in the old runner) */
   uint8_t dspRamSync; /* ApuExecModel.dsp_ram_sync: the S-DSP runs to an SPC access's cycle before an access to its echo buffer span (configuration, not state; 0 in the old runner) */
   uint16_t echoLo, echoLen;   /* that span (derived from the DSP registers by apu_echoUpdate; echoLen 0: none) */
   uint8_t dspLead;    /* ApuExecModel.dsp_lead: DSP clocks of the access's own cycle run before a $F3 access (configuration, not state; 0 in the old runner) */
@@ -163,6 +164,7 @@ typedef struct ApuExecModel {
   uint8_t echo_int16;       /* 1: the S-DSP echo output stage casts each volume product to int16 (bsnes v115 dsp/SPC_DSP.cpp:683-690); 0: the leaf's own */
   uint8_t wait_scaled;      /* 1: with wait states an SPC bus access lands where its opcode's accumulated wait cost puts it (bsnes v115 smp/memory.cpp:11-35) */
   uint8_t dsp_ram_sync;     /* 1: the S-DSP has run the clocks of an SPC access's own cycle before the access reads or writes RAM the echo buffer covers (bsnes v115 smp/memory.cpp:11-35, timing.cpp:30-35) */
+  uint8_t port_write_ahead; /* 1: the SMP runs on through its own port writes past the S-CPU's clock and stops only at a port read it cannot answer (bsnes v115 smp/io.cpp:138-153 / smp.cpp:11-13: the thread resumes the S-CPU only at a port access whose clock is not behind it); 0: an opcode with any port access past the target waits */
   uint8_t dsp_lead;         /* 1: a $F3 access sees the S-DSP after the clocks of its own cycle (bsnes v115 smp/memory.cpp:12-35, timing.cpp:9-40) */
 } ApuExecModel;
 void apu_reset_model(Apu* apu, const ApuExecModel* m);

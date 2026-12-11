@@ -657,6 +657,7 @@ void ppu_sec_reset(void);
 void ppu_sec_read(double *eval, double *line, double *bg, double *spr,
                   double *compose, double *hdma);
 uint8_t ppu_read(Ppu* ppu, uint8_t adr);
+uint8_t ppu_peek(Ppu* ppu, uint8_t adr);   /* ppu_read's value, no side effect */
 /* Whether a read of $21xx (adr = xx, below $40) drives the data bus. Where it does not ($2137 SLHV and the registers
    with no read path), the CPU sees open bus. */
 bool ppu_reg_drives_bus(uint8_t adr);

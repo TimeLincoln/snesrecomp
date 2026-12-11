@@ -147,7 +147,9 @@ bool apu_holdOpcode(Apu* apu) {
   if (!apu->holdActive) return false;
   if (apu->portClock + 16u <= apu->holdTarget && !(apu->waitScaled && apu_waitStates(apu))) return false;  /* fits whole (an opcode under wait states is longer) */
   uint8_t op = 0; bool taken = false;
-  int c = spc_probePortCycle(apu->spc, &op, &taken);
+  int cr = -1;
+  int c = spc_probePortCycle(apu->spc, &op, &taken, &cr);
+  if (apu->portWriteAhead) c = cr;   /* apu_port_write_ahead: only a port read waits for the S-CPU; a write after the target is stamped at its cycle */
   const int steps = (int)spc_cost_opcode_steps(op, taken);   /* the probe's last port cycle is capped by the opcode's steps (cost table), but for wait states that scale it */
   if (c >= steps && !(apu->waitScaled && apu_waitStates(apu))) c = steps - 1;
   if (c < 0) return false;
@@ -349,6 +351,7 @@ void apu_reset_model(Apu* apu, const ApuExecModel* m) {
   apu->dspLead = m->dsp_lead != 0;
   apu->waitScaled = m->wait_scaled != 0;
   apu->dspRamSync = m->dsp_ram_sync != 0;
+  apu->portWriteAhead = m->port_write_ahead != 0;
   apu_echoUpdate(apu);
   apu->dsp->echoCast16 = m->echo_int16 != 0;
 }

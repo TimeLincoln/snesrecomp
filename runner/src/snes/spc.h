@@ -42,6 +42,7 @@ struct Spc {
   uint8_t accessCycle;  /* cycle of the access in progress */
   bool dry;             /* probe run: no side effects, port accesses recorded */
   int8_t dryLastPort;   /* latest port ($F4-$F7) access cycle seen in a probe, -1 none */
+  int8_t dryLastPortRead;   /* the latest of them that is a read, -1 none */
   uint8_t dryWrites;    /* writes seen in a probe */
   int8_t dryPortWrite[4]; /* write ordinal of each port write in a probe */
   uint8_t dryPortWrites;
@@ -75,7 +76,7 @@ void spc_runOpcodeFast(Spc* spc);
 void spc_runOpcodeGeneral(Spc* spc);
 /* Dry-run the next opcode without side effects: the last cycle (from the opcode's first) on which it reads or writes $F4-$F7, or -1 if it does not
  * (uncapped: the owner caps it by the opcode's steps, with *op and *taken). */
-int spc_probePortCycle(Spc* spc, uint8_t *op, bool *taken);
+int spc_probePortCycle(Spc* spc, uint8_t *op, bool *taken, int *lastRead);   /* the latest port access cycle; *lastRead (may be NULL): the latest port read's */
 void spc_saveload(Spc *spc, SaveLoadInfo *sli);
 
 #endif
