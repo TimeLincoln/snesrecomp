@@ -1,8 +1,8 @@
 /* See em_frame.h. */
 #include "em_frame.h"
 #include "em_resolve.h"
-#include "em_scpu.h"
-#include "em_devices.h"
+#include "em_engines.h"
+#include "em_engines.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,7 +68,7 @@ uint64_t em_cost_hash(const DevCostTable *t) {
 }
 
 /* ---- the builders ---- */
-/* The unit states three facts of the shared sequences (em_scpu.h) that shape65.c's probe-built base must still have; the table is built from the model descriptors
+/* The unit states three facts of the shared sequences (em_engines.h) that shape65.c's probe-built base must still have; the table is built from the model descriptors
  * whose S-CPU fields are the resolved view of the unit and cost table (shape_models_builtin.c), the cut rules and stopped-step rows of the COST model's unit as today's
  * mixed pairs have them (spec 6.6 moves that at the re-pin step). */
 const Shape65Table *em_build_scpu(const DevExecUnit *eu, const DevCostTable *ct) {
@@ -108,21 +108,20 @@ static int slot_of(const ShapeModel *m) {
     s_cost[i][d].dev = (EmDevice)d; s_cost[i][d].model = m->name; s_cost[i][d].legacy = m;
   }
   /* the bsnes definitions are the bases: filled for the bsnes slot first, the others point at them */
-  {   /* the S-CPU's rows of a built-in model (em_scpu.h): its own, the base chain is wired below */
-    const DevExecUnit *du = em_scpu_unit_for(m->name); const DevCostTable *dc = em_scpu_cost_for(m->name);
-    if (du) { s_unit[i][EM_DEV_SCPU].rules = du->rules; s_unit[i][EM_DEV_SCPU].nrules = du->nrules; }
-    for (unsigned d = 0; d < EM_DEV_COUNT; d++) {   /* the other devices' behavior rows (em_devices.h) */
-      const DevExecUnit *dv = em_dev_unit_for((EmDevice)d, m->name);
-      if (dv) { s_unit[i][d].rules = dv->rules; s_unit[i][d].nrules = dv->nrules; }
+  {   /* the rows of a built-in model: its execution-model object (em_engines.h, em_bsnes.h ...) gives the unit of every device and the S-CPU's cost table */
+    const EmEngine *en = em_engine_find(m->name);
+    for (unsigned d = 0; en && d < EM_DEV_COUNT; d++) {
+      const DevExecUnit *du = en->unit[d]; const DevCostTable *dc = en->cost[d];
+      if (du) { s_unit[i][d].rules = du->rules; s_unit[i][d].nrules = du->nrules; s_unit[i][d].stub = du->stub; s_unit[i][d].stub_from = du->stub_from; }
+      if (dc) { s_cost[i][d].rows = dc->rows; s_cost[i][d].nrows = dc->nrows; }
     }
-    if (dc) { s_cost[i][EM_DEV_SCPU].rows = dc->rows; s_cost[i][EM_DEV_SCPU].nrows = dc->nrows; }
   }
   for (unsigned d = 0; d < EM_DEV_COUNT && base && m != base; d++) {
     const int b = slot_of(base);
     if (b < 0) break;
     s_cost[i][d].base = &s_cost[b][d];   /* the cost tables keep the bsnes base */
     /* the execution-model units of the built-in engines are full (em_model.h): no base. A model registered without a unit of its own (a test's copy of a descriptor) is defined by the bsnes unit. */
-    if (!em_scpu_unit_for(m->name)) s_unit[i][d].base = &s_unit[b][d];
+    if (!em_engine_find(m->name)) s_unit[i][d].base = &s_unit[b][d];
   }
   return (int)i;
 }

@@ -3,12 +3,12 @@
 #include "shape65.h"
 #include "shapes/dma_shape.h"   /* DmaNative (the execution model's DMA placement rules) */   /* S65Override (the mesence model's 65816 differences) */
 
-#include "em_scpu.h"   /* the S-CPU cost table and execution-model unit of each model: the definitions of the bus map, cut rules and 65816 cycle-list overrides below */
+#include "em_engines.h"   /* the S-CPU cost table and execution-model unit of each model: the definitions of the bus map, cut rules and 65816 cycle-list overrides below */
 
-#include "em_devices.h"   /* the execution-model units of the other devices (DMA, refresh, PPU, APU, SA-1) */
+#include "em_engines.h"   /* the execution-model units of the other devices (DMA, refresh, PPU, APU, SA-1) */
 
 /* The execution-model fields of the built-in models (reset, halts_in_cycle, halts_after_sample, scpu) are NULL / 0 here: they are the resolved view of the S-CPU's and the other devices'
- * units (em_scpu.h, em_devices.h), filled at registration (beh_fill_model below). */
+ * units (em_engines.h), filled at registration (beh_fill_model below). */
 static ShapeModel k_bsnes = { "bsnes", NULL, 0, 0, NULL, 0,
                               "bsnes v115 / ares reference (default)", 0, 0, NULL, NULL, 0, 0, 0, 0, NULL /* reset */,
                               0, NULL /* halts_in_cycle */, NULL /* scpu */, 0, NULL /* halts_after_sample */ };   /* stopped: bsnes instructionStop `L idle()`: internal cycles */
@@ -25,7 +25,7 @@ static ShapeModel k_fpga = { "fpga", NULL, 0, 0, NULL, 0,
 
 #include "mesence_model.inc"   /* k_mesence */
 
-/* The S-CPU fields of a built-in model's descriptor, filled from its cost table and execution-model unit (em_scpu.h): the resolved view the table generator
+/* The S-CPU fields of a built-in model's descriptor, filled from its cost table and execution-model unit (em_engines.h): the resolved view the table generator
  * (shape65.c) and the per-cycle code read, built once at registration. Nothing here is data of its own. */
 #define EM_SCPU_VIEW_MAX 16
 typedef struct { ShapeBusRule bus[EM_SCPU_VIEW_MAX]; ShapeCutRule cut[EM_SCPU_VIEW_MAX]; S65Override ov[EM_SCPU_VIEW_MAX]; char kinds[EM_SCPU_VIEW_MAX][5]; uint8_t rmw_ops[256]; } ScpuView;
@@ -80,7 +80,7 @@ static void scpu_fill_model(ShapeModel *m, ScpuView *v) {
 }
 
 /* The execution-model view of a built-in model: ShapeScpuPoints (m->scpu), the reset entry, halts_in_cycle and halts_after_sample are the resolved view of the engine's units
- * (em_scpu.h for the S-CPU, em_devices.h for DMA, refresh, PPU, APU, SA-1), built once at registration. Each field is a row of a unit (value and citation); nothing here is data
+ * (the engine headers em_bsnes.h, em_mesence.h, em_fpga.h), built once at registration. Each field is a row of a unit (value and citation); nothing here is data
  * of its own. Every row the view needs must exist in the unit (a tombstone gives the field its "none"): a missing row aborts, as in scpu_fill_model. */
 typedef struct { ShapeScpuPoints x; ShapeResetEntry reset; DmaNative dma[2]; } BehView;
 static BehView s_beh_view[3];

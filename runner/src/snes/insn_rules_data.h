@@ -1,5 +1,5 @@
 /* insn_rules_data: the values of the S-CPU's instruction-behavior rows (insn_rules.h) and the compiled instance of each engine's rows. THE ONE place
- * the values are typed: em_scpu.h's unit rules (SCPU_R_IR_*) take them from the macros here, and the engines' InsnRules objects are built from the same macros,
+ * the values are typed: em_engines.h's unit rules (SCPU_R_IR_*) take them from the macros here, and the engines' InsnRules objects are built from the same macros,
  * so tests/shapes/em_insn_rules_test.c can check the object equals the unit's resolved view byte for byte. Every engine has its OWN macros for every row
  * (IR_BSNES_*, IR_FPGA_*, IR_MESENCE_*; refactor/em-neutral: no engine reads another engine's macro, so a change to one engine's value cannot reach another). The
  * text of a row an engine took from the bsnes base before em-neutral is a copy of the bsnes text (its unit cites it as inherited, not verified for that engine).
@@ -45,7 +45,7 @@
 #define IR_MESENCE_INT_P_AND_NMI 0xff
 #define IR_MESENCE_INT_P_OR_NMI 0x30
 
-/* fpga: its own values for every row (inherited from the bsnes base before em-neutral where the bsnes macro text equals them; not verified for fpga, em_scpu.h). */
+/* fpga: its own values for every row (inherited from the bsnes base before em-neutral where the bsnes macro text equals them; not verified for fpga, em_engines.h). */
 #define IR_FPGA_DPX_E_PTR IR_DPX_SUM16
 #define IR_FPGA_RMW_E_INTERNAL IR_RMW_IDLE
 #define IR_FPGA_ENTRY_ENDS_WAIT 1

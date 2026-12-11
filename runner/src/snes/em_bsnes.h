@@ -1,0 +1,283 @@
+/* em_bsnes.h: the bsnes execution model, ONE object (em_engine_bsnes) that implements every device header (em_model.h): its S-CPU cost table, then a full unit per device, a value and a citation
+ * for every row, no base. The behavior of each device lives here, implemented against the device's header (dev_*.h). Header-only: the units are read by the model descriptors
+ * (shape_models_builtin.c), the per-pair cache (em_frame.c) and the tests. */
+#ifndef SNES_EM_BSNES_H
+#define SNES_EM_BSNES_H
+#include "em_model.h"
+#include "em_cite.h"
+#include "cost_scpu.h"
+#include "insn_rules_data.h"
+#include "shape65.h"
+#include "shapes/dma_shape.h"
+#include "shapes/halt_shapes.h"
+
+/* S-CPU bus timing (cost model). Evidence: bsnes cpu-memory.cpp read()/write() (the address decode and clockCount per region, FastROM only on banks $80+), the same map as the FPGA core's S-CPU;
+ * MesenCE SnesMemoryManager.cpp:88-127 GenerateMasterClockTable, :413-416 GetCpuSpeed (speeds 6, 8, 12); SnesCpu.cpp:88-96 Idle() = SetCpuSpeed(6): the same map (tests/shapes/mesence_bus_test.c),
+ * so fpga and mesence override no bus row. Rows in decode order. The five old hand copies of this rule (cpu_state.c cpu_region_speed, aot_cycle_shapes.c aot_region_speed_for, interp_bridge.c
+ * bridge_region_speed, snes_cycles.h snes_region_speed, recompiler/snes_cycles.py region_speed) are equal to it (tests/shapes/bus_timing_test.c). */
+static const DevCostRow em_scpu_cost_bsnes_rows[] = {
+  { SCPU_SEG_INTERNAL, 0, 6, "bsnes cpu/memory.cpp idle(): step<6,0>; MesenCE SnesCpu.cpp:88-96 Idle() = SetCpuSpeed(6); the FPGA core: 6-clock internal cycles (facts/wai-fpga-sim.md)" },
+  EM_SCPU_BUS(0, 0x40, 0x7f, 0x0000, 0xffff, 8, 8,
+    "bsnes cpu-memory.cpp read()/write() decode, the FPGA core's S-CPU map (HiROM image, WRAM); MesenCE SnesMemoryManager.cpp GenerateMasterClockTable :92-95 banks $40-$7F (HiROM image, WRAM; FX3 ROM banks $40-$6F and FX RAM $70-$71): slow"),
+  EM_SCPU_BUS(1, 0xc0, 0xff, 0x0000, 0xffff, 8, 6,
+    "bsnes cpu-memory.cpp read()/write() decode, the FPGA core's S-CPU map (WS2 HiROM image: fast with MEMSEL); MesenCE SnesMemoryManager.cpp GenerateMasterClockTable :96-99 banks $C0-$FF: slow or fast by MEMSEL"),
+  EM_SCPU_BUS(2, 0x00, 0x3f, 0x8000, 0xffff, 8, 8,
+    "bsnes cpu-memory.cpp read()/write() decode, the FPGA core's S-CPU map (LoROM, slow); MesenCE SnesMemoryManager.cpp GenerateMasterClockTable :117-119 pages $80+ of banks $00-$3F: slow"),
+  EM_SCPU_BUS(3, 0x80, 0xbf, 0x8000, 0xffff, 8, 6,
+    "bsnes cpu-memory.cpp read()/write() decode, the FPGA core's S-CPU map (WS2 LoROM); MesenCE SnesMemoryManager.cpp GenerateMasterClockTable :120-124 pages $80+ of banks $80-$BF: by MEMSEL"),
+  EM_SCPU_BUS(4, 0x00, 0xbf, 0x0000, 0x1fff, 8, 8,
+    "bsnes cpu-memory.cpp read()/write() decode, the FPGA core's S-CPU map (WRAM mirror); MesenCE SnesMemoryManager.cpp GenerateMasterClockTable :102-104"),
+  EM_SCPU_BUS(5, 0x00, 0xbf, 0x2000, 0x3fff, 6, 6,
+    "bsnes cpu-memory.cpp read()/write() decode, the FPGA core's S-CPU map (PPU, APU, I/O); MesenCE SnesMemoryManager.cpp GenerateMasterClockTable :105-107"),
+  EM_SCPU_BUS(6, 0x00, 0xbf, 0x4000, 0x41ff, 12, 12,
+    "bsnes cpu-memory.cpp read()/write() decode, the FPGA core's S-CPU map (manual joypad); MesenCE SnesMemoryManager.cpp GenerateMasterClockTable :108-110 manual joypad: extra slow"),
+  EM_SCPU_BUS(7, 0x00, 0xbf, 0x4200, 0x5fff, 6, 6,
+    "bsnes cpu-memory.cpp read()/write() decode, the FPGA core's S-CPU map (CPU registers, DMA); MesenCE SnesMemoryManager.cpp GenerateMasterClockTable :111-113"),
+  EM_SCPU_BUS(8, 0x00, 0xbf, 0x6000, 0x7fff, 8, 8,
+    "bsnes cpu-memory.cpp read()/write() decode, the FPGA core's S-CPU map (expansion); MesenCE SnesMemoryManager.cpp GenerateMasterClockTable :114-116 (the FX3 registers $7000-$7FFF live here: Gsu.cpp:56-57)"),
+};
+static const DevCostTable em_scpu_cost_bsnes = { EM_DEV_SCPU, "bsnes", NULL, em_scpu_cost_bsnes_rows, sizeof em_scpu_cost_bsnes_rows / sizeof em_scpu_cost_bsnes_rows[0], 0, 0, NULL };
+
+static const EmJoyRec em_scpu_joy_bsnes = { 0, 256, 0, 0, 4096, 1, 17, 1, 0,
+  { 0, 0, 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2304, 2560, 2816, 3072, 3328, 3584, 3840 } };
+static const EmResetRec em_scpu_reset_bsnes = { 22, 0, 1, 0, 0, 0x01ff, 0x34, 0 };
+/* ---- bsnes ---- */
+static const DevEmRule em_scpu_rules_bsnes[] = {
+  EM_SCPU_SCALAR(SCPU_R_SEQ_PROBE, 1, "sequences: the shared 65816 cycle lists are interp816's (bsnes behavior), found by probing it", C_SEQ_PROBE),
+  EM_SCPU_SCALAR(SCPU_R_EXTRAS, S65_X_DL | S65_X_CROSS | S65_X_TAKEN, "extras of the dense keys: D.l != 0, index page cross, branch taken", C_EXTRAS),
+  EM_SCPU_SCALAR(SCPU_R_IDLE_IRQ_EXTRA, S65_X_IRQ, "the idleIRQ variant of an entry (an interrupt pending at the last cycle of a 2-cycle implied opcode makes the internal cycle a read of PC)", C_IDLE_IRQ_EXTRA),
+  EM_SCPU_ROWS(SCPU_R_IR_IDLE_AFTER, insn_rules_bsnes.idle_after, 256, 1, "R1 idle after the opcode fetch (per opcode: internal cycles)", C_IDLE_AFTER),
+  EM_SCPU_ROWS(SCPU_R_IR_IDLE_IRQ, insn_rules_bsnes.idle_irq, 256, 1, "R1 idleIRQ opcodes (per opcode: nonzero = the internal cycle reads PC while an interrupt is pending)", C_IDLE_IRQ),
+  EM_SCPU_ROWS(SCPU_R_IR_IDLE_END, insn_rules_bsnes.idle_end, 256, 1, "R1 idle at the end (per opcode: internal cycles after the operation)", C_IDLE_END),
+  EM_SCPU_ROWS(SCPU_R_IR_OP_MODE, insn_rules_bsnes.op_mode, 256, 1, "R2 mode of each opcode (IR_M_*; the _W forms are the stores and read-modify-writes of the indexed modes)", C_OP_MODE),
+  EM_SCPU_ROWS(SCPU_R_IR_OP_RMW, insn_rules_bsnes.op_rmw, 256, 1, "R2 8-bit memory read-modify-write opcodes (nonzero: the internal cycle is the rmw_e_internal row)", C_OP_RMW),
+  EM_SCPU_ROWS(SCPU_R_IR_PROGS, insn_rules_bsnes.prog, IR_NMODES, sizeof(IrProg), "R2 mode programs (per mode IR_M_*: the steps kind, condition, address rule, argument; a zero kind ends)", C_PROGS),
+  EM_SCPU_SCALAR(SCPU_R_IR_DPX_E_PTR, IR_BSNES_DPX_E_PTR, "dpx_e_ptr: SUM16", C_BSNES_DPX_E_PTR),
+  EM_SCPU_SCALAR(SCPU_R_IR_RMW_E_INTERNAL, IR_BSNES_RMW_E_INTERNAL, "rmw_e_internal: IDLE", C_BSNES_RMW_E_INTERNAL),
+  EM_SCPU_SCALAR(SCPU_R_IR_PLB_E_PULL, IR_BSNES_PLB_E_PULL, "plb_e_pull: WRAP_PAGE1",
+    "bsnes v115 wdc65816/instructions-other.cpp:205-211 instructionPullB: B = pull(), memory.cpp:34-37 pull(): in emulation mode S.l++ (S.h stays 1), then read(S.w): at S.l == $FF the byte is read at $0100 (SCPU-36)"),
+  EM_SCPU_SCALAR(SCPU_R_IR_ENTRY_ENDS_WAIT, IR_BSNES_ENTRY_ENDS_WAIT, "entry_ends_wait: 1", C_BSNES_ENTRY_ENDS_WAIT),
+  EM_SCPU_INT_P(IR_INT_IRQ, IR_BSNES_INT_P_AND_IRQ, IR_BSNES_INT_P_OR_IRQ, "int_p IRQ: B clear in E mode", C_BSNES_INT_P_IRQ_NMI),
+  EM_SCPU_INT_P(IR_INT_NMI, IR_BSNES_INT_P_AND_NMI, IR_BSNES_INT_P_OR_NMI, "int_p NMI: B clear in E mode", C_BSNES_INT_P_IRQ_NMI),
+  EM_SCPU_INT_P(IR_INT_BRK, IR_BSNES_INT_P_AND_BRK, IR_BSNES_INT_P_OR_BRK, "int_p BRK: P with bit 4 set in E mode", C_BSNES_INT_P_BRK_COP_BRK),
+  EM_SCPU_INT_P(IR_INT_COP, IR_BSNES_INT_P_AND_COP, IR_BSNES_INT_P_OR_COP, "int_p COP: P as it is", C_BSNES_INT_P_BRK_COP_COP),
+  EM_SCPU_CUT(EM_SCPU_CUT_HDMA, QM_EVENT_HALT_HDMA, SHP_CHK_END | SHP_CHK_READ_PRE, 1, "cut: HDMA halt", C_HDMA_SRC),
+  EM_SCPU_CUT(EM_SCPU_CUT_DMA, QM_EVENT_HALT_DMA, SHP_CHK_END | SHP_CHK_WRITE_ONLY, 1, "cut: DMA halt", C_DMA_SRC),
+  EM_SCPU_CUT(EM_SCPU_CUT_REFRESH, QM_EVENT_HALT_REFRESH, SHP_CHK_END | SHP_CHK_READ_PRE | SHP_LAND_BEFORE_WRITE, 0, "cut: refresh halt", C_REFRESH_SRC),
+  EM_SCPU_CUT(EM_SCPU_CUT_IRQ, QM_EVENT_IRQ, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE(0), 0, "cut: IRQ entry", C_BSNES_IRQ_SRC),
+  EM_SCPU_CUT(EM_SCPU_CUT_NMI, QM_EVENT_NMI, SHP_CHK_UNIT_END | SHP_IDLE_READS_PC | SHP_SAMPLE(0), 0, "cut: NMI entry", C_BSNES_IRQ_SRC),
+  EM_SCPU_NONE(SCPU_R_CUT + EM_SCPU_CUT_NMI_ENABLE, "cut: NMI entry (enabled in vblank): none",
+    "bsnes v115 sfc/cpu/irq.cpp:34-51 nmitimenUpdate, :7-17 nmiPoll: no separate sample rule for an NMI enabled in vblank; the board takes the NMI kind when the model has no such rule (core_board.c)"),
+  EM_SCPU_NONE(SCPU_R_INSN_WAI_A, "insn.wai_cycles_a: none",
+    "bsnes v115 instructions-other.cpp:73-80 instructionWait: the shared list stands (the opcode fetch and two internal cycles before the wait, interp816 shape FII)"),
+  EM_SCPU_NONE(SCPU_R_INSN_WAI_B, "insn.wai_cycles_b: none",
+    "bsnes v115 instructions-other.cpp:73-80 instructionWait: the shared list stands (the opcode fetch and two internal cycles before the wait, interp816 shape FII)"),
+  EM_SCPU_NONE(SCPU_R_INSN_STP, "insn.stp_cycles: none",
+    "bsnes v115 instructions-other.cpp instructionStop: the shared list stands (the opcode fetch and two internal cycles, interp816 shape FII)"),
+  EM_SCPU_NONE(SCPU_R_INSN_IDLE_IRQ_FIRST, "insn.idle_irq_first: none",
+    "bsnes v115 processor/wdc65816/memory.cpp:9 idleIRQ is only the last cycle of the 31 two-cycle implied opcodes (instructions-other.cpp); XBA and STP have none"),
+  EM_SCPU_NONE(SCPU_R_DUMMY_WRITE_STARTS, "dummy_write_starts: none",
+    "bsnes v115 instructions-modify.cpp: the cycle between the read and the write of an 8-bit read-modify-write is idle() in every mode (no dummy write: nothing counted)"),
+  EM_SCPU_NONE(SCPU_R_STOP_BLOCKED, "stop_blocked: none",
+    "bsnes v115 instructions-other.cpp instructionStop `L idle()`: the stopped CPU runs internal cycles, so no event kind is blocked while stopped"),
+  /* the beam points, register rules and reset entry (moved from ShapeScpuPoints / ShapeModel, em-neutral2) */
+  EM_RULE_VALUE(SCPU_R_NMI_SEEN, 6, "nmi_seen",
+    "bsnes v115 sfc/cpu/timing.cpp:11-16 (stepOnce polls at hcounter = 2 mod 4), cpu/irq.cpp:7-17 nmiPoll: the hc 2 poll of line vdisp "
+    "raises nmiLine and nmiHold, the hc 6 poll lowers nmiHold and, NMI enabled, sets nmiTransition; lastCycle() (irq.cpp:89-94) at the "
+    "last cycle's start takes it: seen at the line start + 6"),
+  EM_RULE_VALUE(SCPU_R_READ_SAMPLE, EM_P2(0, 4), "read_sample",
+    "bsnes v115 sfc/cpu/memory.cpp:9-46 read(): dmaEdge, step(clockCount - 4), bus.read, step(4): sampled at the cycle's start + "
+    "length - 4 (6: +2, 8: +4, 12: +8)"),
+  EM_RULE_VALUE(SCPU_R_RDNMI, EM_P4(2, 2, 2, 4), "rdnmi",
+    "bsnes v115 sfc/cpu/irq.cpp:7-17 nmiPoll at every hcounter = 2 mod 4 (timing.cpp:14): the hc 2 poll of line vdisp sets nmiLine and "
+    "nmiHold, the hc 6 poll lowers nmiHold, the hc 2 poll of line 0 (vcounter(2) < vdisp) clears nmiLine; irq.cpp:53-59 rdnmi() clears "
+    "nmiLine only when nmiHold is 0: a read at hc 2..5 keeps it"),
+  EM_RULE_VALUE(SCPU_R_POWER_REGS, EM_POWER_REGS(255, 255, 65535, 1, 1), "power_regs",
+    "bsnes v115 cpu/cpu.hpp:138-146 (io.pio $FF, wrmpya $FF, wrdiva $FFFF), :201-232 (every DMA channel field all ones), cpu/io.cpp:44 "
+    "($4213 returns io.pio, the $4201 value), :65-92 readDMA ($43xB and $43xF the same register, $43xC-$43xE not decoded: open bus); "
+    "refs/bsnes-probes/S3"),
+  EM_RULE_VALUE(SCPU_R_OPEN_BUS, 1, "io_reads_keep_mdr",
+    "bsnes v115 cpu/memory.cpp:43-44: read() sets r.mdr only when (address & 0x40fc00) != 0x4000; refs/bsnes-probes/S24"),
+  EM_RULE_VALUE(SCPU_R_TIMEUP_KEEP, 4, "timeup_keep_len",
+    "bsnes v115 cpu/irq.cpp:19-32 irqPoll: the raising poll sets irqHold, the next poll (4 clocks later) clears it; :61-68 timeup() "
+    "clears irqLine only when irqHold is 0"),
+  EM_RULE_VALUE(SCPU_R_WRIO_LATCH, 1, "wrio_latch",
+    "bsnes v115 cpu/io.cpp:138-141: $4201 with io.pio bit 7 set and data bit 7 clear calls ppu.latchCounters() (ppu-fast/io.cpp:7-11: "
+    "hdot, vcounter) at the write, after its cycle's clocks (cpu/memory.cpp:79-80)"),
+  EM_RULE_VALUE(SCPU_R_IRQ_LOCK, 1, "irq_lock",
+    "bsnes v115 cpu/irq.cpp:34-51 nmitimenUpdate sets status.irqLock; cpu/memory.cpp:39,80 (and idle) clear it after the next cycle's "
+    "clocks; irq.cpp:89-94 lastCycle() skips both interrupt tests while it is set"),
+  EM_RULE_VALUE(SCPU_R_IRQ_SHORT_END, EM_SHORT_END(-1, 241), "irq_short_end",
+    "bsnes v115 cpu/irq.cpp:29: hcounter(10) == (HTIME + 1) * 4 = 1360 is never reached on the 1360-clock line "
+    "(cnt/counter-inline.hpp:55-58): no match, none carried (was SCPU_E_IRQ_SHORT_END: match at line 241 H 0, the old core's)"),
+  EM_RULE_VALUE(SCPU_R_HALTS_IN_CYCLE, (int64_t)0x2ull, "halts_in_cycle",
+    "bsnes cpu/timing.cpp step(): the refresh runs inside step(), called from the access in progress (memory.cpp read/write/idle "
+    "return after it), after that cycle's lastCycle() sample (cpu/irq.cpp:89)"),
+  EM_RULE_VALUE(SCPU_R_HALTS_AFTER_SAMPLE, (int64_t)0x5ull, "halts_after_sample",
+    "bsnes v115 cpu/memory.cpp:3-8,9-46,60-80 read()/write()/idle(): dmaEdge() (cpu/timing.cpp:161-201: dmaRun, hdmaRun) is the first "
+    "thing the access does, after the opcode's lastCycle() (cpu/irq.cpp:89-94, processor/wdc65816/registers.hpp:30 `L` before the last "
+    "access): an interrupt that becomes due inside the DMA is sampled at the next opcode's last cycle (gate fzero field 123)"),
+  EM_RULE_VALUE(SCPU_R_SRAM_POWER, 255, "sram_power",
+    "bsnes v115 memory/writable.hpp:8 allocate() fills $FF (cartridge/load.cpp:119-125)"),
+  EM_RULE_VALUE(SCPU_R_RESET_KEEPS_MEMORIES, 1, "reset_keeps_memories",
+    "bsnes v115 ppu-fast/ppu.cpp:186-190 clears VRAM/CGRAM/objects only when !reset; dsp/dsp.cpp:49-65 soft_reset keeps the DSP RAM; "
+    "smp/smp.cpp:40-51 keeps ARAM"),
+  EM_RULE_VALUE(SCPU_R_TIMEUP_SAMPLED, 0, "timeup_withdraws_sampled",
+    "bsnes v115 cpu/irq.cpp:89-94 lastCycle() runs before the last cycle's access and latches irqTransition into irqPending (irqTest consumes it); the $4211 read of that cycle (cpu/io.cpp:34 timeup(), irq.cpp:63-68) clears irqLine / irqTransition only afterwards, so the interrupt is still taken; gate irq.smc / blobs_irq field 6; inventory SCPU-07"),
+  EM_RULE_VALUE(SCPU_R_HALT_AGE_FROM_DUE, 1, "halt_age_from_due",
+    "bsnes v115 cpu/timing.cpp:76-85 sets hdmaPending at the step end where hcounter >= position and cpu/timing.cpp:161-193 dmaEdge serves it from the second cycle start after, both from the S-CPU cycle sequence alone: how the SA-1 synchronization splits the publication of an instruction does not enter; gate ooooo field 239; inventory SCPU-07 / SA1-14"),
+  EM_RULE_VALUE(SCPU_R_PAD_DPAD_EXCLUSIVE, 1, "pad_dpad_exclusive",
+    "bsnes v115 sfc/controller/gamepad/gamepad.cpp:11-30 Gamepad::data(): up & !down, down & !up, left & !right, right & !left (the D-pad physically prevents opposite directions); gate fzero field 1868"),
+  EM_RULE_ROWS(SCPU_R_JOY, &em_scpu_joy_bsnes, 1, sizeof(EmJoyRec), "joy",
+    "bsnes v115 sfc/cpu/timing.cpp:6-9,15 (joypadEdge when counter.cpu & 255 == 0; counter.cpu counts from power, cpu.cpp:111), "
+    ":103-109 (autoJoypadCounter = 0 at line 0), :204-274 joypadEdge (non-fast path, configuration fastJoypadPolling false): on lines "
+    ">= vdisp; counter 0 caches $4200 bit 0 (:245); autoJoypadActive = counter <= 15 at every edge, whatever the enable (:246; $4212 "
+    "bit 0, io.cpp:39): busy from edge 0 to edge 16 = 4096; enabled: at counter 0 latch(1), latch(0) (pads taken at the start) and the "
+    "registers cleared, then one bit per edge 0..15 (:249-270): bit 0 shifted in at the start, complete at start + 3840; the bits "
+    "through controllerPort->data() (serial: controller/gamepad/gamepad.cpp latch() resets the pad counter and takes the buttons on "
+    "the fall, data() returns bit[counter++], 1 from 16 on)"),
+  EM_RULE_ROWS(SCPU_R_RESET_ENTRY, &em_scpu_reset_bsnes, 1, sizeof(EmResetRec), "reset_entry",
+    "bsnes sfc/cpu/cpu.cpp main() resetPending: 22 x step<6,0>() (no bus cycle, no DMA edge), then interrupt() "
+    "(processor/wdc65816/instruction.cpp:1-14) from power() (wdc65816.cpp:17-35: PC 000000, S 01FF, P 34, E 1): read(PC), idle(), push "
+    "PC.h, PC.l, P & ~0x10 (memory.cpp:39-42: written; E: S.l--), read 00FFFC/D"),
+};
+static const DevExecUnit em_scpu_unit_bsnes = { EM_DEV_SCPU, "bsnes", NULL, em_scpu_rules_bsnes, sizeof em_scpu_rules_bsnes / sizeof em_scpu_rules_bsnes[0], NULL, 0, NULL };
+
+
+/* bsnes v115 DMA placement (execution model). General DMA: an HDMA request lands at the dmaEdge after the set-up step<8> (cpu/dma.cpp:19), after each channel's
+ * step<8> (:111) and after each byte (:117), never in the tail; no request age (cpu/timing.cpp:161-193 tests hdmaPending only; the age rule 1 / 16 was the newer
+ * tree's hdmaRequested); a refresh at every step end (timing.cpp:53; a byte = two step<4>, dma.cpp:64-69). HDMA nested in a running DMA (dmaEnable() true):
+ * no alignment, no tail, hdmaRun's step<8> and the work counted in counter.dma (timing.cpp:172-181, dma.cpp:35-41, Channel::step). same_edge unchanged. */
+/* the records are the DmaNative of the rows without their `source` (the row's citation; the record's bytes up to `source` are what a unit hashes) */
+static const DmaNative em_dma_native_bsnes[2] = {
+  { .landing = { .land = { { DMA_LAND_PART_END, DMA_LAND_SLOT, DMA_LAND_NONE }, { DMA_LAND_STEP, DMA_LAND_STEP, DMA_LAND_STEP } }, .min_age = { { 0, 0, 0 }, { 0, 0, 0 } },
+                 .slot_step = 4, .channel_step = 8 },
+    .same_edge = { 1, 1, 0, 1, 0 },
+    /* the family rules (D12, D14, D16): cpu/dma.cpp:141-145 hdmaSetup and :172-175 hdmaTransfer clear dmaEnable (init: enabled channels, line: active);
+     * :109-123 dmaRun: `do { transfer; edge(); } while(dmaEnable && --transferSize)`: a cut at the overhead edge (:113) still moves one byte, and the
+     * byte before a cut does not count down (DAS = N - k + 1); timing.cpp:170-183: a nested HDMA that leaves no channel enabled takes the tail
+     * clockCount - counter.dma % clockCount, and :185-193 a DMA with no channel enabled is skipped (`if(dmaEnable())`); :170-200: every request pending
+     * at a serve edge runs there, HDMA first (one halt); counter.dma (cpu.hpp counter, dma.cpp:17,31,38,49) is only set by an aligned start, so an
+     * unaligned HDMA's tail rounds the value left by the previous halt; :171-183: hdmaPending dropped with hdmaEnable() false leaves dmaActive set
+     * (the next request is served at its first edge). */
+    .family = { .defined = 1, .cancel_init = 1, .cancel_line = 1, .keep_one_byte = 1, .das_residue = 1, .cut_hdma_tail = 1, .empty_halts = 0,
+                .join = DMA_JOIN_EDGE, .join_lead = 0, .carried_counter = 1, .stale_accept = 1 } },
+  { .landing = { .land = { { DMA_LAND_NONE, DMA_LAND_NONE, DMA_LAND_NONE }, { DMA_LAND_STEP, DMA_LAND_STEP, DMA_LAND_STEP } }, .slot_step = 4, .channel_step = 4 },
+    .nested = { 1, 0, 0, 1, 0 }, .same_edge = { 1, 0, 1, 0, 0 } },
+};
+
+/* ---- bsnes ---- */
+static const EmHaltRec em_dma_halt_bsnes[4] = { { 4, HALT_PUBLISH_MID_READ, 0, 0, 0 }, { 4, HALT_PUBLISH_CYCLE_END, 0, 0, 1 }, { 4, HALT_PUBLISH_CYCLE_END, 1, 1, 0 }, { 0, HALT_PUBLISH_CYCLE_END, 0, 0, 0 } };
+static const DevEmRule em_dma_rules_bsnes[] = {
+  EM_DMA_NATIVE(DMA_R_NATIVE_GENERAL, em_dma_native_bsnes, 0, "dma.native_general",
+    "bsnes v115 cpu/timing.cpp:53,161-201, cpu/dma.cpp:16-22,64-69,100-123,141-145,172-175",
+    "bsnes v115 (k_bsnes_dma_native): HDMA inside a DMA lands with no request age and runs with no alignment (was min_age 1 / 16 and "
+    "nested align 8, the newer tree's)"),
+  EM_DMA_NATIVE(DMA_R_NATIVE_HDMA, em_dma_native_bsnes, 1, "dma.native_hdma",
+    "bsnes v115 cpu/timing.cpp:53,170-183, cpu/dma.cpp:35-41,52-55,64-69",
+    "bsnes v115 (k_bsnes_dma_native): HDMA inside a DMA lands with no request age and runs with no alignment (was min_age 1 / 16 and "
+    "nested align 8, the newer tree's)"),
+  EM_RULE_VALUE(DMA_R_SETS_MAR, 1, "dma.sets_mar",
+    "bsnes v115 cpu/dma.cpp:97 Channel::transfer sets cpu.r.mar = addressA before every byte's readA / writeA (HDMA: :152, :162, :166 hdmaReload, and the same transfer for each byte); sa1/rom.cpp:1-7 ROM::conflict() tests cpu.r.mar; inventory SA1-13"),
+  EM_RULE_VALUE(DMA_R_PREEMPTS_WAIT_CYCLE, 1, "dma.preempts_wait_cycle",
+    "bsnes v115 cpu/timing.cpp:178-181 step(status.clockCount - counter.dma % status.clockCount): clockCount is the cycle the halt preempts; instructionWait (wdc65816/instructions-other.cpp:74-80) runs idle() (clockCount 6, cpu/memory.cpp:1-7) for every wait cycle; inventory SCPU-15 / REF-08; gate ooooo field 208"),
+
+  EM_RULE_ROWS(DMA_R_HALT_TRIGGERS, em_dma_halt_bsnes, 4, sizeof(EmHaltRec), "dma.halt_triggers",
+    "bsnes v115 cpu/timing.cpp:52-62 step<>: the refresh and the HDMA request are checked after every step, and a read is step<speed-4> then step<4>, so a request is seen 4 clocks before a read's end and a refresh stalls mid-read (published 4 before the read's end); a general DMA start is raised by the $420B write (cpu/io.cpp) and seen at the write's end; cpu/timing.cpp:64-75,116-119: the HDMA init only if hdmaEnable() when the setup position is reached, the HDMA line only if hdmaActive() at 1104 and only on lines before vdisp (moved unchanged from halt_shapes.c native columns)"),
+};
+
+static const DevEmRule em_refresh_rules_bsnes[] = {
+  EM_RULE_VALUE(REFRESH_R_BEFORE_DMA, 1, "refresh_before_dma",
+    "bsnes v115 cpu/timing.cpp:52-62 (step<> runs the refresh inside the access in progress), :161-201 + memory.cpp "
+    "read()/write()/idle() (dmaEdge() before the cycle's own step: $420B only sets dmaPending, the DMA runs at the dmaEdge of the "
+    "cycle after the first); probe refs/bsnes-probes rf0 (the cycle after the write 48 clocks, the DMA's 32 after it); inventory REF-02"),
+  EM_RULE_VALUE(REFRESH_R_BEFORE_WRITE, 1, "refresh_before_write",
+    "bsnes v115 cpu/timing.cpp:52-62 step<> runs the refresh after the whole step of a write cycle, then memory.cpp:60-80 write() "
+    "calls bus.write: the write's bus access follows the refresh due inside its cycle (gate celeste field 227; inventory SCPU-07 / "
+    "PPU-08)"),
+};
+
+static const EmCounterRec em_ppu_counter_bsnes = { 225, 240, 262, 1, 1, 1, 0 };
+static const DevEmRule em_ppu_rules_bsnes[] = {
+  EM_RULE_VALUE(PPU_R_INIDISP_OAM_RESET, 1, "inidisp_oam_reset",
+    "bsnes v115 ppu-fast/io.cpp:196-198: INIDISP write with io.displayDisable (the old value) set and cpu.vcounter() == vdisp() calls "
+    "oamAddressReset(); refs/bsnes-probes/P31"),
+  EM_RULE_VALUE(PPU_R_INTERLACE_LINE, 128, "interlace_line",
+    "bsnes v115 ppu/counter/counter-inline.hpp:20-23: time.interlace = ppu.interlace() when vcounter reaches 128; vperiod (+1 when "
+    "interlace && !field) and the short line (:55-58) follow it"),
+  EM_RULE_VALUE(PPU_R_ACCESS_RULE, 1, "ppu_access_rule",
+    "bsnes v115 ppu-fast/io.cpp:43-77: display on, V < vdisp: OAM read at latch.oamAddress, OAM write to $0218; display on, 0 < V < "
+    "vdisp, 88 <= H < 1096: CGRAM at latch.cgramAddress; neither latch is ever set (ppu.hpp:60-61): 0"),
+  EM_RULE_VALUE(PPU_R_POWER_INIDISP, 128, "ppu_power_inidisp",
+    "bsnes v115 ppu-fast/ppu.cpp:193 power(): io = {}, IO::displayDisable = 1 (ppu.hpp:80): force blank, brightness 0"),
+  EM_RULE_VALUE(PPU_R_HDMA_VRAM_BLOCK, 1, "ppu_hdma_vram_block",
+    "bsnes v115 ppu-fast/io.cpp:31-32 writeVRAM: !displayDisable && vcounter < vdisp drops the write, whoever makes it (HDMA included)"),
+  EM_RULE_VALUE(PPU_R_FIELD_POWER, 0, "ppu_field_power",
+    "bsnes v115 ppu-fast/io.cpp:177 ORs the counter's field() into $213F bit 7; the field is 0 at power (ppu/counter/counter.hpp:37, "
+    "counter-inline.hpp:78-83 reset via ppu-fast/ppu.cpp:179) and flips when vcounter wraps to 0 (:29-31), so the power-on frame reads "
+    "0, the next 1 (the leaf's own power-on flip made it 1)"),
+  EM_RULE_VALUE(PPU_R_POWER_OAM_Y, 255, "ppu_power_oam_y",
+    "bsnes v115 ppu-fast/object.cpp:141 readObject returns objects[n].y - 1 and objects[] power up zero (ppu-fast/ppu.cpp power), so a "
+    "never-written object's Y reads $FF"),
+  EM_RULE_VALUE(PPU_R_CGRAM_15BIT, 1, "ppu_cgram_15bit",
+    "bsnes v115 ppu-fast/io.cpp:439-447, 68-75: the CGRAM high byte is written (data & 0x7f) << 8, words are 15 bits"),
+  EM_RULE_VALUE(PPU_R_VRAM_READ_GATE, 1, "ppu_vram_read_gate",
+    "bsnes v115 ppu-fast/io.cpp:24-28 readVRAM: !displayDisable && vcounter < vdisp returns 0; the $2116 / $2117 prefetch (:366-376) "
+    "and the $2139 / $213A reload (:117-133) call it"),
+  EM_RULE_ROWS(PPU_R_COUNTER, &em_ppu_counter_bsnes, 1, sizeof(EmCounterRec), "ppu_counter",
+    "bsnes counter-inline.hpp tickScanline (262 lines; 263 on the interlaced field whose flag is 0, vperiod += interlace && !field at V=128; NTSC non-interlace V=240 of field 1 is 1360), ppu/io.cpp:654 (vdisp from the register as last written) (moved unchanged from halt_shapes.c native columns)"),
+};
+
+static const DevEmRule em_apu_rules_bsnes[] = {
+  EM_RULE_VALUE(APU_R_F1_DRAIN, 1, "apu_f1_drain",
+    "bsnes v115 smp/io.cpp:113-122: bits 4/5 synchronizeCPU() then clear the ports: a CPU write landed by the $F1 write is erased"),
+  EM_RULE_VALUE(APU_R_POWER_SP, 239, "apu_power_sp",
+    "bsnes v115 processor/spc700/spc700.cpp:36 SPC700::power S = 0xef (smp/smp.cpp:40-51)"),
+  EM_RULE_VALUE(APU_R_POWER_FLG, 224, "apu_power_flg",
+    "bsnes v115 dsp/SPC_DSP.cpp:879 FLG = 0xE0 at reset/soft_reset (dsp/dsp.cpp:49-65)"),
+  EM_RULE_VALUE(APU_R_POWER_PSW, 2, "apu_power_psw",
+    "bsnes v115 processor/spc700/spc700.cpp:37 SPC700::power P = 0x02 (smp/smp.cpp:40-51)"),
+  EM_RULE_VALUE(APU_R_TIMER2_QUIRK, 1, "apu_timer2_quirk",
+    "bsnes v115 smp/io.cpp:108 `if(!timer2.enable.raise(data & 0x04))` resets timer 2's stage 2 / 3 on every $F1 write that is not its "
+    "enable's 0 -> 1 edge (timers 0 and 1: :96-106 on the edge); inventory APU-12"),
+  EM_RULE_VALUE(APU_R_DSP_LEAD, 1, "apu_dsp_lead",
+    "bsnes v115 smp/memory.cpp:12-35 read/write call wait(address) -> step() -> synchronizeDSP() (timing.cpp:9-40; dsp.cpp:8-16 main "
+    "runs spc_dsp.run(1) per SPC cycle) before readIO/writeIO: a $F3 access sees the S-DSP after the clocks of its own cycle; probe "
+    "refs/bsnes-probes/U9 (ENVX / ENDX transition times equal); inventory APU-14"),
+  EM_RULE_VALUE(APU_R_ECHO_INT16, 1, "apu_echo_int16",
+    "bsnes v115 dsp/SPC_DSP.cpp:683-690 echo_output: each product is cast to int16 before the sum; inventory APU-14"),
+};
+
+static const DevEmRule em_sa1_rules_bsnes[] = {
+  EM_RULE_VALUE(SA1_R_IRAM_PROTECT, 0, "sa1_iram_protect",
+    "bsnes v115 sa1/iram.cpp:15-37 IRAM::write / writeCPU / writeSA1 store the byte at once; sa1/io.cpp:227 (siwp) and :335 (ciwp) "
+    "only store the registers, nothing reads them: every write lands"),
+  EM_RULE_VALUE(SA1_R_HCR_AT_READ, 1, "sa1_hcr_at_read",
+    "bsnes v115 sa1/io.cpp:44-49 (HCR read latches status.hcounter), sa1/memory.cpp read(): the cycle's step() runs before readIOSA1; "
+    "inventory SA1-12"),
+  EM_RULE_VALUE(SA1_R_IRQ_POLL_AT_LAST_CYCLE, 1, "sa1_irq_poll_at_last_cycle",
+    "bsnes v115 sa1/sa1.cpp:57-82 lastCycle() sets interruptPending from the registers as they are when the instruction's last cycle starts (the wdc65816 instructions call "
+    "lastCycle() before the last read / write / idle); sa1.cpp:35-39 main() takes it before the next instruction"),
+  EM_RULE_VALUE(SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, 1, "sa1_vector_override_bank0_only",
+    "bsnes v115 sa1/rom.cpp:18-26 readCPU() overrides only the translated address $7fea-$7fef ('00:ffe0-ffef'); the bus mask 0x408000 (rom.cpp:16-17) translates banks $80-$bf to $2xxxxx, so a bank $80 read is ROM"),
+};
+
+static const DevExecUnit em_dma_unit_bsnes = { EM_DEV_DMA, "bsnes", NULL, em_dma_rules_bsnes, sizeof em_dma_rules_bsnes / sizeof em_dma_rules_bsnes[0], NULL, 0, NULL };
+static const DevExecUnit em_refresh_unit_bsnes = { EM_DEV_REFRESH, "bsnes", NULL, em_refresh_rules_bsnes, sizeof em_refresh_rules_bsnes / sizeof em_refresh_rules_bsnes[0], NULL, 0, NULL };
+static const DevExecUnit em_ppu_unit_bsnes = { EM_DEV_PPU, "bsnes", NULL, em_ppu_rules_bsnes, sizeof em_ppu_rules_bsnes / sizeof em_ppu_rules_bsnes[0], NULL, 0, NULL };
+static const DevExecUnit em_apu_unit_bsnes = { EM_DEV_APU, "bsnes", NULL, em_apu_rules_bsnes, sizeof em_apu_rules_bsnes / sizeof em_apu_rules_bsnes[0], NULL, 0, NULL };
+static const DevExecUnit em_sa1_unit_bsnes = { EM_DEV_SA1, "bsnes", NULL, em_sa1_rules_bsnes, sizeof em_sa1_rules_bsnes / sizeof em_sa1_rules_bsnes[0], NULL, 0, NULL };
+
+
+/* FX3: this engine has no FX3 model of its own: it borrows the mesence one (the reference's FX3 table is the one table under every model; a run that uses it under this engine is an opt-in,
+ * SNESRECOMP_FX3_ANY_MODEL, device_shape_support in fx3_shapes.c) */
+static const DevExecUnit em_fx3_unit_bsnes = EM_STUB_UNIT(EM_DEV_FX3, "bsnes", EM_STUB_BORROWED, "mesence");
+
+/* the engine object: selecting this engine selects every unit and cost table below */
+static const EmEngine em_engine_bsnes = {
+  "bsnes",
+  { [EM_DEV_SCPU] = &em_scpu_unit_bsnes, [EM_DEV_DMA] = &em_dma_unit_bsnes, [EM_DEV_REFRESH] = &em_refresh_unit_bsnes, [EM_DEV_PPU] = &em_ppu_unit_bsnes,
+    [EM_DEV_APU] = &em_apu_unit_bsnes, [EM_DEV_SA1] = &em_sa1_unit_bsnes, [EM_DEV_FX3] = &em_fx3_unit_bsnes },
+  { [EM_DEV_SCPU] = &em_scpu_cost_bsnes },
+};
+#endif

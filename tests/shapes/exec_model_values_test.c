@@ -1,5 +1,5 @@
 /* The execution models' VALUES against their references: one check per model (bsnes, mesence, fpga). Each row names a field of the model's
- * execution-model points (a row of the engine's unit: em_scpu.h for the S-CPU, em_devices.h for the other devices; the values are read from the unit's rules), the value its reference gives and the citation: bsnes = bsnes v115
+ * execution-model points (a row of the engine's unit: the engine headers em_bsnes.h, em_mesence.h, em_fpga.h; the values are read from the unit's rules), the value its reference gives and the citation: bsnes = bsnes v115
  * (~/Projects/reference/bsnes-v115, file:line), mesence = MesenCE (file:line), fpga = the fpga core's facts / bench results. A row marked HELD is a
  * value kept unchanged from the core's rule before it moved to the execution model (no reference value has been taken for that model yet: the
  * model's own change is held for its branch); it is still compared, so a change to it is seen.
@@ -11,8 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "shape_model.h"
-#include "em_scpu.h"
-#include "em_devices.h"
+#include "em_engines.h"
+#include "em_engines.h"
 #include "shapes/dma_shape.h"
 #include "shapes/apu_timing.h"
 #include "../queue/qm_base.h"
@@ -42,12 +42,7 @@ static long field(const char *model, const char *f) {
     const int h = !strncmp(f, "dma.hdma.", 9);
     const DevEmRule *ur = unit_rule(model, EM_DEV_DMA, h ? DMA_R_NATIVE_HDMA : DMA_R_NATIVE_GENERAL);
     const DmaNative *n = ur ? (const DmaNative *)ur->rows : NULL;   /* the unit's record: the DmaNative up to its source */
-    if (!n) {   /* a tombstone: the engine's own scpu DMA table rows (the board reads them) */
-      unsigned c = 0; const DmaShape *set = scpu_dma_shapes(shape_ref_parse(model, SHAPE_REF_BSNES), &c);
-      const DmaShape *s = dma_shape_find(set, c, h ? QM_UNIT_DMA_HDMA : QM_UNIT_DMA_GENERAL);
-      if (!s) return -999;
-      n = &s->native;
-    }
+    if (!n) return -999;   /* every engine gives both placement rows (em-neutral3b: the fpga and mesence rules moved from the DMA shape table into their units) */
     const char *g = f + (h ? 9 : 12);
     if (!strcmp(g, "hdma_age_slots")) return n->landing.min_age[DMA_LK_HDMA][DMA_PART_SLOTS];
     if (!strcmp(g, "hdma_age_setup")) return n->landing.min_age[DMA_LK_HDMA][DMA_PART_SETUP];
@@ -209,8 +204,8 @@ static const Row k_mesence[] = {
   { "read_sample", 2, HELD " (MesenCE SnesMemoryManager.cpp:267-288 is speed - 4: change held for the mesence branch)" }, { "read_sample_end", 0, HELD },
   { "rdnmi_set", 2, "MesenCE InternalRegisters.h:166-170" }, { "rdnmi_clear", 2, "MesenCE InternalRegisters.h:166-172" },
   { "rdnmi_keep_from", 0, HELD " (MesenCE InternalRegisters.cpp:231-243 keeps 2..5)" }, { "rdnmi_keep_len", 0, HELD },
-  { "dma.general.hdma_age_slots", 8, "the mesence scpu DMA table rows (scpu_dma_shapes.c build_mesence; MesenCE SnesDmaController.cpp)" },
-  { "dma.hdma.nested_align", 0, "the mesence scpu DMA table rows (scpu_dma_shapes.c build_mesence)" },
+  { "dma.general.hdma_age_slots", 8, "the mesence DMA rows (em_mesence.h, moved from scpu_dma_shapes.c build_mesence; MesenCE SnesDmaController.cpp)" },
+  { "dma.hdma.nested_align", 0, "the mesence DMA rows (em_mesence.h, moved from scpu_dma_shapes.c build_mesence)" },
   { "dma.general.family.cancel_init", 1, "MesenCE SnesDmaController.cpp:139-145 InitHdmaChannels: DmaActive = false on an enabled channel" },
   { "dma.general.family.cancel_line", 1, "MesenCE SnesDmaController.cpp:270-274 ProcessHdmaChannels: DmaActive = false on an active channel" },
   { "dma.general.family.keep_one_byte", 1, "MesenCE SnesDmaController.cpp:81-102 RunDma: ProcessPendingTransfers after the 8, then do { CopyDmaByte } while (... && DmaActive)" },
@@ -266,8 +261,8 @@ static const Row k_fpga[] = {
   { "joy.edges[0]", 256, HELD }, { "joy.edges[16]", 4352, HELD },
   { "read_sample", 2, HELD }, { "read_sample_end", 0, HELD },
   { "rdnmi_set", 0, HELD }, { "rdnmi_clear", 0, HELD }, { "rdnmi_keep_from", 0, HELD }, { "rdnmi_keep_len", 0, HELD },
-  { "dma.general.hdma_age_slots", 0, "the fpga scpu DMA table rows (scpu_dma_shapes.c build_fpga; facts/dma-fpga-sim.md)" },
-  { "dma.hdma.nested_align", 0, "the fpga scpu DMA table rows (scpu_dma_shapes.c build_fpga)" },
+  { "dma.general.hdma_age_slots", 0, "the fpga DMA rows (em_fpga.h, moved from scpu_dma_shapes.c build_fpga; facts/dma-fpga-sim.md)" },
+  { "dma.hdma.nested_align", 0, "the fpga DMA rows (em_fpga.h, moved from scpu_dma_shapes.c build_fpga)" },
   { "dma.general.family.cancel_init", 1, "MiSTer rtl/CPU.vhd:1064-1065 HDS_INIT clears MDMAEN of the channel it works (not measured)" },
   { "dma.general.family.cancel_line", 1, "fpga-sim overnight dmasame (MiSTer 3ac236a): cut in 16/16 runs" },
   { "dma.general.family.keep_one_byte", 0, "MiSTer rtl/CPU.vhd:985-1012 DS_TRANSFER tests MDMAEN before each byte (not measured)" },

@@ -1,4 +1,4 @@
-/* em_scpu (refactor/em-scpu): the S-CPU's cost table and execution-model unit (runner/src/snes/em_scpu.h) are the definition of the model descriptors' S-CPU fields.
+/* em_scpu (refactor/em-scpu): the S-CPU's cost table and execution-model unit (runner/src/snes/em_engines.h) are the definition of the model descriptors' S-CPU fields.
  * Oracle: the hand-written descriptors the data moved from (copied below, citations dropped), kept here until the merge after the re-pin step (restructure-plan.md step (c)).
  * Value-agnostic about the model rows' meaning: it checks that the RESOLVED VIEW of the unit and table equals the old tables, for every (execution model, cost model) pair of
  * bsnes, fpga and mesence (9 pairs): the bus clocks of every bank x page x MEMSEL, every dense key x extras (cycle list, used, stop, borrowed, length, edge rows), the exact
@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "snes/em_scpu.h"
+#include "snes/em_engines.h"
 #include "snes/em_frame.h"
 
 static int fails;

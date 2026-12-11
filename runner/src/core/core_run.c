@@ -19,6 +19,7 @@
 #include "core_reftrace.h"
 #include "snes/snes.h"
 #include "snes/em_frame.h"
+#include "snes/dev_spec.h"   /* the stub declarations of a device an execution model lacks */
 #include "snes/cart.h"
 #include "snes/sa1.h"
 #include "snes/joypad.h"
@@ -305,6 +306,14 @@ CoreRunSession *core_run_open(const uint8_t *rom, size_t len, const CoreRunOpts 
   }
   uint8_t *img = NULL; uint32_t img_size = 0;
   if (!load_cart(rom, len, r, &img, &img_size)) return NULL;
+  {   /* a device the execution model declares unsupported (dev_spec.h EmStub) is refused at open, for the devices this run has */
+    const ShapeModel *xm = bm ? bm : m;
+    const EmDevice used[6] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1 };
+    for (unsigned i = 0; i < (r->cart_type == CART_SA1 ? 6u : 5u); i++) {
+      const DevExecUnit *u = em_exec_unit(used[i], xm);
+      if (u && u->stub == EM_STUB_UNSUPPORTED) { snprintf(r->fail, sizeof r->fail, "execution model %s does not support the %s device", xm->name, em_device_name(used[i])); free(img); return NULL; }
+    }
+  }
   CoreRunSession *ss = calloc(1, sizeof *ss);
   if (!ss) { free(img); snprintf(r->fail, sizeof r->fail, "out of memory"); return NULL; }
   ss->o = o; ss->r = r; ss->img = img; ss->img_size = img_size; ss->m = m; ss->vo = vo;
@@ -624,6 +633,11 @@ int core_run_main(int argc, char **argv, FILE *out) {
     const ShapeModel *bm = shape_model_find(r->behavior), *tm = shape_model_find(r->timing);
     fprintf(out, "core run: %ld bytes, %s, SRAM %u, execution model %s, cost model %s, interpreter %s, S-CPU unit %016llx, S-CPU cost table %016llx\n", n, map_name(r->cart_type), (unsigned)r->ram_size, r->behavior, r->timing, r->interp,
             (unsigned long long)em_unit_hash(em_exec_unit(EM_DEV_SCPU, bm)), (unsigned long long)em_cost_hash(em_cost_table(EM_DEV_SCPU, tm)));
+    for (unsigned d = 0; bm && d < EM_DEV_COUNT; d++) {   /* a device this run has that the execution model borrows (dev_spec.h EmStub): marked and named */
+      if (d == EM_DEV_FX3 || (d == EM_DEV_SA1 && r->cart_type != CART_SA1)) continue;   /* boards without these devices */
+      const DevExecUnit *u = em_exec_unit((EmDevice)d, bm);
+      if (u && u->stub == EM_STUB_BORROWED) fprintf(out, "core run: device %s borrowed from the %s execution model (execution model %s has none of its own)\n", em_device_name((EmDevice)d), u->stub_from, r->behavior);
+    }
     fprintf(out, "frames %u clock %llu steps %llu\n", r->frames, (unsigned long long)r->clock, (unsigned long long)r->steps);
     fprintf(out, "frame %016llx wram %016llx ppu %016llx log %016llx entries %llu\n", (unsigned long long)r->frame_hash, (unsigned long long)r->wram_hash,
             (unsigned long long)r->ppu_hash, (unsigned long long)r->log_hash, (unsigned long long)r->log_entries);

@@ -95,8 +95,8 @@ static void general(uint64_t begin, unsigned n0, unsigned n1, uint64_t *halt_sta
 #include "snes/shapes/halt_shapes.h"
 #include <inttypes.h>
 
-#define PIN_HALT_BSNES_HASH 0x6ead4965eaac9873ull
-#define PIN_HALT_FPGA_HASH 0xb554db29c6ebc28eull
+#define PIN_HALT_BSNES_HASH 0x76092cc67c5c7dd3ull
+#define PIN_HALT_FPGA_HASH 0x62a8c9639f0c3f23ull
 
 static const HaltShape *H(ShapeRef ref, HaltRole role) { unsigned n; const HaltShape *t = scpu_halt_shapes(ref, &n); return halt_shape_find(t, n, role); }
 static const DmaShape *D(uint8_t kind) { unsigned n; const DmaShape *t = scpu_dma_shapes(SHAPE_REF_BSNES, &n); return dma_shape_find(t, n, kind); }

@@ -11,9 +11,9 @@
  * holds only the rows that differ from its base; resolving it applies the overrides over the base's rows (a row of the same key replaces, a new key
  * adds, a tombstone removes). bsnes has no base; mesence and fpga hold overrides only. The resolved view of a unit is what its hash covers (spec 6.8).
  *
- * refactor/em-scpu moved the S-CPU's data into them (em_scpu.h: bus map, idle and stopped step as cost rows; cut rules, 65816 cycle-list overrides, dummy_write_starts,
+ * refactor/em-scpu moved the S-CPU's data into them (em_bsnes.h, em_fpga.h, em_mesence.h: bus map, idle and stopped step as cost rows; cut rules, 65816 cycle-list overrides, dummy_write_starts,
  * stop_blocked as unit rules): the ShapeModel fields the generator and the per-cycle code read are their resolved view, filled at registration. The behavior rows of
- * the S-CPU (beam points, register rules, reset entry, halt kinds) and of the DMA, refresh, PPU, APU and SA-1 units (em_devices.h; refactor/em-neutral2) are rows too: ShapeScpuPoints is
+ * the S-CPU (beam points, register rules, reset entry, halt kinds) and of the DMA, refresh, PPU, APU and SA-1 units (the engine headers; refactor/em-neutral2) are rows too: ShapeScpuPoints is
  * their resolved view. The other devices' cost tables carry no rows yet, nor do the other devices' units; their entries (DMA/halt/event views) are today's, reached through `legacy`, the model whose hand-written tables still hold the data
  * (for the S-CPU it is the descriptor whose fields are the resolved view). A device's branch (refactor/em-scpu-events, ...) moves its data into rows the same way. Nothing
  * here is on the per-step path: entries are built once per pair (EmCache) and read through the same pointers as before (spec 6.7).
@@ -69,6 +69,8 @@ typedef struct DevExecUnit {
   const struct DevExecUnit *base;    /* NULL: the base (bsnes); else only the overrides of base's resolved rules */
   const DevEmRule *rules; unsigned nrules;
   const struct ShapeModel *legacy;
+  uint8_t stub;                      /* EM_STUB_*: 0 for a unit with rows; else the engine declares the device unsupported, or borrowed from the engine named by stub_from (dev_spec.h) */
+  const char *stub_from;
 } DevExecUnit;
 
 /* Resolution. find: the rule of `id` as the unit sees it (its own, else its base's, ...); *from (optional) is the unit that holds it; returns 0 when
@@ -94,7 +96,7 @@ int em_register_builder(EmDevice dev, EmBuildFn fn);   /* 0 when the device has 
 EmBuildFn em_builder(EmDevice dev);
 const void *em_build(EmDevice dev, const DevExecUnit *eu, const DevCostTable *ct);   /* NULL when the device has no builder */
 /* The S-CPU's 65816 table of the pair (eu, ct): the execution model's sequences timed by the cost model, built from the descriptors whose S-CPU fields are the resolved
- * view of the unit and table (em_scpu.h); NULL when the unit lacks the shared-sequence facts the builder checks. */
+ * view of the unit and table (em_engines.h); NULL when the unit lacks the shared-sequence facts the builder checks. */
 const Shape65Table *em_build_scpu(const DevExecUnit *eu, const DevCostTable *ct);
 
 /* The unit and table of a registered model for a device (built on first use, stable pointers). The base is the bsnes model's; a model other than bsnes
