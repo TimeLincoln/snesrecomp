@@ -241,7 +241,7 @@ static void test_autojoy(const char *exec, const char *cost, int en, unsigned al
   Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
   const Joy j = joy_want(exec);
   const uint16_t pad = 0xa5c3;
-  r->b->joy_in[0] = pad;
+  r->b->ports.live[0] = pad;
   rig_run(r, 262ull * 1364 + 20000);
   const uint64_t vbl = line_start(r, 0, core_ppu_vdisp(r->p)), S = joy_start(&j, vbl);
   /* the loop's reads, by the steps the rig recorded: the k-th LDA $4212 / LDA $4218 at the loop's address stored at X = k; the register read is the
@@ -317,7 +317,7 @@ static void test_joyser(const char *exec, const char *cost, unsigned d) {
   e2(&a, 0x80, 0xfe);
   Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
   const uint16_t pad = 0xa5c3;
-  r->b->joy_in[0] = pad;
+  r->b->ports.live[0] = pad;
   const Joy j = joy_want(exec);
   rig_run(r, 262ull * 1364 + 20000);
   const uint64_t vbl = line_start(r, 0, core_ppu_vdisp(r->p)), S = joy_start(&j, vbl);
@@ -366,7 +366,7 @@ static void test_ports(const char *exec, const char *cost, unsigned none1, unsig
   Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
   const uint16_t pad[2] = { 0xa5c3, 0x5a3c };
   core_board_set_ports(r->b, none1, none2);
-  r->b->joy_in[0] = pad[0]; r->b->joy_in[1] = pad[1];
+  r->b->ports.live[0] = pad[0]; r->b->ports.live[1] = pad[1];
   rig_run(r, 262ull * 1364 * 2);
   const unsigned none[2] = { none1, none2 };
   unsigned bad = 0;
@@ -403,7 +403,7 @@ static void test_readpt(const char *exec, const char *cost, unsigned d, unsigned
   e2(&a, 0x80, 0xfe);
   Rig *r = calloc(1, sizeof *r); rig_init(r, exec, cost, &a, NULL, NULL);
   const uint16_t pad = 0xa5c3;
-  r->b->joy_in[0] = pad;
+  r->b->ports.live[0] = pad;
   const Joy j = joy_want(exec);
   rig_run(r, 262ull * 1364 + 20000);
   const uint64_t vbl = line_start(r, 0, core_ppu_vdisp(r->p)), S = joy_start(&j, vbl);

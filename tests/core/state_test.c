@@ -96,7 +96,7 @@ static Rig *make(const char *model, CoreApu **apo) {
   CoreApu *ap = calloc(1, sizeof *ap); CHECK(core_apu_init(ap, (DevRef)r->ref)); core_board_attach_apu(r->b, ap);
   CHECK(core_sched_add_linked(&r->s, &ap->part, &ap->log, &ap->link));
   core_board_attach_sched(r->b, &r->s);
-  r->b->joy_in[0] = 0x8421;
+  r->b->ports.live[0] = 0x8421;
   *apo = ap;
   return r;
 }

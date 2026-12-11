@@ -488,7 +488,7 @@ static void test_joy(const char *model) {
   e3(&a, 0xad, 0x421a); e3(&a, 0x8d, 0x1012); e3(&a, 0xad, 0x421b); e3(&a, 0x8d, 0x1013);
   e1(&a, 0xea); e2(&a, 0x80, 0xfe);
   Rig *r = calloc(1, sizeof *r); rig_init(r, model, &a, NULL, NULL);
-  r->b->joy_in[0] = 0xa5c3; r->b->joy_in[1] = 0x1234;
+  r->b->ports.live[0] = 0xa5c3; r->b->ports.live[1] = 0x1234;
   rig_run(r, 400000);
   CHECK(r->b->wram[0x1010] == 0xc3 && r->b->wram[0x1011] == 0xa5 && r->b->wram[0x1012] == 0x34 && r->b->wram[0x1013] == 0x12);
   /* the mid-read: the first read of $4218 */
