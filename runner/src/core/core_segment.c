@@ -66,19 +66,24 @@ uint64_t core_publish_unit_choosing(CoreSched *s, CoreMember *m, QmUnit *u, cons
   for (unsigned i = 0; i < nheld; i++) core_sched_schedule(s, held[i]);
 
   /* Events whose shape row is the unit end (interrupts) are applied at the boundary when seen early enough for the row. */
+  QmEvent *late[CORE_MAX_EVENTS]; unsigned nlate = 0;
   for (QmEvent *ev; (ev = core_sched_peek(s, end + 1)) != NULL; ) {
     uint32_t back;
     const QmKind ek = qm_kind(&ev->base);
     /* an interrupt is taken when any of the unit's end rows for its kind serves it (sample in cycle starts, halt lock): the unit's own reader */
     /* a halt: by an end row of its kind, a start-relative one (QM_EDGE_PREV_CYCLE: sampled in the previous unit's last cycle) included. That row is the
      * end row only in a one-cycle unit (a wait cycle under fpga: an HDMA seen in the cycle before lands at this one's end) and find_edge serves only rows before the end. */
-    if (qm_is_interrupt_kind(ek) ? !qm_unit_interrupt_taken(u, ek, ev->due)
-                                 : (!core_unit_end_row(u, ek, &back) || !core_event_served_at_end(ev, back, end)) && !qm_unit_interrupt_taken(u, ek, ev->due)) break;
+    if (qm_is_interrupt_kind(ek) && !qm_unit_interrupt_taken(u, ek, ev->due)) {   /* not taken here: it stays pending and must not stand in front of the halts behind it that this end serves */
+      if (nlate < CORE_MAX_EVENTS && core_sched_cancel(s, ev)) { late[nlate++] = ev; continue; }
+      break;
+    }
+    if (!qm_is_interrupt_kind(ek) && (!core_unit_end_row(u, ek, &back) || !core_event_served_at_end(ev, back, end)) && !qm_unit_interrupt_taken(u, ek, ev->due)) break;
     core_sched_take(s);
     if (ev->base.flags & QM_F_LOCKS_START) qm_unit_note_lock(u, (uint32_t)u->base.length);   /* it runs at the next cycle's start (the unit's end): noted as the insert path does */
     qm_place(&ev->base, core_log_frontier(m->log), ev->base.length);
     qm_event_apply(ev, &sink);
   }
+  for (unsigned i = 0; i < nlate; i++) core_sched_schedule(s, late[i]);
   core_part_sync(m->p, m->log);
   core_sched_recompute(s);
   return core_log_clock(m->log);
