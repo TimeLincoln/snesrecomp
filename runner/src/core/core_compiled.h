@@ -148,10 +148,7 @@ void ce_effects_slow(CeCtx *x);                            /* core_scpu_effects_
 
 #ifdef SNESRECOMP_NEW_CORE
 static inline uint64_t ce_clock(const CeCtx *x) { return core_log_clock(&x->c->log); }
-static inline void ce_rec(CeCtx *x, uint8_t type, uint32_t a) {
-  CoreScpu *c = x->c;
-  if (c->nrec < CORE_SCPU_MAX_CYCLES + 8) { c->rec[c->nrec].type = type; c->rec[c->nrec].fast = (uint8_t)(c->fast != 0); c->rec[c->nrec].addr = a; c->nrec++; }
-}
+static inline void ce_rec(CeCtx *x, uint8_t type, uint32_t a) { core_dev_rec_add(&x->c->rec, type, a); }   /* the shared recording (core_dev_cpu.h) */
 /* An opcode or operand fetch: its address is the member's own (static), and the block composition charges it exactly. */
 /* before an access: a halt with bus effects landing before it is published first (core_scpu_before_access; the module links only ce_* glue) */
 static inline void ce_before_access(CeCtx *x) { if (__builtin_expect(x->c->stepping && x->s->next <= x->c->effects_until, 0)) ce_effects_slow(x); }
@@ -175,7 +172,7 @@ static inline void ce_begin(CeCtx *x, uint32_t key, unsigned extras, uint32_t pc
 #endif
   CoreScpu *c = x->c;
   x->key = key; x->extras = (uint8_t)extras; x->pc24 = pc24; x->i_start = x->cpu->i;
-  c->nrec = 0; c->nacc = 0; c->npred = 0; c->last_pc24 = pc24;   /* as core_scpu_step's step start: the access clocks' halt predictions are per step */
+  c->rec.n = 0; c->nacc = 0; c->npred = 0; c->last_pc24 = pc24;   /* as core_scpu_step's step start: the access clocks' halt predictions are per step */
   if (!x->merged) core_scpu_step_begin(c, x->s, key, extras);
 }
 /* An extra known only after an access of the member (the (dp),Y page cross after its pointer read). */

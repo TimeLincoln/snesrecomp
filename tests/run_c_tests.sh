@@ -1042,6 +1042,9 @@ CORE_CFLAGS="-std=c11 -Wall -Wextra -Werror -O1 -Wno-unused-parameter -DSNESRECO
 "$OUT/core_sched_test"
 "$CC" $CORE_CFLAGS "$ROOT/tests/core/segment_test.c" "$CORE_SRC/core_segment.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_link.c" "$CORE_SRC/core_log.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_segment_test" "$RLIB_CORE" -lm
 "$OUT/core_segment_test"
+# the shared device-CPU component (core_dev_cpu.h): recording bus, decode-ahead validation, step-row unit, catch-up loop on a synthetic device
+"$CC" $CORE_CFLAGS "$ROOT/tests/core/dev_cpu_test.c" "$CORE_SRC/core_dev_cpu.c" "$CORE_SRC/core_segment.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_link.c" "$CORE_SRC/core_log.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_dev_cpu_test" "$RLIB_CORE" -lm
+"$OUT/core_dev_cpu_test"
 "$CC" $CORE_CFLAGS "$ROOT/tests/core/events_test.c" "$CORE_SRC/core_events.c" "$CORE_SRC/core_segment.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_link.c" "$CORE_SRC/core_log.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_events_test" "$RLIB_CORE" -lm
 # the generic link (spec 7.4a): two synthetic participants, no device
 "$CC" $CORE_CFLAGS "$ROOT/tests/core/link_test.c" "$CORE_SRC/core_link.c" "$CORE_SRC/core_sched.c" "$CORE_SRC/core_save.c" "$CORE_SRC/core_log.c" "$ROOT/runner/src/snes/queue/qm_base.c" "$ROOT/runner/src/snes/announce.c" -o "$OUT/core_link_test" "$RLIB_CORE" -lm

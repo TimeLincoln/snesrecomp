@@ -305,7 +305,7 @@ void ce_demote(CeCtx *x) {
   x->st.demoted++;
   if (c->cycles_read) {   /* a cut (spec 6.15): the member in progress is a step from here; merged mode resumes after it (ce_end_slow) */
     x->mresume = 1;
-    x->brec.cut_member = x->mtotal - x->mleft; x->brec.cut_cycle = c->nrec; x->brec.resume_member = x->brec.cut_member;
+    x->brec.cut_member = x->mtotal - x->mleft; x->brec.cut_cycle = c->rec.n; x->brec.resume_member = x->brec.cut_member;
     x->brec.cut_member_start = x->brec.cut_published = core_log_frontier(&c->log) - x->mhead;
     x->brec.cuts++;
   }
@@ -314,7 +314,7 @@ void ce_demote(CeCtx *x) {
 /* after a cut's access: how far the prefix was published (the member's last edge at or before the access, or its start: the edge map's position
  * the block resumes from) */
 static void note_cut(CeCtx *x) {
-  if (!x->mresume || x->brec.cut_cycle + 1 != x->c->nrec) return;
+  if (!x->mresume || x->brec.cut_cycle + 1 != x->c->rec.n) return;
   x->brec.cut_published = core_log_frontier(&x->c->log) - x->mhead;
   if (x->brec.cut_published > x->brec.cut_member_start) x->brec.cuts_inside++;
 }
@@ -363,8 +363,8 @@ void ce_end_slow(CeCtx *x) {
   CeMemberRec r;
   CeMemberRec *rp = x->merged ? &x->mrec[x->mcount] : &r;
   rp->key = x->key; rp->pc24 = x->pc24; rp->extras = x->extras; rp->i_start = x->i_start;
-  rp->n = (uint8_t)(c->nrec < CORE_SCPU_MAX_CYCLES ? c->nrec : CORE_SCPU_MAX_CYCLES);
-  for (unsigned i = 0; i < rp->n; i++) { rp->type[i] = c->rec[i].type; rp->addr[i] = c->rec[i].addr; rp->fast[i] = c->rec[i].fast; }
+  rp->n = (uint8_t)(c->rec.n < CORE_SCPU_MAX_CYCLES ? c->rec.n : CORE_SCPU_MAX_CYCLES);
+  for (unsigned i = 0; i < rp->n; i++) { rp->type[i] = c->rec.cyc[i].type; rp->addr[i] = c->rec.cyc[i].addr; rp->fast[i] = c->rec.cyc[i].fast; }
   if (x->merged) {
     x->mcount++;
     if (--x->mleft == 0) { publish_merged(x, x->mcount); x->merged = 0; }

@@ -6,53 +6,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include "core_scpu.h"
+#include "core_dev_cpu.h"
 #include "shapes/source_summary.h"
 #include "em_frame.h"
 #include "em_scpu.h"
 #include "behavior_variant.h"
 #include "core_reftrace.h"
 
-/* ---- the recording bus interp816 runs on ---- */
-static void rec_add(CoreScpu *c, uint8_t type, uint32_t addr) {
-  if (c->nrec < CORE_SCPU_MAX_CYCLES + 8) { c->rec[c->nrec].type = type; c->rec[c->nrec].fast = (uint8_t)(c->fast != 0); c->rec[c->nrec].addr = addr; c->nrec++; }
-}
-static uint8_t rec_read(void *mem, uint32_t a) {
-  CoreScpu *c = mem;
-  rec_add(c, CORE_ACC_READ, a & 0xffffffu);
-  core_scpu_before_access(c);
-  return c->bus.read(c->bus.ctx, a & 0xffffffu);
-}
-static void rec_write(void *mem, uint32_t a, uint8_t v) {
-  CoreScpu *c = mem;
-  rec_add(c, CORE_ACC_WRITE, a & 0xffffffu);
-  core_scpu_before_access(c);
-  c->bus.write(c->bus.ctx, a & 0xffffffu, v);
-}
-static void rec_idle(void *mem) {
-  CoreScpu *c = mem;
-  rec_add(c, CORE_ACC_IDLE, 0);
-}
+/* ---- the recording bus interp816 runs on: the shared one (core_dev_cpu.h) with the access hook of a halt that has bus effects ---- */
+static void rec_hook(void *owner, unsigned k, uint8_t type) { (void)k; (void)type; core_scpu_before_access(owner); }   /* reads and writes only: the recording bus runs no hook for an internal cycle here */
 static bool rec_peek(void *ctx, uint32_t a, uint8_t *out) { const CoreScpu *c = ctx; return c->bus.peek(c->bus.ctx, a & 0xffffffu, out); }
 
-/* ---- the instruction unit: kind data is the cycle list; its edges are the exact ones of this execution ---- */
-static void insn_piece(QmUnit *u, QmSink *sink, uint64_t from, uint64_t to, uint64_t at) {
-  const CoreInsnUnit *iu = (const CoreInsnUnit *)u;
-  uint64_t b = 0;
-  for (uint32_t k = 0; k < iu->ncyc; k++) {
-    const uint64_t e = b + iu->cyc[k].len, lo = from > b ? from : b, hi = to < e ? to : e;
-    if (lo < hi) {   /* a cycle cut by an event appears as two entries, one per side */
-      QmEntry en = { at + (lo - from), hi - lo, lo, k, iu->cyc[k].addr, u->base.kind, u->base.producer, iu->cyc[k].type };
-      qm_sink_append(sink, &en);
-    }
-    b = e;
-  }
-  u->resume_pos = (uint32_t)to;
-}
-static const QmEdge *insn_edges(const QmUnit *u, unsigned *n) {
-  const CoreInsnUnit *iu = (const CoreInsnUnit *)u;
-  *n = iu->nedge;
-  return iu->edge;
-}
+/* ---- the instruction unit: the shared one (core_dev_cpu.h; kind data is the cycle list; its edges are the exact ones of this execution) ---- */
 /* The shared insert; check builds compare a halt the step's access clock predicted with what is placed here (the same halt: kind and due, whichever
  * event object carries it; the same edge, the same length). */
 static uint64_t insn_insert(QmUnit *u, QmSink *sink, QmEvent *ev) {
@@ -69,12 +34,10 @@ static uint64_t insn_insert(QmUnit *u, QmSink *sink, QmEvent *ev) {
     }
   return len;
 }
-static QmUnitOps s_insn_ops;   /* the shared defaults with piece, edges and insert overridden: the only behavior that differs */
+static QmUnitOps s_insn_ops;   /* the shared device unit ops with insert overridden: the only behavior that differs */
 static void insn_ops_init(void) {
   if (s_insn_ops.piece) return;
-  s_insn_ops = qm_unit_default_ops;
-  s_insn_ops.piece = insn_piece;
-  s_insn_ops.edges = insn_edges;
+  core_dev_unit_ops_init(&s_insn_ops);
   s_insn_ops.insert = insn_insert;
 }
 
@@ -116,7 +79,7 @@ static Interp816 *interp_for(CoreScpu *c, const ShapeModel *bm) {
   char *keep = v ? strdup(v) : NULL;
   if (v && !keep) return NULL;
   setenv("SNESRECOMP_EXEC_MODEL", bm->name, 1);
-  Interp816 *cpu = interp816_init(c, rec_read, rec_write);
+  Interp816 *cpu = interp816_init(&c->rec, core_dev_rec_read, core_dev_rec_write);
   if (keep) setenv("SNESRECOMP_EXEC_MODEL", keep, 1); else unsetenv("SNESRECOMP_EXEC_MODEL");
   free(keep);
   return cpu;
@@ -132,6 +95,7 @@ static int scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *bm, cons
   memset(c, 0, sizeof *c);
   insn_ops_init();
   c->bus = *bus;
+  c->rec.io = &c->bus; c->rec.fast = &c->fast; c->rec.owner = c; c->rec.hook = rec_hook;
   c->model = tm;
   if (!c->model || !bm) return 0;
   /* spec 6.2f, 6.7: the execution model's sequences timed by the cost model; the pair's entries are built once for the pair (em_frame.h) and read through this
@@ -152,7 +116,7 @@ static int scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *bm, cons
     snprintf(msg, sizeof msg, "S-CPU: the interpreter runs the %s behavior variant, the table's behavior model %s runs the %s variant", ops, shape65_behavior(c->table)->name, want);
     core_fail(msg); interp816_free(c->cpu); c->cpu = NULL; return 0;
   }
-  interp816_set_idle_handler(c->cpu, rec_idle);
+  interp816_set_idle_handler(c->cpu, core_dev_rec_idle);
   interp816_set_brk_hook_enabled(c->cpu, false);
   interp816_reset(c->cpu);
   qm_part_init(&c->part, &core_scpu_ops, QM_PART_SCPU);
@@ -359,7 +323,7 @@ static int unit_upto(CoreScpu *c, CoreInsnUnit *u, unsigned k, uint64_t *at, uin
   uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
   *at = 0;
   for (unsigned i = 0; i < n; i++) {
-    if (i <= k) len[i] = (uint8_t)(c->rec[i].type == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, c->rec[i].addr, c->rec[i].fast));
+    if (i <= k) len[i] = (uint8_t)(c->rec.cyc[i].type == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, c->rec.cyc[i].addr, c->rec.cyc[i].fast));
     else len[i] = (uint8_t)c->model->internal_clocks;   /* placeholder: no edge at or before the access depends on it */
     if (i < k) *at += len[i];
     total += len[i];
@@ -367,7 +331,7 @@ static int unit_upto(CoreScpu *c, CoreInsnUnit *u, unsigned k, uint64_t *at, uin
   *lenk = len[k];
   const QmUnit kept = c->unit.insn.unit;   /* the prefix's segment state (u may be c->unit itself) */
   memset(u, 0, sizeof *u);
-  for (unsigned i = 0; i < n; i++) { u->cyc[i].type = i < c->nrec ? c->rec[i].type : 0; u->cyc[i].addr = i < c->nrec ? c->rec[i].addr : 0; u->cyc[i].len = len[i]; u->cyc[i].fast = i < c->nrec ? c->rec[i].fast : 0; }
+  for (unsigned i = 0; i < n; i++) { u->cyc[i].type = i < c->rec.n ? c->rec.cyc[i].type : 0; u->cyc[i].addr = i < c->rec.n ? c->rec.cyc[i].addr : 0; u->cyc[i].len = len[i]; u->cyc[i].fast = i < c->rec.n ? c->rec.cyc[i].fast : 0; }
   u->ncyc = n; u->owner = c;
   uint32_t shape_len = 0;
   u->nedge = shape65_edges_at(c->table, c->step_key, c->step_extras, len, u->edge, CORE_SCPU_MAX_EDGES, &shape_len);
@@ -505,18 +469,18 @@ static void publish_prefix(CoreScpu *c, unsigned k, uint32_t point, unsigned mov
   c->effects_until = c->step_start + q->inserted + c->unit_bound;
 }
 int core_scpu_access_next_to_last(const CoreScpu *c) {
-  if (!c->stepping || !c->nrec) return 0;
+  if (!c->stepping || !c->rec.n) return 0;
   const S65Shape *sh = shape65_lookup(c->table, c->step_key, c->step_extras);
-  return sh && c->nrec + 1u == sh->sh.n;
+  return sh && c->rec.n + 1u == sh->sh.n;
 }
 int core_scpu_access_is_last(const CoreScpu *c) {
-  if (!c->stepping || !c->nrec) return 0;
+  if (!c->stepping || !c->rec.n) return 0;
   const S65Shape *sh = shape65_lookup(c->table, c->step_key, c->step_extras);
-  return sh && c->nrec == sh->sh.n;
+  return sh && c->rec.n == sh->sh.n;
 }
 uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
-  if (!c->stepping || !c->nrec || !c->step_sched) return core_log_clock(&c->log) + point;
-  const unsigned k = c->nrec - 1;   /* the access being made is the last one recorded */
+  if (!c->stepping || !c->rec.n || !c->step_sched) return core_log_clock(&c->log) + point;
+  const unsigned k = c->rec.n - 1;   /* the access being made is the last one recorded */
   unsigned moving = 0;
   const uint64_t clock = walk(c, k, point, &moving);
   if (moving) publish_prefix(c, k, point, moving, 0);
@@ -524,8 +488,8 @@ uint64_t core_scpu_access_clock(CoreScpu *c, uint32_t point) {
   return clock;
 }
 uint64_t core_scpu_publish_to_access(CoreScpu *c, uint32_t point) {
-  if (!c->stepping || !c->nrec || !c->step_sched) return core_scpu_access_clock(c, point);
-  const unsigned k = c->nrec - 1;
+  if (!c->stepping || !c->rec.n || !c->step_sched) return core_scpu_access_clock(c, point);
+  const unsigned k = c->rec.n - 1;
   unsigned moving = 0;
   const uint64_t clock = walk(c, k, point, &moving);
   publish_prefix(c, k, point, moving, 1);
@@ -533,11 +497,11 @@ uint64_t core_scpu_publish_to_access(CoreScpu *c, uint32_t point) {
   return clock;
 }
 void core_scpu_effects_slow(CoreScpu *c) {
-  if (!c->nrec) return;
-  const unsigned k = c->nrec - 1;
+  if (!c->rec.n) return;
+  const unsigned k = c->rec.n - 1;
   /* a halt lands at or after its due time: only one due by the access's cycle start can land before it */
   uint64_t start = c->step_start + (c->prefix ? c->unit.insn.unit.inserted : 0);
-  for (unsigned i = 0; i < k; i++) start += c->rec[i].type == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, c->rec[i].addr, c->rec[i].fast);
+  for (unsigned i = 0; i < k; i++) start += c->rec.cyc[i].type == CORE_ACC_IDLE ? c->model->internal_clocks : shape_bus_clocks(c->model, c->rec.cyc[i].addr, c->rec.cyc[i].fast);
   /* nothing to do unless a halt is due by the cycle start (an interrupt never lands inside a unit; a halt landing before the access moves it, but is
    * then due by its start itself) and one with bus effects is pending */
   const CoreSched *s = c->step_sched;
@@ -670,7 +634,7 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   c->last_pc24 = ((uint32_t)cpu->k << 16) | cpu->pc;
 
   /* 2. run it on the recording bus: the access list in bus order */
-  c->nrec = 0; c->nacc = 0; c->npred = 0;
+  c->rec.n = 0; c->nacc = 0; c->npred = 0;
   const int wanted_before = cpu->irqWanted || cpu->nmiWanted;
   const int irq_open = !cpu->i;   /* the I flag the instruction starts with decides (SEI/CLI: bsnes samples before the flag changes) */
   if (c->prefix) { core_fail("S-CPU: a published prefix was left by the step before"); c->prefix = 0; }
@@ -681,31 +645,31 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   const unsigned kop = key & 0xff;
   if (((key >> 11) & 7) == S65_CLS_INSN && (kop == 0xcb || kop == 0xdb)) {
     const unsigned seq = kop == 0xcb ? c->wai_cycles : c->stp_cycles;   /* what the execution model's unit makes of WAI / STP: 0 = interp816's own record */
-    if (seq && c->nrec > seq) {
+    if (seq && c->rec.n > seq) {
       /* WAI/STP: interp816 records bsnes's fetch and two idles; a unit with fewer (mesence WAI: the fetch; STP: fetch, idle) drops the surplus, which must be idle */
-      for (unsigned i = seq; i < c->nrec; i++) if (c->rec[i].type != CORE_ACC_IDLE) { core_fail("S-CPU: a WAI/STP cycle dropped for the table is not idle"); return core_log_clock(&c->log); }
-      c->nrec = seq;
+      for (unsigned i = seq; i < c->rec.n; i++) if (c->rec.cyc[i].type != CORE_ACC_IDLE) { core_fail("S-CPU: a WAI/STP cycle dropped for the table is not idle"); return core_log_clock(&c->log); }
+      c->rec.n = seq;
     }
-    if (kop == 0xcb && sh && seq && c->nrec < seq && seq <= CORE_SCPU_MAX_CYCLES) {
+    if (kop == 0xcb && sh && seq && c->rec.n < seq && seq <= CORE_SCPU_MAX_CYCLES) {
       /* WAI: a unit with more (fpga: the fetch and three internal cycles, FPGA_WAI_THREE_INTERNALS) pads interp816's record with internal cycles, the mirror of the drop
        * above; a padded cycle makes no bus access, so the table's must be internal ones */
-      for (unsigned i = c->nrec; i < seq && i < sh->sh.n; i++) if (sh->sh.c[i].kind != AOT_CY_INTERNAL) { core_fail("S-CPU: a WAI cycle padded for the table is not internal"); return core_log_clock(&c->log); }
-      while (c->nrec < seq) rec_idle(c);
+      for (unsigned i = c->rec.n; i < seq && i < sh->sh.n; i++) if (sh->sh.c[i].kind != AOT_CY_INTERNAL) { core_fail("S-CPU: a WAI cycle padded for the table is not internal"); return core_log_clock(&c->log); }
+      while (c->rec.n < seq) core_dev_rec_idle(&c->rec);
     }
   }
-  if (!sh || sh->sh.n != c->nrec || c->nrec > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: the recorded cycles do not match the shape table entry"); return core_log_clock(&c->log); }
+  if (!sh || sh->sh.n != c->rec.n || c->rec.n > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: the recorded cycles do not match the shape table entry"); return core_log_clock(&c->log); }
 
   uint8_t type[CORE_SCPU_MAX_CYCLES], fast[CORE_SCPU_MAX_CYCLES]; uint32_t addr[CORE_SCPU_MAX_CYCLES];
-  for (unsigned i = 0; i < c->nrec; i++) { type[i] = c->rec[i].type; addr[i] = c->rec[i].addr; fast[i] = c->rec[i].fast; }
+  for (unsigned i = 0; i < c->rec.n; i++) { type[i] = c->rec.cyc[i].type; addr[i] = c->rec.cyc[i].addr; fast[i] = c->rec.cyc[i].fast; }
   /* check builds: the cycle types too, as the bridge checks them (the entry's, or its idleIRQ variant's read of PC) */
-  if (CORE_CHECK && !core_scpu_cycles_valid(c, key, extras, type, c->nrec)) { core_fail("S-CPU: the recorded cycle types do not match the shape table entry"); return core_log_clock(&c->log); }
-  if (!core_scpu_make_unit_speeds(c, key, extras, type, addr, fast, c->nrec)) return core_log_clock(&c->log);
+  if (CORE_CHECK && !core_scpu_cycles_valid(c, key, extras, type, c->rec.n)) { core_fail("S-CPU: the recorded cycle types do not match the shape table entry"); return core_log_clock(&c->log); }
+  if (!core_scpu_make_unit_speeds(c, key, extras, type, addr, fast, c->rec.n)) return core_log_clock(&c->log);
   /* idleIRQ (1b): armed here, decided at publication after the halts are placed; the variant's read of PC is the bus access interp816 made when it saw the interrupt */
   core_scpu_idle_arm(c, key, extras, irq_open);
   const uint64_t end = core_scpu_publish(s, m, c);
   const size_t first = c->step_first > c->log.first_seq ? (size_t)(c->step_first - c->log.first_seq) : 0;   /* the step's entries, its prefix's included */
   core_scpu_irq_sample_start(c, key, irq_open, ((uint32_t)cpu->k << 16) | cpu->pc);   /* an IRQ the publication raised at the unit's end: decided by the I flag the instruction started with */
-  c->cycles += c->nrec;
+  c->cycles += c->rec.n;
   if (CORE_CHECK && c->nacc) check_access_clocks(c, first);
   if (CORE_CHECK) for (unsigned i = 0; i < c->npred; i++) if (!c->pred[i].placed && c->pred[i].edge != qm_unit_end(&c->unit.insn.unit)) core_fail("S-CPU: a halt predicted for an access is not placed in its unit");   /* one at the unit's end (before the last write's access) is placed by the scheduler after it */
   c->npred = 0;

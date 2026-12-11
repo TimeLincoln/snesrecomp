@@ -395,6 +395,7 @@ if(SNESRECOMP_NEW_CORE)
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_events.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_link.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_bus.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/core/core_dev_cpu.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_scpu.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_reftrace.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_board.c

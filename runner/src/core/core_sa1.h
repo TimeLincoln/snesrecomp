@@ -26,6 +26,7 @@
  * Under fpga this is BORROWED (fpga's parallel transfer is a later execution-model design). */
 #ifndef CORE_SA1_H
 #define CORE_SA1_H
+#include "core_dev_cpu.h"
 #include "core_link.h"
 #include "core_log.h"
 #include "core_sched.h"
@@ -39,7 +40,7 @@ struct CoreSched;
 struct ShapeModel;
 enum { CORE_SA1_TO_CPU_IRQ = 0,      /* route id: the SA-1's S-CPU IRQ line */
        CORE_SA1_TO_CHIP_WRITE = 1 };  /* route id: an S-CPU write into the SA-1's space (registers, I-RAM, BW-RAM); aux = the address, value = the byte */
-#define CORE_SA1_MAX_CYCLES 24
+#define CORE_SA1_MAX_CYCLES CORE_DEV_MAX_CYCLES
 #define CORE_SA1_SCYC 8192           /* S-CPU cycles held for the SA-1's cost lookups */
 
 /* what the timing of one instruction changes besides the clock (snapshot before a prediction, put back when it does not fit) */
@@ -47,13 +48,7 @@ typedef struct CoreSa1Timing {
   uint8_t prev_class;           /* SAMPLED: the class of the SA-1's previous access (BUS_MEM_*) */
 } CoreSa1Timing;
 
-typedef struct CoreSa1Unit {
-  QmInsnUnit insn;
-  struct { uint8_t type; uint32_t addr; uint32_t len; } cyc[CORE_SA1_MAX_CYCLES];
-  uint32_t ncyc;
-  QmEdge edge[CORE_SA1_MAX_CYCLES];
-  unsigned nedge;
-} CoreSa1Unit;
+typedef CoreDevUnit CoreSa1Unit;   /* the shared unit (core_dev_cpu.h) */
 
 typedef struct CoreSa1 {
   QmParticipant part;
@@ -91,11 +86,12 @@ typedef struct CoreSa1 {
   uint8_t pre_state; uint64_t pre_time;   /* the poll state before the earliest S-CPU write applied ahead of the SA-1's clock, and that write's time */
   uint8_t cur_op, cur_ibefore;
   uint8_t stepping, in_entry; /* inside interp816_runOpcode; running an interrupt entry */
-  struct { uint8_t type, fetch, vector; uint32_t addr; } pred[CORE_SA1_MAX_CYCLES];
+  CoreDevPred pred[CORE_SA1_MAX_CYCLES];
   uint32_t plen[CORE_SA1_MAX_CYCLES];   /* master clocks of each predicted cycle */
   unsigned npred;
-  struct { uint8_t type; uint32_t addr; } rec[CORE_SA1_MAX_CYCLES + 8];
-  unsigned nrec, unrecorded;  /* recorded accesses; reads the behavior's cycle list has no cycle for (bsnes: the entry's vector) */
+  CoreDevRec rec;                 /* the recording bus (core_dev_cpu.h) */
+  CoreBus io;                 /* the leaf's accessors behind it */
+  unsigned unrecorded;        /* recorded accesses are rec.n; reads the behavior's cycle list has no cycle for (bsnes: the entry's vector) */
   uint64_t step_start;
   CoreSa1Unit unit;
   CoreSched sched;            /* the SA-1's own scheduler: its log's member, the segment driver's events */
