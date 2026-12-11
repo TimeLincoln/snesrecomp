@@ -86,6 +86,12 @@ typedef struct CoreSa1 {
   uint8_t pre_state; uint64_t pre_time;   /* the poll state before the earliest S-CPU write applied ahead of the SA-1's clock, and that write's time */
   uint8_t cur_op, cur_ibefore;
   uint8_t stepping, in_entry; /* inside interp816_runOpcode; running an interrupt entry */
+  /* the execution-model row sa1_catchup_edge (dev_sa1.h SA1_EDGE_*): 1 = a catch-up that lands inside an instruction carries out the cycles that end by its limit and publishes them as a prefix
+   * (the cut, core_dev_cpu.h); the rest resumes at the next catch-up before anything else, the instruction run again from its start registers with the accesses made so far replayed
+   * (pred, plen[0..cut_k), rec.val and step_start are held for it). 0: an instruction runs only when it ends by the limit. */
+  uint8_t cut_ok;
+  unsigned cut_k;             /* the cycles of the instruction in flight that are carried out and published; 0: no instruction is cut */
+  uint32_t cut_key; unsigned cut_extras; uint8_t cut_entry, cut_op0; unsigned cut_scls, cut_sclk;   /* what the resume needs of the instruction's start (its key, whether it is an interrupt entry, the S-CPU sample SAMPLED costs read) */
   CoreDevPred pred[CORE_SA1_MAX_CYCLES];
   uint32_t plen[CORE_SA1_MAX_CYCLES];   /* master clocks of each predicted cycle */
   unsigned npred;
@@ -101,7 +107,7 @@ typedef struct CoreSa1 {
   struct CoreSched *cpu_sched;/* a posted line change pulls the S-CPU's next-event value */
   void (*on_irq)(void *ctx, int level); void *on_irq_ctx;   /* the board: the S-CPU's IRQ line from the SA-1 */
   /* statistics (not state) */
-  uint64_t accesses, catch_ups, instructions, declined, mismatches, idle_clocks, dma_bytes;
+  uint64_t accesses, catch_ups, instructions, declined, mismatches, idle_clocks, dma_bytes, cuts;
   uint64_t writes_early;      /* S-CPU writes applied before the SA-1 reached their clock (the S-CPU observed the SA-1 first, the SA-1 within one instruction of the frontier) */
 } CoreSa1;
 

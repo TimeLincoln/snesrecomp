@@ -4,7 +4,10 @@
 #include "dev_spec.h"
 #include "cost_devices.h"
 
-enum { SA1_R_IRAM_PROTECT = 1, SA1_R_HCR_AT_READ = 2, SA1_R_IRQ_POLL_AT_LAST_CYCLE = 3, SA1_R_VECTOR_OVERRIDE_BANK0_ONLY = 4 };
+enum { SA1_R_IRAM_PROTECT = 1, SA1_R_HCR_AT_READ = 2, SA1_R_IRQ_POLL_AT_LAST_CYCLE = 3, SA1_R_VECTOR_OVERRIDE_BANK0_ONLY = 4, SA1_R_CATCHUP_EDGE = 5 };
+/* values of SA1_R_CATCHUP_EDGE: where the SA-1 stops when the S-CPU catches it up to a time t that falls inside an instruction */
+enum { SA1_EDGE_INSN = 0,          /* at an instruction edge: an instruction runs only when it ends by t (the cycles of one that does not wait for the next catch-up) */
+       SA1_EDGE_CYCLE_BEFORE = 1 };/* at the last cycle edge at or before t: the cycles that end by t are carried out (their accesses made, the instruction published as a prefix), the cycle in which t falls and the rest resume at the next catch-up */
 
 static const EmRowDef dev_sa1_rows[] = {
   EM_ROW(SA1_R_IRAM_PROTECT, EM_RK_VALUE, "sa1_iram_protect", "whether the I-RAM write-protect registers gate writes"),
@@ -13,9 +16,11 @@ static const EmRowDef dev_sa1_rows[] = {
     "sa1_irq_poll", "tests/core/em_cases/sa1_irq_poll/golden.dig" },
   { SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, EM_RK_VALUE, "sa1_vector_override_bank0_only", "whether the SA-1's S-CPU NMI / IRQ vector registers replace the vector bytes only in bank $00 or also in the mirror bank $80",
     "sa1_vector_override", "tests/core/em_cases/sa1_vector_override/golden.dig" },
+  { SA1_R_CATCHUP_EDGE, EM_RK_VALUE, "sa1_catchup_edge", "where a catch-up of the SA-1 to a time inside one of its instructions stops: at an instruction edge (the instruction waits for the next catch-up) or at the last cycle edge at or before the time (the prefix is carried out, the rest resumes later)",
+    "sa1_cut_write", "tests/core/em_cases/sa1_cut_write/golden.dig" },
 };
 static const EmModelDev dev_sa1_spec = { EM_DEV_SA1, dev_sa1_rows, sizeof dev_sa1_rows / sizeof dev_sa1_rows[0], "sa1", EM_DK_CPU, &cost_sa1_spec,
   { EM_SEC_DEFINED, "the S-CPU class set (instruction keys, interrupt entry as the NMI class key): core_sa1.c predict and set_pred" },
-  { EM_SEC_DEFINED, "one edge row per cycle start: row 0 every event kind, later rows an empty mask (core_sa1.c publish)" },
+  { EM_SEC_DEFINED, "one edge row per cycle start: row 0 every event kind, later rows the catch-up announcement where sa1_catchup_edge cuts at cycle edges, else an empty mask (core_sa1.c publish)" },
   { EM_SEC_PENDING, "designs/device-cpu-unify.md step 5: no compiled member of the SA-1 key space yet" } };
 #endif

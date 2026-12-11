@@ -11,6 +11,7 @@
 #include "shape65.h"
 #include "shape_model.h"
 #include "snes/sa1_dev.h"
+#include "snes/dev_sa1.h"
 #include "snes/shapes/sa1_insn_shapes.h"
 #include "snes/shapes/sa1_mesence.h"
 #include "snes/shapes/sa1_timing.h"
@@ -123,7 +124,11 @@ static int feed_until(CoreSa1 *w, uint64_t until) {
       if (!idle) w->last_addr = e.arg & 0xffffffu;
       sc_push(w, e.start, (uint32_t)e.length, e.reserved == CORE_ACC_READ ? 0 : 1, (uint8_t)!idle, BUS_ENTRY_CYCLE, (uint16_t)e.pos, e.unit_offset != 0);
       if (e.reserved == CORE_ACC_READ && w->access_at && e.start + e.length == w->access_at && w->nsc && w->sc[w->nsc - 1].start == e.start) w->sc[w->nsc - 1].cut = 1;   /* the S-CPU's read in progress, cut at its access point: its synchronization is at the cut */
-    } else if (e.kind == QM_EVENT_HALT_REFRESH) { sc_push(w, e.start, (uint32_t)e.length, 1, 0, BUS_ENTRY_REFRESH, 0, 0); if (w->nsc && w->sc[w->nsc - 1].start == e.start) w->sc[w->nsc - 1].refresh = 1; }
+    } else if (e.kind == QM_EVENT_HALT_REFRESH) {
+      /* a refresh inside the read in progress ends at the access point: the read's synchronizing step (step<speed-4,1>) holds the refresh, so the synchronization is after it (cpu/timing.cpp:45-52 then :80): the read's piece before it is cut there */
+      if (w->access_at && e.start + e.length == w->access_at && w->nsc && w->sc[w->nsc - 1].kind == 0 && w->sc[w->nsc - 1].start + w->sc[w->nsc - 1].len == e.start) w->sc[w->nsc - 1].cut = 1;
+      sc_push(w, e.start, (uint32_t)e.length, 1, 0, BUS_ENTRY_REFRESH, 0, 0); if (w->nsc && w->sc[w->nsc - 1].start == e.start) w->sc[w->nsc - 1].refresh = 1;
+    }
     else if (e.kind >= QM_UNIT_DMA_FIRST && e.kind <= QM_UNIT_DMA_LAST) sc_push(w, e.start, (uint32_t)e.length, 2, 0, BUS_ENTRY_DMA, 0, 0);
   }
   w->fed = core_log_frontier(w->cpu_log);   /* the S-CPU's published time (the SA-1 may run to it) */
@@ -143,7 +148,8 @@ static int feed_until(CoreSa1 *w, uint64_t until) {
         continue;
       }
       if (c->kind == 4) { if (c->n || c->align) { last = c->start + (uint64_t)(int64_t)c->off + c->len; any = 1; } continue; }
-      last = c->kind == 0 ? c->start + c->len - (c->cut ? 0u : w->bus->conflict_cpu_sync_read_lead) : c->kind == 1 ? c->start + c->len : c->kind == 3 ? c->start : c->start + 8; any = 1;
+      last = c->kind == 0 ? c->start + c->len - (c->cut ? 0u : w->bus->conflict_cpu_sync_read_lead) : c->kind == 1 ? c->start + c->len : c->kind == 3 ? bus_cpu_line_reach(w->bus, w->sc, j) : c->start + 8; any = 1;
+      if (c->kind == 0 && c->cut) last = bus_cpu_refresh_end_after(w->sc, w->nsc, j, last);   /* the refresh of the read's synchronizing step runs before the synchronization */
     }
     if (!any) last = core_log_clock(&w->log) + 1;   /* nothing synchronized in the list: the SA-1 waits for the next publication */
     if (last - 1 < w->fed) w->fed = last ? last - 1 : 0;
@@ -295,6 +301,7 @@ static int samples_i_before(uint8_t op);
  * applied ahead of the SA-1's clock: the state before it is kept) */
 static void early_poll(CoreSa1 *w, unsigned k) {
   if (!w->poll_last || w->in_entry || w->npred == 0 || k + 1 != w->npred) return;
+  deliver(w, access_start(w, k));   /* the S-CPU's writes up to the last cycle's start are in the registers it polls (a write at that clock is seen: the S-CPU's write step synchronizes the SA-1 first, bsnes sa1/sa1.cpp SA1::step) */
   const unsigned ii = samples_i_before(w->cur_op) ? w->cur_ibefore : w->cpu->i;
   w->early_poll = w->pre_time > access_start(w, k) ? sa1_dev_poll_from(w->pre_state, ii) : sa1_dev_poll(w->sa1, ii);
 }
@@ -325,15 +332,20 @@ static void rec_write(void *mem, uint32_t a, uint8_t v) {
 static void rec_idle(void *mem) { CoreSa1 *w = mem; if (w->stepping) core_dev_rec_idle(&w->rec); }
 static bool rec_peek(void *ctx, uint32_t a, uint8_t *out) { const CoreSa1 *w = ctx; return sa1_dev_peek(w->sa1, a, out); }
 
-/* ---- the unit: the shared one (core_dev_cpu.h); the step rows (sa1_insn_shapes.h): the instruction start takes every event, every later cycle start none ---- */
+/* ---- the unit: the shared one (core_dev_cpu.h); the step rows: the instruction start takes every event; a later cycle start the catch-up announcement where the row sa1_catchup_edge cuts at cycle edges (the table sa1_insn_shapes.h keeps its empty-mask rows: the cut is the wrapper's, an instruction cut by a catch-up) ---- */
 static QmUnitOps s_unit_ops;
 static void unit_ops_init(void) { if (!s_unit_ops.piece) core_dev_unit_ops_init(&s_unit_ops); }
-static void publish(CoreSa1 *w, QmKind kind, QmShapeClass cls, uint32_t key, unsigned extras) {
-  static const CoreDevStepRows rows = { QM_ANY_EVENT, 0u, QM_EDGE_MEMBER_END, 0u };
+/* publish the cycles from..to-1 of the cycle list as one unit (from > 0: the rest of a cut instruction; to < npred: a prefix). The rows: the instruction start takes every event kind, a later cycle start
+ * the catch-up announcement where sa1_catchup_edge cuts at cycle edges (the SA-1's own scheduler has no announcement source: an empty mask in effect), else none. */
+static void publish_range(CoreSa1 *w, QmKind kind, QmShapeClass cls, uint32_t key, unsigned extras, unsigned from, unsigned to) {
+  const uint64_t later = w->cut_ok ? QM_EVENT_BIT(QM_EVENT_ANNOUNCE) : 0u;
+  const CoreDevStepRows rows = { from ? later : QM_ANY_EVENT, later, from ? 0u : QM_EDGE_MEMBER_END, 0u };
   CoreSa1Unit *u = &w->unit;
-  core_dev_unit_build_steps(u, &s_unit_ops, kind, QM_PART_SA1, core_log_clock(&w->log), &w->part, cls, key, extras, w->pred, w->plen, w->npred, &rows);
+  core_dev_unit_build_steps(u, &s_unit_ops, kind, QM_PART_SA1, core_log_clock(&w->log), &w->part, cls, key, extras, w->pred + from, w->plen + from, to - from, &rows);
+  u->first = from;
   core_publish_unit(&w->sched, &w->sched.member[0], &u->insn.unit);
 }
+static void publish(CoreSa1 *w, QmKind kind, QmShapeClass cls, uint32_t key, unsigned extras) { publish_range(w, kind, cls, key, extras, 0, w->npred); }
 static void publish_idle(CoreSa1 *w, uint64_t clocks) {
   const uint64_t from = core_log_clock(&w->log);
   const QmEntry e = { from, clocks, 0, 0, 0, QM_EVENT_WAIT, QM_PART_SA1, 0 };   /* held, WAI or STP: one wait entry */
@@ -409,12 +421,33 @@ static void idle_for(CoreSa1 *w, uint64_t clocks) {
   sa1_dev_timer_advance(w->sa1, (uint32_t)clocks);
   publish_idle(w, clocks);
 }
+/* the lengths of the cycles from `from` on, in order, while each ends by `limit`: the number of cycles (from the start of the instruction) that do; `*end` = where the last of them ends */
+static unsigned cost_cycles(CoreSa1 *w, unsigned from, uint64_t at, unsigned scls, unsigned sclk, uint64_t limit, uint64_t *end) {
+  unsigned i = from;
+  for (; i < w->npred; i++) {
+    const CoreSa1Timing before = w->tm;
+    const uint32_t len = cycle_clocks(w, i, at, scls, sclk, limit) * (uint32_t)w->mpc;
+    if (at + len > limit) { w->tm = before; break; }
+    w->plen[i] = len;
+    at += len;
+  }
+  *end = at;
+  return i;
+}
+static void run_opcode(void *c) { interp816_runOpcode(c); }
+static int run_cycles(CoreSa1 *w, uint64_t limit, unsigned k, uint64_t at, unsigned from, const CoreSa1Timing *saved);
 static int step(CoreSa1 *w, uint64_t limit) {
   Sa1 *sa1 = w->sa1;
   Interp816 *c = w->cpu;
   const uint64_t now = core_log_clock(&w->log), cyc = w->mpc;
   if (now + cyc > limit) return 0;
   deliver(w, now);
+  if (w->cut_k) {   /* an instruction a catch-up cut: its rest first */
+    const CoreSa1Timing saved = w->tm;
+    uint64_t at;
+    const unsigned k = cost_cycles(w, w->cut_k, now, w->cut_scls, w->cut_sclk, limit, &at);
+    return run_cycles(w, limit, k, at, w->cut_k, &saved);
+  }
   if (now < w->release_at) {   /* released by a write at release_at: held up to it (the first cycle starts at the write's clock, or the first SA-1 clock after it) */
     uint64_t k = (w->release_at - now + cyc - 1) / cyc;
     if (now + k * cyc > limit) k = (limit - now) / cyc;
@@ -460,27 +493,67 @@ static int step(CoreSa1 *w, uint64_t limit) {
     idle_for(w, k * cyc);
     return k != 0;
   }
-  /* 1. the cycle list and its clocks, before the instruction runs: it runs only if it ends by the limit */
+  /* 1. the cycle list and its clocks, before the instruction runs: the cycles that end by the limit are carried out */
   uint32_t key; unsigned extras;
   w->in_entry = (uint8_t)entry;
   const CoreSa1Timing saved = w->tm;
   if (!predict(w, entry, &key, &extras)) return 0;
   unsigned scls = 0, sclk = 0;
   if (w->bus->conflict_model == BUS_CONFLICT_SAMPLED) sampled_cpu(w, now, &scls, &sclk);
-  uint64_t at = now;
-  for (unsigned i = 0; i < w->npred; i++) {
-    w->plen[i] = cycle_clocks(w, i, at, scls, sclk, limit) * (uint32_t)cyc;
-    at += w->plen[i];
-    if (at > limit) { w->tm = saved; return 0; }
-  }
-  const uint8_t op0 = entry ? 0 : (uint8_t)(key & 0xff);
-  if (at + (uint64_t)jump_clocks_max(w, op0, entry) * cyc > limit) { w->tm = saved; return 0; }
+  uint64_t at;
+  const unsigned k = cost_cycles(w, 0, now, scls, sclk, limit, &at);
+  w->step_start = now; w->cut_key = key; w->cut_extras = extras; w->cut_entry = (uint8_t)entry; w->cut_scls = scls; w->cut_sclk = sclk;
+  w->cut_op0 = entry ? 0 : (uint8_t)(key & 0xff);
+  w->cur_op = w->cut_op0; w->cur_ibefore = (uint8_t)c->i;
+  return run_cycles(w, limit, k, at, 0, &saved);
+}
+
+/* Run the instruction in flight (w->cut_*, pred) with its cycles `from`..k-1 carried out now: `k` cycles of the list (counted from the instruction's start) end by `limit`, `at` = where
+ * the k-th ends; `from` = the cycles already carried out and published (0: a new instruction). All k = npred: the instruction is made whole and its end work done. 0 < k < npred, the row
+ * sa1_catchup_edge cutting at cycle edges: the opcode runs on the cut bus (the accesses of cycles from..k-1 are made at their clocks, the bus jumps out at cycle k), the registers go back to the
+ * instruction's start, the cycles from..k-1 are published as a prefix; the next catch-up resumes (the opcode run again from the start registers, the accesses of cycles 0..from-1 replayed).
+ * Returns 1 when cycles were carried out, 0 when none fits (the timing state back to `saved`). */
+static int run_cycles(CoreSa1 *w, uint64_t limit, unsigned k, uint64_t at, unsigned from, const CoreSa1Timing *saved) {
+  Sa1 *sa1 = w->sa1;
+  Interp816 *c = w->cpu;
+  const uint64_t now = core_log_clock(&w->log), cyc = w->mpc;
+  const int entry = w->cut_entry;
+  const uint8_t op0 = w->cut_op0;
+  const uint32_t key = w->cut_key; const unsigned extras = w->cut_extras;
+  const unsigned n = w->npred;
+  /* the last cycle with the jump's extra clocks past the list (known only after it runs) must end by the limit too, else it waits */
+  if (k == n && n > 0 && at + (uint64_t)jump_clocks_max(w, op0, entry) * cyc > limit) k = n - 1;
+  if (k <= from || (k < n && !w->cut_ok)) { w->tm = *saved; return 0; }
   /* 2. run it on the recording bus; every access at its clock */
   const int i_before = c->i;
   const uint32_t pc0 = ((uint32_t)c->k << 16) | c->pc;
-  w->step_start = now; w->rec.n = 0; w->unrecorded = 0; w->stepping = 1; w->early_poll = -1; w->cur_op = entry ? 0 : (uint8_t)(key & 0xff); w->cur_ibefore = (uint8_t)i_before;
-  interp816_runOpcode(c);
+  w->rec.n = 0; w->unrecorded = 0; w->stepping = 1; w->early_poll = -1;
+  int cut = 0;
+  if (k < n || from) {
+    Interp816 start = *c;
+    w->rec.mode = (uint8_t)((k < n ? CORE_DEV_REC_CUT : 0) | (from ? CORE_DEV_REC_REPLAY : 0)); w->rec.cut = k; w->rec.replay = from;
+    cut = core_dev_rec_run_cut(&w->rec, run_opcode, c);
+    if (cut) *c = start;   /* the registers as the instruction began: the resume runs it from there */
+    else if (k < n) { for (unsigned i = k; i < n; i++) w->plen[i] = (uint32_t)cyc; k = n; }   /* the opcode ended before the cut: the prediction was wrong, reported below */
+  } else interp816_runOpcode(c);
   w->stepping = 0;
+  if (cut) {
+    if (!core_dev_rec_matches(&w->rec, w->pred, k)) {
+      w->mismatches++;
+      const unsigned d = core_dev_rec_first_diff(&w->rec, w->pred, k);
+      char m[224];
+      snprintf(m, sizeof m, "SA-1: the accesses of the cut instruction at %06x differ from its prediction (%u recorded, cut at %u; cycle %u: recorded %u/%06x, predicted %u/%06x)",
+               pc0, w->rec.n, k, d, d < w->rec.n ? w->rec.cyc[d].type : 0u, d < w->rec.n ? w->rec.cyc[d].addr : 0u, d < k ? w->pred[d].type : 0u, d < k ? w->pred[d].addr : 0u);
+      core_fail(m);
+    }
+    publish_range(w, QM_UNIT_INSN, QM_SHAPE_INSN, key, extras, from, k);
+    const uint64_t end = core_log_clock(&w->log);
+    sa1_dev_timer_advance(sa1, (uint32_t)(end - now));
+    sa1_dev_set_clock(sa1, end);
+    w->cut_k = k;
+    w->cuts++;
+    return 1;
+  }
   int ok;
   if (!entry && (op0 == 0xcb || op0 == 0xdb)) {
     /* WAI / STP: the behavior model's list (fpga FIII, mesence F / FI, bsnes FII) is the table's; interp816 makes the bsnes idles. Their accesses (the fetch) must
@@ -494,25 +567,23 @@ static int step(CoreSa1 *w, uint64_t limit) {
   }
   if (!ok) {
     w->mismatches++;
-    const unsigned k = core_dev_rec_first_diff(&w->rec, w->pred, w->npred);
+    const unsigned d = core_dev_rec_first_diff(&w->rec, w->pred, w->npred);
     char m[224];
     snprintf(m, sizeof m, "SA-1: the accesses of the instruction at %06x differ from its prediction (%u recorded, %u predicted; cycle %u: recorded %u/%06x, predicted %u/%06x)",
-             pc0, w->rec.n, w->npred, k, k < w->rec.n ? w->rec.cyc[k].type : 0u, k < w->rec.n ? w->rec.cyc[k].addr : 0u, k < w->npred ? w->pred[k].type : 0u, k < w->npred ? w->pred[k].addr : 0u);
+             pc0, w->rec.n, w->npred, d, d < w->rec.n ? w->rec.cyc[d].type : 0u, d < w->rec.n ? w->rec.cyc[d].addr : 0u, d < w->npred ? w->pred[d].type : 0u, d < w->npred ? w->pred[d].addr : 0u);
     core_fail(m);
   }
   const uint32_t pc = ((uint32_t)c->k << 16) | c->pc;
   const int taken = !entry && is_branch(op0) && (op0 == 0x82 || (extras & S65_X_TAKEN));
-  if (w->npred) w->plen[w->npred - 1] += jump_clocks(w, op0, entry, taken, pc, at, scls) * (uint32_t)cyc;
-  const uint64_t last_start = access_start(w, w->npred ? w->npred - 1 : 0);
+  if (w->npred) w->plen[w->npred - 1] += jump_clocks(w, op0, entry, taken, pc, at, w->cut_scls) * (uint32_t)cyc;
   /* 3. the poll at the last cycle's start, with the I flag from before SEI CLI PLP REP SEP change it; an entry does not poll */
   if (entry) { w->pending = 0; w->polled = 1; }
   else {
     w->pending = w->early_poll >= 0 ? (uint8_t)w->early_poll : sa1_dev_poll(sa1, samples_i_before(op0) ? i_before : c->i);
     w->polled = 1;
   }
-  (void)last_start;
-  /* 4. publish; the timer runs the instruction's clocks; the count */
-  publish(w, QM_UNIT_INSN, QM_SHAPE_INSN, key, extras);
+  /* 4. publish; the timer runs the clocks; the count */
+  publish_range(w, QM_UNIT_INSN, QM_SHAPE_INSN, key, extras, from, n);
   const uint64_t end = core_log_clock(&w->log);
   sa1_dev_timer_advance(sa1, (uint32_t)(end - now));
   sa1_dev_set_vector_kind(sa1, 0);
@@ -520,6 +591,7 @@ static int step(CoreSa1 *w, uint64_t limit) {
   sa1_dev_count_instruction(sa1, pc0);
   w->instructions++;
   w->in_entry = 0;
+  w->cut_k = 0;
   return 1;
 }
 
@@ -593,7 +665,7 @@ uint64_t core_sa1_catch_up(CoreSa1 *w, uint64_t target) {
   return end;
 }
 
-static void op_reset(QmParticipant *p) { CoreSa1 *w = (CoreSa1 *)p; sa1_reset(w->sa1); w->pending = 0; w->polled = 0; w->pre_time = 0; w->release_at = 0; memset(&w->tm, 0, sizeof w->tm); }
+static void op_reset(QmParticipant *p) { CoreSa1 *w = (CoreSa1 *)p; sa1_reset(w->sa1); w->pending = 0; w->polled = 0; w->pre_time = 0; w->release_at = 0; w->cut_k = 0; w->in_entry = 0; memset(&w->tm, 0, sizeof w->tm); }
 /* The leaf's state is in the cart's block (the board saves the cart: cart_saveload -> sa1_saveload); here the wrapper's own: the step's poll, the
  * timing state, the S-CPU's cycles the SA-1 has not passed yet (the cursor restarts at the S-CPU's restored log end), the posting clock, and what
  * the behavior variant keeps (sa1_dev_saveload). */
@@ -605,6 +677,14 @@ static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) {
   sli->func(sli, &w->last_addr, sizeof w->last_addr); sli->func(sli, &w->posted, sizeof w->posted); sli->func(sli, &w->fed, sizeof w->fed);
   sli->func(sli, &w->release_at, sizeof w->release_at);
   sli->func(sli, &w->sc_mar, sizeof w->sc_mar);
+  /* the instruction a catch-up cut (cut_k > 0): what its resume needs */
+  sli->func(sli, &w->cut_k, sizeof w->cut_k);
+  if (w->cut_k) {
+    sli->func(sli, &w->npred, sizeof w->npred); sli->func(sli, w->pred, sizeof w->pred); sli->func(sli, w->plen, sizeof w->plen); sli->func(sli, w->rec.val, sizeof w->rec.val);
+    sli->func(sli, &w->step_start, sizeof w->step_start); sli->func(sli, &w->cut_key, sizeof w->cut_key); sli->func(sli, &w->cut_extras, sizeof w->cut_extras);
+    sli->func(sli, &w->cut_entry, sizeof w->cut_entry); sli->func(sli, &w->cut_op0, sizeof w->cut_op0); sli->func(sli, &w->cut_scls, sizeof w->cut_scls); sli->func(sli, &w->cut_sclk, sizeof w->cut_sclk);
+    sli->func(sli, &w->in_entry, sizeof w->in_entry); sli->func(sli, &w->cur_op, sizeof w->cur_op); sli->func(sli, &w->cur_ibefore, sizeof w->cur_ibefore);
+  }
   uint32_t n = w->nsc;
   sli->func(sli, &n, sizeof n);
   if (n > CORE_SA1_SCYC) { core_fail("SA-1: a state with more S-CPU cycles than the wrapper holds"); n = 0; }
@@ -659,6 +739,7 @@ int core_sa1_init_pair(CoreSa1 *w, Sa1 *sa1, CoreLog *cpu_log, const ShapeModel 
   sa1_dev_set_hcr_at_read(sa1, shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_hcr_at_read);
   sa1_dev_set_vector_override_bank0_only(sa1, shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_vector_override_bank0_only);
   w->poll_last = shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_irq_poll_at_last_cycle;
+  w->cut_ok = shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_catchup_edge == SA1_EDGE_CYCLE_BEFORE;
   sa1_dev_set_iram_protect(sa1, shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_iram_protect);   /* the behavior axis' model's rule */
   w->cpu = sa1_dev_cpu(sa1);
   w->io = (CoreBus){ sa1, io_read, io_write, NULL };

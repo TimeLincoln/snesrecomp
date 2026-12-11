@@ -99,7 +99,7 @@ int main(void) {
       seen[c]++;
     }
   }
-  static const char *const k_structural[] = { "sa1_sync_points", "mosaic_counter", "sa1_cut_write", "sa1_cut_read_ahead", "sa1_cut_irq_poll", "sa1_cut_entry" };   /* cases no row names */
+  static const char *const k_structural[] = { "sa1_sync_points", "mosaic_counter", "sa1_cut_read_ahead", "sa1_cut_irq_poll", "sa1_cut_entry" };   /* cases no row names */
   for (unsigned c = 0; c < NCASES; c++) {
     unsigned st = 0;
     for (unsigned j = 0; j < sizeof k_structural / sizeof k_structural[0]; j++) st += !strcmp(k_cases[c].probe, k_structural[j]);
