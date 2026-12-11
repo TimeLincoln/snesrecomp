@@ -55,12 +55,8 @@ static inline __attribute__((always_inline)) void apu_native_loop(Apu *apu, cons
       if (apu->spc->pc > g_spc_pc_max_seen)
         g_spc_pc_max_seen = apu->spc->pc;
 #endif
-      if (general) {
-        apu->cpuCyclesLeft = (uint8_t)spc_runOpcodeGeneral(apu->spc);
-        if (!APU_GENERAL(apu)) return;
-      } else {
-        apu->cpuCyclesLeft = (uint8_t)spc_runOpcodeFast(apu->spc);
-      }
+      apu->cpuCyclesLeft = (uint8_t)apu_startOpcode(apu, general);
+      if (general && !APU_GENERAL(apu)) return;
     }
     uint32_t span = apu->cpuCyclesLeft;
     if (!per_clock) {

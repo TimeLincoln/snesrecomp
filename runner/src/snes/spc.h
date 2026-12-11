@@ -32,7 +32,7 @@ struct Spc {
   // stopping
   bool stopped;
   // internal use
-  uint8_t cyclesUsed; // indicates how many cycles an opcode used
+  uint8_t cyclesUsed; // the cycles the opcode was charged: set by the cost owner after the run (apu.c apu_chargeOpcode); the leaf charges no time
   /* Access timing (saved with the remaining opcode clocks). The core runs an opcode
    * at its first clock; busIdx numbers its bus accesses so a port access can
    * be placed on its own cycle (apu.c: port lookahead and hold). */
@@ -54,23 +54,28 @@ struct Spc {
   /* With wait states selected and the execution model's apu_wait_scaled: the SPC cycle (from the opcode's first) the access in progress lands on as a write or
    * a $F3 access (the last cycle of its wait) and as a $F4-$F7 read (the middle of its wait). Host scratch, not serialized (apu.c apu_writeOff / apu_readOff). */
   uint16_t writeOff, readOff;
+  /* What the behavior reports for the cost owner (not serialized): the last opcode's branch was taken; it did not run (the core is stopped). */
+  bool taken, skipped;
+  /* The bus owner: the hardware step (from the opcode's first) the access `idx` of the running opcode lands on, called before every access. apu.c apu_busAccess is
+   * the default (the cost table's steps, the wait-state accounting); the new core's wrapper (core_apu.c) wraps it and records the access. Host state, not serialized. */
+  uint8_t (*access)(Spc* spc, uint8_t idx, uint16_t adr, int write);
 };
 
 Spc* spc_init(Apu* apu);
 void spc_free(Spc* spc);
 void spc_reset(Spc* spc);
-/* Run one opcode, choosing the variant from TEST (apu.h pad[0]): for single steps. The run loops in apu.c and
- * apu_native.inc choose once and call the variant functions below. */
-int spc_runOpcode(Spc* spc);
+/* Run one opcode's behavior, choosing the variant from TEST (apu.h pad[0]): for single steps. The run loops in apu.c and
+ * apu_native.inc choose once and call the variant functions below. The leaf charges no time: apu.c apu_chargeOpcode gives the opcode's cycles
+ * from the cost table (shapes/spc_cost.h) and the outcome the leaf reports (Spc.taken, Spc.skipped). */
+void spc_runOpcode(Spc* spc);
 /* The variant for TEST at its power-on value (pad[0] == 0 at the call): no wait-state or probe tests per access and none
- * at the end. A TEST write inside it makes apu_cpuWrite end the loop that called it (apu.h inFastLoop) and the cost
- * returned is the general one. */
-int spc_runOpcodeFast(Spc* spc);
+ * at the end. A TEST write inside it makes apu_cpuWrite end the loop that called it (apu.h inFastLoop). */
+void spc_runOpcodeFast(Spc* spc);
 /* The general variant, for any TEST value. */
-int spc_runOpcodeGeneral(Spc* spc);
-/* Dry-run the next opcode without side effects: the last cycle (from the
- * opcode's first) on which it reads or writes $F4-$F7, or -1 if it does not. */
-int spc_probePortCycle(Spc* spc);
+void spc_runOpcodeGeneral(Spc* spc);
+/* Dry-run the next opcode without side effects: the last cycle (from the opcode's first) on which it reads or writes $F4-$F7, or -1 if it does not
+ * (uncapped: the owner caps it by the opcode's steps, with *op and *taken). */
+int spc_probePortCycle(Spc* spc, uint8_t *op, bool *taken);
 void spc_saveload(Spc *spc, SaveLoadInfo *sli);
 
 #endif

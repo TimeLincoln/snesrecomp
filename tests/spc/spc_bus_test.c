@@ -98,7 +98,8 @@ int main(void)
         const BusCase *c = &kBus[i];
         setup(apu, c->op, c->var);
         g_n = 0; g_logOn = 1;
-        const int cycles = spc_runOpcode(apu->spc);
+        spc_runOpcode(apu->spc);
+        const int cycles = (int)apu_chargeOpcode(apu);   /* the leaf charges nothing: the cost table's steps for the opcode and its outcome */
         g_logOn = 0;
         char g_log[256];
         format(g_log, sizeof g_log);

@@ -49,7 +49,7 @@ void spc_shape_probe_setup(Apu *apu, uint8_t opcode, uint64_t *rng) {
 
 int spc_shape_probe_run(Apu *apu, int general, SpcProbeLog *log) {
   log->n = 0; g_log = log;
-  const int cycles = general ? spc_runOpcodeGeneral(apu->spc) : spc_runOpcodeFast(apu->spc);
+  const int cycles = (int)apu_stepOpcode(apu, general != 0);   /* the leaf's behavior, then the cost table's steps (apu.c apu_chargeOpcode) */
   g_log = NULL;
   return cycles;
 }

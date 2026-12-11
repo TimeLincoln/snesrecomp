@@ -108,6 +108,11 @@ struct Apu {
   /* The same for the per-clock S-DSP (dsp_clock.c), stepped to a $F3 access's cycle. */
   uint8_t dspAhead;
   ApuPortPub pub;
+  /* The cost table's wait-state steps (apu_cycleCost): SPC cycles and timer ticks of a bus step by wait state; set by apu_init from spc_cost.h, by the wrapper from the engine's apu.events rows. Configuration, not state. */
+  uint8_t waitLen[4], waitTicks[4];
+  /* The opcode start of the run loops: NULL, the leaf then the cost owner; else the wrapper's (core_apu.c), which gives the opcode's cycles. Host state. */
+  unsigned (*startHook)(void *ctx, bool general);
+  void *startCtx;
 };
 
 /*
@@ -179,6 +184,15 @@ static inline void apu_setOpCost(Apu* apu, unsigned cost, unsigned ticks) {
   apu->pad[3] = 0;
 }
 void apu_saveload(Apu *apu, SaveLoadInfo *sli);
+/* The opcode's time (the leaf, spc.c, charges none): the bus owner of the leaf's accesses (the cost table's step of each, the wait-state accounting), the opcode's cycles from
+ * the cost table after the leaf ran (apu_chargeOpcode), and the two together for one opcode (apu_stepOpcode; `general` the variant). apu_holdOpcode: the opcode about to start
+ * has a port access past holdTarget (access-exact port timing). apu_drainPortQueue: the CPU writes due by portClock. */
+uint8_t apu_busAccess(Spc* spc, uint8_t idx, uint16_t adr, int write);
+void apu_runLeaf(Apu* apu, bool general);
+unsigned apu_chargeOpcode(Apu* apu);
+unsigned apu_stepOpcode(Apu* apu, bool general);
+bool apu_holdOpcode(Apu* apu);
+void apu_drainPortQueue(Apu* apu);
 
 /* Immediate visibility is reserved for boot and synchronous protocol code
  * which advances the SPC itself. Caller holds RtlApuLock. */
