@@ -101,7 +101,7 @@ static void run_test(Test *t) {
   tm += 200; advance(fx, tm, r);
   for (int i = 0; i < 16; i++) r->regs[i] = rv(fx, i);
   r->sfr = fx->sfr; r->pbr = fx->pbr; r->cbr = fx->cbr; r->colr = fx->colr; r->romdr = fx->romdr;
-  if (fx->ramcl) step_clocks(fx, fx->ramcl);
+  if (fx->ramcl) step_clocks(fx, SFX_K_WAIT, fx->ramcl);
   memcpy(r->mem, ramb, sizeof r->mem);
   superfx_destroy(fx);
 }

@@ -217,7 +217,7 @@ int core_scpu_cycles_valid(const CoreScpu *c, uint32_t key, unsigned extras, con
 int core_scpu_samples_i_before(unsigned op) { return op == 0x78 || op == 0x58 || op == 0x28 || op == 0xc2 || op == 0xe2; }
 void core_scpu_irq_sample_start(CoreScpu *c, uint32_t key, int irq_open_start, uint32_t next_pc24) {
   Interp816 *cpu = c->cpu;
-  if (irq_open_start < 0 || ((key >> 11) & 7) != S65_CLS_INSN || !core_scpu_samples_i_before(key & 0xff) || !cpu->irqWanted) return;
+  if (irq_open_start < 0 || ((key >> 11) & 7) != S65_CLS_INSN || !core_scpu_samples_i_before(key & 0xff) || !(cpu->irqWanted || c->chip_peek)) return;
   cpu->irqSample = ((uint32_t)(irq_open_start ? 1 : 2) << 24) | (next_pc24 & 0xffffffu);
 }
 
@@ -264,6 +264,7 @@ static int retarget_variant(CoreScpu *c) {
   c->last_extras = extras; c->prev_cycle_len = len[n - 1]; c->variant = 1;
   return 1;
 }
+static uint64_t chip_line_limit_of(const CoreScpu *c, int prepared);
 typedef struct IdleCtx { CoreSched *s; CoreScpu *c; int failed; } IdleCtx;
 static int idle_pending_taken(const IdleCtx *x, QmUnit *u, const QmEvent *ev) {
   const QmKind k = qm_kind(&ev->base);
@@ -275,6 +276,7 @@ static int idle_pending_taken(const IdleCtx *x, QmUnit *u, const QmEvent *ev) {
 static void idle_choose(void *ctx, QmUnit *u, QmEvent *const *held, unsigned nheld) {
   IdleCtx *x = ctx;
   int take = 0;
+  if (x->c->chip_peek && x->c->idle_irq_open && shape_model_idle_reads_pc(x->c->model, QM_EVENT_IRQ)) take = qm_unit_interrupt_taken(u, QM_EVENT_IRQ, x->c->chip_peek_due);   /* the chip's line at this instruction's own poll */
   for (unsigned i = 0; i < x->s->npend && !take; i++) take = idle_pending_taken(x, u, x->s->pend[i]);
   for (unsigned i = 0; i < nheld && !take; i++) take = idle_pending_taken(x, u, held[i]);
   if (take && !retarget_variant(x->c)) { x->failed = 1; core_fail("S-CPU: the idleIRQ variant does not match the shape table entry"); }
@@ -286,6 +288,12 @@ static void idle_choose(void *ctx, QmUnit *u, QmEvent *const *held, unsigned nhe
  * takes the slow path's end rule, the same landing as a member end inside a block. */
 uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c) {
   QmUnit *u = &c->unit.insn.unit;
+  c->chip_peek = 0;
+  if (c->chip_line_peek && c->idle_armed) {   /* the chip's line as this instruction's last-cycle poll sees it: decides the idleIRQ variant */
+    const uint64_t lim = chip_line_limit_of(c, 1);
+    uint64_t due = 0;
+    if (lim != UINT64_MAX && c->chip_line_peek(c->chip_line_ctx, lim, &due)) { c->chip_peek = 1; c->chip_peek_due = due; }
+  }
   if (qm_unit_end(u) < s->next) {   /* an event due at the end itself may be served by the unit's end row: core_publish_unit decides */
     QmSink sink = core_log_sink(m->log);
     qm_unit_resume(u, &sink);
@@ -601,9 +609,32 @@ static void wai_after(CoreScpu *c, int wanted_before, size_t first) {
 /* chip_irq_at_sync (execution model): the S-CPU's poll for a coprocessor's line before the last cycle of the instruction that ended at the log clock sees what the chip has made by the last
  * synchronization before that cycle (bsnes cpu/timing.cpp step<N,1>: a read synchronizes N-4 clocks into its cycle, a write at its end, an idle cycle not at all), strictly: a chip write ending
  * at that clock is made after the S-CPU's step. The entries delivered at the service end with the clock before it; UINT64_MAX: no limit (the row off, or no instruction to take it from). */
-static uint64_t chip_line_limit(const CoreScpu *c) {
+static int entry_is_halt(const QmEntry *e) { return (e->kind >= QM_UNIT_DMA_FIRST && e->kind <= QM_UNIT_DMA_LAST) || (e->kind >= QM_EVENT_HALT_HDMA && e->kind <= QM_EVENT_HALT_LAST); }
+static uint64_t chip_line_sync_limit(const CoreScpu *c, uint64_t *poll, int prepared) {
   if (!shape_model_scpu(shape65_behavior(c->table))->chip_irq_at_sync || c->unit.ncyc < 2 || c->unit.ncyc > CORE_SCPU_MAX_CYCLES) return UINT64_MAX;
-  uint64_t t = core_log_clock(&c->log) - c->unit.cyc[c->unit.ncyc - 1].len;   /* the start of the last cycle */
+  /* Halts (an HDMA/DMA/refresh) placed at the instruction's end, or at the start of its last cycle, run in a bus step after the poll (bsnes read(): lastCycle() before
+   * dmaEdge(); the halt after the last access follows it): the poll's clock is the end of the cycle before them. */
+  uint64_t end = core_log_clock(&c->log);
+  if (prepared) { end += c->unit.insn.unit.base.length; }   /* the unit made and not yet published: its end if no halt lands in it */
+  else for (size_t i = c->log.count; i-- > 0; ) {
+    const QmEntry *e = &c->log.e[i];
+    if (entry_is_halt(e) && e->start + e->length == end) { end = e->start; continue; }
+    break;
+  }
+  uint64_t t = end - c->unit.cyc[c->unit.ncyc - 1].len;   /* the start of the last cycle */
+  {   /* a halt inside the instruction (a refresh) that landed at the start of the last cycle or after it runs in that cycle's bus step, after the poll */
+    uint64_t boff = 0;
+    for (unsigned i = 0; i + 1 < c->unit.ncyc; i++) boff += c->unit.cyc[i].len;
+    const QmUnit *u = &c->unit.insn.unit;
+    for (unsigned k = 0; !prepared && k < u->nin; k++) if (u->in_at[k] >= boff && t >= u->in_len[k]) t -= u->in_len[k];
+  }
+  *poll = t;
+  for (size_t i = c->log.count; !prepared && i-- > 0; ) {
+    const QmEntry *e = &c->log.e[i];
+    if (entry_is_halt(e) && e->start + e->length == t) { t = e->start; continue; }
+    if (e->start >= t) continue;
+    break;
+  }
   for (unsigned i = c->unit.ncyc - 1; i-- > 0; ) {   /* the cycles before it, latest first: the end of the first one that synchronizes */
     const uint8_t ty = c->unit.cyc[i].type;
     if (ty == CORE_ACC_READ) return t >= 5 ? t - 5 : 0;   /* its sync is 4 clocks before its end; an entry ending there is not seen */
@@ -612,6 +643,18 @@ static uint64_t chip_line_limit(const CoreScpu *c) {
   }
   return t >= 1 ? t - 1 : 0;   /* none: the instruction's start */
 }
+
+/* A chip that is also synchronized at every scanline start (CPU::scanline, hcounter 0) made what it makes by that start: a start between the last bus synchronization and the poll moves the limit up to it (strictly, as above). */
+static uint64_t chip_line_limit_of(const CoreScpu *c, int prepared) {
+  uint64_t poll = 0;
+  uint64_t lim = chip_line_sync_limit(c, &poll, prepared);
+  if (lim != UINT64_MAX && c->chip_line_at) {
+    const uint64_t l = c->chip_line_at(c->chip_line_ctx, poll);
+    if (l >= 1 && l <= poll && l - 1 > lim) lim = l - 1;
+  }
+  return lim;
+}
+static uint64_t chip_line_limit(const CoreScpu *c) { return chip_line_limit_of(c, 0); }
 
 /* ---- one step ---- */
 uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {

@@ -57,7 +57,7 @@ SFX_BEH void SFX_V(io_reg_write)(SuperFx *f, uint16_t a, uint8_t v) {
   f->r[n].data = (uint16_t)(((unsigned)v << 8) | f->mes.latch);
   if (n == 14) { if (f->fpga) f->r[14].modified = false; else update_rom_buffer(f); }
   else if (a == 0x301f) {
-    if (f->fpga) f->clock_credit -= f->clsr ? 2 : 3;   /* fpga timing: SFR.G rises 3 clocks (2 at CLSR=1) after the strobe */
+    if (f->fpga) sfx_debit(f, SFX_K_START, SFX_L(f, SFX_K_START, f->clsr ? 2 : 3));   /* fpga timing: SFR.G rises 3 clocks (2 at CLSR=1) after the strobe */
     f->ws_last_task = rv(f, 15);
     f->sfr |= SFR_G;
   }
@@ -98,7 +98,7 @@ SFX_BEH void SFX_V(sync_loop)(SuperFx *f) {
     if (!(f->sfr & SFR_G) || f->mes.wait_rom || f->mes.wait_ram) {
       while (f->clock_credit > 0) {
         const unsigned n = f->clock_credit > (int64_t)0x7fffffff ? 0x7fffffffu : (unsigned)f->clock_credit;
-        if (fpga) step_clocks_fpga_mes(f, n); else step_clocks_bsnes_mes(f, n);
+        if (fpga) step_clocks_fpga_mes(f, SFX_K_IDLE, n); else step_clocks_bsnes_mes(f, SFX_K_IDLE, n);
       }
       break;
     }

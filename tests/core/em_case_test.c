@@ -47,6 +47,8 @@ static const struct { const char *probe, *rom, *golden; unsigned fields; const c
   { "sa1_dma_line", "tests/core/em_cases/sa1_dma_line/probe.sfc", "tests/core/em_cases/sa1_dma_line/golden.dig", 8, NULL },   /* structural: no row (the line synchronization inside a DMA's first steps) */
   { "sa1_hcr_read", "tests/core/em_cases/sa1_hcr_read/probe.sfc", "tests/core/em_cases/sa1_hcr_read/golden.dig", 4, NULL },   /* structural: the row sa1_hcr_at_read has no case of its own (backlog) */
   { "sa1_bwram_banks", "tests/core/em_cases/sa1_bwram_banks/probe.sfc", "tests/core/em_cases/sa1_bwram_banks/golden.dig", 6, NULL },
+  { "gsu_step_cut", "tests/core/em_cases/gsu_step_cut/probe.sfc", "tests/core/em_cases/gsu_step_cut/golden.dig", 12, NULL },   /* row gsu_catchup_edge (dev_gsu.h) */
+  { "gsu_irq_poll", "tests/core/em_cases/gsu_irq_poll/probe.sfc", "tests/core/em_cases/gsu_irq_poll/golden.dig", 12, NULL },   /* rows gsu_line_sync, gsu_line_at_poll (dev_gsu.h) */
   { "sa1_reset_regs", "tests/core/em_cases/sa1_reset_regs/probe.sfc", "tests/core/em_cases/sa1_reset_regs/golden.dig", 6, NULL },
   { "port_none", "tests/core/em_cases/port_none/probe.sfc", "tests/core/em_cases/port_none/golden.dig", 8, "tests/core/em_cases/port_none/input.txt" },
   { "port_post16", "tests/core/em_cases/port_post16/probe.sfc", "tests/core/em_cases/port_post16/golden.dig", 8, "tests/core/em_cases/port_post16/input.txt" },
@@ -103,8 +105,8 @@ static void run_case(unsigned i) {
 
 int main(void) {
   unsigned seen[NCASES] = { 0 };
-  static const EmDevice devs[7] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_PORT };
-  for (unsigned d = 0; d < 7; d++) {
+  static const EmDevice devs[8] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_PORT, EM_DEV_SFX };
+  for (unsigned d = 0; d < 8; d++) {
     const EmModelDev *md = em_model_device(devs[d]);
     for (unsigned i = 0; md && i < md->nrows; i++) {
       const EmRowDef *row = &md->rows[i];
@@ -121,7 +123,7 @@ int main(void) {
   for (unsigned c = 0; c < NCASES; c++) {
     unsigned st = 0;
     for (unsigned j = 0; j < sizeof k_structural / sizeof k_structural[0]; j++) st += !strcmp(k_cases[c].probe, k_structural[j]);
-    CHECK(seen[c] == 1 || (seen[c] == 0 && st));
+    CHECK(seen[c] >= 1 || (seen[c] == 0 && st));   /* a case is named by a row; one case may serve rows of one mechanism (gsu_irq_poll: gsu_line_sync, gsu_line_at_poll) */
     run_case(c);
   }
   if (g_fail) { fprintf(stderr, "em_case_test: %d failures\n", g_fail); return 1; }

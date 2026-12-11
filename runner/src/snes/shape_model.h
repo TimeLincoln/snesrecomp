@@ -208,6 +208,9 @@ typedef struct ShapeScpuPoints {
   uint8_t dma_sets_mar; const char *dma_sets_mar_source;
   /* a DMA / HDMA halt landing while the S-CPU waits (WAI, STP): 1 = its tail rounds to the wait cycle's length (bsnes cpu/timing.cpp:178-181, clockCount of instructionWait's idle()); 0 = to the instruction fetch at the PC */
   uint8_t dma_preempts_wait_cycle; const char *dma_preempts_wait_cycle_source;
+  /* the Super FX's interrupt line (dev_gsu.h): gsu_line_sync 1 = the S-CPU's poll sees it up to the start of the scanline holding the poll (bsnes CPU::scanline synchronizes the chip); gsu_line_at_poll 1 = the line at an instruction's own poll decides its idleIRQ variant and I sample; 0 = not (held for the other engines) */
+  uint8_t gsu_line_sync; const char *gsu_line_sync_source;
+  uint8_t gsu_line_at_poll; const char *gsu_line_at_poll_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {
