@@ -44,6 +44,7 @@ void msu1_save_state(uint8_t out[MSU1_STATE_SIZE]) { memset(out, 0, MSU1_STATE_S
 bool msu1_load_state(const uint8_t *state, size_t size) { (void)state; (void)size; return false; }
 void msu1_state_absent(void) {}
 void SnesReplaySessionStateLoaded(void) {}
+void apu_echoUpdate(Apu *apu) { (void)apu; }
 
 void RtlApuLock(void) { ++locks; }
 void RtlApuUnlock(void) {
