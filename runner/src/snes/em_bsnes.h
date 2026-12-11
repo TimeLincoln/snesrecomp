@@ -128,6 +128,13 @@ static const DevEmRule em_scpu_rules_bsnes[] = {
     "bsnes v115 cpu/timing.cpp:76-85 sets hdmaPending at the step end where hcounter >= position and cpu/timing.cpp:161-193 dmaEdge serves it from the second cycle start after, both from the S-CPU cycle sequence alone: how the SA-1 synchronization splits the publication of an instruction does not enter; gate ooooo field 239; inventory SCPU-07 / SA1-14"),
   EM_RULE_VALUE(SCPU_R_PAD_DPAD_EXCLUSIVE, 1, "pad_dpad_exclusive",
     "bsnes v115 sfc/controller/gamepad/gamepad.cpp:11-30 Gamepad::data(): up & !down, down & !up, left & !right, right & !left (the D-pad physically prevents opposite directions); gate fzero field 1868"),
+  EM_RULE_VALUE(SCPU_R_CHIP_IRQ_AT_SYNC, 1, "chip_irq_at_sync",
+    "bsnes v115 sfc/cpu/timing.cpp:19-83 CPU::step<Clocks,Synchronize>: only the bus steps of a read (step<N-4,1> before the access, step<4,0> after) and of a write (step<N,1>) synchronize the coprocessors, an idle step "
+    "(memory.cpp:1-7 step<6,0>) does not; sfc/coprocessor/sa1/sa1.cpp:88-90 SA1::step (clock += 2 master; synchronizeCPU() hands over when clock >= 0) and sa1/memory.cpp:65-73 write(): step() then writeIOSA1, "
+    "so an SA-1 write ending at the synchronization time is made after it; sa1/io.cpp:115-124 ($2209) cpu.irq(1); sfc/cpu/irq.cpp:77-82,90-95 lastCycle() reads r.irq before the last cycle's bus step. The poll sees an SA-1 "
+    "write that ended strictly before the last synchronization (case sa1_line_sync; gate ooooo field 1973; inventory SCPU-29)"),
+  EM_RULE_VALUE(SCPU_R_LOROM_LOW_HALF, 0, "lorom_low_half",
+    "bsnes v115 target-bsnes/resource/system/boards.bml `board: LOROM` / `LOROM-RAM` (selected by heuristics/super-famicom.cpp:253,296-307 for a LoROM header; the `#A` variant only up to 2 MiB): ROM at 00-7d,80-ff:8000-ffff only, so $40-$7D / $C0-$FF:0000-7FFF is unmapped and reads open bus (the ROM above 2 MiB is not mirrored into the lower halves); gate celeste field 1612; inventory SCPU-34"),
   EM_RULE_ROWS(SCPU_R_JOY, &em_scpu_joy_bsnes, 1, sizeof(EmJoyRec), "joy",
     "bsnes v115 sfc/cpu/timing.cpp:6-9,15 (joypadEdge when counter.cpu & 255 == 0; counter.cpu counts from power, cpu.cpp:111), "
     ":103-109 (autoJoypadCounter = 0 at line 0), :204-274 joypadEdge (non-fast path, configuration fastJoypadPolling false): on lines "
@@ -244,6 +251,8 @@ static const DevEmRule em_apu_rules_bsnes[] = {
     "bsnes v115 smp/memory.cpp:12-35 read/write call wait(address) -> step() -> synchronizeDSP() (timing.cpp:9-40; dsp.cpp:8-16 main "
     "runs spc_dsp.run(1) per SPC cycle) before readIO/writeIO: a $F3 access sees the S-DSP after the clocks of its own cycle; probe "
     "refs/bsnes-probes/U9 (ENVX / ENDX transition times equal); inventory APU-14"),
+  EM_RULE_VALUE(APU_R_WAIT_SCALED, 1, "apu_wait_scaled",
+    "bsnes v115 smp/memory.cpp:11-35 read() / write(): wait(address) -> step(cycleWaitStates[w] >> half) (smp/timing.cpp:10-23, {2,4,10,20} clocks by TEST bits 4-7: external RAM bits 4-5, I/O $F0-$FF, the IPL ROM and idle cycles bits 6-7) precedes the access, so a port write lands at the end of its wait, a $F4-$F7 read (wait(address, 1) twice) at the middle of it, a $F3 access after it; every earlier cycle of the opcode has taken its own wait; case spc_test_write; gate test_speed field 11; inventory APU-05"),
   EM_RULE_VALUE(APU_R_ECHO_INT16, 1, "apu_echo_int16",
     "bsnes v115 dsp/SPC_DSP.cpp:683-690 echo_output: each product is cast to int16 before the sum; inventory APU-14"),
 };

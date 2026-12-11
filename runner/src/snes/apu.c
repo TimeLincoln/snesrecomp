@@ -105,6 +105,10 @@ static void apu_dspTo(Apu* apu, uint8_t k) {
   if (!dsp_perClock() || !apu_accessCycles()) return;
   while (apu->dspAhead < k + apu->dspLead) { dsp_clock(apu->dsp); apu->dspAhead++; }
 }
+/* The cycle of the running opcode an access lands on (SPC cycles from its first): its nominal hardware cycle, or with the execution model's apu_wait_scaled and
+ * wait states selected where the accumulated wait cost puts it (spc.c spc_accountAccess). */
+static inline unsigned apu_writeOff(const Apu* apu) { return apu->waitScaled && apu_waitStates(apu) ? apu->spc->writeOff : apu->spc->accessCycle; }
+static inline unsigned apu_readOff(const Apu* apu) { return apu->waitScaled && apu_waitStates(apu) ? apu->spc->readOff : apu->spc->accessCycle; }
 /* SNESRECOMP_PORT_LOG=1: every SPC access to $F4 on stderr, "[pl] S<R|W> <val> <spc cycle>". */
 int g_apu_port_log = -1;
 /* SNESRECOMP_DSP_LOG=1: every SPC access to $F3, "[pl] SD|SE <val> <spc cycle> <dsp reg>". */
@@ -114,7 +118,7 @@ static void apu_portLog(Apu* apu, char rw, uint8_t v, unsigned port) {
   if (g_apu_port_log < 0) g_apu_port_log = getenv("SNESRECOMP_PORT_LOG") != NULL;
   if (g_apu_port_log)
     fprintf(stderr, "[pl] S%c %02X %llu %04X %02X %u %u\n", rw, v,
-            (unsigned long long)(apu->portClock + apu->spc->accessCycle),
+            (unsigned long long)(apu->portClock + (rw == 'W' ? apu_writeOff(apu) : apu_readOff(apu))),
             apu->spc->opPc, apu->spc->op, apu->spc->accessCycle, port);
 }
 static int s_read_bias, s_write_bias;
@@ -134,7 +138,7 @@ static int apu_accessCycles(void) {
  * its port accesses lands after the clock the CPU has reached. */
 static bool apu_holdOpcode(Apu* apu) {
   if (!apu->holdActive) return false;
-  if (apu->portClock + 16u <= apu->holdTarget) return false;  /* fits whole */
+  if (apu->portClock + 16u <= apu->holdTarget && !(apu->waitScaled && apu_waitStates(apu))) return false;  /* fits whole (an opcode under wait states is longer) */
   int c = spc_probePortCycle(apu->spc);
   if (c < 0) return false;
   int bias = s_read_bias > s_write_bias ? s_read_bias : s_write_bias;
@@ -243,6 +247,7 @@ void apu_reset_model(Apu* apu, const ApuExecModel* m) {
   apu->f1Drain = m->f1_drain != 0;
   apu->timer2Quirk = m->timer2_quirk != 0;
   apu->dspLead = m->dsp_lead != 0;
+  apu->waitScaled = m->wait_scaled != 0;
   apu->dsp->echoCast16 = m->echo_int16 != 0;
 }
 
@@ -424,7 +429,7 @@ int apu_access_cycles_on(void) { return apu_accessCycles(); }
 static void apu_pubNote(Apu* apu, unsigned port, uint8_t val) {
   ApuPortPub *p = &apu->pub;
   const uint32_t i = p->count[port]++ % APU_PUB_DEPTH;
-  p->cycle[port][i] = apu->portClock + apu->spc->accessCycle;
+  p->cycle[port][i] = apu->portClock + apu_writeOff(apu);
   p->value[port][i] = val;
   const bool changed = val != apu->outPorts[port];
   p->last[port] = val;
@@ -613,6 +618,7 @@ static inline __attribute__((always_inline)) bool apu_cycle_impl(Apu* apu, const
   apu_drainPortQueue(apu);
   if(apu->cpuCyclesLeft == 0) {
     if (apu_holdOpcode(apu)) { apu->held = true; return false; }
+    if (__builtin_expect(apu->pad[1], 0) && !apu_waitStates(apu)) apu_setOpCost(apu, 0, 0);   /* the previous opcode ended the wait states: its cost fields end with it */
     { static long long lo = -2, hi = 0;
       if (lo == -2) { const char *e = getenv("SNESRECOMP_SPC_EXEC_LOG"); lo = -1; if (e) sscanf(e, "%lld-%lld", &lo, &hi); }
       if (lo >= 0 && (long long)apu->portClock >= lo && (long long)apu->portClock <= hi)
@@ -646,7 +652,7 @@ static inline __attribute__((always_inline)) bool apu_cycle_impl(Apu* apu, const
   }
 
   // handle timers
-  const uint32_t ticks = apu->pad[0] ? apu_opTicks(apu, 1) : 1;
+  const uint32_t ticks = (apu->pad[0] || apu->pad[1]) ? apu_opTicks(apu, 1) : 1;
   for(int i = 0; i < 3; i++) {
     if (!ticks) continue;
     if (apu->timerAhead[i]) { apu->timerAhead[i]--; continue; }
@@ -702,7 +708,7 @@ uint8_t apu_cpuRead(Apu* apu, uint16_t adr) {
       return apu->dspAdr;
     }
     case 0xf3: {
-      if (!apu->spc->dry) apu_dspTo(apu, apu->spc->accessCycle);
+      if (!apu->spc->dry) apu_dspTo(apu, apu_writeOff(apu));
       uint8_t v = dsp_read(apu->dsp, apu->dspAdr & 0x7f);
       if (apu_dspLog() && !apu->spc->dry)
         fprintf(stderr, "[pl] SD %02X %llu %02X\n", v,
@@ -713,8 +719,8 @@ uint8_t apu_cpuRead(Apu* apu, uint16_t adr) {
     case 0xf5:
     case 0xf6:
     case 0xf7: {
-      if (apu_accessCycles() && apu->spc->accessCycle) {
-        int64_t at = (int64_t)apu->portClock + apu->spc->accessCycle + s_read_bias;
+      if (apu_accessCycles() && apu_readOff(apu)) {
+        int64_t at = (int64_t)apu->portClock + apu_readOff(apu) + s_read_bias;
         if (at > (int64_t)apu->portClock) apu_drainPortQueueTo(apu, (uint64_t)at);
       }
       uint8_t v = apu->inPorts[adr - 0xf4];
@@ -810,7 +816,18 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
       apu_timersTo(apu, apu->spc->accessCycle);
       if (__builtin_expect(apu->inFastLoop, 0)) apu_leaveFastLoop(apu);
       const bool was = apu_timerGate(apu);
+      const bool waited = apu_waitSelected(apu);
       apu->pad[0] = (uint8_t)(val ^ APU_TEST_POWER);
+      /* An opcode that selects wait states in the middle of its run: its bus cycles so far, this write's own included, were taken at the
+       * old state (one SPC cycle and one timer tick each: bsnes smp/memory.cpp:30-35 wait(address) precedes the access) and were not accounted. */
+      if(!waited && apu_waitSelected(apu)) {
+        Spc* spc = apu->spc;
+        uint8_t cost, ticks;
+        apu_cycleCost(apu, NULL, &cost, &ticks);
+        memset(spc->cycTick, ticks, sizeof spc->cycTick);
+        for(unsigned c = 0; c < spc->busIdx && c < sizeof spc->cycTick; c++) spc->cycTick[c] = 1;
+        spc->costAcc = spc->tickAcc = spc->busIdx;
+      }
       apu_refreshReadSpecial(apu);
       if(!apu_waitSelected(apu)) apu_setOpCost(apu, 0, 0);  /* the 1:1 default: the running opcode's cost fields are cleared here */
       if(was && !apu_timerGate(apu))
@@ -828,8 +845,8 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
         }
         apu->timer[i].enabled = val & (1 << i);
       }
-      if ((val & 0x30) && apu->f1Drain && apu_accessCycles() && apu->spc->accessCycle && !apu->spc->dry)
-        apu_drainPortQueueTo(apu, apu->portClock + apu->spc->accessCycle);   /* the CPU writes landed by this write (the execution model's rule) */
+      if ((val & 0x30) && apu->f1Drain && apu_accessCycles() && apu_writeOff(apu) && !apu->spc->dry)
+        apu_drainPortQueueTo(apu, apu->portClock + apu_writeOff(apu));   /* the CPU writes landed by this write (the execution model's rule) */
       if(val & 0x10) {
         apu->inPorts[0] = 0;
         apu->inPorts[1] = 0;
@@ -850,7 +867,7 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
       if (apu_dspLog())
         fprintf(stderr, "[pl] SE %02X %llu %02X\n", val,
                 (unsigned long long)(apu->portClock + apu->spc->accessCycle), apu->dspAdr);
-      apu_dspTo(apu, apu->spc->accessCycle);
+      apu_dspTo(apu, apu_writeOff(apu));
       if(apu->dspAdr < 0x80) dsp_write(apu->dsp, apu->dspAdr, val);
       break;
     }

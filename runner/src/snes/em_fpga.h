@@ -104,6 +104,10 @@ static const DevEmRule em_scpu_rules_fpga[] = {
     "fpga: the age counts from the end of the published prefix (the board's current rule, held)"),
   EM_RULE_VALUE(SCPU_R_PAD_DPAD_EXCLUSIVE, 0, "pad_dpad_exclusive",
     "fpga: the pad word is read as pressed (opposite directions both; held)"),
+  EM_RULE_VALUE(SCPU_R_CHIP_IRQ_AT_SYNC, 0, "chip_irq_at_sync",
+    "fpga: the coprocessor's line is taken at the S-CPU's step boundary as the leaf does (held)"),
+  EM_RULE_VALUE(SCPU_R_LOROM_LOW_HALF, 1, "lorom_low_half",
+    "fpga: the ROM above 2 MiB is read in the lower halves of banks $40-$7D / $C0-$FF as a mirror of the upper half (the leaf's mapping, held)"),
   EM_RULE_ROWS(SCPU_R_JOY, &em_scpu_joy_fpga, 1, sizeof(EmJoyRec), "joy",
     "fpga (moved unchanged from the S-CPU event/unit tables, the old core's values): start = first clock >= vblank line + 3 at 128 mod "
     "256 (snes.c:snes_autojoy_start, MesenCE autoReadClockStart), busy 4352 (17 x 256) only when enabled, edges every 256 from start + "
@@ -199,6 +203,8 @@ static const DevEmRule em_apu_rules_fpga[] = {
   EM_RULE_VALUE(APU_R_DSP_LEAD, 0, "apu_dsp_lead",
     "fpga: the leaf's own (the S-DSP runs through the cycles before the access's own); held, not measured for this engine (inventory "
     "APU-14)"),
+  EM_RULE_VALUE(APU_R_WAIT_SCALED, 0, "apu_wait_scaled",
+    "fpga: an access lands at its nominal cycle number of the opcode whatever the wait states (the leaf's own, held)"),
   EM_RULE_VALUE(APU_R_ECHO_INT16, 0, "apu_echo_int16",
     "fpga: held (the leaf's own: no cast)"),
 };

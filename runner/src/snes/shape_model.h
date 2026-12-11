@@ -125,6 +125,9 @@ typedef struct ShapeScpuPoints {
   uint8_t halt_age_from_due; const char *halt_age_from_due_source;
   /* a standard pad reads two opposite D-pad directions pressed together as both released (bsnes sfc/controller/gamepad/gamepad.cpp:11-30); 0 = as pressed */
   uint8_t pad_dpad_exclusive; const char *pad_dpad_exclusive_source;
+  /* the ROM of a LoROM board larger than 2 MiB is also read in the lower halves of banks $40-$7D / $C0-$FF (a mirror of the upper half); 0 = unmapped, open bus (bsnes boards.bml LOROM) */
+  uint8_t lorom_low_half; const char *lorom_low_half_source;
+  uint8_t chip_irq_at_sync; const char *chip_irq_at_sync_source;
   /* inidisp_oam_reset: a $2100 write (CPU or DMA) on line vdisp while the old value has force blank resets the OAM address to its base; 0: no reset */
   uint8_t inidisp_oam_reset; const char *inidisp_oam_reset_source;
   /* an H-IRQ whose match falls past the end of the 1360-clock line (HTIME 339): matched on line irq_short_end_line (the next) at its start +
@@ -176,6 +179,8 @@ typedef struct ShapeScpuPoints {
   uint8_t refresh_before_write; const char *refresh_before_write_source;
   /* the S-DSP echo output stage (bsnes v115 dsp/SPC_DSP.cpp:683-690): 1 = each volume product is cast to int16 before the sum; 0 = the leaf's own (held for the other engines) */
   uint8_t apu_echo_int16; const char *apu_echo_int16_source;
+  /* with wait states selected an SPC bus access lands at the cycle its opcode's accumulated wait cost puts it (bsnes smp/memory.cpp:11-35 wait() before the access); 0 = at its nominal cycle number */
+  uint8_t apu_wait_scaled; const char *apu_wait_scaled_source;
   /* the SA-1 timer's HCR / VCR latch ($2302 read): 1 = the counters at the read's cycle inside the instruction (bsnes v115 sa1/io.cpp:44-49); 0 = at the instruction's start (the leaf's own, held) */
   uint8_t sa1_hcr_at_read; const char *sa1_hcr_at_read_source;
   /* the SA-1's interrupt poll (bsnes v115 sa1/sa1.cpp:57-82 lastCycle()): 1 = with the registers as they are at the start of the instruction's last cycle (a write of the S-CPU landing later waits an instruction); 0 = after the instruction (held) */

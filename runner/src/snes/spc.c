@@ -300,12 +300,19 @@ static uint8_t spc_hwCycle(const Spc* spc, uint8_t idx) {
 }
 
 /* Out of line and by value: taking the address of spc_read's argument there would cost every access a stack slot. */
-__attribute__((noinline, cold)) static void spc_accountAccess(Spc* spc, uint16_t adr) {
-  uint8_t cost, ticks;
+__attribute__((noinline, cold)) static void spc_accountAccess(Spc* spc, uint16_t adr, uint8_t cycle) {
+  uint8_t cost, ticks, idle, idleTicks;
   apu_cycleCost(spc->apu, &adr, &cost, &ticks);
+  apu_cycleCost(spc->apu, NULL, &idle, &idleTicks);
+  /* Where the access lands (execution-model row apu_wait_scaled; bsnes smp/memory.cpp:11-35, wait(address) before the access): the cycles before it are the
+   * accesses so far at their costs and the idle cycles before its hardware cycle (cycle - its ordinal) at the internal wait state; a write ends its own wait
+   * (its last cycle), a $F4-$F7 read samples at the middle of it (wait(address, 1) on both sides). */
+  const unsigned start = spc->costAcc + (unsigned)(cycle - (spc->busIdx - 1)) * idle;
+  spc->writeOff = (uint16_t)(start + cost - 1);
+  spc->readOff = (uint16_t)(start + (cost - 1) / 2);
   spc->costAcc += cost;
   spc->tickAcc += ticks;
-  if (spc->accessCycle < sizeof spc->cycTick) spc->cycTick[spc->accessCycle] = ticks;
+  if (cycle < sizeof spc->cycTick) spc->cycTick[cycle] = ticks;
 }
 
 #ifdef SNESRECOMP_SPC_BUS_LOG
@@ -418,11 +425,12 @@ int spc_probePortCycle(Spc* spc) {
   spc->dryPortWrites = 0;
   spc->op = spc_read_g(spc, spc->pc);  /* spc_hwCycle needs the opcode */
   spc->busIdx = 0;
+  spc->costAcc = spc->tickAcc = 0;   /* the wait-state accounting starts with the opcode, not with that look-ahead read (the struct is restored below) */
   uint8_t opcode = spc_readOpcode_g(spc);
   spc->cyclesUsed = cyclesPerOpcode[opcode];
   spc_doOpcode_g(spc, opcode);
   int last = spc->dryLastPort;
-  if (last >= spc->cyclesUsed) last = spc->cyclesUsed - 1;
+  if (last >= spc->cyclesUsed && !(spc->apu->waitScaled && apu_waitStates(spc->apu))) last = spc->cyclesUsed - 1;
   *spc = saved;
   return last;
 }

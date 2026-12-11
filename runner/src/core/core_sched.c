@@ -4,7 +4,7 @@
 #include <string.h>
 #include "core_sched.h"
 
-void core_sched_init(CoreSched *s) { memset(s, 0, sizeof *s); s->next = ANNOUNCE_NEVER; }
+void core_sched_init(CoreSched *s) { memset(s, 0, sizeof *s); s->next = ANNOUNCE_NEVER; s->link_limit = UINT64_MAX; }
 
 int core_sched_add_linked(CoreSched *s, QmParticipant *p, CoreLog *log, CoreLink *link) {
   if (s->nmember == CORE_MAX_PARTS) return 0;
@@ -64,7 +64,7 @@ void core_sched_service(CoreSched *s) {
       CoreLink *l = s->member[i].link;
       if (core_link_next_event(l, CORE_WHAT_ANY, now) > now) continue;
       if (core_link_call_needed(l, now)) { CoreLinkAck a; core_link_catch_up(l, p, now, &a); }
-      core_link_consume(l, CORE_LINK_TO_CPU, now);
+      core_link_consume(l, CORE_LINK_TO_CPU, s->link_limit < now ? s->link_limit : now);
       due = 1;
       continue;
     }

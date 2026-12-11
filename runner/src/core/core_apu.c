@@ -97,6 +97,7 @@ int core_apu_exec_model(DevRef exec, ApuExecModel *out) {
   out->timer2_quirk = m ? shape_model_scpu(m)->apu_timer2_quirk : 0;
   out->dsp_lead = m ? shape_model_scpu(m)->apu_dsp_lead : 0;
   out->echo_int16 = m ? shape_model_scpu(m)->apu_echo_int16 : 0;
+  out->wait_scaled = m ? shape_model_scpu(m)->apu_wait_scaled : 0;
   return 1;
 }
 

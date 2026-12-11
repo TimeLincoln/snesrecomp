@@ -100,6 +100,7 @@ struct Apu {
    * serialized; 0 in the old runner: the clear sees the writes drained at the opcode's start). */
   bool f1Drain;
   bool timer2Quirk;   /* ApuExecModel.timer2_quirk (configuration, not state; 0 in the old runner) */
+  uint8_t waitScaled; /* ApuExecModel.wait_scaled (configuration, not state; 0 in the old runner) */
   uint8_t dspLead;    /* ApuExecModel.dsp_lead: DSP clocks of the access's own cycle run before a $F3 access (configuration, not state; 0 in the old runner) */
   /* Cycles each timer has already been advanced past portClock, by a timer
    * access on its own cycle inside the running opcode (apu.c). */
@@ -153,6 +154,7 @@ typedef struct ApuExecModel {
   uint8_t keep_memories;    /* 1: a reset keeps ARAM and the DSP registers (bsnes dsp/dsp.cpp:49-65 soft_reset, smp/smp.cpp:40-51) */
   uint8_t timer2_quirk;     /* 1: a $F1 write that is not timer 2's enable 0 -> 1 edge resets timer 2 (bsnes v115 smp/io.cpp:108) */
   uint8_t echo_int16;       /* 1: the S-DSP echo output stage casts each volume product to int16 (bsnes v115 dsp/SPC_DSP.cpp:683-690); 0: the leaf's own */
+  uint8_t wait_scaled;      /* 1: with wait states an SPC bus access lands where its opcode's accumulated wait cost puts it (bsnes v115 smp/memory.cpp:11-35) */
   uint8_t dsp_lead;         /* 1: a $F3 access sees the S-DSP after the clocks of its own cycle (bsnes v115 smp/memory.cpp:12-35, timing.cpp:9-40) */
 } ApuExecModel;
 void apu_reset_model(Apu* apu, const ApuExecModel* m);

@@ -96,6 +96,7 @@ struct Cart {
   uint8_t romPageClass[2048];
   uint8_t romPagePlain;       /* LoROM/ExLoROM/HiROM/ExHiROM: the cart whose ROM pages cpu_read8 may claim without cart_read */
   uint8_t romPageBuilt;
+  uint8_t loromLowHalfOpen;   /* LoROM above 2 MiB: $40-$7D/$C0-$FF:0000-7FFF unmapped (the execution model's row lorom_low_half = 0); configuration, set by the board, not saved */
   uintptr_t romMapSig[8];     /* what the chip mapping registers select, to see whether a state load changed the mapping */
 };
 

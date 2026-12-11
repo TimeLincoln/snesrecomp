@@ -598,10 +598,29 @@ static void wai_after(CoreScpu *c, int wanted_before, size_t first) {
   else c->wake_left = 1;
 }
 
+/* chip_irq_at_sync (execution model): the S-CPU's poll for a coprocessor's line before the last cycle of the instruction that ended at the log clock sees what the chip has made by the last
+ * synchronization before that cycle (bsnes cpu/timing.cpp step<N,1>: a read synchronizes N-4 clocks into its cycle, a write at its end, an idle cycle not at all), strictly: a chip write ending
+ * at that clock is made after the S-CPU's step. The entries delivered at the service end with the clock before it; UINT64_MAX: no limit (the row off, or no instruction to take it from). */
+static uint64_t chip_line_limit(const CoreScpu *c) {
+  if (!shape_model_scpu(shape65_behavior(c->table))->chip_irq_at_sync || c->unit.ncyc < 2 || c->unit.ncyc > CORE_SCPU_MAX_CYCLES) return UINT64_MAX;
+  uint64_t t = core_log_clock(&c->log) - c->unit.cyc[c->unit.ncyc - 1].len;   /* the start of the last cycle */
+  for (unsigned i = c->unit.ncyc - 1; i-- > 0; ) {   /* the cycles before it, latest first: the end of the first one that synchronizes */
+    const uint8_t ty = c->unit.cyc[i].type;
+    if (ty == CORE_ACC_READ) return t >= 5 ? t - 5 : 0;   /* its sync is 4 clocks before its end; an entry ending there is not seen */
+    if (ty == CORE_ACC_WRITE) return t >= 1 ? t - 1 : 0;
+    t -= c->unit.cyc[i].len;
+  }
+  return t >= 1 ? t - 1 : 0;   /* none: the instruction's start */
+}
+
 /* ---- one step ---- */
 uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   Interp816 *cpu = c->cpu;
-  if (core_log_clock(&c->log) >= s->next) core_sched_service(s);   /* the one compare: members whose next event has come plan theirs */
+  if (core_log_clock(&c->log) >= s->next) {   /* the one compare: members whose next event has come plan theirs */
+    s->link_limit = chip_line_limit(c);
+    core_sched_service(s);
+    s->link_limit = UINT64_MAX;
+  }
   if (cpu->stopped) return wait_cycle(s, m, c, S65_CLS_STP_IDLE);
   if (cpu->waiting) {
     const uint64_t end = wait_cycle(s, m, c, S65_CLS_WAI_IDLE);
