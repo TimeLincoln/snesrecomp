@@ -12,10 +12,11 @@
 #include "saveload.h"
 #include "announce.h"
 static uint64_t superfx_now(const SuperFx *f);
-static void sfx_armed_step(SuperFx *f, unsigned clocks);
+static void sfx_armed_step(SuperFx *f, unsigned kind, unsigned clocks);
 void superfx_set_link(SuperFx *f, struct AnnounceChannel *link) { if (f) f->link = link; }
 #include "timing_ref.h"
 #include "behavior_variant.h"
+#include "shapes/gsu_cost.h"
 #include <stddef.h>
 
 #include <limits.h>
@@ -117,6 +118,7 @@ static void reset_prefix(SuperFx *f) {
 }
 
 
+static inline uint64_t sfx_clock(const SuperFx *f) { return f->time ? f->time->now(f->time->ctx) : f->master_clock; }
 static void job_start(SuperFx *f);
 static void job_stop(SuperFx *f);
 
@@ -130,8 +132,12 @@ extern void sfx_probe_mem(SuperFx *f, uint32_t address, int write);
 #define SFX_PROBE_MEM(f, a, w) sfx_probe_mem((f), (a), (w))
 #else
 #define SFX_PROBE_STEP(f, n) ((void)0)
-#define SFX_PROBE_MEM(f, a, w) ((void)0)
+#define SFX_PROBE_MEM(f, a, w) do { if ((f)->time) (f)->time->access((f)->time->ctx, (a), (w)); } while (0)
 #endif
+/* The length of a step of `kind`: the engine's cost table in the new core (f->time), else the old core's literal. A step is charged by sfx_debit: the owner in the new core, the credit here
+ * in the old. */
+#define SFX_L(f, kind, lit) ((f)->time ? (unsigned)(f)->time->len[(kind)][(f)->clsr & 1u] : (unsigned)(lit))
+static inline void sfx_debit(SuperFx *f, unsigned kind, unsigned clocks) { if (f->time) f->time->step(f->time->ctx, kind, clocks); else f->clock_credit -= (int64_t)clocks; }
 
 /* bsnes SuperFX::read/write (memory.cpp:3-8, 12-17, 21-26, 34-39): a ROM access waits, in steps of 6 clocks, while SCMR.RON is clear and a RAM access
  * while SCMR.RAN is clear. The wait is a stop of the instruction (sfx_gsu_wait, below); the cores that run an instruction whole (fpga, replays,
@@ -266,8 +272,8 @@ static void run_one_plain_fpga(SuperFx *f);
 static void run_one_traced_fpga(SuperFx *f);
 #endif
 #if BV_HAVE_MESENCE
-static void step_clocks_bsnes_mes(SuperFx *f, unsigned clocks);
-static void step_clocks_fpga_mes(SuperFx *f, unsigned clocks);
+static void step_clocks_bsnes_mes(SuperFx *f, unsigned kind, unsigned clocks);
+static void step_clocks_fpga_mes(SuperFx *f, unsigned kind, unsigned clocks);
 static void run_one_bsnes_mes(SuperFx *f);
 static void run_one_plain_bsnes_mes(SuperFx *f);
 static void run_one_traced_bsnes_mes(SuperFx *f);
@@ -362,12 +368,12 @@ static const SuperFxOps *sfx_select_ops(void) {
 #elif BV_HAVE_MESENCE
 #define SFX_ISMES(f) 1
 #endif
-static inline void step_clocks(SuperFx *f, unsigned clocks) {
+static inline void step_clocks(SuperFx *f, unsigned kind, unsigned clocks) {
 #if BV_HAVE_MESENCE
-  if (SFX_ISMES(f)) { if (f->fpga) step_clocks_fpga_mes(f, clocks); else step_clocks_bsnes_mes(f, clocks); return; }
+  if (SFX_ISMES(f)) { if (f->fpga) step_clocks_fpga_mes(f, kind, clocks); else step_clocks_bsnes_mes(f, kind, clocks); return; }
 #endif
 #if BV_HAVE_BSNES
-  if (f->fpga) step_clocks_fpga(f, clocks); else step_clocks_bsnes(f, clocks);
+  if (f->fpga) step_clocks_fpga(f, kind, clocks); else step_clocks_bsnes(f, kind, clocks);
 #endif
 }
 static void run_one(SuperFx *f) {
@@ -420,18 +426,18 @@ static void sfx_gsu_wait(SuperFx *f, unsigned need) {
   fl->in_wait = 1; fl->wait_need = (uint8_t)need;
   while (!(f->scmr & need)) {
     if (fl->no_abort) break;
-    step_clocks_bsnes(f, 6);
+    step_clocks_bsnes(f, SFX_K_WAIT_RES, SFX_L(f, SFX_K_WAIT_RES, 6));
   }
   fl->in_wait = 0;
 }
 /* The step charge of an instruction on a credit that can run out: the steps already done by an earlier pass are not charged again; the S-CPU's
  * accesses that landed after a step are applied after it; when the credit is spent the instruction stops (bsnes: step() yields to the S-CPU). */
 static void sfx_apply_input(SuperFx *f, const SuperFxFlightInput *in);
-static void sfx_armed_step(SuperFx *f, unsigned clocks) {
+static void sfx_armed_step(SuperFx *f, unsigned kind, unsigned clocks) {
   SuperFxFlight *fl = &f->flight;
   const uint32_t o = ++fl->ord;
   const bool replaying = fl->skip != 0;
-  if (replaying) fl->skip--; else f->clock_credit -= (int64_t)clocks;
+  if (replaying) fl->skip--; else sfx_debit(f, kind, clocks);
   while (fl->in_next < fl->st.ninputs && fl->st.in[fl->in_next].ord <= o) sfx_apply_input(f, &fl->st.in[fl->in_next++]);
   if (!replaying && f->clock_credit <= 0 && !fl->no_abort) { fl->st.k = o; longjmp(*fl->jb, 1); }
 }
@@ -470,7 +476,7 @@ static void sfx_flight_resume(SuperFx *f) {
   SuperFxFlight *fl = &f->flight;
   if (fl->st.waiting && !(f->scmr & fl->st.wait_need)) {   /* still waiting for the S-CPU: the credit is spent in steps of 6 */
     const int64_t n = (f->clock_credit + 5) / 6;
-    if (n > 0) { f->clock_credit -= 6 * n; fl->st.k += (uint32_t)n; }
+    if (n > 0) { sfx_debit(f, SFX_K_WAIT_RES, 6u * (unsigned)n); fl->st.k += (uint32_t)n; }
     return;
   }
   sfx_flight_rollback(f);
@@ -498,7 +504,7 @@ static void sfx_run_armed(SuperFx *f, const bool hooked, const bool traced) {
 /* One step of the sync loop for the bsnes timing reference: an instruction, the rest of the one in progress, or an idle quantum. */
 static inline void sfx_run_bsnes(SuperFx *f, const bool hooked, const bool traced) {
   if (f->flight.st.active) { sfx_flight_resume(f); return; }
-  if (!(f->sfr & SFR_G)) { step_clocks_bsnes(f, 6); return; }
+  if (!(f->sfr & SFR_G)) { step_clocks_bsnes(f, SFX_K_IDLE, SFX_L(f, SFX_K_IDLE, 6)); return; }
   if (f->clock_credit >= kSfxSnapCredit && (f->scmr & 0x18) == 0x18) {
     if (traced) run_one_traced_bsnes(f); else if (hooked) run_one_bsnes(f); else run_one_plain_bsnes(f);
     return;
@@ -508,7 +514,7 @@ static inline void sfx_run_bsnes(SuperFx *f, const bool hooked, const bool trace
 #else
 /* A build without the bsnes behavior variant has no instruction in flight: the step-resumable path (audit D4) is bsnes'. */
 static void sfx_cache_touch(SuperFx *f) { (void)f; }
-static void sfx_armed_step(SuperFx *f, unsigned clocks) { (void)f; (void)clocks; }
+static void sfx_armed_step(SuperFx *f, unsigned kind, unsigned clocks) { (void)f; (void)kind; (void)clocks; }
 #endif
 #ifdef SNESRECOMP_SUPERFX_PROBE
 /* The probe runs exactly one instruction on a credit of its own (the shape generator, shapes/superfx_shapes.c). */
@@ -880,12 +886,13 @@ static const SuperFx *s_job_owner;
 static void job_start(SuperFx *f) {
   s_job_owner = f;
   SuperFxJob *j = &s_jobs[s_job_head++ & (SUPERFX_JOB_CAP - 1)];
-  j->start_master = f->master_clock;
+  j->start_master = sfx_clock(f);
   j->stop_master = 0;
   j->pc24 = ((uint32_t)f->pbr << 16) | rv(f, 15);
 }
 /* The master clock the GSU is at inside a sync span: the span's end less the credit it has not spent (what job_stop records). */
 static uint64_t superfx_now(const SuperFx *f) {
+  if (f->time) return f->time->now(f->time->ctx);
   const int64_t c = f->clock_credit > 0 ? (f->oc_pct > 100 ? f->clock_credit * 100 / f->oc_pct : f->clock_credit) : 0;
   return f->master_clock - (uint64_t)c;
 }
@@ -895,7 +902,7 @@ static void job_stop(SuperFx *f) {
   if (!s_job_head || s_job_owner != f) return;
   SuperFxJob *j = &s_jobs[(s_job_head - 1) & (SUPERFX_JOB_CAP - 1)];
   if (!j->stop_master)
-    j->stop_master = f->master_clock - (uint64_t)(f->clock_credit > 0 ? (f->oc_pct > 100 ? f->clock_credit * 100 / f->oc_pct : f->clock_credit) : 0);
+    j->stop_master = f->time ? f->time->now(f->time->ctx) : f->master_clock - (uint64_t)(f->clock_credit > 0 ? (f->oc_pct > 100 ? f->clock_credit * 100 / f->oc_pct : f->clock_credit) : 0);
 }
 int superfx_job_log(SuperFxJob *out, int cap) {
   uint32_t n = s_job_head < SUPERFX_JOB_CAP ? s_job_head : SUPERFX_JOB_CAP;
@@ -916,6 +923,17 @@ static void run_due_replays(SuperFx *f) {
     finish_widescreen_replay(f);
 }
 #endif
+
+/* The new core's entry (core_gsu.c): the variant's loop over the budget the owner put in clock_credit (see SuperFxTime). */
+void superfx_set_time(SuperFx *f, const SuperFxTime *t) { f->time = t; }
+void superfx_nc_sync(SuperFx *f) { SFX_OP(f, sync_loop)(f); }
+int superfx_nc_inflight(const SuperFx *f) {
+#if BV_HAVE_BSNES
+  if (!f->fpga && f->flight.st.active) return f->flight.st.waiting ? 2 : 1;
+#endif
+  (void)f;
+  return 0;
+}
 
 void superfx_sync(SuperFx *f, uint64_t master) {
   if(!f) return;
@@ -990,7 +1008,7 @@ uint8_t superfx_cpu_read_io(SuperFx *f, uint16_t a) {
     case 0x3030:return (uint8_t)(f->sfr&0x9f7eu);   /* bsnes SFR::operator uint: data & 0x9f7e (io.cpp:15) */
     case 0x3031:{uint8_t v=(uint8_t)((f->sfr&0x9f7eu)>>8);
       if(sfx_in_flight(f)) sfx_cpu_input(f,kInIrqClear,0,0); else {f->sfr&=~SFR_IRQ;f->irq_pending=false;}
-      if(f->link){announce_publish_level(f->link,ANN_DEV_SFX,ANN_IRQ,0u,f->master_clock);}
+      if(f->link){announce_publish_level(f->link,ANN_DEV_SFX,ANN_IRQ,0u,sfx_clock(f));}
       return v;}
     case 0x3034:return f->pbr; case 0x3036:return f->rombr; case 0x303b:return f->vcr;
     case 0x303c:return f->rambr; case 0x303e:return (uint8_t)f->cbr; case 0x303f:return (uint8_t)(f->cbr>>8);

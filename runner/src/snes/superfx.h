@@ -65,6 +65,17 @@ typedef struct SuperFxFlightState {
  * rule. Saved (RTL v17+, after the instruction in progress) by that variant only. */
 typedef struct SuperFxMesenceState { uint8_t latch, wait_rom, wait_ram, pad; } SuperFxMesenceState;
 struct SuperFxOps;
+/* The new core's time (core_gsu.c, SNESRECOMP_NEW_CORE): NULL in the old core, whose timing path is the leaf's own (credit and literals). With it set the leaf charges nothing: at each
+ * point where the processor spends time it names the KIND of step (shapes/gsu_cost.h SFX_K_*), the length comes from `len` (the engine's cost table, by kind and CLSR) and the step is
+ * handed to `step`, which advances the owner's clock (and the budget in `clock_credit`, which the owner sets before each run: the clocks left until the S-CPU's time). Host state. */
+typedef struct SuperFxTime {
+  const uint8_t (*len)[2];                                   /* the engine's cost table: len[kind][CLSR] */
+  void *ctx;
+  void (*step)(void *ctx, unsigned kind, unsigned clocks);   /* a step of the processor (or a delay: time passing); the owner charges it */
+  void (*access)(void *ctx, uint32_t addr, int write);       /* a Game Pak ROM / RAM access of the processor (after its step) */
+  void (*insn)(void *ctx, int phase);                        /* 0: an instruction starts, 1: it ends (a resumed one ends once) */
+  uint64_t (*now)(void *ctx);                                /* the master clock the processor (or the S-CPU's access being served) is at */
+} SuperFxTime;
 typedef struct SuperFxFlight {
   SuperFxFlightState st;
   jmp_buf *jb;   /* the abort target: a local of the run in progress, NULL otherwise (so states compare equal across runs) */
@@ -157,6 +168,7 @@ typedef struct SuperFx {
   SuperFxMesenceState mes;
   const struct SuperFxOps *ops;   /* the active behavior variant (superfx.c), chosen at create */
   uint8_t mesence;                /* host-only: the active variant is mesence (constant for the core's life) */
+  const SuperFxTime *time;        /* the new core's time (above); NULL: the leaf's own (the old core). Kept across a reset. */
 } SuperFx;
 
 /* A title may edit only the private RAM supplied to prepare. Returning false
@@ -204,6 +216,12 @@ void superfx_saveload(SuperFx *fx, struct SaveLoadInfo *sli);
 /* RTL v17+: the instruction in progress (bsnes timing reference), after superfx_saveload's block; present = the state file has it. */
 void superfx_saveload_flight(SuperFx *fx, struct SaveLoadInfo *sli, bool present);
 
+/* The new core (core_gsu.c): the wrapper sets `time`, then spends the budget it put in `clock_credit` by calling superfx_nc_sync (the behavior variant's loop: whole instructions,
+ * or at bsnes step granularity an instruction stopped at the step that spends the budget and resumed by the next call). */
+void superfx_set_time(SuperFx *fx, const SuperFxTime *t);
+void superfx_nc_sync(SuperFx *fx);
+/* 1: an instruction is stopped between two steps (bsnes timing), 2: it waits for the S-CPU to grant SCMR RON / RAN, 0: none */
+int superfx_nc_inflight(const SuperFx *fx);
 /* Synchronize to the S-CPU's monotonically increasing SNES master clock. */
 void superfx_sync(SuperFx *fx, uint64_t master_clock);
 struct AnnounceChannel;

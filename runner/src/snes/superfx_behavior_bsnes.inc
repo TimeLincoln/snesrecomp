@@ -53,7 +53,7 @@ SFX_BEH void SFX_V(io_reg_write)(SuperFx *f, uint16_t a, uint8_t v) {
   if (n == 14) { if (f->fpga) f->r[14].modified = false; else update_rom_buffer(f); }
   if (a == 0x301f) {
     /* fpga: SFR.G rises 3 clocks (2 at CLSR=1) after the strobe. */
-    if (f->fpga) f->clock_credit -= f->clsr ? 2 : 3;
+    if (f->fpga) sfx_debit(f, SFX_K_START, SFX_L(f, SFX_K_START, f->clsr ? 2 : 3));
     f->ws_last_task = rv(f, 15);
     f->sfr |= SFR_G;
   }
@@ -112,7 +112,7 @@ SFX_INLINE void SFX_V(sync_loop_guarded)(SuperFx *f, const bool fpga) {
      * accesses and pending replay callbacks through the scalar path first;
      * once empty, only clock credit changes. Count skipped quanta against
      * the same guard and retain the sub-six-clock remainder. */
-    if (!(f->sfr & SFR_G) && !f->romcl && !f->ramcl && !f->flight.st.active &&
+    if (!f->time && !(f->sfr & SFR_G) && !f->romcl && !f->ramcl && !f->flight.st.active &&
         !(f->presentation && f->presentation->pending) &&
         !f->ws_replay_pending) {
       int64_t quanta = fpga ? f->clock_credit / 6 : (f->clock_credit + 5) / 6;

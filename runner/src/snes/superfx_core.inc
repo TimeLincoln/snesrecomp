@@ -4,7 +4,7 @@
  * which renames the functions per variant around each include. */
 
 
-static void step_clocks(SuperFx *f, unsigned clocks) {
+static void step_clocks(SuperFx *f, unsigned kind, unsigned clocks) {
   SFX_PROBE_STEP(f, clocks);
   if (f->romcl) {
     unsigned n = clocks < f->romcl ? clocks : f->romcl;
@@ -23,20 +23,20 @@ static void step_clocks(SuperFx *f, unsigned clocks) {
   }
 #if !SFX_FPGA
   /* bsnes SuperFX::step yields to the S-CPU after every step: an instruction running on a credit that can run out stops here when it is spent */
-  if (f->flight.armed) { sfx_armed_step(f, clocks); return; }
+  if (f->flight.armed) { sfx_armed_step(f, kind, clocks); return; }
 #endif
-  f->clock_credit -= clocks;
+  sfx_debit(f, kind, clocks);
 }
 
-static void sync_rom(SuperFx *f) { if (f->romcl) step_clocks(f, f->romcl); }
+static void sync_rom(SuperFx *f) { if (f->romcl) step_clocks(f, SFX_K_WAIT, f->romcl); }
 static uint8_t read_rom_buffer(SuperFx *f) { sync_rom(f); return f->romdr; }
 static void update_rom_buffer(SuperFx *f) {
   f->sfr |= SFR_R;
   /* fpga: the MiSTer core's ROM buffer answers 12 (8 fast) clocks after the
    * instruction that changed R14 (docs/TIMING_REFERENCE.md). */
-  f->romcl = SFX_FPGA ? (f->clsr ? 8 : 12) : (f->clsr ? 5 : 6);
+  f->romcl = SFX_L(f, SFX_K_ROM_LATENCY, SFX_FPGA ? (f->clsr ? 8 : 12) : (f->clsr ? 5 : 6));
 }
-static void sync_ram(SuperFx *f) { if (f->ramcl) step_clocks(f, f->ramcl); }
+static void sync_ram(SuperFx *f) { if (f->ramcl) step_clocks(f, SFX_K_WAIT, f->ramcl); }
 static uint8_t read_ram_buffer(SuperFx *f, uint16_t a) {
   sync_ram(f);
   return gsu_read(f, 0x700000u + ((uint32_t)f->rambr << 16) + a);
@@ -49,13 +49,13 @@ static void write_ram_buffer(SuperFx *f, uint16_t a, uint8_t v) {
      * a word is two accesses, a byte one access plus a clock-enable (STB adds
      * it). The next RAM-class operation (or STOP) waits for the unit. The byte
      * lands at issue: the S-CPU cannot see GSU RAM while it runs. */
-    const unsigned ce = f->clsr ? 1 : 2;
-    step_clocks(f, ce);
-    f->ramcl = (f->clsr ? 5 : 6) - ce;
+    const unsigned ce = SFX_L(f, SFX_K_RAM_CE, f->clsr ? 1 : 2);
+    step_clocks(f, SFX_K_RAM_CE, ce);
+    f->ramcl = SFX_L(f, SFX_K_RAM_ACCESS, f->clsr ? 5 : 6) - ce;
     gsu_write(f, 0x700000u + ((uint32_t)f->rambr << 16) + a, v);
     return;
   }
-  f->ramcl = f->clsr ? 5 : 6;
+  f->ramcl = SFX_L(f, SFX_K_RAM_ACCESS, f->clsr ? 5 : 6);
   f->ramar = a;
   f->ramdr = v;
 }
@@ -63,7 +63,7 @@ static void write_ram_buffer(SuperFx *f, uint16_t a, uint8_t v) {
 static void write_ram_buffer_next(SuperFx *f, uint16_t a, uint8_t v) {
   if (!SFX_FPGA) { write_ram_buffer(f, a, v); return; }
   gsu_write(f, 0x700000u + ((uint32_t)f->rambr << 16) + a, v);
-  f->ramcl += f->clsr ? 5 : 6;
+  f->ramcl += SFX_L(f, SFX_K_RAM_ACCESS, f->clsr ? 5 : 6);
 }
 /* A multiplier's extra cycles: under fpga they run alongside the owed cache-line fill overhead. */
 static void mult_clocks(SuperFx *f, unsigned n) {
@@ -71,14 +71,14 @@ static void mult_clocks(SuperFx *f, unsigned n) {
     const unsigned a = n < f->fill_owed ? n : f->fill_owed;
     f->fill_owed -= a; n -= a;
   }
-  if (n) step_clocks(f, n);
+  if (n) step_clocks(f, SFX_K_MULT, n);
 }
 /* fpga: a RAM load stalls the GSU for the access (a word takes two accesses;
  * a byte one access plus one clock-enable). */
 static void ram_load_stall(SuperFx *f, unsigned bytes) {
   if (!SFX_FPGA) return;
-  const unsigned t = f->clsr ? 5 : 6;
-  step_clocks(f, bytes == 2 ? 2 * t : t + (f->clsr ? 1 : 2));
+  const unsigned t = SFX_L(f, SFX_K_RAM_ACCESS, f->clsr ? 5 : 6);
+  step_clocks(f, SFX_K_RAM_ACCESS, bytes == 2 ? 2 * t : t + SFX_L(f, SFX_K_RAM_CE_LOAD, f->clsr ? 1 : 2));
 }
 
 static uint8_t read_opcode(SuperFx *f, uint16_t a) {
@@ -89,32 +89,33 @@ static uint8_t read_opcode(SuperFx *f, uint16_t a) {
       uint32_t sp = ((uint32_t)f->pbr << 16) | ((f->cbr + dp) & 0xfff0);
       sfx_cache_touch(f);
       for (unsigned n = 0; n < 16; n++) {
-        step_clocks(f, f->clsr ? 5 : 6);
+        step_clocks(f, SFX_K_FILL_BYTE, SFX_L(f, SFX_K_FILL_BYTE, f->clsr ? 5 : 6));
         f->cache[dp++] = gsu_read(f, sp++);
       }
       if (SFX_FPGA) {
         /* line-fill overhead after the last byte; the extra cycles of the
          * instruction being fetched for (MULT) run alongside it */
-        step_clocks(f, f->clsr ? 2 : 4);
-        f->fill_owed += f->clsr ? 2 : 4;
+        { const unsigned tail = SFX_L(f, SFX_K_FILL_TAIL, f->clsr ? 2 : 4);
+          step_clocks(f, SFX_K_FILL_TAIL, tail);
+          f->fill_owed += tail; }
       }
       f->cache_valid[off >> 4] = true;
-    } else step_clocks(f, f->clsr ? 1 : 2);
+    } else step_clocks(f, SFX_K_HIT, SFX_L(f, SFX_K_HIT, f->clsr ? 1 : 2));
     return f->cache[off];
   }
   if (f->pbr <= 0x5f) {
     if (SFX_FPGA && f->romcl) {
       /* the fetch starts one clock-enable before the buffer load ends */
       sync_rom(f);
-      step_clocks(f, f->clsr ? 4 : 4);
+      step_clocks(f, SFX_K_FETCH_BUSY, SFX_L(f, SFX_K_FETCH_BUSY, f->clsr ? 4 : 4));
       return gsu_read(f, ((uint32_t)f->pbr << 16) | a);
     }
     sync_rom(f);
-    step_clocks(f, f->clsr ? 5 : 6);
+    step_clocks(f, SFX_K_FETCH_ROM, SFX_L(f, SFX_K_FETCH_ROM, f->clsr ? 5 : 6));
     return gsu_read(f, ((uint32_t)f->pbr << 16) | a);
   }
   sync_ram(f);
-  step_clocks(f, f->clsr ? 5 : 6);
+  step_clocks(f, SFX_K_FETCH_RAM, SFX_L(f, SFX_K_FETCH_RAM, f->clsr ? 5 : 6));
   return gsu_read(f, ((uint32_t)f->pbr << 16) | a);
 }
 
@@ -149,14 +150,14 @@ static void flush_pixel(SuperFx *f, SuperFxPixelCache *p) {
     uint8_t d = 0;
     for (unsigned x = 0; x < 8; x++) d |= ((p->data[x] >> n) & 1) << x;
     if (p->bitpend != 0xff) {
-      if (SFX_FPGA) accesses++; else step_clocks(f, f->clsr ? 5 : 6);
+      if (SFX_FPGA) accesses++; else step_clocks(f, SFX_K_PLANE, SFX_L(f, SFX_K_PLANE, f->clsr ? 5 : 6));
       d = (d & p->bitpend) | (gsu_read(f, a + by) & (uint8_t)~p->bitpend);
     }
-    if (SFX_FPGA) accesses++; else step_clocks(f, f->clsr ? 5 : 6);
+    if (SFX_FPGA) accesses++; else step_clocks(f, SFX_K_PLANE, SFX_L(f, SFX_K_PLANE, f->clsr ? 5 : 6));
     gsu_write(f, a + by, d);
   }
   /* fpga: the flush runs in the background on the RAM unit. */
-  if (SFX_FPGA) f->ramcl = accesses * (f->clsr ? 5 : 6);
+  if (SFX_FPGA) f->ramcl = accesses * SFX_L(f, SFX_K_RAM_ACCESS, f->clsr ? 5 : 6);
   p->bitpend = 0;
 }
 
@@ -190,10 +191,10 @@ static uint8_t rpix(SuperFx *f, uint8_t x, uint8_t y) {
   uint8_t d = 0; x = (x & 7) ^ 7;
   for (unsigned n = 0; n < bpp(f); n++) {
     uint32_t by = ((n >> 1) << 4) + (n & 1);
-    step_clocks(f, f->clsr ? 5 : 6);
+    step_clocks(f, SFX_K_PLANE, SFX_L(f, SFX_K_PLANE, f->clsr ? 5 : 6));
     d |= ((gsu_read(f, a + by) >> x) & 1) << n;
   }
-  if (SFX_FPGA) step_clocks(f, f->clsr ? 2 : 4);
+  if (SFX_FPGA) step_clocks(f, SFX_K_RPIX_TAIL, SFX_L(f, SFX_K_RPIX_TAIL, f->clsr ? 2 : 4));
   return d;
 }
 
@@ -237,7 +238,7 @@ static void instruction(SuperFx *f, uint8_t op) {
   }
   if (op >= 0x10 && op <= 0x1f) { if (!(f->sfr&SFR_B)) f->dreg=n; else { wr(f,n,sr(f)); reset_prefix(f); } return; }
   if (op >= 0x20 && op <= 0x2f) { f->sreg=f->dreg=n; f->sfr|=SFR_B; return; }
-  if (op >= 0x30 && op <= 0x3b) { f->ramaddr=rv(f,n); write_ram_buffer(f,f->ramaddr,(uint8_t)sr(f)); if(!(f->sfr&SFR_ALT1)) write_ram_buffer_next(f,f->ramaddr^1,(uint8_t)(sr(f)>>8)); else if(SFX_FPGA) f->ramcl+=f->clsr?1:2; reset_prefix(f); return; }
+  if (op >= 0x30 && op <= 0x3b) { f->ramaddr=rv(f,n); write_ram_buffer(f,f->ramaddr,(uint8_t)sr(f)); if(!(f->sfr&SFR_ALT1)) write_ram_buffer_next(f,f->ramaddr^1,(uint8_t)(sr(f)>>8)); else if(SFX_FPGA) f->ramcl+=SFX_L(f,SFX_K_RAM_CE_LOAD,f->clsr?1:2); reset_prefix(f); return; }
   if (op == 0x3c) { wr(f,12,rv(f,12)-1); set_sz(f,rv(f,12)); if(!bit(f->sfr,1)) wr(f,15,rv(f,13)); reset_prefix(f); return; }
   if (op == 0x3d) { f->sfr=(f->sfr&~SFR_B)|SFR_ALT1; return; }
   if (op == 0x3e) { f->sfr=(f->sfr&~SFR_B)|SFR_ALT2; return; }
@@ -272,7 +273,7 @@ static void instruction(SuperFx *f, uint8_t op) {
   if (op >= 0x60 && op <= 0x6f) { uint16_t q=(!(f->sfr&SFR_ALT2)||(f->sfr&SFR_ALT1))?rv(f,n):n; int32_t z=(int32_t)sr(f)-q-((!(f->sfr&SFR_ALT2)&&(f->sfr&SFR_ALT1)&&!bit(f->sfr,2))?1:0); flag(f,SFR_OV,((sr(f)^q)&(sr(f)^z)&0x8000)!=0); flag(f,SFR_CY,z>=0); flag(f,SFR_S,z&0x8000); flag(f,SFR_Z,(uint16_t)z==0); if(!(f->sfr&SFR_ALT2)||!(f->sfr&SFR_ALT1)) wd(f,z); reset_prefix(f); return; }
   if (op == 0x70) { wd(f,(rv(f,7)&0xff00)|(rv(f,8)>>8)); uint16_t v=rv(f,f->dreg); flag(f,SFR_OV,v&0xc0c0); flag(f,SFR_S,v&0x8080); flag(f,SFR_CY,v&0xe0e0); flag(f,SFR_Z,v&0xf0f0); reset_prefix(f); return; }
   if (op >= 0x71 && op <= 0x7f) { uint16_t q=(f->sfr&SFR_ALT2)?n:rv(f,n); wd(f,sr(f)&((f->sfr&SFR_ALT1)?~q:q)); set_sz(f,rv(f,f->dreg)); reset_prefix(f); return; }
-  if (op >= 0x80 && op <= 0x8f) { uint16_t q=(f->sfr&SFR_ALT2)?n:rv(f,n); uint16_t z=(f->sfr&SFR_ALT1)?(uint8_t)sr(f)*(uint8_t)q:(int8_t)sr(f)*(int8_t)q; wd(f,z); set_sz(f,z); reset_prefix(f); if(!(f->cfgr&0x20)) mult_clocks(f,f->clsr?1:2); return; }
+  if (op >= 0x80 && op <= 0x8f) { uint16_t q=(f->sfr&SFR_ALT2)?n:rv(f,n); uint16_t z=(f->sfr&SFR_ALT1)?(uint8_t)sr(f)*(uint8_t)q:(int8_t)sr(f)*(int8_t)q; wd(f,z); set_sz(f,z); reset_prefix(f); if(!(f->cfgr&0x20)) mult_clocks(f,SFX_L(f,SFX_K_MULT,f->clsr?1:2)); return; }
   if (op == 0x90) { write_ram_buffer(f,f->ramaddr,(uint8_t)sr(f)); write_ram_buffer_next(f,f->ramaddr^1,(uint8_t)(sr(f)>>8)); reset_prefix(f); return; }
   if (op >= 0x91 && op <= 0x94) { wr(f,11,rv(f,15)+n); reset_prefix(f); return; }
   if (op == 0x95) { wd(f,(int8_t)sr(f)); set_sz(f,rv(f,f->dreg)); reset_prefix(f); return; }
@@ -280,7 +281,7 @@ static void instruction(SuperFx *f, uint8_t op) {
   if (op == 0x97) { bool c=sr(f)&1; wd(f,(bit(f->sfr,2)<<15)|(sr(f)>>1)); set_sz(f,rv(f,f->dreg)); flag(f,SFR_CY,c); reset_prefix(f); return; }
   if (op >= 0x98 && op <= 0x9d) { if(!(f->sfr&SFR_ALT1)) wr(f,15,rv(f,n)); else { f->pbr=rv(f,n)&0x7f; wr(f,15,sr(f)); f->cbr=rv(f,15)&0xfff0; flush_cache(f); } reset_prefix(f); return; }
   if (op == 0x9e) { wd(f,sr(f)&0xff); flag(f,SFR_S,rv(f,f->dreg)&0x80); flag(f,SFR_Z,rv(f,f->dreg)==0); reset_prefix(f); return; }
-  if (op == 0x9f) { int32_t z=(int16_t)sr(f)*(int16_t)rv(f,6); if(f->sfr&SFR_ALT1) wr(f,4,z); wd(f,z>>16); set_sz(f,rv(f,f->dreg)); flag(f,SFR_CY,z&0x8000); reset_prefix(f); step_clocks(f,((f->cfgr&0x20)?3:7)*(f->clsr?1:2)); return; }
+  if (op == 0x9f) { int32_t z=(int16_t)sr(f)*(int16_t)rv(f,6); if(f->sfr&SFR_ALT1) wr(f,4,z); wd(f,z>>16); set_sz(f,rv(f,f->dreg)); flag(f,SFR_CY,z&0x8000); reset_prefix(f); step_clocks(f,SFX_K_MULT,((f->cfgr&0x20)?3:7)*SFX_L(f,SFX_K_MULT,f->clsr?1:2)); return; }
   if (op >= 0xa0 && op <= 0xaf) { if(f->sfr&SFR_ALT1){ f->ramaddr=(uint16_t)pipe_ram_operand(f)<<1; wr(f,n,read_ram_buffer(f,f->ramaddr)|((uint16_t)read_ram_buffer(f,f->ramaddr^1)<<8)); ram_load_stall(f,2); } else if(f->sfr&SFR_ALT2){ f->ramaddr=(uint16_t)pipe_ram_operand(f)<<1; write_ram_buffer(f,f->ramaddr,(uint8_t)rv(f,n)); write_ram_buffer_next(f,f->ramaddr^1,(uint8_t)(rv(f,n)>>8)); } else wr(f,n,(int8_t)pipe(f)); reset_prefix(f); return; }
   if (op >= 0xb0 && op <= 0xbf) { if(!(f->sfr&SFR_B)) f->sreg=n; else { wd(f,rv(f,n)); flag(f,SFR_OV,rv(f,f->dreg)&0x80); set_sz(f,rv(f,f->dreg)); reset_prefix(f); } return; }
   if (op == 0xc0) { wd(f,sr(f)>>8); flag(f,SFR_S,rv(f,f->dreg)&0x80); flag(f,SFR_Z,rv(f,f->dreg)==0); reset_prefix(f); return; }
@@ -336,6 +337,7 @@ static inline void run_body(SuperFx *f, uint8_t op) {
 #endif
   if(f->r[14].modified){ f->r[14].modified=false; update_rom_buffer(f); }
   if(f->r[15].modified) f->r[15].modified=false; else wr(f,15,rv(f,15)+1), f->r[15].modified=false;
+  if (f->time) f->time->insn(f->time->ctx, 1);
 }
 
 /* One instruction. `hooked` and `traced` are constants in each instantiation: the plain one (the sync loop of a core
@@ -361,13 +363,14 @@ static inline bool run_begin(SuperFx *f, const bool hooked, const bool traced, u
   (void)traced; (void)sequence;
 #endif
   *opp=op;
+  if (f->time) f->time->insn(f->time->ctx, 0);
   return true;
 }
 #if defined(__GNUC__)
 __attribute__((always_inline))
 #endif
 static inline void run_one_impl(SuperFx *f, const bool hooked, const bool traced) {
-  if (!(f->sfr & SFR_G)) { step_clocks(f, 6); return; }
+  if (!(f->sfr & SFR_G)) { step_clocks(f, SFX_K_IDLE, SFX_L(f, SFX_K_IDLE, 6)); return; }
   uint8_t op;
   if (!run_begin(f, hooked, traced, &op)) return;
   run_body(f, op);
