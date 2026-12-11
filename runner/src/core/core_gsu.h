@@ -32,6 +32,10 @@ typedef struct CoreGsu {
   SuperFxTime time;           /* the leaf's seam (the hooks below) */
   uint8_t len[SFX_K_COUNT][2];   /* the engine's cost table by kind and CLSR */
   const SfxCostRow *rows;     /* the cost table's rows (names and cites) */
+  const SfxClockRatio *clk;   /* the processor's clock against the master clock (the cost table's header) */
+  uint64_t at;                /* the S-CPU's access being served (its clock), else 0 */
+  uint64_t g;                 /* the processor's clocks since power (its position in the log's units is g * master / gsu) */
+  int64_t x;                  /* the clock ratio's remainder: -clock of the reference simulator, in 1/master units (what the processor is behind the S-CPU) */
   DevRef cost, exec;
   QmEntry held;               /* the step (or run of idle steps) not yet in the log: the log takes it when the next step is not its continuation or at the end of a catch-up */
   uint64_t posted;            /* the time of the last TO_CPU entry */

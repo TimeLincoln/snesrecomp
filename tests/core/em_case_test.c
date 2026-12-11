@@ -47,6 +47,7 @@ static const struct { const char *probe, *rom, *golden; unsigned fields; const c
   { "sa1_dma_line", "tests/core/em_cases/sa1_dma_line/probe.sfc", "tests/core/em_cases/sa1_dma_line/golden.dig", 8, NULL },   /* structural: no row (the line synchronization inside a DMA's first steps) */
   { "sa1_hcr_read", "tests/core/em_cases/sa1_hcr_read/probe.sfc", "tests/core/em_cases/sa1_hcr_read/golden.dig", 4, NULL },   /* structural: the row sa1_hcr_at_read has no case of its own (backlog) */
   { "sa1_bwram_banks", "tests/core/em_cases/sa1_bwram_banks/probe.sfc", "tests/core/em_cases/sa1_bwram_banks/golden.dig", 6, NULL },
+  { "gsu_step_cut", "tests/core/em_cases/gsu_step_cut/probe.sfc", "tests/core/em_cases/gsu_step_cut/golden.dig", 12, NULL },   /* structural: no row yet (the Super FX device header is open) */
   { "sa1_reset_regs", "tests/core/em_cases/sa1_reset_regs/probe.sfc", "tests/core/em_cases/sa1_reset_regs/golden.dig", 6, NULL },
   { "port_none", "tests/core/em_cases/port_none/probe.sfc", "tests/core/em_cases/port_none/golden.dig", 8, "tests/core/em_cases/port_none/input.txt" },
   { "port_post16", "tests/core/em_cases/port_post16/probe.sfc", "tests/core/em_cases/port_post16/golden.dig", 8, "tests/core/em_cases/port_post16/input.txt" },

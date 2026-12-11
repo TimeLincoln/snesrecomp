@@ -104,4 +104,16 @@ static inline const SfxCostRow *sfx_cost_rows(const char *engine) {
   if (engine[0] == 'm') return sfx_cost_rows_mesence;
   return 0;
 }
+/* The processor's clock against the master clock: a processor clock lasts master / gsu master clocks (the cost table's header: a ratio, not a step length). The reference simulator
+ * runs the processor at its board's crystal. */
+typedef struct SfxClockRatio { uint32_t gsu, master; const char *cite; } SfxClockRatio;
+static const SfxClockRatio sfx_clock_bsnes __attribute__((unused)) = { 21440000u, 21477272u,
+  SFX_BSNES_TIMING "superfx.cpp:51 create(Enter, Frequency * overclock) with Frequency = the board's oscillator (sfc/cartridge/load.cpp:337: 21.44 MHz, GSU-1 / GSU-2); timing.cpp:17 clock += clocks * cpu.frequency; "
+  "cpu/timing.cpp:21-25 coprocessor->clock -= Clocks * coprocessor->frequency (the CPU's 21477272 against the processor's 21440000)" };
+static const SfxClockRatio sfx_clock_fpga __attribute__((unused)) = { 1u, 1u, SFX_FPGA_TIMING "the GSU runs on the SNES master clock" };
+static const SfxClockRatio sfx_clock_mesence __attribute__((unused)) = { 1u, 1u, "held: the master clock (the leaf's mesence behavior runs on it)" };
+static inline const SfxClockRatio *sfx_clock_ratio(const char *engine) {
+  if (!engine) return 0;
+  return engine[0] == 'b' ? &sfx_clock_bsnes : engine[0] == 'f' ? &sfx_clock_fpga : engine[0] == 'm' ? &sfx_clock_mesence : 0;
+}
 #endif

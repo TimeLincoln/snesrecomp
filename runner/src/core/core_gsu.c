@@ -40,20 +40,28 @@ static void flush_held(CoreGsu *w, uint64_t upto) {
   core_log_append(&w->log, &e);
   w->held.length = 0;
 }
+/* the processor's clock n in the log's units: a clock lasts master / gsu master clocks (1 where the processor runs on the master clock) */
+static inline uint64_t at_clock(const CoreGsu *w, uint64_t n) { return w->clk->gsu == w->clk->master ? n : n * w->clk->master / w->clk->gsu; }
 static void t_step(void *ctx, unsigned kind, unsigned clocks) {
   CoreGsu *w = ctx; SuperFx *f = w->fx;
-  const uint64_t pos = (uint64_t)((int64_t)f->master_clock - f->clock_credit);   /* where the processor is: the target less what it still owes (negative: it is ahead) */
   f->clock_credit -= (int64_t)clocks;
+  const uint64_t start = at_clock(w, w->g), end = at_clock(w, w->g + clocks);
+  w->g += clocks;
   w->steps++; w->kind_steps[kind < SFX_K_COUNT ? kind : 0]++;
-  if (!clocks) return;
-  if (w->held.length && w->held.pos == kind && kind == SFX_K_IDLE && w->held.start + w->held.length == pos) { w->held.length += clocks; return; }   /* a run of idle quanta is one entry */
+  if (end <= start) return;
+  const uint64_t len = end - start;
+  if (w->held.length && w->held.pos == kind && kind == SFX_K_IDLE && w->held.start + w->held.length == start) { w->held.length += len; return; }   /* a run of idle quanta is one entry */
   flush_held(w, UINT64_MAX);
-  const QmEntry e = { pos, clocks, 0, kind, 0, QM_PART_SUPERFX, QM_PART_SUPERFX, 0 };
+  const QmEntry e = { start, len, 0, kind, 0, QM_PART_SUPERFX, QM_PART_SUPERFX, 0 };
   w->held = e;
 }
 static void t_access(void *ctx, uint32_t addr, int write) { (void)addr; (void)write; ((CoreGsu *)ctx)->instructions += 0; }
-static void t_insn(void *ctx, int phase) { if (phase == 1) ((CoreGsu *)ctx)->instructions++; }
-static uint64_t t_now(void *ctx) { return ((CoreGsu *)ctx)->fx->master_clock; }
+static void t_insn(void *ctx, int phase) {
+  CoreGsu *w = ctx;
+  if (phase == 1) w->instructions++;
+}
+/* the clock an event of the processor is at: the S-CPU's access being served (a register read that clears the line), else where the processor is (its last step's end) */
+static uint64_t t_now(void *ctx) { CoreGsu *w = ctx; return w->at ? w->at : at_clock(w, w->g); }
 
 /* the leaf's line announcements -> TO_CPU entries, in start order */
 static void post_lines(CoreGsu *w) {
@@ -71,7 +79,17 @@ static void post_lines(CoreGsu *w) {
 }
 /* the processor run to `t` (never set back: an access earlier than the clock it has been brought to finds it ahead and observes it there) */
 static void run_to(CoreGsu *w, uint64_t t) {
-  if (t > w->fx->master_clock) superfx_sync(w->fx, t);
+  SuperFx *f = w->fx;
+  if (t <= f->master_clock) return;
+  if (w->clk->gsu == w->clk->master) { superfx_sync(f, t); return; }
+  /* a processor clock is not a master clock: the reference simulator keeps `clock` as the processor's clocks times the S-CPU's frequency less the master clocks times its own
+   * (superfx/timing.cpp:17, cpu/timing.cpp:21-25) and runs it while that is negative; the leaf's credit is that, rounded up to whole processor clocks */
+  w->x += (int64_t)(t - f->master_clock) * (int64_t)w->clk->gsu;
+  const int64_t fc = (int64_t)w->clk->master;
+  const int64_t c0 = w->x >= 0 ? (w->x + fc - 1) / fc : -((-w->x) / fc);
+  f->clock_credit = c0; f->master_clock = t;
+  superfx_nc_sync(f);
+  w->x -= (c0 - f->clock_credit) * fc;
 }
 /* the quiet horizon of the line: none while the GSU cannot raise it, else unknown */
 static uint64_t horizon(const CoreGsu *w) { return superfx_irq_possible(w->fx) ? 0 : ANNOUNCE_NEVER; }
@@ -119,7 +137,7 @@ int core_gsu_timed(const CoreGsu *w, uint32_t a24) {
 uint8_t core_gsu_cpu_read(CoreGsu *w, uint32_t a24, uint8_t open_bus, uint64_t t) {
   const uint8_t bank = (uint8_t)(a24 >> 16); const uint16_t adr = (uint16_t)a24; SuperFx *f = w->fx;
   w->accesses++;
-  if (is_io(bank, adr)) { advance(w, t); const uint8_t v = superfx_cpu_read_io(f, adr); post_lines(w); return v; }
+  if (is_io(bank, adr)) { advance(w, t); w->at = t; const uint8_t v = superfx_cpu_read_io(f, adr); w->at = 0; post_lines(w); return v; }
   if (is_ram(bank, adr)) { if ((f->sfr & 0x20u) || f->romcl || f->ramcl) advance(w, t); return superfx_cpu_read_ram(f, ram_off(bank, adr), open_bus); }
   if ((f->sfr & 0x20u) && (f->scmr & 0x10u)) advance(w, t);
   return superfx_cpu_read_rom(f, rom_off(bank, adr), 0);
@@ -127,7 +145,7 @@ uint8_t core_gsu_cpu_read(CoreGsu *w, uint32_t a24, uint8_t open_bus, uint64_t t
 void core_gsu_cpu_write(CoreGsu *w, uint32_t a24, uint8_t v, uint64_t t) {
   const uint8_t bank = (uint8_t)(a24 >> 16); const uint16_t adr = (uint16_t)a24; SuperFx *f = w->fx;
   w->accesses++;
-  if (is_io(bank, adr)) { advance(w, t); superfx_cpu_write_io(f, adr, v); post_lines(w); return; }
+  if (is_io(bank, adr)) { advance(w, t); w->at = t; superfx_cpu_write_io(f, adr, v); w->at = 0; post_lines(w); return; }
   if (is_ram(bank, adr)) { if ((f->sfr & 0x20u) || f->romcl || f->ramcl) advance(w, t); superfx_cpu_write_ram(f, ram_off(bank, adr), v); }
 }
 int core_gsu_cpu_peek(CoreGsu *w, uint32_t a24, uint8_t *out) {
@@ -144,12 +162,13 @@ static void op_reset(QmParticipant *p) {
   CoreGsu *w = (CoreGsu *)p;
   superfx_reset(w->fx);
   w->fx->master_clock = core_log_clock(&w->log); w->fx->clock_credit = 0;   /* the processor starts at the log's end */
+  w->g = w->fx->master_clock * w->clk->gsu / w->clk->master; w->x = 0;
   w->held.length = 0;
 }
 /* the leaf's state is in the cart's block (cart_saveload -> superfx_saveload + the instruction in flight); here the wrapper's own: the held step and the posting clock */
 static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) {
   CoreGsu *w = (CoreGsu *)p;
-  sli->func(sli, &w->held, sizeof w->held); sli->func(sli, &w->posted, sizeof w->posted);
+  sli->func(sli, &w->held, sizeof w->held); sli->func(sli, &w->posted, sizeof w->posted); sli->func(sli, &w->g, sizeof w->g); sli->func(sli, &w->x, sizeof w->x);
   if (sli->loading) memset(&w->ann, 0, sizeof w->ann);
 }
 static uint64_t op_catch_up(QmParticipant *p, uint64_t target) { return core_gsu_catch_up((CoreGsu *)p, target); }
@@ -162,6 +181,8 @@ int core_gsu_init(CoreGsu *w, SuperFx *fx, DevRef cost, DevRef exec) {
   memset(w, 0, sizeof *w);
   w->fx = fx; w->cost = cost; w->exec = exec;
   w->rows = sfx_cost_rows(shape_ref_name((ShapeRef)cost));
+  w->clk = sfx_clock_ratio(shape_ref_name((ShapeRef)cost));
+  if (!w->clk) { core_fail("GSU: no clock ratio for the engine"); return 0; }
   if (!w->rows) { core_fail("GSU: no cost table for the engine"); return 0; }
   for (unsigned k = 0; k < SFX_K_COUNT; k++) { w->len[k][0] = w->rows[k].len[0]; w->len[k][1] = w->rows[k].len[1]; }
   w->time = (SuperFxTime){ w->len, w, t_step, t_access, t_insn, t_now };
