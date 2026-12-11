@@ -9,7 +9,7 @@
  *                                       shape65_extras_mask), and the most bus cycles of any of its entries (any model, any extras: a count
  *                                       of accesses, behavior not timing; for the block caps of core_bridge / d_compose)
  *   VAR <key8> <extras> <ngroups> <g0> <g1> ...   the behavior-variant keys (shape65_variant_keys over every model; timing ignored)
- *   RULES <model> <engine> <hash16>              the S-CPU unit's instruction-behavior rows of the model (insn_rules.h, em_scpu.h SCPU_R_IR_*), resolved over its base; <engine> is the
+ *   RULES <model> <engine> <hash16>              the S-CPU unit's instruction-behavior rows of the model (insn_rules.h, em_engines.h SCPU_R_IR_*), resolved over its base; <engine> is the
  *                                       compiled interpreter instance whose rows equal them ("none": no variant runs these rows)
  *   IDLE <model> after|irq|end <op>:<n> ...   R1 idle rows (nonzero entries): internal cycles after the opcode fetch, the idleIRQ opcodes, internal cycles at the end
  *   SW <model> <name> <value>           R3 switches: dpx_e_ptr, rmw_e_internal, entry_ends_wait, plb_e_pull
@@ -24,7 +24,7 @@
 #include <string.h>
 #include "shape65.h"
 #include "shape65_variants.h"
-#include "em_scpu.h"
+#include "em_engines.h"
 
 #define X(n) #n,
 static const char *const ir_mode_name[] = { IR_MODES(X) };

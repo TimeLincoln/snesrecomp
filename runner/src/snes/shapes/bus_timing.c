@@ -9,11 +9,11 @@
  *          half of each 8-clock slot, refresh leaves I-RAM free; logic-analyzer captures and MiSTer SA1.vhd WINDOW per that comment). */
 #include "bus_timing.h"
 #include "device_shapes.h"
-#include "../em_scpu.h"
+#include "../em_engines.h"
 #include <string.h>
 #include <stdlib.h>
 
-/* The S-CPU's bus map is the cost table's rows (em_scpu.h: one copy, shared with the model descriptors); this is its view as a ScpuBusTiming, built on first use. MEMSEL after reset is
+/* The S-CPU's bus map is the cost table's rows (em_engines.h: one copy, shared with the model descriptors); this is its view as a ScpuBusTiming, built on first use. MEMSEL after reset is
  * the register's power-on state, not a cost. */
 static ScpuBusTiming s_scpu;
 static const ScpuBusTiming *scpu_view(void) {

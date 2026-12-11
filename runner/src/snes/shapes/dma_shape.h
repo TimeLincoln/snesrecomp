@@ -238,6 +238,9 @@ void dma_shape_table(QmShapeTable *out, const char *name, const DmaShape *s, uns
 
 /* Per-device sets (each in shapes/<device>_dma_shapes.c): the table of one reference, and the descriptor registration of both. */
 const DmaShape *scpu_dma_shapes(ShapeRef ref, unsigned *n);
+/* The same set with the placement rules (landing, nested, same_edge, family: DmaShape.native) of the execution model named like `ref` laid over it, read from that model's DMA rows
+ * (dma.native_general, dma.native_hdma; em_bsnes.h, em_fpga.h, em_mesence.h). The table itself holds no placement rule; the board composes the same way from a pair. */
+const DmaShape *scpu_dma_shapes_ruled(ShapeRef ref, unsigned *n);
 const DmaShape *sa1_dma_shapes(ShapeRef ref, unsigned *n);
 const DmaShape *sdd1_dma_shapes(ShapeRef ref, unsigned *n);
 const DmaShape *cx4_dma_shapes(ShapeRef ref, unsigned *n);

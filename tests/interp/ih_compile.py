@@ -23,7 +23,7 @@ ftxt = os.path.join(fdir, "shape65_facts.txt")
 import hashlib                                                  # noqa: E402
 # the cache is keyed on the sources of the rows (the unit's instruction-behavior rows, the tool that dumps them): a changed row builds the facts again
 _key = hashlib.sha256(b"".join(open(os.path.join(root, p), "rb").read() for p in (
-    "runner/src/snes/insn_rules.h", "runner/src/snes/insn_rules_data.h", "runner/src/snes/em_scpu.h", "recompiler/newcore/shape65_facts.c"))).hexdigest()
+    "runner/src/snes/insn_rules.h", "runner/src/snes/insn_rules_data.h", "runner/src/snes/em_engines.h", "runner/src/snes/em_cite.h", "runner/src/snes/dev_scpu.h", "runner/src/snes/cost_scpu.h", "runner/src/snes/em_bsnes.h", "runner/src/snes/em_fpga.h", "runner/src/snes/em_mesence.h", "runner/src/snes/em_model.h", "recompiler/newcore/shape65_facts.c"))).hexdigest()
 fkey = os.path.join(fdir, "rows.key")
 try:
     facts = sf.parse(open(ftxt).read()) if os.path.isfile(ftxt) and os.path.isfile(fkey) and open(fkey).read() == _key else None

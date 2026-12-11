@@ -8,7 +8,7 @@
 #include "core_scpu.h"
 #include "shapes/source_summary.h"
 #include "em_frame.h"
-#include "em_scpu.h"
+#include "em_engines.h"
 #include "behavior_variant.h"
 #include "core_reftrace.h"
 

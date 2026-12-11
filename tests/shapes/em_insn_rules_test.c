@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "snes/em_scpu.h"
+#include "snes/em_engines.h"
 #include "snes/em_frame.h"
 
 static int fails;
@@ -74,7 +74,7 @@ static void test_hash(void) {
   static uint8_t idle[256];
   memcpy(idle, insn_rules_bsnes.idle_after, 256);
   DevEmRule rule[] = { EM_SCPU_ROWS(SCPU_R_IR_IDLE_AFTER, idle, 256, 1, "t", "test row of enough length") };
-  DevExecUnit u = { EM_DEV_SCPU, "t", NULL, rule, 1, NULL };
+  DevExecUnit u = { EM_DEV_SCPU, "t", NULL, rule, 1, NULL, 0, NULL };
   const uint64_t h0 = em_unit_hash(&u);
   idle[0x18] ^= 1;
   expect(em_unit_hash(&u) != h0, "one byte of an R1 row moves the unit hash");

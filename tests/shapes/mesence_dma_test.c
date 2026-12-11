@@ -14,15 +14,15 @@
 #include <string.h>
 
 #ifndef MESENCE_DMA_HASH
-#define MESENCE_DMA_HASH 0x2516df95fc0e910eull
-#define MESENCE_HALT_HASH 0xe29a8787079166f8ull
+#define MESENCE_DMA_HASH 0x11f11473f57ada9cull
+#define MESENCE_HALT_HASH 0xcc3517174836e2a7ull
 #endif
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; fprintf(stderr, "FAIL: " __VA_ARGS__); fputc('\n', stderr); } } while (0)
 static uint64_t rng = 0x243f6a8885a308d3ull;
 static uint32_t rnd(uint32_t n) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return (uint32_t)((rng >> 11) % n); }
 #define M SHAPE_REF_MESENCE
-static const DmaShape *D(uint8_t kind) { unsigned n; const DmaShape *t = scpu_dma_shapes(M, &n); return dma_shape_find(t, n, kind); }
+static const DmaShape *D(uint8_t kind) { unsigned n; const DmaShape *t = scpu_dma_shapes_ruled(M, &n); return dma_shape_find(t, n, kind); }
 static const HaltShape *H(HaltRole r) { unsigned n; const HaltShape *t = scpu_halt_shapes(M, &n); return halt_shape_find(t, n, r); }
 
 /* ---- the simulation: a general DMA as MesenCE runs it. Time is relative to the unit's first clock. */
@@ -52,7 +52,7 @@ static void layout(const DmaShape *s, const Unit *u, DmaLayout *L) { dma_shape_l
 int main(void) {
   unsetenv("SNESRECOMP_TIMING_REF"); unsetenv("SNESRECOMP_COST_MODEL"); unsetenv("SNESRECOMP_EXEC_MODEL");
   const DmaShape *g = D(QM_UNIT_DMA_GENERAL), *h = D(QM_UNIT_DMA_HDMA), *gb, *hb;
-  { unsigned n; const DmaShape *b = scpu_dma_shapes(SHAPE_REF_BSNES, &n); gb = dma_shape_find(b, n, QM_UNIT_DMA_GENERAL); hb = dma_shape_find(b, n, QM_UNIT_DMA_HDMA); }
+  { unsigned n; const DmaShape *b = scpu_dma_shapes_ruled(SHAPE_REF_BSNES, &n); gb = dma_shape_find(b, n, QM_UNIT_DMA_GENERAL); hb = dma_shape_find(b, n, QM_UNIT_DMA_HDMA); }
   CHECK(g && h && gb && hb && g != gb, "tables");
   if (!g || !h) return 1;
 
@@ -113,7 +113,7 @@ int main(void) {
    * another cycle. The transcription below is the call loop alone (own flags, no table). */
   CHECK(g->native.same_edge.shared_delay == 1 && h->native.same_edge.shared_delay == 0, "shared start delay on the host");
   {
-    const DmaShape *gb2 = dma_shape_find(scpu_dma_shapes(SHAPE_REF_BSNES, &(unsigned){0}), 2, QM_UNIT_DMA_GENERAL);
+    const DmaShape *gb2 = dma_shape_find(scpu_dma_shapes_ruled(SHAPE_REF_BSNES, &(unsigned){0}), 2, QM_UNIT_DMA_GENERAL);
     CHECK(gb2 && !gb2->native.same_edge.shared_delay, "bsnes has no shared delay (HDMA first, then the DMA at the same edge)");
     unsigned both = 0, nested = 0, alone = 0;
     for (unsigned it = 0; it < 6000; it++) {

@@ -3,7 +3,7 @@
  * compiled instance per engine with its InsnRules as a constant), the decoder (interp816_decodeStart), the compiled runtime (core_compiled_ops.h) and the
  * emitter's output (recompiler/newcore/emit.py writes calls with the rule constants, from the facts dump of the same rows). No tier re-types a rule.
  *
- * InsnRules is the engine's rows resolved from the unit (em_scpu.h SCPU_R_IR_*: bsnes base, mesence/fpga overrides): pointer-free bytes, so the unit's hash
+ * InsnRules is the engine's rows resolved from the unit (em_engines.h SCPU_R_IR_*: bsnes base, mesence/fpga overrides): pointer-free bytes, so the unit's hash
  * covers them. The values and their citations are in insn_rules_data.h. No length, clock or edge is here: a row says WHICH accesses happen in WHAT order at
  * WHICH address; the cost table gives each step its length.
  *   R1 idle rows (per opcode): internal cycles right after the opcode fetch, which of them become a read of PC under a pending interrupt (idleIRQ), internal

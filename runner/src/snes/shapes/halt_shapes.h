@@ -5,8 +5,10 @@
  *
  * Two kinds of columns, kept apart so the table can be compared with the old core and with the references:
  *   old-core columns: what snes.c / interp_bridge.c do today (the same for both timing references: they never read snes_timing_ref()).
- *   native columns:   what the reference itself does (bsnes source, the MiSTer SNES core in simulation); a native value that differs
- *                     from the old-core column is a difference the old core does not model (reported, not fixed). */
+ *   native columns:   what the reference itself does (native_seen_read_lead, native_publish_rule, HaltNative); a native value that differs
+ *                     from the old-core column is a difference the old core does not model (reported, not fixed). They are the execution
+ *                     model's rows (dma.halt_triggers per halt role, ppu_counter: dev_dma.h, dev_ppu.h; values in the engine headers); the
+ *                     table holds them as a VIEW filled from those rows when a set is first asked for, and its hash does not cover them. */
 #ifndef SNES_SHAPES_HALT_SHAPES_H
 #define SNES_SHAPES_HALT_SHAPES_H
 #include <stdint.h>

@@ -72,7 +72,7 @@ typedef struct ShapeResetEntry {
 } ShapeResetEntry;
 
 /* THE RESOLVED VIEW of the execution model's behavior rows (refactor/em-neutral2): ShapeScpuPoints, the reset entry (ShapeModel.reset), halts_in_cycle and halts_after_sample are no data
- * of their own: they are built once, when a built-in model is registered, from the engine's units (em_scpu.h S-CPU, em_devices.h DMA, refresh, PPU, APU, SA-1) whose rows are listed by
+ * of their own: they are built once, when a built-in model is registered, from the engine's units (em_engines.h: S-CPU, DMA, refresh, PPU, APU, SA-1) whose rows are listed by
  * the neutral header (em_model.h); every value and its citation is a row of the unit. A model registered with its own fields (a test) is the definition of itself.
  *
  * The S-CPU's points in time against the beam, execution-model data (spec 6.2: points and latencies are execution model), read through the run's
@@ -191,7 +191,7 @@ typedef struct ShapeScpuPoints {
 typedef struct ShapeModel {
   const char *name;
   /* the S-CPU fields below (bus .. nrules, insn_overrides, dummy_write_starts, stop_clocks, stop_blocked) of a built-in model are the resolved view of its S-CPU cost table and
-   * execution-model unit (em_scpu.h, filled at registration by shape_models_builtin.c); a model registered with its own fields (a test) is the definition of itself */
+   * execution-model unit (em_engines.h, filled at registration by shape_models_builtin.c); a model registered with its own fields (a test) is the definition of itself */
   const ShapeBusRule *bus; unsigned nbus; uint8_t internal_clocks;
   const ShapeCutRule *rules; unsigned nrules;
   const char *notes;         /* what this model shares with others and what is not covered */

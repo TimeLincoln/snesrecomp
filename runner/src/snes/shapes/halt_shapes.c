@@ -15,22 +15,18 @@
  * walk checks 4 early (the walk's outputs do not depend on it: see the 4-clock probe). */
 #include "halt_shapes.h"
 #include "device_shapes.h"
+#include "../em_engines.h"   /* the execution model's halt and counter rows (native columns): em_bsnes.h, em_fpga.h, em_mesence.h */
+#include <stdlib.h>
 #include <string.h>
 
 uint64_t halt_shape_hash(uint64_t h, const HaltShape *s) {
   h = shape_hash_str(h, s->name);
+  /* The native columns (native_seen_read_lead, native_publish_rule, HaltNative) are the execution model's rows (dma.halt_triggers, ppu_counter); the table is hashed without them. */
   const uint64_t v[] = { s->role, s->kind, s->length_rule, s->length_unit_kind, s->length_clocks, s->pos_base, s->pos_align_mask,
                          (uint64_t)(int64_t)s->pos_align_sign, s->on_line_first, s->line_clocks, s->short_line_clocks, s->short_line_v, s->every_line,
                          s->seen_check_read_lead, s->publish_rule, s->publish_lookback, s->takes_bus_after_seen, s->waits_for_refresh,
-                         s->init_event_cycles, s->init_event_cycle_clocks, s->native_seen_read_lead, s->native_publish_rule };
+                         s->init_event_cycles, s->init_event_cycle_clocks };
   for (unsigned i = 0; i < sizeof v / sizeof *v; i++) h = shape_hash_mix(h, v[i]);
-  static const HaltNative zero;
-  if (memcmp(&s->native, &zero, sizeof zero)) {   /* only when set: a row without native columns keeps its hash */
-    const HaltNative *n = &s->native;
-    const uint64_t w[] = { n->vdisp_normal, n->vdisp_overscan, n->vdisp_live, n->field_lines, n->interlace_extra_line, n->short_line_field, n->hdma_below_vdisp, n->needs_active, n->needs_enabled };
-    for (unsigned i = 0; i < sizeof w / sizeof *w; i++) h = shape_hash_mix(h, w[i]);
-    if (n->vdisp_latch_line0) h = shape_hash_mix(h, 0x1a7c800000ull + n->vdisp_latch_line0);   /* only when set: the other models keep their hash */
-  }
   return h;
 }
 uint64_t halt_shape_set_hash(const HaltShape *s, unsigned n) {
@@ -44,57 +40,57 @@ const HaltShape *halt_shape_find(const HaltShape *s, unsigned n, HaltRole role) 
 }
 
 #define COMMON_LINE .line_clocks = 1364, .short_line_clocks = 1360, .short_line_v = 240
-/* Native PPU-counter and trigger columns, bsnes: counter-inline.hpp tickScanline (262 lines; 263 on the interlaced field whose flag is 0, vperiod += interlace && !field at V=128; NTSC non-interlace
- * V=240 of field 1 is 1360), ppu/io.cpp:654 (vdisp from the register as written), cpu/timing.cpp:64-75,116-119 (init only if hdmaEnable() when the setup position is reached; line only if
- * hdmaActive() at 1104 and only on lines < vdisp). fpga: ASSUMED equal (the PPU is the same hardware; facts/dma-fpga-sim.md: "Enabling HDMA mid-frame inits next frame" supports the init rule),
- * except vdisp_live 0 (the old core's latch at line 225; the fpga core's behavior is not measured). */
-#define NATIVE(LIVE, BELOW, ACTIVE, ENABLED) .native = { 225, 240, LIVE, 262, 1, 1, BELOW, ACTIVE, ENABLED }
-#define ROWS(NSEEN, RPUB, REFBASE, REFSIGN, INITBASE, LINEBASE, INITEV, INITEVCLK, LIVE) \
+/* The native PPU-counter, trigger, seen and publish columns are the execution model's rows (em_bsnes.h, em_fpga.h, em_mesence.h: dma.halt_triggers per halt role, ppu_counter), filled
+ * into the rows below as a view when a set is first asked for (fill_native); this table holds the old-core columns and the lengths and positions (the cost). */
+#define ROWS(RPUB, REFBASE, REFSIGN, INITBASE, LINEBASE, INITEV, INITEVCLK) \
   { .name = "scpu.refresh", .role = HALT_ROLE_REFRESH, .kind = QM_EVENT_HALT_REFRESH, .length_rule = HALT_LEN_FIXED, .length_clocks = 40, \
     .pos_base = REFBASE, .pos_align_mask = 7, .pos_align_sign = REFSIGN, .on_line_first = 0, COMMON_LINE, .every_line = 1, \
-    .seen_check_read_lead = 4, .publish_rule = RPUB, .publish_lookback = 12, .takes_bus_after_seen = 0, .waits_for_refresh = 0, \
-    .native_seen_read_lead = NSEEN, .native_publish_rule = RPUB, NATIVE(LIVE, 0, 0, 0) }, \
+    .seen_check_read_lead = 4, .publish_rule = RPUB, .publish_lookback = 12, .takes_bus_after_seen = 0, .waits_for_refresh = 0 }, \
   { .name = "scpu.hdma_init", .role = HALT_ROLE_HDMA_INIT, .kind = QM_EVENT_HALT_HDMA, .length_rule = HALT_LEN_FROM_DMA_UNIT, .length_unit_kind = QM_UNIT_DMA_HDMA, \
     .pos_base = INITBASE, .pos_align_mask = 7, .pos_align_sign = 1, .on_line_first = 0, COMMON_LINE, .every_line = 0, \
     .seen_check_read_lead = 4, .publish_rule = HALT_PUBLISH_CYCLE_END, .takes_bus_after_seen = 1, .waits_for_refresh = 1, \
-    .init_event_cycles = INITEV, .init_event_cycle_clocks = INITEVCLK, \
-    .native_seen_read_lead = NSEEN, .native_publish_rule = HALT_PUBLISH_CYCLE_END, NATIVE(LIVE, 0, 0, 1) }, \
+    .init_event_cycles = INITEV, .init_event_cycle_clocks = INITEVCLK }, \
   { .name = "scpu.hdma_line", .role = HALT_ROLE_HDMA_LINE, .kind = QM_EVENT_HALT_HDMA, .length_rule = HALT_LEN_FROM_DMA_UNIT, .length_unit_kind = QM_UNIT_DMA_HDMA, \
     .pos_base = LINEBASE, .pos_align_mask = 0, .pos_align_sign = 0, .on_line_first = 0, COMMON_LINE, .every_line = 1, \
-    .seen_check_read_lead = 4, .publish_rule = HALT_PUBLISH_CYCLE_END, .takes_bus_after_seen = 1, .waits_for_refresh = 1, \
-    .native_seen_read_lead = NSEEN, .native_publish_rule = HALT_PUBLISH_CYCLE_END, NATIVE(LIVE, 1, 1, 0) }, \
+    .seen_check_read_lead = 4, .publish_rule = HALT_PUBLISH_CYCLE_END, .takes_bus_after_seen = 1, .waits_for_refresh = 1 }, \
   { .name = "scpu.dma_start", .role = HALT_ROLE_DMA_START, .kind = QM_EVENT_HALT_DMA, .length_rule = HALT_LEN_FROM_DMA_UNIT, .length_unit_kind = QM_UNIT_DMA_GENERAL, \
-    COMMON_LINE, .seen_check_read_lead = 0, .publish_rule = HALT_PUBLISH_CYCLE_END, .takes_bus_after_seen = 1, \
-    .native_seen_read_lead = 0, .native_publish_rule = HALT_PUBLISH_CYCLE_END, NATIVE(LIVE, 0, 0, 0) }
+    COMMON_LINE, .seen_check_read_lead = 0, .publish_rule = HALT_PUBLISH_CYCLE_END, .takes_bus_after_seen = 1 }
 
 /* fpga positions (facts/dma-fpga-sim.md): the refresh request is REFRESH_EN3 at line clock 526 + (line_start & 7) (bsnes 538 - (line_start & 7)); the HDMA
  * line request is the HBLANK rise at 1092 (bsnes 1104; the halt then starts 1104..1118 through the seen-at-cycle-start+3 rule of the model); the HDMA init
  * position is "around hclk 24-32" in the simulation and is taken as 24 + (line_start & 7): ASSUMED, the init edge was not measured.
  * bsnes: refresh and requests are seen at step ends, a read's last 4 clocks being a step of their own; the entry starts mid-read.
  * fpga: at the first CPU cycle boundary. The old core places by one convention for both (halt_shape_native_modeled tells where it differs). */
-static const HaltShape s_bsnes[4] = { ROWS(4, HALT_PUBLISH_MID_READ, 538, -1, 12, 1104, 0, 0, 1) };
-static const HaltShape s_fpga[4] = { ROWS(0, HALT_PUBLISH_CYCLE_END, 526, 1, 24, 1092, 2, 6, 0) };
+static HaltShape s_bsnes[4] = { ROWS(HALT_PUBLISH_MID_READ, 538, -1, 12, 1104, 0, 0) };
+static HaltShape s_fpga[4] = { ROWS(HALT_PUBLISH_CYCLE_END, 526, 1, 24, 1092, 2, 6) };
 
-/* mesence (MesenCE, behavior only). Old columns as bsnes (the old core's). Native columns:
- *  refresh: point 538 - (clock & 7) (SnesMemoryManager.cpp:251-253), 40 clocks (IncMasterClock40, :233-242); fired by the 2-clock step reaching the point and stalling THERE, inside the access in
- *   progress: seen at no lead (0), published at the point itself (HALT_PUBLISH_AT_POINT). bsnes: 4 before a read's end, mid-read.
- *  HDMA line: event at 276*4 = 1104 on lines before vblank (:236-242, :261), only when a channel is active (BeginHdmaTransfer, SnesDmaController.cpp:364-371); seen at cycle starts (lead 0), taken one
- *   cycle later (the start delay): cut rules. HDMA init: event at line 0, 12 + (clock & 7) (:252-256); BeginHdmaInit (:373-378) sets the start delay even with no channel, but the halt only runs when a
- *   channel is enabled (InitHdmaChannels :109-178). The init event delays a pending general DMA start: it sets _dmaStartDelay, consumed by one ProcessPendingTransfers call: the old core's 2 x 6 rule
- *   (measured from MesenCE per the old core's note) is kept: init_event_cycles 2 x 6.
- *  PPU counter: 262 lines, 263 on the interlaced field whose odd-frame flag is 0 (SnesPpu.cpp:558-574, evaluated at line 0); line 240 of the odd frame is 1360 in non-interlace (:409); vdisp 225/240 from
- *   $2133.2 as latched at the end of line 0 (:412-421, :587), not as written (bsnes) and not at the V-blank line (the old core): vdisp_live 0, vdisp_latch_line0 1. */
+/* mesence (MesenCE, behavior only). Old columns as bsnes (the old core's), the init event delaying a pending general DMA start: it sets _dmaStartDelay, consumed by one
+ * ProcessPendingTransfers call: the old core's 2 x 6 rule (measured from MesenCE per the old core's note) is kept: init_event_cycles 2 x 6. The native columns (refresh point and
+ * publication, request seen leads, the PPU counter) are the mesence rows of the execution model (em_mesence.h). */
 static HaltShape s_mesence[4];
-static int s_mesence_built;
-static void build_mesence(void) {
-  if (s_mesence_built) return;
-  memcpy(s_mesence, s_bsnes, sizeof s_bsnes);
-  for (unsigned i = 0; i < 4; i++) { s_mesence[i].native_seen_read_lead = 0; s_mesence[i].native.vdisp_live = 0; s_mesence[i].native.vdisp_latch_line0 = 1; }   /* gap 8: SnesPpu.cpp:412-421,587 */
-  s_mesence[0].native_publish_rule = HALT_PUBLISH_AT_POINT;
-  s_mesence[1].init_event_cycles = 2; s_mesence[1].init_event_cycle_clocks = 6;
-  s_mesence_built = 1;
+static int s_built;
+/* The native columns of one set: the view of the engine's rows dma.halt_triggers (per role) and ppu_counter (the engine named like the reference). */
+static void fill_native(HaltShape *s, const char *engine) {
+  const DevEmRule *rh = NULL, *rc = NULL;
+  const DevExecUnit *dm = em_dev_unit_for(EM_DEV_DMA, engine), *pp = em_dev_unit_for(EM_DEV_PPU, engine);
+  if (!dm || !pp || !emr_unit_find(dm, DMA_R_HALT_TRIGGERS, &rh, NULL) || !emr_unit_find(pp, PPU_R_COUNTER, &rc, NULL) ||
+      rh->nrows != 4 || rh->rowsize != sizeof(EmHaltRec) || rc->nrows != 1 || rc->rowsize != sizeof(EmCounterRec)) abort();
+  const EmHaltRec *h = rh->rows; const EmCounterRec *c = rc->rows;
+  for (unsigned i = 0; i < 4; i++) {
+    s[i].native_seen_read_lead = h[i].seen_read_lead; s[i].native_publish_rule = h[i].publish_rule;
+    s[i].native = (HaltNative){ .vdisp_normal = c->vdisp_normal, .vdisp_overscan = c->vdisp_overscan, .vdisp_live = c->vdisp_live, .field_lines = c->field_lines,
+                                .interlace_extra_line = c->interlace_extra_line, .short_line_field = c->short_line_field, .hdma_below_vdisp = h[i].hdma_below_vdisp,
+                                .needs_active = h[i].needs_active, .needs_enabled = h[i].needs_enabled, .vdisp_latch_line0 = c->vdisp_latch_line0 };
+  }
 }
-const HaltShape *scpu_halt_shapes(ShapeRef ref, unsigned *n) { if (n) *n = 4; build_mesence(); return ref == SHAPE_REF_FPGA ? s_fpga : ref == SHAPE_REF_MESENCE ? s_mesence : s_bsnes; }
+static void build_all(void) {
+  if (s_built) return;
+  memcpy(s_mesence, s_bsnes, sizeof s_bsnes);
+  s_mesence[1].init_event_cycles = 2; s_mesence[1].init_event_cycle_clocks = 6;
+  fill_native(s_bsnes, "bsnes"); fill_native(s_fpga, "fpga"); fill_native(s_mesence, "mesence");
+  s_built = 1;
+}
+const HaltShape *scpu_halt_shapes(ShapeRef ref, unsigned *n) { if (n) *n = 4; build_all(); return ref == SHAPE_REF_FPGA ? s_fpga : ref == SHAPE_REF_MESENCE ? s_mesence : s_bsnes; }
 uint64_t scpu_halt_shapes_hash(ShapeRef ref) { return halt_shape_set_hash(scpu_halt_shapes(ref, NULL), 4); }
 /* The QmShapeTable view of a halt set: key = HaltRole, lookup returns the HaltShape; length(key, extras) is the halt's length in master clocks:
  * a fixed one (refresh) from the row, or, for the roles that take their work from a DMA unit shape (HDMA init, HDMA line, a general DMA start),

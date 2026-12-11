@@ -1,6 +1,7 @@
 /* fx3_shapes: the FX3 instruction shape table, derived from MesenCE's rules. See fx3_shapes.h. No game data, no code from MesenCE: the
  * accounting below is MesenCE's observable timing behavior written as item lists, citing nesdev-org/MesenCE 7756516 Core/SNES/Coprocessors/GSU. */
 #include "fx3_shapes.h"
+#include "../em_engines.h"   /* the FX3 behavior rows (dev_fx3.h, em_mesence.h) */
 #include "fx3_dev_timing.h"
 
 #include <stdlib.h>
@@ -239,38 +240,41 @@ const QmShapeTable *fx3_shape_descriptor(void) {
 
 /* ---- the model: differences from the parent "gsu", by name ---- */
 #define MC "MesenCE 7756516 Core/SNES/Coprocessors/GSU/"
-static const Fx3Override k_over[] = {
-  { "FX3_CLOCK_X4", FX3_OV_TIMING, "every GSU clock unit is 1/4 master clock (x4 on top of the configured GSU speed, default 100%)", MC "Gsu.cpp:113-119,129" },
-  { "FX3_STOP_R15_ZERO", FX3_OV_BEHAVIOR, "STOP sets R15 to 0 so the S-CPU can poll it; the STOP's own R15 increment is skipped", MC "Gsu.Instructions.cpp:7-11; spec 2.3" },
-  { "FX3_R15_READ_WHILE_RUNNING", FX3_OV_BEHAVIOR, "R15 ($301E/$301F) is readable while the FX runs; other registers read 0 except SFR and VCR", MC "Gsu.cpp:492-497; spec 2.2" },
-  { "FX3_VCR_52", FX3_OV_BEHAVIOR, "the version register reads $52 (the Super FX reads $04)", MC "Gsu.cpp:519; spec 2.5" },
-  { "FX3_MERGE_FIRMWARE_COMMANDS", FX3_OV_BEHAVIOR, "MERGE ($70) runs the firmware command numbered by R0 instead of merging R7/R8; no clock is charged, flags are not set; any other number is a no-op", MC "Gsu.Instructions.cpp:205-218,779-790; spec 5" },
-  { "FX3_MERGE_C2P_NOP", FX3_OV_BEHAVIOR, "commands 0, 1, 2 (chunky to planar, thirds A, B, C) do nothing under emulation", MC "GsuTypes.h:104-117, Gsu.Instructions.cpp:781-789; spec 5" },
-  { "FX3_MERGE_CLEAR_A", FX3_OV_BEHAVIOR, "command 3: clear third A: 9 columns (0-8) x 18 rows of 64-byte characters at GSU RAM $10000 + row*64 + col*1280 set to the fixed pattern", MC "Gsu.Instructions.cpp:746-777,782" },
-  { "FX3_MERGE_CLEAR_B", FX3_OV_BEHAVIOR, "command 4: clear third B (columns 9-17)", MC "Gsu.Instructions.cpp:746-777,783" },
-  { "FX3_MERGE_CLEAR_C", FX3_OV_BEHAVIOR, "command 5: clear third C (columns 18-26)", MC "Gsu.Instructions.cpp:746-777,784" },
-  { "FX3_ROM_RANGE_3MIB", FX3_OV_BEHAVIOR, "the FX sees ROM in banks $00-$6F (3 MiB); program banks up to $6F fetch from ROM, $70+ from RAM (Super FX: $5F)", MC "Gsu.cpp:54-65,99,360; spec 1.3" },
-  { "FX3_CPU_NO_RON_RAN_CONFLICT", FX3_OV_BEHAVIOR, "the S-CPU reads ROM and RAM at all times: no GsuRomHandler/GsuRamHandler, no pseudo-ROM values, no blocked RAM writes; the FX and the S-CPU access them simultaneously", MC "Gsu.cpp:38-52,56-65; spec 1.1" },
-  { "FX3_GSU_STILL_WAITS_RON_RAN", FX3_OV_BEHAVIOR, "MesenCE still stalls the FX while SCMR RON (ROM) or RAN (RAM) is clear, until the S-CPU sets it; the spec is silent whether hardware does", MC "Gsu.cpp:425-441,598-617" },
-  { "FX3_MEMORY_MAP", FX3_OV_BEHAVIOR, "S-CPU: $00-$3F/$80-$BF upper halves ROM, $40-$6F and $C0-$FF 64 KiB ROM banks, $70-$71 FX RAM; FX: $00-$3F both halves, $40-$6F, $70-$71", MC "Gsu.cpp:56-65,95-100; spec 6, 7" },
-  { "FX3_REGISTERS_AT_7000", FX3_OV_BEHAVIOR, "registers at $7000-$7FFF of banks $00-$3F and $80-$BF (Super FX: $3000-$3FFF); $7100-$72FF the code cache", MC "Gsu.cpp:56-57,489-527; spec 2.1" },
-  { "FX3_CART_TYPE_17_18", FX3_OV_BEHAVIOR, "header type $17 = FX3, $18 = FX3 with battery", MC "Gsu.h:180-181, BaseCartridge.cpp:231-233,541; spec 2.6" },
-  { "MESENCE_MULT_EXTRA", FX3_OV_TIMING, "MULT/UMULT extra step is 2 units (1 with CFGR.MS0) regardless of CLSR; the Super FX core charges 1/2 by CLSR and only when MS0 is clear", MC "Gsu.Instructions.cpp:307" },
-  { "MESENCE_FILL_THEN_HIT", FX3_OV_TIMING, "a cache line fill is followed by the cache-hit step of the byte (16*c + h); the Super FX core charges 16*c only", MC "Gsu.cpp:327,356" },
-  { "MESENCE_FILL_WAITS_BUFFER", FX3_OV_TIMING, "a line fill first waits for the pending ROM buffer load (RAM unit when PBR is in RAM); the Super FX core does not", MC "Gsu.cpp:315-321" },
-  { "MESENCE_R14_BUFFER_AT_WRITE", FX3_OV_TIMING, "the ROM buffer's busy time starts when R14 is written, inside the instruction, so a later step of the same instruction (MULT extra, LMULT) drains it; the Super FX core starts it after the instruction", MC "Gsu.cpp:382-392, Gsu.h:76-83" },
-  { "MESENCE_REGS_READ_WHILE_RUNNING_NON_FX3", FX3_OV_BEHAVIOR, "for a non-FX3 GSU MesenCE does not restrict register reads while running (the condition ends in _isFx3 &&); our Super FX returns 0 as the manual says", MC "Gsu.cpp:492" },
-  { "TABLE_NO_TRANSPARENT_PLOT", FX3_OV_COVERAGE, "a PLOT that draws nothing (transparent colour) charges only its fetch; the table models the drawing PLOT (as the Super FX table)", MC "Gsu.Instructions.cpp:667-671" },
-  { "TABLE_NO_RAM_BANK_FILL", FX3_OV_COVERAGE, "a line fill from a RAM-bank program (PBR >= $70) syncs the RAM unit and reads RAM; the key has no PBR, the table models fills from ROM", MC "Gsu.cpp:315-321" },
-  { "TABLE_NO_LINE_CROSSING_FETCH", FX3_OV_COVERAGE, "operand fetches that cross into the next 16-byte cache line (or out of the 512-byte cache) take their own source; the extras give one source per instruction", MC "Gsu.cpp:350-369" },
-  { "TABLE_RON_RAN_STALL_NOT_TIMED", FX3_OV_COVERAGE, "the FX's stall while RON/RAN is clear lasts until the S-CPU writes SCMR: a wait, not a length", MC "Gsu.cpp:425-441" },
-  { "HW_CHUNKY_FRAMEBUFFER", FX3_OV_HARDWARE, "hardware keeps an internal chunky (1 byte/pixel) frame buffer; emulation keeps planar RAM", "FX3.pdf section 1 (hardware item 1)" },
-  { "HW_FAST_PLOT", FX3_OV_HARDWARE, "PLOT writes the frame buffer directly at high speed; emulation charges the plane accesses", "FX3.pdf section 1 (hardware item 2)" },
-  { "HW_NO_FX_IRQ", FX3_OV_HARDWARE, "hardware raises no FX interrupt; emulation raises it at STOP (unless CFGR bit 7)", "FX3.pdf section 1 (hardware item 3), section 3; " MC "Gsu.Instructions.cpp:13-16" },
-  { "HW_NO_DEFINED_CYCLE_TIMING", FX3_OV_HARDWARE, "an RP2350B at 150 MHz executes the GSU program with no defined cycle timing; the table is MesenCE's x4 model", "FX3.pdf section 4 (hardware); no timing in the spec" },
-  { "HW_C2P_FIRMWARE", FX3_OV_HARDWARE, "chunky-to-planar firmware commands 0-2 do real work on hardware; Clear A/B/C are the same on both", "FX3.pdf section 5" },
+/* The entries of the FX3 model's list that are not behavior (timing, coverage, hardware), each with its position in the list; the 15 behavior entries are rows of the execution model
+ * (device FX3: dev_fx3.h, em_mesence.h), merged back in their positions by fx3_overrides(). */
+typedef struct { unsigned pos; Fx3Override o; } Fx3OverrideAt;
+static const Fx3OverrideAt k_over_other[] = {
+  { 0, { "FX3_CLOCK_X4", FX3_OV_TIMING, "every GSU clock unit is 1/4 master clock (x4 on top of the configured GSU speed, default 100%)", MC "Gsu.cpp:113-119,129" } },
+  { 15, { "MESENCE_MULT_EXTRA", FX3_OV_TIMING, "MULT/UMULT extra step is 2 units (1 with CFGR.MS0) regardless of CLSR; the Super FX core charges 1/2 by CLSR and only when MS0 is clear", MC "Gsu.Instructions.cpp:307" } },
+  { 16, { "MESENCE_FILL_THEN_HIT", FX3_OV_TIMING, "a cache line fill is followed by the cache-hit step of the byte (16*c + h); the Super FX core charges 16*c only", MC "Gsu.cpp:327,356" } },
+  { 17, { "MESENCE_FILL_WAITS_BUFFER", FX3_OV_TIMING, "a line fill first waits for the pending ROM buffer load (RAM unit when PBR is in RAM); the Super FX core does not", MC "Gsu.cpp:315-321" } },
+  { 18, { "MESENCE_R14_BUFFER_AT_WRITE", FX3_OV_TIMING, "the ROM buffer's busy time starts when R14 is written, inside the instruction, so a later step of the same instruction (MULT extra, LMULT) drains it; the Super FX core starts it after the instruction", MC "Gsu.cpp:382-392, Gsu.h:76-83" } },
+  { 20, { "TABLE_NO_TRANSPARENT_PLOT", FX3_OV_COVERAGE, "a PLOT that draws nothing (transparent colour) charges only its fetch; the table models the drawing PLOT (as the Super FX table)", MC "Gsu.Instructions.cpp:667-671" } },
+  { 21, { "TABLE_NO_RAM_BANK_FILL", FX3_OV_COVERAGE, "a line fill from a RAM-bank program (PBR >= $70) syncs the RAM unit and reads RAM; the key has no PBR, the table models fills from ROM", MC "Gsu.cpp:315-321" } },
+  { 22, { "TABLE_NO_LINE_CROSSING_FETCH", FX3_OV_COVERAGE, "operand fetches that cross into the next 16-byte cache line (or out of the 512-byte cache) take their own source; the extras give one source per instruction", MC "Gsu.cpp:350-369" } },
+  { 23, { "TABLE_RON_RAN_STALL_NOT_TIMED", FX3_OV_COVERAGE, "the FX's stall while RON/RAN is clear lasts until the S-CPU writes SCMR: a wait, not a length", MC "Gsu.cpp:425-441" } },
+  { 24, { "HW_CHUNKY_FRAMEBUFFER", FX3_OV_HARDWARE, "hardware keeps an internal chunky (1 byte/pixel) frame buffer; emulation keeps planar RAM", "FX3.pdf section 1 (hardware item 1)" } },
+  { 25, { "HW_FAST_PLOT", FX3_OV_HARDWARE, "PLOT writes the frame buffer directly at high speed; emulation charges the plane accesses", "FX3.pdf section 1 (hardware item 2)" } },
+  { 26, { "HW_NO_FX_IRQ", FX3_OV_HARDWARE, "hardware raises no FX interrupt; emulation raises it at STOP (unless CFGR bit 7)", "FX3.pdf section 1 (hardware item 3), section 3; " MC "Gsu.Instructions.cpp:13-16" } },
+  { 27, { "HW_NO_DEFINED_CYCLE_TIMING", FX3_OV_HARDWARE, "an RP2350B at 150 MHz executes the GSU program with no defined cycle timing; the table is MesenCE's x4 model", "FX3.pdf section 4 (hardware); no timing in the spec" } },
+  { 28, { "HW_C2P_FIRMWARE", FX3_OV_HARDWARE, "chunky-to-planar firmware commands 0-2 do real work on hardware; Clear A/B/C are the same on both", "FX3.pdf section 5" } },
 };
-const Fx3Override *fx3_overrides(unsigned *n) { if (n) *n = (unsigned)(sizeof k_over / sizeof *k_over); return k_over; }
+
+/* The model's list in its order: the non-behavior entries here, the behavior entries from the mesence unit's FX3 rows (rule id = position; name, note = the behavior's text, citation). */
+#define FX3_NOVER 29
+const Fx3Override *fx3_overrides(unsigned *n) {
+  static Fx3Override list[FX3_NOVER];
+  static int built;
+  if (!built) {
+    const DevExecUnit *u = em_engine_unit("mesence", EM_DEV_FX3);
+    for (unsigned i = 0; i < sizeof k_over_other / sizeof *k_over_other; i++) list[k_over_other[i].pos] = k_over_other[i].o;
+    for (unsigned r = 0; u && r < u->nrules; r++)
+      if (u->rules[r].kind == EM_RK_VALUE && u->rules[r].id < FX3_NOVER) list[u->rules[r].id] = (Fx3Override){ u->rules[r].name, FX3_OV_BEHAVIOR, u->rules[r].note, u->rules[r].cite };
+    built = 1;
+  }
+  if (n) *n = FX3_NOVER;
+  return list;
+}
 const char *fx3_model_notes(void) {
   return "experimental: MesenCE-based, not verified against hardware or bsnes/fpga. FX3 has no bsnes or fpga model: it is native under the mesence model (the official spec names "
          "MesenCE as the emulation reference); under bsnes or fpga it is refused unless SNESRECOMP_FX3_ANY_MODEL=1 (an experimental mix with no referee), and then uses the one MesenCE-sourced table. Subclass of the Super FX (\"gsu\"): overrides listed by fx3_overrides(). Clock ratio 1:4 (unit = 1/4 master clock).";
