@@ -75,6 +75,10 @@ static void run_map(const char *model, const Map *mp) {
   Asm a; const uint32_t loop = assemble(mp, &a);
   for (unsigned i = 0; i < a.n; i++) { rom[rom_offset(mp, 0x008000u + i)] = a.b[i]; rom[rom_offset(mp, 0x808000u + i)] = a.b[i]; }
   rom[rom_offset(mp, mp->probe24)] = 0x99;
+  {   /* the header declares the RAM (8 KiB): the bsnes model sizes the cartridge RAM from the header (row cart_ram_header), the others keep the size given */
+    const uint32_t h = mp->type == CART_LOROM ? 0x7fb0u : mp->type == CART_HIROM ? 0xffb0u : mp->type == CART_EXLOROM ? 0x407fb0u : 0x40ffb0u;
+    rom[h + 0x28] = 3;
+  }
   CoreBoard *b = calloc(1, sizeof *b); CoreScpu *c = calloc(1, sizeof *c); CoreSched s;
   CHECK(core_board_init(b, mp->type, rom, mp->rom_size, mp->ram_size));
   CHECK(core_scpu_init(c, &b->bus, m));

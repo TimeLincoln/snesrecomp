@@ -1280,6 +1280,10 @@ void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
     memset(b->dma, x->power_dma, sizeof b->dma); b->alu.wrmpya = x->power_wrmpya; b->alu.wrdiva = x->power_wrdiva;
     if (b->ppu) { b->ppu->inidisp_oam_reset = x->inidisp_oam_reset; b->ppu->interlace_line = x->interlace_line; b->ppu->access_rule = x->ppu_access_rule; b->ppu->hdma_vram_block = x->ppu_hdma_vram_block; b->ppu->vram_read_gate = x->ppu_vram_read_gate; b->ppu->power_inidisp = x->ppu_power_inidisp; b->ppu->ppu->inidisp |= x->ppu_power_inidisp; b->ppu->field_power = x->ppu_field_power; b->ppu->field_at_sync = x->ppu_field_at_sync; b->ppu->obj_over_vblank = x->ppu_obj_over_vblank; b->ppu->obj_over_layer = x->ppu_obj_over_layer; b->ppu->ppu->evenFrame = x->ppu_field_power; b->ppu->keep_memories = x->reset_keeps_memories; b->ppu->cgram_15bit = x->ppu_cgram_15bit; ppu_power_oam(b->ppu->ppu, x->ppu_power_oam_y); }
     if (b->cart && b->cart->loromLowHalfOpen != !x->lorom_low_half) { b->cart->loromLowHalfOpen = !x->lorom_low_half; cart_rom_pages_rebuild(b->cart); }   /* SCPU-34: the board's ROM map */
+    if (x->cart_ram_header && b->cart && (b->cart->type == CART_LOROM || b->cart->type == CART_HIROM || b->cart->type == CART_EXLOROM || b->cart->type == CART_EXHIROM)) {   /* the execution model's cartridge RAM size, before any save is loaded */
+      const uint32_t n = cart_header_ram_size(b->cart);
+      if (n != b->cart->ramSize) cart_ram_resize(b->cart, n);
+    }
     if (x->sram_power && b->cart && b->cart->ram) memset(b->cart->ram, x->sram_power, b->cart->ramSize);   /* MEM-01: before any save is loaded */
   }
   if (c) { c->fast = b->memsel; b->ev = scpu_event_table_model(shape_ref_parse(c->model->name, SHAPE_REF_BSNES)); }

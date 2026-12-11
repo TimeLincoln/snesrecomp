@@ -138,6 +138,7 @@ static void rig_init(Rig *r, const char *exec, const char *cost, const Asm *main
   memcpy(r->rom, main_code->b, main_code->n);
   if (nmi) memcpy(r->rom + 0x1000, nmi->b, nmi->n);
   if (irq) memcpy(r->rom + 0x1100, irq->b, irq->n);
+  if (s_rig_ram) { unsigned n = 0; while ((0x400u << n) < s_rig_ram) n++; r->rom[0x7fd8] = (uint8_t)n; }   /* the header declares the RAM (the bsnes model sizes the cartridge RAM from it) */
   r->rom[0x7fea] = 0x00; r->rom[0x7feb] = 0x90; r->rom[0x7fee] = 0x00; r->rom[0x7fef] = 0x91;
   r->b = calloc(1, sizeof *r->b); r->c = calloc(1, sizeof *r->c); r->p = calloc(1, sizeof *r->p);
   r->st = calloc(STEP_MAX, sizeof *r->st);

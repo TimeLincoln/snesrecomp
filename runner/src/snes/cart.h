@@ -364,6 +364,11 @@ enum { CART_PAGE_SLOW = 0,   /* no claim: derive per access (reference path) */
 uint8_t *cart_getRomPtr_ref(Cart *cart, uint8_t bank, uint16_t adr);
 /* Rebuild every page / the pages [page_first, 7] of banks [bank_first, bank_last]; returns the number of pages evaluated. */
 unsigned cart_rom_pages_rebuild(Cart *cart);
+/* The size of the cartridge RAM of a plain board (LoROM / HiROM / ExLoROM / ExHiROM) as the header's RAM-size nibbles give it (bsnes heuristics/super-famicom.cpp ramSize() /
+ * expansionRamSize()): data[header+0x28] & 15, else data[header+0x0d] & 15 when data[header+0x2a] == 0x33; a nibble above 8 counts as 8; the size is 1024 << nibble, 0 = none. */
+uint32_t cart_header_ram_size(const Cart *cart);
+/* Replace the RAM by a zero-filled one of this size (0: none) and rebuild the page map. Only a plain board (no chip holds the old pointer). */
+void cart_ram_resize(Cart *cart, uint32_t size);
 unsigned cart_rom_pages_rebuild_range(Cart *cart, unsigned bank_first, unsigned bank_last, unsigned page_first);
 /* After a state load or reset: rebuild only if the chip mapping registers select something different. */
 void cart_rom_pages_refresh(Cart *cart);
