@@ -4,7 +4,7 @@
 #include "dev_spec.h"
 #include "cost_devices.h"
 
-enum { SA1_R_IRAM_PROTECT = 1, SA1_R_HCR_AT_READ = 2, SA1_R_IRQ_POLL_AT_LAST_CYCLE = 3, SA1_R_VECTOR_OVERRIDE_BANK0_ONLY = 4, SA1_R_CATCHUP_EDGE = 5 };
+enum { SA1_R_IRAM_PROTECT = 1, SA1_R_HCR_AT_READ = 2, SA1_R_IRQ_POLL_AT_LAST_CYCLE = 3, SA1_R_VECTOR_OVERRIDE_BANK0_ONLY = 4, SA1_R_CATCHUP_EDGE = 5, SA1_R_BWRAM_PROTECT = 6 };
 /* values of SA1_R_CATCHUP_EDGE: where the SA-1 stops when the S-CPU catches it up to a time t that falls inside an instruction */
 enum { SA1_EDGE_INSN = 0,          /* at an instruction edge: an instruction runs only when it ends by t (the cycles of one that does not wait for the next catch-up) */
        SA1_EDGE_CYCLE_BEFORE = 1 };/* at the last cycle edge at or before t: the cycles that end by t are carried out (their accesses made, the instruction published as a prefix), the cycle in which t falls and the rest resume at the next catch-up */
@@ -18,6 +18,8 @@ static const EmRowDef dev_sa1_rows[] = {
     "sa1_vector_override", "tests/core/em_cases/sa1_vector_override/golden.dig" },
   { SA1_R_CATCHUP_EDGE, EM_RK_VALUE, "sa1_catchup_edge", "where a catch-up of the SA-1 to a time inside one of its instructions stops: at an instruction edge (the instruction waits for the next catch-up) or at the last cycle edge at or before the time (the prefix is carried out, the rest resumes later)",
     "sa1_cut_write", "tests/core/em_cases/sa1_cut_write/golden.dig" },
+  { SA1_R_BWRAM_PROTECT, EM_RK_VALUE, "sa1_bwram_protect", "whether the BW-RAM write-protect registers (BWPA, SWEN, CWEN) gate writes (an S-CPU, SA-1 or character-conversion DMA write to a protected area is dropped)",
+    "sa1_bwram_protect", "tests/core/em_cases/sa1_bwram_protect/golden.dig" },
 };
 static const EmModelDev dev_sa1_spec = { EM_DEV_SA1, dev_sa1_rows, sizeof dev_sa1_rows / sizeof dev_sa1_rows[0], "sa1", EM_DK_CPU, &cost_sa1_spec,
   { EM_SEC_DEFINED, "the S-CPU class set (instruction keys, interrupt entry as the NMI class key): core_sa1.c predict and set_pred" },

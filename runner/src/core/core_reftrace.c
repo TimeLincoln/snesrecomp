@@ -27,6 +27,7 @@ struct CoreRefTrace {
   int read_mark; unsigned gframes;
   RefStep *steps; size_t nsteps, next; uint16_t held[4]; int have_input, port1_none, port2_none, ports_set;
   const char *wram, *sram, *iram;
+  int sa1;                                 /* an SA-1 cart: the reference hashes its BW-RAM and I-RAM even when empty (the FNV basis), refPatch refField */
   int anchored;                            /* records start at the anchor */
   uint64_t in_cycle;                       /* QM_EVENT_BIT mask of the halts counted into the cycle they end (core_reftrace_in_cycle) */
 };
@@ -150,6 +151,7 @@ static void load_image(CoreRefTrace *t, const char *path, uint8_t *mem, size_t s
   fprintf(t->dig, "H image %s bytes=%u read=%u\n", what, (unsigned)size, (unsigned)got);
 }
 void core_reftrace_poweron(CoreRefTrace *t, uint8_t *wram, size_t wram_size, uint8_t *sram, size_t sram_size, uint8_t *iram, size_t iram_size, int sa1) {
+  t->sa1 = sa1;
   load_image(t, t->wram, wram, wram_size, "wram");
   load_image(t, t->sram, sram, sram_size, sa1 ? "bwram" : "sram");
   if (sa1) load_image(t, t->iram, iram, iram_size, "iram");
@@ -207,6 +209,7 @@ void core_reftrace_picture(CoreRefTrace *t, const uint32_t *px, unsigned w, unsi
 }
 
 static uint64_t mh(const uint8_t *p, size_t n) { return p && n ? fnv(FNV0, p, n) : 0; }
+static uint64_t mh_chip(const uint8_t *p, size_t n) { return fnv(FNV0, p, p ? n : 0); }   /* an SA-1 cart's BW-RAM / I-RAM: hashed whatever the size */
 void core_reftrace_field(CoreRefTrace *t, const CoreRefMem *m, unsigned v, unsigned h) {
   drain(t); flush(t);
   t->field++;
@@ -214,8 +217,8 @@ void core_reftrace_field(CoreRefTrace *t, const CoreRefMem *m, unsigned v, unsig
   fprintf(t->dig, "F %u x=%016llx:%llu c=%016llx:%llu v=%016llx:%llu wram=%016llx vram=%016llx cgram=%016llx oam=%016llx sram=%016llx iram=%016llx pic=%016llx beam=%u,%u input=%03x\n",
           t->field, (unsigned long long)t->h[0], (unsigned long long)t->n[0], (unsigned long long)t->h[1], (unsigned long long)t->n[1],
           (unsigned long long)t->h[2], (unsigned long long)t->n[2], (unsigned long long)mh(m->wram, m->wram_size), (unsigned long long)mh(m->vram, m->vram_size),
-          (unsigned long long)mh(m->cgram, m->cgram_size), (unsigned long long)oam, (unsigned long long)mh(m->sram, m->sram_size),
-          (unsigned long long)mh(m->iram, m->iram_size), (unsigned long long)(t->pic_valid ? t->pic : 0), v, h, (unsigned)t->held[0]);
+          (unsigned long long)mh(m->cgram, m->cgram_size), (unsigned long long)oam, (unsigned long long)(t->sa1 ? mh_chip(m->sram, m->sram_size) : mh(m->sram, m->sram_size)),
+          (unsigned long long)(t->sa1 ? mh_chip(m->iram, m->iram_size) : mh(m->iram, m->iram_size)), (unsigned long long)(t->pic_valid ? t->pic : 0), v, h, (unsigned)t->held[0]);
   for (int i = 0; i < 3; i++) { t->h[i] = FNV0; t->n[i] = 0; }
   if (t->str && t->field + 1 == t->from) fprintf(t->str, "# field %u\n", t->field + 1);
   if (t->str && t->field + 1 > t->from && t->field + 1 < t->from + t->count) fprintf(t->str, "# field %u\n", t->field + 1);

@@ -741,6 +741,7 @@ int core_sa1_init_pair(CoreSa1 *w, Sa1 *sa1, CoreLog *cpu_log, const ShapeModel 
   w->poll_last = shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_irq_poll_at_last_cycle;
   w->cut_ok = shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_catchup_edge == SA1_EDGE_CYCLE_BEFORE;
   sa1_dev_set_iram_protect(sa1, shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_iram_protect);   /* the behavior axis' model's rule */
+  sa1_dev_set_bwram_protect(sa1, shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_bwram_protect);
   w->cpu = sa1_dev_cpu(sa1);
   w->io = (CoreBus){ sa1, io_read, io_write, NULL };
   w->rec.io = &w->io; w->rec.owner = w; w->rec.hook = sa1_hook; w->rec.hook_idle = 1;

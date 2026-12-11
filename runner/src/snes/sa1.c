@@ -388,6 +388,7 @@ struct Sa1 {
   Sa1C *comp;
   uint8_t vec_bank0_only;  /* the execution model's sa1_vector_override_bank0_only (sa1_dev_set_vector_override_bank0_only) */
   uint8_t hcr_at_read;   /* the execution model's sa1_hcr_at_read (sa1_dev_set_hcr_at_read); 0: $2302 latches the counters of the instruction's start */
+  uint8_t bwram_open;   /* the execution model's sa1_bwram_protect = 0 (sa1_dev_set_bwram_protect): every BW-RAM write lands */
   uint8_t iram_open;   /* the execution model's sa1_iram_protect = 0 (set by the new core only: sa1_dev_set_iram_protect); 0 = SIWP / CIWP gate the writes */
 #ifdef SNESRECOMP_NEW_CORE
   /* The new core's device interface (sa1_dev.h): the behavior variant chosen by core_sa1 and the state only a non-bsnes variant keeps (saved by
@@ -1596,6 +1597,7 @@ static void bwram_write_raw(Sa1 *sa1, uint32_t address, uint8_t data, int rct_pa
 }
 
 static bool bwram_write_allowed(const Sa1 *sa1, uint32_t address) {
+  if (sa1->bwram_open) return true;
   if (sa1->io.snes_bwram_write_enable || sa1->io.sa1_bwram_write_enable)
     return true;
   uint32_t protected_size = 0x100u << sa1->io.bwram_protect;
@@ -4533,6 +4535,7 @@ void sa1_dev_saveload(Sa1 *sa1, SaveLoadInfo *sli) {
 }
 struct Interp816 *sa1_dev_cpu(Sa1 *sa1) { return sa1->cpu; }
 void sa1_dev_set_iram_protect(Sa1 *sa1, int protect) { sa1->iram_open = protect ? 0 : 1; }
+void sa1_dev_set_bwram_protect(Sa1 *sa1, int protect) { sa1->bwram_open = protect ? 0 : 1; }
 unsigned sa1_dev_jump_extra(const Sa1 *sa1, uint8_t op, bool entry, bool taken, uint32_t target, unsigned *conflict) {
   *conflict = 0;
   return dev_ops(sa1)->jump_extra(sa1, op, entry, taken, target & 0xffffffu, conflict);

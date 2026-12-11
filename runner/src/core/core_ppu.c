@@ -50,7 +50,13 @@ static void render_line(CorePpu *p) {
   p->rendered = 1;
   if (b.v < 1 || b.v >= core_ppu_vdisp(p) || !p->ppu) return;
   set_ctx_beam(p, &b, b.line_start + p->render_point);
+  const uint8_t range0 = p->ppu->rangeOver, time0 = p->ppu->timeOver;
   ppu_runLineState(p->ppu, (int)b.v);
+  if (p->obj_over_layer && !((p->ppu->screenEnabled[0] | p->ppu->screenEnabled[1]) & 0x10)) { p->ppu->rangeOver = range0; p->ppu->timeOver = time0; }   /* ppu_obj_over_layer: no object layer on either screen, no flag */
+  if (p->obj_over_vblank) {   /* ppu_obj_over_vblank: what the line sets is held back until that line (bsnes renders the cached lines when the V-blank line starts) */
+    p->pend_range |= p->ppu->rangeOver; p->pend_time |= p->ppu->timeOver;
+    p->ppu->rangeOver = range0; p->ppu->timeOver = time0;
+  }
   if (p->video && p->video->line) p->video->line(p->video->ctx, p->ppu, b.v);
 }
 /* line 0 starts (the frontier enters it, or the PPU comes out of reset at clock 0): the leaf's line-0 work (field flag flip, range/time-over clear,
@@ -61,6 +67,7 @@ static void start_line0(CorePpu *p) {
   if (!p->ppu) return;
   set_ctx_beam(p, &p->at, p->at.line_start);
   ppu_runLineState(p->ppu, 0);
+  p->pend_range = p->pend_time = 0;
 }
 /* the line `p->at` ends: step to the next line, run the leaf's line-start calls there */
 static void end_line(CorePpu *p) {
@@ -83,6 +90,7 @@ static void end_line(CorePpu *p) {
   }
   if (p->vdisp_known && v == p->vdisp) {
     p->vbl_start = p->at.line_start;
+    if (p->obj_over_vblank && p->ppu) { p->ppu->rangeOver |= p->pend_range; p->ppu->timeOver |= p->pend_time; }   /* ppu_obj_over_vblank: the flags the field's lines set are readable */
     if (p->video && p->video->field_end) p->video->field_end(p->video->ctx);   /* the field's displayed lines are all captured */
     if (p->ppu) ppu_handleVblank(p->ppu);
   }
@@ -209,6 +217,7 @@ static void op_saveload(QmParticipant *qp, struct SaveLoadInfo *sli) {
   sli->func(sli, &p->vdisp, sizeof p->vdisp);
   sli->func(sli, &p->vbl_start, sizeof p->vbl_start); sli->func(sli, &p->prev_vbl_start, sizeof p->prev_vbl_start); sli->func(sli, &p->field_start, sizeof p->field_start);
   sli->func(sli, &p->rendered, sizeof p->rendered);
+  if (p->obj_over_vblank) { sli->func(sli, &p->pend_range, sizeof p->pend_range); sli->func(sli, &p->pend_time, sizeof p->pend_time); }
 }
 static int op_describe(const QmBase *m, char *buf, size_t n) {
   const CorePpu *p = (const CorePpu *)m;

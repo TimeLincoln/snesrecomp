@@ -159,6 +159,8 @@ static void beh_fill_model(ShapeModel *m, BehView *v) {
   U8(pp, PPU_R_POWER_INIDISP, ppu_power_inidisp);
   U8(pp, PPU_R_HDMA_VRAM_BLOCK, ppu_hdma_vram_block);
   U8(pp, PPU_R_FIELD_POWER, ppu_field_power);
+  U8(pp, PPU_R_OBJ_OVER_VBLANK, ppu_obj_over_vblank);
+  U8(pp, PPU_R_OBJ_OVER_LAYER, ppu_obj_over_layer);
   U8(pp, PPU_R_FIELD_AT_SYNC, ppu_field_at_sync);
   U8(pp, PPU_R_POWER_OAM_Y, ppu_power_oam_y);
   U8(pp, PPU_R_CGRAM_15BIT, ppu_cgram_15bit);
@@ -174,6 +176,7 @@ static void beh_fill_model(ShapeModel *m, BehView *v) {
   U8(ap, APU_R_ECHO_INT16, apu_echo_int16);
   U8(ap, APU_R_WAIT_SCALED, apu_wait_scaled);
   U8(s1, SA1_R_IRAM_PROTECT, sa1_iram_protect);
+  U8(s1, SA1_R_BWRAM_PROTECT, sa1_bwram_protect);
   U8(s1, SA1_R_HCR_AT_READ, sa1_hcr_at_read);
   U8(s1, SA1_R_IRQ_POLL_AT_LAST_CYCLE, sa1_irq_poll_at_last_cycle);
   U8(s1, SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, sa1_vector_override_bank0_only);

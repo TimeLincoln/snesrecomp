@@ -215,6 +215,10 @@ static const DevEmRule em_ppu_rules_mesence[] = {
   EM_RULE_VALUE(PPU_R_FIELD_POWER, 1, "ppu_field_power",
     "mesence: the leaf's power-on field flag (the core's current one held; MesenCE's field starts 0 as bsnes' does: a value change "
     "held for the mesence branch)"),
+  EM_RULE_VALUE(PPU_R_OBJ_OVER_VBLANK, 0, "ppu_obj_over_vblank",
+    "mesence: the flags are readable as each line sets them (the leaf's own); held, not measured for this engine"),
+  EM_RULE_VALUE(PPU_R_OBJ_OVER_LAYER, 0, "ppu_obj_over_layer",
+    "mesence: every displayed line sets the flags (the leaf's own); held, not measured for this engine"),
   EM_RULE_VALUE(PPU_R_FIELD_AT_SYNC, 0, "ppu_field_at_sync",
     "mesence: the field flag flips at the field's first line (the leaf's own); held, not measured for this engine"),
   EM_RULE_VALUE(PPU_R_POWER_OAM_Y, 0, "ppu_power_oam_y",
@@ -257,6 +261,8 @@ static const DevEmRule em_sa1_rules_mesence[] = {
   EM_RULE_VALUE(SA1_R_IRAM_PROTECT, 1, "sa1_iram_protect",
     "mesence: MesenCE Sa1.cpp:34-35,174,299,358 (SIWP / CIWP, cleared on a CCNT reset) and the I-RAM handlers: a write to a protected "
     "page is dropped (the leaf's rule, held)"),
+  EM_RULE_VALUE(SA1_R_BWRAM_PROTECT, 1, "sa1_bwram_protect",
+    "mesence: the leaf's BW-RAM write protection (BWPA / SWEN / CWEN gate the writes); held, not measured for this engine"),
   EM_RULE_VALUE(SA1_R_HCR_AT_READ, 0, "sa1_hcr_at_read",
     "mesence: held (the counters of the instruction's start, the leaf's own)"),
   EM_RULE_VALUE(SA1_R_IRQ_POLL_AT_LAST_CYCLE, 0, "sa1_irq_poll_at_last_cycle",
