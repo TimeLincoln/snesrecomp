@@ -49,11 +49,11 @@ static const Sa1BusTiming s_sa1_fpga = {
 /* bsnes (sa1/memory.cpp:1-58, rom.cpp:1-7, bwram.cpp:1-6, iram.cpp:1-6, sa1/sa1.cpp:88-91, cpu/memory.cpp, cpu/timing.cpp:53-61): one SA-1 step per ROM read (rom_word_read = rom_fetch_hit = 1;
  * no word fetch cache), BW-RAM 2, I-RAM 1; conflicts are tested after those steps against the S-CPU's last address (cpu.r.mar): ROM 1 test, BW-RAM 2, I-RAM 2, each +1 step. There are no
  * hold windows, no in-a-row rule and no DMA-slot or refresh holds: a refresh's steps do not synchronize, so the SA-1 never observes refresh() == 1 and an I-RAM conflict is never
- * waived. The classes and the other costs are the fpga row's (they agree with the source). Names differ so the two rows are two tables. */
+ * waived. The classes and the other costs are the fpga row's (they agree with the source) except the BW-RAM linear window: banks $40-$4F only. Names differ so the two rows are two tables. */
 static const Sa1BusTiming s_sa1_bsnes = {
   .name = "sa1.bus.bsnes", .master_per_clock = 2,
   .sa1_rom = { { 0x408000u, 0x008000u }, { 0xc00000u, 0xc00000u } },
-  .sa1_bwram = { { 0x40e000u, 0x006000u }, { 0xe00000u, 0x400000u }, { 0xf00000u, 0x600000u } },
+  .sa1_bwram = { { 0x40e000u, 0x006000u }, { 0xf00000u, 0x400000u }, { 0xf00000u, 0x600000u } },   /* the linear window is banks $40-$4F (sa1/memory.cpp:30, bwram.cpp:4); the fpga row's is $40-$5F */
   .sa1_iram = { { 0x40f800u, 0x000000u }, { 0x40f800u, 0x003000u } },
   .cpu_bwram = { { 0x40e000u, 0x006000u }, { 0xf00000u, 0x400000u } },
   .cpu_iram = { { 0x40f800u, 0x003000u } },
@@ -192,11 +192,16 @@ uint64_t bus_cpu_refresh_end_after(const BusCpuCycle *c, unsigned n, unsigned j,
   return end;
 }
 /* the time the SA-1 may run to at the scanline start c[j] (kind 3): the line start itself, or, when it falls inside the previous cycle, that step's synchronization (a read's two steps: its first step's end, else the cycle's end) */
-uint64_t bus_cpu_line_reach(const Sa1BusTiming *t, const BusCpuCycle *c, unsigned j) {
+uint64_t bus_cpu_line_reach(const Sa1BusTiming *t, const BusCpuCycle *c, unsigned n, unsigned j) {
   uint64_t reach = c[j].start;
   if (j > 0 && c[j - 1].kind <= 1 && c[j - 1].start < c[j].start && c[j].start < c[j - 1].start + c[j - 1].len) {
     const uint64_t end = c[j - 1].start + c[j - 1].len, mid = end - (c[j - 1].kind == 0 && !c[j - 1].cut ? t->conflict_cpu_sync_read_lead : 0);   /* a read is two steps (step<len-4,1>, step<4,0>); the others one */
     reach = c[j].start <= mid ? mid : end;
+  } else if (j + 1 < n && c[j + 1].kind == 4 && c[j + 1].n) {
+    /* before a run of DMA bytes: its first transfer (s0) is preceded by the channel's step<8,0> (cpu/dma.cpp channel dmaRun) and, for the DMA's first channel (the alignment marker before the line), by dmaRun's own step<8,0> (:15-20): neither synchronizes, both charge the coprocessors their whole length at their start (timing.cpp:18-24), so a line that starts inside one is synchronized with the SA-1 run to that step's end */
+    const uint64_t s0 = c[j + 1].start + (int64_t)c[j + 1].off;
+    if (c[j].start > s0 - 8 && c[j].start <= s0) reach = s0;
+    else if (j > 0 && c[j - 1].kind == 4 && c[j - 1].align && c[j].start > s0 - 16 && c[j].start <= s0 - 8) reach = s0 - 8;
   }
   return reach;
 }
@@ -217,7 +222,7 @@ uint32_t bus_sa1_cpu_address_at(const Sa1BusTiming *t, const BusCpuCycle *c, uns
     }
     if (c[j].sets) mar = c[j].addr;
     if (c[j].kind == 3) {   /* a scanline start: cpu/timing.cpp:96-100 scanline() synchronizes the coprocessors (the cycle list's, no length), from the tick that ends the line's last clock, inside the S-CPU step that charged the coprocessors its whole length (timing.cpp:18-24): the SA-1 may run to that step's end */
-      if (bus_cpu_line_reach(t, c, j) > T) return mar;
+      if (bus_cpu_line_reach(t, c, n, j) > T) return mar;
       continue;
     }
     if (c[j].kind == 1 && !c[j].sets) continue;   /* an internal cycle (cpu/memory.cpp:1-7 idle(): step<6,0>) or a refresh does not synchronize: the SA-1 catches up over it at the next synchronized step */

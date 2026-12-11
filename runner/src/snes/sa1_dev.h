@@ -29,8 +29,14 @@ struct Interp816 *sa1_dev_cpu(Sa1 *sa1);
 void sa1_dev_set_iram_protect(Sa1 *sa1, int protect);
 /* The BW-RAM write protection rule (ShapeScpuPoints.sa1_bwram_protect): 1 = BWPA / SWEN / CWEN gate the writes (the leaf's own), 0 = every write lands (bsnes). */
 void sa1_dev_set_bwram_protect(Sa1 *sa1, int protect);
+/* The reset release rule (ShapeScpuPoints.sa1_reset_regs): 1 = a release resets the CPU's registers (the leaf's own, the default), 0 = it sets only PC = CRV (bank 0), the registers keep their values and the power-on state has S = $01FF (bsnes). */
+void sa1_dev_set_reset_regs(Sa1 *sa1, int reset);
+/* The SA-1's BW-RAM linear window (ShapeScpuPoints.sa1_bwram_banks): 1 = banks $40-$5F (the leaf's own, the default), 0 = banks $40-$4F (bsnes). */
+void sa1_dev_set_bwram_banks(Sa1 *sa1, int wide);
 /* ShapeScpuPoints.sa1_hcr_at_read: 1 = $2302 latches HCR / VCR at the read's cycle inside the instruction (bsnes), 0 = at its start (the default). */
 void sa1_dev_set_hcr_at_read(Sa1 *sa1, int on);
+/* The wrapper runs an instruction (set = 1): the timer counters are those of `clock`, the instruction's (or its resume's) start; the row above adds the clocks to the read's cycle end (sa1_dev_set_clock). 0: none runs. */
+void sa1_dev_set_timer_base(Sa1 *sa1, uint64_t clock, int set);
 /* ShapeScpuPoints.sa1_vector_override_bank0_only: 1 = the S-CPU NMI / IRQ vector registers replace the vector bytes in bank $00 only (bsnes), 0 = in banks $00 and $80. */
 void sa1_dev_set_vector_override_bank0_only(Sa1 *sa1, int on);
 /* The behavior variant (spec 6.2i: sa1_behavior_<variant>.inc) the device interface runs, chosen by the new core per device; returns its name. Unset: bsnes

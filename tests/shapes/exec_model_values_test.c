@@ -100,7 +100,7 @@ static long field(const char *model, const char *f) {
     { "ppu_power_oam_y", EM_DEV_PPU, PPU_R_POWER_OAM_Y, 0, 1, 0 }, { "ppu_cgram_15bit", EM_DEV_PPU, PPU_R_CGRAM_15BIT, 0, 1, 0 }, { "ppu_vram_read_gate", EM_DEV_PPU, PPU_R_VRAM_READ_GATE, 0, 1, 0 },
     { "apu_f1_drain", EM_DEV_APU, APU_R_F1_DRAIN, 0, 1, 0 }, { "apu_power_sp", EM_DEV_APU, APU_R_POWER_SP, 0, 1, 0 }, { "apu_power_flg", EM_DEV_APU, APU_R_POWER_FLG, 0, 1, 0 },
     { "apu_power_psw", EM_DEV_APU, APU_R_POWER_PSW, 0, 1, 0 }, { "apu_timer2_quirk", EM_DEV_APU, APU_R_TIMER2_QUIRK, 0, 1, 0 }, { "apu_dsp_lead", EM_DEV_APU, APU_R_DSP_LEAD, 0, 1, 0 },
-    { "apu_echo_int16", EM_DEV_APU, APU_R_ECHO_INT16, 0, 1, 0 }, { "apu_wait_scaled", EM_DEV_APU, APU_R_WAIT_SCALED, 0, 1, 0 }, { "apu_dsp_ram_sync", EM_DEV_APU, APU_R_DSP_RAM_SYNC, 0, 1, 0 }, { "apu_port_write_ahead", EM_DEV_APU, APU_R_PORT_WRITE_AHEAD, 0, 1, 0 }, { "ppu_field_at_sync", EM_DEV_PPU, PPU_R_FIELD_AT_SYNC, 0, 1, 0 }, { "ppu_obj_over_vblank", EM_DEV_PPU, PPU_R_OBJ_OVER_VBLANK, 0, 1, 0 }, { "ppu_obj_over_layer", EM_DEV_PPU, PPU_R_OBJ_OVER_LAYER, 0, 1, 0 }, { "sa1_bwram_protect", EM_DEV_SA1, SA1_R_BWRAM_PROTECT, 0, 1, 0 }, { "sa1_iram_protect", EM_DEV_SA1, SA1_R_IRAM_PROTECT, 0, 1, 0 }, { "sa1_hcr_at_read", EM_DEV_SA1, SA1_R_HCR_AT_READ, 0, 1, 0 }, { "sa1_irq_poll_at_last_cycle", EM_DEV_SA1, SA1_R_IRQ_POLL_AT_LAST_CYCLE, 0, 1, 0 }, { "sa1_vector_override_bank0_only", EM_DEV_SA1, SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, 0, 1, 0 }, { "sa1_catchup_edge", EM_DEV_SA1, SA1_R_CATCHUP_EDGE, 0, 1, 0 },
+    { "apu_echo_int16", EM_DEV_APU, APU_R_ECHO_INT16, 0, 1, 0 }, { "apu_wait_scaled", EM_DEV_APU, APU_R_WAIT_SCALED, 0, 1, 0 }, { "apu_dsp_ram_sync", EM_DEV_APU, APU_R_DSP_RAM_SYNC, 0, 1, 0 }, { "apu_port_write_ahead", EM_DEV_APU, APU_R_PORT_WRITE_AHEAD, 0, 1, 0 }, { "ppu_field_at_sync", EM_DEV_PPU, PPU_R_FIELD_AT_SYNC, 0, 1, 0 }, { "ppu_obj_over_vblank", EM_DEV_PPU, PPU_R_OBJ_OVER_VBLANK, 0, 1, 0 }, { "ppu_obj_over_layer", EM_DEV_PPU, PPU_R_OBJ_OVER_LAYER, 0, 1, 0 }, { "sa1_bwram_protect", EM_DEV_SA1, SA1_R_BWRAM_PROTECT, 0, 1, 0 }, { "sa1_reset_regs", EM_DEV_SA1, SA1_R_RESET_REGS, 0, 1, 0 }, { "sa1_bwram_banks", EM_DEV_SA1, SA1_R_BWRAM_BANKS, 0, 1, 0 }, { "sa1_iram_protect", EM_DEV_SA1, SA1_R_IRAM_PROTECT, 0, 1, 0 }, { "sa1_hcr_at_read", EM_DEV_SA1, SA1_R_HCR_AT_READ, 0, 1, 0 }, { "sa1_irq_poll_at_last_cycle", EM_DEV_SA1, SA1_R_IRQ_POLL_AT_LAST_CYCLE, 0, 1, 0 }, { "sa1_vector_override_bank0_only", EM_DEV_SA1, SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, 0, 1, 0 }, { "sa1_catchup_edge", EM_DEV_SA1, SA1_R_CATCHUP_EDGE, 0, 1, 0 },
   };
   (void)m;
   for (unsigned i = 0; i < sizeof sc / sizeof sc[0]; i++) {
@@ -184,6 +184,8 @@ static const Row k_bsnes[] = {
   { "apu_port_write_ahead", 1, "smp/smp.cpp:11-13 + smp/io.cpp:34-46, :138-153: the SMP thread runs on through port accesses whose clock is behind the S-CPU's and stops at the first that is not, so an opcode's first port write is seen and its second is not; case spc_port_ahead" },
   { "ppu_obj_over_vblank", 1, "cpu/timing.cpp step(): Line::flush at vcounter() == vdisp renders the cached lines (ppu-fast/line.cpp:4-24, object.cpp:95-96 sets io.obj.rangeOver / timeOver), io.cpp:169 reads them, ppu.cpp:119-120 clears at vcounter 0; case ppu_obj_over, sweep speed_test_v51" },
   { "ppu_obj_over_layer", 1, "ppu-fast/object.cpp:2 renderObject returns when neither aboveEnable nor belowEnable is set, before object.cpp:95-96; case ppu_obj_layer, sweep speed_test_v51" },
+  { "sa1_bwram_banks", 0, "sa1/memory.cpp:30-31, :80-81 (address & 0xf00000) == 0x400000: BW-RAM banks $40-$4F; $50-$5F reads the bus value and drops writes; case sa1_bwram_banks, sweep SA1RamProtectionTest" },
+  { "sa1_reset_regs", 0, "sa1/io.cpp:109-113 writeIOCPU $2200: a write that releases the reset sets only r.pc.d = crv; sa1.cpp power(): WDC65816::power() once (S = $01FF); case sa1_reset_regs, sweep SA1RamProtectionTest" },
   { "sa1_bwram_protect", 0, "sa1/bwram.cpp (write / writeCPU / writeSA1 / writeLinear / writeBitmap store at once), sa1/io.cpp:215,221,329 (swen, bwp, cwen only stored); case sa1_bwram_protect, sweep SA1RamProtectionTest" },
   { "ppu_field_at_sync", 1, "ppu-fast/io.cpp:177 (field()), ppu-fast/ppu.cpp main (whole-line steps), cpu/memory.cpp readBus synchronizePPU: a $213F read after the start of the last line sees the next field; case ppu_field_sync" },
   { "sa1_irq_poll_at_last_cycle", 1, "sa1/sa1.cpp:57-82 lastCycle() polls before the instruction's last cycle; sa1.cpp:35-39 main() takes it" },
@@ -256,6 +258,8 @@ static const Row k_mesence[] = {
   { "ppu_obj_over_vblank", 0, HELD " (each line's flags are readable as it is evaluated; a value change held)" },
   { "ppu_obj_over_layer", 0, HELD " (every displayed line sets the flags, the object layer enabled or not; a value change held)" },
   { "sa1_bwram_protect", 1, HELD " (BWPA / SWEN / CWEN gate the BW-RAM writes: the leaf's rule; a value change held)" },
+  { "sa1_reset_regs", 1, HELD " (a release of the reset resets the registers: the leaf's rule; a value change held)" },
+  { "sa1_bwram_banks", 1, HELD " (banks $40-$5F map the BW-RAM: the leaf's rule; a value change held)" },
   { "ppu_field_at_sync", 0, HELD " (the field flag flips at the field's first line; a value change held)" },
   { "sa1_hcr_at_read", 0, HELD " (the instruction's start; inventory SA1-12)" },
   { "sa1_irq_poll_at_last_cycle", 0, HELD " (the poll after the instruction)" },
@@ -321,6 +325,8 @@ static const Row k_fpga[] = {
   { "ppu_obj_over_vblank", 0, HELD " (each line's flags are readable as it is evaluated; a value change held)" },
   { "ppu_obj_over_layer", 0, HELD " (every displayed line sets the flags, the object layer enabled or not; a value change held)" },
   { "sa1_bwram_protect", 1, HELD " (BWPA / SWEN / CWEN gate the BW-RAM writes: the leaf's rule; a value change held)" },
+  { "sa1_reset_regs", 1, HELD " (a release of the reset resets the registers: the leaf's rule; a value change held)" },
+  { "sa1_bwram_banks", 1, HELD " (banks $40-$5F map the BW-RAM: the leaf's rule; a value change held)" },
   { "ppu_field_at_sync", 0, HELD " (the field flag flips at the field's first line; a value change held)" },
   { "sa1_hcr_at_read", 0, HELD " (the instruction's start; inventory SA1-12)" },
   { "sa1_irq_poll_at_last_cycle", 0, HELD " (the poll after the instruction)" },

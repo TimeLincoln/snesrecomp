@@ -82,7 +82,7 @@ static inline uint32_t bus_cpu_run_addr(const BusCpuCycle *c, uint32_t i) { retu
 uint64_t bus_cpu_refresh_end_after(const BusCpuCycle *c, unsigned n, unsigned j, uint64_t end);
 static inline uint32_t bus_cpu_cycle_end_addr(const BusCpuCycle *c) { return c->kind == 4 && c->n ? bus_cpu_run_addr(c, c->n - 1) : c->addr; }
 /* The S-CPU's last address as the SA-1 sees it at SA-1 time T: the address set by the first cycle whose synchronized step ends after T (kept from earlier cycles when it sets none). */
-uint64_t bus_cpu_line_reach(const Sa1BusTiming *t, const BusCpuCycle *c, unsigned j);   /* where the SA-1 may run to at the scanline start c[j] (kind 3) */
+uint64_t bus_cpu_line_reach(const Sa1BusTiming *t, const BusCpuCycle *c, unsigned n, unsigned j);   /* where the SA-1 may run to at the scanline start c[j] (kind 3) */
 uint32_t bus_sa1_cpu_address_at(const Sa1BusTiming *t, const BusCpuCycle *c, unsigned n, uint64_t T, uint32_t initial);
 /* SA-1 clocks of one access of `memory` starting at SA-1 time `at` (master clocks): the conflict-free cost plus a step per conflict test that finds the S-CPU's address in the same memory. */
 unsigned bus_sa1_access_clocks(const Sa1BusTiming *t, unsigned memory, int fetch, uint64_t at, const BusCpuCycle *c, unsigned n, uint32_t initial);

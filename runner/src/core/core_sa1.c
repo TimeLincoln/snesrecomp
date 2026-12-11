@@ -107,7 +107,7 @@ static int feed_until(CoreSa1 *w, uint64_t until) {
     take_entry(w);
     if (!e.length) {   /* a DMA's byte run (core_board.c MarRuns): the A-bus address each transfer puts on the S-CPU's address register, for the bsnes conflict model only */
       if (e.kind >= QM_UNIT_DMA_FIRST && e.kind <= QM_UNIT_DMA_LAST && (e.reserved & 0x8000) && w->bus->conflict_model == BUS_CONFLICT_CPU_ADDRESS) {
-        push_line_syncs(w, e.start, 1);
+        push_line_syncs(w, e.pos ? e.unit_offset : e.start, 1);   /* a line that starts by the first byte's transfer is synchronized inside the step before it, with the address the S-CPU's register still has */
         BusCpuCycle *c = &w->sc[w->nsc];
         const unsigned stepcode = e.arg >> 24;
         c->start = e.start; c->len = (uint32_t)((uint64_t)e.pos * (e.reserved & 0xff)); c->addr = e.arg & 0xffffffu; c->kind = 4; c->sets = e.pos != 0; c->tail = (e.reserved & 0x4000) != 0;
@@ -148,7 +148,7 @@ static int feed_until(CoreSa1 *w, uint64_t until) {
         continue;
       }
       if (c->kind == 4) { if (c->n || c->align) { last = c->start + (uint64_t)(int64_t)c->off + c->len; any = 1; } continue; }
-      last = c->kind == 0 ? c->start + c->len - (c->cut ? 0u : w->bus->conflict_cpu_sync_read_lead) : c->kind == 1 ? c->start + c->len : c->kind == 3 ? bus_cpu_line_reach(w->bus, w->sc, j) : c->start + 8; any = 1;
+      last = c->kind == 0 ? c->start + c->len - (c->cut ? 0u : w->bus->conflict_cpu_sync_read_lead) : c->kind == 1 ? c->start + c->len : c->kind == 3 ? bus_cpu_line_reach(w->bus, w->sc, w->nsc, j) : c->start + 8; any = 1;
       if (c->kind == 0 && c->cut) last = bus_cpu_refresh_end_after(w->sc, w->nsc, j, last);   /* the refresh of the read's synchronizing step runs before the synchronization */
     }
     if (!any) last = core_log_clock(&w->log) + 1;   /* nothing synchronized in the list: the SA-1 waits for the next publication */
@@ -528,6 +528,7 @@ static int run_cycles(CoreSa1 *w, uint64_t limit, unsigned k, uint64_t at, unsig
   const int i_before = c->i;
   const uint32_t pc0 = ((uint32_t)c->k << 16) | c->pc;
   w->rec.n = 0; w->unrecorded = 0; w->stepping = 1; w->early_poll = -1;
+  sa1_dev_set_timer_base(sa1, now, 1);
   int cut = 0;
   if (k < n || from) {
     Interp816 start = *c;
@@ -537,6 +538,7 @@ static int run_cycles(CoreSa1 *w, uint64_t limit, unsigned k, uint64_t at, unsig
     else if (k < n) { for (unsigned i = k; i < n; i++) w->plen[i] = (uint32_t)cyc; k = n; }   /* the opcode ended before the cut: the prediction was wrong, reported below */
   } else interp816_runOpcode(c);
   w->stepping = 0;
+  sa1_dev_set_timer_base(sa1, now, 0);
   if (cut) {
     if (!core_dev_rec_matches(&w->rec, w->pred, k)) {
       w->mismatches++;
@@ -742,6 +744,8 @@ int core_sa1_init_pair(CoreSa1 *w, Sa1 *sa1, CoreLog *cpu_log, const ShapeModel 
   w->cut_ok = shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_catchup_edge == SA1_EDGE_CYCLE_BEFORE;
   sa1_dev_set_iram_protect(sa1, shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_iram_protect);   /* the behavior axis' model's rule */
   sa1_dev_set_bwram_protect(sa1, shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_bwram_protect);
+  sa1_dev_set_bwram_banks(sa1, shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_bwram_banks);
+  sa1_dev_set_reset_regs(sa1, shape_model_scpu(behavior ? behavior : shape_behavior_current())->sa1_reset_regs);
   w->cpu = sa1_dev_cpu(sa1);
   w->io = (CoreBus){ sa1, io_read, io_write, NULL };
   w->rec.io = &w->io; w->rec.owner = w; w->rec.hook = sa1_hook; w->rec.hook_idle = 1;
