@@ -104,8 +104,8 @@ static void run_case(unsigned i) {
 
 int main(void) {
   unsigned seen[NCASES] = { 0 };
-  static const EmDevice devs[7] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_PORT };
-  for (unsigned d = 0; d < 7; d++) {
+  static const EmDevice devs[8] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_PORT, EM_DEV_SFX };
+  for (unsigned d = 0; d < 8; d++) {
     const EmModelDev *md = em_model_device(devs[d]);
     for (unsigned i = 0; md && i < md->nrows; i++) {
       const EmRowDef *row = &md->rows[i];
