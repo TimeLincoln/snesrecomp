@@ -27,13 +27,102 @@ static const CoreLinkDecl k_decl[] = {
   { CORE_LINK_TO_CPU, CORE_LINK_PORT, CORE_APU_TO_CPU_PORT + 3, CORE_LINK_LEVEL, "spc_port3", NULL },
 };
 
+/* ---- the SPC700's time in the new core: the leaf (apu.c, spc.c, spc_core.inc) makes the accesses and keeps its own timing path for the old core; here the access placement, the wait-state
+ * accounting (costAcc / tickAcc), the opcode's time and the timer ticks per step. The values are the cost tables': an opcode's steps and a stopped core's step (shapes/spc_cost.h), the
+ * step each access lands on, the wait states' cycle lengths and timer ticks by TEST wait state (the engine's apu.events rows, Apu.waitLen / waitTicks). The behavior rows apu_wait_scaled
+ * / apu_port_write_ahead / apu_dsp_ram_sync are the leaf's (ApuExecModel); the wait-scaled one is read here where it concerns time. ---- */
+/* The access of the running opcode on a wait state: where it lands and what it costs (execution-model row apu_wait_scaled; bsnes smp/memory.cpp:11-35, wait(address) before the access):
+ * the cycles before it are the accesses so far at their costs and the idle cycles before its hardware cycle (cycle - its ordinal) at the internal wait state; a write ends its own wait
+ * (its last cycle), a $F4-$F7 read samples at the middle of it (wait(address, 1) on both sides). Out of line and by value: taking the address of spc_read's argument there would cost every
+ * access a stack slot. */
+__attribute__((noinline, cold)) static void time_account(Spc *spc, uint16_t adr, uint8_t cycle) {
+  uint8_t cost, ticks, idle, idleTicks;
+  apu_cycleCost(spc->apu, &adr, &cost, &ticks);
+  apu_cycleCost(spc->apu, NULL, &idle, &idleTicks);
+  const unsigned start = spc->costAcc + (unsigned)(cycle - (spc->busIdx - 1)) * idle;
+  spc->writeOff = (uint16_t)(start + cost - 1);
+  spc->readOff = (uint16_t)(start + (cost - 1) / 2);
+  spc->costAcc += cost;
+  spc->tickAcc += ticks;
+  if (cycle < sizeof spc->cycTick) spc->cycTick[cycle] = ticks;
+}
+/* The step an access of the running opcode lands on: the cost table's (an access beyond the table on its own ordinal), and with wait states selected its accounting (a dry probe run
+ * only with the scaled rule). */
+static uint8_t time_access(Spc *spc, uint8_t idx, uint16_t adr) {
+  const uint8_t cycle = idx < sizeof(spc_cost_access_step[0]) ? spc_cost_access_step[spc->op][idx] : idx;
+  const Apu *apu = spc->apu;
+  if (idx == 0) spc->costAcc = spc->tickAcc = 0;   /* the accounting starts with the opcode's first access */
+  if (spc->dry) { if (apu->waitScaled && apu_waitStates(apu)) time_account(spc, adr, cycle); }
+  else if (__builtin_expect(apu_waitStates(apu), 0)) time_account(spc, adr, cycle);
+  return cycle;
+}
+/* The opcode that just ran, with a wait state selected (or one it ended): its cost in SPC cycles and its timer ticks for the APU; the cycles the core does not make as bus accesses
+ * (internal operation, taken-branch cycles) are idle cycles at the internal wait state. */
+__attribute__((noinline, cold)) static unsigned time_wait_cost(Spc *spc) {
+  uint8_t cost, ticks;
+  apu_cycleCost(spc->apu, NULL, &cost, &ticks);
+  const int idle = spc->cyclesUsed > spc->busIdx ? spc->cyclesUsed - spc->busIdx : 0;
+  const unsigned c = spc->costAcc + idle * cost, t = spc->tickAcc + idle * ticks;
+  apu_setOpCost(spc->apu, c, t);
+  return c > 255 ? 255 : c;
+}
+/* The cycles the opcode that just ran takes: the cost table's steps for the opcode and its branch outcome, a stopped core's step, or under wait states the cost of its accesses. */
+static unsigned time_charge(Apu *apu) {
+  Spc *spc = apu->spc;
+  if (spc->skipped) { spc->cyclesUsed = 0; apu_setOpCost(apu, 0, 0); return SPC_COST_STOPPED; }
+  spc->cyclesUsed = (uint8_t)spc_cost_opcode_steps(spc->op, spc->taken);
+  if (__builtin_expect(apu_waitStates(apu) || (spc->costAcc && apu->waitScaled), 0)) return time_wait_cost(spc);
+  return spc->cyclesUsed;
+}
+/* The timer ticks of the opcode's cycles 0..k under wait states, and of the next `span` cycles of its run (spread over the opcode's cost) */
+static uint32_t time_ticks_to(const Apu *apu, uint8_t k) {
+  uint32_t until = 0;
+  for (unsigned c = 0; c <= k && c < sizeof apu->spc->cycTick; c++) until += apu->spc->cycTick[c];
+  if (until && apu->waitScaled) until--;   /* the timers' phase is calibrated as `k` ticks before cycle k (a one-tick cycle); a longer cycle's own ticks beyond that one come before its access too */
+  return until;
+}
+static uint32_t time_op_ticks(Apu *apu, uint32_t span) {
+  if (!apu->pad[1]) return span;
+  const uint32_t cost = apu->pad[1], total = apu->pad[2], idx = apu->pad[3];
+  const uint32_t end = idx + span > cost ? cost : idx + span;
+  apu->pad[3] = (uint8_t)end;
+  return end * total / cost - idx * total / cost;
+}
+/* A TEST write inside the running opcode: an opcode that selects wait states in the middle of its run took its bus cycles so far, this write's own included, at the old state (one SPC
+ * cycle and one timer tick each: bsnes smp/memory.cpp:30-35 wait(address) precedes the access) and they were not accounted; the 1:1 default clears the opcode's cost fields. */
+static void time_test_written(Apu *apu, bool waited) {
+  Spc *spc = apu->spc;
+  if (apu->waitScaled && !waited && apu_waitStates(apu)) {
+    uint8_t cost, ticks;
+    apu_cycleCost(apu, NULL, &cost, &ticks);
+    memset(spc->cycTick, ticks, sizeof spc->cycTick);
+    for (unsigned c = 0; c < spc->busIdx && c < sizeof spc->cycTick; c++) spc->cycTick[c] = 1;
+    spc->costAcc = spc->tickAcc = spc->busIdx;
+  }
+  if (!apu_waitStates(apu)) apu_setOpCost(apu, 0, 0);
+}
+/* The opcode boundary: the cost fields of an opcode that ended the wait states end with it */
+static void time_begin_opcode(Apu *apu) {
+  if (__builtin_expect(apu->pad[1], 0) && apu->waitScaled && !apu_waitStates(apu)) apu_setOpCost(apu, 0, 0);
+}
+static const ApuTimeOps k_time_ops = { time_ticks_to, time_op_ticks, time_test_written, time_begin_opcode };
+/* One opcode's behavior in the variant the caller chose, its idle cycles' timer ticks set first under wait states (cycles that make no access are idle cycles at the internal wait state) */
+static void time_run_leaf(Apu *apu, bool general) {
+  if (apu_waitStates(apu)) {
+    uint8_t cost, ticks;
+    apu_cycleCost(apu, NULL, &cost, &ticks);
+    memset(apu->spc->cycTick, ticks, sizeof apu->spc->cycTick);
+  }
+  if (general) spc_runOpcodeGeneral(apu->spc); else spc_runOpcodeFast(apu->spc);
+}
+
 /* ---- the instruction: the leaf's behavior on the recording seam, charged from the cost table, a unit ---- */
 static QmUnitOps s_unit_ops;
 static CoreDevUnit s_unit;   /* the unit of the instruction being published (one at a time; its pieces go to the pending entries at once) */
 
 /* The leaf's bus seam: the step the cost table gives the access (the bus owner's own, apu.c), and the access recorded for the step's check and unit */
 static uint8_t wrap_access(Spc *spc, uint8_t idx, uint16_t adr, int write) {
-  const uint8_t step = apu_busAccess(spc, idx, adr, write);
+  const uint8_t step = time_access(spc, idx, adr);
   CoreApu *a = spc->apu->startCtx;
   if (__builtin_expect(a->recording && !spc->dry, 0)) {
     if (a->rec.n < CORE_DEV_REC_MAX) a->rec_step[a->rec.n] = step;
@@ -88,12 +177,12 @@ static unsigned wrap_start(void *ctx, bool general) {
   const uint16_t pc = spc->pc;
   const int pre = spc->stopped ? -1 : apu_peek(apu, pc);   /* decode ahead: the opcode the core will fetch (-1: a register answers, or the core is stopped) */
   a->rec.n = 0; a->recording = 1;
-  apu_runLeaf(apu, general);
+  time_run_leaf(apu, general);
   a->recording = 0;
   const uint8_t op = spc->op;
   const int skipped = spc->skipped; const bool taken = spc->taken;
   if (pre >= 0 && !skipped && pre != op) { a->mismatches++; core_fail("APU: the opcode decoded ahead differs from the one the core fetched"); }
-  const unsigned total = apu_chargeOpcode(apu);   /* the opcode's cycles: its steps from the cost table, the wait states' (apu_cycleCost) */
+  const unsigned total = time_charge(apu);   /* the opcode's cycles: its steps from the cost table, the wait states' (apu_cycleCost) */
   /* the step list of the instruction: the shape's accesses on their steps (the engine's view), the other steps internal */
   const SpcShapeTable *tab = spc_shape_table();
   const SpcShape *sh = tab ? spc_shape_lookup_ref(tab, a->shape_ref, op, taken ? SPC_X_TAKEN : 0u) : NULL;
@@ -292,7 +381,7 @@ int core_apu_init_pair(CoreApu *a, DevRef cost, DevRef exec) {
   a->shape_ref = cost == DEV_REF_BSNES ? SNES_TIMING_REF_BSNES : SNES_TIMING_REF_FPGA;   /* the step table's view of the engine (mesence: the hardware numbering) */
   { const DevTable *t = apu_event_table(cost);   /* the cost table's wait-state steps (the TEST register) */
     for (unsigned w = 0; w < 4; w++) { a->apu->waitLen[w] = (uint8_t)dev_entry(t, APU_E_WAIT_COST_0 + w)->length; a->apu->waitTicks[w] = (uint8_t)dev_entry(t, APU_E_WAIT_COST_0 + w)->count; } }
-  a->apu->startHook = wrap_start; a->apu->startCtx = a; a->apu->spc->access = wrap_access;
+  a->apu->time = &k_time_ops; a->apu->startHook = wrap_start; a->apu->startCtx = a; a->apu->spc->access = wrap_access;
   apu_reset_model(a->apu, &a->model);
   qm_part_init(&a->part, &core_apu_ops, QM_PART_APU);
   core_log_init(&a->log, 0);

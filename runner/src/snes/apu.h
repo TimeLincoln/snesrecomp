@@ -116,6 +116,8 @@ struct Apu {
   /* The opcode start of the run loops: NULL, the leaf then the cost owner; else the wrapper's (core_apu.c), which gives the opcode's cycles. Host state. */
   unsigned (*startHook)(void *ctx, bool general);
   void *startCtx;
+  /* The new core's time (core_apu.c, SNESRECOMP_NEW_CORE): NULL in the old core, whose timing path is the leaf's own (apu.c). Host state. */
+  const struct ApuTimeOps *time;
 };
 
 /*
@@ -180,6 +182,15 @@ void apu_runCycles(Apu* apu, uint32_t clocks);
 const char *apu_time_implementation(void);
 uint8_t apu_cpuRead(Apu* apu, uint16_t adr);
 void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val);
+/* What the new core's wrapper (core_apu.c) answers where the leaf asks for time under wait states; the old core's (Apu.time NULL) is the leaf's own code in apu.c. ticksTo: the timer
+ * ticks of the running opcode's cycles 0..k; opTicks: the ticks of the next `span` cycles of the opcode's run; testWritten: a TEST write in the running opcode's run (`waited`: wait
+ * states were selected before it); beginOpcode: the opcode boundary. */
+typedef struct ApuTimeOps {
+  uint32_t (*ticksTo)(const Apu* apu, uint8_t k);
+  uint32_t (*opTicks)(Apu* apu, uint32_t span);
+  void (*testWritten)(Apu* apu, bool waited);
+  void (*beginOpcode)(Apu* apu);
+} ApuTimeOps;
 /* Wait states of the TEST register ($F0): see apu.c. */
 void apu_cycleCost(const Apu* apu, const uint16_t* adr, uint8_t* cost, uint8_t* ticks);
 /* True when a wait state is selected (TEST bits 4-7; pad[0] holds TEST xor its power-on value $0A, whose bits 4-7
@@ -193,7 +204,7 @@ static inline void apu_setOpCost(Apu* apu, unsigned cost, unsigned ticks) {
   apu->pad[3] = 0;
 }
 void apu_saveload(Apu *apu, SaveLoadInfo *sli);
-/* The opcode's time (the leaf, spc.c, charges none): the bus owner of the leaf's accesses (the cost table's step of each, the wait-state accounting), the opcode's cycles from
+/* The opcode's time, the old core's (the new core's is core_apu.c's, through Spc.access, Apu.startHook and Apu.time; the leaf's behavior charges none): the bus owner of the leaf's accesses (the cost table's step of each, the wait-state accounting), the opcode's cycles from
  * the cost table after the leaf ran (apu_chargeOpcode), and the two together for one opcode (apu_stepOpcode; `general` the variant). apu_holdOpcode: the opcode about to start
  * has a port access past holdTarget (access-exact port timing). apu_drainPortQueue: the CPU writes due by portClock. */
 uint8_t apu_busAccess(Spc* spc, uint8_t idx, uint16_t adr, int write);

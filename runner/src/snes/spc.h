@@ -32,7 +32,7 @@ struct Spc {
   // stopping
   bool stopped;
   // internal use
-  uint8_t cyclesUsed; // the cycles the opcode was charged: set by the cost owner after the run (apu.c apu_chargeOpcode); the leaf charges no time
+  uint8_t cyclesUsed; // the cycles the opcode was charged: set by the cost owner after the run (apu.c apu_chargeOpcode, the new core's core_apu.c); the leaf charges no time
   /* Access timing (saved with the remaining opcode clocks). The core runs an opcode
    * at its first clock; busIdx numbers its bus accesses so a port access can
    * be placed on its own cycle (apu.c: port lookahead and hold). */
