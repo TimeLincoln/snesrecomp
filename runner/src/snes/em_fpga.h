@@ -212,6 +212,8 @@ static const DevEmRule em_sa1_rules_fpga[] = {
     "fpga: held (the poll after the instruction, with the registers its writes left)"),
   EM_RULE_VALUE(SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, 0, "sa1_vector_override_bank0_only",
     "fpga: held (banks $00 and $80 both)"),
+  EM_RULE_VALUE(SA1_R_CATCHUP_EDGE, SA1_EDGE_INSN, "sa1_catchup_edge",
+    "fpga: held (an instruction runs only when it ends by the catch-up time; no measurement of the SA-1's instruction edges)"),
 };
 
 static const DevExecUnit em_dma_unit_fpga = { EM_DEV_DMA, "fpga", NULL, em_dma_rules_fpga, sizeof em_dma_rules_fpga / sizeof em_dma_rules_fpga[0], NULL, 0, NULL };

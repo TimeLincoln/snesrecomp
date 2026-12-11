@@ -1,7 +1,8 @@
 /* core_dev_cpu.h: the device-CPU component shared by every participant that runs an instruction set on a recording bus (designs/device-cpu-unify.md
  * section 4; the S-CPU and the SA-1 use it). It holds the device-neutral pieces:
  *   - CoreDevRec: the recording bus an interpreter runs on (every access and internal cycle appended to a cycle list, an optional per-access hook, the
- *     leaf's accessors behind it);
+ *     leaf's accessors behind it), with the cut mode (the bus jumps out of the instruction at a cycle: nothing runs past it) and the replay mode (the
+ *     accesses already made are fed back, not made again) of a catch-up that lands inside an instruction;
  *   - CoreDevUnit: the unit a step publishes (cycle list with lengths, edge rows) with its piece/edges ops;
  *   - decode-ahead validation (CoreDevPred: the predicted cycle list against the recording);
  *   - the step rows of a device that is cut only at instruction starts (core_dev_unit_build_steps);
@@ -9,6 +10,7 @@
  * A device supplies the leaf behind the accessors, its decode and cost functions, and the hook; nothing here knows an instruction set or a timing. */
 #ifndef CORE_DEV_CPU_H
 #define CORE_DEV_CPU_H
+#include <setjmp.h>
 #include <stdint.h>
 #include "core_bus.h"
 #include "core_log.h"
@@ -27,7 +29,21 @@ typedef struct CoreDevRec {
   void *owner;                                 /* handed to the hook */
   void (*hook)(void *owner, unsigned k, uint8_t type);   /* after cycle k is recorded, before its access is made; NULL: none */
   uint8_t hook_idle;                           /* the hook also runs for internal cycles */
+  /* cut / replay (core_dev_rec_run_cut): `mode` is 0 for the plain bus, so a plain access pays one test */
+  uint8_t mode;                                /* CORE_DEV_REC_CUT | CORE_DEV_REC_REPLAY */
+  unsigned cut;                                /* CUT: the bus jumps out when cycle `cut` is about to be recorded: neither recorded nor made */
+  unsigned replay;                             /* REPLAY: cycles 0..replay-1 are recorded again but not made: a read returns val[i], a write and the hook are skipped */
+  uint8_t val[CORE_DEV_REC_MAX];               /* the value each read returned (set in the cut and replay modes) */
+  jmp_buf jb;                                  /* where a cut jumps to */
 } CoreDevRec;
+enum { CORE_DEV_REC_CUT = 1, CORE_DEV_REC_REPLAY = 2 };
+/* the accesses in the cut / replay modes (the plain ones are the inline functions below) */
+uint8_t core_dev_rec_read_modal(CoreDevRec *r, uint32_t a);
+void core_dev_rec_write_modal(CoreDevRec *r, uint32_t a, uint8_t v);
+void core_dev_rec_idle_modal(CoreDevRec *r);
+/* Calls run(arg), the interpreter's opcode on this bus, with the mode set by the caller. 1: the bus jumped out at the cut (the opcode did not finish: the caller restores
+ * the registers it saved); 0: the opcode finished. Clears the mode. */
+int core_dev_rec_run_cut(CoreDevRec *r, void (*run)(void *), void *arg);
 static inline void core_dev_rec_add(CoreDevRec *r, uint8_t type, uint32_t addr) {
   if (r->n < CORE_DEV_REC_MAX) { r->cyc[r->n].type = type; r->cyc[r->n].fast = (uint8_t)(r->fast && *r->fast != 0); r->cyc[r->n].addr = addr; r->n++; }
 }
@@ -35,6 +51,7 @@ static inline void core_dev_rec_add(CoreDevRec *r, uint8_t type, uint32_t addr) 
 static inline uint8_t core_dev_rec_read(void *mem, uint32_t a) {
   CoreDevRec *r = mem;
   a &= 0xffffffu;
+  if (__builtin_expect(r->mode, 0)) return core_dev_rec_read_modal(r, a);
   core_dev_rec_add(r, CORE_ACC_READ, a);
   if (r->hook) r->hook(r->owner, r->n - 1u, CORE_ACC_READ);
   return r->io->read(r->io->ctx, a);
@@ -42,12 +59,14 @@ static inline uint8_t core_dev_rec_read(void *mem, uint32_t a) {
 static inline void core_dev_rec_write(void *mem, uint32_t a, uint8_t v) {
   CoreDevRec *r = mem;
   a &= 0xffffffu;
+  if (__builtin_expect(r->mode, 0)) { core_dev_rec_write_modal(r, a, v); return; }
   core_dev_rec_add(r, CORE_ACC_WRITE, a);
   if (r->hook) r->hook(r->owner, r->n - 1u, CORE_ACC_WRITE);
   r->io->write(r->io->ctx, a, v);
 }
 static inline void core_dev_rec_idle(void *mem) {
   CoreDevRec *r = mem;
+  if (__builtin_expect(r->mode, 0)) { core_dev_rec_idle_modal(r); return; }
   if (r->hook_idle && r->hook) r->hook(r->owner, r->n, CORE_ACC_IDLE);
   core_dev_rec_add(r, CORE_ACC_IDLE, 0);
 }
@@ -64,6 +83,7 @@ typedef struct CoreDevUnit {
   QmInsnUnit insn;                           /* the unit base */
   struct { uint8_t type; uint32_t addr; uint32_t len; uint8_t fast; } cyc[CORE_DEV_MAX_CYCLES];   /* the unit's body cycles: access, address, clocks, MEMSEL as it started */
   uint32_t ncyc;
+  uint32_t first;                            /* the index in the instruction of the unit's first cycle (a unit that resumes a cut instruction starts after the cycles already published) */
   QmEdge edge[CORE_DEV_MAX_EDGES];                /* the exact edges of this execution */
   unsigned nedge;
   void *owner;                               /* the participant whose step it is */

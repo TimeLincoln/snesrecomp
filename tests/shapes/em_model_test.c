@@ -90,7 +90,7 @@ int main(void) {
 
   /* the units of the engines, per device: every device's (the engine headers, em_engines.h) */
   static const EmDevice devs[7] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_FX3 };
-  static const unsigned nrows_dev[7] = { 47, 5, 2, 10, 7, 4, 15 };   /* the S-CPU's 29 rows of the first phase + the 15 behavior rows of em-neutral2 */
+  static const unsigned nrows_dev[7] = { 47, 5, 2, 10, 7, 5, 15 };   /* the S-CPU's 29 rows of the first phase + the 15 behavior rows of em-neutral2 */
   /* the whole units' hashes (em_unit_hash of the resolved view; the S-CPU's moved when the behavior rows were added: old values above) and their visible rule counts, recorded at em-neutral2 */
   static const struct { unsigned rules; uint64_t hash; } post[7][3] = {
     { { 40, 0x3e68da1eeb83d862ull }, { 41, 0x50fb8ac20d6be5e1ull }, { 46, 0x8161189225253ca0ull } },   /* S-CPU (pass 6: + timeup_withdraws_sampled, halt_age_from_due, pad_dpad_exclusive; after halt_age_from_due: 39 / 0x146be9ce1afbebcc, 40 / 0xc712c3bdd12a314a, 45 / 0xf0fb4273afe8879f; was was 38 / 0x86119640d355eac9, 39 / 0xcd4891e4e6116f3a, 44 / 0x94f314dee5ec1837 after timeup_withdraws_sampled alone; was 37 / 0xf6bdcc370aaae9bc, 38 / 0x0daba68b5ca892a2, 43 / 0x7008b5a1d321fb4b) */
@@ -98,7 +98,7 @@ int main(void) {
     { { 2, 0x6959ddb84e062326ull }, { 2, 0x93ec037611b04d86ull }, { 2, 0x93ec037611b04d86ull } },   /* refresh */
     { { 10, 0x085cc4a6a70af96aull }, { 10, 0xe338861231cf9880ull }, { 10, 0x812aef6ec55daf25ull } },   /* PPU (em-neutral3b: + ppu_counter) */
     { { 7, 0x1587f2872d8c1e0aull }, { 7, 0xaa956fc3f47e2927ull }, { 7, 0xaa956fc3f47e2927ull } },   /* APU */
-    { { 4, 0x633d8079c57e75a1ull }, { 4, 0xac16155585ec6da1ull }, { 4, 0xac16155585ec6da1ull } },   /* SA-1 (pass 6: + sa1_irq_poll_at_last_cycle, sa1_vector_override_bank0_only; was 2 / 0x941a817eb7cbf8e0, 2 / 0xbeaca73c7b762340 x2) */
+    { { 5, 0x373c50e829a5fec5ull }, { 5, 0x98585510cfe31c64ull }, { 5, 0x98585510cfe31c64ull } },   /* SA-1 (device-CPU step 2: + sa1_catchup_edge; was 4 / 0x633d8079c57e75a1, 4 / 0xac16155585ec6da1 x2) */
     { { 0, 0x4f0ee3c20cbd3eaeull }, { 0, 0x4f0ee3c20cbd3eaeull }, { 15, 0x50bd353e3cf0881dull } },   /* FX3: bsnes and fpga are declared stubs (borrowed from mesence): no rule */
   };
   const EmModelDev *hd = em_model_device(EM_DEV_SCPU);
@@ -211,11 +211,11 @@ int main(void) {
       const EmModelDev *md = em_model_device(devs[di]);
       unsigned none = 0;
       expect(case_violations(md, &none, 1) == 0, "every header row outside the frozen backlog has a case");
-      expect(none == md->nrows - (devs[di] == EM_DEV_SA1 || devs[di] == EM_DEV_DMA ? 2u : devs[di] == EM_DEV_SCPU ? 3u : 0u), "the backlog rows have no case yet; the rows added since have one (pass 6: dma.sets_mar, timeup_withdraws_sampled, sa1_irq_poll_at_last_cycle, sa1_vector_override_bank0_only, dma.preempts_wait_cycle, halt_age_from_due, pad_dpad_exclusive)");
+      expect(none == md->nrows - (devs[di] == EM_DEV_SA1 ? 3u : devs[di] == EM_DEV_DMA ? 2u : devs[di] == EM_DEV_SCPU ? 3u : 0u), "the backlog rows have no case yet; the rows added since have one (pass 6: dma.sets_mar, timeup_withdraws_sampled, sa1_irq_poll_at_last_cycle, sa1_vector_override_bank0_only, dma.preempts_wait_cycle, halt_age_from_due, pad_dpad_exclusive; device-CPU step 2: sa1_catchup_edge)");
       total += md->nrows;
     }
-    expect(total == sizeof k_backlog_scpu / sizeof k_backlog_scpu[0] + sizeof k_backlog_scpu2 / sizeof k_backlog_scpu2[0] + 2 + 2 + 9 + 7 + 2 + 7 + 17 && total == 90,
-           "the header has the 66 frozen backlog rows (S-CPU 44, DMA 2, refresh 2, PPU 9, APU 7, SA-1 2), the 7 rows of pass 6 (each with a case) and the 17 rows moved from the shape tables by em-neutral3b (dma.halt_triggers, ppu_counter, 15 FX3)");
+    expect(total == sizeof k_backlog_scpu / sizeof k_backlog_scpu[0] + sizeof k_backlog_scpu2 / sizeof k_backlog_scpu2[0] + 2 + 2 + 9 + 7 + 2 + 8 + 17 && total == 91,
+           "the header has the 66 frozen backlog rows (S-CPU 44, DMA 2, refresh 2, PPU 9, APU 7, SA-1 2), the 8 rows added since (pass 6 and sa1_catchup_edge, each with a case) and the 17 rows moved from the shape tables by em-neutral3b (dma.halt_triggers, ppu_counter, 15 FX3)");
     /* the mechanism: a new row without a case is a violation, with a case it is not, a backlog row with a case is a violation */
     static EmRowDef fake[3];
     fake[0] = hd->rows[0]; fake[1] = hd->rows[0]; fake[1].id = 0x999; fake[2] = hd->rows[0]; fake[2].id = 0x998;

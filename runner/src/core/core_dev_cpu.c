@@ -16,13 +16,45 @@ unsigned core_dev_rec_first_diff(const CoreDevRec *r, const CoreDevPred *pred, u
   return k;
 }
 
+/* ---- the cut and replay modes ---- */
+uint8_t core_dev_rec_read_modal(CoreDevRec *r, uint32_t a) {
+  const unsigned i = r->n;
+  if ((r->mode & CORE_DEV_REC_CUT) && i == r->cut) longjmp(r->jb, 1);
+  core_dev_rec_add(r, CORE_ACC_READ, a);
+  if ((r->mode & CORE_DEV_REC_REPLAY) && i < r->replay) return r->val[i];   /* made before: its value, no hook, no access */
+  if (r->hook) r->hook(r->owner, i, CORE_ACC_READ);
+  const uint8_t v = r->io->read(r->io->ctx, a);
+  if (i < CORE_DEV_REC_MAX) r->val[i] = v;
+  return v;
+}
+void core_dev_rec_write_modal(CoreDevRec *r, uint32_t a, uint8_t v) {
+  const unsigned i = r->n;
+  if ((r->mode & CORE_DEV_REC_CUT) && i == r->cut) longjmp(r->jb, 1);
+  core_dev_rec_add(r, CORE_ACC_WRITE, a);
+  if ((r->mode & CORE_DEV_REC_REPLAY) && i < r->replay) return;   /* already applied */
+  if (r->hook) r->hook(r->owner, i, CORE_ACC_WRITE);
+  r->io->write(r->io->ctx, a, v);
+}
+void core_dev_rec_idle_modal(CoreDevRec *r) {
+  const unsigned i = r->n;
+  if ((r->mode & CORE_DEV_REC_CUT) && i == r->cut) longjmp(r->jb, 1);
+  if (!((r->mode & CORE_DEV_REC_REPLAY) && i < r->replay) && r->hook_idle && r->hook) r->hook(r->owner, i, CORE_ACC_IDLE);
+  core_dev_rec_add(r, CORE_ACC_IDLE, 0);
+}
+int core_dev_rec_run_cut(CoreDevRec *r, void (*run)(void *), void *arg) {
+  if (setjmp(r->jb)) { r->mode = 0; return 1; }
+  run(arg);
+  r->mode = 0;
+  return 0;
+}
+
 static void unit_piece(QmUnit *u, QmSink *sink, uint64_t from, uint64_t to, uint64_t at) {
   const CoreDevUnit *du = (const CoreDevUnit *)u;
   uint64_t b = 0;
   for (uint32_t k = 0; k < du->ncyc; k++) {
     const uint64_t e = b + du->cyc[k].len, lo = from > b ? from : b, hi = to < e ? to : e;
     if (lo < hi) {   /* a cycle cut by an event appears as two entries, one per side */
-      QmEntry en = { at + (lo - from), hi - lo, lo, k, du->cyc[k].addr, u->base.kind, u->base.producer, du->cyc[k].type };
+      QmEntry en = { at + (lo - from), hi - lo, lo, du->first + k, du->cyc[k].addr, u->base.kind, u->base.producer, du->cyc[k].type };
       qm_sink_append(sink, &en);
     }
     b = e;

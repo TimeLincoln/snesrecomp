@@ -400,6 +400,45 @@ static void test_entry(const char *model, int mi) {
   rig_free(&r);
 }
 
+/* the cut (row sa1_catchup_edge): catch-ups at many times inside the SA-1's instructions give the log and the leaf state of one catch-up to the end; bsnes cuts, the others hold the instruction */
+static void test_cut(const char *model, int m) {
+  uint64_t n[2] = { 0, 0 }, h[2] = { 0, 0 }; unsigned cuts = 0; uint8_t st[2] = { 0, 0 };
+  for (int k = 0; k < 2; k++) {
+    Rig r; rig_init(&r, model, ORG);
+    cpu_cycles(&r.cpu, 0x7e0000, 8, 20000);
+    if (k) { for (uint64_t T = 1001; T < 19000; T += 37) core_sa1_catch_up(r.w, T); cuts = (unsigned)r.w->cuts; }
+    core_sa1_catch_up(r.w, 19000);
+    h[k] = log_hash(&r.out, &n[k]); st[k] = sa1_dev_read(r.sa1, 0x000010);
+    rig_free(&r);
+  }
+  CHECK(n[0] > 100 && n[0] == n[1] && h[0] == h[1] && st[0] == st[1]);
+  CHECK(m == 0 ? cuts > 20 : cuts == 0);
+  /* save / load with an instruction cut: the state saved while one is in flight, the same run made again after the load */
+  Rig r; rig_init(&r, model, ORG);
+  cpu_cycles(&r.cpu, 0x7e0000, 8, 20000);
+  uint64_t T = 1001;
+  while (T < 5000 && !r.w->cut_k) core_sa1_catch_up(r.w, T += 3);
+  CHECK(m != 0 || r.w->cut_k != 0);
+  { uint64_t c = 0; (void)log_hash(&r.out, &c); }
+  Buf b = { { save_fn, NULL, false }, NULL, 0, 0, 0 };
+  sa1_saveload(r.sa1, &b.sli); core_sa1_ops.saveload(&r.w->part, &b.sli); core_link_saveload(&r.w->link, &b.sli);
+  const uint64_t clock0 = core_sa1_clock(r.w), cpu0 = core_log_frontier(&r.cpu);
+  for (uint64_t U = T; U < 9000; U += 29) core_sa1_catch_up(r.w, U);
+  uint64_t n1 = 0; const uint64_t h1 = log_hash(&r.out, &n1);
+  b.at = 0; b.sli.loading = true;
+  core_log_restart(&r.cpu, cpu0);
+  sa1_saveload(r.sa1, &b.sli); core_sa1_ops.saveload(&r.w->part, &b.sli); core_link_saveload(&r.w->link, &b.sli);
+  core_cursor_detach(&r.out); core_log_restart(&r.w->log, clock0); core_part_sync(&r.w->part, &r.w->log);
+  core_cursor_attach(&r.out, &r.w->log);
+  cpu_cycles(&r.cpu, 0x7e0000, 8, 20000);
+  for (uint64_t U = T; U < 9000; U += 29) core_sa1_catch_up(r.w, U);
+  uint64_t n2 = 0; const uint64_t h2 = log_hash(&r.out, &n2);
+  CHECK(n1 > 100 && n1 == n2 && h1 == h2);
+  printf("  [behavior %s, timing %s] catch-ups inside instructions: %u cuts, the log and the leaf as one catch-up; save/load with an instruction cut: %llu entries, the same log\n", model, model, cuts, (unsigned long long)n2);
+  free(b.p);
+  rig_free(&r);
+}
+
 int main(void) {
   static const char *models[3] = { "bsnes", "fpga", "mesence" };
   for (int m = 0; m < 3; m++) {
@@ -416,6 +455,7 @@ int main(void) {
     test_write_at_clock(models[m]);
     test_iram_protect(models[m]);
     test_entry(models[m], m);
+    test_cut(models[m], m);
   }
   printf("core sa1 wrapper: %s\n", g_fail ? "FAILED" : "ok");
   return g_fail != 0;
