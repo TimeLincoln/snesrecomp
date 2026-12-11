@@ -80,12 +80,21 @@ static void apu_timerStep(Apu* apu, int i) {
 /* How many timer ticks the next `span` cycles of the running opcode give. With a wait state selected a cycle
  * costs {1,2,5,10} SPC cycles while the timers advance {1,2,4,8} per cycle, so an opcode's ticks are spread
  * over its longer run. */
-static inline uint32_t apu_opTicks(Apu* apu, uint32_t span) {
+static inline uint32_t apu_opTicksOwn(Apu* apu, uint32_t span) {
   if(!apu->pad[1]) return span;
   const uint32_t cost = apu->pad[1], total = apu->pad[2], idx = apu->pad[3];
   const uint32_t end = idx + span > cost ? cost : idx + span;
   apu->pad[3] = (uint8_t)end;
   return end * total / cost - idx * total / cost;
+}
+static inline uint32_t apu_opTicks(Apu* apu, uint32_t span) { return __builtin_expect(apu->time != NULL, 0) ? apu->time->opTicks(apu, span) : apu_opTicksOwn(apu, span); }
+/* The timer ticks of the running opcode's cycles 0..k with a wait state selected ({1,2,4,8} each, spc.c cycTick); with the execution model's apu_wait_scaled the timers' phase is
+ * calibrated as `k` ticks before cycle k (a one-tick cycle), a longer cycle's own ticks beyond that one come before its access too. The old core's own; the new core's is core_apu.c's. */
+static uint32_t apu_ticksToOwn(const Apu* apu, uint8_t k) {
+  uint32_t until = 0;
+  for (unsigned c = 0; c <= k && c < sizeof apu->spc->cycTick; c++) until += apu->spc->cycTick[c];
+  if (until && apu->waitScaled) until--;
+  return until;
 }
 /* A timer access on cycle `k` of the running opcode sees the timers as they
  * are there: advance them to it now; apu_cycle skips what was done ahead. */
@@ -93,11 +102,7 @@ static void apu_timersTo(Apu* apu, uint8_t k) {
   if (!apu_accessCycles()) return;
   /* With a wait state selected the opcode's cycles give {1,2,4,8} ticks each (spc.c cycTick). */
   uint32_t until = k;
-  if (apu_waitSelected(apu)) {
-    until = 0;
-    for (unsigned c = 0; c <= k && c < sizeof apu->spc->cycTick; c++) until += apu->spc->cycTick[c];
-    if (until && apu->waitScaled) until--;   /* the timers' phase is calibrated as `k` ticks before cycle k (a one-tick cycle); a longer cycle's own ticks beyond that one come before its access too */
-  }
+  if (apu_waitSelected(apu)) until = __builtin_expect(apu->time != NULL, 0) ? apu->time->ticksTo(apu, k) : apu_ticksToOwn(apu, k);
   for (int i = 0; i < 3; i++)
     while (apu->timerAhead[i] < until) { apu_timerStep(apu, i); apu->timerAhead[i]++; }
 }
@@ -180,6 +185,7 @@ uint8_t apu_busAccess(Spc* spc, uint8_t idx, uint16_t adr, int write) {
   (void)write;
   const uint8_t cycle = idx < sizeof(spc_cost_access_step[0]) ? spc_cost_access_step[spc->op][idx] : idx;
   const Apu* apu = spc->apu;
+  if (idx == 0) spc->costAcc = spc->tickAcc = 0;   /* the wait-state accounting starts with the opcode's first access */
   if (spc->dry) { if (apu->waitScaled && apu_waitStates(apu)) apu_accountAccess(spc, adr, cycle); }
   else if (__builtin_expect(apu_waitStates(apu), 0)) apu_accountAccess(spc, adr, cycle);
   return cycle;
@@ -222,7 +228,8 @@ unsigned apu_stepOpcode(Apu* apu, bool general) {
  * wait states end with it, and the opt-in execution log (SNESRECOMP_SPC_EXEC_LOG=lo-hi, SPC cycles). */
 void apu_beginOpcode(Apu* apu) {
 #if !SNESRECOMP_APU_NATIVE
-  if (__builtin_expect(apu->pad[1], 0) && apu->waitScaled && !apu_waitStates(apu)) apu_setOpCost(apu, 0, 0);
+  if (__builtin_expect(apu->time != NULL, 0)) apu->time->beginOpcode(apu);
+  else if (__builtin_expect(apu->pad[1], 0) && apu->waitScaled && !apu_waitStates(apu)) apu_setOpCost(apu, 0, 0);
   { static long long lo = -2, hi = 0;
     if (lo == -2) { const char *e = getenv("SNESRECOMP_SPC_EXEC_LOG"); lo = -1; if (e) sscanf(e, "%lld-%lld", &lo, &hi); }
     if (lo >= 0 && (long long)apu->portClock >= lo && (long long)apu->portClock <= hi)
@@ -917,16 +924,19 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
       apu->pad[0] = (uint8_t)(val ^ APU_TEST_POWER);
       /* An opcode that selects wait states in the middle of its run: its bus cycles so far, this write's own included, were taken at the
        * old state (one SPC cycle and one timer tick each: bsnes smp/memory.cpp:30-35 wait(address) precedes the access) and were not accounted. */
-      if(apu->waitScaled && !waited && apu_waitSelected(apu)) {
-        Spc* spc = apu->spc;
-        uint8_t cost, ticks;
-        apu_cycleCost(apu, NULL, &cost, &ticks);
-        memset(spc->cycTick, ticks, sizeof spc->cycTick);
-        for(unsigned c = 0; c < spc->busIdx && c < sizeof spc->cycTick; c++) spc->cycTick[c] = 1;
-        spc->costAcc = spc->tickAcc = spc->busIdx;
-      }
       apu_refreshReadSpecial(apu);
-      if(!apu_waitSelected(apu)) apu_setOpCost(apu, 0, 0);  /* the 1:1 default: the running opcode's cost fields are cleared here */
+      if (__builtin_expect(apu->time != NULL, 0)) apu->time->testWritten(apu, waited);   /* the new core's accounting (core_apu.c) */
+      else {
+        if(apu->waitScaled && !waited && apu_waitSelected(apu)) {
+          Spc* spc = apu->spc;
+          uint8_t cost, ticks;
+          apu_cycleCost(apu, NULL, &cost, &ticks);
+          memset(spc->cycTick, ticks, sizeof spc->cycTick);
+          for(unsigned c = 0; c < spc->busIdx && c < sizeof spc->cycTick; c++) spc->cycTick[c] = 1;
+          spc->costAcc = spc->tickAcc = spc->busIdx;
+        }
+        if(!apu_waitSelected(apu)) apu_setOpCost(apu, 0, 0);  /* the 1:1 default: the running opcode's cost fields are cleared here */
+      }
       if(was && !apu_timerGate(apu))
         for(int i = 0; i < 3; i++)
           if(apu->timer[i].cycles < (i == 2 ? 8 : 64)) apu_timerPulse(apu, i);

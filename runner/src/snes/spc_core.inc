@@ -153,7 +153,6 @@ SPC_FN void spc_write(Spc* spc, uint16_t adr, uint8_t val) {
 SPC_FN void spc_run(Spc* spc) {
   spc->busIdx = 0;
   spc->accessCycle = 0;
-  spc->costAcc = spc->tickAcc = 0;
   spc->taken = false;
   spc->skipped = false;
   if(spc->stopped) { spc->skipped = true; return; }

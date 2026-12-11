@@ -114,7 +114,6 @@ int spc_probePortCycle(Spc* spc, uint8_t *op, bool *taken, int *lastRead) {
   spc->taken = false;
   spc->op = spc_read_g(spc, spc->pc);  /* the bus owner's step table needs the opcode */
   spc->busIdx = 0;
-  spc->costAcc = spc->tickAcc = 0;   /* the wait-state accounting starts with the opcode, not with that look-ahead read (the struct is restored below) */
   uint8_t opcode = spc_readOpcode_g(spc);
   spc_doOpcode_g(spc, opcode);
   const int last = spc->dryLastPort;
