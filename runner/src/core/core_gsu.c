@@ -64,6 +64,7 @@ static void t_insn(void *ctx, int phase) {
 static uint64_t t_now(void *ctx) { CoreGsu *w = ctx; return w->at ? w->at : at_clock(w, w->g); }
 
 /* the leaf's line announcements -> TO_CPU entries, in start order */
+static uint64_t horizon(const CoreGsu *w);
 static void post_lines(CoreGsu *w) {
   int posted = 0;
   for (uint32_t i = 0; i < w->ann.count;) {
@@ -75,6 +76,7 @@ static void post_lines(CoreGsu *w) {
     w->ann.wire = a->value;
     ann_remove(&w->ann, i);
   }
+  w->link.horizon = horizon(w);   /* an access may start or stop the processor (R15, CFGR): the quiet horizon follows it, not only the acks */
   if (posted && w->cpu_sched) core_sched_pull(w->cpu_sched, w->posted);
 }
 /* the processor run to `t` (never set back: an access earlier than the clock it has been brought to finds it ahead and observes it there) */

@@ -601,9 +601,24 @@ static void wai_after(CoreScpu *c, int wanted_before, size_t first) {
 /* chip_irq_at_sync (execution model): the S-CPU's poll for a coprocessor's line before the last cycle of the instruction that ended at the log clock sees what the chip has made by the last
  * synchronization before that cycle (bsnes cpu/timing.cpp step<N,1>: a read synchronizes N-4 clocks into its cycle, a write at its end, an idle cycle not at all), strictly: a chip write ending
  * at that clock is made after the S-CPU's step. The entries delivered at the service end with the clock before it; UINT64_MAX: no limit (the row off, or no instruction to take it from). */
+static int entry_is_halt(const QmEntry *e) { return (e->kind >= QM_UNIT_DMA_FIRST && e->kind <= QM_UNIT_DMA_LAST) || (e->kind >= QM_EVENT_HALT_HDMA && e->kind <= QM_EVENT_HALT_LAST); }
 static uint64_t chip_line_limit(const CoreScpu *c) {
   if (!shape_model_scpu(shape65_behavior(c->table))->chip_irq_at_sync || c->unit.ncyc < 2 || c->unit.ncyc > CORE_SCPU_MAX_CYCLES) return UINT64_MAX;
-  uint64_t t = core_log_clock(&c->log) - c->unit.cyc[c->unit.ncyc - 1].len;   /* the start of the last cycle */
+  /* Halts (an HDMA/DMA/refresh) placed at the instruction's end, or at the start of its last cycle, run in a bus step after the poll (bsnes read(): lastCycle() before
+   * dmaEdge(); the halt after the last access follows it): the poll's clock is the end of the cycle before them. */
+  uint64_t end = core_log_clock(&c->log);
+  for (size_t i = c->log.count; i-- > 0; ) {
+    const QmEntry *e = &c->log.e[i];
+    if (entry_is_halt(e) && e->start + e->length == end) { end = e->start; continue; }
+    break;
+  }
+  uint64_t t = end - c->unit.cyc[c->unit.ncyc - 1].len;   /* the start of the last cycle */
+  for (size_t i = c->log.count; i-- > 0; ) {
+    const QmEntry *e = &c->log.e[i];
+    if (entry_is_halt(e) && e->start + e->length == t) { t = e->start; continue; }
+    if (e->start >= t) continue;
+    break;
+  }
   for (unsigned i = c->unit.ncyc - 1; i-- > 0; ) {   /* the cycles before it, latest first: the end of the first one that synchronizes */
     const uint8_t ty = c->unit.cyc[i].type;
     if (ty == CORE_ACC_READ) return t >= 5 ? t - 5 : 0;   /* its sync is 4 clocks before its end; an entry ending there is not seen */
