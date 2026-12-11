@@ -214,8 +214,8 @@ int main(void) {
       expect(none == md->nrows - (devs[di] == EM_DEV_SA1 ? 3u : devs[di] == EM_DEV_DMA ? 2u : devs[di] == EM_DEV_SCPU ? 5u : devs[di] == EM_DEV_APU ? 1u : 0u), "the backlog rows have no case yet; the rows added since have one (pass 6: dma.sets_mar, timeup_withdraws_sampled, sa1_irq_poll_at_last_cycle, sa1_vector_override_bank0_only, dma.preempts_wait_cycle, halt_age_from_due, pad_dpad_exclusive, lorom_low_half, apu_wait_scaled, chip_irq_at_sync; device-CPU step 2: sa1_catchup_edge)");
       total += md->nrows;
     }
-    expect(total == sizeof k_backlog_scpu / sizeof k_backlog_scpu[0] + sizeof k_backlog_scpu2 / sizeof k_backlog_scpu2[0] + 2 + 2 + 9 + 7 + 2 + 14 + 17 && total == 96,
-           "the header has the 66 frozen backlog rows (S-CPU 44, DMA 2, refresh 2, PPU 9, APU 7, SA-1 2), the 14 rows added since (pass 6, sa1_catchup_edge, pass 7, each with a case) and the 17 rows moved from the shape tables by em-neutral3b (dma.halt_triggers, ppu_counter, 15 FX3)");
+    expect(total == sizeof k_backlog_scpu / sizeof k_backlog_scpu[0] + sizeof k_backlog_scpu2 / sizeof k_backlog_scpu2[0] + 2 + 2 + 9 + 7 + 2 + 11 + 17 && total == 94,
+           "the header has the 66 frozen backlog rows (S-CPU 44, DMA 2, refresh 2, PPU 9, APU 7, SA-1 2), the 11 rows added since (pass 6, sa1_catchup_edge, pass 7, each with a case) and the 17 rows moved from the shape tables by em-neutral3b (dma.halt_triggers, ppu_counter, 15 FX3)");
     /* the mechanism: a new row without a case is a violation, with a case it is not, a backlog row with a case is a violation */
     static EmRowDef fake[3];
     fake[0] = hd->rows[0]; fake[1] = hd->rows[0]; fake[1].id = 0x999; fake[2] = hd->rows[0]; fake[2].id = 0x998;
