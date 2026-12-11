@@ -125,6 +125,8 @@ typedef struct ShapeScpuPoints {
   uint8_t halt_age_from_due; const char *halt_age_from_due_source;
   /* a standard pad reads two opposite D-pad directions pressed together as both released (bsnes sfc/controller/gamepad/gamepad.cpp:11-30); 0 = as pressed */
   uint8_t pad_dpad_exclusive; const char *pad_dpad_exclusive_source;
+  /* the port device's rows (dev_port.h; PortSet in joypad.h reads them): the data-line levels of an empty port, of a pad after its 16 bits, of a pad's second line; live_b: a read with the latch high returns B now */
+  uint8_t port_empty_data, port_post_data, port_live_b, port_data2; const char *port_empty_data_source, *port_post_data_source, *port_live_b_source, *port_data2_source;
   /* the ROM of a LoROM board larger than 2 MiB is also read in the lower halves of banks $40-$7D / $C0-$FF (a mirror of the upper half); 0 = unmapped, open bus (bsnes boards.bml LOROM) */
   uint8_t lorom_low_half; const char *lorom_low_half_source;
   uint8_t chip_irq_at_sync; const char *chip_irq_at_sync_source;

@@ -95,8 +95,8 @@ static const DevEmRule *beh_value(const DevExecUnit *u, uint32_t id) {
 }
 static void beh_fill_model(ShapeModel *m, BehView *v) {
   const DevExecUnit *sc = em_scpu_unit_for(m->name), *dm = em_dev_unit_for(EM_DEV_DMA, m->name), *rf = em_dev_unit_for(EM_DEV_REFRESH, m->name), *pp = em_dev_unit_for(EM_DEV_PPU, m->name),
-                    *ap = em_dev_unit_for(EM_DEV_APU, m->name), *s1 = em_dev_unit_for(EM_DEV_SA1, m->name);
-  if (!sc || !dm || !rf || !pp || !ap || !s1) abort();
+                    *ap = em_dev_unit_for(EM_DEV_APU, m->name), *s1 = em_dev_unit_for(EM_DEV_SA1, m->name), *po = em_dev_unit_for(EM_DEV_PORT, m->name);
+  if (!sc || !dm || !rf || !pp || !ap || !s1 || !po) abort();
   ShapeScpuPoints *x = &v->x;
   const DevEmRule *r;
   memset(v, 0, sizeof *v);
@@ -134,7 +134,6 @@ static void beh_fill_model(ShapeModel *m, BehView *v) {
   U8(sc, SCPU_R_IRQ_LOCK, irq_lock);
   U8(sc, SCPU_R_TIMEUP_SAMPLED, timeup_withdraws_sampled);
   U8(sc, SCPU_R_HALT_AGE_FROM_DUE, halt_age_from_due);
-  U8(sc, SCPU_R_PAD_DPAD_EXCLUSIVE, pad_dpad_exclusive);
   U8(sc, SCPU_R_LOROM_LOW_HALF, lorom_low_half);
   U8(sc, SCPU_R_CHIP_IRQ_AT_SYNC, chip_irq_at_sync);
   U8(sc, SCPU_R_CART_RAM_HEADER, cart_ram_header);
@@ -176,6 +175,11 @@ static void beh_fill_model(ShapeModel *m, BehView *v) {
   U8(ap, APU_R_PORT_WRITE_AHEAD, apu_port_write_ahead);
   U8(ap, APU_R_ECHO_INT16, apu_echo_int16);
   U8(ap, APU_R_WAIT_SCALED, apu_wait_scaled);
+  U8(po, PORT_R_PAD_DPAD_EXCLUSIVE, pad_dpad_exclusive);
+  U8(po, PORT_R_EMPTY_DATA, port_empty_data);
+  U8(po, PORT_R_POST_DATA, port_post_data);
+  U8(po, PORT_R_LIVE_B, port_live_b);
+  U8(po, PORT_R_DATA2, port_data2);
   U8(s1, SA1_R_IRAM_PROTECT, sa1_iram_protect);
   U8(s1, SA1_R_BWRAM_PROTECT, sa1_bwram_protect);
   U8(s1, SA1_R_RESET_REGS, sa1_reset_regs);

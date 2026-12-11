@@ -106,4 +106,42 @@ uint16_t joypad_auto_read_word(uint16_t state);
 uint8_t joypad_auto_read_reg(uint16_t state, unsigned reg);
 uint8_t joypad_read_serial(struct Snes *snes, unsigned port);
 
+
+/*
+ * Port devices (the execution model's port device, dev_port.h): the device layer of the controller ports. One PortSet is the two ports of one
+ * machine; the new core's board holds one. A port holds a standard pad or nothing; the rows of the run's execution model (PortRules: the data-line
+ * levels and the live-B rule) are given at open and read by the device code below: no engine name is tested here. The calls are the ones the S-CPU
+ * makes: the latch line ($4016 bit 0, and the automatic read's edges), one clock of a port's data lines ($4016/$4017 reads, the automatic read's
+ * edges), the WRIO byte ($4201 / $4213). Buttons are the host's, in the serial order (bit 15 = B, Y, Select, Start, Up, Down, Left, Right, A, X, L,
+ * bit 4 = R).
+ */
+typedef struct PortRules {
+    uint8_t dpad_exclusive;  /* opposite D-pad directions pressed together read as released */
+    uint8_t empty_data;      /* the data lines of an empty port */
+    uint8_t post_data;       /* a pad's data line after its 16 bits */
+    uint8_t live_b;          /* latch high: B now (1) or the latched B (0) */
+    uint8_t data2;           /* a pad's second data line */
+} PortRules;
+enum { PORT_DEV_PAD = 0, PORT_DEV_NONE = 1 };
+typedef struct PortSet {
+    PortRules rules;
+    uint8_t  dev[2];         /* PORT_DEV_*: setup, not state */
+    uint8_t  strobe;         /* the latch line */
+    uint8_t  counter[2];
+    uint8_t  wrio;           /* the WRIO byte ($4201): the pins of the ports' IOBit lines are its bits 6 and 7 */
+    uint16_t live[2];        /* the host's buttons now */
+    uint16_t latched[2];     /* the buttons taken when the latch fell */
+} PortSet;
+void port_set_init(PortSet *ps, const PortRules *rules);
+void port_set_device(PortSet *ps, unsigned port, unsigned dev);
+void port_set_buttons(PortSet *ps, unsigned port, uint16_t word);
+/* the latch line takes `level`: a write of the same level does nothing; a change zeroes the counters; the fall takes the buttons */
+void port_strobe(PortSet *ps, unsigned level);
+/* one read / clock of `port`'s data lines: bit 0 = data 1, bit 1 = data 2 */
+unsigned port_clock(PortSet *ps, unsigned port);
+/* the automatic read in one go (a model without serial edges): latch and 16 clocks of both ports, regs = $4218 / $421A / $421C / $421E; the latch line is left as it was */
+void port_auto_read(PortSet *ps, uint16_t regs[4]);
+void port_iobit_write(PortSet *ps, uint8_t wrio);
+uint8_t port_iobit_read(const PortSet *ps);
+
 #endif /* SNES_JOYPAD_H */

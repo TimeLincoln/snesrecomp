@@ -1052,25 +1052,19 @@ static uint8_t alu_read(CoreBoard *b, uint16_t adr, uint64_t t) {
  * bit 15 first); $4212 bit 0 from the start for `busy` clocks (busy_any: whatever the enable) ---- */
 static const ShapeAutoJoy *joy_rule(const CoreBoard *b) { return &xp(b)->joy; }
 static uint64_t joy_end(const CoreBoard *b) { return b->joy_start + joy_rule(b)->busy; }
-static uint8_t pad_data(CoreBoard *b, unsigned port);
-/* ShapeScpuPoints.pad_dpad_exclusive (bsnes Gamepad::data(): left & !right, right & !left, up & !down, down & !up): the pad word as the serial port reads it (bit 11 Up, 10 Down, 9 Left, 8 Right) */
-static uint16_t pad_word(const CoreBoard *b, uint16_t w) {
-  if (!xp(b)->pad_dpad_exclusive) return w;
-  if ((w & 0x0c00) == 0x0c00) w &= (uint16_t)~0x0c00;
-  if ((w & 0x0300) == 0x0300) w &= (uint16_t)~0x0300;
-  return w;
-}
-/* one edge of a serial read (ShapeAutoJoy.serial): edge 0 latches the pads and clears the registers, every later one shifts each pad's next bit in
- * ($4218/$421A from port 1 and 2's data bit 0; $421C/$421E from data bit 1, 0 for a standard pad) */
+/* one edge of a serial read (ShapeAutoJoy.serial): edge 0 raises the latch line and lowers it (the devices take the pads, the counters zero) and clears the registers, every later one
+ * clocks each port once ($4218/$421A from port 1 and 2's data line 1; $421C/$421E from data line 2) */
 static void joy_serial_edge(CoreBoard *b, unsigned e) {
   if (!e) {
-    b->joy_strobe = 0;
-    for (unsigned p = 0; p < 2; p++) { b->joy_count[p] = 0; b->joy_latched[p] = pad_word(b, b->joy_in[p]); }
+    b->ports.strobe = 1; port_strobe(&b->ports, 0);
     for (unsigned p = 0; p < 4; p++) b->joy_reg[p] = 0;
     return;
   }
-  for (unsigned p = 0; p < 2; p++) b->joy_reg[p] = (uint16_t)(b->joy_reg[p] << 1 | pad_data(b, p));
-  for (unsigned p = 2; p < 4; p++) b->joy_reg[p] = (uint16_t)(b->joy_reg[p] << 1);
+  for (unsigned p = 0; p < 2; p++) {
+    const unsigned d = port_clock(&b->ports, p);
+    b->joy_reg[p] = (uint16_t)(b->joy_reg[p] << 1 | (d & 1u));
+    b->joy_reg[2 + p] = (uint16_t)(b->joy_reg[2 + p] << 1 | (d >> 1 & 1u));
+  }
 }
 static void joy_decide(CoreBoard *b, uint64_t t) {   /* $4200 bit 0 as of the start, the first time it is consulted at or after it; the pads as of the sample point */
   const ShapeAutoJoy *j = joy_rule(b);
@@ -1082,10 +1076,9 @@ static void joy_decide(CoreBoard *b, uint64_t t) {   /* $4200 bit 0 as of the st
   }
   if (!b->joy_taken && t >= b->joy_start + j->sample) {
     /* the read takes the pads when its latch falls (the execution model's sample point) and clocks 16 bits out of each. A pad change goes through
-     * core_board_set_pads, which decides first: joy_in here is the buttons as of the sample point */
+     * core_board_set_pads, which decides first: the devices' buttons here are as of the sample point */
     b->joy_taken = 1;
-    for (unsigned p = 0; p < 4; p++) b->joy_read[p] = p < 2 && b->port_none[p] ? 0 : b->joy_in[p];   /* a port with no device shifts in 0s */
-    for (unsigned p = 0; p < 2; p++) { b->joy_latched[p] = b->joy_in[p]; b->joy_count[p] = 16; }
+    port_auto_read(&b->ports, b->joy_read);   /* the devices' latch and 16 clocks: an empty port shifts in its data level */
   }
 }
 static void joy_plan(CoreBoard *b, const CoreBeam *ln) {
@@ -1107,28 +1100,21 @@ static uint16_t joy_value(CoreBoard *b, unsigned port, uint64_t t) {
   const unsigned bits = k - 1, nbits = j->nedges - 1u;   /* edge 0 clears */
   return bits >= nbits ? b->joy_read[port] : (uint16_t)(b->joy_read[port] >> (nbits - bits));
 }
-/* ---- the pads' serial ports (bsnes sfc/controller/gamepad/gamepad.cpp; cpu/io.cpp $4016/$4017) ---- */
-static uint8_t pad_data(CoreBoard *b, unsigned port) {
-  if (b->port_none[port]) return 0;   /* no device on the port: the base Controller::data() returns 0 (bsnes sfc/controller/controller.hpp:20, controller.cpp:41), every read, strobe and clock alike */
-  if (b->joy_count[port] >= 16) return 1;
-  if (b->joy_strobe) return (uint8_t)(b->joy_in[port] >> 15 & 1);   /* latched high: the B button now */
-  return (uint8_t)(b->joy_latched[port] >> (15 - b->joy_count[port]++) & 1);
-}
+/* ---- the controller ports (joypad.c PortSet; the rows of dev_port.h; bsnes cpu/io.cpp $4016/$4017) ---- */
 static void pad_latch(CoreBoard *b, uint8_t v, uint64_t t) {
   if (b->ppu) joy_decide(b, t);
-  if (b->joy_strobe == (v & 1)) return;
-  b->joy_strobe = v & 1;
-  for (unsigned p = 0; p < 2; p++) { b->joy_count[p] = 0; if (!b->joy_strobe) b->joy_latched[p] = pad_word(b, b->joy_in[p]); }
+  port_strobe(&b->ports, v & 1);
 }
 static uint8_t pad_read(CoreBoard *b, unsigned port, uint64_t t) {
   if (b->ppu) joy_decide(b, t);
-  return port ? (uint8_t)((b->mdr & 0xe0) | 0x1c | pad_data(b, 1)) : (uint8_t)((b->mdr & 0xfc) | pad_data(b, 0));
+  const unsigned d = port_clock(&b->ports, port);
+  return port ? (uint8_t)((b->mdr & 0xe0) | 0x1c | d) : (uint8_t)((b->mdr & 0xfc) | d);
 }
 void core_board_set_pads(CoreBoard *b, const uint16_t word[2], uint64_t t) {
   if (b->ppu) joy_decide(b, t);
-  b->joy_in[0] = word[0]; b->joy_in[1] = word[1];
+  port_set_buttons(&b->ports, 0, word[0]); port_set_buttons(&b->ports, 1, word[1]);
 }
-void core_board_set_ports(CoreBoard *b, unsigned none1, unsigned none2) { b->port_none[0] = none1 != 0; b->port_none[1] = none2 != 0; }
+void core_board_set_ports(CoreBoard *b, unsigned none1, unsigned none2) { port_set_device(&b->ports, 0, none1 ? PORT_DEV_NONE : PORT_DEV_PAD); port_set_device(&b->ports, 1, none2 ? PORT_DEV_NONE : PORT_DEV_PAD); }
 static int joy_busy(CoreBoard *b, uint64_t t) {
   joy_decide(b, t);
   return b->joy_start && (b->joy_en == 1 || joy_rule(b)->busy_any) && t >= b->joy_start && t < joy_end(b);
@@ -1151,7 +1137,7 @@ static uint8_t io_read(CoreBoard *b, uint16_t adr) {
     case 0x4212: return b->ppu ? read_hvbjoy(b, read_clock(b, adr)) : b->mdr;
     case 0x4211: return b->ppu && b->sched ? read_timeup(b, read_clock(b, adr)) : b->mdr;
     case 0x420b: case 0x420c: return b->mdr;   /* write-only */
-    case 0x4213: return xp(b)->rdio_wrio ? b->wrio : b->mdr;   /* RDIO: the execution model's rule (ShapeScpuPoints.rdio_wrio) */
+    case 0x4213: return xp(b)->rdio_wrio ? port_iobit_read(&b->ports) : b->mdr;   /* RDIO: the execution model's rule (ShapeScpuPoints.rdio_wrio) */
     case 0x4214: case 0x4215: case 0x4216: case 0x4217: return alu_read(b, adr, read_clock(b, adr));
     case 0x4218: case 0x4219: case 0x421a: case 0x421b: case 0x421c: case 0x421d: case 0x421e: case 0x421f: {
       if (!b->ppu) return 0;
@@ -1191,7 +1177,7 @@ static void io_write(CoreBoard *b, uint16_t adr, uint8_t v) {
     case 0x4016: pad_latch(b, v, write_clock(b, adr)); break;   /* bit 0: both ports' latch line ($4017 writes are ignored) */
     case 0x4201:   /* bit 7 drives the PPU's latch line; 1 -> 0 latches the counters at the write under the execution model's rule (ShapeScpuPoints.wrio_latch) */
       if (b->ppu && xp(b)->wrio_latch && (b->wrio & 0x80) && !(v & 0x80)) core_ppu_latch(b->ppu, write_clock(b, adr));
-      b->wrio = v; if (b->ppu) b->ppu->ctx->ppuLatch = (v & 0x80) != 0; break;
+      b->wrio = v; port_iobit_write(&b->ports, v); if (b->ppu) b->ppu->ctx->ppuLatch = (v & 0x80) != 0; break;
     case 0x2180: { const uint32_t w = b->wram_adr; b->wram_adr = (w + 1) & 0x1ffffu; wram_put(b, w, v, CORE_WK_CPU_PORT, 0); break; }
     case 0x2181: b->wram_adr = (b->wram_adr & 0x1ff00u) | v; break;
     case 0x2182: b->wram_adr = (b->wram_adr & 0x100ffu) | ((uint32_t)v << 8); break;
@@ -1264,6 +1250,7 @@ int core_board_init(CoreBoard *b, int cart_type, const uint8_t *rom, uint32_t ro
   if (!b->cart) return 0;
   cart_load(b->cart, cart_type, (uint8_t *)rom, (int)rom_size, (int)ram_size);
   b->cart->cpuOpenBus = &b->mdr;
+  port_set_init(&b->ports, &(PortRules){ 0, 0, 1, 1, 0 });   /* until a model gives its rows (core_board_attach_scpu): the board's first rule */
   b->wrio = 0xff;   /* WRIO after reset (bsnes cpu.cpp power: io.wrio = 0xff) */
   b->bus = (CoreBus){ b, board_read, board_write, board_peek };
   b->wbits = k_no_bits;
@@ -1277,6 +1264,7 @@ void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
   b->scpu = c;
   if (c) {   /* power-on register contents: the execution model's (ShapeScpuPoints.power_*) */
     const ShapeScpuPoints *x = xp(b);
+    b->ports.rules = (PortRules){ x->pad_dpad_exclusive, x->port_empty_data, x->port_post_data, x->port_live_b, x->port_data2 };   /* the port device's rows */
     memset(b->dma, x->power_dma, sizeof b->dma); b->alu.wrmpya = x->power_wrmpya; b->alu.wrdiva = x->power_wrdiva;
     if (b->ppu) { b->ppu->inidisp_oam_reset = x->inidisp_oam_reset; b->ppu->interlace_line = x->interlace_line; b->ppu->access_rule = x->ppu_access_rule; b->ppu->hdma_vram_block = x->ppu_hdma_vram_block; b->ppu->vram_read_gate = x->ppu_vram_read_gate; b->ppu->power_inidisp = x->ppu_power_inidisp; b->ppu->ppu->inidisp |= x->ppu_power_inidisp; b->ppu->field_power = x->ppu_field_power; b->ppu->field_at_sync = x->ppu_field_at_sync; b->ppu->obj_over_vblank = x->ppu_obj_over_vblank; b->ppu->obj_over_layer = x->ppu_obj_over_layer; b->ppu->ppu->evenFrame = x->ppu_field_power; b->ppu->keep_memories = x->reset_keeps_memories; b->ppu->cgram_15bit = x->ppu_cgram_15bit; ppu_power_oam(b->ppu->ppu, x->ppu_power_oam_y); }
     if (b->cart && b->cart->loromLowHalfOpen != !x->lorom_low_half) { b->cart->loromLowHalfOpen = !x->lorom_low_half; cart_rom_pages_rebuild(b->cart); }   /* SCPU-34: the board's ROM map */
@@ -1369,7 +1357,7 @@ static void board_saveload(void *ctx, struct SaveLoadInfo *sli) {
   SL(b->mdr); SL(b->chip_irq); SL(b->memsel); SL(b->wrio); SL(b->nmitimen); SL(b->htime); SL(b->vtime);
   SL(b->rdnmi_cleared); SL(b->timeup_cleared); sli->func(sli, b->rise, sizeof b->rise); SL(b->nrise); SL(b->planned_next);
   SL(b->alu); sli->func(sli, b->joy_reg, sizeof b->joy_reg); SL(b->joy_start); SL(b->joy_vbl); SL(b->joy_en);
-  sli->func(sli, b->joy_in, sizeof b->joy_in); sli->func(sli, b->joy_read, sizeof b->joy_read); SL(b->joy_strobe); SL(b->joy_count); SL(b->joy_latched); SL(b->joy_taken);
+  sli->func(sli, b->joy_read, sizeof b->joy_read); SL(b->ports.strobe); SL(b->ports.counter); SL(b->ports.wrio); SL(b->ports.live); SL(b->ports.latched); SL(b->joy_taken);
   sli->func(sli, b->dma, sizeof b->dma); SL(b->hdmaen); SL(b->hdma_done); SL(b->hdma_xfer); SL(b->hdma_reset_at);
   for (unsigned i = 0; i < 2; i++) sl_irq(b, sli, &b->nmi[i].e, &b->nmi[i].rise, &b->nmi[i].busy);
   for (unsigned i = 0; i < 4; i++) sl_irq(b, sli, &b->irq[i].e, &b->irq[i].rise, &b->irq[i].busy);

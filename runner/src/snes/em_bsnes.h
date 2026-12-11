@@ -126,8 +126,6 @@ static const DevEmRule em_scpu_rules_bsnes[] = {
     "bsnes v115 cpu/irq.cpp:89-94 lastCycle() runs before the last cycle's access and latches irqTransition into irqPending (irqTest consumes it); the $4211 read of that cycle (cpu/io.cpp:34 timeup(), irq.cpp:63-68) clears irqLine / irqTransition only afterwards, so the interrupt is still taken; gate irq.smc / blobs_irq field 6; inventory SCPU-07"),
   EM_RULE_VALUE(SCPU_R_HALT_AGE_FROM_DUE, 1, "halt_age_from_due",
     "bsnes v115 cpu/timing.cpp:76-85 sets hdmaPending at the step end where hcounter >= position and cpu/timing.cpp:161-193 dmaEdge serves it from the second cycle start after, both from the S-CPU cycle sequence alone: how the SA-1 synchronization splits the publication of an instruction does not enter; gate ooooo field 239; inventory SCPU-07 / SA1-14"),
-  EM_RULE_VALUE(SCPU_R_PAD_DPAD_EXCLUSIVE, 1, "pad_dpad_exclusive",
-    "bsnes v115 sfc/controller/gamepad/gamepad.cpp:11-30 Gamepad::data(): up & !down, down & !up, left & !right, right & !left (the D-pad physically prevents opposite directions); gate fzero field 1868"),
   EM_RULE_VALUE(SCPU_R_CHIP_IRQ_AT_SYNC, 1, "chip_irq_at_sync",
     "bsnes v115 sfc/cpu/timing.cpp:19-83 CPU::step<Clocks,Synchronize>: only the bus steps of a read (step<N-4,1> before the access, step<4,0> after) and of a write (step<N,1>) synchronize the coprocessors, an idle step "
     "(memory.cpp:1-7 step<6,0>) does not; sfc/coprocessor/sa1/sa1.cpp:88-90 SA1::step (clock += 2 master; synchronizeCPU() hands over when clock >= 0) and sa1/memory.cpp:65-73 write(): step() then writeIOSA1, "
@@ -319,11 +317,25 @@ static const DevExecUnit em_sa1_unit_bsnes = { EM_DEV_SA1, "bsnes", NULL, em_sa1
  * SNESRECOMP_FX3_ANY_MODEL, device_shape_support in fx3_shapes.c) */
 static const DevExecUnit em_fx3_unit_bsnes = EM_STUB_UNIT(EM_DEV_FX3, "bsnes", EM_STUB_BORROWED, "mesence");
 
+static const DevEmRule em_port_rules_bsnes[] = {
+  EM_RULE_VALUE(PORT_R_PAD_DPAD_EXCLUSIVE, 1, "pad_dpad_exclusive",
+    "bsnes v115 sfc/controller/gamepad/gamepad.cpp:11-30 Gamepad::data(): up & !down, down & !up, left & !right, right & !left (the D-pad physically prevents opposite directions); gate fzero field 1868; case pad_dpad"),
+  EM_RULE_VALUE(PORT_R_EMPTY_DATA, 0, "empty_data",
+    "bsnes v115 sfc/controller/controller.cpp:41 ControllerPort::connect(None) builds the base Controller, controller.hpp:20 its data() returns 0, latch() / iobit do nothing; cpu/io.cpp:17,23 read it into $4016 / $4017 bit 0 (DEV-01; case port_none)"),
+  EM_RULE_VALUE(PORT_R_POST_DATA, 1, "post_data",
+    "bsnes v115 sfc/controller/gamepad/gamepad.cpp:7 Gamepad::data(): `if(counter >= 16) return 1` (case port_post16)"),
+  EM_RULE_VALUE(PORT_R_LIVE_B, 1, "live_b",
+    "bsnes v115 sfc/controller/gamepad/gamepad.cpp:8 Gamepad::data(): latched == 1 returns inputPoll(B) now, no counter advance (case port_live_b)"),
+  EM_RULE_VALUE(PORT_R_DATA2, 0, "data2",
+    "bsnes v115 sfc/controller/gamepad/gamepad.cpp:6 Gamepad::data() returns bit 0 only (uint2: bit 1 is 0), cpu/io.cpp:23 ORs it into $4017; the automatic read (cpu/timing.cpp:231-237,262-263 shifts data bit 1 into joy3 / joy4) fills $421C / $421E with 0 (case port_data2)"),
+};
+static const DevExecUnit em_port_unit_bsnes = { EM_DEV_PORT, "bsnes", NULL, em_port_rules_bsnes, sizeof em_port_rules_bsnes / sizeof em_port_rules_bsnes[0], NULL, 0, NULL };
+
 /* the engine object: selecting this engine selects every unit and cost table below */
 static const EmEngine em_engine_bsnes = {
   "bsnes",
   { [EM_DEV_SCPU] = &em_scpu_unit_bsnes, [EM_DEV_DMA] = &em_dma_unit_bsnes, [EM_DEV_REFRESH] = &em_refresh_unit_bsnes, [EM_DEV_PPU] = &em_ppu_unit_bsnes,
-    [EM_DEV_APU] = &em_apu_unit_bsnes, [EM_DEV_SA1] = &em_sa1_unit_bsnes, [EM_DEV_FX3] = &em_fx3_unit_bsnes },
+    [EM_DEV_APU] = &em_apu_unit_bsnes, [EM_DEV_SA1] = &em_sa1_unit_bsnes, [EM_DEV_FX3] = &em_fx3_unit_bsnes, [EM_DEV_PORT] = &em_port_unit_bsnes },
   { [EM_DEV_SCPU] = &em_scpu_cost_bsnes },
 };
 #endif

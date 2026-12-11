@@ -1,0 +1,9 @@
+ports pad pad
+1 -
+2 B
+3 -
+4 B+Y
+5 Y
+6 B
+7 -
+8 B+Y

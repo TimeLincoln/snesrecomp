@@ -28,6 +28,7 @@
 #include "dev_apu.h"
 #include "dev_sa1.h"
 #include "dev_fx3.h"
+#include "dev_port.h"
 
 /* One execution model: the engine's units and cost tables, per device (NULL: the engine does not mention the device, a failure for a device that has a header). The cost table of a
  * device whose cost header is not segment rows is NULL (the shape tables carry it). */
@@ -47,13 +48,14 @@ static inline const EmModelDev *em_model_device(EmDevice d) {
     case EM_DEV_APU: return &dev_apu_spec;
     case EM_DEV_SA1: return &dev_sa1_spec;
     case EM_DEV_FX3: return &dev_fx3_spec;
+    case EM_DEV_PORT: return &dev_port_spec;
     default: return NULL;
   }
 }
 /* the devices that have a header, in order */
-#define EM_SPEC_NDEV 7
+#define EM_SPEC_NDEV 8
 static inline EmDevice em_spec_device(unsigned i) {
-  static const EmDevice d[EM_SPEC_NDEV] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_FX3 };
+  static const EmDevice d[EM_SPEC_NDEV] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_FX3, EM_DEV_PORT };
   return d[i];
 }
 

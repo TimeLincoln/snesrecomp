@@ -33,6 +33,7 @@
 #include "core_ppu.h"
 #include "core_events.h"
 #include "cart.h"
+#include "snes/joypad.h"   /* PortSet */
 
 struct CoreBoard;
 /* WRAM write notification (designs/core-capture.md §3.3, G1): every path that writes a WRAM byte (a CPU store through the bus, a CPU write to
@@ -73,16 +74,12 @@ typedef struct CoreBoard {
     uint32_t shift;
     uint64_t start_cycle, start_clock; unsigned done;   /* the starting write's cycle and clock; steps applied */
   } alu;
-  uint16_t joy_in[4];        /* the controllers' buttons now, as the host set them (bit 15 = B ... bit 4 = R, the serial order; core_board_set_pads) */
-  uint16_t joy_read[4];      /* the buttons this frame's auto-joypad read shifts in: joy_in at its sample point (the execution model's ShapeModel.scpu->joy.sample) */
+  uint16_t joy_read[4];      /* what this frame's auto-joypad read shifts in: the devices' lines at its sample point (the execution model's ShapeModel.scpu->joy.sample) */
   uint16_t joy_reg[4];       /* $4218-$421F as of the last read's end (a serial read: as its edges so far left them) */
   uint64_t joy_start, joy_vbl;   /* this frame's auto-joypad read start (shape_autojoy_start of the execution model's ShapeModel.scpu->joy) and its V-blank line's start; 0 none planned */
   uint8_t joy_en;            /* 1: the read at joy_start runs ($4200 bit 0 as of joy_start), 2: not yet decided */
   uint8_t joy_taken;         /* the running read's progress: it has taken the pads (its sample point is past); a serial read (ShapeAutoJoy.serial): the edges run */
-  uint8_t joy_strobe;        /* $4016 bit 0 as written (the controllers' latch line, bsnes status.cpuLatch) */
-  uint8_t joy_count[2];      /* per port: the pad's shift counter (bsnes Gamepad::counter; 16 and up: the pad returns 1) */
-  uint8_t port_none[2];      /* the run's port setup: 1 = no device on that port (core_board_set_ports) */
-  uint16_t joy_latched[2];   /* per port: the buttons the pad took when its latch fell (bsnes Gamepad::latch), the serial order */
+  PortSet ports;             /* the controller ports' devices (joypad.c, dev_port.h): the latch line, per port the shift counter and the buttons, the WRIO byte; the setup (device kinds) is the run's input (core_board_set_ports) */
   struct CoreApu *apu;       /* $2140-$217F: the APU's ports on its link (NULL: open bus) */
   struct CoreSa1 *sa1;       /* the SA-1 board (CART_SA1): its registers, I-RAM, BW-RAM and ROM through the SA-1 participant (NULL: a plain board) */
   uint64_t bus_at;           /* a DMA byte's A-bus clock while it is made (0: the S-CPU's access clock) */

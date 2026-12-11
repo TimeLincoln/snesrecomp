@@ -1,0 +1,9 @@
+ports pad pad
+1 -
+2 B+A+R+2:L
+3 2:Y+2:X
+4 UP+DOWN
+5 -
+6 B
+7 2:START
+8 -
