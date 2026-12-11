@@ -107,6 +107,11 @@ typedef struct CoreDevCpuOps {
   unsigned (*held)(void *dev);                           /* buffered cost cycles */
   void (*trim)(void *dev);                               /* drop the buffered cycles no later step reads */
 } CoreDevCpuOps;
+/* Publish the front unit of a device wrapper's pending units, up to `upto` (a master clock), on the wrapper's local scheduler (core_publish_unit); 1 when it is fully in the log. The log's clock may lead the unit
+ * (the device's clock was behind the log: a hold, a reset, a load, a catch-up that went past the unit's start): the part of the unit before it is skipped (the unit's cursor moves there); where the unit starts
+ * after the log's end the time between is the span's (a gap entry of `producer`). A unit that ends past `upto` is cut there: the target becomes an edge of the unit (the announcement row) and the prefix is
+ * published, the rest waits as the unit's unpublished part for the next call. */
+int core_dev_publish_front(CoreSched *s, CoreMember *m, CoreDevUnit *u, CoreLog *log, QmKind producer, uint64_t upto);
 /* run whole steps up to `target`, never past the leader's frontier (spec 4.6) */
 void core_dev_cpu_run_to(void *dev, const CoreDevCpuOps *ops, uint64_t target);
 #endif

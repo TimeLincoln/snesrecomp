@@ -89,6 +89,36 @@ void core_dev_unit_build_steps(CoreDevUnit *u, const QmUnitOps *ops, QmKind kind
   u->insn.reps = 1;
 }
 
+static void unit_cut_edge(CoreDevUnit *u, uint64_t off) {   /* the cut target as an edge of the unit (the announcement row): a prefix may end there */
+  for (unsigned i = 0; i < u->nedge; i++) if (u->edge[i].offset == off) return;
+  if (u->nedge >= CORE_DEV_MAX_EDGES) { core_fail("device unit: no room for a cut edge"); return; }
+  unsigned i = u->nedge++;
+  while (i && u->edge[i - 1].offset > off) { u->edge[i] = u->edge[i - 1]; i--; }
+  u->edge[i] = (QmEdge){ (uint32_t)off, QM_EVENT_BIT(QM_EVENT_ANNOUNCE), 0u, 0u };
+}
+int core_dev_publish_front(CoreSched *s, CoreMember *m, CoreDevUnit *u, CoreLog *log, QmKind producer, uint64_t upto) {
+  QmUnit *q = &u->insn.unit;
+  const uint64_t start = q->base.start, end = start + q->base.length;
+  const uint64_t lc = core_log_clock(log);
+  if (end <= lc) return 1;
+  if (lc >= upto) return 0;
+  if (start < lc) q->published = (uint32_t)(lc - start);
+  if (start > lc) {
+    const uint64_t to = start < upto ? start : upto;
+    const QmEntry g = { lc, to - lc, 0, 0, 0, producer, producer, 0 };
+    core_log_append(log, &g);
+    if (to < start) return 0;
+  }
+  if (end > upto) {
+    QmSink sink = core_log_sink(log);
+    unit_cut_edge(u, upto - start);
+    qm_unit_publish_upto(q, &sink, upto);
+    return 0;
+  }
+  core_publish_unit(s, m, q);
+  return 1;
+}
+
 void core_dev_cpu_run_to(void *dev, const CoreDevCpuOps *ops, uint64_t target) {
   for (;;) {
     /* the other devices' cycles up to the target (more cannot matter to a step that ends by it); a full buffer: run to its last cycle, trim, go on */

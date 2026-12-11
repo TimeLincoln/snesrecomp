@@ -42,11 +42,12 @@ typedef struct CoreGsu {
   SfxStepPred pred[SFX_PRED_MAX];
   int npred;                  /* steps predicted: -1 not predictable (checked no further), -2 none (before the first instruction, or the last one ended) */
   unsigned kpred;             /* steps recorded of the instruction (a cut one keeps counting after its resume) */
-  CoreDevUnit unit;           /* the unit being published: the steps pub_from.. of the instruction (one cycle per step, its length in the log's clocks, one edge row per step start) */
+  CoreDevUnit unit, idle_unit;   /* the unit being published (the steps recorded since the last publication: one cycle per step, its length in the log's clocks, one edge row per step start) and the run of idle quanta */
   CoreSched sched;            /* the publishing context core_publish_unit needs (as the SA-1's): this processor the only member; the S-CPU's catch-ups drive it, it has no timeline of its own */
-  CoreDevPred dp[SFX_PRED_MAX]; uint32_t dplen[SFX_PRED_MAX];   /* the predicted steps as unit cycles and their lengths in the log's clocks */
-  uint8_t pubmode;            /* the instruction's steps are published as units (not predicted, an idle quantum, or the log ahead of its start: per step entries) */
-  unsigned pub_from;          /* the first step not yet published */
+  CoreDevPred dp[CORE_DEV_MAX_CYCLES]; uint32_t dplen[CORE_DEV_MAX_CYCLES];   /* the recorded steps (type, kind) and their lengths in the log's clocks */
+  unsigned ndp;               /* steps recorded and not yet published */
+  uint64_t win_g;             /* the processor's clock at the first of them */
+  uint8_t inst, win_first;    /* an instruction is in progress (not an idle quantum); the recorded steps start it */
   uint64_t units, decoded, unpredicted;   /* statistics */
   uint64_t posted;            /* the time of the last TO_CPU entry */
   struct CoreSched *cpu_sched;
