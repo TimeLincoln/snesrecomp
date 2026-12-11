@@ -193,6 +193,8 @@ unsigned apu_chargeOpcode(Apu* apu);
 unsigned apu_stepOpcode(Apu* apu, bool general);
 bool apu_holdOpcode(Apu* apu);
 void apu_drainPortQueue(Apu* apu);
+void apu_beginOpcode(Apu* apu);   /* the cycle loop's work at an opcode boundary before the opcode runs (see apu.c) */
+int apu_peek(const Apu* apu, uint16_t adr);   /* the opcode fetch's byte without side effects; -1 for $F0-$FF */
 
 /* Immediate visibility is reserved for boot and synchronous protocol code
  * which advances the SPC itself. Caller holds RtlApuLock. */

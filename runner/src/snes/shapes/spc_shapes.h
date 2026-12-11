@@ -71,10 +71,12 @@ typedef struct SpcShapeTable {
 
 /* Build by probing the core; NULL if the core's behavior is not a pure function of (opcode, taken) on the probe (a bug). */
 SpcShapeTable *spc_shape_table_build(void);
+/* From the cost header (spc_cost.h) without probing: what the process-wide table is. */
+SpcShapeTable *spc_shape_table_static(void);
 void spc_shape_table_free(SpcShapeTable *t);
 uint64_t spc_shape_table_hash(const SpcShapeTable *t, SnesTimingRef ref);   /* entries + that reference's parameters */
 
-/* The process-wide table, built on first use. */
+/* The process-wide table, built on first use (from the cost header). */
 const SpcShapeTable *spc_shape_table(void);
 const SpcShape *spc_shape_lookup(const SpcShapeTable *t, uint8_t opcode, unsigned extras);   /* hardware numbering; extras not in mask are ignored */
 const SpcShape *spc_shape_lookup_ref(const SpcShapeTable *t, SnesTimingRef ref, uint8_t opcode, unsigned extras);   /* the entry of that reference */

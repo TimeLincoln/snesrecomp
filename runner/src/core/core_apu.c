@@ -6,6 +6,8 @@
 #include "core_apu.h"
 #include "core_sched.h"
 #include "shapes/apu_timing.h"
+#include "shapes/spc_shapes.h"
+#include "shapes/spc_cost.h"
 #include "shape_model.h"
 
 /* TO_CHIP: the leaf queues the write at the first SPC cycle that sees it */
@@ -25,15 +27,160 @@ static const CoreLinkDecl k_decl[] = {
   { CORE_LINK_TO_CPU, CORE_LINK_PORT, CORE_APU_TO_CPU_PORT + 3, CORE_LINK_LEVEL, "spc_port3", NULL },
 };
 
+/* ---- the instruction: the leaf's behavior on the recording seam, charged from the cost table, a unit ---- */
+static QmUnitOps s_unit_ops;
+static CoreDevUnit s_unit;   /* the unit of the instruction being published (one at a time; its pieces go to the pending entries at once) */
+
+/* The leaf's bus seam: the step the cost table gives the access (the bus owner's own, apu.c), and the access recorded for the step's check and unit */
+static uint8_t wrap_access(Spc *spc, uint8_t idx, uint16_t adr, int write) {
+  const uint8_t step = apu_busAccess(spc, idx, adr, write);
+  CoreApu *a = spc->apu->startCtx;
+  if (__builtin_expect(a->recording && !spc->dry, 0)) {
+    if (a->rec.n < CORE_DEV_REC_MAX) a->rec_step[a->rec.n] = step;
+    core_dev_rec_add(&a->rec, write ? CORE_ACC_WRITE : CORE_ACC_READ, adr);
+  }
+  return step;
+}
+static void pend_push(CoreApu *a, const QmEntry *e) {
+  if (a->npend == CORE_APU_PEND) { core_fail("APU: the pending entries are full"); return; }
+  a->pend[a->npend++] = *e;
+}
+static void pend_sink(void *ctx, const QmEntry *e) { pend_push(ctx, e); }
+
+/* the log up to `upto` (a master clock): the pending entries, a gap where the SPC's own clock is behind the log's end (an entry already covered is dropped, one that
+ * crosses the end is cut), and the part past `upto` stays pending */
+static void flush_pending(CoreApu *a, uint64_t upto) {
+  unsigned i = 0;
+  while (i < a->npend) {
+    QmEntry e = a->pend[i];
+    const uint64_t lc = core_log_clock(&a->log);
+    if (lc >= upto) break;
+    const uint64_t end = e.start + e.length;
+    if (end <= lc) { i++; continue; }
+    if (e.start < lc) { e.unit_offset += lc - e.start; e.length = end - lc; e.start = lc; }
+    if (e.start > lc) {   /* the SPC's clock is ahead of the log: the time between is the span's */
+      const uint64_t to = e.start < upto ? e.start : upto;
+      const QmEntry g = { lc, to - lc, 0, 0, 0, QM_PART_APU, QM_PART_APU, 0 };
+      core_log_append(&a->log, &g);
+      if (to < e.start) break;
+    }
+    if (e.start + e.length > upto) {   /* cut at the target: the rest waits for the next catch-up */
+      QmEntry first = e; first.length = upto - e.start;
+      core_log_append(&a->log, &first);
+      a->pend[i].unit_offset = e.unit_offset + first.length; a->pend[i].length = e.length - first.length; a->pend[i].start = upto;
+      break;
+    }
+    core_log_append(&a->log, &e);
+    i++;
+  }
+  if (i) { memmove(a->pend, a->pend + i, (a->npend - i) * sizeof a->pend[0]); a->npend -= i; }
+}
+
+/* One instruction at an opcode boundary: the opcode decoded ahead, the leaf run on the recording seam, the accesses checked against the shape of the engine's step table,
+ * each step charged its length from the cost table, the unit published. Returns the cycles the opcode takes (the leaf's cycles-left). */
+static unsigned wrap_start(void *ctx, bool general) {
+  CoreApu *a = ctx;
+  Apu *apu = a->apu; Spc *spc = apu->spc;
+  const uint64_t c0 = apu->portClock;
+  const uint16_t pc = spc->pc;
+  const int pre = spc->stopped ? -1 : apu_peek(apu, pc);   /* decode ahead: the opcode the core will fetch (-1: a register answers, or the core is stopped) */
+  a->rec.n = 0; a->recording = 1;
+  apu_runLeaf(apu, general);
+  a->recording = 0;
+  const uint8_t op = spc->op;
+  const int skipped = spc->skipped; const bool taken = spc->taken;
+  if (pre >= 0 && !skipped && pre != op) { a->mismatches++; core_fail("APU: the opcode decoded ahead differs from the one the core fetched"); }
+  const unsigned total = apu_chargeOpcode(apu);   /* the opcode's cycles: its steps from the cost table, the wait states' (apu_cycleCost) */
+  /* the step list of the instruction: the shape's accesses on their steps (the engine's view), the other steps internal */
+  const SpcShapeTable *tab = spc_shape_table();
+  const SpcShape *sh = tab ? spc_shape_lookup_ref(tab, a->shape_ref, op, taken ? SPC_X_TAKEN : 0u) : NULL;
+  unsigned n = skipped ? 1u : spc_cost_opcode_steps(op, taken);
+  if (!sh || n > CORE_DEV_MAX_CYCLES) { core_fail("APU: no shape for the opcode"); return total; }
+  CoreDevPred pred[CORE_DEV_MAX_CYCLES]; uint32_t slen[CORE_DEV_MAX_CYCLES];
+  memset(pred, 0, sizeof pred);
+  for (unsigned i = 0; i < n; i++) pred[i].type = CORE_ACC_IDLE;
+  if (!skipped) {
+    unsigned bad = a->rec.n != sh->n_acc || sh->cycles != n;
+    unsigned used = 0;
+    for (unsigned i = 0; i < a->rec.n && i < sh->n_acc && !bad; i++) {
+      const uint8_t write = a->rec.cyc[i].type == CORE_ACC_WRITE;
+      unsigned c = sh->acc[i].cycle;
+      if (write != sh->acc[i].write || a->rec_step[i] != (i < 6u ? spc_cost_access_step[op][i] : (uint8_t)i)) { bad = 1; break; }   /* the step the cost table gave the access */
+      if (sh->acc[i].cls == SPC_ACC_FETCH) { if ((uint16_t)(a->rec.cyc[i].addr - pc) >= sh->len) bad = 1; }
+      while (c < n && (used >> c & 1u)) c++;   /* two accesses on one step (a view the table does not separate): the next free step */
+      if (c >= n) { bad = 1; break; }
+      used |= 1u << c;
+      pred[c].type = write ? CORE_ACC_WRITE : CORE_ACC_READ; pred[c].addr = a->rec.cyc[i].addr; pred[c].fetch = sh->acc[i].cls == SPC_ACC_FETCH;
+    }
+    if (bad) {
+      a->mismatches++;
+      char m[160];
+      snprintf(m, sizeof m, "APU: the accesses of the opcode %02x at %04x differ from its shape (%u recorded, %u in the shape, %u steps)", op, pc, a->rec.n, sh->n_acc, n);
+      core_fail(m);
+    }
+  }
+  /* each step's length: the cost table's (a step at its wait state), the total the leaf is given; the log's lengths follow the SPC clock's map to the master clock */
+  unsigned sum = 0;
+  for (unsigned i = 0; i < n; i++) {
+    uint8_t cost, ticks; const uint16_t adr = (uint16_t)pred[i].addr;
+    apu_cycleCost(apu, pred[i].type == CORE_ACC_IDLE ? NULL : &adr, &cost, &ticks);
+    slen[i] = skipped ? SPC_COST_STOPPED : cost;
+    sum += slen[i];
+  }
+  if (sum != total) {   /* an opcode that changed the wait states inside itself, or the saturated cost: the last step takes the difference (the length list is the log's; the total is the leaf's) */
+    const unsigned head = sum - slen[n - 1];
+    slen[n - 1] = total > head ? total - head : 1u;
+  }
+  uint32_t plen[CORE_DEV_MAX_CYCLES];
+  uint64_t at = c0;
+  for (unsigned i = 0; i < n; i++) { const uint64_t m0 = apu_spc_cycle_master(a->ref, at), m1 = apu_spc_cycle_master(a->ref, at + slen[i]); plen[i] = (uint32_t)(m1 - m0); at += slen[i]; }
+  const uint64_t ustart = apu_spc_cycle_master(a->ref, c0);
+  const uint64_t ann = QM_EVENT_BIT(QM_EVENT_ANNOUNCE);
+  const CoreDevStepRows rows = { QM_ANY_EVENT, ann, QM_EDGE_MEMBER_END, 0u };
+  core_dev_unit_build_steps(&s_unit, &s_unit_ops, QM_UNIT_INSN, QM_PART_APU, ustart, &a->part, QM_SHAPE_INSN, op, taken ? SPC_X_TAKEN : 0u, pred, plen, n, &rows);
+  s_unit.owner = a;
+  QmSink sink = { a, pend_sink };
+  qm_unit_ops(&s_unit.insn.unit)->piece(&s_unit.insn.unit, &sink, 0, s_unit.insn.unit.base.length, ustart);
+  a->instructions++;
+  return total;
+}
+
+/* ---- the shared catch-up loop over this device's step (core_dev_cpu_run_to): the clock is the SPC's own (cycles), the limit the cycle after the last one the S-CPU's access sees ---- */
+static int dop_feed(void *d, uint64_t target) { (void)d; (void)target; return 0; }
+static uint64_t dop_frontier(void *d) { (void)d; return UINT64_MAX; }
+static uint64_t dop_clock(void *d) { return ((CoreApu *)d)->apu->portClock; }
+static int dop_step(void *d, uint64_t limit) {
+  CoreApu *a = d; Apu *apu = a->apu;
+  apu_drainPortQueue(apu);   /* the CPU writes due by this cycle land before the opcode starts */
+  if (apu->cpuCyclesLeft == 0) {
+    if (apu_holdOpcode(apu)) return 0;   /* a port access past the target: the opcode waits for the S-CPU */
+    apu_beginOpcode(apu);
+    apu->cpuCyclesLeft = (uint8_t)apu->startHook(apu->startCtx, !!(apu->pad[0] != 0));
+    flush_pending(a, a->limit);
+  }
+  uint64_t span = limit - apu->portClock;
+  if (span > apu->cpuCyclesLeft) span = apu->cpuCyclesLeft;
+  apu_runCycles(apu, (uint32_t)span);   /* the opcode's cycles: the timers, the S-DSP, the CPU's port writes */
+  return 1;
+}
+static int dop_last_start(void *d, uint64_t *s) { (void)d; (void)s; return 0; }
+static unsigned dop_held(void *d) { (void)d; return 0; }
+static void dop_trim(void *d) { (void)d; }
+static const CoreDevCpuOps k_dev_ops = { "APU", dop_feed, dop_frontier, dop_clock, dop_step, dop_last_start, dop_held, dop_trim };
+
 uint64_t core_apu_catch_up(CoreApu *a, uint64_t target) {
   const uint64_t from = core_log_clock(&a->log);
   if (target < from) target = from;
   core_link_consume(&a->link, CORE_LINK_TO_CHIP, target);
   const uint64_t last = apu_port_read_last(a->ref, target);
   if (a->host_lock) a->host_lock(1);
-  const bool ran = apu_runThroughCycle(a->apu, last, UINT32_MAX);
+  /* the shared loop: opcodes start while the SPC's clock is at or before the last cycle the S-CPU's access sees; one whose port access falls later is held */
+  apu_access_cycles_on();
+  a->apu->held = false; a->apu->holdActive = true; a->apu->holdTarget = last;
+  a->limit = target;
+  core_dev_cpu_run_to(a, &k_dev_ops, last + 1u);
+  a->apu->holdActive = false; a->apu->held = false;
   if (a->host_lock) a->host_lock(0);
-  if (!ran) core_fail("APU: the run did not reach its cycle");
   /* the ports' new values, at the SPC write's master clock (the latest announced write), in the window of this call */
   for (unsigned p = 0; p < 4; p++) {
     const uint8_t v = a->apu->outPorts[p];
@@ -47,8 +194,9 @@ uint64_t core_apu_catch_up(CoreApu *a, uint64_t target) {
     core_link_post(&a->link, CORE_LINK_PORT, (uint16_t)(CORE_APU_TO_CPU_PORT + p), v, 0, t);
     a->posted = t; a->shown[p] = v;
   }
-  if (target > from) {
-    const QmEntry e = { from, target - from, 0, (uint32_t)last, 0, QM_PART_APU, QM_PART_APU, 0 };
+  flush_pending(a, target);   /* the instructions' entries to the target, the span a gap where the SPC's clock is behind it */
+  if (core_log_clock(&a->log) < target) {
+    const QmEntry e = { core_log_clock(&a->log), target - core_log_clock(&a->log), 0, (uint32_t)last, 0, QM_PART_APU, QM_PART_APU, 0 };
     core_log_append(&a->log, &e);
   }
   core_part_sync(&a->part, &a->log);
@@ -66,7 +214,7 @@ uint8_t core_apu_read_port(CoreApu *a, unsigned port, uint64_t sample) {
   return (uint8_t)core_link_value(&a->link, CORE_LINK_PORT, (uint16_t)(CORE_APU_TO_CPU_PORT + (port & 3)));
 }
 
-static void op_reset(QmParticipant *p) { CoreApu *a = (CoreApu *)p; apu_reset_model(a->apu, &a->model); }
+static void op_reset(QmParticipant *p) { CoreApu *a = (CoreApu *)p; apu_reset_model(a->apu, &a->model); a->npend = 0; a->recording = 0; }
 /* the leaf's block (RAM, ports, timers, S-DSP, SPC700), its SPC-cycle clock and the CPU writes it has queued (apu_port_sched_save), the ports shown */
 static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) {
   CoreApu *a = (CoreApu *)p;
@@ -75,7 +223,7 @@ static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) {
   memset(&q, 0, sizeof q);
   if (!sli->loading) apu_port_sched_save(a->apu, &q);
   sli->func(sli, &q, sizeof q);
-  if (sli->loading) { apu_port_sched_restore(a->apu, &q); memset(&a->apu->pub, 0, sizeof a->apu->pub); }
+  if (sli->loading) { apu_port_sched_restore(a->apu, &q); memset(&a->apu->pub, 0, sizeof a->apu->pub); a->npend = 0; a->recording = 0; }   /* the pending entries are the log's, restarted by a load */
   sli->func(sli, &a->posted, sizeof a->posted); sli->func(sli, a->shown, sizeof a->shown);
 }
 static uint64_t op_catch_up(QmParticipant *p, uint64_t target) { return core_apu_catch_up((CoreApu *)p, target); }
@@ -108,6 +256,11 @@ int core_apu_init_pair(CoreApu *a, DevRef cost, DevRef exec) {
   if (!core_apu_exec_model(exec, &a->model)) { core_fail("APU: the execution model's power-on rows are out of range"); return 0; }
   a->apu = apu_init();
   if (!a->apu) return 0;
+  if (!s_unit_ops.piece) core_dev_unit_ops_init(&s_unit_ops);
+  a->shape_ref = cost == DEV_REF_BSNES ? SNES_TIMING_REF_BSNES : SNES_TIMING_REF_FPGA;   /* the step table's view of the engine (mesence: the hardware numbering) */
+  { const DevTable *t = apu_event_table(cost);   /* the cost table's wait-state steps (the TEST register) */
+    for (unsigned w = 0; w < 4; w++) { a->apu->waitLen[w] = (uint8_t)dev_entry(t, APU_E_WAIT_COST_0 + w)->length; a->apu->waitTicks[w] = (uint8_t)dev_entry(t, APU_E_WAIT_COST_0 + w)->count; } }
+  a->apu->startHook = wrap_start; a->apu->startCtx = a; a->apu->spc->access = wrap_access;
   apu_reset_model(a->apu, &a->model);
   qm_part_init(&a->part, &core_apu_ops, QM_PART_APU);
   core_log_init(&a->log, 0);

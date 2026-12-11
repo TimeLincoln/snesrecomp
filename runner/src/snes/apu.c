@@ -210,6 +210,30 @@ unsigned apu_stepOpcode(Apu* apu, bool general) {
   apu_runLeaf(apu, general);
   return apu_chargeOpcode(apu);
 }
+/* The work the cycle loop does at an opcode boundary before it runs the opcode (the per-cycle build; the native build does none): the cost fields of an opcode that ended the
+ * wait states end with it, and the opt-in execution log (SNESRECOMP_SPC_EXEC_LOG=lo-hi, SPC cycles). */
+void apu_beginOpcode(Apu* apu) {
+#if !SNESRECOMP_APU_NATIVE
+  if (__builtin_expect(apu->pad[1], 0) && apu->waitScaled && !apu_waitStates(apu)) apu_setOpCost(apu, 0, 0);
+  { static long long lo = -2, hi = 0;
+    if (lo == -2) { const char *e = getenv("SNESRECOMP_SPC_EXEC_LOG"); lo = -1; if (e) sscanf(e, "%lld-%lld", &lo, &hi); }
+    if (lo >= 0 && (long long)apu->portClock >= lo && (long long)apu->portClock <= hi)
+      fprintf(stderr, "[sx] %04X %llu %02X %02X %02X a=%02X y=%02X\n", apu->spc->pc, (unsigned long long)apu->portClock,
+              apu->ram[apu->spc->pc], apu->ram[(uint16_t)(apu->spc->pc + 1)], apu->ram[(uint16_t)(apu->spc->pc + 2)],
+              apu->spc->a, apu->spc->y); }
+#else
+  (void)apu;
+#endif
+}
+/* The byte at `adr` as the core's opcode fetch sees it, without side effects; -1 where a register answers ($F0-$FF) */
+int apu_peek(const Apu* apu, uint16_t adr) {
+  if (adr >= 0xf0 && adr <= 0xff) return -1;
+  if (apu->readSpecial) {
+    if (apu->romReadable && adr >= 0xffc0) return bootRom[adr - 0xffc0];
+    if (apu->pad[0] & 0x04) return 0x5a;
+  }
+  return apu->ram[adr];
+}
 /* The opcode start of the run loops: the leaf and the cost owner (apu_stepOpcode), or the new core's wrapper (Apu.startHook) */
 static inline unsigned apu_startOpcode(Apu* apu, bool general) {
   return __builtin_expect(apu->startHook != NULL, 0) ? apu->startHook(apu->startCtx, general) : apu_stepOpcode(apu, general);
@@ -688,13 +712,7 @@ static inline __attribute__((always_inline)) bool apu_cycle_impl(Apu* apu, const
   apu_drainPortQueue(apu);
   if(apu->cpuCyclesLeft == 0) {
     if (apu_holdOpcode(apu)) { apu->held = true; return false; }
-    if (__builtin_expect(apu->pad[1], 0) && apu->waitScaled && !apu_waitStates(apu)) apu_setOpCost(apu, 0, 0);   /* the previous opcode ended the wait states: its cost fields end with it */
-    { static long long lo = -2, hi = 0;
-      if (lo == -2) { const char *e = getenv("SNESRECOMP_SPC_EXEC_LOG"); lo = -1; if (e) sscanf(e, "%lld-%lld", &lo, &hi); }
-      if (lo >= 0 && (long long)apu->portClock >= lo && (long long)apu->portClock <= hi)
-        fprintf(stderr, "[sx] %04X %llu %02X %02X %02X a=%02X y=%02X\n", apu->spc->pc, (unsigned long long)apu->portClock,
-                apu->ram[apu->spc->pc], apu->ram[(uint16_t)(apu->spc->pc + 1)], apu->ram[(uint16_t)(apu->spc->pc + 2)],
-                apu->spc->a, apu->spc->y); }
+    apu_beginOpcode(apu);
     /* Sample PC right BEFORE running the opcode â€” so PC reflects the
      * instruction we're about to execute, not the post-opcode PC. */
 #if SNESRECOMP_SPC_DIAGNOSTICS
