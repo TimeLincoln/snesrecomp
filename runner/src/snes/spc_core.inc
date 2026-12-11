@@ -217,7 +217,7 @@ SPC_FN int spc_run(Spc* spc) {
   }
 #if SPC_GENERAL
   /* With wait states selected the cost is accounted per access. */
-  if (__builtin_expect(apu_waitStates(spc->apu) || spc->costAcc, 0)) return spc_waitOpcodeCost(spc);   /* an opcode that ended the wait states has the cost of the accesses it made under them */
+  if (__builtin_expect(apu_waitStates(spc->apu) || (spc->costAcc && spc->apu->waitScaled), 0)) return spc_waitOpcodeCost(spc);   /* an opcode that ended the wait states has the cost of the accesses it made under them */
 #endif
   /* No wait state: the cost fields are already zero (apu_cpuWrite clears them when TEST drops its wait states). The fast
    * variant has no test here: a TEST write set cyclesUsed itself (spc_write, the delegated opcodes below). */

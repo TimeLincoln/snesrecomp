@@ -618,7 +618,7 @@ static inline __attribute__((always_inline)) bool apu_cycle_impl(Apu* apu, const
   apu_drainPortQueue(apu);
   if(apu->cpuCyclesLeft == 0) {
     if (apu_holdOpcode(apu)) { apu->held = true; return false; }
-    if (__builtin_expect(apu->pad[1], 0) && !apu_waitStates(apu)) apu_setOpCost(apu, 0, 0);   /* the previous opcode ended the wait states: its cost fields end with it */
+    if (__builtin_expect(apu->pad[1], 0) && apu->waitScaled && !apu_waitStates(apu)) apu_setOpCost(apu, 0, 0);   /* the previous opcode ended the wait states: its cost fields end with it */
     { static long long lo = -2, hi = 0;
       if (lo == -2) { const char *e = getenv("SNESRECOMP_SPC_EXEC_LOG"); lo = -1; if (e) sscanf(e, "%lld-%lld", &lo, &hi); }
       if (lo >= 0 && (long long)apu->portClock >= lo && (long long)apu->portClock <= hi)
@@ -652,7 +652,7 @@ static inline __attribute__((always_inline)) bool apu_cycle_impl(Apu* apu, const
   }
 
   // handle timers
-  const uint32_t ticks = (apu->pad[0] || apu->pad[1]) ? apu_opTicks(apu, 1) : 1;
+  const uint32_t ticks = (apu->pad[0] || (apu->waitScaled && apu->pad[1])) ? apu_opTicks(apu, 1) : 1;
   for(int i = 0; i < 3; i++) {
     if (!ticks) continue;
     if (apu->timerAhead[i]) { apu->timerAhead[i]--; continue; }
@@ -820,7 +820,7 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
       apu->pad[0] = (uint8_t)(val ^ APU_TEST_POWER);
       /* An opcode that selects wait states in the middle of its run: its bus cycles so far, this write's own included, were taken at the
        * old state (one SPC cycle and one timer tick each: bsnes smp/memory.cpp:30-35 wait(address) precedes the access) and were not accounted. */
-      if(!waited && apu_waitSelected(apu)) {
+      if(apu->waitScaled && !waited && apu_waitSelected(apu)) {
         Spc* spc = apu->spc;
         uint8_t cost, ticks;
         apu_cycleCost(apu, NULL, &cost, &ticks);
