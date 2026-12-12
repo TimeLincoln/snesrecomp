@@ -26,7 +26,7 @@ typedef struct Msu1File { FILE *f; uint64_t size, off; } Msu1File;   /* a file a
 typedef struct Msu1Chip {
   char base[1024];            /* "<rom path without its extension>" */
   Msu1File data, audio;
-  uint32_t data_seek, data_read, play_off, loop_off, resume_track, resume_off;
+  uint32_t data_seek, data_read, play_off, loop_off, resume_track, resume_off;   /* the registers: the state bsnes serializes (msu1.hpp io; serialization.cpp:57-73), stored by the owner */
   uint16_t track;
   uint8_t volume, err, play, repeat, audio_busy, data_busy;
   int64_t budget;             /* the chip's clocks until the S-CPU's time (ceil), set by the owner before msu1_nc_sync */
@@ -38,6 +38,7 @@ typedef struct Msu1Chip {
 /* Opens the chip on `base`: 0 when "<base>.msu" does not exist (no chip on the cartridge). Runs power(). */
 int msu1_chip_open(Msu1Chip *c, const char *base);
 void msu1_chip_close(Msu1Chip *c);
+void msu1_chip_reload(Msu1Chip *c);         /* after the owner loaded the registers: dataOpen() and audioOpen() as msu1.cpp:75-76 serialize() */
 void msu1_chip_power(Msu1Chip *c);          /* sfc/coprocessor/msu1/msu1.cpp:59-83 (system.cpp:205 on every power and reset) */
 void msu1_chip_set_time(Msu1Chip *c, const Msu1Time *t);
 uint8_t msu1_chip_read(Msu1Chip *c, unsigned reg);               /* $2000-$2007 (reg & 7) */

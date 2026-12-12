@@ -71,6 +71,9 @@ void msu1_chip_power(Msu1Chip *c) {
   data_open(c);
   audio_open(c);
 }
+/* msu1.cpp:54-77 serialize(): the registers are the state (the owner stores and loads them: msu1_chip_regs), then dataOpen() and audioOpen() reopen the files: the data file at io.dataReadOffset, the track
+ * (the error flag and the loop offset recomputed from it) at io.audioPlayOffset */
+void msu1_chip_reload(Msu1Chip *c) { data_open(c); audio_open(c); }
 int msu1_chip_open(Msu1Chip *c, const char *base) {
   char path[1100];
   const Msu1Time *t = c->time;
