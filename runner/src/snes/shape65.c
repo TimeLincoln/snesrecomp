@@ -106,7 +106,9 @@ static int pr_run(Interp816 *cpu, Pr *p, unsigned op, unsigned mode, const St *s
   p->code[0] = (uint8_t)op; p->code[1] = s->code1; p->code[2] = 0x12; p->code[3] = 0x41;
   p->mem_a = s->mem_a; p->mem_b = s->mem_b; p->pc = s->pc;
   p->cpu = cpu; p->raise_at = raise_at; p->raise_irq = raise_irq; p->raise_nmi = raise_nmi;
+  const Interp816Ops *ops = cpu->ops;   /* the variant interp816 picks on first use is kept across the clears: the environment is read once per CPU, not once per probe */
   memset(cpu, 0, sizeof *cpu);
+  cpu->ops = ops;
   cpu->mem = p; cpu->read = pr_read; cpu->write = pr_write; cpu->idle = pr_idle; cpu->read_word = pr_rw; cpu->write_word = pr_ww;
   cpu->brkHookEnabled = false;
   cpu->e = mode == 0; cpu->mf = mode <= 2; cpu->xf = mode == 0 || mode == 1 || mode == 3;

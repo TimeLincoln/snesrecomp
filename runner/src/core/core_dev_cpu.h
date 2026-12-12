@@ -12,6 +12,7 @@
 #define CORE_DEV_CPU_H
 #include <setjmp.h>
 #include <stdint.h>
+#include <string.h>
 #include "core_bus.h"
 #include "core_log.h"
 #include "core_segment.h"
@@ -88,6 +89,16 @@ typedef struct CoreDevUnit {
   unsigned nedge;
   void *owner;                               /* the participant whose step it is */
 } CoreDevUnit;
+/* Starts a unit's build: every field is cleared except the two large arrays (cyc, edge), which every reader indexes below ncyc / nedge only, and which the
+ * builder writes below those counts before it sets them. CORE_DEV_UNIT_POISON (test builds): the arrays are filled with 0xA5 instead of left stale, so a read
+ * beyond the counts changes the output. */
+static inline void core_dev_unit_clear(CoreDevUnit *u) {
+  memset(&u->insn, 0, sizeof u->insn);
+  u->ncyc = 0; u->first = 0; u->nedge = 0; u->owner = NULL;
+#ifdef CORE_DEV_UNIT_POISON
+  memset(u->cyc, 0xA5, sizeof u->cyc); memset(u->edge, 0xA5, sizeof u->edge);
+#endif
+}
 /* piece and edges over the cycle list, onto the shared defaults; the caller adds the ops it overrides (the S-CPU's insert) */
 void core_dev_unit_ops_init(QmUnitOps *ops);
 /* The step rows of a device cut only at its instruction starts: row 0 takes `first_mask` (an instruction start; MEMBER_END), later cycle starts take

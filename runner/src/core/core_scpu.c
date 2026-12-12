@@ -168,7 +168,7 @@ int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const
   CoreInsnUnit pre;
   if (prefix) pre = *u;
   c->prefix = 0;
-  memset(u, 0, sizeof *u);
+  core_dev_unit_clear(u);
   if (n > CORE_SCPU_MAX_CYCLES) { core_fail("S-CPU: too many cycles for a unit"); return 0; }
   uint8_t len[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
   for (unsigned i = 0; i < n; i++) {
@@ -360,7 +360,7 @@ static int unit_upto(CoreScpu *c, CoreInsnUnit *u, unsigned k, uint64_t *at, uin
   }
   *lenk = len[k];
   const QmUnit kept = c->unit.insn.unit;   /* the prefix's segment state (u may be c->unit itself) */
-  memset(u, 0, sizeof *u);
+  core_dev_unit_clear(u);
   for (unsigned i = 0; i < n; i++) { u->cyc[i].type = i < c->rec.n ? c->rec.cyc[i].type : 0; u->cyc[i].addr = i < c->rec.n ? c->rec.cyc[i].addr : 0; u->cyc[i].len = len[i]; u->cyc[i].fast = i < c->rec.n ? c->rec.cyc[i].fast : 0; }
   u->ncyc = n; u->owner = c;
   uint32_t shape_len = 0;
@@ -785,7 +785,7 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
  * every cycle end), published like an instruction (the segment driver lands whatever is due inside). */
 static int reset_unit(CoreSched *s, CoreMember *m, CoreScpu *c, const uint8_t *type, const uint32_t *addr, const uint8_t *len, unsigned n) {
   CoreInsnUnit *u = &c->unit;
-  memset(u, 0, sizeof *u);
+  core_dev_unit_clear(u);
   ShapeCyc sc[CORE_SCPU_MAX_CYCLES]; uint64_t total = 0;
   for (unsigned i = 0; i < n; i++) {
     u->cyc[i].type = type[i]; u->cyc[i].addr = addr[i]; u->cyc[i].len = len[i]; u->cyc[i].fast = 0;
