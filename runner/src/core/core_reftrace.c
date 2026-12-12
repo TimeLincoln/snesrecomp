@@ -198,6 +198,9 @@ static void drain(CoreRefTrace *t) { QmEntry e; if (t->attached) while (core_cur
 void core_reftrace_attach(CoreRefTrace *t, CoreLog *log) { if (t->attached) core_cursor_detach(&t->cur); core_cursor_attach(&t->cur, log); t->attached = 1; }
 void core_reftrace_detach(CoreRefTrace *t) { if (t->attached) { drain(t); core_cursor_detach(&t->cur); } t->attached = 0; }
 
+void core_reftrace_unanchor(CoreRefTrace *t) { drain(t); flush(t); t->anchored = 0; }
+void core_reftrace_loaded(CoreRefTrace *t) { t->pend = 0; t->first = 1; }
+
 void core_reftrace_picture(CoreRefTrace *t, const uint32_t *px, unsigned w, unsigned h) {
   uint64_t x = FNV0;
   for (unsigned y = 0; y < 224; y++) for (unsigned i = 0; i < 256; i++) {

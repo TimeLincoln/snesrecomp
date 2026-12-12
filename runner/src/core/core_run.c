@@ -451,6 +451,7 @@ int core_run_load_state(CoreRunSession *ss, SaveLoadInfo *sli) {
   if (!core_sched_saveload(ss->s, sli)) return 0;
   step_end(&ss->k);   /* the beam line at the loaded clock: the next field ends when it goes down */
   ss->last_exit = 0;
+  if (ss->rt) core_reftrace_loaded(ss->rt);
   return !s_failed;
 }
 
@@ -458,6 +459,7 @@ int core_run_soft_reset(CoreRunSession *ss) {
   CoreRunResult *r = ss->r;
   const ShapeModel *bm = shape65_behavior(ss->c->table), *tm = ss->m;
   const int keep = shape_model_scpu(bm)->reset_keeps_memories;
+  if (ss->rt) core_reftrace_unanchor(ss->rt);   /* the entry's records belong to the field the reset is pressed in */
   /* the memories the execution model's reset_keeps_memories row names (bsnes: WRAM, the PPU's CGRAM / OAM / VRAM, ARAM, the DSP registers and clocks, cartridge RAM) */
   uint8_t *wram = NULL, *ppum = NULL, *cram = NULL, *aram = NULL, *dram = NULL; DspClock dclk;
   const size_t poff = offsetof(Ppu, cgram), plen = offsetof(Ppu, vram) + sizeof ss->p->ppu->vram - poff;
@@ -486,6 +488,10 @@ int core_run_soft_reset(CoreRunSession *ss) {
     snprintf(r->fail, sizeof r->fail, "the reset entry failed%s%s", s_failed ? ": " : "", s_fail); return 0;
   }
   step_end(&ss->k);
+  if (ss->rt) {
+    CoreBeam bb; core_ppu_beam_at(ss->p, core_log_clock(&ss->c->log), &bb);
+    core_reftrace_anchor(ss->rt, ss->c->cpu, bb.v, (unsigned)(core_log_clock(&ss->c->log) - bb.line_start));
+  }
   ss->last_exit = 0;
   return !s_failed;
 }
