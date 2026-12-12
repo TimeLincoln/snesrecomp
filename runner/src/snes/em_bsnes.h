@@ -160,7 +160,7 @@ static const DevExecUnit em_scpu_unit_bsnes = { EM_DEV_SCPU, "bsnes", NULL, em_s
 /* the records are the DmaNative of the rows without their `source` (the row's citation; the record's bytes up to `source` are what a unit hashes) */
 static const DmaNative em_dma_native_bsnes[2] = {
   { .landing = { .land = { { DMA_LAND_PART_END, DMA_LAND_SLOT, DMA_LAND_NONE }, { DMA_LAND_STEP, DMA_LAND_STEP, DMA_LAND_STEP } }, .min_age = { { 0, 0, 0 }, { 0, 0, 0 } },
-                 .slot_step = 4, .channel_step = 8 },
+                 .slot_step = 4, .channel_step = 8, .end_lands = { 0, 1 } },   /* a refresh the tail step's end reaches runs before the next cycle: timing.cpp:66-77 step<>, :196-200 the tail step(clockCount - counter.dma % clockCount) */
     .same_edge = { 1, 1, 0, 1, 0 },
     /* the family rules (D12, D14, D16): cpu/dma.cpp:141-145 hdmaSetup and :172-175 hdmaTransfer clear dmaEnable (init: enabled channels, line: active);
      * :109-123 dmaRun: `do { transfer; edge(); } while(dmaEnable && --transferSize)`: a cut at the overhead edge (:113) still moves one byte, and the
@@ -179,7 +179,7 @@ static const DmaNative em_dma_native_bsnes[2] = {
 static const EmHaltRec em_dma_halt_bsnes[4] = { { 4, HALT_PUBLISH_MID_READ, 0, 0, 0 }, { 4, HALT_PUBLISH_CYCLE_END, 0, 0, 1 }, { 4, HALT_PUBLISH_CYCLE_END, 1, 1, 0 }, { 0, HALT_PUBLISH_CYCLE_END, 0, 0, 0 } };
 static const DevEmRule em_dma_rules_bsnes[] = {
   EM_DMA_NATIVE(DMA_R_NATIVE_GENERAL, em_dma_native_bsnes, 0, "dma.native_general",
-    "bsnes v115 cpu/timing.cpp:53,161-201, cpu/dma.cpp:16-22,64-69,100-123,141-145,172-175",
+    "bsnes v115 cpu/timing.cpp:53,66-77,161-201, cpu/dma.cpp:16-22,64-69,100-123,141-145,172-175, cpu/memory.cpp:1-11 (idle: dmaEdge, then step<6,0>)",
     "bsnes v115 (k_bsnes_dma_native): HDMA inside a DMA lands with no request age and runs with no alignment (was min_age 1 / 16 and "
     "nested align 8, the newer tree's)"),
   EM_DMA_NATIVE(DMA_R_NATIVE_HDMA, em_dma_native_bsnes, 1, "dma.native_hdma",
@@ -327,6 +327,24 @@ static const DevEmRule em_sfx_rules_bsnes[] = {
     "bsnes v115 sfc/cpu/irq.cpp lastCycle() reads r.irq (set by the processor's STOP, superfx/instructions.cpp) in the poll before an instruction's last cycle; processor/wdc65816/memory.cpp idleIRQ() then turns that cycle into a bus read "
     "(interruptPending), and an SEI/CLI is tested with the I flag from before it changes: the line decides the instruction's own variant and sample (probe tests/core/em_cases/gsu_irq_poll: INC A loop, entries after 8-clock reads, a CLI before the line)"),
 };
+static const DevEmRule em_cx4_rules_bsnes[] = {
+  EM_RULE_VALUE(CX4_R_CATCHUP_EDGE, CX4_EDGE_STEP, "cx4_catchup_edge",
+    "bsnes v115 sfc/coprocessor/hitachidsp/hitachidsp.cpp:22-26 HitachiDSP::step (clock += clocks * cpu.frequency; synchronizeCPU(), :11-13, hands over to the S-CPU when clock >= 0, inside the step) and "
+    "cpu/timing.cpp:19-33,cpu/cpu.cpp:21-25 (the S-CPU resumes the processor while its clock is below zero, at every S-CPU step): every step() of processor/hg51b/hg51b.cpp yields (the fetch step of execute(), :51; a page word, :87; "
+    "a DMA access, :102,105; a suspend, :67), the code after the step runs when the S-CPU next resumes it; at the S-CPU's synchronization t the effects of the steps that ended before t are seen "
+    "(probe tests/core/em_cases/cx4_step_cut: a status read, a register read of the instruction after a fetch step, and a page load's busy flag at 256 phases)"),
+  EM_RULE_VALUE(CX4_R_LINE_SYNC, 1, "cx4_line_sync",
+    "bsnes v115 sfc/cpu/timing.cpp CPU::scanline() (called at hcounter 0) calls synchronizeCoprocessors(), and cpu/irq.cpp lastCycle() polls r.irq before the last cycle; HitachiDSP::halt() (hitachidsp.cpp:28-31) raises it with cpu.irq(r.i = 1) "
+    "(the same line as superfx/core.cpp:2): the processor is also run at every scanline start, so a HLT whose step falls between the last bus synchronization and the poll is seen up to that scanline start "
+    "(probe tests/core/em_cases/cx4_irq_poll: 256 trials of a start, a counting loop and the IRQ entry, 12 fields)"),
+  EM_RULE_VALUE(CX4_R_LINE_AT_POLL, 1, "cx4_line_at_poll",
+    "bsnes v115 sfc/cpu/irq.cpp lastCycle() reads r.irq (set by HitachiDSP::halt(), hitachidsp.cpp:28-31, while io.irq is clear) in the poll before an instruction's last cycle; processor/wdc65816/memory.cpp idleIRQ() then turns that cycle into a bus read "
+    "(interruptPending), and an SEI/CLI is tested with the I flag from before it changes: the line decides the instruction's own variant and sample (probe tests/core/em_cases/cx4_irq_poll: INC A loop, entries after 8-clock reads, a CLI before the line)"),
+  EM_RULE_VALUE(CX4_R_BUSY_ROM_OPEN, 1, "cx4_busy_rom_open",
+    "bsnes v115 sfc/coprocessor/hitachidsp/memory.cpp:42-52 readROM(): the S-CPU's ROM read returns the ROM only if the processor is the reader or not busy() (io.cache.enable, io.dma.enable or a bus access pending, hg51b.cpp:116-118); "
+    "while it holds the bus a read of 00:ffc0-ffff (Mapping 0: (address & 0xbfffc0) == 0x007fc0) returns the IO register readIO(0x7f40 | address & 0x3f) and any other read the open bus (probe tests/core/em_cases/cx4_busy_rom)"),
+};
+static const DevExecUnit em_cx4_unit_bsnes = { EM_DEV_CX4, "bsnes", NULL, em_cx4_rules_bsnes, sizeof em_cx4_rules_bsnes / sizeof em_cx4_rules_bsnes[0], NULL, 0, NULL };
 static const DevExecUnit em_sfx_unit_bsnes = { EM_DEV_SFX, "bsnes", NULL, em_sfx_rules_bsnes, sizeof em_sfx_rules_bsnes / sizeof em_sfx_rules_bsnes[0], NULL, 0, NULL };
 static const DevExecUnit em_sa1_unit_bsnes = { EM_DEV_SA1, "bsnes", NULL, em_sa1_rules_bsnes, sizeof em_sa1_rules_bsnes / sizeof em_sa1_rules_bsnes[0], NULL, 0, NULL };
 
@@ -353,7 +371,7 @@ static const DevExecUnit em_port_unit_bsnes = { EM_DEV_PORT, "bsnes", NULL, em_p
 static const EmEngine em_engine_bsnes = {
   "bsnes",
   { [EM_DEV_SCPU] = &em_scpu_unit_bsnes, [EM_DEV_DMA] = &em_dma_unit_bsnes, [EM_DEV_REFRESH] = &em_refresh_unit_bsnes, [EM_DEV_PPU] = &em_ppu_unit_bsnes,
-    [EM_DEV_APU] = &em_apu_unit_bsnes, [EM_DEV_SA1] = &em_sa1_unit_bsnes, [EM_DEV_FX3] = &em_fx3_unit_bsnes, [EM_DEV_SFX] = &em_sfx_unit_bsnes, [EM_DEV_PORT] = &em_port_unit_bsnes },
+    [EM_DEV_APU] = &em_apu_unit_bsnes, [EM_DEV_SA1] = &em_sa1_unit_bsnes, [EM_DEV_FX3] = &em_fx3_unit_bsnes, [EM_DEV_SFX] = &em_sfx_unit_bsnes, [EM_DEV_CX4] = &em_cx4_unit_bsnes, [EM_DEV_PORT] = &em_port_unit_bsnes },
   { [EM_DEV_SCPU] = &em_scpu_cost_bsnes },
 };
 #endif

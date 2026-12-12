@@ -8,6 +8,7 @@
 #include "core_apu.h"
 #include "core_sa1.h"
 #include "core_gsu.h"
+#include "core_cx4.h"
 #include "shapes/apu_timing.h"
 
 static int is_system_bank(uint8_t bank) { return bank < 0x40 || (bank >= 0x80 && bank < 0xc0); }
@@ -433,7 +434,7 @@ static uint64_t dma_unit_find_edge(const QmUnit *qu, uint64_t P, QmKind kind) {
   const uint64_t off = dma_shape_land(u->s, &u->lay, (int64_t)P - (int64_t)base, kind);
   if (off == UINT64_MAX) return QM_NO_EDGE;
   const uint64_t at = base + off;
-  return at < qm_unit_cursor(qu) || at >= qm_unit_end(qu) ? QM_NO_EDGE : at;
+  return at < qm_unit_cursor(qu) || at > qm_unit_end(qu) || (at == qm_unit_end(qu) && !(qu->end_lands & QM_EVENT_BIT(kind))) ? QM_NO_EDGE : at;
 }
 static uint64_t dma_unit_insert(QmUnit *qu, QmSink *sink, QmEvent *ev) {
   BoardDmaUnit *u = (BoardDmaUnit *)qu;
@@ -463,7 +464,7 @@ static QmEvent *halts_peek(void *ctx, uint64_t before) {
   CoreBoard *b = ctx;
   for (;;) {
     QmEvent *ev = halt_first(b->sched, before);
-    if (ev ? ev->due < b->planned_next : b->planned_next >= before) return ev;
+      if (ev ? ev->due < b->planned_next : b->planned_next >= before) return ev;
     CoreBeam ln; core_ppu_beam_at(b->ppu, b->planned_next, &ln);
     plan_line(b, &ln, 0, PLAN_ALL);
     b->planned_next = ln.line_start + ln.line_len;
@@ -510,6 +511,8 @@ static uint64_t dma_member(CoreBoard *b, CoreDmaHalt *d, QmSink *sink, uint64_t 
   dma_seek(u, setup);
   QmEventSource src = { b, halts_peek, halts_take, NULL, NULL };
   b->dma_run = u;
+  /* the end landing needs a refresh that is its own step after the tail; a cost model that rounds the tail over the refresh (refresh_in_resume_rounding) counts it into the tail instead */
+  u->dma.unit.end_lands = s->native.landing.end_lands[DMA_LK_REFRESH] && !s->refresh_in_resume_rounding ? QM_EVENT_BIT(QM_EVENT_HALT_REFRESH) : 0u;
   qm_publish_segmented(&u->dma.unit, sink, &src);
   b->dma_run = NULL;
   const uint64_t end = qm_unit_end(&u->dma.unit);
@@ -1207,6 +1210,11 @@ static uint8_t board_read(void *ctx, uint32_t a) {
     if (b->dry) { if (!core_gsu_cpu_peek(b->gsu, a, &v)) v = b->mdr; return b->mdr = v; }
     return b->mdr = core_gsu_cpu_read(b->gsu, a, b->mdr, core_gsu_timed(b->gsu, a) ? (b->bus_at ? b->bus_at : sa1_read_clock(b, a)) : 0);
   }
+  if (b->cx4 && core_cx4_space(a)) {   /* the Cx4 board's Game Pak: data RAM, IO and ROM at the access's clock where the processor can matter (a prediction only peeks); the rest is open bus */
+    uint8_t v = b->mdr;
+    if (b->dry) { if (!core_cx4_cpu_peek(b->cx4, a, &v)) v = b->mdr; return b->mdr = v; }
+    return b->mdr = core_cx4_cpu_read(b->cx4, a, b->mdr, core_cx4_timed(b->cx4, a) ? (b->bus_at ? b->bus_at : sa1_read_clock(b, a)) : 0);
+  }
   if (is_io(a)) {
     const uint8_t v = io_read(b, (uint16_t)a);
     if (!(xp(b)->io_reads_keep_mdr && (a & 0x40fc00u) == 0x4000u)) b->mdr = v;   /* the execution model's open-bus rule */
@@ -1223,6 +1231,7 @@ static void board_write_k(CoreBoard *b, uint32_t a, uint8_t v, unsigned kind, ui
   if (w >= 0) { wram_put(b, (uint32_t)w, v, kind, src); return; }
   if (b->sa1 && core_sa1_space(a)) { if (!b->dry) core_sa1_cpu_write(b->sa1, a, v, b->bus_at ? b->bus_at : write_clock(b, a)); return; }
   if (b->gsu && core_gsu_space(a)) { if (!b->dry) core_gsu_cpu_write(b->gsu, a, v, core_gsu_timed(b->gsu, a) ? (b->bus_at ? b->bus_at : write_clock(b, a)) : 0); return; }
+  if (b->cx4 && core_cx4_space(a)) { if (!b->dry) core_cx4_cpu_write(b->cx4, a, v, core_cx4_timed(b->cx4, a) ? (b->bus_at ? b->bus_at : write_clock(b, a)) : 0); return; }
   if (is_io(a)) { io_write(b, (uint16_t)a, v); return; }
   cart_write(b->cart, (uint8_t)(a >> 16), (uint16_t)a, v);
 }
@@ -1236,6 +1245,7 @@ static bool board_peek(void *ctx, uint32_t a, uint8_t *out) {
   if (w >= 0) { *out = b->wram[w]; return true; }
   if (b->sa1 && core_sa1_space(a)) return core_sa1_cpu_peek(b->sa1, a, out) != 0;
   if (b->gsu && core_gsu_space(a)) return core_gsu_cpu_peek(b->gsu, a, out) != 0;
+  if (b->cx4 && core_cx4_space(a)) return core_cx4_cpu_peek(b->cx4, a, out) != 0;
   if (is_io(a)) {
     if ((a & 0xffffu) >= 0x2100u && (a & 0xffffu) < 0x2140u && (a >> 16 & 0x7fu) < 0x40u) {   /* a PPU register the S-CPU executes from: the value the read returns (open bus where the register has no read path, SLHV $2137 included), without its side effects: the read's latch is the access's, not the peek's */
       if (!b->ppu) return false;
@@ -1253,7 +1263,7 @@ static bool board_peek(void *ctx, uint32_t a, uint8_t *out) {
 
 int core_board_init(CoreBoard *b, int cart_type, const uint8_t *rom, uint32_t rom_size, uint32_t ram_size) {
   memset(b, 0, sizeof *b);
-  if (cart_type != CART_LOROM && cart_type != CART_HIROM && cart_type != CART_EXHIROM && cart_type != CART_EXLOROM && cart_type != CART_SA1 && cart_type != CART_SUPERFX) { core_fail("board: not a plain cartridge map, the SA-1 or the Super FX"); return 0; }
+  if (cart_type != CART_LOROM && cart_type != CART_HIROM && cart_type != CART_EXHIROM && cart_type != CART_EXLOROM && cart_type != CART_SA1 && cart_type != CART_SUPERFX && cart_type != CART_CX4) { core_fail("board: not a plain cartridge map, the SA-1, the Super FX or the Cx4"); return 0; }
   b->cart = cart_init(NULL);
   if (!b->cart) return 0;
   cart_load(b->cart, cart_type, (uint8_t *)rom, (int)rom_size, (int)ram_size);
@@ -1269,6 +1279,7 @@ static void attach_cycle_readers(CoreBoard *b);
 /* SCPU-34: the OAM at power-on: every object's Y byte reads back y (bsnes objects[n].y = 0 reads $FF through $2138: ppu-fast/object.cpp:141); the low table word is x | y << 8 */
 static void ppu_power_oam(Ppu *pp, uint8_t y) { if (!y) return; for (unsigned n = 0; n < 128; n++) pp->oam[n * 2] = (uint16_t)(pp->oam[n * 2] & 0xff) | (uint16_t)(y << 8); }
 static int gsu_poll_catch_up(void *ctx, uint64_t limit, uint64_t *due) { CoreBoard *b = ctx; return b->gsu && core_gsu_catch_up_to_poll(b->gsu, limit, due); }
+static int cx4_poll_catch_up(void *ctx, uint64_t limit, uint64_t *due) { CoreBoard *b = ctx; return b->cx4 && core_cx4_catch_up_to_poll(b->cx4, limit, due); }
 static int sa1_poll_catch_up(void *ctx, uint64_t limit, uint64_t *due) { CoreBoard *b = ctx; return b->sa1 && core_sa1_catch_up_to_poll(b->sa1, limit, due); }
 static uint64_t chip_line_start_at(void *ctx, uint64_t t) { CoreBoard *b = ctx; CoreBeam bm; if (!b->ppu) return 0; core_ppu_beam_at(b->ppu, t, &bm); return bm.line_start; }
 
@@ -1279,6 +1290,12 @@ void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
     c->chip_line_ctx = b;
     if (x->gsu_line_sync) c->chip_line_at = chip_line_start_at;   /* the chip is synchronized at every scanline start (CPU::scanline) */
     if (x->gsu_line_at_poll) core_scpu_add_chip_poll(c, gsu_poll_catch_up, b, 0);   /* the line at an instruction's own poll decides its variant and sample */
+  }
+  if (b->cx4 && c) {   /* the Cx4's rows cx4_line_sync / cx4_line_at_poll: the same two decisions (the execution model's view: 0 for an engine with no such rows) */
+    const ShapeScpuPoints *x = xp(b);
+    c->chip_line_ctx = b;
+    if (x->cx4_line_sync) c->chip_line_at = chip_line_start_at;
+    if (x->cx4_line_at_poll) core_scpu_add_chip_poll(c, cx4_poll_catch_up, b, 0);
   }
   if (b->sa1 && c) {   /* the SA-1's row sa1_line_at_poll: the same decision, the SA-1 caught up to the poll edge from the S-CPU's published cycles first */
     const ShapeScpuPoints *x = xp(b);
@@ -1344,6 +1361,12 @@ void core_board_attach_gsu(CoreBoard *b, struct CoreGsu *w) {
   if (w) { w->on_irq = sa1_irq; w->on_irq_ctx = b; }
   attach_cycle_readers(b);
 }
+static int cx4_access_cut(void *ctx, uint32_t a24) { CoreBoard *b = ctx; return b->cx4 && core_cx4_space(a24) && core_cx4_timed(b->cx4, a24); }
+void core_board_attach_cx4(CoreBoard *b, struct CoreCx4 *w) {
+  b->cx4 = w;
+  if (w) { w->on_irq = sa1_irq; w->on_irq_ctx = b; }
+  attach_cycle_readers(b);
+}
 /* the S-CPU's cycles another device's interaction rules read (spec 6.15): an SA-1's contention reads them (CoreScpu.cycles_read), and an access of
  * the SA-1's space needs the S-CPU's step (its clock, and option A's prefix): a merged block is cut before it (CoreScpu.access_cut). Set whichever
  * is attached last. */
@@ -1351,7 +1374,7 @@ static int sa1_access_cut(void *ctx, uint32_t a24) { (void)ctx; return core_sa1_
 static void attach_cycle_readers(CoreBoard *b) {
   if (!b->scpu) return;
   b->scpu->cycles_read = b->sa1 != NULL;
-  b->scpu->access_cut = b->sa1 ? sa1_access_cut : b->gsu ? gsu_access_cut : NULL; b->scpu->access_cut_ctx = b;
+  b->scpu->access_cut = b->sa1 ? sa1_access_cut : b->gsu ? gsu_access_cut : b->cx4 ? cx4_access_cut : NULL; b->scpu->access_cut_ctx = b;
 }
 
 /* ---- the board's save block (step 7; bus-wrapper.md save layout), after the S-CPU's own. Its pending events are its state: each is saved as

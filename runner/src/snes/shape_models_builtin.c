@@ -189,6 +189,15 @@ static void beh_fill_model(ShapeModel *m, BehView *v) {
   U8(s1, SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, sa1_vector_override_bank0_only);
   U8(s1, SA1_R_CATCHUP_EDGE, sa1_catchup_edge);
   U8(s1, SA1_R_LINE_AT_POLL, sa1_line_at_poll);
+  {   /* the Cx4's rows: bsnes holds them; the other engines' unit is a stub (no rows): 0 */
+    const DevExecUnit *cx = em_dev_unit_for(EM_DEV_CX4, m->name);
+    const DevEmRule *rr;
+    x->cx4_line_sync = x->cx4_line_at_poll = 0; x->cx4_line_sync_source = x->cx4_line_at_poll_source = NULL;
+    if (cx && cx->nrules) {
+      rr = beh_value(cx, CX4_R_LINE_SYNC); x->cx4_line_sync = (uint8_t)rr->value; x->cx4_line_sync_source = rr->cite;
+      rr = beh_value(cx, CX4_R_LINE_AT_POLL); x->cx4_line_at_poll = (uint8_t)rr->value; x->cx4_line_at_poll_source = rr->cite;
+    }
+  }
   {   /* the Super FX's rows: bsnes holds them; the other engines' unit is a stub (no rows): 0 */
     const DevExecUnit *sx = em_dev_unit_for(EM_DEV_SFX, m->name);
     const DevEmRule *rr;

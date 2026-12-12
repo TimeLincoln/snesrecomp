@@ -28,9 +28,9 @@ static void CX4_V(dma)(Cx4 *c) {
     const uint32_t target = (c->io.dma.target + c->dma_pos) & M24;
     const unsigned st = CX4_V(handler_type)(c, source), dt = CX4_V(handler_type)(c, target);
     if (!st || !dt || st == dt || dt == 1) { cx4_lock(c); c->dma_pos = 0; c->io.dma.enable = 0; return; }
-    cx4_step(c, cx4_wait(c, source));
+    cx4_step(c, CX4_K_DMA_SRC, cx4_wait(c, CX4_K_DMA_SRC, source));
     const uint8_t data = cx4_bus_read(c, source);
-    cx4_step(c, cx4_wait(c, target));
+    cx4_step(c, CX4_K_DMA_DST, cx4_wait(c, CX4_K_DMA_DST, target));
     cx4_bus_write(c, target, data);
     c->dma_pos++;
   }
