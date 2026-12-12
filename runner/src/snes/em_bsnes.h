@@ -300,6 +300,11 @@ static const DevEmRule em_sa1_rules_bsnes[] = {
     "lastCycle() before the last read / write / idle); sa1.cpp:35-39 main() takes it before the next instruction"),
   EM_RULE_VALUE(SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, 1, "sa1_vector_override_bank0_only",
     "bsnes v115 sa1/rom.cpp:18-26 readCPU() overrides only the translated address $7fea-$7fef ('00:ffe0-ffef'); the bus mask 0x408000 (rom.cpp:16-17) translates banks $80-$bf to $2xxxxx, so a bank $80 read is ROM"),
+  EM_RULE_VALUE(SA1_R_LINE_AT_POLL, 1, "sa1_line_at_poll",
+    "bsnes v115 sfc/cpu/irq.cpp lastCycle() reads r.irq (set by the SA-1's $2209 write at its own clock, sa1/io.cpp:245-255, cleared by the $2202 write) in the poll before an instruction's last cycle, after the S-CPU's last synchronization of the SA-1 "
+    "(cpu/timing.cpp step<N,1>, and CPU::scanline() at every scanline start: the poll sees the SA-1 up to the start of the scanline holding it); "
+    "processor/wdc65816/memory.cpp idleIRQ() then turns that cycle into a bus read (interruptPending), and an SEI/CLI is tested with the I flag from before it changes: the line decides the instruction's own variant and sample "
+    "(probe tests/core/em_cases/sa1_line_poll: INC A loop, entries after 8-clock reads, a CLI before the line)"),
   EM_RULE_VALUE(SA1_R_CATCHUP_EDGE, SA1_EDGE_CYCLE_BEFORE, "sa1_catchup_edge",
     "bsnes v115 sa1/sa1.cpp SA1::step (clock += ...; synchronizeCPU(): the S-CPU resumes when clock >= 0) and sa1/memory.cpp read() / write() (every cycle's step() runs before its access): at the S-CPU's "
     "synchronization t the SA-1 has made the accesses of the cycles that ended before t; the cycle in which its clock reaches t yields inside its step and makes its access after the S-CPU's "

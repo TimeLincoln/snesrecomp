@@ -76,6 +76,12 @@ int core_link_post(CoreLink *l, uint16_t cls, uint16_t id, uint32_t value, uint6
   q_sync(q);
   return CORE_LINK_POSTED;
 }
+int core_link_raised_by(CoreLink *l, uint64_t limit, uint64_t *due) {
+  QmEntry e;
+  if (!core_cursor_peek(&l->q[CORE_LINK_TO_CPU].cur, &e) || e.start > limit || e.arg != 1u) return 0;
+  *due = e.start;
+  return 1;
+}
 int core_link_ack(CoreLink *l, uint64_t end, int diverted, uint32_t output, uint64_t horizon) {
   CoreLinkQueue *q = &l->q[CORE_LINK_ACKS];
   QmEntry e; memset(&e, 0, sizeof e);

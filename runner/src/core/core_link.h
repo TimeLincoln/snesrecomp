@@ -109,6 +109,8 @@ int core_link_ack(CoreLink *l, uint64_t end, int diverted, uint32_t output, uint
  * latched value is set and its apply, if any, is called. Returns the entries delivered . */
 unsigned core_link_consume(CoreLink *l, unsigned dir, uint64_t upto);
 unsigned core_link_consume_before(CoreLink *l, unsigned dir, uint64_t t);
+/* the S-CPU's poll of a chip's line (every chip with a line to the S-CPU): the first TO_CPU entry not yet consumed is a raise made by `limit`: 1 and its time, else 0 */
+int core_link_raised_by(CoreLink *l, uint64_t limit, uint64_t *due);
 uint64_t core_link_due(const CoreLink *l, unsigned dir);                    /* start of the first unconsumed entry, ANNOUNCE_NEVER none */
 uint64_t core_link_due_route(const CoreLink *l, uint16_t cls, uint16_t id); /* the same for one route */
 uint32_t core_link_value(const CoreLink *l, uint16_t cls, uint16_t id);     /* the value of the last entry consumed on the route (0 before any) */

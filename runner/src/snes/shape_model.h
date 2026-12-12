@@ -202,6 +202,8 @@ typedef struct ShapeScpuPoints {
   uint8_t sa1_irq_poll_at_last_cycle; const char *sa1_irq_poll_at_last_cycle_source;
   /* where the SA-1 stops when the S-CPU catches it up to a time inside an instruction (dev_sa1.h SA1_EDGE_*): 1 = at the last cycle edge at or before the time, the rest of the instruction resumes at the next catch-up (bsnes v115); 0 = at an instruction edge (held) */
   uint8_t sa1_catchup_edge; const char *sa1_catchup_edge_source;
+  /* sa1_line_at_poll (dev_sa1.h): 1 = the SA-1's line at the S-CPU instruction's own poll (the SA-1 caught up to it) decides that instruction's idleIRQ variant and I sample (bsnes cpu/irq.cpp lastCycle); 0 = held */
+  uint8_t sa1_line_at_poll; const char *sa1_line_at_poll_source;
   uint8_t sa1_vector_override_bank0_only; const char *sa1_vector_override_bank0_only_source;
   /* a DMA / HDMA transfer's A-bus address (bsnes v115 cpu/dma.cpp:97, 152, 162, 166: cpu.r.mar = addressA) is the S-CPU address the SA-1's ROM conflict test reads (sa1/rom.cpp:1-7): 1 = the DMA publishes each byte's
    * address to the SA-1 wrapper; 0 = the DMA entries carry none (held for the other engines) */

@@ -167,12 +167,9 @@ uint64_t core_gsu_catch_up(CoreGsu *w, uint64_t target) {
   core_link_ack(&w->link, target, 0, 0, horizon(w));   /* where the call was asked to bring it (the processor may be ahead: an access served it at its clock) */
   return target;
 }
-int core_gsu_line_peek(CoreGsu *w, uint64_t limit, uint64_t *due) {
+int core_gsu_catch_up_to_poll(CoreGsu *w, uint64_t limit, uint64_t *due) {
   core_gsu_bring(w, limit + 1);   /* the synchronization the limit stands for is one clock after it (the entries ending there are not seen) */
-  QmEntry e;
-  if (!core_cursor_peek(&w->link.q[CORE_LINK_TO_CPU].cur, &e) || e.start > limit || e.arg != 1u) return 0;
-  *due = e.start;
-  return 1;
+  return core_link_raised_by(&w->link, limit, due);
 }
 void core_gsu_bring(CoreGsu *w, uint64_t t) {
   CoreLinkAck a;

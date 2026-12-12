@@ -273,6 +273,8 @@ static const DevEmRule em_sa1_rules_mesence[] = {
     "mesence: held (the poll after the instruction, with the registers its writes left)"),
   EM_RULE_VALUE(SA1_R_VECTOR_OVERRIDE_BANK0_ONLY, 0, "sa1_vector_override_bank0_only",
     "mesence: held (banks $00 and $80 both)"),
+  EM_RULE_VALUE(SA1_R_LINE_AT_POLL, 0, "sa1_line_at_poll",
+    "mesence: held (the S-CPU's decisions at an instruction's own poll see the SA-1's line as of the last compare; not measured for this engine)"),
   EM_RULE_VALUE(SA1_R_CATCHUP_EDGE, SA1_EDGE_INSN, "sa1_catchup_edge",
     "mesence: held (an instruction runs only when it ends by the catch-up time; no measurement of the SA-1's instruction edges)"),
 };

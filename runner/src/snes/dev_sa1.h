@@ -4,7 +4,7 @@
 #include "dev_spec.h"
 #include "cost_devices.h"
 
-enum { SA1_R_IRAM_PROTECT = 1, SA1_R_HCR_AT_READ = 2, SA1_R_IRQ_POLL_AT_LAST_CYCLE = 3, SA1_R_VECTOR_OVERRIDE_BANK0_ONLY = 4, SA1_R_CATCHUP_EDGE = 5, SA1_R_BWRAM_PROTECT = 6, SA1_R_RESET_REGS = 7, SA1_R_BWRAM_BANKS = 8 };
+enum { SA1_R_IRAM_PROTECT = 1, SA1_R_HCR_AT_READ = 2, SA1_R_IRQ_POLL_AT_LAST_CYCLE = 3, SA1_R_VECTOR_OVERRIDE_BANK0_ONLY = 4, SA1_R_CATCHUP_EDGE = 5, SA1_R_BWRAM_PROTECT = 6, SA1_R_RESET_REGS = 7, SA1_R_BWRAM_BANKS = 8, SA1_R_LINE_AT_POLL = 9 };
 /* values of SA1_R_CATCHUP_EDGE: where the SA-1 stops when the S-CPU catches it up to a time t that falls inside an instruction */
 enum { SA1_EDGE_INSN = 0,          /* at an instruction edge: an instruction runs only when it ends by t (the cycles of one that does not wait for the next catch-up) */
        SA1_EDGE_CYCLE_BEFORE = 1 };/* at the last cycle edge at or before t: the cycles that end by t are carried out (their accesses made, the instruction published as a prefix), the cycle in which t falls and the rest resume at the next catch-up */
@@ -24,6 +24,8 @@ static const EmRowDef dev_sa1_rows[] = {
     "sa1_reset_regs", "tests/core/em_cases/sa1_reset_regs/golden.dig" },
   { SA1_R_BWRAM_BANKS, EM_RK_VALUE, "sa1_bwram_banks", "which banks the SA-1's own address decoding maps the BW-RAM linear window in: $40-$5F (32 banks) or $40-$4F; an access to a bank outside reads the bus value and writes nothing",
     "sa1_bwram_banks", "tests/core/em_cases/sa1_bwram_banks/golden.dig" },
+  { SA1_R_LINE_AT_POLL, EM_RK_VALUE, "sa1_line_at_poll", "whether the interrupt line the S-CPU's poll of an instruction's last cycle sees (the SA-1 caught up to that poll, from the S-CPU's cycles up to it, and to the start of the scanline holding it) also decides that instruction's own idle-cycle read variant and the I flag it samples (an SEI/CLI), not only the entry after it",
+    "sa1_line_poll", "tests/core/em_cases/sa1_line_poll/golden.dig" },
 };
 static const EmModelDev dev_sa1_spec = { EM_DEV_SA1, dev_sa1_rows, sizeof dev_sa1_rows / sizeof dev_sa1_rows[0], "sa1", EM_DK_CPU, &cost_sa1_spec,
   { EM_SEC_DEFINED, "the S-CPU class set (instruction keys, interrupt entry as the NMI class key): core_sa1.c predict and set_pred" },
