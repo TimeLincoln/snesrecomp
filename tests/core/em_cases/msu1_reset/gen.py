@@ -3,6 +3,7 @@ The first boot (WRAM $0010 clear) sets the volume, seeks the data port and reads
 after field 3 (bsnes: System::power(reset = true), the reset button; the case's runner resets after field 3: FE2_RESET_AFTER=3 for the probe build, a soft reset for the core). WRAM stays, so the second boot (WRAM $0010 set)
 finds out what the chip kept: the status (track 0 missing: the error flag; nothing playing, no repeat), a control write (ignored), the data port from offset 0, track 1 played to its end (the resume point is gone: the
 whole track; the volume is 0 again), track 2 played, and the phase of the audio clock: track 3 played with k NOPs (k = 0 to 15) before the status read, as msu1_phase.
+Golden: FE2_RESET_AFTER=3 refs/bsnes-probes/tools/msu1golden.sh tests/core/em_cases/msu1_reset 12 (the stream summary counts the frames since the reset).
 Results: WRAM $0600 on (the second boot's reads, poll counts 16 bits each).
 Our own program and data (no game content). Usage: python3 -I gen.py [snesasm tools dir]; writes probe.sfc, probe.msu and probe-<n>.pcm beside this file."""
 import os, sys
