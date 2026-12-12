@@ -74,10 +74,10 @@ void core_dev_unit_ops_init(QmUnitOps *ops) {
 
 void core_dev_unit_build_steps(CoreDevUnit *u, const QmUnitOps *ops, QmKind kind, QmKind producer, uint64_t start, QmParticipant *part, QmShapeClass cls, uint32_t key,
                           unsigned extras, const CoreDevPred *pred, const uint32_t *plen, unsigned n, const CoreDevStepRows *rows) {
-  memset(u, 0, sizeof *u);
+  core_dev_unit_clear(u);
   uint64_t total = 0;
   for (unsigned i = 0; i < n; i++) {
-    u->cyc[i].type = pred[i].type; u->cyc[i].addr = pred[i].addr; u->cyc[i].len = plen[i];
+    u->cyc[i].type = pred[i].type; u->cyc[i].addr = pred[i].addr; u->cyc[i].len = plen[i]; u->cyc[i].fast = 0;
     u->edge[i] = (QmEdge){ (uint32_t)total, i ? rows->later_mask : rows->first_mask, 0u, i ? rows->later_flags : rows->first_flags };
     total += plen[i];
   }

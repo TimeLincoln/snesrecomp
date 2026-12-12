@@ -66,7 +66,9 @@ static bool probe_shape(Interp816 *cpu, Probe *p, uint8_t opcode, unsigned mode,
     /* A short branch: with `cross` its target is on the previous page (-3 from the next instruction's address 0x9002 is
      * 0x8fff), else on the same page (-2); a taken branch in emulation mode costs one more cycle when it crosses. */
     if ((opcode & 0x1fu) == 0x10u || opcode == 0x80u) p->code[1] = cross ? 0xfd : 0xfe;
+    const Interp816Ops *ops = cpu->ops;   /* the variant interp816 picks on first use is kept across the clears: the environment is read once per CPU, not once per probe */
     memset(cpu, 0, sizeof *cpu);
+    cpu->ops = ops;
     cpu->mem = p; cpu->read = probe_read; cpu->write = probe_write; cpu->idle = probe_idle;
     cpu->read_word = probe_read_word; cpu->write_word = probe_write_word;
     cpu->brkHookEnabled = false;
@@ -119,7 +121,7 @@ static unsigned shape_intern(AotShapeTable *t, unsigned *cap, const AotShape *s)
 AotShapeTable *aot_shape_table_build(void) {
     AotShapeTable *t = calloc(1, sizeof *t);
     Probe *p = calloc(1, sizeof *p);
-    Interp816 cpu;
+    Interp816 cpu; cpu.ops = NULL;
     unsigned cap = 0;
     if (!t || !p) abort();
     for (unsigned op = 0; op < 256; op++)
