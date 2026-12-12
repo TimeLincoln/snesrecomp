@@ -35,7 +35,7 @@ static inline const Msu1CostRow *msu1_cost_rows(const char *engine) {
 /* The chip's clock against the master clock: a tick lasts master / msu1 master clocks (the cost table's header: a ratio, not a step length). */
 typedef struct Msu1ClockRatio { uint32_t msu1, master; const char *cite; } Msu1ClockRatio;
 static const Msu1ClockRatio msu1_clock_bsnes __attribute__((unused)) = { 44100u, 21477272u,
-  MSU1_BSNES_TIMING "msu1.cpp:59-61 power(): create(MSU1::Enter, 44100) (the thread's frequency, clock = 0: sfc/sfc.hpp:75-86 Thread::create), :50-52 step(): clock += clocks * cpu.frequency (the CPU's 21477272: sfc/cpu/cpu.cpp:70, "
+  MSU1_BSNES_TIMING "msu1.cpp:59-61 power(): create(MSU1::Enter, 44100) (the thread's frequency, clock = 0: sfc/sfc.hpp:78-86 Thread::create), :50-52 step(): clock += clocks * cpu.frequency (the CPU's 21477272: sfc/cpu/cpu.cpp:70, "
   "system.cpuFrequency()); sfc/cpu/timing.cpp:47-50 coprocessor->clock -= Clocks * coprocessor->frequency for the MSU-1 after the S-CPU's step (the 44100 against the 21477272); the stream runs while the clock is negative "
   "(cpu.synchronizeCoprocessors, sfc/cpu/cpu.cpp:21-25)" };
 static inline const Msu1ClockRatio *msu1_clock_ratio(const char *engine) { return engine ? &msu1_clock_bsnes : 0; }

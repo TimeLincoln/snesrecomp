@@ -8,19 +8,28 @@
 #include <stdlib.h>
 #include <string.h>
 #include "core_run.h"
+#include "saveload.h"
 #include "snes/em_model.h"
 
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 void RtlApuLock(void) {}
 void RtlApuUnlock(void) {}
 static int g_fail;
+typedef struct Buf { SaveLoadInfo sli; uint8_t *p; size_t n, cap, pos; } Buf;   /* a memory stream for the state's save and load */
+static void buf_func(SaveLoadInfo *s, void *d, size_t n) {
+  Buf *b = (Buf *)s;
+  if (s->loading) { if (b->pos + n <= b->n) memcpy(d, b->p + b->pos, n); b->pos += n; return; }
+  if (b->n + n > b->cap) { b->cap = (b->n + n) * 2; b->p = realloc(b->p, b->cap); }
+  memcpy(b->p + b->n, d, n); b->n += n;
+}
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
 
 #ifndef IH_ROOT
 #error "IH_ROOT: the tree's root"
 #endif
 /* the cases: probe id (the header's case_probe), the probe image, the golden (the header's case_trace), the fields compared (the golden's F lines) */
-static const struct { const char *probe, *rom, *golden; unsigned fields; const char *input; } k_cases[] = {   /* input: the case's input script (NULL: none) */
+/* input: the case's input script (NULL: none) */
+static const struct { const char *probe, *rom, *golden; unsigned fields; const char *input; } k_cases[] = {
   { "sa1_dma_mar", "tests/core/em_cases/sa1_dma_mar/probe.sfc", "tests/core/em_cases/sa1_dma_mar/golden.dig", 6, NULL },
   { "irq_read_sampled", "tests/core/em_cases/irq_read_sampled/probe.sfc", "tests/core/em_cases/irq_read_sampled/golden.dig", 6, NULL },
   { "sa1_irq_poll", "tests/core/em_cases/sa1_irq_poll/probe.sfc", "tests/core/em_cases/sa1_irq_poll/golden.dig", 20, NULL },
@@ -73,8 +82,28 @@ static const struct { const char *probe, *rom, *golden; unsigned fields; const c
   { "msu1_resume", "tests/core/em_cases/msu1_resume/probe.sfc", "tests/core/em_cases/msu1_resume/golden.dig", 12, NULL },   /* row msu1_resume (dev_msu1.h) */
   { "msu1_play", "tests/core/em_cases/msu1_play/probe.sfc", "tests/core/em_cases/msu1_play/golden.dig", 12, NULL },   /* rows msu1_sample_clock, msu1_end (dev_msu1.h) */
   { "msu1_volume", "tests/core/em_cases/msu1_volume/probe.sfc", "tests/core/em_cases/msu1_volume/golden.dig", 12, NULL },   /* row msu1_volume (dev_msu1.h) */
+  { "msu1_loop", "tests/core/em_cases/msu1_loop/probe.sfc", "tests/core/em_cases/msu1_loop/golden.dig", 12, NULL },   /* rows msu1_loop_offset, msu1_partial_frame (dev_msu1.h) */
+  { "msu1_ctl", "tests/core/em_cases/msu1_ctl/probe.sfc", "tests/core/em_cases/msu1_ctl/golden.dig", 12, NULL },   /* rows msu1_play_control, msu1_resume_slot (dev_msu1.h) */
+  { "msu1_phase", "tests/core/em_cases/msu1_phase/probe.sfc", "tests/core/em_cases/msu1_phase/golden.dig", 12, NULL },   /* row msu1_tick_phase (dev_msu1.h) */
+  { "msu1_empty", "tests/core/em_cases/msu1_empty/probe.sfc", "tests/core/em_cases/msu1_empty/golden.dig", 12, NULL },   /* row msu1_data_empty (dev_msu1.h) */
+  { "msu1_window", "tests/core/em_cases/msu1_window/probe.sfc", "tests/core/em_cases/msu1_window/golden.dig", 12, NULL },   /* row msu1_window (dev_msu1.h) */
+  { "msu1_reset", "tests/core/em_cases/msu1_reset/probe.sfc", "tests/core/em_cases/msu1_reset/golden.dig", 12, NULL },   /* row msu1_reset (dev_msu1.h), run options below */
+  { "msu1_state", "tests/core/em_cases/msu1_state/probe.sfc", "tests/core/em_cases/msu1_state/golden.dig", 14, NULL },   /* row msu1_state (dev_msu1.h), run options below */
 };
 enum { NCASES = sizeof k_cases / sizeof k_cases[0] };
+/* reset_after: the field after which the case's console is reset (the reference's reset button, fe2 FE2_RESET_AFTER, between fields); save_after / load_after: the field after which the state is saved and the one after which it is
+ * restored (FE2_SAVE_AFTER / FE2_LOAD_AFTER); skip: a mask of golden lines not compared (bit n-1: line n): the reference ends a run's call at the V-blank, so the field it resets or loads in is a different slice of time
+ * than the core's (which resets and loads between whole fields). The cases that reset the console or save and restore a state (the others run straight); a case not listed: all four 0 */
+static const struct { const char *probe; unsigned reset_after, save_after, load_after, skip; } k_run[] = {
+  { "msu1_reset", 3, 0, 0, 0x0c },   /* reset after field 3; lines 3 (the field reset in) and 4 (the first after it: its bus-cycle digests c and v differ by 29 and 6 for any program) are not compared; the stream is counted since the reset */
+  { "msu1_state", 0, 2, 7, 0xc0 },   /* state saved after field 2, restored after field 7; lines 7 (the field restored in) and 8 (the first after it: the bus-cycle digest c differs for any program) are not compared */
+};
+typedef struct RunOpt { unsigned reset_after, save_after, load_after, skip; } RunOpt;
+static RunOpt run_opt(const char *probe) {
+  RunOpt o = { 0, 0, 0, 0 };
+  for (unsigned i = 0; i < sizeof k_run / sizeof k_run[0]; i++) if (!strcmp(k_run[i].probe, probe)) { o.reset_after = k_run[i].reset_after; o.save_after = k_run[i].save_after; o.load_after = k_run[i].load_after; o.skip = k_run[i].skip; }
+  return o;
+}
 
 static char *slurp(const char *p, size_t *len) {
   FILE *f = fopen(p, "rb"); if (!f) return NULL;
@@ -84,11 +113,11 @@ static char *slurp(const char *p, size_t *len) {
   return b;
 }
 /* the first `n` F lines of a digest file, as one string (header lines and the rest are not compared) */
-static char *flines(const char *text, unsigned n) {
-  char *out = calloc(1, strlen(text) + 1); unsigned k = 0;
-  for (const char *l = text; l && *l && k < n;) {
+static char *flines(const char *text, unsigned n, unsigned skip) {
+  char *out = calloc(1, strlen(text) + 1); unsigned line = 0;   /* skip: a mask of the F lines (bit n-1: the n-th) left out */
+  for (const char *l = text; l && *l && line < n;) {
     const char *e = strchr(l, '\n'); const size_t len = e ? (size_t)(e - l) : strlen(l);
-    if (l[0] == 'F' && l[1] == ' ') { strncat(out, l, len); strcat(out, "\n"); k++; }
+    if (l[0] == 'F' && l[1] == ' ') { if (!(line < 32 && (skip >> line & 1u))) { strncat(out, l, len); strcat(out, "\n"); } line++; }
     l = e ? e + 1 : NULL;
   }
   return out;
@@ -122,14 +151,29 @@ static void run_case(unsigned i) {
   char msu_base[512];
   if (msu) { snprintf(msu_base, sizeof msu_base, "%s", rom); char *dot = strrchr(msu_base, '.'); if (dot) *dot = 0; o.msu1_base = msu_base; }
   CoreRunResult *r = calloc(1, sizeof *r);
-  CHECK(core_run_rom(img, rl, &o, r) == 1 && r->ok);
+  const RunOpt ro = run_opt(k_cases[i].probe);
+  if (!ro.reset_after && !ro.save_after) CHECK(core_run_rom(img, rl, &o, r) == 1 && r->ok);
+  else {   /* a session: reset after a field, or a state saved after one field and restored after another */
+    CoreRunSession *ss = core_run_open(img, rl, &o, NULL, r);
+    Buf st; memset(&st, 0, sizeof st); st.sli.func = buf_func;
+    int good = ss != NULL;
+    for (unsigned f = 1; good && f <= k_cases[i].fields; f++) {
+      good = core_run_field(ss);
+      if (good && f == ro.reset_after) good = core_run_soft_reset(ss);
+      if (good && f == ro.save_after) { st.sli.loading = false; good = core_run_save_state(ss, &st.sli); }
+      if (good && f == ro.load_after) { st.sli.loading = true; st.pos = 0; good = core_run_load_state(ss, &st.sli) && st.pos == st.n; }
+    }
+    if (ss) core_run_close(ss);
+    free(st.p);
+    CHECK(good && r->ok);
+  }
   unsetenv("SNESRECOMP_REF_TRACE"); unsetenv("SNESRECOMP_REF_INPUT");
   char *ours = slurp(dig, NULL);
   CHECK(ours != NULL);
   if (ours) {
-    char *a = flines(g, k_cases[i].fields), *b = flines(ours, k_cases[i].fields);
+    char *a = flines(g, k_cases[i].fields, ro.skip), *b = flines(ours, k_cases[i].fields, ro.skip);
     unsigned ng = 0; for (const char *p = a; *p; p++) ng += *p == '\n';
-    CHECK(ng == k_cases[i].fields);
+    CHECK(ng + __builtin_popcount(ro.skip) == k_cases[i].fields);
     if (strcmp(a, b)) { fprintf(stderr, "FAIL case %s: the run differs from the golden\n--- golden\n%s--- ours\n%s", k_cases[i].probe, a, b); g_fail++; }
     free(a); free(b);
   }

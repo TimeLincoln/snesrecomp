@@ -149,11 +149,19 @@ static void op_reset(QmParticipant *p) {
   w->g = w->mc * w->clk->msu1 / w->clk->master; w->x = 0;
   w->held.length = 0;
 }
-/* the leaf's registers and files are rebuilt from the cartridge's files at a load: the wrapper's own state is the held run, the clocks and the stream's count */
+/* bsnes serializes the chip's registers and its thread's clock (sfc/coprocessor/msu1/serialization.cpp:54-77) and reopens the files at the loaded offsets (dataOpen, audioOpen: the error flag and the loop offset are
+ * recomputed from the track file); the wrapper's own state is the held run, the clocks and the stream's count */
 static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) {
   CoreMsu1 *w = (CoreMsu1 *)p;
+  Msu1Chip *c = &w->chip;
   sli->func(sli, &w->held, sizeof w->held); sli->func(sli, &w->g, sizeof w->g); sli->func(sli, &w->x, sizeof w->x); sli->func(sli, &w->mc, sizeof w->mc);
-  if (sli->loading) { w->npred = -2; w->inst = 0; w->ndp = 0; w->seen = 0; }
+  sli->func(sli, &c->data_seek, sizeof c->data_seek); sli->func(sli, &c->data_read, sizeof c->data_read);
+  sli->func(sli, &c->play_off, sizeof c->play_off); sli->func(sli, &c->loop_off, sizeof c->loop_off);
+  sli->func(sli, &c->track, sizeof c->track); sli->func(sli, &c->volume, sizeof c->volume);
+  sli->func(sli, &c->resume_track, sizeof c->resume_track); sli->func(sli, &c->resume_off, sizeof c->resume_off);
+  sli->func(sli, &c->err, sizeof c->err); sli->func(sli, &c->play, sizeof c->play); sli->func(sli, &c->repeat, sizeof c->repeat);
+  sli->func(sli, &c->audio_busy, sizeof c->audio_busy); sli->func(sli, &c->data_busy, sizeof c->data_busy);
+  if (sli->loading) { msu1_chip_reload(c); w->npred = -2; w->inst = 0; w->ndp = 0; w->seen = 0; }
 }
 static uint64_t op_catch_up(QmParticipant *p, uint64_t target) { return core_msu1_catch_up((CoreMsu1 *)p, target); }
 static uint8_t op_read(QmParticipant *p, uint32_t adr, uint64_t at) { (void)p; (void)adr; (void)at; return 0; }
@@ -178,7 +186,10 @@ int core_msu1_init(CoreMsu1 *w, const char *base, DevRef cost, DevRef exec) {
     { MSU1_R_ID_STATUS, MSU1_ID_REV2, "msu1_id_status" }, { MSU1_R_BUSY, MSU1_BUSY_NEVER, "msu1_busy" }, { MSU1_R_DATA_PORT, MSU1_DATA_CLAMP, "msu1_data_port" },
     { MSU1_R_TRACK_OPEN, MSU1_TRACK_STRICT, "msu1_track_open" }, { MSU1_R_SELECT, MSU1_SELECT_STOPS, "msu1_select" }, { MSU1_R_CONTROL, MSU1_CONTROL_NOT_ON_ERROR, "msu1_control" },
     { MSU1_R_RESUME, MSU1_RESUME_AT_SELECT, "msu1_resume" }, { MSU1_R_SAMPLE_CLOCK, MSU1_CLOCK_THREAD, "msu1_sample_clock" }, { MSU1_R_END, MSU1_END_NEXT_TICK, "msu1_end" },
-    { MSU1_R_VOLUME, MSU1_VOLUME_ZERO_AT_POWER, "msu1_volume" } };
+    { MSU1_R_VOLUME, MSU1_VOLUME_ZERO_AT_POWER, "msu1_volume" },
+    { MSU1_R_LOOP_OFFSET, MSU1_LOOP_FIELD32, "msu1_loop_offset" }, { MSU1_R_PARTIAL_FRAME, MSU1_PARTIAL_ZERO, "msu1_partial_frame" }, { MSU1_R_PLAY_CONTROL, MSU1_PLAYCTL_LIVE, "msu1_play_control" },
+    { MSU1_R_RESUME_SLOT, MSU1_SLOT_SINGLE, "msu1_resume_slot" }, { MSU1_R_TICK_PHASE, MSU1_PHASE_FREE_RUN, "msu1_tick_phase" }, { MSU1_R_DATA_EMPTY, MSU1_EMPTY_PRESENT, "msu1_data_empty" },
+    { MSU1_R_WINDOW, MSU1_WINDOW_EXACT, "msu1_window" }, { MSU1_R_RESET, MSU1_RESET_POWER, "msu1_reset" }, { MSU1_R_STATE, MSU1_STATE_REGS, "msu1_state" } };
   for (unsigned i = 0; i < sizeof k_rows / sizeof k_rows[0]; i++) {
     int64_t v;
     if (!row_value(k_rows[i].id, &v) || v != k_rows[i].want) { char m[160]; snprintf(m, sizeof m, "MSU-1: the engine's %s is not the value this wrapper implements", k_rows[i].name); core_fail(m); return 0; }
