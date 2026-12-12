@@ -203,6 +203,7 @@ static inline bool cart_has_sa1(const Cart *cart) {
   return cart && cart->type == CART_SA1 && cart->sa1;
 }
 
+void cart_sdd1_banks_written(Cart *cart);   /* the S-DD1 bank registers were written: rebuild the ROM pages that changed (the new core's wrapper) */
 static inline bool cart_has_sdd1(const Cart *cart) {
   return cart && cart->type == CART_SDD1 && cart->sdd1;
 }

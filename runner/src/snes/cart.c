@@ -1097,6 +1097,8 @@ static unsigned cart_rom_pages_sync_map(Cart *cart) {
   memcpy(cart->romMapSig, sig, sizeof sig);
   return n;
 }
+/* The new core's S-DD1 wrapper made a register write: the ROM pages of the windows the bank registers decide are rebuilt where they changed (the old core's cart_write does the same after sdd1_write). */
+void cart_sdd1_banks_written(Cart *cart) { if (cart && cart->type == CART_SDD1) (void)cart_rom_pages_sync_map(cart); }
 
 unsigned cart_rom_pages_rebuild(Cart *cart) {
   if (!cart) return 0;

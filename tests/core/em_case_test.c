@@ -63,6 +63,10 @@ static const struct { const char *probe, *rom, *golden; unsigned fields; const c
   { "irq_power_time", "tests/core/em_cases/irq_power_time/probe.sfc", "tests/core/em_cases/irq_power_time/golden.dig", 24, NULL },   /* row irq_power_time (dev_scpu.h) */
   { "irq_after_nmi", "tests/core/em_cases/irq_after_nmi/probe.sfc", "tests/core/em_cases/irq_after_nmi/golden.dig", 14, NULL },   /* row irq_after_nmi (dev_scpu.h) */
   { "dsp1_access_sync", "tests/core/em_cases/dsp1_access_sync/probe.sfc", "tests/core/em_cases/dsp1_access_sync/golden.dig", 12, NULL },   /* row dsp1_access_sync (dev_dsp1.h); needs the firmware */
+  { "sdd1_decode_read", "tests/core/em_cases/sdd1_decode_read/probe.sfc", "tests/core/em_cases/sdd1_decode_read/golden.dig", 12, NULL },   /* row sdd1_decode_at (dev_sdd1.h) */
+  { "sdd1_match", "tests/core/em_cases/sdd1_match/probe.sfc", "tests/core/em_cases/sdd1_match/golden.dig", 12, NULL },   /* row sdd1_match (dev_sdd1.h) */
+  { "sdd1_map", "tests/core/em_cases/sdd1_map/probe.sfc", "tests/core/em_cases/sdd1_map/golden.dig", 12, NULL },   /* row sdd1_map (dev_sdd1.h) */
+  { "sdd1_io_window", "tests/core/em_cases/sdd1_io_window/probe.sfc", "tests/core/em_cases/sdd1_io_window/golden.dig", 12, NULL },   /* row sdd1_io_window (dev_sdd1.h) */
 };
 enum { NCASES = sizeof k_cases / sizeof k_cases[0] };
 
@@ -125,8 +129,8 @@ static void run_case(unsigned i) {
 
 int main(void) {
   unsigned seen[NCASES] = { 0 };
-  static const EmDevice devs[10] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_PORT, EM_DEV_SFX, EM_DEV_CX4, EM_DEV_DSP1 };
-  for (unsigned d = 0; d < 10; d++) {
+  static const EmDevice devs[11] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_PORT, EM_DEV_SFX, EM_DEV_CX4, EM_DEV_DSP1, EM_DEV_SDD1 };
+  for (unsigned d = 0; d < 11; d++) {
     const EmModelDev *md = em_model_device(devs[d]);
     for (unsigned i = 0; md && i < md->nrows; i++) {
       const EmRowDef *row = &md->rows[i];
