@@ -11,6 +11,7 @@
 #include "cart.h"
 #include "dsp1_hle.h"
 #include "saveload.h"
+#include "shapes/dsp1_cost.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -107,6 +108,7 @@ struct Dsp1 {
   Dsp1HostTrace host_trace[32];
   uint64_t host_trace_index;
   Dsp1HleHost hle;
+  const Dsp1Time *time;   /* NULL: the old core's own budget (host-only pointer) */
 };
 
 static uint16_t u16(unsigned v) { return (uint16_t)(v & 0xffffu); }
@@ -1061,4 +1063,57 @@ void dsp1_saveload(Dsp1 *d, struct SaveLoadInfo *sli) {
 
 void dsp1_saveload_clock(Dsp1 *d, struct SaveLoadInfo *sli) {
   if (d && sli) sli->func(sli, &d->last_master, sizeof(d->last_master));
+}
+
+/* ══ the new core (core_dsp1.c, SNESRECOMP_NEW_CORE) ═════════════════════════════════════════════════════════════════════════════════════════════
+ * The processor's time belongs to the wrapper: the leaf names each step (kind and clocks), the wrapper charges it from the engine's cost table (shapes/dsp1_cost.h) and puts the clocks left
+ * until the S-CPU's time in the budget. Between S-CPU accesses the chip depends on nothing but the elapsed time. bsnes runs one instruction per step of its clock (necdsp.cpp:20-24) and the
+ * S-CPU resumes it at its accesses (necdsp.cpp:30-56) while its clock is below the S-CPU's: an instruction that starts before the access's time has run whole by then. */
+void dsp1_set_time(Dsp1 *d, const Dsp1Time *t) { if (d) d->time = t; }
+void dsp1_nc_set_credit(Dsp1 *d, int64_t n) { d->budget = n; }
+int64_t dsp1_nc_credit(const Dsp1 *d) { return d->budget; }
+int dsp1_nc_ready(const Dsp1 *d) { return d && !d->hle_active && d->firmware_ok; }
+
+/* the next instruction jumps to itself with its condition holding (the wait for the host, JRQM / JNRQM to self, or JMP to self): it changes no state, so a run of them is time only */
+static int dsp1_spinning(const Dsp1 *d) {
+  const uint16_t pc = pc11(d->r.pc);
+  const uint32_t opcode = d->programROM[pc];
+  if ((opcode >> 22) != 2) return 0;
+  const uint16_t brch = (uint16_t)((opcode >> 13) & 0x01ffu);
+  const uint16_t jp = pc11((((uint16_t)(opcode & 3u)) << 11) | ((opcode >> 2) & 0x07ffu));
+  if (jp != pc) return 0;
+  switch (brch) {
+    case 0x0bc: return !d->r.sr.rqm;
+    case 0x0be: return d->r.sr.rqm;
+    case 0x100: case 0x101: return 1;
+    default: return 0;
+  }
+}
+
+void dsp1_nc_sync(Dsp1 *d) {
+  const Dsp1Time *t = d->time;
+  if (!dsp1_nc_ready(d)) { d->budget = 0; return; }
+  const unsigned li = t->len[DSP1_K_INSN], lz = t->len[DSP1_K_IDLE];
+  while (d->budget > 0) {
+    Dsp1StepPred pred;
+    if (dsp1_spinning(d)) {   /* the instructions the credit covers (whole ones: the last may overdraw it), up to the step's own limit */
+      int64_t k = (d->budget + (int64_t)lz - 1) / (int64_t)lz;
+      if (k > 65535 / (int64_t)lz) k = 65535 / (int64_t)lz;
+      pred = (Dsp1StepPred){ DSP1_K_IDLE, (uint16_t)(k * (int64_t)lz), 1 };
+      if (t->decode) t->decode(t->ctx, &pred, 1);
+      t->insn(t->ctx, 0);
+      d->insns += (uint64_t)k;
+      d->budget -= k * (int64_t)lz;
+      t->step(t->ctx, DSP1_K_IDLE, (unsigned)(k * (int64_t)lz));
+      t->insn(t->ctx, 1);
+      continue;
+    }
+    pred = (Dsp1StepPred){ DSP1_K_INSN, (uint16_t)li, 1 };
+    if (t->decode) t->decode(t->ctx, &pred, 1);
+    t->insn(t->ctx, 0);
+    dsp1_exec(d);   /* the instruction's effects are made at its start (necdsp.cpp:20-21: exec(), then step(1)) */
+    d->budget -= (int64_t)li;
+    t->step(t->ctx, DSP1_K_INSN, li);
+    t->insn(t->ctx, 1);
+  }
 }

@@ -55,6 +55,8 @@ static const struct { const char *probe, *rom, *golden; unsigned fields; const c
   { "port_post16", "tests/core/em_cases/port_post16/probe.sfc", "tests/core/em_cases/port_post16/golden.dig", 8, "tests/core/em_cases/port_post16/input.txt" },
   { "port_live_b", "tests/core/em_cases/port_live_b/probe.sfc", "tests/core/em_cases/port_live_b/golden.dig", 8, "tests/core/em_cases/port_live_b/input.txt" },
   { "port_data2", "tests/core/em_cases/port_data2/probe.sfc", "tests/core/em_cases/port_data2/golden.dig", 8, "tests/core/em_cases/port_data2/input.txt" },
+  { "dsp1_insn_cut", "tests/core/em_cases/dsp1_insn_cut/probe.sfc", "tests/core/em_cases/dsp1_insn_cut/golden.dig", 12, NULL },   /* row dsp1_catchup_edge (dev_dsp1.h); needs the firmware */
+  { "dsp1_access_sync", "tests/core/em_cases/dsp1_access_sync/probe.sfc", "tests/core/em_cases/dsp1_access_sync/golden.dig", 12, NULL },   /* row dsp1_access_sync (dev_dsp1.h); needs the firmware */
 };
 enum { NCASES = sizeof k_cases / sizeof k_cases[0] };
 
@@ -75,8 +77,19 @@ static char *flines(const char *text, unsigned n) {
   }
   return out;
 }
+/* the DSP-1 cases run the chip's program: the firmware (not in the repo) is SNESRECOMP_DSP1_ROM or the reference's copy; none: the case is skipped */
+static int dsp1_firmware(void) {
+  const char *e = getenv("SNESRECOMP_DSP1_ROM");
+  if (e && *e) return 1;
+  const char *h = getenv("HOME"); char p[512];
+  if (!h) return 0;
+  snprintf(p, sizeof p, "%s/Projects/smw-hackrecomp/work-refs/firmware/dsp/dsp1b.rom", h);
+  FILE *f = fopen(p, "rb"); if (!f) return 0;
+  fclose(f); setenv("SNESRECOMP_DSP1_ROM", p, 1); return 1;
+}
 static void run_case(unsigned i) {
   char rom[512], gold[512], dig[512];
+  if (!strncmp(k_cases[i].probe, "dsp1_", 5) && !dsp1_firmware()) { printf("em_case_test: SKIP %s (no DSP-1 firmware: SNESRECOMP_DSP1_ROM)\n", k_cases[i].probe); return; }
   snprintf(rom, sizeof rom, "%s/%s", IH_ROOT, k_cases[i].rom); snprintf(gold, sizeof gold, "%s/%s", IH_ROOT, k_cases[i].golden);
   snprintf(dig, sizeof dig, "%s/em_case_%s.dig", getenv("TMPDIR") && *getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp", k_cases[i].probe);
   size_t rl = 0, gl = 0;
@@ -106,8 +119,8 @@ static void run_case(unsigned i) {
 
 int main(void) {
   unsigned seen[NCASES] = { 0 };
-  static const EmDevice devs[8] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_PORT, EM_DEV_SFX };
-  for (unsigned d = 0; d < 8; d++) {
+  static const EmDevice devs[9] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_PORT, EM_DEV_SFX, EM_DEV_DSP1 };
+  for (unsigned d = 0; d < 9; d++) {
     const EmModelDev *md = em_model_device(devs[d]);
     for (unsigned i = 0; md && i < md->nrows; i++) {
       const EmRowDef *row = &md->rows[i];

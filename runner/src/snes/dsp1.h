@@ -59,4 +59,25 @@ void dsp1_saveload(Dsp1 *d, struct SaveLoadInfo *sli);
 /* Execution snapshots also restore the master-clock synchronization origin. */
 void dsp1_saveload_clock(Dsp1 *d, struct SaveLoadInfo *sli);
 
+
+/* ── the new core's time (core_dsp1.c, SNESRECOMP_NEW_CORE) ──────────────────────────────────────────────────────────────────────────
+ * NULL in the old core, whose timing path is the leaf's own (budget and fraction in dsp1_sync). With it set the leaf charges nothing: at each point where the processor spends time it
+ * names the KIND of step (shapes/dsp1_cost.h DSP1_K_*), the length comes from `len` (the engine's cost table, by kind) and the step is handed to `step`, which advances the owner's clock;
+ * the owner puts the clocks left until the S-CPU's time in the budget before each run (dsp1_nc_set_credit). The bsnes timing reference runs an instruction whole when the processor's
+ * clock is below the S-CPU's (necdsp.cpp:20-24 main(): exec(); step(1); synchronizeCPU()): the leaf runs instructions while the credit lasts (dsp1_nc_sync). Host state. */
+typedef struct Dsp1StepPred { uint8_t kind; uint16_t clocks; uint16_t count; } Dsp1StepPred;   /* `count` steps of `clocks` */
+enum { DSP1_PRED_MAX = 2 };
+typedef struct Dsp1Time {
+  const uint8_t *len;                                           /* the engine's cost table: len[kind] */
+  void *ctx;
+  void (*step)(void *ctx, unsigned kind, unsigned clocks);      /* a step of the processor (time passing); the owner charges it */
+  void (*insn)(void *ctx, int phase);                           /* 0: a unit starts (an instruction, or a run of idle ones), 1: it ends */
+  void (*decode)(void *ctx, const Dsp1StepPred *steps, int n);  /* before a unit runs: its step list, predicted from the state */
+} Dsp1Time;
+void dsp1_set_time(Dsp1 *d, const Dsp1Time *t);
+void dsp1_nc_set_credit(Dsp1 *d, int64_t clocks);   /* the processor's clocks until the S-CPU's time (ceil), before dsp1_nc_sync */
+int64_t dsp1_nc_credit(const Dsp1 *d);
+void dsp1_nc_sync(Dsp1 *d);                          /* run while the credit lasts: whole instructions (a run of self-jumps whose condition holds is one idle step) */
+int dsp1_nc_ready(const Dsp1 *d);                    /* the instruction-level chip with its firmware (the new core runs no HLE and no chip without a program) */
+
 #endif /* SNES_DSP1_H */

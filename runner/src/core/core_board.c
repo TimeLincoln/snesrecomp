@@ -8,6 +8,7 @@
 #include "core_apu.h"
 #include "core_sa1.h"
 #include "core_gsu.h"
+#include "core_dsp1.h"
 #include "shapes/apu_timing.h"
 
 static int is_system_bank(uint8_t bank) { return bank < 0x40 || (bank >= 0x80 && bank < 0xc0); }
@@ -37,6 +38,8 @@ static int cart_drives(const Cart *cart, uint8_t bank, uint16_t adr) {
     case CART_LOROM: case CART_EXLOROM: return cart_is_lorom_sram_window(bank, adr);
     case CART_EXHIROM: return cart_is_exhirom_sram_window(bank, adr);
     case CART_HIROM: return (bank & 0x7f) < 0x40 && adr >= 0x6000 && adr < 0x8000;   /* cart.c cart_readHirom's window */
+    case CART_DSP1: return cart_is_lorom_sram_window(bank, adr);   /* the DSP-1 LoROM board's SRAM is the usual LoROM window (the register window is the DSP-1 participant's) */
+    case CART_DSP1_HIROM: return cart_is_dsp1_sram_window(cart, bank, adr);   /* the HiROM board's: $20-$3F / $A0-$BF:$6000-$7FFF */
     default: return 0;
   }
 }
@@ -1207,6 +1210,10 @@ static uint8_t board_read(void *ctx, uint32_t a) {
     if (b->dry) { if (!core_gsu_cpu_peek(b->gsu, a, &v)) v = b->mdr; return b->mdr = v; }
     return b->mdr = core_gsu_cpu_read(b->gsu, a, b->mdr, core_gsu_timed(b->gsu, a) ? (b->bus_at ? b->bus_at : sa1_read_clock(b, a)) : 0);
   }
+  if (b->dsp1 && core_dsp1_space(b->dsp1, a)) {   /* the DSP-1 board's register window: the chip at the access's clock (a prediction reads nothing: the register read has side effects) */
+    if (b->dry) return b->mdr;
+    return b->mdr = core_dsp1_cpu_read(b->dsp1, a, b->bus_at ? b->bus_at : sa1_read_clock(b, a));
+  }
   if (is_io(a)) {
     const uint8_t v = io_read(b, (uint16_t)a);
     if (!(xp(b)->io_reads_keep_mdr && (a & 0x40fc00u) == 0x4000u)) b->mdr = v;   /* the execution model's open-bus rule */
@@ -1223,6 +1230,7 @@ static void board_write_k(CoreBoard *b, uint32_t a, uint8_t v, unsigned kind, ui
   if (w >= 0) { wram_put(b, (uint32_t)w, v, kind, src); return; }
   if (b->sa1 && core_sa1_space(a)) { if (!b->dry) core_sa1_cpu_write(b->sa1, a, v, b->bus_at ? b->bus_at : write_clock(b, a)); return; }
   if (b->gsu && core_gsu_space(a)) { if (!b->dry) core_gsu_cpu_write(b->gsu, a, v, core_gsu_timed(b->gsu, a) ? (b->bus_at ? b->bus_at : write_clock(b, a)) : 0); return; }
+  if (b->dsp1 && core_dsp1_space(b->dsp1, a)) { if (!b->dry) core_dsp1_cpu_write(b->dsp1, a, v, b->bus_at ? b->bus_at : write_clock(b, a)); return; }
   if (is_io(a)) { io_write(b, (uint16_t)a, v); return; }
   cart_write(b->cart, (uint8_t)(a >> 16), (uint16_t)a, v);
 }
@@ -1236,6 +1244,7 @@ static bool board_peek(void *ctx, uint32_t a, uint8_t *out) {
   if (w >= 0) { *out = b->wram[w]; return true; }
   if (b->sa1 && core_sa1_space(a)) return core_sa1_cpu_peek(b->sa1, a, out) != 0;
   if (b->gsu && core_gsu_space(a)) return core_gsu_cpu_peek(b->gsu, a, out) != 0;
+  if (b->dsp1 && core_dsp1_space(b->dsp1, a)) return false;   /* a register read has side effects: never peeked */
   if (is_io(a)) {
     if ((a & 0xffffu) >= 0x2100u && (a & 0xffffu) < 0x2140u && (a >> 16 & 0x7fu) < 0x40u) {   /* a PPU register the S-CPU executes from: the value the read returns (open bus where the register has no read path, SLHV $2137 included), without its side effects: the read's latch is the access's, not the peek's */
       if (!b->ppu) return false;
@@ -1253,7 +1262,7 @@ static bool board_peek(void *ctx, uint32_t a, uint8_t *out) {
 
 int core_board_init(CoreBoard *b, int cart_type, const uint8_t *rom, uint32_t rom_size, uint32_t ram_size) {
   memset(b, 0, sizeof *b);
-  if (cart_type != CART_LOROM && cart_type != CART_HIROM && cart_type != CART_EXHIROM && cart_type != CART_EXLOROM && cart_type != CART_SA1 && cart_type != CART_SUPERFX) { core_fail("board: not a plain cartridge map, the SA-1 or the Super FX"); return 0; }
+  if (cart_type != CART_LOROM && cart_type != CART_HIROM && cart_type != CART_EXHIROM && cart_type != CART_EXLOROM && cart_type != CART_SA1 && cart_type != CART_SUPERFX && cart_type != CART_DSP1 && cart_type != CART_DSP1_HIROM) { core_fail("board: not a plain cartridge map, the SA-1, the Super FX or the DSP-1"); return 0; }
   b->cart = cart_init(NULL);
   if (!b->cart) return 0;
   cart_load(b->cart, cart_type, (uint8_t *)rom, (int)rom_size, (int)ram_size);
@@ -1339,6 +1348,7 @@ void core_board_attach_sa1(CoreBoard *b, struct CoreSa1 *w) {
 }
 /* the GSU's line is the same level as the SA-1's (one chip per board): ORed with the H/V IRQ */
 static int gsu_access_cut(void *ctx, uint32_t a24) { CoreBoard *b = ctx; return b->gsu && core_gsu_space(a24) && core_gsu_timed(b->gsu, a24); }
+static int dsp1_access_cut(void *ctx, uint32_t a24) { CoreBoard *b = ctx; return b->dsp1 && core_dsp1_space(b->dsp1, a24); }
 void core_board_attach_gsu(CoreBoard *b, struct CoreGsu *w) {
   b->gsu = w;
   if (w) { w->on_irq = sa1_irq; w->on_irq_ctx = b; }
@@ -1348,10 +1358,11 @@ void core_board_attach_gsu(CoreBoard *b, struct CoreGsu *w) {
  * the SA-1's space needs the S-CPU's step (its clock, and option A's prefix): a merged block is cut before it (CoreScpu.access_cut). Set whichever
  * is attached last. */
 static int sa1_access_cut(void *ctx, uint32_t a24) { (void)ctx; return core_sa1_space(a24) && core_sa1_timed(a24); }
+void core_board_attach_dsp1(CoreBoard *b, struct CoreDsp1 *w) { b->dsp1 = w; attach_cycle_readers(b); }
 static void attach_cycle_readers(CoreBoard *b) {
   if (!b->scpu) return;
   b->scpu->cycles_read = b->sa1 != NULL;
-  b->scpu->access_cut = b->sa1 ? sa1_access_cut : b->gsu ? gsu_access_cut : NULL; b->scpu->access_cut_ctx = b;
+  b->scpu->access_cut = b->sa1 ? sa1_access_cut : b->gsu ? gsu_access_cut : b->dsp1 ? dsp1_access_cut : NULL; b->scpu->access_cut_ctx = b;
 }
 
 /* ---- the board's save block (step 7; bus-wrapper.md save layout), after the S-CPU's own. Its pending events are its state: each is saved as

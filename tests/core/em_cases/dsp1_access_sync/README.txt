@@ -1,0 +1,2 @@
+probe.sfc: built by gen.py (python3 -I gen.py [path of refs/bsnes-probes/tools]). golden.dig: the F lines of fields 1-12 of the bsnes v115 probe build's digest of probe.sfc
+(refs/bsnes-probes/tools/run.sh probe.sfc OUT 12; grep '^F ' OUT/dig.txt). Case of the catch-up at an S-CPU access of the DSP-1's DR / SR (necdsp read() synchronizes the coprocessor to the read's clock). Needs the DSP-1 firmware (SNESRECOMP_DSP1_ROM), not in the repo.
