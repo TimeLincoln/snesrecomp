@@ -84,6 +84,7 @@ typedef struct CoreBoard {
   struct CoreSa1 *sa1;       /* the SA-1 board (CART_SA1): its registers, I-RAM, BW-RAM and ROM through the SA-1 participant (NULL: a plain board) */
   struct CoreGsu *gsu;       /* the Super FX board (CART_SUPERFX): its registers, Game Pak RAM and ROM through the GSU participant (NULL: not that board) */
   struct CoreCx4 *cx4;       /* the Cx4 board (CART_CX4): its data RAM, IO and ROM through the Cx4 participant (NULL: not that board) */
+  struct CoreDsp1 *dsp1;     /* the DSP-1 board (CART_DSP1, CART_DSP1_HIROM): its data and status register window through the DSP-1 participant (NULL: not that board) */
   uint64_t bus_at;           /* a DMA byte's A-bus clock while it is made (0: the S-CPU's access clock) */
   uint8_t chip_irq;          /* the SA-1's S-CPU IRQ line as the S-CPU last consumed it (ORed with the H/V IRQ) */
   uint8_t hdmaen;            /* $420C */
@@ -133,6 +134,8 @@ void core_board_attach_sa1(CoreBoard *b, struct CoreSa1 *w);
 void core_board_attach_gsu(CoreBoard *b, struct CoreGsu *w);
 /* The Cx4 participant (core_cx4.h) of a CART_CX4 board: the same seam. */
 void core_board_attach_cx4(CoreBoard *b, struct CoreCx4 *w);
+/* The DSP-1 participant (core_dsp1.h) of a CART_DSP1 board: its register window; no line to the S-CPU. */
+void core_board_attach_dsp1(CoreBoard *b, struct CoreDsp1 *w);
 void core_board_free(CoreBoard *b);
 /* Watch WRAM writes (above): bits NULL = none. Not state (a load keeps it). */
 void core_board_watch_wram(CoreBoard *b, const uint8_t *bits, CoreWramNotify *fn, void *ctx);

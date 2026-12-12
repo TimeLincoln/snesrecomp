@@ -404,6 +404,7 @@ if(SNESRECOMP_NEW_CORE)
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_sa1.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_gsu.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_cx4.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/core/core_dsp1.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_run.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_video.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_bridge.c

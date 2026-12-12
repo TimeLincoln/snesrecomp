@@ -106,6 +106,8 @@ static const DevEmRule em_scpu_rules_fpga[] = {
     "fpga: the coprocessor's line is taken at the S-CPU's step boundary as the leaf does (held)"),
   EM_RULE_VALUE(SCPU_R_CART_RAM_HEADER, 0, "cart_ram_header",
     "fpga: the cartridge RAM is the loader's size (the header's $FFD8 byte as the loader decodes it; held)"),
+  EM_RULE_VALUE(SCPU_R_IRQ_POWER_TIME, 0, "irq_power_time",
+    "fpga: the compare registers are 0 at power-on (the board's own; held)"),
   EM_RULE_VALUE(SCPU_R_LOROM_LOW_HALF, 1, "lorom_low_half",
     "fpga: the ROM above 2 MiB is read in the lower halves of banks $40-$7D / $C0-$FF as a mirror of the upper half (the leaf's mapping, held)"),
   EM_RULE_ROWS(SCPU_R_JOY, &em_scpu_joy_fpga, 1, sizeof(EmJoyRec), "joy",
@@ -248,6 +250,8 @@ static const DevExecUnit em_apu_unit_fpga = { EM_DEV_APU, "fpga", NULL, em_apu_r
 static const DevExecUnit em_sfx_unit_fpga = EM_STUB_UNIT(EM_DEV_SFX, "fpga", EM_STUB_BORROWED, "bsnes");
 /* Cx4: device work is bsnes-only for now (user decision 2026-12-11): the engine borrows the bsnes unit and cost table until its own rows and tables are completed */
 static const DevExecUnit em_cx4_unit_fpga = EM_STUB_UNIT(EM_DEV_CX4, "fpga", EM_STUB_BORROWED, "bsnes");
+/* DSP-1: device work is bsnes-only for now (user decision 2026-12-11): the engine borrows the bsnes unit and cost table until its own rows and tables are completed */
+static const DevExecUnit em_dsp1_unit_fpga = EM_STUB_UNIT(EM_DEV_DSP1, "fpga", EM_STUB_BORROWED, "bsnes");
 static const DevExecUnit em_sa1_unit_fpga = { EM_DEV_SA1, "fpga", NULL, em_sa1_rules_fpga, sizeof em_sa1_rules_fpga / sizeof em_sa1_rules_fpga[0], NULL, 0, NULL };
 
 
@@ -273,7 +277,7 @@ static const DevExecUnit em_port_unit_fpga = { EM_DEV_PORT, "fpga", NULL, em_por
 static const EmEngine em_engine_fpga = {
   "fpga",
   { [EM_DEV_SCPU] = &em_scpu_unit_fpga, [EM_DEV_DMA] = &em_dma_unit_fpga, [EM_DEV_REFRESH] = &em_refresh_unit_fpga, [EM_DEV_PPU] = &em_ppu_unit_fpga,
-    [EM_DEV_APU] = &em_apu_unit_fpga, [EM_DEV_SA1] = &em_sa1_unit_fpga, [EM_DEV_FX3] = &em_fx3_unit_fpga, [EM_DEV_SFX] = &em_sfx_unit_fpga, [EM_DEV_CX4] = &em_cx4_unit_fpga, [EM_DEV_PORT] = &em_port_unit_fpga },
+    [EM_DEV_APU] = &em_apu_unit_fpga, [EM_DEV_SA1] = &em_sa1_unit_fpga, [EM_DEV_FX3] = &em_fx3_unit_fpga, [EM_DEV_SFX] = &em_sfx_unit_fpga, [EM_DEV_CX4] = &em_cx4_unit_fpga, [EM_DEV_DSP1] = &em_dsp1_unit_fpga, [EM_DEV_PORT] = &em_port_unit_fpga },
   { [EM_DEV_SCPU] = &em_scpu_cost_fpga },
 };
 #endif

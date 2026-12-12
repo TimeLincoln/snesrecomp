@@ -135,6 +135,8 @@ static const DevEmRule em_scpu_rules_bsnes[] = {
     "bsnes v115 heuristics/super-famicom.cpp:490-508 ramSize() = 1024 << min(data[header+0x28] & 15, 8) (0 = none) and expansionRamSize() = the same of data[header+0x0d] when data[header+0x2a] == 0x33 (a GSU board: 32 KiB), "
     "header = $7fb0 / $ffb0 / $407fb0 / $40ffb0; :92-98 manifest: one RAM Save memory each, the board's RAM is the first; the type, chipset and RAM bytes are not consulted otherwise, so a header of $FF in the unused bytes "
     "(hvdma $FFBD with maker $33, hvdma_max all $FF) gives 256 KiB, filled with sram_power; case cart_ram_header; hvdma, hvdma_max"),
+  EM_RULE_VALUE(SCPU_R_IRQ_POWER_TIME, 0x1ff | 0x1ffll << 16, "irq_power_time",
+    "bsnes v115 sfc/cpu/cpu.hpp:149-150 `uint12 htime = 0x1ff + 1 << 2; uint9 vtime = 0x1ff;` (io.cpp:191-200 holds htime as (register + 1) << 2: the register is $1ff, with the V-IRQ never matching line 511 and the H-IRQ never matching the line's 1364 clocks), so an H/V IRQ enabled without a write of $4207-$420A does not occur; case irq_power_time; smk fields 134-135"),
   EM_RULE_VALUE(SCPU_R_LOROM_LOW_HALF, 0, "lorom_low_half",
     "bsnes v115 target-bsnes/resource/system/boards.bml `board: LOROM` / `LOROM-RAM` (selected by heuristics/super-famicom.cpp:253,296-307 for a LoROM header; the `#A` variant only up to 2 MiB): ROM at 00-7d,80-ff:8000-ffff only, so $40-$7D / $C0-$FF:0000-7FFF is unmapped and reads open bus (the ROM above 2 MiB is not mirrored into the lower halves); gate celeste field 1612; inventory SCPU-34"),
   EM_RULE_ROWS(SCPU_R_JOY, &em_scpu_joy_bsnes, 1, sizeof(EmJoyRec), "joy",
@@ -345,6 +347,17 @@ static const DevEmRule em_cx4_rules_bsnes[] = {
     "while it holds the bus a read of 00:ffc0-ffff (Mapping 0: (address & 0xbfffc0) == 0x007fc0) returns the IO register readIO(0x7f40 | address & 0x3f) and any other read the open bus (probe tests/core/em_cases/cx4_busy_rom)"),
 };
 static const DevExecUnit em_cx4_unit_bsnes = { EM_DEV_CX4, "bsnes", NULL, em_cx4_rules_bsnes, sizeof em_cx4_rules_bsnes / sizeof em_cx4_rules_bsnes[0], NULL, 0, NULL };
+static const DevEmRule em_dsp1_rules_bsnes[] = {
+  EM_RULE_VALUE(DSP1_R_CATCHUP_EDGE, DSP1_EDGE_INSN, "dsp1_catchup_edge",
+    "bsnes v115 sfc/coprocessor/necdsp/necdsp.cpp:20-24 NECDSP::main() (exec(); step(1); synchronizeCPU(): the instruction's effects are made, then the clock advances and the S-CPU resumes when clock >= 0) and "
+    "cpu/cpu.cpp:21-25, cpu/timing.cpp:19-33 (the S-CPU resumes the processor while its clock is below zero): an instruction that starts before the S-CPU's synchronization t runs whole, one that starts at or after t is not run "
+    "(probe tests/core/em_cases/dsp1_insn_cut: a command's last input word, then a status poll loop whose start is shifted trial by trial: the poll count at which RQM is seen)"),
+  EM_RULE_VALUE(DSP1_R_ACCESS_SYNC, 1, "dsp1_access_sync",
+    "bsnes v115 sfc/coprocessor/necdsp/necdsp.cpp:30-37 NECDSP::read and :39-46 NECDSP::write call cpu.synchronizeCoprocessors() before the status / data register is read or written (readDR / writeDR / readSR, "
+    "processor/upd96050/memory.cpp:1-43): the access sees the processor brought to its own clock, and its effect (RQM, DRS, DR) is in place for the instructions the processor starts after it "
+    "(probe tests/core/em_cases/dsp1_access_sync: a command's input words written at shifted phases, the answer read back)"),
+};
+static const DevExecUnit em_dsp1_unit_bsnes = { EM_DEV_DSP1, "bsnes", NULL, em_dsp1_rules_bsnes, sizeof em_dsp1_rules_bsnes / sizeof em_dsp1_rules_bsnes[0], NULL, 0, NULL };
 static const DevExecUnit em_sfx_unit_bsnes = { EM_DEV_SFX, "bsnes", NULL, em_sfx_rules_bsnes, sizeof em_sfx_rules_bsnes / sizeof em_sfx_rules_bsnes[0], NULL, 0, NULL };
 static const DevExecUnit em_sa1_unit_bsnes = { EM_DEV_SA1, "bsnes", NULL, em_sa1_rules_bsnes, sizeof em_sa1_rules_bsnes / sizeof em_sa1_rules_bsnes[0], NULL, 0, NULL };
 
@@ -371,7 +384,7 @@ static const DevExecUnit em_port_unit_bsnes = { EM_DEV_PORT, "bsnes", NULL, em_p
 static const EmEngine em_engine_bsnes = {
   "bsnes",
   { [EM_DEV_SCPU] = &em_scpu_unit_bsnes, [EM_DEV_DMA] = &em_dma_unit_bsnes, [EM_DEV_REFRESH] = &em_refresh_unit_bsnes, [EM_DEV_PPU] = &em_ppu_unit_bsnes,
-    [EM_DEV_APU] = &em_apu_unit_bsnes, [EM_DEV_SA1] = &em_sa1_unit_bsnes, [EM_DEV_FX3] = &em_fx3_unit_bsnes, [EM_DEV_SFX] = &em_sfx_unit_bsnes, [EM_DEV_CX4] = &em_cx4_unit_bsnes, [EM_DEV_PORT] = &em_port_unit_bsnes },
+    [EM_DEV_APU] = &em_apu_unit_bsnes, [EM_DEV_SA1] = &em_sa1_unit_bsnes, [EM_DEV_FX3] = &em_fx3_unit_bsnes, [EM_DEV_SFX] = &em_sfx_unit_bsnes, [EM_DEV_CX4] = &em_cx4_unit_bsnes, [EM_DEV_DSP1] = &em_dsp1_unit_bsnes, [EM_DEV_PORT] = &em_port_unit_bsnes },
   { [EM_DEV_SCPU] = &em_scpu_cost_bsnes },
 };
 #endif

@@ -16,6 +16,7 @@
 #include "core_sa1.h"
 #include "core_gsu.h"
 #include "core_cx4.h"
+#include "core_dsp1.h"
 #include "core_sched.h"
 #include "core_save.h"
 #include "core_reftrace.h"
@@ -60,6 +61,7 @@ typedef struct RunCtx {
   CoreRefTrace *rt;   /* the reference trace (core_reftrace.h), NULL off */
   CoreGsu *g; CoreCursor *gc;   /* the Super FX board's participant and its log's cursor (NULL: not that board) */
   CoreCx4 *x4; CoreCursor *x4c;   /* the Cx4 board's participant and its log's cursor (NULL: not that board) */
+  CoreDsp1 *dp; CoreCursor *dpc;   /* the DSP-1 board's participant and its log's cursor (NULL: not that board) */
 } RunCtx;
 
 static FILE *dump_of(const RunCtx *k) { return k->o->dump && k->o->dump_field == k->r->frames + 1 ? k->o->dump : NULL; }
@@ -91,7 +93,8 @@ static void field_end(RunCtx *k) {
   CoreLinkAck ack; core_link_catch_up(&k->a->link, &k->a->part, now, &ack);
   if (k->w) { core_sa1_bring(k->w, now); drop_all(k->wc, &k->w->log); }
   if (k->g) { core_gsu_bring(k->g, now); drop_all(k->gc, &k->g->log); }
-  if (k->x4) { core_cx4_bring(k->x4, now); drop_all(k->x4c, &k->x4->log); }   /* the S-CPU's log fed and released every field */
+  if (k->x4) { core_cx4_bring(k->x4, now); drop_all(k->x4c, &k->x4->log); }
+  if (k->dp) { core_dsp1_bring(k->dp, now); drop_all(k->dpc, &k->dp->log); }   /* the S-CPU's log fed and released every field */
   drain(k->cc, &k->c->log, r, k->want_head, NULL); drop_all(k->pc, &k->p->log); drop_all(k->ac, &k->a->log);
   if (k->rt) ref_field(k, now);
   if (k->o->trace) fprintf(k->o->trace, "field %u entries %llu log %016llx wram %016llx\n", r->frames, (unsigned long long)r->log_entries,
@@ -153,7 +156,7 @@ static int load_cart(const uint8_t *rom, size_t len, CoreRunResult *r, uint8_t *
   else if (len > 0x7fffffff || !snes_loadRom(s, rom, (int)len)) snprintf(r->fail, sizeof r->fail, "the loader refused the ROM");
   else {
     const int t = s->cart->type;
-    if (t != CART_LOROM && t != CART_HIROM && t != CART_EXHIROM && t != CART_EXLOROM && t != CART_SA1 && t != CART_SUPERFX && t != CART_CX4) snprintf(r->fail, sizeof r->fail, "not a plain, SA-1, Super FX or Cx4 board (cartridge type %d)", t);
+    if (t != CART_LOROM && t != CART_HIROM && t != CART_EXHIROM && t != CART_EXLOROM && t != CART_SA1 && t != CART_SUPERFX && t != CART_CX4 && t != CART_DSP1 && t != CART_DSP1_HIROM) snprintf(r->fail, sizeof r->fail, "not a plain, SA-1, Super FX, Cx4 or DSP-1 board (cartridge type %d)", t);
     else if (!(*img = malloc(s->cart->romSize))) snprintf(r->fail, sizeof r->fail, "out of memory");
     else { memcpy(*img, s->cart->rom, s->cart->romSize); *img_size = s->cart->romSize; r->cart_type = t; r->ram_size = s->cart->ramSize; ok = 1; }
   }
@@ -171,7 +174,8 @@ struct CoreRunSession {
   CoreSa1 *w;                       /* the SA-1 participant (CART_SA1), else NULL */
   CoreGsu *g;                       /* the GSU participant (CART_SUPERFX), else NULL */
   CoreCx4 *x4;                      /* the Cx4 participant (CART_CX4), else NULL */
-  CoreCursor cc, pc, ac, wc, gc, x4c; RunCtx k;
+  CoreDsp1 *dp;                     /* the DSP-1 participant (CART_DSP1, CART_DSP1_HIROM), else NULL */
+  CoreCursor cc, pc, ac, wc, gc, x4c, dpc; RunCtx k;
   const ShapeModel *m;              /* the timing model of the run's pair */
   CoreCapture *cap;                 /* NULL: off (o->capture unset) */
   uint8_t *cap_rom; size_t cap_len; /* with the capture: the ROM as given (its file names it), kept until close */
@@ -199,6 +203,7 @@ static void session_drop(CoreRunSession *ss) {
     if (ss->w) core_cursor_detach(&ss->wc);
     if (ss->g) core_cursor_detach(&ss->gc);
     if (ss->x4) core_cursor_detach(&ss->x4c);
+    if (ss->dp) core_cursor_detach(&ss->dpc);
     ss->attached = 0;
   }
   if (k->x) {
@@ -209,12 +214,13 @@ static void session_drop(CoreRunSession *ss) {
   if (ss->w) { core_sa1_free(ss->w); free(ss->w); }
   if (ss->g) { core_gsu_free(ss->g); free(ss->g); }
   if (ss->x4) { core_cx4_free(ss->x4); free(ss->x4); }
+  if (ss->dp) { core_dsp1_free(ss->dp); free(ss->dp); }
   if (ss->a && ss->a->apu) core_apu_free(ss->a);
   if (ss->p && ss->p->ppu) core_ppu_free(ss->p);
   if (ss->c && ss->c->cpu) core_scpu_free(ss->c);
   if (ss->b) core_board_free(ss->b);
   free(ss->a); free(ss->p); free(ss->c); free(ss->b); free(ss->s);
-  ss->w = NULL; ss->g = NULL; ss->x4 = NULL; ss->a = NULL; ss->p = NULL; ss->c = NULL; ss->b = NULL; ss->s = NULL;
+  ss->w = NULL; ss->g = NULL; ss->x4 = NULL; ss->dp = NULL; ss->a = NULL; ss->p = NULL; ss->c = NULL; ss->b = NULL; ss->s = NULL;
 }
 static void session_free(CoreRunSession *ss) {
   core_set_fail_handler(NULL);
@@ -243,7 +249,8 @@ static int session_build(CoreRunSession *ss, const ShapeModel *bm, const ShapeMo
   CoreSa1 *w = ss->w = r->cart_type == CART_SA1 ? calloc(1, sizeof *w) : NULL;
   CoreGsu *g = ss->g = r->cart_type == CART_SUPERFX ? calloc(1, sizeof *g) : NULL;
   CoreCx4 *x4 = ss->x4 = r->cart_type == CART_CX4 ? calloc(1, sizeof *x4) : NULL;
-  if (!b || !c || !p || !a || !s || (r->cart_type == CART_SA1 && !w) || (r->cart_type == CART_SUPERFX && !g) || (r->cart_type == CART_CX4 && !x4)) { snprintf(r->fail, sizeof r->fail, "out of memory"); return 0; }
+  CoreDsp1 *dp = ss->dp = r->cart_type == CART_DSP1 || r->cart_type == CART_DSP1_HIROM ? calloc(1, sizeof *dp) : NULL;
+  if (!b || !c || !p || !a || !s || (r->cart_type == CART_SA1 && !w) || (r->cart_type == CART_SUPERFX && !g) || (r->cart_type == CART_CX4 && !x4) || ((r->cart_type == CART_DSP1 || r->cart_type == CART_DSP1_HIROM) && !dp)) { snprintf(r->fail, sizeof r->fail, "out of memory"); return 0; }
   /* the board's leaves that pick a behavior variant when they are created (the SA-1's interp816, as the S-CPU's: core_scpu.c interp_for) take the
    * run's behavior model: the axis switch set for the board's creation and restored after it */
   const ShapeModel *be = bm ? bm : o->model ? tm : shape_behavior_current();
@@ -261,7 +268,8 @@ static int session_build(CoreRunSession *ss, const ShapeModel *bm, const ShapeMo
   if (!scpu_ok || !core_ppu_init(p, tm) || !core_apu_init_pair(a, (DevRef)shape_ref_parse(tm->name, SHAPE_REF_BSNES), (DevRef)shape_ref_parse(be->name, SHAPE_REF_BSNES))
       || (w && !core_sa1_init_pair(w, b->cart->sa1, &c->log, shape65_behavior(c->table), tm))
       || (g && !core_gsu_init(g, b->cart->superfx, (DevRef)shape_ref_parse(tm->name, SHAPE_REF_BSNES), (DevRef)shape_ref_parse(be->name, SHAPE_REF_BSNES)))
-      || (x4 && !core_cx4_init(x4, b->cart->cx4, (DevRef)shape_ref_parse(tm->name, SHAPE_REF_BSNES), (DevRef)shape_ref_parse(be->name, SHAPE_REF_BSNES)))) {
+      || (x4 && !core_cx4_init(x4, b->cart->cx4, (DevRef)shape_ref_parse(tm->name, SHAPE_REF_BSNES), (DevRef)shape_ref_parse(be->name, SHAPE_REF_BSNES)))
+      || (dp && !core_dsp1_init(dp, b->cart->dsp1, b->cart, (DevRef)shape_ref_parse(tm->name, SHAPE_REF_BSNES), (DevRef)shape_ref_parse(be->name, SHAPE_REF_BSNES)))) {
     snprintf(r->fail, sizeof r->fail, "the board could not be built%s%s", s_failed ? ": " : "", s_fail);
     return 0;
   }
@@ -274,6 +282,7 @@ static int session_build(CoreRunSession *ss, const ShapeModel *bm, const ShapeMo
   if (w) { core_sched_add_linked(s, &w->part, &w->log, &w->link); core_sa1_attach_sched(w, s); core_board_attach_sa1(b, w); }
   if (g) { core_sched_add_linked(s, &g->part, &g->log, &g->link); core_gsu_attach_sched(g, s); core_board_attach_gsu(b, g); }
   if (x4) { core_sched_add_linked(s, &x4->part, &x4->log, &x4->link); core_cx4_attach_sched(x4, s); core_board_attach_cx4(b, x4); }
+  if (dp) { core_sched_add(s, &dp->part, &dp->log); core_board_attach_dsp1(b, dp); }
   core_board_attach_scpu(b, c); core_board_attach_ppu(b, p); core_board_attach_apu(b, a); core_board_attach_sched(b, s);
   if (ss->video) {
     if (ss->rt) core_video_on_field(ss->video, ref_on_field, ss);   /* the trace's picture, then the host's callback */
@@ -286,9 +295,10 @@ static int session_build(CoreRunSession *ss, const ShapeModel *bm, const ShapeMo
   if (w) core_cursor_attach(&ss->wc, &w->log);
   if (g) core_cursor_attach(&ss->gc, &g->log);
   if (x4) core_cursor_attach(&ss->x4c, &x4->log);
+  if (dp) core_cursor_attach(&ss->dpc, &dp->log);
   if (ss->rt) core_reftrace_attach(ss->rt, &c->log);   /* its own cursor on the S-CPU's log: the C records */
   ss->attached = 1;
-  ss->k = (RunCtx){ o, r, b, c, p, a, NULL, s, &ss->cc, &ss->pc, &ss->ac, o->log_head < CORE_RUN_MAX_HEAD ? o->log_head : CORE_RUN_MAX_HEAD, w, w ? &ss->wc : NULL, 0, 0, NULL, ss->rt, g, g ? &ss->gc : NULL, x4, x4 ? &ss->x4c : NULL };
+  ss->k = (RunCtx){ o, r, b, c, p, a, NULL, s, &ss->cc, &ss->pc, &ss->ac, o->log_head < CORE_RUN_MAX_HEAD ? o->log_head : CORE_RUN_MAX_HEAD, w, w ? &ss->wc : NULL, 0, 0, NULL, ss->rt, g, g ? &ss->gc : NULL, x4, x4 ? &ss->x4c : NULL, dp, dp ? &ss->dpc : NULL };
   RunCtx *k = &ss->k;
   step_end(k);
   char why[600];
@@ -328,9 +338,9 @@ CoreRunSession *core_run_open(const uint8_t *rom, size_t len, const CoreRunOpts 
   if (!load_cart(rom, len, r, &img, &img_size)) return NULL;
   {   /* a device the execution model declares unsupported (dev_spec.h EmStub) is refused at open, for the devices this run has */
     const ShapeModel *xm = bm ? bm : m;
-    const EmDevice used[8] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_SFX, EM_DEV_CX4 };
-    for (unsigned i = 0; i < 8u; i++) {
-      if ((i == 5 && r->cart_type != CART_SA1) || (i == 6 && r->cart_type != CART_SUPERFX) || (i == 7 && r->cart_type != CART_CX4)) continue;
+    const EmDevice used[9] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_SFX, EM_DEV_CX4, EM_DEV_DSP1 };
+    for (unsigned i = 0; i < 9u; i++) {
+      if ((i == 5 && r->cart_type != CART_SA1) || (i == 6 && r->cart_type != CART_SUPERFX) || (i == 7 && r->cart_type != CART_CX4) || (i == 8 && r->cart_type != CART_DSP1 && r->cart_type != CART_DSP1_HIROM)) continue;
       const DevExecUnit *u = em_exec_unit(used[i], xm);
       if (u && u->stub == EM_STUB_UNSUPPORTED) { snprintf(r->fail, sizeof r->fail, "execution model %s does not support the %s device", xm->name, em_device_name(used[i])); free(img); return NULL; }
     }
@@ -490,6 +500,7 @@ uint8_t *core_run_cart_ram(CoreRunSession *ss, uint32_t *size) {
   if (!s_failed && ss->w) core_sa1_bring(ss->w, core_log_clock(&ss->c->log));
   if (!s_failed && ss->g) core_gsu_bring(ss->g, core_log_clock(&ss->c->log));
   if (!s_failed && ss->x4) core_cx4_bring(ss->x4, core_log_clock(&ss->c->log));   /* BW-RAM writes the SA-1 still owes */
+  if (!s_failed && ss->dp) core_dsp1_bring(ss->dp, core_log_clock(&ss->c->log));   /* BW-RAM writes the SA-1 still owes */
   if (!cart || !cart->ram || cart->ramSize <= 0) { if (size) *size = 0; return NULL; }
   if (size) *size = (uint32_t)cart->ramSize;
   return cart->ram;
@@ -527,6 +538,7 @@ void core_run_close(CoreRunSession *ss) {
   if (w) core_cursor_detach(&ss->wc);
   if (ss->g) core_cursor_detach(&ss->gc);
   if (ss->x4) core_cursor_detach(&ss->x4c);
+  if (ss->dp) core_cursor_detach(&ss->dpc);
   ss->attached = 0;
   r->clock = end; r->pc = ((uint32_t)c->cpu->k << 16) | c->cpu->pc;
   if (w) { r->sa1_instructions = sa1_instructions_executed(w->sa1); r->sa1_clock = core_sa1_clock(w); r->sa1_catch_ups = w->catch_ups; r->sa1_accesses = w->accesses; r->sa1_writes_early = w->writes_early; }
@@ -591,7 +603,7 @@ void core_run_unload_module(void *handle) {
 #endif
 }
 
-static const char *map_name(int t) { return t == CART_LOROM ? "LoROM" : t == CART_HIROM ? "HiROM" : t == CART_EXHIROM ? "ExHiROM" : t == CART_EXLOROM ? "ExLoROM" : t == CART_SA1 ? "SA-1" : t == CART_SUPERFX ? "Super FX" : t == CART_CX4 ? "Cx4" : "?"; }
+static const char *map_name(int t) { return t == CART_LOROM ? "LoROM" : t == CART_HIROM ? "HiROM" : t == CART_EXHIROM ? "ExHiROM" : t == CART_EXLOROM ? "ExLoROM" : t == CART_SA1 ? "SA-1" : t == CART_SUPERFX ? "Super FX" : t == CART_CX4 ? "Cx4" : t == CART_DSP1 ? "LoROM+DSP" : t == CART_DSP1_HIROM ? "HiROM+DSP" : "?"; }
 static unsigned env_uint(const char *name, unsigned dflt) { const char *v = getenv(name); return v && *v ? (unsigned)strtoul(v, NULL, 10) : dflt; }
 
 int core_run_main(int argc, char **argv, FILE *out) {
@@ -666,7 +678,7 @@ int core_run_main(int argc, char **argv, FILE *out) {
     fprintf(out, "core run: %ld bytes, %s, SRAM %u, execution model %s, cost model %s, interpreter %s, S-CPU unit %016llx, S-CPU cost table %016llx\n", n, map_name(r->cart_type), (unsigned)r->ram_size, r->behavior, r->timing, r->interp,
             (unsigned long long)em_unit_hash(em_exec_unit(EM_DEV_SCPU, bm)), (unsigned long long)em_cost_hash(em_cost_table(EM_DEV_SCPU, tm)));
     for (unsigned d = 0; bm && d < EM_DEV_COUNT; d++) {   /* a device this run has that the execution model borrows (dev_spec.h EmStub): marked and named */
-      if (d == EM_DEV_FX3 || (d == EM_DEV_SA1 && r->cart_type != CART_SA1) || (d == EM_DEV_SFX && r->cart_type != CART_SUPERFX) || (d == EM_DEV_CX4 && r->cart_type != CART_CX4)) continue;   /* boards without these devices */
+      if (d == EM_DEV_FX3 || (d == EM_DEV_SA1 && r->cart_type != CART_SA1) || (d == EM_DEV_SFX && r->cart_type != CART_SUPERFX) || (d == EM_DEV_CX4 && r->cart_type != CART_CX4) || (d == EM_DEV_DSP1 && r->cart_type != CART_DSP1 && r->cart_type != CART_DSP1_HIROM)) continue;   /* boards without these devices */
       const DevExecUnit *u = em_exec_unit((EmDevice)d, bm);
       if (u && u->stub == EM_STUB_BORROWED) fprintf(out, "core run: device %s borrowed from the %s execution model (execution model %s has none of its own)\n", em_device_name((EmDevice)d), u->stub_from, r->behavior);
     }

@@ -132,6 +132,8 @@ typedef struct ShapeScpuPoints {
   uint8_t chip_irq_at_sync; const char *chip_irq_at_sync_source;
   /* the cartridge RAM of a plain board is sized by the header's RAM-size nibbles as bsnes's heuristics read them (super-famicom.cpp ramSize() / expansionRamSize()); 0 = the loader's size */
   uint8_t cart_ram_header; const char *cart_ram_header_source;
+  /* $4207-$420A at power-on: htime, vtime (9 bits each) */
+  uint16_t power_htime, power_vtime; const char *power_irq_time_source;
   /* inidisp_oam_reset: a $2100 write (CPU or DMA) on line vdisp while the old value has force blank resets the OAM address to its base; 0: no reset */
   uint8_t inidisp_oam_reset; const char *inidisp_oam_reset_source;
   /* an H-IRQ whose match falls past the end of the 1360-clock line (HTIME 339): matched on line irq_short_end_line (the next) at its start +
