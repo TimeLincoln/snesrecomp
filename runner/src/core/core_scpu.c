@@ -724,6 +724,9 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   c->rec.n = 0; c->nacc = 0; c->npred = 0;
   const int wanted_before = cpu->irqWanted || cpu->nmiWanted;
   const int irq_open = !cpu->i;   /* the I flag the instruction starts with decides (SEI/CLI: bsnes samples before the flag changes) */
+  /* irq_after_nmi (execution model): an NMI entry chosen at a poll where an IRQ was wanted and open too (I as the poll had it: interp816_irqOpen) leaves that IRQ pending
+   * (bsnes: the independent irqPending latch survives interrupt()), to be entered at the handler's first slot with I set by the entry; decided here, before the entry runs */
+  const int irq_after_nmi = ((key >> 11) & 7) == S65_CLS_NMI && cpu->irqWanted && shape_model_scpu(shape65_behavior(c->table))->irq_after_nmi && interp816_irqOpen(cpu);
   if (c->prefix) { core_fail("S-CPU: a published prefix was left by the step before"); c->prefix = 0; }
   core_scpu_step_begin(c, s, key, extras);
   interp816_runOpcode(cpu);
@@ -756,6 +759,7 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   const uint64_t end = core_scpu_publish(s, m, c);
   const size_t first = c->step_first > c->log.first_seq ? (size_t)(c->step_first - c->log.first_seq) : 0;   /* the step's entries, its prefix's included */
   core_scpu_irq_sample_start(c, key, irq_open, ((uint32_t)cpu->k << 16) | cpu->pc);   /* an IRQ the publication raised at the unit's end: decided by the I flag the instruction started with */
+  if (irq_after_nmi && cpu->irqWanted) cpu->irqSample = (1u << 24) | (((uint32_t)cpu->k << 16) | cpu->pc);   /* open at the handler's first slot (the sample slot of interp816_irqOpen): the IRQ entry follows */
   c->cycles += c->rec.n;
   if (CORE_CHECK && c->nacc) check_access_clocks(c, first);
   if (CORE_CHECK) for (unsigned i = 0; i < c->npred; i++) if (!c->pred[i].placed && c->pred[i].edge != qm_unit_end(&c->unit.insn.unit)) core_fail("S-CPU: a halt predicted for an access is not placed in its unit");   /* one at the unit's end (before the last write's access) is placed by the scheduler after it */

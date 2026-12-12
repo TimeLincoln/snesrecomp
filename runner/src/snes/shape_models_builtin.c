@@ -137,6 +137,8 @@ static void beh_fill_model(ShapeModel *m, BehView *v) {
   U8(sc, SCPU_R_LOROM_LOW_HALF, lorom_low_half);
   U8(sc, SCPU_R_CHIP_IRQ_AT_SYNC, chip_irq_at_sync);
   U8(sc, SCPU_R_CART_RAM_HEADER, cart_ram_header);
+  r = beh_rule(sc, SCPU_R_IRQ_AFTER_NMI);   /* a tombstone (fpga, mesence: no such rule) is the entry's own decision: 0 */
+  x->irq_after_nmi = r->kind == EM_RK_VALUE ? (uint8_t)r->value : 0; SRC(irq_after_nmi);
   VAL(sc, SCPU_R_IRQ_POWER_TIME); x->power_htime = (uint16_t)(r->value & 0x1ff); x->power_vtime = (uint16_t)((r->value >> 16) & 0x1ff); SRC(power_irq_time);
   VAL(sc, SCPU_R_IRQ_SHORT_END); x->irq_short_end_due = (int16_t)r->value; x->irq_short_end_line = (uint16_t)(r->value >> 16); SRC(irq_short_end);
   U8(sc, SCPU_R_SRAM_POWER, sram_power);

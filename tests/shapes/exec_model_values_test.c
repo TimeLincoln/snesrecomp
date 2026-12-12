@@ -84,6 +84,10 @@ static long field(const char *model, const char *f) {
     if (!strcmp(f, "joy.serial")) return j->serial;
     return -999;
   }
+  if (!strcmp(f, "irq_after_nmi")) {   /* fpga and mesence have no such rule (a tombstone): the entry decides an IRQ with I at the entry, 0 */
+    const DevEmRule *r = unit_rule(model, EM_DEV_SCPU, SCPU_R_IRQ_AFTER_NMI);
+    return r && r->kind == EM_RK_VALUE ? (long)r->value : 0;
+  }
   /* the scalar rows: field -> (device, row id, byte shift, width in bytes, signed) */
   static const struct { const char *name; EmDevice dev; uint32_t id; unsigned shift, bytes; int sign; } sc[] = {
     { "nmi_seen", EM_DEV_SCPU, SCPU_R_NMI_SEEN, 0, 2, 1 },
@@ -202,6 +206,7 @@ static const Row k_bsnes[] = {
   { "pad_dpad_exclusive", 1, "sfc/controller/gamepad/gamepad.cpp:11-30 Gamepad::data(): up & !down, down & !up, left & !right, right & !left (the D-pad physically prevents opposite directions); case pad_dpad (probe + input script + golden); gate fzero field 1868" },
   { "chip_irq_at_sync", 1, "cpu/timing.cpp:19-83 (step<N,1> synchronizes the coprocessors in a read before the access and in a write; an idle step does not), sa1/sa1.cpp:88-90 SA1::step + sa1/memory.cpp:65-73 write() (step() then writeIOSA1: a write ending at the synchronization time is made after it), sa1/io.cpp:115-124 ($2209: cpu.irq(1)), cpu/irq.cpp:90-95 lastCycle() before the last cycle's bus step: the poll sees an SA-1 write that ended strictly before the last synchronization; case sa1_line_sync (probe + golden); gate ooooo field 1973; inventory SCPU-29" },
   { "cart_ram_header", 1, "heuristics/super-famicom.cpp:490-508 ramSize() = 1024 << min(data[header+0x28] & 15, 8), expansionRamSize() = the same of data[header+0x0d] when data[header+0x2a] == 0x33; :92-98 manifest (RAM Save memories); case cart_ram_header (probe + golden); hvdma, hvdma_max" },
+  { "irq_after_nmi", 1, "sfc/cpu/irq.cpp:89-94 lastCycle() latches nmiPending and irqPending independently (irqTest = !r.p.i at the poll), cpu/cpu.cpp:37-50 main() takes the NMI entry then the IRQ entry (irqPending is not cleared by interrupt()); case irq_after_nmi (probe q_3000, field 11)" },
   { "lorom_low_half", 0, "target-bsnes/resource/system/boards.bml `board: LOROM` / `LOROM-RAM`: ROM at 00-7d,80-ff:8000-ffff only (the `#A` variant, which maps 00-3f,80-bf, only up to 2 MiB; heuristics/super-famicom.cpp:296-307), so the lower halves of banks $40-$7D / $C0-$FF read open bus; case lorom_low_half (probe + golden); gate celeste field 1612; inventory SCPU-34" },
   { "halt_age_from_due", 1, "cpu/timing.cpp:76-85 (hdmaPending at the step end where hcounter >= hdmaPosition) and :161-193 dmaEdge (dmaActive at the next cycle start, the DMA at the one after): the S-CPU's cycle sequence alone, nothing of how a coprocessor synchronization splits an instruction's publication; case halt_age_prefix (probe + golden); gate ooooo field 239; inventory SCPU-07 / SA1-14" },
   { "timeup_withdraws_sampled", 0, "cpu/irq.cpp:89-94 lastCycle() (called before the last cycle's access) latches irqTransition into irqPending; cpu/io.cpp:34 + irq.cpp:63-68 timeup() of that cycle's read clears irqLine / irqTransition afterwards: the interrupt is still taken; case irq_read_sampled; gate irq.smc / blobs_irq field 6; inventory SCPU-07" },
@@ -282,6 +287,7 @@ static const Row k_mesence[] = {
   { "halt_age_from_due", 0, HELD " (the age counts from the end of the published prefix)" },
   { "pad_dpad_exclusive", 0, HELD " (opposite directions both read as pressed)" },
   { "cart_ram_header", 0, HELD " (the cartridge RAM is the loader's size, from $FFD8 as the loader decodes it)" },
+  { "irq_after_nmi", 0, HELD " (no such rule: the entry decides an IRQ with the I flag at the entry; case irq_after_nmi)" },
   { "lorom_low_half", 1, HELD " (the ROM above 2 MiB is read in the lower halves of banks $40-$7D / $C0-$FF; inventory SCPU-34)" },
   { "chip_irq_at_sync", 0, HELD " (the coprocessor line is taken at the S-CPU step boundary; inventory SCPU-29)" },
   { "halt_after_sample.dma", 0, HELD " (inventory SCPU-31: MesenCE locks the start instead)" },
@@ -355,6 +361,7 @@ static const Row k_fpga[] = {
   { "halt_age_from_due", 0, HELD " (the age counts from the end of the published prefix)" },
   { "pad_dpad_exclusive", 0, HELD " (opposite directions both read as pressed)" },
   { "cart_ram_header", 0, HELD " (the cartridge RAM is the loader's size, from $FFD8 as the loader decodes it)" },
+  { "irq_after_nmi", 0, HELD " (no such rule: the entry decides an IRQ with the I flag at the entry; case irq_after_nmi)" },
   { "lorom_low_half", 1, HELD " (the ROM above 2 MiB is read in the lower halves of banks $40-$7D / $C0-$FF; inventory SCPU-34)" },
   { "chip_irq_at_sync", 0, HELD " (the coprocessor line is taken at the S-CPU step boundary; inventory SCPU-29)" },
   { "halt_after_sample.dma", 0, HELD " (inventory SCPU-31: MesenCE locks the start instead)" },

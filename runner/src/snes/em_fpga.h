@@ -108,6 +108,8 @@ static const DevEmRule em_scpu_rules_fpga[] = {
     "fpga: the cartridge RAM is the loader's size (the header's $FFD8 byte as the loader decodes it; held)"),
   EM_RULE_VALUE(SCPU_R_IRQ_POWER_TIME, 0, "irq_power_time",
     "fpga: the compare registers are 0 at power-on (the board's own; held)"),
+  EM_SCPU_NONE(SCPU_R_IRQ_AFTER_NMI, "irq_after_nmi: none",
+    "fpga: no such rule; the entry decides an IRQ with the I flag at the entry (the NMI entry sets I, so the IRQ waits for the handler's RTI; the previous behavior, held)"),
   EM_RULE_VALUE(SCPU_R_LOROM_LOW_HALF, 1, "lorom_low_half",
     "fpga: the ROM above 2 MiB is read in the lower halves of banks $40-$7D / $C0-$FF as a mirror of the upper half (the leaf's mapping, held)"),
   EM_RULE_ROWS(SCPU_R_JOY, &em_scpu_joy_fpga, 1, sizeof(EmJoyRec), "joy",
