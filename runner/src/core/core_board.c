@@ -511,7 +511,8 @@ static uint64_t dma_member(CoreBoard *b, CoreDmaHalt *d, QmSink *sink, uint64_t 
   dma_seek(u, setup);
   QmEventSource src = { b, halts_peek, halts_take, NULL, NULL };
   b->dma_run = u;
-  u->dma.unit.end_lands = s->native.landing.end_lands[DMA_LK_REFRESH] ? QM_EVENT_BIT(QM_EVENT_HALT_REFRESH) : 0u;
+  /* the end landing needs a refresh that is its own step after the tail; a cost model that rounds the tail over the refresh (refresh_in_resume_rounding) counts it into the tail instead */
+  u->dma.unit.end_lands = s->native.landing.end_lands[DMA_LK_REFRESH] && !s->refresh_in_resume_rounding ? QM_EVENT_BIT(QM_EVENT_HALT_REFRESH) : 0u;
   qm_publish_segmented(&u->dma.unit, sink, &src);
   b->dma_run = NULL;
   const uint64_t end = qm_unit_end(&u->dma.unit);
