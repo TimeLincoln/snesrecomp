@@ -38,6 +38,7 @@ typedef struct CoreScpu {
   CoreBus bus;
   const ShapeModel *model;
   const Shape65Table *table;
+  Shape65EdgeCache *ecache;                  /* shape65_edges_cached: the unit edges memoized by (entry, cycle lengths); flushed when the table changes */
   uint32_t prev_cycle_len;                   /* clocks of the last bus cycle published (0 unknown): edge rows of start-relative checks use it */
   int fast;                                  /* MEMSEL: fast banks run at their fast speed */
   uint32_t last_pc24;                        /* PB:PC of the last instruction run (debug/trace) */

@@ -102,6 +102,7 @@ static int scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *bm, cons
    * pointer from here on: no per-step cost */
   c->table = em_cache_scpu(em_cache_for(bm, c->model));
   if (!c->table) return 0;
+  c->ecache = shape65_edge_cache_new();
   c->wai_cycles = (uint8_t)em_scpu_replace_len(em_exec_unit(EM_DEV_SCPU, bm), 0xcb); c->stp_cycles = (uint8_t)em_scpu_replace_len(em_exec_unit(EM_DEV_SCPU, bm), 0xdb);
   if (resolved) {   /* the resolved pair (the runner's path): the source attribution summary into the run log, once per process (spec 6.2h) */
     static int logged;
@@ -138,7 +139,7 @@ static int scpu_init(CoreScpu *c, const CoreBus *bus, const ShapeModel *bm, cons
   c->unit_bound = CORE_SCPU_MAX_CYCLES * slowest;
   return 1;
 }
-void core_scpu_free(CoreScpu *c) { interp816_free(c->cpu); core_log_free(&c->log); c->cpu = NULL; }
+void core_scpu_free(CoreScpu *c) { shape65_edge_cache_free(c->ecache); c->ecache = NULL; interp816_free(c->cpu); core_log_free(&c->log); c->cpu = NULL; }
 void core_scpu_set_pc(CoreScpu *c, uint32_t pc24) { c->cpu->k = (uint8_t)(pc24 >> 16); c->cpu->pc = (uint16_t)pc24; }
 
 /* The unit of one execution: cycle lengths from the timing model's bus rows, edges from the 65816 table's cut rules over these cycles.
@@ -176,7 +177,7 @@ int core_scpu_make_unit_speeds(CoreScpu *c, uint32_t key, unsigned extras, const
   }
   u->ncyc = n; u->owner = c;
   uint32_t shape_len = 0;
-  u->nedge = shape65_edges_at(c->table, key, extras, len, u->edge, CORE_SCPU_MAX_EDGES, &shape_len);
+  u->nedge = shape65_edges_cached(c->ecache, c->table, key, extras, len, u->edge, CORE_SCPU_MAX_EDGES, &shape_len);
   if (u->nedge == ~0u || shape_len != total) { core_fail("S-CPU: edge expansion failed"); return 0; }
   qm_unit_init(&u->insn.unit, &s_insn_ops, QM_UNIT_INSN, QM_PART_SCPU, prefix ? kept.base.start : core_log_clock(&c->log), total);
   qm_unit_bind_device(&u->insn.unit, &c->part, QM_SHAPE_INSN, key);
@@ -256,7 +257,7 @@ static int retarget_variant(CoreScpu *c) {
     len[i] = u->cyc[i].len; total += len[i];
   }
   uint32_t shape_len = 0;
-  const unsigned ne = shape65_edges_at(c->table, c->last_key, extras, len, u->edge, CORE_SCPU_MAX_EDGES, &shape_len);
+  const unsigned ne = shape65_edges_cached(c->ecache, c->table, c->last_key, extras, len, u->edge, CORE_SCPU_MAX_EDGES, &shape_len);
   if (ne == ~0u || shape_len != total) return 0;
   u->nedge = ne;
   u->insn.unit.base.length = total;
@@ -363,7 +364,7 @@ static int unit_upto(CoreScpu *c, CoreInsnUnit *u, unsigned k, uint64_t *at, uin
   for (unsigned i = 0; i < n; i++) { u->cyc[i].type = i < c->rec.n ? c->rec.cyc[i].type : 0; u->cyc[i].addr = i < c->rec.n ? c->rec.cyc[i].addr : 0; u->cyc[i].len = len[i]; u->cyc[i].fast = i < c->rec.n ? c->rec.cyc[i].fast : 0; }
   u->ncyc = n; u->owner = c;
   uint32_t shape_len = 0;
-  u->nedge = shape65_edges_at(c->table, c->step_key, c->step_extras, len, u->edge, CORE_SCPU_MAX_EDGES, &shape_len);
+  u->nedge = shape65_edges_cached(c->ecache, c->table, c->step_key, c->step_extras, len, u->edge, CORE_SCPU_MAX_EDGES, &shape_len);
   if (u->nedge == ~0u || shape_len != total) { core_fail("S-CPU: edge expansion failed (access clock)"); return 0; }
   qm_unit_init(&u->insn.unit, &s_insn_ops, QM_UNIT_INSN, QM_PART_SCPU, c->step_start, total);
   qm_unit_bind_device(&u->insn.unit, &c->part, QM_SHAPE_INSN, c->step_key);

@@ -106,6 +106,22 @@ const void *shape65_shared_storage(const Shape65Table *t);
 
 /* Exact edges with the cycles' real lengths (len[i] per cycle, as the caller's bus gives them) instead of the nominal ones. */
 unsigned shape65_edges_at(const Shape65Table *t, uint32_t key, unsigned extras, const uint8_t *len, QmEdge *out, unsigned cap, uint32_t *length);
+/* The edge cache (one per consumer, single-threaded): shape65_edges_at memoized by what it reads. Its result is a pure function of (the table, the entry the key resolves to, the
+ * cycle lengths): the table's timing-model rules/internal+stop clocks/stop_blocked, the behavior model's dummy_write_starts, the entry's cycle kinds, stop and borrowed flags are all
+ * fixed at table build; the lengths (bus rows x address x MEMSEL, internal clocks) are the caller's, so they are part of the key and nothing dynamic stays outside it (no DMA, halt or
+ * pending-event input). A different table flushes the cache. A failed expansion (~0u) is never stored.
+ * Check mode (debug, off by default; SNESRECOMP_EDGE_CACHE_CHECK=1 when the cache is created, or shape65_edge_cache_set_check): every call also computes the fresh edges and counts
+ * a mismatch (rows, count, length or return value) in shape65_edge_cache_stats. */
+typedef struct Shape65EdgeCache Shape65EdgeCache;
+Shape65EdgeCache *shape65_edge_cache_new(void);
+void shape65_edge_cache_free(Shape65EdgeCache *ec);
+void shape65_edge_cache_flush(Shape65EdgeCache *ec);
+void shape65_edge_cache_set_check(Shape65EdgeCache *ec, int on);
+/* calls, hits, stored entries, check-mode comparisons, check-mode mismatches */
+void shape65_edge_cache_stats(const Shape65EdgeCache *ec, uint64_t *calls, uint64_t *hits, uint64_t *entries, uint64_t *checked, uint64_t *mismatches);
+/* check-mode comparisons and mismatches of every cache of the process so far */
+void shape65_edge_cache_global_check(uint64_t *checked, uint64_t *mismatches);
+unsigned shape65_edges_cached(Shape65EdgeCache *ec, const Shape65Table *t, uint32_t key, unsigned extras, const uint8_t *len, QmEdge *out, unsigned cap, uint32_t *length);
 /* The cycle count of the entry as the interpreter reports it. */
 unsigned shape65_used(const Shape65Table *t, uint32_t key, unsigned extras);
 /* The clocks of an internal cycle of the entry: the timing model's internal_clocks, or its stopped step (ShapeModel.stop_clocks) for STP_IDLE. */
