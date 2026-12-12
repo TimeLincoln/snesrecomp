@@ -67,6 +67,12 @@ static const struct { const char *probe, *rom, *golden; unsigned fields; const c
   { "sdd1_match", "tests/core/em_cases/sdd1_match/probe.sfc", "tests/core/em_cases/sdd1_match/golden.dig", 12, NULL },   /* row sdd1_match (dev_sdd1.h) */
   { "sdd1_map", "tests/core/em_cases/sdd1_map/probe.sfc", "tests/core/em_cases/sdd1_map/golden.dig", 12, NULL },   /* row sdd1_map (dev_sdd1.h) */
   { "sdd1_io_window", "tests/core/em_cases/sdd1_io_window/probe.sfc", "tests/core/em_cases/sdd1_io_window/golden.dig", 12, NULL },   /* row sdd1_io_window (dev_sdd1.h) */
+  { "msu1_regs", "tests/core/em_cases/msu1_regs/probe.sfc", "tests/core/em_cases/msu1_regs/golden.dig", 12, NULL },   /* rows msu1_id_status, msu1_busy (dev_msu1.h); probe.msu / probe-<n>.pcm beside the ROM, golden.msu the stream */
+  { "msu1_data", "tests/core/em_cases/msu1_data/probe.sfc", "tests/core/em_cases/msu1_data/golden.dig", 12, NULL },   /* row msu1_data_port (dev_msu1.h) */
+  { "msu1_track", "tests/core/em_cases/msu1_track/probe.sfc", "tests/core/em_cases/msu1_track/golden.dig", 12, NULL },   /* rows msu1_track_open, msu1_select, msu1_control (dev_msu1.h) */
+  { "msu1_resume", "tests/core/em_cases/msu1_resume/probe.sfc", "tests/core/em_cases/msu1_resume/golden.dig", 12, NULL },   /* row msu1_resume (dev_msu1.h) */
+  { "msu1_play", "tests/core/em_cases/msu1_play/probe.sfc", "tests/core/em_cases/msu1_play/golden.dig", 12, NULL },   /* rows msu1_sample_clock, msu1_end (dev_msu1.h) */
+  { "msu1_volume", "tests/core/em_cases/msu1_volume/probe.sfc", "tests/core/em_cases/msu1_volume/golden.dig", 12, NULL },   /* row msu1_volume (dev_msu1.h) */
 };
 enum { NCASES = sizeof k_cases / sizeof k_cases[0] };
 
@@ -112,6 +118,9 @@ static void run_case(unsigned i) {
   char inp[512];
   if (k_cases[i].input) { snprintf(inp, sizeof inp, "%s/%s", IH_ROOT, k_cases[i].input); setenv("SNESRECOMP_REF_INPUT", inp, 1); }
   CoreRunOpts o = { .frames = k_cases[i].fields, .log_head = 0, .model = "bsnes" };
+  const int msu = !strncmp(k_cases[i].probe, "msu1_", 5);   /* an MSU-1 case: the data file and the tracks sit beside the probe ROM (probe.msu, probe-<n>.pcm), the chip's stream is compared with golden.msu */
+  char msu_base[512];
+  if (msu) { snprintf(msu_base, sizeof msu_base, "%s", rom); char *dot = strrchr(msu_base, '.'); if (dot) *dot = 0; o.msu1_base = msu_base; }
   CoreRunResult *r = calloc(1, sizeof *r);
   CHECK(core_run_rom(img, rl, &o, r) == 1 && r->ok);
   unsetenv("SNESRECOMP_REF_TRACE"); unsetenv("SNESRECOMP_REF_INPUT");
@@ -124,13 +133,24 @@ static void run_case(unsigned i) {
     if (strcmp(a, b)) { fprintf(stderr, "FAIL case %s: the run differs from the golden\n--- golden\n%s--- ours\n%s", k_cases[i].probe, a, b); g_fail++; }
     free(a); free(b);
   }
+  if (msu) {   /* golden.msu: "m frames=<n> fnv=<hex>", the probe build's stream (the FNV-1a 64 over each frame's float pair) */
+    char gm[512], *t; size_t tl = 0;
+    snprintf(gm, sizeof gm, "%s", gold); char *sl = strrchr(gm, '/'); if (sl) snprintf(sl + 1, sizeof gm - (size_t)(sl + 1 - gm), "golden.msu");
+    t = slurp(gm, &tl);
+    CHECK(t != NULL);
+    if (t) {
+      char want[96]; snprintf(want, sizeof want, "m frames=%llu fnv=%016llx\n", (unsigned long long)r->msu1_frames, (unsigned long long)r->msu1_hash);
+      if (strcmp(t, want)) { fprintf(stderr, "FAIL case %s: the MSU-1 stream differs from golden.msu\n--- golden\n%s--- ours\n%s", k_cases[i].probe, t, want); g_fail++; }
+      free(t);
+    }
+  }
   free(ours); free(img); free(g); free(r); remove(dig);
 }
 
 int main(void) {
   unsigned seen[NCASES] = { 0 };
-  static const EmDevice devs[11] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_PORT, EM_DEV_SFX, EM_DEV_CX4, EM_DEV_DSP1, EM_DEV_SDD1 };
-  for (unsigned d = 0; d < 11; d++) {
+  static const EmDevice devs[12] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_PORT, EM_DEV_SFX, EM_DEV_CX4, EM_DEV_DSP1, EM_DEV_SDD1, EM_DEV_MSU1 };
+  for (unsigned d = 0; d < 12; d++) {
     const EmModelDev *md = em_model_device(devs[d]);
     for (unsigned i = 0; md && i < md->nrows; i++) {
       const EmRowDef *row = &md->rows[i];

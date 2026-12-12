@@ -13,6 +13,9 @@ dist/
 # ROM files (do not commit copyrighted ROMs)
 *.sfc
 *.smc
+# the MSU-1 cases' synthetic data files (written by tests/core/em_cases/msu1_*/gen.py; never commit audio or data files)
+tests/core/em_cases/*/probe.msu
+tests/core/em_cases/*/probe-*.pcm
 *.fig
 
 # Extracted ROM data (generated from ROM at build time)

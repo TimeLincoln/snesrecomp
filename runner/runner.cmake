@@ -363,6 +363,7 @@ set(SNESRECOMP_RUNNER_SOURCES
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/audio_shadow.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/dsp_shadow.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/msu1.c
+    ${SNESRECOMP_RUNNER_ROOT}/src/snes/msu1_chip.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/color_lut.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/ppu.c
     ${SNESRECOMP_RUNNER_ROOT}/src/snes/hd_jobs.c
@@ -406,6 +407,7 @@ if(SNESRECOMP_NEW_CORE)
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_cx4.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_dsp1.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_sdd1.c
+        ${SNESRECOMP_RUNNER_ROOT}/src/core/core_msu1.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_run.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_video.c
         ${SNESRECOMP_RUNNER_ROOT}/src/core/core_bridge.c
