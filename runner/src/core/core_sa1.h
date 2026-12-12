@@ -131,6 +131,9 @@ uint8_t core_sa1_rom_read(CoreSa1 *w, uint32_t a24, uint8_t open_bus);
 uint64_t core_sa1_catch_up(CoreSa1 *w, uint64_t target);
 /* The owner's periodic call (a field end): the SA-1 run toward `t` (as far as the S-CPU's frontier allows), its ack taken. */
 void core_sa1_bring(CoreSa1 *w, uint64_t t);
+/* The S-CPU's poll edge `limit` (core_scpu.h chip_poll[]; the row sa1_line_at_poll): the SA-1 caught up to it (the cycles that end by it, the one in flight cut: sa1_catchup_edge) from the S-CPU's published
+ * cycles, which the caller has published up to the poll; then its line read: raised by `limit` and not yet consumed by the S-CPU = 1 and the raise's time, else 0. */
+int core_sa1_catch_up_to_poll(CoreSa1 *w, uint64_t limit, uint64_t *due);
 static inline uint64_t core_sa1_clock(const CoreSa1 *w) { return core_log_clock(&w->log); }
 void core_sa1_feed(CoreSa1 *w);   /* the S-CPU's cycles from the cursor (tests; catch-ups do it themselves) */
 extern const QmParticipantOps core_sa1_ops;

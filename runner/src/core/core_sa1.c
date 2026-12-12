@@ -667,6 +667,11 @@ uint64_t core_sa1_catch_up(CoreSa1 *w, uint64_t target) {
   return end;
 }
 
+int core_sa1_catch_up_to_poll(CoreSa1 *w, uint64_t limit, uint64_t *due) {
+  core_sa1_catch_up(w, limit);
+  return core_link_raised_by(&w->link, limit, due);
+}
+
 static void op_reset(QmParticipant *p) { CoreSa1 *w = (CoreSa1 *)p; sa1_reset(w->sa1); w->pending = 0; w->polled = 0; w->pre_time = 0; w->release_at = 0; w->cut_k = 0; w->in_entry = 0; memset(&w->tm, 0, sizeof w->tm); }
 /* The leaf's state is in the cart's block (the board saves the cart: cart_saveload -> sa1_saveload); here the wrapper's own: the step's poll, the
  * timing state, the S-CPU's cycles the SA-1 has not passed yet (the cursor restarts at the S-CPU's restored log end), the posting clock, and what

@@ -1268,16 +1268,22 @@ int core_board_init(CoreBoard *b, int cart_type, const uint8_t *rom, uint32_t ro
 static void attach_cycle_readers(CoreBoard *b);
 /* SCPU-34: the OAM at power-on: every object's Y byte reads back y (bsnes objects[n].y = 0 reads $FF through $2138: ppu-fast/object.cpp:141); the low table word is x | y << 8 */
 static void ppu_power_oam(Ppu *pp, uint8_t y) { if (!y) return; for (unsigned n = 0; n < 128; n++) pp->oam[n * 2] = (uint16_t)(pp->oam[n * 2] & 0xff) | (uint16_t)(y << 8); }
-static int gsu_line_peek(void *ctx, uint64_t limit, uint64_t *due) { CoreBoard *b = ctx; return b->gsu && core_gsu_line_peek(b->gsu, limit, due); }
-static uint64_t gsu_line_at(void *ctx, uint64_t t) { CoreBoard *b = ctx; CoreBeam bm; if (!b->ppu) return 0; core_ppu_beam_at(b->ppu, t, &bm); return bm.line_start; }
+static int gsu_poll_catch_up(void *ctx, uint64_t limit, uint64_t *due) { CoreBoard *b = ctx; return b->gsu && core_gsu_catch_up_to_poll(b->gsu, limit, due); }
+static int sa1_poll_catch_up(void *ctx, uint64_t limit, uint64_t *due) { CoreBoard *b = ctx; return b->sa1 && core_sa1_catch_up_to_poll(b->sa1, limit, due); }
+static uint64_t chip_line_start_at(void *ctx, uint64_t t) { CoreBoard *b = ctx; CoreBeam bm; if (!b->ppu) return 0; core_ppu_beam_at(b->ppu, t, &bm); return bm.line_start; }
 
 void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
   b->scpu = c;
   if (b->gsu && c) {   /* the Super FX's rows gsu_line_sync / gsu_line_at_poll (the execution model's view: 0 for an engine with no such rows) */
     const ShapeScpuPoints *x = xp(b);
     c->chip_line_ctx = b;
-    if (x->gsu_line_sync) c->chip_line_at = gsu_line_at;   /* the chip is synchronized at every scanline start (CPU::scanline) */
-    if (x->gsu_line_at_poll) c->chip_line_peek = gsu_line_peek;   /* the line at an instruction's own poll decides its variant and sample */
+    if (x->gsu_line_sync) c->chip_line_at = chip_line_start_at;   /* the chip is synchronized at every scanline start (CPU::scanline) */
+    if (x->gsu_line_at_poll) core_scpu_add_chip_poll(c, gsu_poll_catch_up, b, 0);   /* the line at an instruction's own poll decides its variant and sample */
+  }
+  if (b->sa1 && c) {   /* the SA-1's row sa1_line_at_poll: the same decision, the SA-1 caught up to the poll edge from the S-CPU's published cycles first */
+    const ShapeScpuPoints *x = xp(b);
+    c->chip_line_ctx = b;
+    if (x->sa1_line_at_poll) { c->chip_line_at = chip_line_start_at; core_scpu_add_chip_poll(c, sa1_poll_catch_up, b, 1); }   /* the poll sees the SA-1 up to the scanline start holding it (CPU::scanline synchronizes it too) and its line decides the instruction's variant and sample */
   }
   if (c) {   /* power-on register contents: the execution model's (ShapeScpuPoints.power_*) */
     const ShapeScpuPoints *x = xp(b);
