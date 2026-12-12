@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include "core_run.h"
 #include "snes/shape_model.h"
+#include "snes/shape65.h"
 
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 void RtlApuLock(void) {}
@@ -104,7 +105,10 @@ static void test_model(const char *model) {
 
 int main(void) {
   static const char *const models[] = { "bsnes", "fpga", "mesence" };
+  /* the edge cache in check mode (shape65.h): every unit's cached edges are compared with the fresh ones through all of the above */
+  setenv("SNESRECOMP_EDGE_CACHE_CHECK", "1", 1);
   for (unsigned i = 0; i < 3; i++) test_model(models[i]);
+  { uint64_t checked, mism; shape65_edge_cache_global_check(&checked, &mism); CHECK(checked > 1000 && mism == 0); }
   if (g_fail) { fprintf(stderr, "core run: %d failures\n", g_fail); return 1; }
   printf("core run: ok\n");
   return 0;

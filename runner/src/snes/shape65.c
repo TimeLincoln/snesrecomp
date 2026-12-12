@@ -597,6 +597,97 @@ unsigned shape65_edges_at(const Shape65Table *t, uint32_t key, unsigned extras, 
   const ShapeModel *tm = s->stop ? stopped_model(t->model, &sm, sr, STOP_RULES_MAX) : t->model;
   return policy_edges_pair(tm, t->behavior, sid >= 0 ? t->base->shapes[sid].borrowed : 0, cy, s->sh.n, out, cap, length);
 }
+/* ---- the edge cache (shape65.h) ---- */
+#define EC_MAX_EDGES 2048
+typedef struct { uint64_t h; uint32_t sid, length; uint16_t ne; uint8_t n, used; uint8_t len[AOT_SHAPE_MAX_CYCLES]; QmEdge *edges; } EcEntry;
+static uint64_t g_ec_checked, g_ec_mismatches;   /* check mode, all caches of the process */
+void shape65_edge_cache_global_check(uint64_t *checked, uint64_t *mismatches) { *checked = g_ec_checked; *mismatches = g_ec_mismatches; }
+struct Shape65EdgeCache {
+  const Shape65Table *table;
+  EcEntry *slot; uint32_t cap, count;   /* open addressing, power of two, load <= 1/2 */
+  int check; uint64_t calls, hits, checked, mismatches;
+};
+Shape65EdgeCache *shape65_edge_cache_new(void) {
+  Shape65EdgeCache *ec = calloc(1, sizeof *ec);
+  if (!ec) return NULL;
+  const char *e = getenv("SNESRECOMP_EDGE_CACHE_CHECK");
+  ec->check = e && *e && *e != '0';
+  return ec;
+}
+void shape65_edge_cache_flush(Shape65EdgeCache *ec) {
+  if (!ec) return;
+  for (uint32_t i = 0; i < ec->cap; i++) if (ec->slot[i].used) free(ec->slot[i].edges);
+  free(ec->slot); ec->slot = NULL; ec->cap = ec->count = 0; ec->table = NULL;
+}
+void shape65_edge_cache_free(Shape65EdgeCache *ec) { if (ec) { if (ec->check) fprintf(stderr, "edge cache check: calls=%llu hits=%llu entries=%u checked=%llu mismatches=%llu\n", (unsigned long long)ec->calls, (unsigned long long)ec->hits, ec->count, (unsigned long long)ec->checked, (unsigned long long)ec->mismatches); shape65_edge_cache_flush(ec); free(ec); } }
+void shape65_edge_cache_set_check(Shape65EdgeCache *ec, int on) { if (ec) ec->check = on != 0; }
+void shape65_edge_cache_stats(const Shape65EdgeCache *ec, uint64_t *calls, uint64_t *hits, uint64_t *entries, uint64_t *checked, uint64_t *mismatches) {
+  if (calls) *calls = ec->calls;
+  if (hits) *hits = ec->hits;
+  if (entries) *entries = ec->count;
+  if (checked) *checked = ec->checked;
+  if (mismatches) *mismatches = ec->mismatches;
+}
+static uint64_t ec_hash(uint32_t sid, unsigned n, const uint8_t *len) {
+  uint64_t h = 0xcbf29ce484222325ull ^ sid;
+  for (unsigned i = 0; i < n; i++) h = (h ^ len[i]) * 0x100000001b3ull;
+  h ^= h >> 29; h *= 0xbf58476d1ce4e5b9ull; h ^= h >> 32;
+  return h;
+}
+static int ec_grow(Shape65EdgeCache *ec) {
+  const uint32_t ncap = ec->cap ? ec->cap * 2 : 1024;
+  if (ncap > (1u << 18)) return 0;
+  EcEntry *ns = calloc(ncap, sizeof *ns);
+  if (!ns) return 0;
+  for (uint32_t i = 0; i < ec->cap; i++) if (ec->slot[i].used) { uint32_t j = (uint32_t)ec->slot[i].h & (ncap - 1); while (ns[j].used) j = (j + 1) & (ncap - 1); ns[j] = ec->slot[i]; }
+  free(ec->slot); ec->slot = ns; ec->cap = ncap;
+  return 1;
+}
+unsigned shape65_edges_cached(Shape65EdgeCache *ec, const Shape65Table *t, uint32_t key, unsigned extras, const uint8_t *len, QmEdge *out, unsigned cap, uint32_t *length) {
+  if (!ec) return shape65_edges_at(t, key, extras, len, out, cap, length);
+  if (ec->table != t) { shape65_edge_cache_flush(ec); ec->table = t; }
+  ec->calls++;
+  const int sid = sid_of(t, key, extras);
+  if (sid < 0) return ~0u;
+  const unsigned n = t->base->shapes[sid].sh.n;
+  unsigned ne = ~0u; uint32_t tl = 0; int have = 0;
+  const uint64_t h = ec_hash((uint32_t)sid, n, len);
+  if (ec->cap) {
+    for (uint32_t j = (uint32_t)h & (ec->cap - 1); ec->slot[j].used; j = (j + 1) & (ec->cap - 1)) {
+      EcEntry *e = &ec->slot[j];
+      if (e->h == h && e->sid == (uint32_t)sid && e->n == n && !memcmp(e->len, len, n)) {
+        ne = e->ne; tl = e->length; have = 1; ec->hits++;
+        if (ne <= cap) { memcpy(out, e->edges, ne * sizeof *out); *length = tl; }
+        else ne = ~0u;
+        break;
+      }
+    }
+  }
+  if (!have) {
+    QmEdge tmp[EC_MAX_EDGES];
+    const unsigned r = shape65_edges_at(t, key, extras, len, tmp, EC_MAX_EDGES, &tl);
+    if (r != ~0u && n <= AOT_SHAPE_MAX_CYCLES && (ec->count * 2 < ec->cap || ec_grow(ec))) {
+      uint32_t j = (uint32_t)h & (ec->cap - 1);
+      while (ec->slot[j].used) j = (j + 1) & (ec->cap - 1);
+      EcEntry *e = &ec->slot[j];
+      e->edges = malloc((r ? r : 1) * sizeof *e->edges);
+      if (e->edges) { memcpy(e->edges, tmp, r * sizeof *tmp); e->h = h; e->sid = (uint32_t)sid; e->n = (uint8_t)n; e->ne = (uint16_t)r; e->length = tl; e->used = 1; memcpy(e->len, len, n); ec->count++; }
+    }
+    if (r == ~0u || r > cap) ne = ~0u; else { ne = r; memcpy(out, tmp, r * sizeof *out); *length = tl; }
+  }
+  if (ec->check) {   /* debug: the fresh edges beside the cached ones */
+    QmEdge fr[EC_MAX_EDGES]; uint32_t fl = 0;
+    const unsigned fn = shape65_edges_at(t, key, extras, len, fr, cap < EC_MAX_EDGES ? cap : EC_MAX_EDGES, &fl);
+    ec->checked++; g_ec_checked++;
+    int bad = fn != ne;
+    if (!bad && ne != ~0u) {   /* field by field: QmEdge has padding */
+      bad = fl != *length;
+      for (unsigned i = 0; i < ne && !bad; i++) bad = fr[i].offset != out[i].offset || fr[i].cut_mask != out[i].cut_mask || fr[i].back != out[i].back || fr[i].flags != out[i].flags;
+    }
+    if (bad) { g_ec_mismatches++; if (ec->mismatches++ < 8) fprintf(stderr, "edge cache: mismatch key=%08x extras=%u sid=%d ne %u vs fresh %u\n", key, extras, sid, ne, fn); }
+  }
+  return ne;
+}
 unsigned shape65_internal_clocks(const Shape65Table *t, uint32_t key, unsigned extras) {
   const S65Shape *s = shape65_lookup(t, key, extras);
   return s && s->stop && t->model->stop_clocks ? t->model->stop_clocks : t->model->internal_clocks;
