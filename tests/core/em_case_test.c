@@ -49,6 +49,9 @@ static const struct { const char *probe, *rom, *golden; unsigned fields; const c
   { "sa1_bwram_banks", "tests/core/em_cases/sa1_bwram_banks/probe.sfc", "tests/core/em_cases/sa1_bwram_banks/golden.dig", 6, NULL },
   { "gsu_step_cut", "tests/core/em_cases/gsu_step_cut/probe.sfc", "tests/core/em_cases/gsu_step_cut/golden.dig", 12, NULL },   /* row gsu_catchup_edge (dev_gsu.h) */
   { "gsu_irq_poll", "tests/core/em_cases/gsu_irq_poll/probe.sfc", "tests/core/em_cases/gsu_irq_poll/golden.dig", 12, NULL },   /* rows gsu_line_sync, gsu_line_at_poll (dev_gsu.h) */
+  { "cx4_step_cut", "tests/core/em_cases/cx4_step_cut/probe.sfc", "tests/core/em_cases/cx4_step_cut/golden.dig", 12, NULL },   /* row cx4_catchup_edge (dev_cx4.h) */
+  { "cx4_irq_poll", "tests/core/em_cases/cx4_irq_poll/probe.sfc", "tests/core/em_cases/cx4_irq_poll/golden.dig", 12, NULL },   /* rows cx4_line_sync, cx4_line_at_poll (dev_cx4.h) */
+  { "cx4_busy_rom", "tests/core/em_cases/cx4_busy_rom/probe.sfc", "tests/core/em_cases/cx4_busy_rom/golden.dig", 12, NULL },   /* row cx4_busy_rom_open (dev_cx4.h) */
   { "sa1_line_poll", "tests/core/em_cases/sa1_line_poll/probe.sfc", "tests/core/em_cases/sa1_line_poll/golden.dig", 50, NULL },   /* row sa1_line_at_poll (dev_sa1.h) */
   { "sa1_reset_regs", "tests/core/em_cases/sa1_reset_regs/probe.sfc", "tests/core/em_cases/sa1_reset_regs/golden.dig", 6, NULL },
   { "port_none", "tests/core/em_cases/port_none/probe.sfc", "tests/core/em_cases/port_none/golden.dig", 8, "tests/core/em_cases/port_none/input.txt" },
@@ -106,8 +109,8 @@ static void run_case(unsigned i) {
 
 int main(void) {
   unsigned seen[NCASES] = { 0 };
-  static const EmDevice devs[8] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_PORT, EM_DEV_SFX };
-  for (unsigned d = 0; d < 8; d++) {
+  static const EmDevice devs[9] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_PORT, EM_DEV_SFX, EM_DEV_CX4 };
+  for (unsigned d = 0; d < 9; d++) {
     const EmModelDev *md = em_model_device(devs[d]);
     for (unsigned i = 0; md && i < md->nrows; i++) {
       const EmRowDef *row = &md->rows[i];

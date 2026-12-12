@@ -213,6 +213,9 @@ typedef struct ShapeScpuPoints {
   /* the Super FX's interrupt line (dev_gsu.h): gsu_line_sync 1 = the S-CPU's poll sees it up to the start of the scanline holding the poll (bsnes CPU::scanline synchronizes the chip); gsu_line_at_poll 1 = the line at an instruction's own poll decides its idleIRQ variant and I sample; 0 = not (held for the other engines) */
   uint8_t gsu_line_sync; const char *gsu_line_sync_source;
   uint8_t gsu_line_at_poll; const char *gsu_line_at_poll_source;
+  /* the Cx4's interrupt line (dev_cx4.h cx4_line_sync, cx4_line_at_poll): the same two decisions as the Super FX's */
+  uint8_t cx4_line_sync; const char *cx4_line_sync_source;
+  uint8_t cx4_line_at_poll; const char *cx4_line_at_poll_source;
 } ShapeScpuPoints;
 
 typedef struct ShapeModel {

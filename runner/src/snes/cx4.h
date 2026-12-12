@@ -172,4 +172,35 @@ void cx4_buslog_access(Cx4 *cx4, uint64_t master, uint8_t bank, uint16_t addr,
 /* The signal wait's hookup of the status byte $7F5E (chip_wait.h). */
 extern const struct ChipWaitHook cx4_wait_hook;
 
+/* ── the new core's time (core_cx4.c, SNESRECOMP_NEW_CORE) ───────────────────────────────────────────────────────────────────────
+ * NULL in the old core, whose timing path is the leaf's own (budget and literals). With it set the leaf charges nothing: at each point where the processor spends time it names the
+ * KIND of step (shapes/cx4_cost.h CX4_K_*), the length comes from `len` (the engine's cost table, by kind) and the step is handed to `step`, which advances the owner's clock; the owner
+ * puts the clocks left until the S-CPU's time in the budget before each run (cx4_nc_set_credit). The bsnes timing reference yields to the S-CPU after every step (hitachidsp.cpp:16-19
+ * step(): synchronizeCPU() inside the step): the leaf stops where the budget is spent and resumes there at the next run (cx4_nc_sync). Host state. */
+typedef struct Cx4StepPred { uint8_t kind; uint16_t clocks; uint16_t count; } Cx4StepPred;   /* `count` steps of `clocks` */
+enum { CX4_PRED_MAX = 64 };
+typedef struct Cx4Time {
+  const uint8_t *len;                                           /* the engine's cost table: len[kind] */
+  void *ctx;
+  void (*step)(void *ctx, unsigned kind, unsigned clocks);      /* a step of the processor (time passing); the owner charges it */
+  void (*insn)(void *ctx, int phase);                           /* 0: a unit starts (an instruction, a page load, one step of a DMA, a suspend), 1: it ends, 2: it yielded in the middle (an instruction after its fetch step; phase 1 comes when its body has run, no phase 0 before) */
+  uint64_t (*now)(void *ctx);                                   /* the master clock the processor (or the S-CPU's access being served) is at */
+  void (*decode)(void *ctx, const Cx4StepPred *steps, int n);   /* before a run of the processor starts: its step list, predicted from the state (n < 0: not predictable) */
+} Cx4Time;
+void cx4_set_time(Cx4 *cx4, const Cx4Time *t);
+void cx4_nc_set_credit(Cx4 *cx4, int64_t clocks);   /* the processor's clocks until the S-CPU's time (ceil), before cx4_nc_sync */
+int64_t cx4_nc_credit(const Cx4 *cx4);
+void cx4_nc_sync(Cx4 *cx4);                          /* run while the credit lasts: whole steps, the last one may overdraw it */
+int cx4_nc_idle(const Cx4 *cx4);                     /* nothing runs, nothing is pending: the processor only passes time */
+/* the S-CPU's view of the board (hitachidsp/memory.cpp through the board's maps, boards.bml SHVC-2DC0N-01): data RAM $6000-$6BFF / $7000-$7BFF, IO $6C00-$6FFF / $7C00-$7FFF, program ROM $8000-$FFFF
+ * of banks $00-$3F / $80-$BF; 0 for an address no map covers (open bus) */
+int cx4_nc_space(const Cx4 *cx4, uint32_t a24);
+int cx4_nc_timed(const Cx4 *cx4, uint32_t a24);       /* does the access need the processor brought to its clock: the window always, ROM while the processor can be busy */
+uint8_t cx4_nc_cpu_read(Cx4 *cx4, uint32_t a24, uint8_t open_bus);
+void cx4_nc_cpu_write(Cx4 *cx4, uint32_t a24, uint8_t v);
+int cx4_nc_cpu_peek(const Cx4 *cx4, uint32_t a24, uint8_t *out);   /* no side effects; 0 where nothing can be given (the IO registers) */
+void cx4_nc_saveload(Cx4 *cx4, struct SaveLoadInfo *sli);          /* the new core's own state (the step in progress) */
+void cx4_nc_bind(Cx4 *cx4);                                        /* the bsnes behavior and timing reference, whatever the axis names (an engine that borrows the device runs on it) */
+int cx4_nc_irq_possible(const Cx4 *cx4);
+
 #endif /* SNES_CX4_H */

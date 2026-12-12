@@ -40,6 +40,7 @@
 #include "announce.h"
 #include "timing_ref.h"
 #include "behavior_variant.h"
+#include "shapes/cx4_cost.h"
 
 /* Explicit width masks — see the porting note above. */
 #define M1  0x1u
@@ -162,7 +163,18 @@ struct Cx4 {
   /* ── behavior variant (spec 6.2i), after every older member so their offsets are unchanged ── */
   const Cx4Ops *ops;     /* the active behavior variant */
   uint16_t dma_pos;      /* mesence: the byte of the cut DMA the next call moves (Dma.Pos); 0 and unused under bsnes */
+  /* ── the new core (cx4_nc_*, below): the leaf charges no time there, it names the step and stops where the budget is spent. Host-only pointer; `cont` and the rest are saved by cx4_nc_saveload ── */
+  const Cx4Time *time;   /* NULL: the old core's own budget and literals */
+  uint8_t cont;          /* CX4_CONT_*: what the processor does when it is next resumed (bsnes: the step it yielded in) */
+  uint8_t cut;           /* an instruction yielded after its fetch step: its end is not reported yet */
+  uint8_t dma_phase, dma_data;   /* bsnes DMA, one step per call: 0 the start, 1 the source step done (the read is next), 2 the target step done (the write is next) */
+  uint16_t tail_op;      /* CX4_CONT_BODY: the opcode whose body runs next */
+  uint16_t dma_len;      /* the length the running DMA was started with (range(io.dma.length) is evaluated once) */
+  uint32_t dma_src, dma_dst;
 };
+enum { CX4_CONT_NONE = 0, CX4_CONT_BODY, CX4_CONT_CACHE, CX4_CONT_SUSPEND, CX4_CONT_DMA };
+/* The length of a step of `kind`: the engine's cost table in the new core (c->time), else the old core's literal. */
+#define CX4_L(c, kind, lit) ((c)->time ? (unsigned)(c)->time->len[(kind)] : (unsigned)(lit))
 
 /* Forward declarations for the SNES-side bus the core reads/writes through. */
 static uint8_t cx4_bus_read(Cx4 *c, uint32_t addr24);
@@ -173,7 +185,7 @@ static int addr_dram(const Cx4 *c, uint32_t address, uint32_t *out);
 static int addr_rom(const Cx4 *c, uint32_t address, uint32_t *out);
 static int addr_ram(const Cx4 *c, uint32_t address, uint32_t *out);
 static int addr_io(const Cx4 *c, uint32_t address, uint32_t *out);
-static void cx4_step(Cx4 *c, uint32_t clocks);
+static void cx4_step(Cx4 *c, unsigned kind, uint32_t clocks);
 static void cx4_halt(Cx4 *c);
 static uint64_t cx4_ev_now(const Cx4 *c);
 
@@ -209,7 +221,7 @@ static void cx4_set_byte(uint32_t *reg, unsigned byte, uint8_t v) {
  * WS-1 on the access instruction and the WAIT instruction then holds for
  * WS cycles in total; WS=0 wraps the 3-bit counter to 8). */
 static uint8_t cx4_bus_cost(const Cx4 *c, unsigned wait) {
-  if (!c->fpga) return (uint8_t)(1u + wait);
+  if (!c->fpga) return (uint8_t)(CX4_L(c, CX4_K_BUS, 1) + wait);
   return (uint8_t)(((wait - 1u) & 7u) + 1u);
 }
 
@@ -386,11 +398,13 @@ static void cx4_pull(Cx4 *c) {
 
 /* ── core control (hg51b.cpp) ─────────────────────────────────────────── */
 
-static uint32_t cx4_wait(const Cx4 *c, uint32_t addr24) {
-  if (cx4_is_rom(c, addr24)) return 1u + c->io.wait.rom;
-  if (cx4_is_ram(c, addr24)) return 1u + c->io.wait.ram;
-  return 1;
+static uint32_t cx4_wait(const Cx4 *c, unsigned kind, uint32_t addr24) {
+  if (cx4_is_rom(c, addr24)) return CX4_L(c, kind, 1) + c->io.wait.rom;
+  if (cx4_is_ram(c, addr24)) return CX4_L(c, kind, 1) + c->io.wait.ram;
+  return CX4_L(c, kind, 1);
 }
+/* the master clock an event of the processor is at: the new core's (the S-CPU's access being served, else where the processor is), else the span's reconstruction */
+static uint64_t cx4_event_clock(const Cx4 *c, int at_sync);
 
 static void cx4_lock(Cx4 *c) { c->io.lock = 1; }
 
@@ -402,7 +416,7 @@ static void cx4_halt(Cx4 *c) {
   if (c->io.irq == 0) {
     c->r.i = 1;
     c->irq_line = 1;
-    if (c->link) announce_publish_level(c->link, ANN_DEV_CX4, ANN_IRQ, 1u, cx4_ev_now(c));
+    if (c->link) announce_publish_level(c->link, ANN_DEV_CX4, ANN_IRQ, 1u, cx4_event_clock(c, 0));
   }
   if (c->buslog) {
     uint32_t h = 0x811C9DC5u;   /* FNV-1a over the 3 KB data RAM */
@@ -412,7 +426,8 @@ static void cx4_halt(Cx4 *c) {
   }
 }
 
-static void cx4_step(Cx4 *c, uint32_t clocks) {
+static void cx4_step(Cx4 *c, unsigned kind, uint32_t clocks) {
+  if (c->time) c->time->step(c->time->ctx, kind, clocks);
   c->budget -= (int64_t)clocks;
   c->consumed += clocks;
   if (!c->io.bus.enable) return;
@@ -456,12 +471,12 @@ static void cx4_fill_page(Cx4 *c, uint32_t address, int refill) {
           c->programRAM[page][offset] = (uint16_t)(lo | ((uint16_t)hi << 8));
         }
       }
-      cx4_step(c, 512u * cx4_wait(c, address));
+      cx4_step(c, CX4_K_CACHE, 512u * cx4_wait(c, CX4_K_CACHE, address));
     } else {
       for (unsigned offset = 0; offset < 256; offset++) {
-        cx4_step(c, cx4_wait(c, a));
+        cx4_step(c, CX4_K_CACHE, cx4_wait(c, CX4_K_CACHE, a));
         const uint8_t lo = cx4_bus_read(c, a); a = (a + 1) & M24;
-        cx4_step(c, cx4_wait(c, a));
+        cx4_step(c, CX4_K_CACHE, cx4_wait(c, CX4_K_CACHE, a));
         const uint8_t hi = cx4_bus_read(c, a); a = (a + 1) & M24;
         c->programRAM[page][offset] = (uint16_t)(lo | ((uint16_t)hi << 8));
       }
@@ -469,12 +484,13 @@ static void cx4_fill_page(Cx4 *c, uint32_t address, int refill) {
     c->fill_end = c->consumed;
   } else {
     for (unsigned offset = 0; offset < 256; offset++) {
-      cx4_step(c, cx4_wait(c, a));
+      cx4_step(c, CX4_K_CACHE, cx4_wait(c, CX4_K_CACHE, a));
       const uint8_t lo = cx4_bus_read(c, a); a = (a + 1) & M24;
       const uint8_t hi = cx4_bus_read(c, a); a = (a + 1) & M24;
       c->programRAM[page][offset] = (uint16_t)(lo | ((uint16_t)hi << 8));
     }
   }
+  if (c->time && c->io.cache.enable && c->budget <= 0) { c->cont = CX4_CONT_CACHE; return; }   /* bsnes yields in the last step: the page load ends (busy clears) when the processor is next resumed */
   c->io.cache.enable = 0;
   cx4_evlog(c, "cache_end addr=%06X", address);
 }
@@ -514,8 +530,9 @@ static void cx4_advance(Cx4 *c) {
 }
 
 static void cx4_suspend(Cx4 *c) {
-  if (!c->io.suspend.duration) { cx4_step(c, 1); return; }  /* indefinite */
-  cx4_step(c, c->io.suspend.duration);
+  if (!c->io.suspend.duration) { cx4_step(c, CX4_K_IDLE, CX4_L(c, CX4_K_IDLE, 1)); return; }  /* indefinite */
+  cx4_step(c, CX4_K_SUSPEND, c->io.suspend.duration);
+  if (c->time && c->budget <= 0) { c->cont = CX4_CONT_SUSPEND; return; }   /* yields in the step: the suspend ends when the processor is next resumed */
   c->io.suspend.duration = 0;
   c->io.suspend.enable = 0;
 }
@@ -554,7 +571,7 @@ static void insn_jmp(Cx4 *c, uint8_t data, int far, int take) {
   if (!take) return;
   if (far) c->r.pb = c->r.p;
   c->r.pc = data;
-  cx4_step(c, 2);
+  cx4_step(c, CX4_K_BRANCH, CX4_L(c, CX4_K_BRANCH, 2));
 }
 
 static void insn_jsr(Cx4 *c, uint8_t data, int far, int take) {
@@ -562,13 +579,13 @@ static void insn_jsr(Cx4 *c, uint8_t data, int far, int take) {
   cx4_push(c);
   if (far) c->r.pb = c->r.p;
   c->r.pc = data;
-  cx4_step(c, 2);
+  cx4_step(c, CX4_K_BRANCH, CX4_L(c, CX4_K_BRANCH, 2));
 }
 
 static void insn_skip(Cx4 *c, int take, int flag) {
   if (flag != take) return;
   cx4_advance(c);
-  cx4_step(c, 1);
+  cx4_step(c, CX4_K_SKIP, CX4_L(c, CX4_K_SKIP, 1));
 }
 
 static void insn_rdram(Cx4 *c, unsigned byte, uint32_t addr) {
@@ -720,10 +737,11 @@ static void cx4_dram_write(Cx4 *c, uint32_t address, uint8_t data) {
 }
 
 /* The bus the DSP itself reads/writes through. */
+static uint32_t cx4_mirror(uint32_t address, uint32_t size);
 static uint8_t cx4_bus_read(Cx4 *c, uint32_t addr24) {
   uint32_t lin;
   if (addr_rom(c, addr24, &lin))
-    return (c->rom && c->rom_size) ? c->rom[lin % c->rom_size] : 0;
+    return (c->rom && c->rom_size) ? c->rom[c->time ? cx4_mirror(lin, c->rom_size) : lin % c->rom_size] : 0;
   if (addr_ram(c, addr24, &lin))
     return (c->ram && c->ram_size) ? c->ram[lin % c->ram_size] : 0;
   if (addr_dram(c, addr24, &lin)) return cx4_dram_read(c, lin);
@@ -858,7 +876,7 @@ static void cx4_io_write(Cx4 *c, uint32_t address, uint8_t data) {
 
     case 0x7f51:
       c->io.irq = data & M1;
-      if (c->io.irq == 1) { c->r.i = 0; c->irq_line = 0; if (c->link) announce_publish_level(c->link, ANN_DEV_CX4, ANN_IRQ, 0u, c->last_master); }
+      if (c->io.irq == 1) { c->r.i = 0; c->irq_line = 0; if (c->link) announce_publish_level(c->link, ANN_DEV_CX4, ANN_IRQ, 0u, cx4_event_clock(c, 1)); }
       return;
 
     case 0x7f52: c->io.rom = data & M1; return;
@@ -964,6 +982,7 @@ void cx4_reset(Cx4 *c) {
   memset(&c->r, 0, sizeof(c->r));
   memset(&c->io, 0, sizeof(c->io));
   c->dma_pos = 0;
+  c->cont = 0; c->cut = 0; c->dma_phase = 0; c->dma_data = 0; c->tail_op = 0; c->dma_len = 0; c->dma_src = c->dma_dst = 0;
   memset(c->stack, 0, sizeof(c->stack));
   memset(c->programRAM, 0, sizeof(c->programRAM));
   memset(c->dataRAM, 0, sizeof(c->dataRAM));
@@ -1355,4 +1374,222 @@ uint32_t cx4_run_ring_copy(const Cx4 *c, Cx4RunEvent *out, uint32_t max) {
   for (uint32_t i = 0; i < n; i++)
     out[i] = c->run_ring[(first + i) % kCx4RunRingEntries];
   return n;
+}
+
+/* ══ the new core (core_cx4.c, SNESRECOMP_NEW_CORE) ═════════════════════════════════════════════════════════════════════════════════════════════════
+ * The processor's time belongs to the wrapper: the leaf names each step (cx4_step: kind and clocks), the wrapper charges it from the engine's cost table (shapes/cx4_cost.h) and
+ * puts the clocks left until the S-CPU's time in the budget. bsnes yields to the S-CPU inside every step() (hitachidsp.cpp:16-19: synchronizeCPU() when clock >= 0); what the S-CPU
+ * sees at its time t is the effects of the steps that ended before t. The leaf yields where the budget is spent: after the fetch step of an instruction (its body runs at the next run:
+ * CX4_CONT_BODY), in the last step of a page load (the busy flag clears at the next run) and of a suspend, and in every step of a DMA (one step per call, cx4_dma_nc); a page load or
+ * a suspend is otherwise one call, and its steps overdraw the budget (nothing the S-CPU can see changes inside them). */
+void cx4_set_time(Cx4 *c, const Cx4Time *t) { if (c) c->time = t; }
+void cx4_nc_set_credit(Cx4 *c, int64_t n) { c->budget = n; }
+int64_t cx4_nc_credit(const Cx4 *c) { return c->budget; }
+void cx4_nc_bind(Cx4 *c) {
+  c->fpga = 0;
+#if BV_HAVE_BSNES
+  c->ops = &s_cx4_ops_bsnes;
+#endif
+}
+static uint64_t cx4_event_clock(const Cx4 *c, int at_sync) { return c->time ? c->time->now(c->time->ctx) : at_sync ? c->last_master : cx4_ev_now(c); }
+
+/* bsnes nall Bus::mirror: an address past a size that is not a power of two folds onto the top part, not onto the start */
+static uint32_t cx4_mirror(uint32_t address, uint32_t size) {
+  if (!size) return 0;
+  uint32_t base = 0, mask = 1u << 23;
+  while (address >= size) {
+    while (!(address & mask)) mask >>= 1;
+    address -= mask;
+    if (size > mask) { size -= mask; base += mask; }
+    mask >>= 1;
+  }
+  return base + address;
+}
+
+/* main() would only step(1): locked, suspended without a duration, or halted with nothing enabled */
+static int cx4_pure_idle(const Cx4 *c) {
+  if (c->io.lock) return 1;
+  if (c->io.suspend.enable) return c->io.suspend.duration == 0;
+  return !c->io.cache.enable && !c->io.dma.enable && c->io.halt;
+}
+int cx4_nc_idle(const Cx4 *c) { return !c->cont && cx4_pure_idle(c) && !c->io.bus.enable; }
+int cx4_nc_irq_possible(const Cx4 *c) { return !c->io.irq && (cx4_running(c) || c->io.lock || c->io.suspend.enable || c->cont); }
+
+/* ---- the decode-ahead: the step list of the call about to run, named before it runs (the same control flow as main / execute / advance / cache on a copy of what they read) ---- */
+typedef struct { Cx4StepPred *out; int n, max, bad; int en; unsigned pend; } Cx4Pred;
+static void pr_add(Cx4Pred *p, unsigned kind, unsigned clocks, unsigned count) {
+  if (!count || !clocks) return;
+  if (p->en) { const uint64_t tot = (uint64_t)clocks * count; if (p->pend > tot) p->pend = (unsigned)(p->pend - tot); else { p->en = 0; p->pend = 0; } }
+  if (p->n && p->out[p->n - 1].kind == kind && p->out[p->n - 1].clocks == clocks) { p->out[p->n - 1].count = (uint16_t)(p->out[p->n - 1].count + count); return; }
+  if (p->n >= p->max) { p->bad = 1; return; }
+  p->out[p->n].kind = (uint8_t)kind; p->out[p->n].clocks = (uint16_t)clocks; p->out[p->n].count = (uint16_t)count; p->n++;
+}
+typedef struct { uint16_t pb, p; uint8_t pc, page, lock[2], filled, fill_page, halt; uint32_t addr[2], base, fill_addr; } Cx4Sim;
+static int sim_cache(const Cx4 *c, Cx4Sim *s, Cx4Pred *pr) {
+  const uint32_t address = (s->base + (uint32_t)s->pb * 512u) & M24;
+  if (s->addr[s->page] == address) return 1;
+  s->page ^= 1;
+  if (s->addr[s->page] == address) return 1;
+  if (s->lock[s->page]) s->page ^= 1;
+  if (s->lock[s->page]) return 0;
+  s->addr[s->page] = address; s->filled = 1; s->fill_page = s->page; s->fill_addr = address;
+  uint32_t a = address;
+  for (unsigned off = 0; off < 256; off++) { pr_add(pr, CX4_K_CACHE, cx4_wait(c, CX4_K_CACHE, a), 1); a = (a + 2) & M24; }
+  return 1;
+}
+static void sim_advance(const Cx4 *c, Cx4Sim *s, Cx4Pred *pr) {
+  s->pc = (uint8_t)(s->pc + 1);
+  if (s->pc != 0) return;
+  if (s->page == 1) { s->halt = 1; return; }
+  s->page = 1;
+  if (s->lock[1]) { s->halt = 1; return; }
+  s->pb = s->p;
+  if (!sim_cache(c, s, pr)) s->halt = 1;
+}
+static void sim_body(const Cx4 *c, Cx4Sim *s, Cx4Pred *pr, uint16_t op) {
+  const unsigned group = (op >> 10) & 0x3F, sub = (op >> 8) & 0xFF;
+  switch (group) {
+    case 0x02: pr_add(pr, CX4_K_BRANCH, CX4_L(c, CX4_K_BRANCH, 2), 1); return;
+    case 0x03: if (c->r.z) pr_add(pr, CX4_K_BRANCH, CX4_L(c, CX4_K_BRANCH, 2), 1); return;
+    case 0x04: if (c->r.c) pr_add(pr, CX4_K_BRANCH, CX4_L(c, CX4_K_BRANCH, 2), 1); return;
+    case 0x05: if (c->r.n) pr_add(pr, CX4_K_BRANCH, CX4_L(c, CX4_K_BRANCH, 2), 1); return;
+    case 0x06: if (c->r.v) pr_add(pr, CX4_K_BRANCH, CX4_L(c, CX4_K_BRANCH, 2), 1); return;
+    case 0x07: if (pr->en) pr_add(pr, CX4_K_WAIT, pr->pend, 1); return;
+    case 0x09: {
+      int flag;
+      switch (sub) { case 0x24: flag = c->r.v; break; case 0x25: flag = c->r.c; break; case 0x26: flag = c->r.z; break; case 0x27: flag = c->r.n; break; default: return; }
+      if (flag != (int)(op & 1)) return;
+      sim_advance(c, s, pr);
+      pr_add(pr, CX4_K_SKIP, CX4_L(c, CX4_K_SKIP, 1), 1);
+      return;
+    }
+    case 0x0A: pr_add(pr, CX4_K_BRANCH, CX4_L(c, CX4_K_BRANCH, 2), 1); return;
+    case 0x0B: if (c->r.z) pr_add(pr, CX4_K_BRANCH, CX4_L(c, CX4_K_BRANCH, 2), 1); return;
+    case 0x0C: if (c->r.c) pr_add(pr, CX4_K_BRANCH, CX4_L(c, CX4_K_BRANCH, 2), 1); return;
+    case 0x0D: if (c->r.n) pr_add(pr, CX4_K_BRANCH, CX4_L(c, CX4_K_BRANCH, 2), 1); return;
+    case 0x0E: if (c->r.v) pr_add(pr, CX4_K_BRANCH, CX4_L(c, CX4_K_BRANCH, 2), 1); return;
+    case 0x0F: pr_add(pr, CX4_K_BRANCH, CX4_L(c, CX4_K_BRANCH, 2), 1); return;
+    default: return;
+  }
+}
+static void sim_init(const Cx4 *c, Cx4Sim *s) {
+  memset(s, 0, sizeof *s);
+  s->pb = c->r.pb; s->p = c->r.p; s->pc = c->r.pc; s->page = c->io.cache.page; s->lock[0] = c->io.cache.lock[0]; s->lock[1] = c->io.cache.lock[1];
+  s->addr[0] = c->io.cache.address[0]; s->addr[1] = c->io.cache.address[1]; s->base = c->io.cache.base;
+}
+/* the step list of the next call: the number of runs, 0 for a call that takes no step, -1 when it cannot be named */
+static int cx4_predict(const Cx4 *c, Cx4Pred *pr, int64_t credit) {
+  Cx4Sim s;
+  sim_init(c, &s);
+  if (c->cont) {
+    if (c->cont == CX4_CONT_BODY) { sim_body(c, &s, pr, c->tail_op); return pr->bad ? -1 : pr->n; }
+    if (c->cont == CX4_CONT_DMA) {
+      if (c->dma_phase == 1) pr_add(pr, CX4_K_DMA_DST, cx4_wait(c, CX4_K_DMA_DST, c->dma_dst), 1);
+      else if (c->dma_phase == 2 && (unsigned)c->dma_pos + 1u < c->dma_len) {
+        const uint32_t so = (c->io.dma.source + c->dma_pos + 1u) & M24, ta = (c->io.dma.target + c->dma_pos + 1u) & M24;
+        if (!((cx4_is_rom(c, so) && cx4_is_rom(c, ta)) || (cx4_is_ram(c, so) && cx4_is_ram(c, ta)))) pr_add(pr, CX4_K_DMA_SRC, cx4_wait(c, CX4_K_DMA_SRC, so), 1);
+      }
+      return pr->bad ? -1 : pr->n;
+    }
+    return 0;   /* the end of a page load or a suspend */
+  }
+  if (cx4_pure_idle(c)) {
+    int64_t n = credit;
+    if (c->io.bus.enable && c->io.bus.pending && (int64_t)c->io.bus.pending < n) n = c->io.bus.pending;
+    pr_add(pr, CX4_K_IDLE, (unsigned)(n > 65535 ? 65535 : n), 1);
+    return pr->n;
+  }
+  if (c->io.suspend.enable) { pr_add(pr, CX4_K_SUSPEND, c->io.suspend.duration, 1); return pr->n; }
+  if (c->io.cache.enable) { (void)sim_cache(c, &s, pr); return pr->bad ? -1 : pr->n; }
+  if (c->io.dma.enable) {
+    if (c->io.dma.length) {
+      const uint32_t so = c->io.dma.source & M24, ta = c->io.dma.target & M24;
+      if (!((cx4_is_rom(c, so) && cx4_is_rom(c, ta)) || (cx4_is_ram(c, so) && cx4_is_ram(c, ta)))) pr_add(pr, CX4_K_DMA_SRC, cx4_wait(c, CX4_K_DMA_SRC, so), 1);
+    }
+    return pr->bad ? -1 : pr->n;
+  }
+  /* execute(): cache, fetch the opcode, advance, the fetch step, the body */
+  if (!sim_cache(c, &s, pr)) return pr->bad ? -1 : pr->n;
+  uint16_t op;
+  if (s.filled && s.fill_page == s.page) op = (uint16_t)(cx4_bus_read((Cx4 *)c, (s.fill_addr + 2u * s.pc) & M24) | ((uint16_t)cx4_bus_read((Cx4 *)c, (s.fill_addr + 2u * s.pc + 1u) & M24) << 8));
+  else op = c->programRAM[s.page][s.pc];
+  sim_advance(c, &s, pr);
+  pr_add(pr, CX4_K_FETCH, CX4_L(c, CX4_K_FETCH, 1), 1);
+  /* the body runs in this call unless the fetch step spends the budget (cx4_core.inc execute): the list is the whole instruction either way, the body's steps follow the cut */
+  sim_body(c, &s, pr, op);
+  return pr->bad ? -1 : pr->n;
+}
+
+void cx4_nc_sync(Cx4 *c) {
+  const Cx4Time *t = c->time;
+  while (c->budget > 0) {
+    Cx4StepPred pred[CX4_PRED_MAX];
+    Cx4Pred pr = { pred, 0, CX4_PRED_MAX, 0, c->io.bus.enable, c->io.bus.pending };
+    const int n = cx4_predict(c, &pr, c->budget);
+    if (t->decode) t->decode(t->ctx, pred, n);
+    if (!c->cont && cx4_pure_idle(c)) {   /* nothing runs: the clocks until the S-CPU's time (or the end of a pending bus access) are one idle stretch */
+      int64_t k = c->budget;
+      if (c->io.bus.enable && c->io.bus.pending && (int64_t)c->io.bus.pending < k) k = c->io.bus.pending;
+      t->insn(t->ctx, 0);
+      cx4_step(c, CX4_K_IDLE, (uint32_t)(k > 65535 ? 65535 : k));
+      t->insn(t->ctx, 1);
+      continue;
+    }
+    const int resumed = c->cut;
+    c->cut = 0;
+    if (!resumed) t->insn(t->ctx, 0);
+    c->ops->main(c);
+    t->insn(t->ctx, c->cut ? 2 : 1);   /* 2: the instruction yielded after its fetch step, its end is reported when its body has run */
+  }
+}
+
+/* ---- the S-CPU's side ---- */
+int cx4_nc_space(const Cx4 *c, uint32_t a) {
+  (void)c;
+  const uint8_t bank = (uint8_t)(a >> 16); const uint16_t adr = (uint16_t)a;
+  if (!(bank < 0x40 || (bank >= 0x80 && bank < 0xc0))) return 0;
+  return adr >= 0x6000;   /* data RAM and IO below $8000, the program ROM above */
+}
+static int nc_is_dram(uint16_t adr) { return (adr >= 0x6000 && adr < 0x6c00) || (adr >= 0x7000 && adr < 0x7c00); }
+static int nc_is_io(uint16_t adr) { return (adr >= 0x6c00 && adr < 0x7000) || adr >= 0x7c00; }
+int cx4_nc_timed(const Cx4 *c, uint32_t a) {
+  const uint16_t adr = (uint16_t)a;
+  if (adr < 0x8000) return 1;
+  return !(cx4_nc_idle(c));   /* ROM: its answer (open bus while the processor holds the bus) depends on the processor's state: static while it is idle */
+}
+static uint8_t nc_rom(const Cx4 *c, uint8_t bank, uint16_t adr) {
+  if (!c->rom || !c->rom_size) return 0;
+  return c->rom[cx4_mirror(((uint32_t)bank << 15) | (adr & 0x7fffu), c->rom_size)];
+}
+uint8_t cx4_nc_cpu_read(Cx4 *c, uint32_t a, uint8_t open_bus) {
+  const uint8_t bank = (uint8_t)(a >> 16); const uint16_t adr = (uint16_t)a;
+  if (!(bank < 0x40 || (bank >= 0x80 && bank < 0xc0))) return open_bus;
+  if (adr >= 0x8000) {   /* hitachidsp/memory.cpp readROM: the bus is the processor's while it is busy; the vectors then read its IO registers */
+    if (!cx4_busy(c)) return nc_rom(c, bank, adr);
+    if ((bank & 0x7f) == 0 && adr >= 0xffc0) return cx4_io_read(c, 0x7f40u | (adr & 0x3fu));
+    return open_bus;
+  }
+  if (nc_is_dram(adr)) return cx4_dram_read(c, adr & 0xfffu);
+  if (nc_is_io(adr)) return cx4_io_read(c, adr);
+  return open_bus;
+}
+void cx4_nc_cpu_write(Cx4 *c, uint32_t a, uint8_t v) {
+  const uint8_t bank = (uint8_t)(a >> 16); const uint16_t adr = (uint16_t)a;
+  if (!(bank < 0x40 || (bank >= 0x80 && bank < 0xc0))) return;
+  if (nc_is_dram(adr)) cx4_dram_write(c, adr & 0xfffu, v);
+  else if (nc_is_io(adr)) cx4_io_write(c, adr, v);
+}
+int cx4_nc_cpu_peek(const Cx4 *c, uint32_t a, uint8_t *out) {
+  const uint8_t bank = (uint8_t)(a >> 16); const uint16_t adr = (uint16_t)a;
+  if (!(bank < 0x40 || (bank >= 0x80 && bank < 0xc0))) return 0;
+  if (adr >= 0x8000) { if (cx4_busy(c)) return 0; *out = nc_rom(c, bank, adr); return 1; }
+  if (nc_is_dram(adr)) { *out = cx4_dram_read(c, adr & 0xfffu); return 1; }
+  return 0;
+}
+void cx4_nc_saveload(Cx4 *c, struct SaveLoadInfo *sli) {
+  sli->func(sli, &c->cont, sizeof c->cont); sli->func(sli, &c->cut, sizeof c->cut);
+  sli->func(sli, &c->dma_phase, sizeof c->dma_phase); sli->func(sli, &c->dma_data, sizeof c->dma_data);
+  sli->func(sli, &c->tail_op, sizeof c->tail_op); sli->func(sli, &c->dma_len, sizeof c->dma_len);
+  sli->func(sli, &c->dma_src, sizeof c->dma_src); sli->func(sli, &c->dma_dst, sizeof c->dma_dst);
+  sli->func(sli, &c->dma_pos, sizeof c->dma_pos);
 }

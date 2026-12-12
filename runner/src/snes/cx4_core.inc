@@ -8,13 +8,23 @@ static void CX4_V(execute)(Cx4 *c) {
   if (c->ram_observer)
     c->observer_instruction = c->io.cache.address[c->io.cache.page] + c->r.pc * 2u;
   cx4_advance(c);
-  cx4_step(c, 1);
+  cx4_step(c, CX4_K_FETCH, CX4_L(c, CX4_K_FETCH, 1));
   c->insns++;
+  /* bsnes yields to the S-CPU inside step() when the processor's clock has reached its time: the instruction's body runs when the processor is next resumed */
+  if (c->time && c->budget <= 0) { c->cont = CX4_CONT_BODY; c->tail_op = opcode; c->cut = 1; return; }
   CX4_V(execute_opcode)(c, opcode);
 }
 
 static void CX4_V(main)(Cx4 *c) {
-  if (c->io.lock) { cx4_step(c, 1); return; }
+  if (c->cont) {   /* the new core: the step the processor yielded in (bsnes: the thread continues where step() returned, whatever the S-CPU wrote meanwhile) */
+    const unsigned cont = c->cont;
+    if (cont == CX4_CONT_DMA) { CX4_V(dma)(c); return; }
+    c->cont = 0;
+    if (cont == CX4_CONT_BODY) { CX4_V(execute_opcode)(c, c->tail_op); return; }
+    if (cont == CX4_CONT_CACHE) { c->io.cache.enable = 0; cx4_evlog(c, "cache_end"); return; }
+    c->io.suspend.duration = 0; c->io.suspend.enable = 0; return;   /* CX4_CONT_SUSPEND */
+  }
+  if (c->io.lock) { cx4_step(c, CX4_K_IDLE, CX4_L(c, CX4_K_IDLE, 1)); return; }
   if (c->io.suspend.enable) { cx4_suspend(c); return; }
   if (c->io.cache.enable) {
     if (c->cache_forced) {
@@ -28,7 +38,7 @@ static void CX4_V(main)(Cx4 *c) {
     return;
   }
   if (c->io.dma.enable) { CX4_V(dma)(c); return; }
-  if (c->io.halt) { cx4_step(c, 1); return; }
+  if (c->io.halt) { cx4_step(c, CX4_K_IDLE, CX4_L(c, CX4_K_IDLE, 1)); return; }
   CX4_V(execute)(c);
 }
 
@@ -55,7 +65,7 @@ static void CX4_V(execute_opcode)(Cx4 *c, uint16_t opcode) {
 
     case 0x07:                                          /* WAIT */
       if (!c->io.bus.enable) return;
-      cx4_step(c, c->io.bus.pending);
+      cx4_step(c, CX4_K_WAIT, c->io.bus.pending);
       return;
 
     case 0x08: return;                                  /* NOP */
@@ -75,7 +85,7 @@ static void CX4_V(execute_opcode)(Cx4 *c, uint16_t opcode) {
     case 0x0D: insn_jsr(c, (uint8_t)imm8, far, c->r.n); return;
     case 0x0E: insn_jsr(c, (uint8_t)imm8, far, c->r.v); return;
 
-    case 0x0F: cx4_pull(c); cx4_step(c, 2); return;     /* RTS */
+    case 0x0F: cx4_pull(c); cx4_step(c, CX4_K_BRANCH, CX4_L(c, CX4_K_BRANCH, 2)); return;     /* RTS */
 
     case 0x10: c->r.mar = (c->r.mar + 1) & M24; return; /* INC MAR */
     case 0x11: return;                                  /* NOP */
