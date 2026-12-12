@@ -10,6 +10,8 @@
 #include "core_gsu.h"
 #include "core_cx4.h"
 #include "core_dsp1.h"
+#include "core_sdd1.h"
+#include "snes/sdd1.h"
 #include "shapes/apu_timing.h"
 
 static int is_system_bank(uint8_t bank) { return bank < 0x40 || (bank >= 0x80 && bank < 0xc0); }
@@ -33,6 +35,9 @@ static int is_io(uint32_t a) { const uint16_t adr = (uint16_t)a; return is_syste
 
 /* Does the cartridge drive the data bus here: a ROM byte, or an SRAM window of its map (the leaf's own windows). */
 static int cart_drives(const Cart *cart, uint8_t bank, uint16_t adr) {
+  if (cart->type == CART_SDD1) {   /* the S-DD1 board's mcu maps 00-3f,80-bf:8000-ffff and c0-ff:0000-ffff only (boards.bml SDD1): the rest is unmapped, open bus (row sdd1_map); the board has no RAM here (core_sdd1_init refuses one) */
+    if (!(adr >= 0x8000 && ((bank & 0x7f) < 0x40)) && bank < 0xc0) return 0;
+  }
   if (cart_getRomPtr_ref((Cart *)cart, bank, adr)) return 1;
   if (!cart->ramSize) return 0;
   switch (cart->type) {
@@ -1164,7 +1169,7 @@ static void io_write(CoreBoard *b, uint16_t adr, uint8_t v) {
     if (adr == 0x2133 && b->sched) replan(b, w, 1, 0);   /* overscan: the predicted V-blank line may move */
     return;
   }
-  if (adr >= 0x4300 && adr < 0x4380) { b->dma[(adr >> 4) & 7][(adr & 15) == 15 && xp(b)->dma_unused_open ? 11 : adr & 15] = v; return; }
+  if (adr >= 0x4300 && adr < 0x4380) { if (b->sdd1) core_sdd1_dma_write(b->sdd1, adr, v); b->dma[(adr >> 4) & 7][(adr & 15) == 15 && xp(b)->dma_unused_open ? 11 : adr & 15] = v; return; }
   if (adr >= 0x2140 && adr < 0x2180) { if (b->apu && b->ppu) core_apu_write_port(b->apu, adr & 3, v, apu_write_sample(b, write_clock(b, adr))); return; }
   if (adr == 0x4200 || (adr >= 0x4207 && adr <= 0x420a)) {
     const uint8_t on = b->nmitimen; const uint16_t oh = b->htime, ov = b->vtime;
@@ -1222,6 +1227,10 @@ static uint8_t board_read(void *ctx, uint32_t a) {
     if (b->dry) return b->mdr;
     return b->mdr = core_dsp1_cpu_read(b->dsp1, a, b->bus_at ? b->bus_at : sa1_read_clock(b, a));
   }
+  if (b->sdd1) {   /* the S-DD1 board: its register window, and the stream of an enabled channel in banks $C0-$FF (a prediction makes no operation and consumes nothing) */
+    uint8_t v;
+    if (b->dry ? core_sdd1_cpu_peek(b->sdd1, a, &v) : core_sdd1_cpu_read(b->sdd1, a, &v)) return b->mdr = v;
+  }
   if (is_io(a)) {
     const uint8_t v = io_read(b, (uint16_t)a);
     if (!(xp(b)->io_reads_keep_mdr && (a & 0x40fc00u) == 0x4000u)) b->mdr = v;   /* the execution model's open-bus rule */
@@ -1240,6 +1249,7 @@ static void board_write_k(CoreBoard *b, uint32_t a, uint8_t v, unsigned kind, ui
   if (b->gsu && core_gsu_space(a)) { if (!b->dry) core_gsu_cpu_write(b->gsu, a, v, core_gsu_timed(b->gsu, a) ? (b->bus_at ? b->bus_at : write_clock(b, a)) : 0); return; }
   if (b->cx4 && core_cx4_space(a)) { if (!b->dry) core_cx4_cpu_write(b->cx4, a, v, core_cx4_timed(b->cx4, a) ? (b->bus_at ? b->bus_at : write_clock(b, a)) : 0); return; }
   if (b->dsp1 && core_dsp1_space(b->dsp1, a)) { if (!b->dry) core_dsp1_cpu_write(b->dsp1, a, v, b->bus_at ? b->bus_at : write_clock(b, a)); return; }
+  if (b->sdd1 && core_sdd1_space(a)) { if (!b->dry) { core_sdd1_cpu_write(b->sdd1, a, v); cart_sdd1_banks_written(b->cart); } return; }
   if (is_io(a)) { io_write(b, (uint16_t)a, v); return; }
   cart_write(b->cart, (uint8_t)(a >> 16), (uint16_t)a, v);
 }
@@ -1255,6 +1265,7 @@ static bool board_peek(void *ctx, uint32_t a, uint8_t *out) {
   if (b->gsu && core_gsu_space(a)) return core_gsu_cpu_peek(b->gsu, a, out) != 0;
   if (b->cx4 && core_cx4_space(a)) return core_cx4_cpu_peek(b->cx4, a, out) != 0;
   if (b->dsp1 && core_dsp1_space(b->dsp1, a)) return false;   /* a register read has side effects: never peeked */
+  if (b->sdd1) { uint8_t v; if (core_sdd1_cpu_peek(b->sdd1, a, &v)) { *out = v; return true; } }
   if (is_io(a)) {
     if ((a & 0xffffu) >= 0x2100u && (a & 0xffffu) < 0x2140u && (a >> 16 & 0x7fu) < 0x40u) {   /* a PPU register the S-CPU executes from: the value the read returns (open bus where the register has no read path, SLHV $2137 included), without its side effects: the read's latch is the access's, not the peek's */
       if (!b->ppu) return false;
@@ -1272,7 +1283,7 @@ static bool board_peek(void *ctx, uint32_t a, uint8_t *out) {
 
 int core_board_init(CoreBoard *b, int cart_type, const uint8_t *rom, uint32_t rom_size, uint32_t ram_size) {
   memset(b, 0, sizeof *b);
-  if (cart_type != CART_LOROM && cart_type != CART_HIROM && cart_type != CART_EXHIROM && cart_type != CART_EXLOROM && cart_type != CART_SA1 && cart_type != CART_SUPERFX && cart_type != CART_CX4 && cart_type != CART_DSP1 && cart_type != CART_DSP1_HIROM) { core_fail("board: not a plain cartridge map, the SA-1, the Super FX, the Cx4 or the DSP-1"); return 0; }
+  if (cart_type != CART_LOROM && cart_type != CART_HIROM && cart_type != CART_EXHIROM && cart_type != CART_EXLOROM && cart_type != CART_SA1 && cart_type != CART_SUPERFX && cart_type != CART_CX4 && cart_type != CART_DSP1 && cart_type != CART_DSP1_HIROM && cart_type != CART_SDD1) { core_fail("board: not a plain cartridge map, the SA-1, the Super FX, the Cx4, the DSP-1 or the S-DD1"); return 0; }
   b->cart = cart_init(NULL);
   if (!b->cart) return 0;
   cart_load(b->cart, cart_type, (uint8_t *)rom, (int)rom_size, (int)ram_size);
@@ -1383,6 +1394,7 @@ void core_board_attach_cx4(CoreBoard *b, struct CoreCx4 *w) {
  * is attached last. */
 static int sa1_access_cut(void *ctx, uint32_t a24) { (void)ctx; return core_sa1_space(a24) && core_sa1_timed(a24); }
 void core_board_attach_dsp1(CoreBoard *b, struct CoreDsp1 *w) { b->dsp1 = w; attach_cycle_readers(b); }
+void core_board_attach_sdd1(CoreBoard *b, struct CoreSdd1 *w) { b->sdd1 = w; }
 static void attach_cycle_readers(CoreBoard *b) {
   if (!b->scpu) return;
   b->scpu->cycles_read = b->sa1 != NULL;

@@ -32,11 +32,7 @@ static void SDD1_V(write)(Sdd1* sdd1, uint16_t addr, uint8_t val) {
                 if (should_arm && !sdd1->cpu_ch[i].armed) {
                     sdd1->cpu_ch[i].armed = true;
                 } else if (!should_arm && sdd1->cpu_ch[i].armed) {
-                    /* Channel disabled — free any pending decompression buffer */
-                    free(sdd1->cpu_ch[i].buf);
-                    sdd1->cpu_ch[i].buf = NULL;
-                    sdd1->cpu_ch[i].buf_size = 0;
-                    sdd1->cpu_ch[i].buf_pos = 0;
+                    /* Channel disabled (an open stream stays open: bsnes dmaReady) */
                     sdd1->cpu_ch[i].armed = false;
                 }
             }

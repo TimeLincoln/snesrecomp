@@ -363,6 +363,26 @@ static const DevEmRule em_dsp1_rules_bsnes[] = {
     "(probe tests/core/em_cases/dsp1_access_sync: a command's input words written at shifted phases, the answer read back)"),
 };
 static const DevExecUnit em_dsp1_unit_bsnes = { EM_DEV_DSP1, "bsnes", NULL, em_dsp1_rules_bsnes, sizeof em_dsp1_rules_bsnes / sizeof em_dsp1_rules_bsnes[0], NULL, 0, NULL };
+static const DevEmRule em_sdd1_rules_bsnes[] = {
+  EM_RULE_VALUE(SDD1_R_DECODE_AT, SDD1_DECODE_IN_READ, "sdd1_decode_at",
+    "bsnes v115 sfc/coprocessor/sdd1/sdd1.cpp:105-119 mcuRead: the first matching read runs decompressor.init(addr) (:106-110) and every matching read returns decompressor.read() (:113, decompressor.cpp:284-286), so the byte is "
+    "made inside the read that returns it; SDD1 is not a Thread and nothing in sdd1.cpp or decompressor.cpp steps or waits (cost table sdd1_cost.h: every operation 0): no latency after the transfer's start, no stall of the DMA or the S-CPU "
+    "(probe tests/core/em_cases/sdd1_decode_read: a DMA of a decompressed stream from the ROM window into WRAM, then the stream read byte by byte by the S-CPU; the bus clocks of the transfer equal those of a plain ROM source)"),
+  EM_RULE_VALUE(SDD1_R_MATCH, SDD1_MATCH_SNOOP, "sdd1_match",
+    "bsnes v115 sfc/coprocessor/sdd1/sdd1.cpp:17 bus.map(dmaRead, dmaWrite, 00-3f,80-bf:4300-437f) and :66-76 dmaWrite (dma[channel].addr from $43x2-$43x4, .size from $43x5-$43x6, then cpu.writeDMA), :100-123 mcuRead: with "
+    "r4800 & r4801 set, a read of c0-ff whose address equals dma[n].addr of an enabled channel n is the stream's (no test of who reads: a DMA or the S-CPU), :114-117 `--dma[n].size == 0` ends the stream and clears the channel's r4801 bit "
+    "(a size of 0 counts 65536 reads), :106-110 dmaReady opens the stream at the first matching read (probe tests/core/em_cases/sdd1_match: channels 0 and 5, S-CPU reads and a DMA of the same stream, a size that ends the stream and a read after it)"),
+  EM_RULE_VALUE(SDD1_R_MAP, SDD1_MAP_PAGES, "sdd1_map",
+    "bsnes v115 sfc/coprocessor/sdd1/sdd1.cpp:78-86 mmcRead: c0-cf, d0-df, e0-ef, f0-ff read ROM at (r4804..r4807 & 0xf) << 20 | addr & 0xfffff; :92-97 mcuRead for 00-3f,80-bf:8000-ffff: bank bit 21 cleared when 20-3f and r4805 bit 7 "
+    "(:93) or a0-bf and r4807 bit 7 (:94), then addr >> 1 & 0x1f8000 | addr & 0x7fff; :55-58 ioWrite stores data & 0x8f; :19-24 power(): r4804..r4807 = 0, 1, 2, 3; sfc/cartridge/load.cpp:694-709 loadSDD1 and target-bsnes/resource/system/boards.bml:903-909 "
+    "(board SDD1): the mcu maps 00-3f,80-bf:8000-ffff and c0-ff:0000-ffff and nothing else, so banks 40-7d (and the low half of 00-3f,80-bf except the register window and the system area) read open bus "
+    "(probe tests/core/em_cases/sdd1_map: the power-on pages, $4804-$4807 written with every bit pattern and the windows read, bank $40 and $7D)"),
+  EM_RULE_VALUE(SDD1_R_IO_WINDOW, SDD1_IO_ROM_BEHIND, "sdd1_io_window",
+    "bsnes v115 sfc/coprocessor/sdd1/sdd1.cpp:33-47 ioRead: addr = 0x4800 | addr & 0xf, $4800/$4801/$4804-$4807 return the registers, `00-3f,80-bf:4802-4803,4808-480f falls through to ROM`: return rom.read(addr) with addr = $48xx "
+    "(sfc/memory/readable.hpp: self.data[address], the ROM file's own byte at that offset); the window is mapped by boards.bml:905 `00-3f,80-bf:4800-480f`; ioWrite :49-60 ignores the other offsets "
+    "(probe tests/core/em_cases/sdd1_io_window: $4800-$480f read in bank $00 and bank $80, after the registers were written)"),
+};
+static const DevExecUnit em_sdd1_unit_bsnes = { EM_DEV_SDD1, "bsnes", NULL, em_sdd1_rules_bsnes, sizeof em_sdd1_rules_bsnes / sizeof em_sdd1_rules_bsnes[0], NULL, 0, NULL };
 static const DevExecUnit em_sfx_unit_bsnes = { EM_DEV_SFX, "bsnes", NULL, em_sfx_rules_bsnes, sizeof em_sfx_rules_bsnes / sizeof em_sfx_rules_bsnes[0], NULL, 0, NULL };
 static const DevExecUnit em_sa1_unit_bsnes = { EM_DEV_SA1, "bsnes", NULL, em_sa1_rules_bsnes, sizeof em_sa1_rules_bsnes / sizeof em_sa1_rules_bsnes[0], NULL, 0, NULL };
 
@@ -389,7 +409,7 @@ static const DevExecUnit em_port_unit_bsnes = { EM_DEV_PORT, "bsnes", NULL, em_p
 static const EmEngine em_engine_bsnes = {
   "bsnes",
   { [EM_DEV_SCPU] = &em_scpu_unit_bsnes, [EM_DEV_DMA] = &em_dma_unit_bsnes, [EM_DEV_REFRESH] = &em_refresh_unit_bsnes, [EM_DEV_PPU] = &em_ppu_unit_bsnes,
-    [EM_DEV_APU] = &em_apu_unit_bsnes, [EM_DEV_SA1] = &em_sa1_unit_bsnes, [EM_DEV_FX3] = &em_fx3_unit_bsnes, [EM_DEV_SFX] = &em_sfx_unit_bsnes, [EM_DEV_CX4] = &em_cx4_unit_bsnes, [EM_DEV_DSP1] = &em_dsp1_unit_bsnes, [EM_DEV_PORT] = &em_port_unit_bsnes },
+    [EM_DEV_APU] = &em_apu_unit_bsnes, [EM_DEV_SA1] = &em_sa1_unit_bsnes, [EM_DEV_FX3] = &em_fx3_unit_bsnes, [EM_DEV_SFX] = &em_sfx_unit_bsnes, [EM_DEV_CX4] = &em_cx4_unit_bsnes, [EM_DEV_DSP1] = &em_dsp1_unit_bsnes, [EM_DEV_SDD1] = &em_sdd1_unit_bsnes, [EM_DEV_PORT] = &em_port_unit_bsnes },
   { [EM_DEV_SCPU] = &em_scpu_cost_bsnes },
 };
 #endif

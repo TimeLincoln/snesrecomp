@@ -19,6 +19,7 @@
 #include "sdd1.h"
 #include "saveload.h"
 #include "behavior_variant.h"
+#include "shapes/sdd1_cost.h"
 
 typedef struct Sdd1Ops {
     const char *name;
@@ -532,10 +533,8 @@ Sdd1* sdd1_create(const uint8_t* rom, uint32_t rom_size, uint8_t* ram, uint32_t 
 
 void sdd1_destroy(Sdd1* sdd1) {
     if (sdd1) {
-        for (int i = 0; i < 8; i++) {
-            free(sdd1->dma_state[i].decomp_buf);
-            free(sdd1->cpu_ch[i].buf);
-        }
+        for (int i = 0; i < 8; i++) free(sdd1->dma_state[i].decomp_buf);
+        free(sdd1->stream_buf);
     }
     free(sdd1);
 }
@@ -549,10 +548,9 @@ void sdd1_reset(Sdd1* sdd1) {
     sdd1->r4806 = 0x02;
     sdd1->r4807 = 0x03;
     memset(sdd1->dma_state, 0, sizeof(sdd1->dma_state));
-    for (int i = 0; i < 8; i++) {
-        free(sdd1->cpu_ch[i].buf);
-        memset(&sdd1->cpu_ch[i], 0, sizeof(sdd1->cpu_ch[i]));
-    }
+    for (int i = 0; i < 8; i++) memset(&sdd1->cpu_ch[i], 0, sizeof(sdd1->cpu_ch[i]));
+    free(sdd1->stream_buf);
+    sdd1->stream_buf = NULL; sdd1->stream_size = sdd1->stream_pos = 0;
 }
 
 void sdd1_sync(Sdd1* sdd1, uint64_t master_clock) {
@@ -841,6 +839,72 @@ void sdd1_dma_channel_write(Sdd1 *sdd1, uint16_t addr, uint8_t val) {
     }
 }
 
+/* The channel whose stream `addr24` is (bsnes sdd1.cpp:100-105: both enable registers' bit, the snooped source address equal), or -1. */
+static int sdd1_cpu_match(const Sdd1 *sdd1, uint32_t addr24) {
+    const uint8_t en = sdd1->r4800 & sdd1->r4801;
+    if (!en) return -1;
+    for (int i = 0; i < 8; i++)
+        if ((en & (1 << i)) && sdd1->cpu_ch[i].addr == addr24) return i;
+    return -1;
+}
+
+/* The open stream (bsnes sdd1.cpp:106-110 dmaReady, decompressor.init(addr)): when none is open, the block of channel i's size is made at `addr24` (the decompressor's start); `*init` is set when it was made now. */
+static bool sdd1_cpu_block(Sdd1 *sdd1, int i, uint32_t addr24, int *init) {
+    if (sdd1->stream_buf) return true;
+    uint32_t sz = sdd1->cpu_ch[i].size ? sdd1->cpu_ch[i].size : 0x10000;
+    if (sz > 0x10000) sz = 0x10000;
+    uint8_t *tmp = (uint8_t *)malloc(sz);
+    if (!tmp) return false;
+    memset(tmp, 0, sz);
+    {
+        /* Decompress using the same engine as sdd1_dma_init */
+        Sdd1Decomp d;
+        memset(&d, 0, sizeof(d));
+        d.read_byte = sdd1_read_from_stream;
+        d.read_ctx = &d;
+        d.stream_sdd1 = sdd1;
+        d.byte_ptr = addr24;
+        d.length = (uint16_t)sz;
+
+        sdd1_prepareDecomp(&d);
+        sdd1_ol_launch(&d, tmp);
+    }
+    sdd1->stream_buf = tmp;
+    sdd1->stream_size = sz;
+    sdd1->stream_pos = 0;
+    if (init) *init = 1;
+    if (sdd1_debug_enabled()) {
+      static int cpu_decomp_log = 0;
+      if (cpu_decomp_log < 10) {
+        fprintf(stderr, "[SDD1_CPU_DECOMP] ch%d addr=%06X size=%u first16: ", i, addr24, (unsigned)sz);
+        for (uint32_t k = 0; k < 16 && k < sz; k++) fprintf(stderr, "%02X ", tmp[k]);
+        fprintf(stderr, "\n");
+        cpu_decomp_log++;
+      }
+    }
+    return true;
+}
+
+/* The next byte of the open stream, for a read that matched channel i; `advance`: consume it (the matched channel's size goes down by one and at 0 the stream is closed and the
+ * channel disabled: bsnes sdd1.cpp:112-117). Past the block made (a stream longer than its first channel's size) the byte is 0. */
+static bool sdd1_cpu_byte(Sdd1 *sdd1, int i, uint8_t *data, int advance) {
+    if (!sdd1->stream_buf) return false;
+    *data = sdd1->stream_pos < sdd1->stream_size ? sdd1->stream_buf[sdd1->stream_pos] : 0;
+    if (advance) {
+        sdd1->stream_pos++;
+        sdd1->cpu_ch[i].size = (uint16_t)(sdd1->cpu_ch[i].size - 1);
+        if (sdd1->cpu_ch[i].size == 0) {
+            /* Transfer complete — close the stream, disarm the channel */
+            free(sdd1->stream_buf);
+            sdd1->stream_buf = NULL;
+            sdd1->stream_size = sdd1->stream_pos = 0;
+            sdd1->r4801 &= ~(1 << i);
+            sdd1->cpu_ch[i].armed = false;
+        }
+    }
+    return true;
+}
+
 /* Called by cart_read when the CPU reads from $C0-$FF:$8000-$FFFF.
  * Returns true and fills *data if decompression is active for this address.
  * Returns false if the read should fall through to raw ROM. */
@@ -856,68 +920,16 @@ bool sdd1_cpu_read(Sdd1 *sdd1, uint32_t addr24, uint8_t *data) {
         cpu_read_log++;
       }
     }
-    if (!en) return false;
-
-    for (int i = 0; i < 8; i++) {
-        if (!(en & (1 << i))) continue;
-        if (sdd1->cpu_ch[i].addr != addr24) continue;
-
-        /* Address match — decompress on first access */
-        if (!sdd1->cpu_ch[i].buf) {
-            uint32_t sz = sdd1->cpu_ch[i].size ? sdd1->cpu_ch[i].size : 0x10000;
-            if (sz > 0x10000) sz = 0x10000;
-
-            uint8_t *tmp = (uint8_t *)malloc(sz);
-            if (!tmp) return false;
-            memset(tmp, 0, sz);
-
-            /* Decompress using the same engine as sdd1_dma_init */
-            {
-                Sdd1Decomp d;
-                memset(&d, 0, sizeof(d));
-                d.read_byte = sdd1_read_from_stream;
-                d.read_ctx = &d;
-                d.stream_sdd1 = sdd1;
-                d.byte_ptr = addr24;
-                d.length = (uint16_t)sz;
-
-                sdd1_prepareDecomp(&d);
-                sdd1_ol_launch(&d, tmp);
-            }
-
-            sdd1->cpu_ch[i].buf = tmp;
-            sdd1->cpu_ch[i].buf_size = sz;
-            sdd1->cpu_ch[i].buf_pos = 0;
-
-            if (sdd1_debug_enabled()) {
-              static int cpu_decomp_log = 0;
-              if (cpu_decomp_log < 10) {
-                fprintf(stderr, "[SDD1_CPU_DECOMP] ch%d addr=%06X size=%u first16: ",
-                        i, addr24, (unsigned)sz);
-                for (uint32_t k = 0; k < 16 && k < sz; k++)
-                  fprintf(stderr, "%02X ", tmp[k]);
-                fprintf(stderr, "\n");
-                cpu_decomp_log++;
-              }
-            }
-        }
-
-        /* Return next decompressed byte */
-        if (sdd1->cpu_ch[i].buf_pos < sdd1->cpu_ch[i].buf_size) {
-            *data = sdd1->cpu_ch[i].buf[sdd1->cpu_ch[i].buf_pos++];
-            if (sdd1->cpu_ch[i].buf_pos >= sdd1->cpu_ch[i].buf_size) {
-                /* Transfer complete — free buffer, disarm channel */
-                free(sdd1->cpu_ch[i].buf);
-                sdd1->cpu_ch[i].buf = NULL;
-                sdd1->cpu_ch[i].buf_size = 0;
-                sdd1->cpu_ch[i].buf_pos = 0;
-                sdd1->r4801 &= ~(1 << i);
-                sdd1->cpu_ch[i].armed = false;
-            }
-            return true;
-        }
+    const int i = sdd1_cpu_match(sdd1, addr24);
+    if (i < 0) return false;
+    int init = 0;
+    if (!sdd1_cpu_block(sdd1, i, addr24, &init)) return false;
+    if (sdd1->time) {   /* the new core: the operation's steps as they are made */
+        if (init) sdd1->time->step(sdd1->time->ctx, SDD1_K_INIT, sdd1->time->len[SDD1_K_INIT]);
     }
-    return false;
+    if (!sdd1_cpu_byte(sdd1, i, data, 1)) return false;
+    if (sdd1->time) sdd1->time->step(sdd1->time->ctx, SDD1_K_BYTE, sdd1->time->len[SDD1_K_BYTE]);
+    return true;
 }
 
 /* Directly decompress S-DD1 compressed data from ROM into a buffer.
@@ -982,4 +994,72 @@ uint32_t sdd1_test_decompress(Sdd1 *sdd1, uint32_t src_addr24,
 
     free(flat_data);
     return actual_size;
+}
+
+/* ══ the new core (core_sdd1.c, SNESRECOMP_NEW_CORE) ═══════════════════════════════════════════════════════════════════════════════════════════
+ * The chip has no time of its own in the timing references (shapes/sdd1_cost.h): each operation is made inside the access that makes it, and is named to the wrapper with its steps. The wrapper
+ * charges the lengths of the engine's table (all 0 for the bsnes numbers). The register window and the stream's match are the execution model's rows (dev_sdd1.h), here the bsnes values. */
+void sdd1_set_time(Sdd1 *sdd1, const Sdd1Time *t) { if (sdd1) sdd1->time = t; }
+int sdd1_nc_armed(const Sdd1 *sdd1) { return sdd1 && (sdd1->r4800 & sdd1->r4801) != 0; }
+
+static void nc_op(Sdd1 *s, const Sdd1StepPred *pred, int n) {
+    const Sdd1Time *t = s->time;
+    if (t->decode) t->decode(t->ctx, pred, n);
+    t->insn(t->ctx, 0);
+}
+static void nc_op_end(Sdd1 *s) { s->time->insn(s->time->ctx, 1); }
+
+uint8_t sdd1_nc_io_peek(const Sdd1 *sdd1, uint16_t addr) {
+    switch (addr & 0xF) {   /* sdd1.cpp:33-47 ioRead */
+        case 0x0: return sdd1->r4800;
+        case 0x1: return sdd1->r4801;
+        case 0x4: return sdd1->r4804;
+        case 0x5: return sdd1->r4805;
+        case 0x6: return sdd1->r4806;
+        case 0x7: return sdd1->r4807;
+        default: {
+            const uint32_t off = 0x4800u | (addr & 0xFu);   /* the ROM's own byte at the address (rom.read(addr)) */
+            return sdd1->rom && off < sdd1->rom_size ? sdd1->rom[off] : 0;
+        }
+    }
+}
+uint8_t sdd1_nc_io_read(Sdd1 *sdd1, uint16_t addr) {
+    const Sdd1StepPred p = { SDD1_K_REG, sdd1->time->len[SDD1_K_REG], 1 };
+    nc_op(sdd1, &p, 1);
+    const uint8_t v = sdd1_nc_io_peek(sdd1, addr);
+    sdd1->time->step(sdd1->time->ctx, SDD1_K_REG, sdd1->time->len[SDD1_K_REG]);
+    nc_op_end(sdd1);
+    return v;
+}
+void sdd1_nc_io_write(Sdd1 *sdd1, uint16_t addr, uint8_t val) {
+    const Sdd1StepPred p = { SDD1_K_REG, sdd1->time->len[SDD1_K_REG], 1 };
+    nc_op(sdd1, &p, 1);
+#if BV_HAVE_BSNES
+    sdd1_write_bsnes(sdd1, addr, val);   /* sdd1.cpp:49-60 ioWrite: the bank registers keep bits 0-3 and 7 */
+#endif
+    sdd1->time->step(sdd1->time->ctx, SDD1_K_REG, sdd1->time->len[SDD1_K_REG]);
+    nc_op_end(sdd1);
+}
+void sdd1_nc_dma_write(Sdd1 *sdd1, uint16_t addr, uint8_t val) {
+    const Sdd1StepPred p = { SDD1_K_REG, sdd1->time->len[SDD1_K_REG], 1 };
+    nc_op(sdd1, &p, 1);
+    sdd1_dma_channel_write(sdd1, addr, val);   /* sdd1.cpp:66-76 dmaWrite */
+    sdd1->time->step(sdd1->time->ctx, SDD1_K_REG, sdd1->time->len[SDD1_K_REG]);
+    nc_op_end(sdd1);
+}
+int sdd1_nc_mcu_peek(Sdd1 *sdd1, uint32_t a24, uint8_t *out) {
+    const int i = sdd1_cpu_match(sdd1, a24);
+    if (i < 0 || !sdd1_cpu_block(sdd1, i, a24, NULL)) return 0;
+    return sdd1_cpu_byte(sdd1, i, out, 0);
+}
+int sdd1_nc_mcu_read(Sdd1 *sdd1, uint32_t a24, uint8_t *out) {
+    const int i = sdd1_cpu_match(sdd1, a24);
+    if (i < 0) return 0;
+    Sdd1StepPred p[SDD1_PRED_MAX]; int n = 0;
+    if (!sdd1->stream_buf) p[n++] = (Sdd1StepPred){ SDD1_K_INIT, sdd1->time->len[SDD1_K_INIT], 1 };
+    p[n++] = (Sdd1StepPred){ SDD1_K_BYTE, sdd1->time->len[SDD1_K_BYTE], 1 };
+    nc_op(sdd1, p, n);
+    const int ok = sdd1_cpu_read(sdd1, a24, out);
+    nc_op_end(sdd1);
+    return ok;
 }

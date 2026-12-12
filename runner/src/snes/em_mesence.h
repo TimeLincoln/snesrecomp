@@ -293,6 +293,8 @@ static const DevExecUnit em_sfx_unit_mesence = EM_STUB_UNIT(EM_DEV_SFX, "mesence
 static const DevExecUnit em_cx4_unit_mesence = EM_STUB_UNIT(EM_DEV_CX4, "mesence", EM_STUB_BORROWED, "bsnes");
 /* DSP-1: device work is bsnes-only for now (user decision 2026-12-11): the engine borrows the bsnes unit and cost table until its own rows and tables are completed */
 static const DevExecUnit em_dsp1_unit_mesence = EM_STUB_UNIT(EM_DEV_DSP1, "mesence", EM_STUB_BORROWED, "bsnes");
+/* S-DD1: device work is bsnes-only for now (user decision 2026-12-11): the engine borrows the bsnes unit and cost table until its own rows and tables are completed */
+static const DevExecUnit em_sdd1_unit_mesence = EM_STUB_UNIT(EM_DEV_SDD1, "mesence", EM_STUB_BORROWED, "bsnes");
 static const DevExecUnit em_sa1_unit_mesence = { EM_DEV_SA1, "mesence", NULL, em_sa1_rules_mesence, sizeof em_sa1_rules_mesence / sizeof em_sa1_rules_mesence[0], NULL, 0, NULL };
 
 /* the FX3 (an enhanced Super FX): the emulation reference's model of the 15 behaviors that differ from the Super FX. FX3 exists only in this model (the official spec names it as the
@@ -351,7 +353,7 @@ static const DevExecUnit em_port_unit_mesence = { EM_DEV_PORT, "mesence", NULL, 
 static const EmEngine em_engine_mesence = {
   "mesence",
   { [EM_DEV_SCPU] = &em_scpu_unit_mesence, [EM_DEV_DMA] = &em_dma_unit_mesence, [EM_DEV_REFRESH] = &em_refresh_unit_mesence, [EM_DEV_PPU] = &em_ppu_unit_mesence,
-    [EM_DEV_APU] = &em_apu_unit_mesence, [EM_DEV_SA1] = &em_sa1_unit_mesence, [EM_DEV_FX3] = &em_fx3_unit_mesence, [EM_DEV_SFX] = &em_sfx_unit_mesence, [EM_DEV_CX4] = &em_cx4_unit_mesence, [EM_DEV_DSP1] = &em_dsp1_unit_mesence, [EM_DEV_PORT] = &em_port_unit_mesence },
+    [EM_DEV_APU] = &em_apu_unit_mesence, [EM_DEV_SA1] = &em_sa1_unit_mesence, [EM_DEV_FX3] = &em_fx3_unit_mesence, [EM_DEV_SFX] = &em_sfx_unit_mesence, [EM_DEV_CX4] = &em_cx4_unit_mesence, [EM_DEV_DSP1] = &em_dsp1_unit_mesence, [EM_DEV_SDD1] = &em_sdd1_unit_mesence, [EM_DEV_PORT] = &em_port_unit_mesence },
   { [EM_DEV_SCPU] = &em_scpu_cost_mesence },
 };
 #endif
