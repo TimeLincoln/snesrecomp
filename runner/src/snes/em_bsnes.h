@@ -137,6 +137,11 @@ static const DevEmRule em_scpu_rules_bsnes[] = {
     "(hvdma $FFBD with maker $33, hvdma_max all $FF) gives 256 KiB, filled with sram_power; case cart_ram_header; hvdma, hvdma_max"),
   EM_RULE_VALUE(SCPU_R_IRQ_POWER_TIME, 0x1ff | 0x1ffll << 16, "irq_power_time",
     "bsnes v115 sfc/cpu/cpu.hpp:149-150 `uint12 htime = 0x1ff + 1 << 2; uint9 vtime = 0x1ff;` (io.cpp:191-200 holds htime as (register + 1) << 2: the register is $1ff, with the V-IRQ never matching line 511 and the H-IRQ never matching the line's 1364 clocks), so an H/V IRQ enabled without a write of $4207-$420A does not occur; case irq_power_time; smk fields 134-135"),
+  EM_RULE_VALUE(SCPU_R_IRQ_AFTER_NMI, 1, "irq_after_nmi",
+    "bsnes v115 sfc/cpu/irq.cpp:89-94 lastCycle() `if(nmiTest()) nmiPending = interruptPending = 1; if(irqTest()) irqPending = interruptPending = 1` (two independent latches, irqTest = !r.p.i at the poll), "
+    "sfc/cpu/cpu.cpp:37-50 main() `if(nmiPending) { nmiPending = 0; vector = 0xffea; return interrupt(); } if(irqPending) { irqPending = 0; vector = 0xffee; return interrupt(); }`: the NMI entry (which sets I, "
+    "processor/wdc65816/instruction.cpp interrupt()) does not clear irqPending, so the IRQ entry follows it before the first NMI-handler instruction; case irq_after_nmi (probe q_3000, bsnes probe build 1ee3f17cde1e, "
+    "field 11 first); the SA-1's own CPU has one interruptPending and one vector (sa1/sa1.cpp:57-84), so no such latch there"),
   EM_RULE_VALUE(SCPU_R_LOROM_LOW_HALF, 0, "lorom_low_half",
     "bsnes v115 target-bsnes/resource/system/boards.bml `board: LOROM` / `LOROM-RAM` (selected by heuristics/super-famicom.cpp:253,296-307 for a LoROM header; the `#A` variant only up to 2 MiB): ROM at 00-7d,80-ff:8000-ffff only, so $40-$7D / $C0-$FF:0000-7FFF is unmapped and reads open bus (the ROM above 2 MiB is not mirrored into the lower halves); gate celeste field 1612; inventory SCPU-34"),
   EM_RULE_ROWS(SCPU_R_JOY, &em_scpu_joy_bsnes, 1, sizeof(EmJoyRec), "joy",
