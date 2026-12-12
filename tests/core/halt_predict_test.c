@@ -22,8 +22,8 @@
 int interp816_opcode_hook(uint32_t addr) { (void)addr; return 0; }
 void RtlApuLock(void) {}
 void RtlApuUnlock(void) {}
-#define PIN_EV_CALLS 684, 713, 722                                                     /* bsnes, fpga, mesence */
-#define PIN_EV_HASH 0xb0659b3ae8379e73ull, 0xc1d004fbbc763254ull, 0xa32fdfd30a198f72ull
+#define PIN_EV_CALLS 680, 713, 722                                                     /* bsnes (684 / 0xb0659b3ae8379e73 before dma.native_general end_lands), fpga, mesence */
+#define PIN_EV_HASH 0x9abc3a383aa0dca7ull, 0xc1d004fbbc763254ull, 0xa32fdfd30a198f72ull
 static int g_fail, g_core_fail;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
 static void on_fail(const char *m) { if (g_core_fail++ < 4) fprintf(stderr, "  core_fail: %s\n", m); }
