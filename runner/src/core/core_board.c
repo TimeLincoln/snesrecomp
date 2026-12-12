@@ -1297,6 +1297,7 @@ void core_board_attach_scpu(CoreBoard *b, CoreScpu *c) {
   if (c) {   /* power-on register contents: the execution model's (ShapeScpuPoints.power_*) */
     const ShapeScpuPoints *x = xp(b);
     b->ports.rules = (PortRules){ x->pad_dpad_exclusive, x->port_empty_data, x->port_post_data, x->port_live_b, x->port_data2 };   /* the port device's rows */
+    b->htime = x->power_htime; b->vtime = x->power_vtime;   /* $4207-$420A at power-on */
     memset(b->dma, x->power_dma, sizeof b->dma); b->alu.wrmpya = x->power_wrmpya; b->alu.wrdiva = x->power_wrdiva;
     if (b->ppu) { b->ppu->inidisp_oam_reset = x->inidisp_oam_reset; b->ppu->interlace_line = x->interlace_line; b->ppu->access_rule = x->ppu_access_rule; b->ppu->hdma_vram_block = x->ppu_hdma_vram_block; b->ppu->vram_read_gate = x->ppu_vram_read_gate; b->ppu->power_inidisp = x->ppu_power_inidisp; b->ppu->ppu->inidisp |= x->ppu_power_inidisp; b->ppu->field_power = x->ppu_field_power; b->ppu->field_at_sync = x->ppu_field_at_sync; b->ppu->obj_over_vblank = x->ppu_obj_over_vblank; b->ppu->obj_over_layer = x->ppu_obj_over_layer; b->ppu->ppu->evenFrame = x->ppu_field_power; b->ppu->keep_memories = x->reset_keeps_memories; b->ppu->cgram_15bit = x->ppu_cgram_15bit; ppu_power_oam(b->ppu->ppu, x->ppu_power_oam_y); }
     if (b->cart && b->cart->loromLowHalfOpen != !x->lorom_low_half) { b->cart->loromLowHalfOpen = !x->lorom_low_half; cart_rom_pages_rebuild(b->cart); }   /* SCPU-34: the board's ROM map */

@@ -56,6 +56,7 @@ static const struct { const char *probe, *rom, *golden; unsigned fields; const c
   { "port_live_b", "tests/core/em_cases/port_live_b/probe.sfc", "tests/core/em_cases/port_live_b/golden.dig", 8, "tests/core/em_cases/port_live_b/input.txt" },
   { "port_data2", "tests/core/em_cases/port_data2/probe.sfc", "tests/core/em_cases/port_data2/golden.dig", 8, "tests/core/em_cases/port_data2/input.txt" },
   { "dsp1_insn_cut", "tests/core/em_cases/dsp1_insn_cut/probe.sfc", "tests/core/em_cases/dsp1_insn_cut/golden.dig", 12, NULL },   /* row dsp1_catchup_edge (dev_dsp1.h); needs the firmware */
+  { "irq_power_time", "tests/core/em_cases/irq_power_time/probe.sfc", "tests/core/em_cases/irq_power_time/golden.dig", 24, NULL },   /* row irq_power_time (dev_scpu.h) */
   { "dsp1_access_sync", "tests/core/em_cases/dsp1_access_sync/probe.sfc", "tests/core/em_cases/dsp1_access_sync/golden.dig", 12, NULL },   /* row dsp1_access_sync (dev_dsp1.h); needs the firmware */
 };
 enum { NCASES = sizeof k_cases / sizeof k_cases[0] };
