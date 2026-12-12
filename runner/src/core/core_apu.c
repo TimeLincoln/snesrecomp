@@ -5,6 +5,7 @@
 #include <string.h>
 #include "core_apu.h"
 #include "core_sched.h"
+#include "core_segment.h"
 #include "shapes/apu_timing.h"
 #include "shapes/spc_shapes.h"
 #include "shapes/spc_cost.h"
@@ -118,7 +119,6 @@ static void time_run_leaf(Apu *apu, bool general) {
 
 /* ---- the instruction: the leaf's behavior on the recording seam, charged from the cost table, a unit ---- */
 static QmUnitOps s_unit_ops;
-static CoreDevUnit s_unit;   /* the unit of the instruction being published (one at a time; its pieces go to the pending entries at once) */
 
 /* The leaf's bus seam: the step the cost table gives the access (the bus owner's own, apu.c), and the access recorded for the step's check and unit */
 static uint8_t wrap_access(Spc *spc, uint8_t idx, uint16_t adr, int write) {
@@ -130,42 +130,12 @@ static uint8_t wrap_access(Spc *spc, uint8_t idx, uint16_t adr, int write) {
   }
   return step;
 }
-static void pend_push(CoreApu *a, const QmEntry *e) {
-  if (a->npend == CORE_APU_PEND) {   /* the SPC's clock leads the log by more than the list holds: its two oldest entries become one (the log's detail past the target is coarser, not lost) */
-    a->pend[0].length = a->pend[1].start + a->pend[1].length - a->pend[0].start;
-    memmove(&a->pend[1], &a->pend[2], (a->npend - 2) * sizeof a->pend[0]); a->npend--;
-  }
-  a->pend[a->npend++] = *e;
-}
-static void pend_sink(void *ctx, const QmEntry *e) { pend_push(ctx, e); }
-
-/* the log up to `upto` (a master clock): the pending entries, a gap where the SPC's own clock is behind the log's end (an entry already covered is dropped, one that
- * crosses the end is cut), and the part past `upto` stays pending */
-static void flush_pending(CoreApu *a, uint64_t upto) {
-  unsigned i = 0;
-  while (i < a->npend) {
-    QmEntry e = a->pend[i];
-    const uint64_t lc = core_log_clock(&a->log);
-    const uint64_t end = e.start + e.length;
-    if (end <= lc) { i++; continue; }   /* the log is past it (the SPC's clock was behind: a reset, a load) */
-    if (lc >= upto) break;
-    if (e.start < lc) { e.unit_offset += lc - e.start; e.length = end - lc; e.start = lc; }
-    if (e.start > lc) {   /* the SPC's clock is ahead of the log: the time between is the span's */
-      const uint64_t to = e.start < upto ? e.start : upto;
-      const QmEntry g = { lc, to - lc, 0, 0, 0, QM_PART_APU, QM_PART_APU, 0 };
-      core_log_append(&a->log, &g);
-      if (to < e.start) break;
-    }
-    if (e.start + e.length > upto) {   /* cut at the target: the rest waits for the next catch-up */
-      QmEntry first = e; first.length = upto - e.start;
-      core_log_append(&a->log, &first);
-      a->pend[i].unit_offset = e.unit_offset + first.length; a->pend[i].length = e.length - first.length; a->pend[i].start = upto;
-      break;
-    }
-    core_log_append(&a->log, &e);
-    i++;
-  }
-  if (i) { memmove(a->pend, a->pend + i, (a->npend - i) * sizeof a->pend[0]); a->npend -= i; }
+/* The units not yet fully in the log, oldest first (a.unit[(head+i) % CORE_APU_UNITS], i < nunit): the SPC's clock leads the log inside an opcode (bsnes granularity: the opcode
+ * runs whole at its first clock and the catch-up that reaches its cycles publishes them), so the part of an instruction past the catch-up target waits as the unit's unpublished
+ * rest, as the SA-1's unit does; the log ends exactly at the target. Each is published through the shared segment driver (core_publish_unit) on the local scheduler. */
+static int publish_front(CoreApu *a, uint64_t upto) { return core_dev_publish_front(&a->sched, &a->sched.member[0], &a->unit[a->head], &a->log, QM_PART_APU, upto); }
+static void publish_pending(CoreApu *a, uint64_t upto) {
+  while (a->nunit && publish_front(a, upto)) { a->head = (a->head + 1) % CORE_APU_UNITS; a->nunit--; }
 }
 
 /* One instruction at an opcode boundary: the opcode decoded ahead, the leaf run on the recording seam, the accesses checked against the shape of the engine's step table,
@@ -229,10 +199,11 @@ static unsigned wrap_start(void *ctx, bool general) {
   const uint64_t ustart = apu_spc_cycle_master(a->ref, c0);
   const uint64_t ann = QM_EVENT_BIT(QM_EVENT_ANNOUNCE);
   const CoreDevStepRows rows = { QM_ANY_EVENT, ann, QM_EDGE_MEMBER_END, 0u };
-  core_dev_unit_build_steps(&s_unit, &s_unit_ops, QM_UNIT_INSN, QM_PART_APU, ustart, &a->part, QM_SHAPE_INSN, op, taken ? SPC_X_TAKEN : 0u, pred, plen, n, &rows);
-  s_unit.owner = a;
-  QmSink sink = { a, pend_sink };
-  qm_unit_ops(&s_unit.insn.unit)->piece(&s_unit.insn.unit, &sink, 0, s_unit.insn.unit.base.length, ustart);
+  if (a->nunit == CORE_APU_UNITS) publish_pending(a, UINT64_MAX);   /* the leaf was run on its own (apu_runCycles outside a catch-up): the units go into the log whole, the log past the last target */
+  CoreDevUnit *su = &a->unit[(a->head + a->nunit) % CORE_APU_UNITS];
+  core_dev_unit_build_steps(su, &s_unit_ops, QM_UNIT_INSN, QM_PART_APU, ustart, &a->part, QM_SHAPE_INSN, op, taken ? SPC_X_TAKEN : 0u, pred, plen, n, &rows);
+  su->owner = a;
+  a->nunit++;
   a->instructions++;
   return total;
 }
@@ -248,7 +219,7 @@ static int dop_step(void *d, uint64_t limit) {
     if (apu_holdOpcode(apu)) return 0;   /* a port access past the target: the opcode waits for the S-CPU */
     apu_beginOpcode(apu);
     apu->cpuCyclesLeft = (uint8_t)apu->startHook(apu->startCtx, !!(apu->pad[0] != 0));
-    flush_pending(a, a->limit);
+    publish_pending(a, a->limit);
   }
   uint64_t span = limit - apu->portClock;
   if (span > apu->cpuCyclesLeft) span = apu->cpuCyclesLeft;
@@ -313,7 +284,7 @@ uint64_t core_apu_catch_up(CoreApu *a, uint64_t target) {
       a->posted = t; a->shown[p] = v;
     }
   }
-  flush_pending(a, target);   /* the instructions' entries to the target, the span a gap where the SPC's clock is behind it */
+  publish_pending(a, target);   /* the instructions' entries to the target, the span a gap where the SPC's clock is behind it */
   if (core_log_clock(&a->log) < target) {
     const QmEntry e = { core_log_clock(&a->log), target - core_log_clock(&a->log), 0, (uint32_t)last, 0, QM_PART_APU, QM_PART_APU, 0 };
     core_log_append(&a->log, &e);
@@ -333,7 +304,7 @@ uint8_t core_apu_read_port(CoreApu *a, unsigned port, uint64_t sample) {
   return (uint8_t)core_link_value(&a->link, CORE_LINK_PORT, (uint16_t)(CORE_APU_TO_CPU_PORT + (port & 3)));
 }
 
-static void op_reset(QmParticipant *p) { CoreApu *a = (CoreApu *)p; apu_reset_model(a->apu, &a->model); a->npend = 0; a->recording = 0; }
+static void op_reset(QmParticipant *p) { CoreApu *a = (CoreApu *)p; apu_reset_model(a->apu, &a->model); a->nunit = 0; a->recording = 0; }
 /* the leaf's block (RAM, ports, timers, S-DSP, SPC700), its SPC-cycle clock and the CPU writes it has queued (apu_port_sched_save), the ports shown */
 static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) {
   CoreApu *a = (CoreApu *)p;
@@ -342,7 +313,7 @@ static void op_saveload(QmParticipant *p, struct SaveLoadInfo *sli) {
   memset(&q, 0, sizeof q);
   if (!sli->loading) apu_port_sched_save(a->apu, &q);
   sli->func(sli, &q, sizeof q);
-  if (sli->loading) { apu_port_sched_restore(a->apu, &q); memset(&a->apu->pub, 0, sizeof a->apu->pub); a->npend = 0; a->recording = 0; }   /* the pending entries are the log's, restarted by a load */
+  if (sli->loading) { apu_port_sched_restore(a->apu, &q); memset(&a->apu->pub, 0, sizeof a->apu->pub); a->nunit = 0; a->recording = 0; }   /* the unpublished units are the log's, restarted by a load */
   sli->func(sli, &a->posted, sizeof a->posted); sli->func(sli, a->shown, sizeof a->shown);
 }
 static uint64_t op_catch_up(QmParticipant *p, uint64_t target) { return core_apu_catch_up((CoreApu *)p, target); }
@@ -385,6 +356,8 @@ int core_apu_init_pair(CoreApu *a, DevRef cost, DevRef exec) {
   apu_reset_model(a->apu, &a->model);
   qm_part_init(&a->part, &core_apu_ops, QM_PART_APU);
   core_log_init(&a->log, 0);
+  core_sched_init(&a->sched);   /* the publishing context of core_publish_unit: no events of its own (the APU is caught up by the S-CPU) */
+  if (!core_sched_add(&a->sched, &a->part, &a->log)) { core_apu_free(a); return 0; }
   if (!core_link_init(&a->link, QM_PART_APU, k_decl, sizeof k_decl / sizeof k_decl[0], a, NULL)) { core_apu_free(a); return 0; }
   return 1;
 }
