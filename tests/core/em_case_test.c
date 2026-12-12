@@ -89,14 +89,18 @@ static const struct { const char *probe, *rom, *golden; unsigned fields; const c
   { "msu1_window", "tests/core/em_cases/msu1_window/probe.sfc", "tests/core/em_cases/msu1_window/golden.dig", 12, NULL },   /* row msu1_window (dev_msu1.h) */
   { "msu1_reset", "tests/core/em_cases/msu1_reset/probe.sfc", "tests/core/em_cases/msu1_reset/golden.dig", 12, NULL },   /* row msu1_reset (dev_msu1.h), run options below */
   { "msu1_state", "tests/core/em_cases/msu1_state/probe.sfc", "tests/core/em_cases/msu1_state/golden.dig", 14, NULL },   /* row msu1_state (dev_msu1.h), run options below */
+  { "scpu_reset", "tests/core/em_cases/scpu_reset/probe.sfc", "tests/core/em_cases/scpu_reset/golden.dig", 12, NULL },   /* structural: no row (the S-CPU soft reset, run options below) */
+  { "scpu_state", "tests/core/em_cases/scpu_state/probe.sfc", "tests/core/em_cases/scpu_state/golden.dig", 12, "tests/core/em_cases/scpu_state/input.txt" },   /* structural: no row (the state load, run options below) */
 };
 enum { NCASES = sizeof k_cases / sizeof k_cases[0] };
 /* reset_after: the field after which the case's console is reset (the reference's reset button, fe2 FE2_RESET_AFTER, between fields); save_after / load_after: the field after which the state is saved and the one after which it is
  * restored (FE2_SAVE_AFTER / FE2_LOAD_AFTER); skip: a mask of golden lines not compared (bit n-1: line n): the reference ends a run's call at the V-blank, so the field it resets or loads in is a different slice of time
  * than the core's (which resets and loads between whole fields). The cases that reset the console or save and restore a state (the others run straight); a case not listed: all four 0 */
 static const struct { const char *probe; unsigned reset_after, save_after, load_after, skip; } k_run[] = {
-  { "msu1_reset", 3, 0, 0, 0x0c },   /* reset after field 3; lines 3 (the field reset in) and 4 (the first after it: its bus-cycle digests c and v differ by 29 and 6 for any program) are not compared; the stream is counted since the reset */
-  { "msu1_state", 0, 2, 7, 0xc0 },   /* state saved after field 2, restored after field 7; lines 7 (the field restored in) and 8 (the first after it: the bus-cycle digest c differs for any program) are not compared */
+  { "msu1_reset", 3, 0, 0, 0x04 },   /* reset after field 3; line 3 (the field reset in) is not compared; the stream is counted since the reset */
+  { "msu1_state", 0, 2, 7, 0x40 },   /* state saved after field 2, restored after field 7; line 7 (the field restored in) is not compared */
+  { "scpu_reset", 3, 0, 0, 0x04 },   /* reset after field 3; line 3 not compared; the first full field after it is (no entry records in it: the reference records the entry in the field of the reset) */
+  { "scpu_state", 0, 2, 7, 0x40 },   /* state saved after field 2, restored after field 7; line 7 not compared; line 8 is (its first cycle has gap 0: the reference's cycle clock runs across a load) */
 };
 typedef struct RunOpt { unsigned reset_after, save_after, load_after, skip; } RunOpt;
 static RunOpt run_opt(const char *probe) {
@@ -207,7 +211,7 @@ int main(void) {
       seen[c]++;
     }
   }
-  static const char *const k_structural[] = { "sa1_sync_points", "mosaic_counter", "sa1_cut_read_ahead", "sa1_cut_irq_poll", "sa1_cut_entry", "sa1_dma_line", "sa1_hcr_read", "dma_end_refresh" };   /* cases no row names */
+  static const char *const k_structural[] = { "sa1_sync_points", "mosaic_counter", "sa1_cut_read_ahead", "sa1_cut_irq_poll", "sa1_cut_entry", "sa1_dma_line", "sa1_hcr_read", "dma_end_refresh", "scpu_reset", "scpu_state" };   /* cases no row names */
   for (unsigned c = 0; c < NCASES; c++) {
     unsigned st = 0;
     for (unsigned j = 0; j < sizeof k_structural / sizeof k_structural[0]; j++) st += !strcmp(k_cases[c].probe, k_structural[j]);

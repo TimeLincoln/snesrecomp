@@ -42,6 +42,11 @@ void core_reftrace_anchor(CoreRefTrace *t, struct Interp816 *cpu, unsigned v, un
 /* The halt kinds (QM_EVENT_BIT mask) that are part of the cycle they land in or at whose end they land (the run's execution model: ShapeModel.halts_in_cycle; the references'
  * convention: bsnes and MesenCE count a refresh into the access in progress): a C record runs to the end of such a halt; other halts are gaps. */
 void core_reftrace_in_cycle(CoreRefTrace *t, uint64_t kinds);
+/* A soft reset: the reference's reset entry (its hold and entry cycles) is recorded in the field the reset button is pressed in (the reference's call ends at the V-blank, so that field is not
+ * comparable), never in the first full field after it. core_reftrace_unanchor before the entry drops its records; core_reftrace_anchor after it starts them again. */
+void core_reftrace_unanchor(CoreRefTrace *t);
+/* A state load: the reference's cycle clock is a running counter that a load does not touch, so the first cycle after a load has gap 0 (the loaded state's clock is not continuous with the run's). */
+void core_reftrace_loaded(CoreRefTrace *t);
 /* An H line into the digest file. */
 void core_reftrace_note(CoreRefTrace *t, const char *line);
 /* X: the CPU's registers at an instruction or interrupt edge (the cycles published up to it first: C records). */
