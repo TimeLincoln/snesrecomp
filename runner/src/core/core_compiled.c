@@ -394,6 +394,14 @@ int ce_edge_slow(CeCtx *x, uint32_t pc24) {
   if (x->fails_at_entry) return ce_exit(x, CE_EXIT_FAIL, pc24);
   if (x->stop) return ce_exit(x, CE_EXIT_STEPS, pc24);
   if (x->exit_req) { x->exit_req = 0; return ce_exit(x, CE_EXIT_CODE_WRITE, pc24); }
+  if (c->waiting || c->stopped) {   /* WAI / STP: the wait steps are core_scpu_step's own (core_scpu_wait_step), taken here until the CPU wakes; the run's hook closes a field that ends in one */
+    uint64_t wend;
+    while ((c->waiting || c->stopped) && core_scpu_wait_step(x->s, x->mem, x->c, &wend)) {
+      if (!x->hook) return ce_exit(x, CE_EXIT_STEPS, pc24);   /* no run to count fields: hand back after the one step */
+      x->hook(x->hook_ctx, CE_HOOK_WAIT, pc24);
+      if (x->stop) return ce_exit(x, CE_EXIT_STEPS, pc24);
+    }
+  }
   if (core_log_clock(&x->c->log) >= x->s->next) core_sched_service(x->s);
   if (c->nmiWanted || c->irqWanted || c->waiting || c->stopped) {
     if (c->nmiWanted) return ce_exit(x, CE_EXIT_INTERRUPT, pc24);

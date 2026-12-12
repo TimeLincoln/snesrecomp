@@ -108,6 +108,12 @@ static void field_end(RunCtx *k) {
 /* the compiled tier's member end (CeCtx.hook): counted; a field end or a core_fail stops the module at the next edge */
 static void on_member(void *ctx, int phase, uint32_t pc24) {
   RunCtx *k = ctx;
+  if (phase == CE_HOOK_WAIT) {   /* one wait step done inside the module: the beam may have wrapped (the run loop closes the field after the exit) */
+    k->r->interp_steps++;   /* the interpreter step's own wait step (core_scpu_wait_step): counted as the interpreter counts it, not as compiled code */
+    if (step_end(k)) k->wrapped = 1;
+    if (k->wrapped || s_failed) k->x->stop = 1;
+    return;
+  }
   if (phase != CE_HOOK_END) return;
   k->r->compiled_steps++;
   if (k->rt) core_reftrace_edge(k->rt, k->c->cpu);   /* probe: X at the compiled member end */

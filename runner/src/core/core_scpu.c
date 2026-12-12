@@ -682,13 +682,9 @@ static uint64_t chip_line_limit_of(const CoreScpu *c, int prepared, uint64_t at_
 static uint64_t chip_line_limit(const CoreScpu *c) { return chip_line_limit_of(c, 0, UINT64_MAX); }
 
 /* ---- one step ---- */
-uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
+/* One wait step of a stopped (STP) or waiting (WAI) S-CPU: the wait cycle, then the wake bookkeeping. The scheduler's service has run (core_scpu_step's compare). */
+static uint64_t wait_step_body(CoreSched *s, CoreMember *m, CoreScpu *c) {
   Interp816 *cpu = c->cpu;
-  if (core_log_clock(&c->log) >= s->next) {   /* the one compare: members whose next event has come plan theirs */
-    s->link_limit = chip_line_limit(c);
-    core_sched_service(s);
-    s->link_limit = UINT64_MAX;
-  }
   if (cpu->stopped) return wait_cycle(s, m, c, S65_CLS_STP_IDLE);
   if (cpu->waiting) {
     const uint64_t end = wait_cycle(s, m, c, S65_CLS_WAI_IDLE);
@@ -703,6 +699,26 @@ uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
     } else if (cpu->irqWanted || cpu->nmiWanted) c->wake_left = 1;
     return end;
   }
+  return core_log_clock(&c->log);
+}
+
+/* The wait step for a caller that is not core_scpu_step (the compiled tier at an instruction edge while the CPU waits): the same service compare, then the same body.
+ * 0: the CPU is neither stopped nor waiting, nothing done. Otherwise 1, *end the log clock after the wait cycle. */
+int core_scpu_wait_step(CoreSched *s, CoreMember *m, CoreScpu *c, uint64_t *end) {
+  if (!c->cpu->stopped && !c->cpu->waiting) return 0;
+  if (core_log_clock(&c->log) >= s->next) { s->link_limit = chip_line_limit(c); core_sched_service(s); s->link_limit = UINT64_MAX; }
+  *end = wait_step_body(s, m, c);
+  return 1;
+}
+
+uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
+  Interp816 *cpu = c->cpu;
+  if (core_log_clock(&c->log) >= s->next) {   /* the one compare: members whose next event has come plan theirs */
+    s->link_limit = chip_line_limit(c);
+    core_sched_service(s);
+    s->link_limit = UINT64_MAX;
+  }
+  if (cpu->stopped || cpu->waiting) return wait_step_body(s, m, c);
 
   /* 1. which shape entry: an interrupt entry when one is pending and not masked, else the decoded instruction (interp816's own decode) */
   const unsigned mode = aot_shape_mode(cpu->e, cpu->mf, cpu->xf);
