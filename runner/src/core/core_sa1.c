@@ -668,7 +668,7 @@ uint64_t core_sa1_catch_up(CoreSa1 *w, uint64_t target) {
 }
 
 int core_sa1_catch_up_to_poll(CoreSa1 *w, uint64_t limit, uint64_t *due) {
-  core_sa1_catch_up(w, limit);
+  core_sa1_bring(w, limit);   /* the ack's horizon is the link's, as the scheduler's own call leaves it */
   return core_link_raised_by(&w->link, limit, due);
 }
 
