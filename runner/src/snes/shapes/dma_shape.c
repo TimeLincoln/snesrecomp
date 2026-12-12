@@ -24,6 +24,7 @@ uint64_t dma_shape_hash(uint64_t h, const DmaShape *s) {
       memcmp(&n->device, &zero.device, sizeof n->device)) {
     for (unsigned k = 0; k < DMA_LK_COUNT; k++) for (unsigned i = 0; i < DMA_PARTS; i++) { h = shape_hash_mix(h, n->landing.land[k][i]); h = shape_hash_mix(h, n->landing.min_age[k][i]); }
     h = shape_hash_mix(h, n->landing.slot_step); h = shape_hash_mix(h, n->landing.channel_step);
+    for (unsigned k = 0; k < DMA_LK_COUNT; k++) if (n->landing.end_lands[k]) h = shape_hash_mix(h, 0xe2d000ull + k);   /* only when set: the other models keep their hash */
     h = shape_hash_mix(h, n->nested.defined); h = shape_hash_mix(h, n->nested.align_grid); h = shape_hash_mix(h, n->nested.align_counts); h = shape_hash_mix(h, n->nested.setup_counts); h = shape_hash_mix(h, n->nested.tail);
     h = shape_hash_mix(h, n->same_edge.defined); h = shape_hash_mix(h, n->same_edge.rank); h = shape_hash_mix(h, n->same_edge.unaligned); h = shape_hash_mix(h, n->same_edge.realign);
     if (n->same_edge.shared_delay) h = shape_hash_mix(h, 0x5d00 + n->same_edge.shared_delay);   /* only when set: the other models keep their hash */

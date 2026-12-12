@@ -49,6 +49,7 @@ static const struct { const char *probe, *rom, *golden; unsigned fields; const c
   { "sa1_bwram_banks", "tests/core/em_cases/sa1_bwram_banks/probe.sfc", "tests/core/em_cases/sa1_bwram_banks/golden.dig", 6, NULL },
   { "gsu_step_cut", "tests/core/em_cases/gsu_step_cut/probe.sfc", "tests/core/em_cases/gsu_step_cut/golden.dig", 12, NULL },   /* row gsu_catchup_edge (dev_gsu.h) */
   { "gsu_irq_poll", "tests/core/em_cases/gsu_irq_poll/probe.sfc", "tests/core/em_cases/gsu_irq_poll/golden.dig", 12, NULL },   /* rows gsu_line_sync, gsu_line_at_poll (dev_gsu.h) */
+  { "dma_end_refresh", "tests/core/em_cases/dma_end_refresh/probe.sfc", "tests/core/em_cases/dma_end_refresh/golden.dig", 6, NULL },   /* structural: the row dma.native_general (landing end_lands) is a backlog row */
   { "cx4_step_cut", "tests/core/em_cases/cx4_step_cut/probe.sfc", "tests/core/em_cases/cx4_step_cut/golden.dig", 12, NULL },   /* row cx4_catchup_edge (dev_cx4.h) */
   { "cx4_irq_poll", "tests/core/em_cases/cx4_irq_poll/probe.sfc", "tests/core/em_cases/cx4_irq_poll/golden.dig", 12, NULL },   /* rows cx4_line_sync, cx4_line_at_poll (dev_cx4.h) */
   { "cx4_busy_rom", "tests/core/em_cases/cx4_busy_rom/probe.sfc", "tests/core/em_cases/cx4_busy_rom/golden.dig", 12, NULL },   /* row cx4_busy_rom_open (dev_cx4.h) */
@@ -123,7 +124,7 @@ int main(void) {
       seen[c]++;
     }
   }
-  static const char *const k_structural[] = { "sa1_sync_points", "mosaic_counter", "sa1_cut_read_ahead", "sa1_cut_irq_poll", "sa1_cut_entry", "sa1_dma_line", "sa1_hcr_read" };   /* cases no row names */
+  static const char *const k_structural[] = { "sa1_sync_points", "mosaic_counter", "sa1_cut_read_ahead", "sa1_cut_irq_poll", "sa1_cut_entry", "sa1_dma_line", "sa1_hcr_read", "dma_end_refresh" };   /* cases no row names */
   for (unsigned c = 0; c < NCASES; c++) {
     unsigned st = 0;
     for (unsigned j = 0; j < sizeof k_structural / sizeof k_structural[0]; j++) st += !strcmp(k_cases[c].probe, k_structural[j]);

@@ -56,6 +56,7 @@ typedef struct DmaLanding {
   uint8_t land[DMA_LK_COUNT][DMA_PARTS];        /* DMA_LAND_* */
   uint16_t min_age[DMA_LK_COUNT][DMA_PARTS];    /* an event lands at an edge only when edge - due >= min_age clocks (bsnes hdmaRequested: 1 = not on the very clock, 16 inside the channel loop) */
   uint8_t slot_step, channel_step;              /* clocks of one step inside a slot / a channel's overhead, for DMA_LAND_STEP */
+  uint8_t end_lands[DMA_LK_COUNT];              /* 1: an event of the kind whose point is reached by the end of the DMA's last step lands at the end of the unit (bsnes: the refresh the tail step's end reaches runs before the next cycle, cpu/timing.cpp:66-77) */
 } DmaLanding;
 /* (2) the charge of this unit when it runs NESTED inside another DMA's stretch (an HDMA served by the DMA's own edge). */
 typedef struct DmaNested {

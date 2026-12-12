@@ -434,7 +434,7 @@ static uint64_t dma_unit_find_edge(const QmUnit *qu, uint64_t P, QmKind kind) {
   const uint64_t off = dma_shape_land(u->s, &u->lay, (int64_t)P - (int64_t)base, kind);
   if (off == UINT64_MAX) return QM_NO_EDGE;
   const uint64_t at = base + off;
-  return at < qm_unit_cursor(qu) || at >= qm_unit_end(qu) ? QM_NO_EDGE : at;
+  return at < qm_unit_cursor(qu) || at > qm_unit_end(qu) || (at == qm_unit_end(qu) && !(qu->end_lands & QM_EVENT_BIT(kind))) ? QM_NO_EDGE : at;
 }
 static uint64_t dma_unit_insert(QmUnit *qu, QmSink *sink, QmEvent *ev) {
   BoardDmaUnit *u = (BoardDmaUnit *)qu;
@@ -464,7 +464,7 @@ static QmEvent *halts_peek(void *ctx, uint64_t before) {
   CoreBoard *b = ctx;
   for (;;) {
     QmEvent *ev = halt_first(b->sched, before);
-    if (ev ? ev->due < b->planned_next : b->planned_next >= before) return ev;
+      if (ev ? ev->due < b->planned_next : b->planned_next >= before) return ev;
     CoreBeam ln; core_ppu_beam_at(b->ppu, b->planned_next, &ln);
     plan_line(b, &ln, 0, PLAN_ALL);
     b->planned_next = ln.line_start + ln.line_len;
@@ -511,6 +511,7 @@ static uint64_t dma_member(CoreBoard *b, CoreDmaHalt *d, QmSink *sink, uint64_t 
   dma_seek(u, setup);
   QmEventSource src = { b, halts_peek, halts_take, NULL, NULL };
   b->dma_run = u;
+  u->dma.unit.end_lands = s->native.landing.end_lands[DMA_LK_REFRESH] ? QM_EVENT_BIT(QM_EVENT_HALT_REFRESH) : 0u;
   qm_publish_segmented(&u->dma.unit, sink, &src);
   b->dma_run = NULL;
   const uint64_t end = qm_unit_end(&u->dma.unit);

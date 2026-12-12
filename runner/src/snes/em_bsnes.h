@@ -160,7 +160,7 @@ static const DevExecUnit em_scpu_unit_bsnes = { EM_DEV_SCPU, "bsnes", NULL, em_s
 /* the records are the DmaNative of the rows without their `source` (the row's citation; the record's bytes up to `source` are what a unit hashes) */
 static const DmaNative em_dma_native_bsnes[2] = {
   { .landing = { .land = { { DMA_LAND_PART_END, DMA_LAND_SLOT, DMA_LAND_NONE }, { DMA_LAND_STEP, DMA_LAND_STEP, DMA_LAND_STEP } }, .min_age = { { 0, 0, 0 }, { 0, 0, 0 } },
-                 .slot_step = 4, .channel_step = 8 },
+                 .slot_step = 4, .channel_step = 8, .end_lands = { 0, 1 } },   /* a refresh the tail step's end reaches runs before the next cycle: timing.cpp:66-77 step<>, :196-200 the tail step(clockCount - counter.dma % clockCount) */
     .same_edge = { 1, 1, 0, 1, 0 },
     /* the family rules (D12, D14, D16): cpu/dma.cpp:141-145 hdmaSetup and :172-175 hdmaTransfer clear dmaEnable (init: enabled channels, line: active);
      * :109-123 dmaRun: `do { transfer; edge(); } while(dmaEnable && --transferSize)`: a cut at the overhead edge (:113) still moves one byte, and the
@@ -179,7 +179,7 @@ static const DmaNative em_dma_native_bsnes[2] = {
 static const EmHaltRec em_dma_halt_bsnes[4] = { { 4, HALT_PUBLISH_MID_READ, 0, 0, 0 }, { 4, HALT_PUBLISH_CYCLE_END, 0, 0, 1 }, { 4, HALT_PUBLISH_CYCLE_END, 1, 1, 0 }, { 0, HALT_PUBLISH_CYCLE_END, 0, 0, 0 } };
 static const DevEmRule em_dma_rules_bsnes[] = {
   EM_DMA_NATIVE(DMA_R_NATIVE_GENERAL, em_dma_native_bsnes, 0, "dma.native_general",
-    "bsnes v115 cpu/timing.cpp:53,161-201, cpu/dma.cpp:16-22,64-69,100-123,141-145,172-175",
+    "bsnes v115 cpu/timing.cpp:53,66-77,161-201, cpu/dma.cpp:16-22,64-69,100-123,141-145,172-175, cpu/memory.cpp:1-11 (idle: dmaEdge, then step<6,0>)",
     "bsnes v115 (k_bsnes_dma_native): HDMA inside a DMA lands with no request age and runs with no alignment (was min_age 1 / 16 and "
     "nested align 8, the newer tree's)"),
   EM_DMA_NATIVE(DMA_R_NATIVE_HDMA, em_dma_native_bsnes, 1, "dma.native_hdma",

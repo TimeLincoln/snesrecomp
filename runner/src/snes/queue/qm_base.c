@@ -235,7 +235,8 @@ void qm_unit_bind_device(QmUnit *u, const QmParticipant *device, QmShapeClass cl
 /* The segmented-publication driver. Written once against the ops; kind-free. */
 uint64_t qm_publish_segmented(QmUnit *u, QmSink *sink, QmEventSource *src) {
   QmEvent *ev;
-  while ((ev = src->peek(src->ctx, qm_unit_end(u))) != NULL) {
+  while ((ev = src->peek(src->ctx, qm_unit_end(u) + (u->end_lands ? 1u : 0u))) != NULL) {
+    if (qm_unit_end(u) <= ev->due && !(u->end_lands & QM_EVENT_BIT(qm_kind(&ev->base)))) break;   /* due at the end: only a kind the unit lands there */
     uint64_t edge = qm_event_find_edge(u, ev, ev->base.start);
     if (edge == QM_NO_EDGE) break;   /* no allowed edge before the end: the event follows the unit (the scheduler applies it) */
     QmEvent *first = qm_source_reorder(u, src, ev, &edge);
