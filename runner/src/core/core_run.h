@@ -66,6 +66,7 @@ typedef struct CoreRunOpts {
   unsigned dump_field;    /* 0: none; else the field (1-based) whose steps and log entries are written to dump */
   FILE *dump;
   const char *capture;    /* NULL: off; else the runtime capture is written to this file at the end (core_capture.h) */
+  const char *msu1_base;  /* NULL: no MSU-1; else the ROM's path without its extension: "<base>.msu" (the chip is there when the file exists, any board) and "<base>-<N>.pcm" (core_msu1.h); CLI: taken from the ROM's path */
 } CoreRunOpts;
 
 /* Host video for core_run_rom_video (core_video.h); zero = off */
@@ -102,6 +103,8 @@ typedef struct CoreRunResult {
   uint64_t verify_lines, verify_mismatch_lines; unsigned verify_first_field, verify_first_line;
   unsigned drawer_fields, drawer_failed; uint64_t drawer_verify_lines, drawer_mismatch_lines;
   unsigned drawer_first_field, drawer_first_line, drawer_first_x; uint32_t drawer_first_software, drawer_first_drawer;
+  int msu1;               /* the board has the MSU-1 (its data file exists) */
+  uint64_t msu1_frames, msu1_hash, msu1_ticks;   /* the MSU-1's stream: frames read from tracks, FNV-1a 64 over their float pairs (core_msu1.h), ticks of its clock run */
   uint64_t capture_classes[CORE_RUN_CAPTURE_CLASSES];   /* with the capture: interpreted steps per class (core_capture.h CAP_C_*) */
   char module_refused[600];  /* a module was given but not bound (ce_module_match: another pair, or tables changed since its build): the log line; the run is interpreted */
   uint8_t wram[0x20000];

@@ -32,6 +32,7 @@
 #include "dev_cx4.h"
 #include "dev_dsp1.h"
 #include "dev_sdd1.h"
+#include "dev_msu1.h"
 #include "dev_port.h"
 
 /* One execution model: the engine's units and cost tables, per device (NULL: the engine does not mention the device, a failure for a device that has a header). The cost table of a
@@ -56,14 +57,15 @@ static inline const EmModelDev *em_model_device(EmDevice d) {
     case EM_DEV_CX4: return &dev_cx4_spec;
     case EM_DEV_DSP1: return &dev_dsp1_spec;
     case EM_DEV_SDD1: return &dev_sdd1_spec;
+    case EM_DEV_MSU1: return &dev_msu1_spec;
     case EM_DEV_PORT: return &dev_port_spec;
     default: return NULL;
   }
 }
 /* the devices that have a header, in order */
-#define EM_SPEC_NDEV 12
+#define EM_SPEC_NDEV 13
 static inline EmDevice em_spec_device(unsigned i) {
-  static const EmDevice d[EM_SPEC_NDEV] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_FX3, EM_DEV_PORT, EM_DEV_SFX, EM_DEV_CX4, EM_DEV_DSP1, EM_DEV_SDD1 };
+  static const EmDevice d[EM_SPEC_NDEV] = { EM_DEV_SCPU, EM_DEV_DMA, EM_DEV_REFRESH, EM_DEV_PPU, EM_DEV_APU, EM_DEV_SA1, EM_DEV_FX3, EM_DEV_PORT, EM_DEV_SFX, EM_DEV_CX4, EM_DEV_DSP1, EM_DEV_SDD1, EM_DEV_MSU1 };
   return d[i];
 }
 

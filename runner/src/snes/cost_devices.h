@@ -14,6 +14,7 @@ static const EmCostSpec cost_gsu_spec = EM_COST_TABLES(EM_DEV_SFX, "gsu", "gsu_c
 static const EmCostSpec cost_cx4_spec = EM_COST_TABLES(EM_DEV_CX4, "cx4", "cx4_cost.h (step length per kind of step, the processor's clock ratio against the master clock)");
 static const EmCostSpec cost_dsp1_spec = EM_COST_TABLES(EM_DEV_DSP1, "dsp1", "dsp1_cost.h (step length per kind of step, the processor's clock ratio against the master clock)");
 static const EmCostSpec cost_sdd1_spec = EM_COST_TABLES(EM_DEV_SDD1, "sdd1", "sdd1_cost.h (step length per kind of operation: a register access, the decompressor's start, one decompressed byte)");
+static const EmCostSpec cost_msu1_spec = EM_COST_TABLES(EM_DEV_MSU1, "msu1", "msu1_cost.h (step length per kind of step: a register access, a tick of the audio stream, the chip's clock ratio against the master clock)");
 static const EmCostSpec cost_fx3_spec = EM_COST_TABLES(EM_DEV_FX3, "fx3", "fx3 (instruction shapes, units of a quarter master clock), fx3 events");
 static const EmCostSpec cost_port_spec = EM_COST_TABLES(EM_DEV_PORT, "port", "scpu.joy (the S-CPU joy row: the auto-joypad read's start, its edges, one latch or clock per edge, and the busy flag's length)");
 #endif

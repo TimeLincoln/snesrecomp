@@ -383,6 +383,46 @@ static const DevEmRule em_sdd1_rules_bsnes[] = {
     "(probe tests/core/em_cases/sdd1_io_window: $4800-$480f read in bank $00 and bank $80, after the registers were written)"),
 };
 static const DevExecUnit em_sdd1_unit_bsnes = { EM_DEV_SDD1, "bsnes", NULL, em_sdd1_rules_bsnes, sizeof em_sdd1_rules_bsnes / sizeof em_sdd1_rules_bsnes[0], NULL, 0, NULL };
+static const DevEmRule em_msu1_rules_bsnes[] = {
+  EM_RULE_VALUE(MSU1_R_ID_STATUS, MSU1_ID_REV2, "msu1_id_status",
+    "bsnes v115 sfc/coprocessor/msu1/msu1.cpp:112-137 readIO: addr & 7 = 0 returns Revision | audioError << 3 | audioPlay << 4 | audioRepeat << 5 | audioBusy << 6 | dataBusy << 7 with Revision = 0x02 (msu1.hpp:24), 2-7 return 'S', '-', 'M', 'S', 'U', '1'; "
+    "sfc/cartridge/load.cpp:726-730 loadMSU1: bus.map(readIO, writeIO, \"00-3f,80-bf:2000-2007\") on any board whose msu1/data.rom (the .msu file beside the ROM, target-libretro/program.cpp:349-352) exists (load.cpp:72) "
+    "(probe tests/core/em_cases/msu1_regs: $2000-$2007 read in banks $00 and $80, before and after writes)"),
+  EM_RULE_VALUE(MSU1_R_BUSY, MSU1_BUSY_NEVER, "msu1_busy",
+    "bsnes v115 sfc/coprocessor/msu1/msu1.cpp:78-79 power() clears audioBusy and dataBusy and nothing in msu1.cpp ever sets them (grep: only :78-79, :122-123, :126, :169 read or clear them): the seek (:149-152), the data read (:125-130) and the track load "
+    "(:154-163, audioOpen :93-110) are complete in the access, so the flags read 0 and a read right after a seek or a track select returns the new data / state (cost table msu1_cost.h: MSU1_K_REG 0) "
+    "(probe tests/core/em_cases/msu1_regs: status after every write; msu1_data: a read right after a seek)"),
+  EM_RULE_VALUE(MSU1_R_DATA_PORT, MSU1_DATA_CLAMP, "msu1_data_port",
+    "bsnes v115 sfc/coprocessor/msu1/msu1.cpp:146-152 writeIO: $2000-$2002 replace one byte of io.dataSeekOffset, $2003 replaces the top byte, then io.dataReadOffset = io.dataSeekOffset and dataFile->seek(); nall/file-buffer.hpp:135-155 seek(): "
+    "a read-only file's seek past the end stops at the end; :125-130 readIO $2001: dataBusy / no file / dataFile->end() return 0 without advancing (end(): file-buffer.hpp:177-180 offset >= size), else io.dataReadOffset++ and dataFile->read() "
+    "(file-buffer.hpp:59-65: 0 past the end) (probe tests/core/em_cases/msu1_data: seeks to the start, inside, the last bytes, the end, past the end, a partial address without the commit)"),
+  EM_RULE_VALUE(MSU1_R_TRACK_OPEN, MSU1_TRACK_STRICT, "msu1_track_open",
+    "bsnes v115 sfc/coprocessor/msu1/msu1.cpp:93-110 audioOpen: the file \"msu1/track-<io.audioTrack>.pcm\" (target-libretro/program.cpp:354-360: \"<rom>-<n>.pcm\"); size >= 8 and audioFile->readm(4) == 0x4d535531 (\"MSU1\", :97-99) accept it, "
+    "audioLoopOffset = 8 + readl(4) * 4 (:100, held in the 32-bit field) or 8 when it exceeds the size (:101), audioError = false, seek(audioPlayOffset) (:102-103); any other file, a short one or none: audioFile.reset() and audioError = true (:107-109); "
+    ":59-82 power() opens track 0 with audioPlayOffset 0 (so a missing track-0.pcm sets the error flag at power-on) "
+    "(probe tests/core/em_cases/msu1_track: power-on status, a valid track, a wrong header, a short file, a missing file, a loop offset past the end, a track with no frames)"),
+  EM_RULE_VALUE(MSU1_R_SELECT, MSU1_SELECT_STOPS, "msu1_select",
+    "bsnes v115 sfc/coprocessor/msu1/msu1.cpp:153-164 writeIO $2004 / $2005: $2005 sets the track's high byte, then audioPlay = false, audioRepeat = false (:155-156), audioPlayOffset = 8 (:157), the resume point if the track matches (:158-162), and audioOpen() (:163); "
+    "$2004 alone only latches the low byte (:153) (probe tests/core/em_cases/msu1_track: select while playing with repeat; $2004 written without $2005)"),
+  EM_RULE_VALUE(MSU1_R_CONTROL, MSU1_CONTROL_NOT_ON_ERROR, "msu1_control",
+    "bsnes v115 sfc/coprocessor/msu1/msu1.cpp:168-178 writeIO $2007: ignored with audioBusy (:169) or audioError (:170); audioPlay = bit 0, audioRepeat = bit 1 (:171-172, stored whether or not a track plays), "
+    "bit 2 with bit 0 clear saves audioResumeTrack / audioResumeOffset (:173-177) (probe tests/core/em_cases/msu1_track: writes with the error flag set, repeat without play, play with repeat)"),
+  EM_RULE_VALUE(MSU1_R_RESUME, MSU1_RESUME_AT_SELECT, "msu1_resume",
+    "bsnes v115 sfc/coprocessor/msu1/msu1.cpp:173-177 writeIO $2007 saves audioResumeTrack = audioTrack and audioResumeOffset = audioPlayOffset, :158-162 $2005 with audioTrack == audioResumeTrack starts at audioResumeOffset and erases the point "
+    "(audioResumeTrack = ~0, offset 0); :59-82 power() has none (probe tests/core/em_cases/msu1_resume: stop with the resume bit mid-track, play another track, select the first again: the time it plays is shorter by the frames already played)"),
+  EM_RULE_VALUE(MSU1_R_SAMPLE_CLOCK, MSU1_CLOCK_THREAD, "msu1_sample_clock",
+    "bsnes v115 sfc/coprocessor/msu1/msu1.cpp:14-19 Enter, :21-48 main(): one stream sample per tick, step(1) (:46) adds cpu.frequency to the thread's clock (:50-52), sfc/cpu/timing.cpp:47-50 subtracts 44100 per S-CPU master clock after the S-CPU's step; "
+    "the thread runs while its clock is negative (sfc/cpu/cpu.cpp:21-25 synchronizeCoprocessors, called after every S-CPU step, cpu/timing.cpp's step() with Synchronize, and at the start of readIO / writeIO :113, :143; synchronizeCPU :9-11 hands back "
+    "when clock >= 0); power() :60 create(Enter, 44100) with clock = 0 (sfc/sfc.hpp:75-86), the S-CPU's frequency 21477272 (cpu.cpp:70) (probe tests/core/em_cases/msu1_play: the playing flag polled while a track plays, from several start alignments)"),
+  EM_RULE_VALUE(MSU1_R_END, MSU1_END_NEXT_TICK, "msu1_end",
+    "bsnes v115 sfc/coprocessor/msu1/msu1.cpp:25-43 main(): with audioPlay, a tick finding audioFile->end() acts on it (:27-33): without repeat audioPlay = false and audioPlayOffset = 8 with the file seeked to 8, with repeat the file seeks to audioLoopOffset; "
+    "the tick that reads the last frame (:34-39) does not act on the end, the next one does; no audioFile: audioPlay = false (:40-42) (probe tests/core/em_cases/msu1_play: the playing flag's clear time for a track of n frames, a repeating loop, a replay after the stop)"),
+  EM_RULE_VALUE(MSU1_R_VOLUME, MSU1_VOLUME_ZERO_AT_POWER, "msu1_volume",
+    "bsnes v115 sfc/coprocessor/msu1/msu1.cpp:36-37 main(): left = (double)(int16)readl(2) / 32768.0 * (double)audioVolume / 255.0 (right likewise), passed to stream->sample(float(left), float(right)) (:45; :38 zeroes the pair when the S-DSP is muted: "
+    "the consumer's), :70 power() audioVolume = 0, :165-167 $2006 sets it (probe tests/core/em_cases/msu1_volume: tracks played at volumes 0, 1, 127, 128, 255, with the extreme sample values; the stream's frames compared as a hash, golden.msu, from the probe build's "
+    "\"m\" records of its MLOG)"),
+};
+static const DevExecUnit em_msu1_unit_bsnes = { EM_DEV_MSU1, "bsnes", NULL, em_msu1_rules_bsnes, sizeof em_msu1_rules_bsnes / sizeof em_msu1_rules_bsnes[0], NULL, 0, NULL };
 static const DevExecUnit em_sfx_unit_bsnes = { EM_DEV_SFX, "bsnes", NULL, em_sfx_rules_bsnes, sizeof em_sfx_rules_bsnes / sizeof em_sfx_rules_bsnes[0], NULL, 0, NULL };
 static const DevExecUnit em_sa1_unit_bsnes = { EM_DEV_SA1, "bsnes", NULL, em_sa1_rules_bsnes, sizeof em_sa1_rules_bsnes / sizeof em_sa1_rules_bsnes[0], NULL, 0, NULL };
 
@@ -409,7 +449,7 @@ static const DevExecUnit em_port_unit_bsnes = { EM_DEV_PORT, "bsnes", NULL, em_p
 static const EmEngine em_engine_bsnes = {
   "bsnes",
   { [EM_DEV_SCPU] = &em_scpu_unit_bsnes, [EM_DEV_DMA] = &em_dma_unit_bsnes, [EM_DEV_REFRESH] = &em_refresh_unit_bsnes, [EM_DEV_PPU] = &em_ppu_unit_bsnes,
-    [EM_DEV_APU] = &em_apu_unit_bsnes, [EM_DEV_SA1] = &em_sa1_unit_bsnes, [EM_DEV_FX3] = &em_fx3_unit_bsnes, [EM_DEV_SFX] = &em_sfx_unit_bsnes, [EM_DEV_CX4] = &em_cx4_unit_bsnes, [EM_DEV_DSP1] = &em_dsp1_unit_bsnes, [EM_DEV_SDD1] = &em_sdd1_unit_bsnes, [EM_DEV_PORT] = &em_port_unit_bsnes },
+    [EM_DEV_APU] = &em_apu_unit_bsnes, [EM_DEV_SA1] = &em_sa1_unit_bsnes, [EM_DEV_FX3] = &em_fx3_unit_bsnes, [EM_DEV_SFX] = &em_sfx_unit_bsnes, [EM_DEV_CX4] = &em_cx4_unit_bsnes, [EM_DEV_DSP1] = &em_dsp1_unit_bsnes, [EM_DEV_SDD1] = &em_sdd1_unit_bsnes, [EM_DEV_MSU1] = &em_msu1_unit_bsnes, [EM_DEV_PORT] = &em_port_unit_bsnes },
   { [EM_DEV_SCPU] = &em_scpu_cost_bsnes },
 };
 #endif

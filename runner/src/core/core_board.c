@@ -11,6 +11,7 @@
 #include "core_cx4.h"
 #include "core_dsp1.h"
 #include "core_sdd1.h"
+#include "core_msu1.h"
 #include "snes/sdd1.h"
 #include "shapes/apu_timing.h"
 
@@ -1227,6 +1228,10 @@ static uint8_t board_read(void *ctx, uint32_t a) {
     if (b->dry) return b->mdr;
     return b->mdr = core_dsp1_cpu_read(b->dsp1, a, b->bus_at ? b->bus_at : sa1_read_clock(b, a));
   }
+  if (b->msu1 && core_msu1_space(a)) {   /* the MSU-1's registers: the chip at the access's clock (a prediction reads nothing: a register read has side effects) */
+    if (b->dry) return b->mdr;
+    return b->mdr = core_msu1_cpu_read(b->msu1, a, b->bus_at ? b->bus_at : sa1_read_clock(b, a));
+  }
   if (b->sdd1) {   /* the S-DD1 board: its register window, and the stream of an enabled channel in banks $C0-$FF (a prediction makes no operation and consumes nothing) */
     uint8_t v;
     if (b->dry ? core_sdd1_cpu_peek(b->sdd1, a, &v) : core_sdd1_cpu_read(b->sdd1, a, &v)) return b->mdr = v;
@@ -1249,6 +1254,7 @@ static void board_write_k(CoreBoard *b, uint32_t a, uint8_t v, unsigned kind, ui
   if (b->gsu && core_gsu_space(a)) { if (!b->dry) core_gsu_cpu_write(b->gsu, a, v, core_gsu_timed(b->gsu, a) ? (b->bus_at ? b->bus_at : write_clock(b, a)) : 0); return; }
   if (b->cx4 && core_cx4_space(a)) { if (!b->dry) core_cx4_cpu_write(b->cx4, a, v, core_cx4_timed(b->cx4, a) ? (b->bus_at ? b->bus_at : write_clock(b, a)) : 0); return; }
   if (b->dsp1 && core_dsp1_space(b->dsp1, a)) { if (!b->dry) core_dsp1_cpu_write(b->dsp1, a, v, b->bus_at ? b->bus_at : write_clock(b, a)); return; }
+  if (b->msu1 && core_msu1_space(a)) { if (!b->dry) core_msu1_cpu_write(b->msu1, a, v, b->bus_at ? b->bus_at : write_clock(b, a)); return; }
   if (b->sdd1 && core_sdd1_space(a)) { if (!b->dry) { core_sdd1_cpu_write(b->sdd1, a, v); cart_sdd1_banks_written(b->cart); } return; }
   if (is_io(a)) { io_write(b, (uint16_t)a, v); return; }
   cart_write(b->cart, (uint8_t)(a >> 16), (uint16_t)a, v);
@@ -1265,6 +1271,7 @@ static bool board_peek(void *ctx, uint32_t a, uint8_t *out) {
   if (b->gsu && core_gsu_space(a)) return core_gsu_cpu_peek(b->gsu, a, out) != 0;
   if (b->cx4 && core_cx4_space(a)) return core_cx4_cpu_peek(b->cx4, a, out) != 0;
   if (b->dsp1 && core_dsp1_space(b->dsp1, a)) return false;   /* a register read has side effects: never peeked */
+  if (b->msu1 && core_msu1_space(a)) return false;   /* a register read has side effects: never peeked */
   if (b->sdd1) { uint8_t v; if (core_sdd1_cpu_peek(b->sdd1, a, &v)) { *out = v; return true; } }
   if (is_io(a)) {
     if ((a & 0xffffu) >= 0x2100u && (a & 0xffffu) < 0x2140u && (a >> 16 & 0x7fu) < 0x40u) {   /* a PPU register the S-CPU executes from: the value the read returns (open bus where the register has no read path, SLHV $2137 included), without its side effects: the read's latch is the access's, not the peek's */
@@ -1395,10 +1402,16 @@ void core_board_attach_cx4(CoreBoard *b, struct CoreCx4 *w) {
 static int sa1_access_cut(void *ctx, uint32_t a24) { (void)ctx; return core_sa1_space(a24) && core_sa1_timed(a24); }
 void core_board_attach_dsp1(CoreBoard *b, struct CoreDsp1 *w) { b->dsp1 = w; attach_cycle_readers(b); }
 void core_board_attach_sdd1(CoreBoard *b, struct CoreSdd1 *w) { b->sdd1 = w; }
+void core_board_attach_msu1(CoreBoard *b, struct CoreMsu1 *w) { b->msu1 = w; attach_cycle_readers(b); }
+/* a board with the MSU-1 (a register window on any board): the chip's access needs the S-CPU's step as the board's own chip's does */
+static int any_access_cut(void *ctx, uint32_t a24) {
+  CoreBoard *b = ctx;
+  return (b->msu1 && core_msu1_space(a24)) || (b->sa1 && sa1_access_cut(ctx, a24)) || (b->gsu && gsu_access_cut(ctx, a24)) || (b->cx4 && cx4_access_cut(ctx, a24)) || (b->dsp1 && dsp1_access_cut(ctx, a24));
+}
 static void attach_cycle_readers(CoreBoard *b) {
   if (!b->scpu) return;
   b->scpu->cycles_read = b->sa1 != NULL;
-  b->scpu->access_cut = b->sa1 ? sa1_access_cut : b->gsu ? gsu_access_cut : b->cx4 ? cx4_access_cut : b->dsp1 ? dsp1_access_cut : NULL; b->scpu->access_cut_ctx = b;
+  b->scpu->access_cut = b->msu1 ? any_access_cut : b->sa1 ? sa1_access_cut : b->gsu ? gsu_access_cut : b->cx4 ? cx4_access_cut : b->dsp1 ? dsp1_access_cut : NULL; b->scpu->access_cut_ctx = b;
 }
 
 /* ---- the board's save block (step 7; bus-wrapper.md save layout), after the S-CPU's own. Its pending events are its state: each is saved as
