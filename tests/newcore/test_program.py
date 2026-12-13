@@ -84,11 +84,13 @@ def test_callees_get_the_callers_e(tmp_path, facts):
     assert prog.blocks_of(fp.VKey(0x8020, 1, 1, 1))[0].members[0].shape_id == bt.s65_key(NOP, 0)
 
 
-def test_a_callee_that_changes_e_leaves_the_continuation_unknown(tmp_path, facts):
+def test_the_continuation_of_a_call_has_the_sites_e(tmp_path, facts):
+    # the callee returns with E = 1 (SEC; XCE; RTS), the site's E is 0: the continuation is compiled for E = 0 and entered through the return's
+    # lookup, which checks E at run time (a mismatch is a NO_ENTRY hand-back)
     code = {0x8000: CLC_XCE + bytes([0x20, 0x30, 0x80, NOP, STP]), 0x8030: bytes([0x38, 0xFB, RTS])}
     _, _, prog = run(tmp_path, facts, code)
     v = prog.variants[fp.VKey(0x8000, 1, 1, 1)]
-    assert [i.lle for i in sorted(v.insns)][-2:] == ["e_unknown", "e_unknown"]
+    assert [(i.key.e, i.lle) for i in sorted(v.insns)][-2:] == [(0, None), (0, None)]
     cal = prog.variants[fp.VKey(0x8030, 1, 1, 0)]
     assert [i.key.e for i in sorted(cal.insns)] == [0, 0, 1]                              # SEC; XCE; RTS in emulation mode
 
