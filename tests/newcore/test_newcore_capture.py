@@ -83,16 +83,20 @@ def test_ram_code(looped):
     assert "$7E4400+10: changed while it ran" in report and "$7E4500+4: changed while it ran" in report
 
 
+# a computed-pointer dispatch in a compiled node leaves its target as a NO_ENTRY hand-back; in an interpreted one the capture sees the dynamic transfer itself
+DYNAMIC = ("dynamic", "no entry")
+
+
 def test_roots(looped):
     base, _ = looped
     cap, _ = ranges(base, 1)
     roots = {(x["pc24"], x["e"], x["m"], x["x"]): x["how"] for x in cap["roots"]}
     for pc in (0xC100, 0xC110, 0xC120, 0xC130):                 # JSR (abs,X), JML [abs], RTS dispatch through computed pointers
-        assert roots.get((pc, 0, 1, 1)) == "dynamic"
+        assert roots.get((pc, 0, 1, 1)) in DYNAMIC
     assert roots.get((0xC140, 0, 1, 1)) == roots.get((0xC150, 0, 1, 1)) == "from ram"   # the trampoline's two targets
-    assert roots.get((0xC200, 0, 0, 1)) == "dynamic"            # another M
-    assert roots.get((0xC220, 1, 1, 1)) == "dynamic"            # E=1
-    assert roots.get((0x80C210, 0, 1, 1)) == "dynamic"          # the mirror bank
+    assert roots.get((0xC200, 0, 0, 1)) in DYNAMIC            # another M
+    assert roots.get((0xC220, 1, 1, 1)) in DYNAMIC            # E=1
+    assert roots.get((0x80C210, 0, 1, 1)) in DYNAMIC          # the mirror bank
     assert all(x["pc24"] & 0xFFFF >= 0x8000 for x in cap["roots"])
     lines = (base / "work" / "capture" / "roots.txt").read_text().split()
     assert "80C210:1:1:0" in lines and "00C200:0:1:0" in lines and "00C220:1:1:1" in lines   # the E=1 root too: a named model runs its own behavior

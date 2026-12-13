@@ -1693,12 +1693,13 @@ fn analyze(
                         r == "unproven_callee_exit"
                             || r == "truncated_call_continuation"
                             || r.starts_with("unproven_call_at_")
+                            // an unresolved or suppressed indirect transfer is the emitter's own lookup (ce_dyn), as in any compiled node
+                            || r == "has_lle_indirect_edge"
+                            || r == "has_lle_suppressed_call_edge"
                     };
                     clean = !probe.authority_conflict
                         && ps.reasons.iter().all(own)
-                        && ps.demands.iter().all(|d| d.resolution == "aot_exact" || (d.kind == "direct_call" && d.resolution == "lle_exact"))
-                        && probe.unresolved_indirects.is_empty()
-                        && probe.suppressed_indirect_calls.is_empty();
+                        && ps.demands.iter().all(|d| d.resolution == "aot_exact" || d.resolution == "lle_dynamic" || (d.kind == "direct_call" && d.resolution == "lle_exact"));
                     if clean {
                         emitted_graph = Arc::new(probe.clone());
                         summary.demands = ps.demands;
