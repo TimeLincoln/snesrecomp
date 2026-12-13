@@ -112,19 +112,28 @@ pub fn fnv1a64(data: &[u8]) -> u64 {
 
 /// Which `ram_routine` images are compiled in one generation (the Python generator applies the same rule,
 /// `cfg_loader.select_ram_images`). Input order is the file order. An image with the same base and bytes as an accepted one is the
-/// same image (its entries merge into it); an image whose range overlaps an accepted image of other bytes is an overlay: not
-/// decoded, it stays interpreted. Returns (accepted, overlays) in input order.
+/// same image (its entries merge into it) when it runs at the same execution bank, an image of its own at another bank (a WRAM mirror: one
+/// decoded copy per bank); an image whose range overlaps an accepted image of other bytes is an overlay: not decoded, it stays interpreted. Returns (accepted, overlays) in input order.
 pub fn select_ram_images(routines: &[RamRoutine]) -> (Vec<RamRoutine>, Vec<RamRoutine>) {
     let mut accepted: Vec<RamRoutine> = Vec::new();
     let mut overlays: Vec<RamRoutine> = Vec::new();
     for rr in routines {
         let (lo, hi) = (rr.pc24 as u64, rr.pc24 as u64 + rr.bytes.len() as u64);
-        let hit = accepted
+        let over: Vec<usize> = accepted
             .iter()
-            .position(|a| a.space == rr.space && (a.pc24 as u64) < hi && lo < a.pc24 as u64 + a.bytes.len() as u64);
-        match hit {
+            .enumerate()
+            .filter(|(_, a)| a.space == rr.space && (a.pc24 as u64) < hi && lo < a.pc24 as u64 + a.bytes.len() as u64)
+            .map(|(i, _)| i)
+            .collect();
+        let same = |i: usize| accepted[i].pc24 == rr.pc24 && accepted[i].bytes == rr.bytes;
+        if !over.iter().all(|&i| same(i)) {
+            overlays.push(rr.clone()); // overlaps an image of other bytes or another base: an overlay
+            continue;
+        }
+        // The same bytes run at another execution bank (a WRAM mirror) are an image of their own: one decoded copy per bank.
+        match over.iter().copied().find(|&i| accepted[i].exec_bank == rr.exec_bank) {
             None => accepted.push(rr.clone()),
-            Some(i) if accepted[i].pc24 == rr.pc24 && accepted[i].bytes == rr.bytes && accepted[i].exec_bank == rr.exec_bank => {
+            Some(i) => {
                 let mut merged = accepted[i].entry_variants();
                 for e in rr.entry_variants() {
                     if !merged.contains(&e) {
@@ -137,7 +146,6 @@ pub fn select_ram_images(routines: &[RamRoutine]) -> (Vec<RamRoutine>, Vec<RamRo
                 }
                 a.entries = merged;
             }
-            Some(_) => overlays.push(rr.clone()),
         }
     }
     (accepted, overlays)
@@ -1499,6 +1507,23 @@ mod tests {
         assert_eq!(acc[0].entry_variants(), vec![(0x7E2000, 1, 1), (0x7E2002, 1, 0)]);
         assert_eq!(acc[1].pc24, 0x7E3000);
         assert_eq!(ov, vec![overlay, partial]);
+    }
+
+    #[test]
+    fn select_ram_images_same_bytes_at_another_exec_bank_is_its_own_image() {
+        let mut at0 = img(0x7E0100, &[0xA9, 1, 0x60], &[(0x000100, 1, 1)]);
+        at0.exec_bank = Some(0x00);
+        let mut at10 = img(0x7E0100, &[0xA9, 1, 0x60], &[(0x100100, 1, 1)]);
+        at10.exec_bank = Some(0x10);
+        let mut at10_again = img(0x7E0100, &[0xA9, 1, 0x60], &[(0x100102, 1, 0)]);
+        at10_again.exec_bank = Some(0x10);
+        let mut odd = img(0x7E0100, &[0xA9, 2, 0x60], &[]);
+        odd.exec_bank = Some(0x00);
+        let (acc, ov) = select_ram_images(&[at0, at10, at10_again, odd.clone()]);
+        assert_eq!(acc.len(), 2);
+        assert_eq!((acc[0].exec_bank, acc[1].exec_bank), (Some(0x00), Some(0x10)));
+        assert_eq!(acc[1].entry_variants(), vec![(0x100100, 1, 1), (0x100102, 1, 0)]); // the third line merges into the bank-$10 image
+        assert_eq!(ov, vec![odd]); // other bytes over the range: still an overlay
     }
 
     #[test]

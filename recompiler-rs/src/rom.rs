@@ -133,9 +133,12 @@ pub fn detect_rom_mapping(data: &[u8]) -> RomMapping {
     if data.len() >= 0x408000 && is_exlorom_header(data, lorom_score, hirom_score) {
         return RomMapping::ExLoRom;
     }
+    // S-DD1 header: LoROM-located, map mode $x2, coprocessor field 4 (cart
+    // type $43/$45). Size alone misses 4 MiB images.
+    let sdd1_header = data.len() > 0x7FD6 && data[0x7FD5] & 0x0F == 2 && data[0x7FD6] >> 4 == 4;
     if hirom_score > lorom_score {
         RomMapping::HiRom
-    } else if data.len() > 0x400000 {
+    } else if data.len() > 0x400000 || sdd1_header {
         RomMapping::Sdd1ExLoRom
     } else {
         RomMapping::LoRom
@@ -401,6 +404,15 @@ mod tests {
         assert_eq!(rom_offset(RomMapping::Sdd1ExLoRom, 0xD0, 0x0000), 0x100000);
         assert_eq!(rom_offset(RomMapping::Sdd1ExLoRom, 0xFF, 0xFFFF), 0x3FFFFF);
         assert_eq!(rom_offset(RomMapping::Sdd1ExLoRom, 0x80, 0x8000), 0);
+    }
+
+    #[test]
+    fn detects_sdd1_in_a_four_mib_image_by_header() {
+        let rom = header_image(0x400000, 0x7FC0, 0x32, 0x43);
+        assert_eq!(detect_rom_mapping(&rom), RomMapping::Sdd1ExLoRom);
+        assert_eq!(rom_offset(RomMapping::Sdd1ExLoRom, 0xC0, 0x8089), 0x8089);
+        let plain = header_image(0x400000, 0x7FC0, 0x20, 0x00);
+        assert_eq!(detect_rom_mapping(&plain), RomMapping::LoRom);
     }
 
     fn exhirom_image(size: usize, map_mode: u8) -> Vec<u8> {

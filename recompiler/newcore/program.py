@@ -5,7 +5,8 @@ What this pass adds to the analyzer's decode, and nothing else:
 - E (the analyzer decodes in native mode): per variant copy, a forward pass over the decode graph tracks E and the carry from the entry
   E: XCE swaps them, CLC/SEC/REP/SEP set the carry, every other carry writer makes it unknown. Entry E: 1 at the RESET and emulation
   vector roots, 0 at every other root; a call passes the caller's E at the site; a node no compiled site reaches gets an E=0 copy (the
-  compiled entry checks E as it checks M/X). After a call, E is the site's when the callee (transitively) has no XCE, else unknown.
+  compiled entry checks E as it checks M/X). After a call, E is the site's: the continuation is entered through the return's lookup, which checks E at run time (a callee that
+  returns with another E ends in NO_ENTRY, and the capture adds the continuation as a root with the E it was entered with).
 - the data bank where it is statically known (PHK; PLB, LDA #imm; PHA; PLB, MVN/MVP), for the static event-register stores;
 - static TAKEN of a constant-Z folded branch; the RAM image of RAM-resident code; brk_rti sites (the BRK the analyzer falls through);
 - the interpreter reasons, counted (main, Q4): lle_only (the manifest's disposition), hle_no_time_model (cfg hle_* functions, main Q3),
@@ -87,20 +88,6 @@ def _call_targets(node: dict) -> Dict[int, List[Tuple[int, int, int]]]:
     return out
 
 
-def _changes_e(manifest: dict, graph: dict) -> Set[str]:
-    """Nodes that may return with another E: an XCE inside, or a call to such a node (fixed point)."""
-    out = {k for k, n in graph["nodes"].items() if any(i["opcode"] == ops65.XCE for i in n["insns"])}
-    calls = {k: {_node_name(*t) for ts in _call_targets(n).values() for t in ts} for k, n in manifest["nodes"].items()}
-    changed = True
-    while changed:
-        changed = False
-        for k, cs in calls.items():
-            if k not in out and cs & out:
-                out.add(k)
-                changed = True
-    return out
-
-
 def _join(a, b):
     return a if a == b else UNK
 
@@ -116,7 +103,6 @@ def build_program(manifest: dict, graph: dict, facts: Facts, *, vectors: Vectors
         raise ValueError("the decode graph and the manifest list different nodes")
     hle = {p & 0xFFFFFF for p in hle_pcs}
     hooks = {p & 0xFFFFFF for p in hook_pcs}
-    e_changers = _changes_e(manifest, graph)
     emu_roots = {v for v in (vectors.reset, vectors.emu_nmi, vectors.emu_irq) if v}
     nat_roots = {v for v in (vectors.nmi, vectors.irq) if v}
 
@@ -177,9 +163,7 @@ def build_program(manifest: dict, graph: dict, facts: Facts, *, vectors: Vectors
             call = op in ops65.CALLS or i.get("dispatch_call")
             for s in succ[k]:
                 if call and s[0] == _fall_pc(i):
-                    callee_names = [_node_name(*t) for t in calls.get(i["pc24"], [])]
-                    se = e if not any(n in e_changers for n in callee_names) else UNK
-                    new = (se, UNK, UNK)
+                    new = (e, UNK, UNK)
                 else:
                     new = (e, c, after_db)
                 old = state.get(s)

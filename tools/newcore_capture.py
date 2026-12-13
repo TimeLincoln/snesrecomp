@@ -153,7 +153,8 @@ def merge(inp: Inputs, cap: dict, rom: bytes, spans, exclude=frozenset()) -> dic
             continue
         if any(e["e"] for e in rg["entries"]):
             left.append((rg["exec_pc24"], f"{where}: entered in emulation mode"))
-        if not ents or len(b) < MIN_IMAGE:
+        covered = any(k[1] == xb and k[0] < woff + len(b) and woff < k[0] + len(inp.images[k]["bytes"]) for k in inp.images)   # an image of this bank already holds the range
+        if not ents or (len(b) < MIN_IMAGE and not covered):   # a short range (a lone WAI) joins the image that covers it: its entry is the image's
             left.append((rg["exec_pc24"], f"{where}: no native-mode entry" if not ents else f"{where}: shorter than {MIN_IMAGE} bytes"))
             continue
         if any(w < woff + len(b) and woff < w + n and (x == xb or x is None or xb is None) for w, n, x in spans):

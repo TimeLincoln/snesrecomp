@@ -148,6 +148,15 @@ static int has_any(const CeCtx *x, uint32_t pc) {
   return 0;
 }
 
+/* Is the byte at bank:adr read from the cartridge ROM? cart_getRomPtr_ref has no pointer for a SuperFX cart (the GSU owns the ROM bus), so those
+ * carts use their CPU-visible ROM windows: banks $00-$3F/$80-$BF at $8000-$FFFF and the linear $40-$5F/$C0-$DF. */
+static int rom_at(const Cart *cart, uint8_t bank, uint16_t adr) {
+  if (cart->type != CART_SUPERFX) return cart_getRomPtr_ref((Cart *)cart, bank, adr) != NULL;
+  const unsigned b = bank & 0x7f;
+  if (bank == 0x7e || bank == 0x7f) return 0;
+  return b < 0x40 ? adr >= 0x8000 : b < 0x60;
+}
+
 void core_capture_after(CoreCapture *k) {
   const CoreScpu *c = k->c;
   const unsigned cls = (c->last_key >> 11) & 7;
@@ -163,7 +172,7 @@ void core_capture_after(CoreCapture *k) {
     k->prev = is_transfer(op) ? PREV_RAM_XFER : PREV_RAM;
     return;
   }
-  if (!cart_getRomPtr_ref(k->b->cart, (uint8_t)(k->pc >> 16), (uint16_t)k->pc)) { k->cls[CAP_C_OTHER]++; k->prev = is_dynamic(op) ? PREV_DYN : PREV_PLAIN; return; }
+  if (!rom_at(k->b->cart, (uint8_t)(k->pc >> 16), (uint16_t)k->pc)) { k->cls[CAP_C_OTHER]++; k->prev = is_dynamic(op) ? PREV_DYN : PREV_PLAIN; return; }
   const int e = k->mode >> 2 & 1, m = k->mode >> 1 & 1, x = k->mode & 1;
   unsigned how = 0; int entry = 1;
   if (handback) how = HOW_EXIT + (unsigned)k->exitc;

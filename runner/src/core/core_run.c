@@ -108,8 +108,15 @@ static void field_end(RunCtx *k) {
 /* the compiled tier's member end (CeCtx.hook): counted; a field end or a core_fail stops the module at the next edge */
 static void on_member(void *ctx, int phase, uint32_t pc24) {
   RunCtx *k = ctx;
+  if (phase == CE_HOOK_WAIT) {   /* one wait step done inside the module: the beam may have wrapped (the run loop closes the field after the exit) */
+    k->r->compiled_steps++;   /* a wait step taken in the module is counted under the tier it runs under: compiled (the run loop's interpreter step counts its own as interpreted) */
+    if (step_end(k)) k->wrapped = 1;
+    if (k->wrapped || s_failed) k->x->stop = 1;
+    return;
+  }
   if (phase != CE_HOOK_END) return;
   k->r->compiled_steps++;
+  if (k->rt) core_reftrace_edge(k->rt, k->c->cpu);   /* probe: X at the compiled member end */
   if (k->dump && !k->x->merged) { fprintf(k->dump, "S c %06x\n", (unsigned)pc24); drain(k->cc, &k->c->log, k->r, k->want_head, k->dump); }
   if (step_end(k)) k->wrapped = 1;
   if (k->wrapped || s_failed) k->x->stop = 1;   /* ce_end_slow refreshes the limit after the hook: the next edge exits */
@@ -374,7 +381,6 @@ CoreRunSession *core_run_open(const uint8_t *rom, size_t len, const CoreRunOpts 
   char rerr[200];
   ss->rt = core_reftrace_from_env(rerr, sizeof rerr);   /* the reference trace's switch: read here, once per session */
   if (!ss->rt && rerr[0]) { snprintf(r->fail, sizeof r->fail, "%s", rerr); free(img); free(ss); return NULL; }
-  if (ss->rt && o->module) { snprintf(r->fail, sizeof r->fail, "ref trace: interpreted runs only (no --module)"); core_reftrace_free(ss->rt); free(img); free(ss); return NULL; }
   ss->video = (vo && (vo->dump_frame || vo->verify || vo->on_field || vo->drawer)) || ss->rt ? core_video_create(vo && vo->verify) : NULL;
   s_failed = 0; s_fail[0] = 0;
   core_set_fail_handler(on_fail);

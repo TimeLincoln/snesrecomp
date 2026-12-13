@@ -135,6 +135,9 @@ int core_scpu_samples_i_before(unsigned op);   /* SEI CLI PLP REP SEP: the five 
 uint64_t core_scpu_publish(CoreSched *s, CoreMember *m, CoreScpu *c);
 /* One instruction (or interrupt entry) published through the scheduler; returns the clock after it. */
 uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c);
+/* The scheduler's service at an instruction edge: the one compare, with the chip poll limit (core_scpu_step's; the compiled tier's edge calls it too). */
+void core_scpu_service(CoreSched *s, CoreScpu *c);
+int core_scpu_wait_step(CoreSched *s, CoreMember *m, CoreScpu *c, uint64_t *end);   /* one STP/WAI wait step (0: not waiting) */
 /* The reset entry of the run's execution model (ShapeModel.reset): published before the first instruction (core_run_open), its cycles' lengths the cost
  * model's; leaves the registers as the model's reset does (S, P, E, D, DB, PB, PC). A model without one: nothing (the run starts at clock 0). 0: failed. */
 int core_scpu_reset_entry(CoreSched *s, CoreMember *m, CoreScpu *c);

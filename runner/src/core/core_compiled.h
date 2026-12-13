@@ -73,7 +73,7 @@ typedef struct CeModule {
 #define CE_MAX_BLOCK_MEMBERS CORE_BRIDGE_MAX_MEMBERS
 typedef struct CeMemberRec { uint32_t key, pc24; uint8_t extras, n, i_start; uint8_t type[CORE_SCPU_MAX_CYCLES], fast[CORE_SCPU_MAX_CYCLES]; uint32_t addr[CORE_SCPU_MAX_CYCLES]; } CeMemberRec;
 
-enum { CE_HOOK_BEGIN = 0, CE_HOOK_END = 1 };
+enum { CE_HOOK_BEGIN = 0, CE_HOOK_END = 1, CE_HOOK_WAIT = 2 };   /* WAIT: after one wait step of a waiting or stopped S-CPU (ce_edge_slow) */
 typedef struct CeStats { uint64_t insns, blocks, block_members, demoted, refused, exits[CE_EXIT_COUNT]; } CeStats;
 
 typedef struct CeCtx {
