@@ -9,7 +9,7 @@ listed for write tracking.
 `exec=<bank>` (designs/core-capture.md G4): the image runs at its WRAM mirror in a system bank (the first 8 KiB of bank $7E appear at
 $0000-$1FFF of banks $00-$3F/$80-$BF). Its entries are execution addresses in that bank; RamImage.addr (block table, tracked range, labels)
 is the execution address; the identity used by the selection stays the WRAM base, with the bank: the same bytes at another bank are an
-overlay.
+image of their own (one compiled copy per execution bank, the WRAM range tracked once per copy); other bytes over the range are an overlay.
 """
 from __future__ import annotations
 
@@ -154,14 +154,17 @@ def select(routines: Sequence[RamRoutine]) -> Selection:
     overlays: List[RamRoutine] = []
     for r in routines:
         lo, hi = r.base, r.base + len(r.data)
-        hit = next((n for n, a in enumerate(accepted) if a.space == r.space and a.base < hi and lo < a.base + len(a.data)), None)
-        if hit is None:
-            accepted.append(r)
-        elif accepted[hit].base == r.base and accepted[hit].data == r.data and accepted[hit].exec_bank == r.exec_bank:
-            a = accepted[hit]
-            merged = list(a.entries) + [e for e in r.entries if e not in a.entries]
-            accepted[hit] = RamRoutine(a.space, a.base, a.data, a.hash64, tuple(merged), a.exec_bank)
+        over = [n for n, a in enumerate(accepted) if a.space == r.space and a.base < hi and lo < a.base + len(a.data)]
+        same = [n for n in over if accepted[n].base == r.base and accepted[n].data == r.data]
+        if len(same) != len(over):
+            overlays.append(r)   # overlaps an image of other bytes or another base: an overlay
+            continue
+        twin = next((n for n in same if accepted[n].exec_bank == r.exec_bank), None)
+        if twin is None:
+            accepted.append(r)   # new, or the same bytes run at another bank (a mirror): its own image over the same WRAM range, compiled at its execution address
         else:
-            overlays.append(r)
+            a = accepted[twin]
+            merged = list(a.entries) + [e for e in r.entries if e not in a.entries]
+            accepted[twin] = RamRoutine(a.space, a.base, a.data, a.hash64, tuple(merged), a.exec_bank)
     imgs = [RamImage(a.space, a.base, a.data, a.hash64, a.entries, a.exec_bank) for sp in _ORDER for a in accepted if a.space == sp]
     return Selection(imgs, overlays)

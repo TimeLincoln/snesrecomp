@@ -31,7 +31,16 @@ def test_exec_bank():
     assert r2.entries == ((0x800100, 1, 1),)
     sel = ri.select([r])
     assert sel.images[0].addr == 0x000100 and sel.image_at(0x000104) == 0 and sel.image_at(0x7E0104) is None
-    assert ri.select([r, r2]).overlays == [r2]                                   # the same WRAM bytes at another bank: an overlay
+    both = ri.select([r, r2])                                                    # the same WRAM bytes at another bank: an image of its own (one compiled copy per execution bank)
+    assert both.overlays == [] and [i.addr for i in both.images] == [0x000100, 0x800100]
+    assert both.image_at(0x000104) == 0 and both.image_at(0x800104) == 1
+    assert len({i.key for i in both.images}) == 1                                # one identity (space, base, length, hash): the tracked WRAM range is the same
+    r3 = ri.parse_line(f"ram_routine wram:7E0100 M1X1 {H} {BYTES} entries=000104:M1X0,000100:M1X1 exec=00")
+    merged = ri.select([r, r2, r3])                                              # a third line at the first bank merges into the first image, not into the other
+    assert len(merged.images) == 2 and merged.images[0].entries == r.entries and merged.overlays == []
+    odd = r.data[:-1] + b"\xff"
+    other = ri.RamRoutine(r.space, r.base, odd, ri.bt.fnv1a64(odd), ((0x000100, 1, 1),), 0x00)
+    assert ri.select([r, r2, other]).overlays == [other]                          # other bytes over the range: still an overlay
 
 
 @pytest.mark.parametrize("line", [
