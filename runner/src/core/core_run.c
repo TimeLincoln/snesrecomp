@@ -109,7 +109,7 @@ static void field_end(RunCtx *k) {
 static void on_member(void *ctx, int phase, uint32_t pc24) {
   RunCtx *k = ctx;
   if (phase == CE_HOOK_WAIT) {   /* one wait step done inside the module: the beam may have wrapped (the run loop closes the field after the exit) */
-    k->r->interp_steps++;   /* the interpreter step's own wait step (core_scpu_wait_step): counted as the interpreter counts it, not as compiled code */
+    k->r->compiled_steps++;   /* a wait step taken in the module is counted under the tier it runs under: compiled (the run loop's interpreter step counts its own as interpreted) */
     if (step_end(k)) k->wrapped = 1;
     if (k->wrapped || s_failed) k->x->stop = 1;
     return;

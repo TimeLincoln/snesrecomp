@@ -704,20 +704,20 @@ static uint64_t wait_step_body(CoreSched *s, CoreMember *m, CoreScpu *c) {
 
 /* The wait step for a caller that is not core_scpu_step (the compiled tier at an instruction edge while the CPU waits): the same service compare, then the same body.
  * 0: the CPU is neither stopped nor waiting, nothing done. Otherwise 1, *end the log clock after the wait cycle. */
+void core_scpu_service(CoreSched *s, CoreScpu *c) {
+  if (core_log_clock(&c->log) >= s->next) { s->link_limit = chip_line_limit(c); core_sched_service(s); s->link_limit = UINT64_MAX; }
+}
+
 int core_scpu_wait_step(CoreSched *s, CoreMember *m, CoreScpu *c, uint64_t *end) {
   if (!c->cpu->stopped && !c->cpu->waiting) return 0;
-  if (core_log_clock(&c->log) >= s->next) { s->link_limit = chip_line_limit(c); core_sched_service(s); s->link_limit = UINT64_MAX; }
+  core_scpu_service(s, c);
   *end = wait_step_body(s, m, c);
   return 1;
 }
 
 uint64_t core_scpu_step(CoreSched *s, CoreMember *m, CoreScpu *c) {
   Interp816 *cpu = c->cpu;
-  if (core_log_clock(&c->log) >= s->next) {   /* the one compare: members whose next event has come plan theirs */
-    s->link_limit = chip_line_limit(c);
-    core_sched_service(s);
-    s->link_limit = UINT64_MAX;
-  }
+  core_scpu_service(s, c);   /* the one compare: members whose next event has come plan theirs */
   if (cpu->stopped || cpu->waiting) return wait_step_body(s, m, c);
 
   /* 1. which shape entry: an interrupt entry when one is pending and not masked, else the decoded instruction (interp816's own decode) */

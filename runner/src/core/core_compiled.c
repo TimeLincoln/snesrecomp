@@ -402,7 +402,7 @@ int ce_edge_slow(CeCtx *x, uint32_t pc24) {
       if (x->stop) return ce_exit(x, CE_EXIT_STEPS, pc24);
     }
   }
-  if (core_log_clock(&x->c->log) >= x->s->next) core_sched_service(x->s);
+  core_scpu_service(x->s, x->c);
   if (c->nmiWanted || c->irqWanted || c->waiting || c->stopped) {
     if (c->nmiWanted) return ce_exit(x, CE_EXIT_INTERRUPT, pc24);
     const bool open = interp816_irqOpen(c);
